@@ -7659,13 +7659,8 @@ fn owner_name_required_through_reexport(
         }
         let from_owner_module = binding.binds_owner_name
             && exact_require_source(&binding.init).is_some_and(|source| {
-                import_source_resolution(
-                    &test.file,
-                    &source,
-                    &owner.file,
-                    alias_map,
-                    workspace_root,
-                ) == ImportSourceResolution::OwnerModule
+                import_source_resolution(&test.file, &source, owner, alias_map, workspace_root)
+                    == ImportSourceResolution::OwnerModule
             });
         if !from_owner_module {
             return false;
@@ -7741,7 +7736,7 @@ fn owner_name_destructure_binding_mismatch(
                 return from_resolution(import_source_resolution(
                     &test.file,
                     &source,
-                    &owner.file,
+                    owner,
                     alias_map,
                     workspace_root,
                 ));
@@ -7754,7 +7749,7 @@ fn owner_name_destructure_binding_mismatch(
                 return match import_source_resolution(
                     &test.file,
                     &source,
-                    &owner.file,
+                    owner,
                     alias_map,
                     workspace_root,
                 ) {
@@ -7795,7 +7790,7 @@ fn owner_name_destructure_binding_mismatch(
                     import_source_resolution(
                         &test.file,
                         &import.source,
-                        &owner.file,
+                        owner,
                         alias_map,
                         workspace_root,
                     )
@@ -7833,7 +7828,7 @@ fn owner_name_destructured_from_owner_source(
                 return import_source_resolution(
                     &test.file,
                     &source,
-                    &owner.file,
+                    owner,
                     alias_map,
                     workspace_root,
                 ) == ImportSourceResolution::OwnerModule;
@@ -8265,7 +8260,7 @@ fn source_is_owner_module(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    import_source_resolution(&test.file, source, &owner.file, alias_map, workspace_root)
+    import_source_resolution(&test.file, source, owner, alias_map, workspace_root)
         == ImportSourceResolution::OwnerModule
 }
 
@@ -8469,13 +8464,8 @@ fn dynamic_import_member_call(
         let Some(specifier) = quoted_literal_after(body, from) else {
             continue;
         };
-        if import_source_resolution(
-            &test.file,
-            &specifier,
-            &owner.file,
-            alias_map,
-            workspace_root,
-        ) != ImportSourceResolution::OwnerModule
+        if import_source_resolution(&test.file, &specifier, owner, alias_map, workspace_root)
+            != ImportSourceResolution::OwnerModule
         {
             continue;
         }
@@ -9416,20 +9406,20 @@ pub(crate) enum ImportSourceResolution {
 pub(crate) fn import_source_resolution(
     test_file: &Path,
     source: &str,
-    owner_file: &Path,
+    owner: &TypeScriptOwner,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> ImportSourceResolution {
     #[cfg(test)]
     IMPORT_SOURCE_CHECKS.set(IMPORT_SOURCE_CHECKS.get() + 1);
     match normalized_relative_import_module(test_file, source, alias_map, workspace_root) {
-        Some(module) if module == normalized_module_path(owner_file) => {
+        Some(module) if module == normalized_module_path(&owner.file) => {
             if let Some(root) = workspace_root
                 && is_relative_specifier(source)
                 && test_file.is_relative()
-                && owner_file.is_relative()
+                && owner.file.is_relative()
             {
-                return relative_owner_file(root, test_file, source, &module, owner_file);
+                return relative_owner_file(root, test_file, source, &module, &owner.file);
             }
             ImportSourceResolution::OwnerModule
         }
@@ -9533,13 +9523,7 @@ pub(crate) fn import_names_other_workspace_module(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    match import_source_resolution(
-        test_file,
-        &import.source,
-        &owner.file,
-        alias_map,
-        workspace_root,
-    ) {
+    match import_source_resolution(test_file, &import.source, owner, alias_map, workspace_root) {
         ImportSourceResolution::OwnerModule => false,
         ImportSourceResolution::OtherModule => true,
         ImportSourceResolution::Unresolved => import.source.starts_with('.'),
@@ -9574,7 +9558,7 @@ fn owner_name_import_binding_mismatch(
             match import_source_resolution(
                 &test.file,
                 &import.source,
-                &owner.file,
+                owner,
                 alias_map,
                 workspace_root,
             ) {
@@ -9680,13 +9664,8 @@ fn unresolved_binding_may_be_owner_module(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    if import_source_resolution(
-        test_file,
-        &other.source,
-        &owner.file,
-        alias_map,
-        workspace_root,
-    ) != ImportSourceResolution::Unresolved
+    if import_source_resolution(test_file, &other.source, owner, alias_map, workspace_root)
+        != ImportSourceResolution::Unresolved
     {
         return false;
     }
@@ -9917,23 +9896,8 @@ pub(crate) fn import_source_matches_owner(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    import_source_matches_owner_file(import, test_file, &owner.file, alias_map, workspace_root)
-}
-
-pub(crate) fn import_source_matches_owner_file(
-    import: &TypeScriptImport,
-    test_file: &Path,
-    owner_file: &Path,
-    alias_map: Option<&TsAliasMap>,
-    workspace_root: Option<&Path>,
-) -> bool {
-    import_source_resolution(
-        test_file,
-        &import.source,
-        owner_file,
-        alias_map,
-        workspace_root,
-    ) == ImportSourceResolution::OwnerModule
+    import_source_resolution(test_file, &import.source, owner, alias_map, workspace_root)
+        == ImportSourceResolution::OwnerModule
 }
 
 /// The directory of the nearer `tsconfig.json` / `jsconfig.json` that declares
