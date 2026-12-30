@@ -42,9 +42,9 @@ fn changed_with_lines(path: &str, lines: &[(usize, &str)]) -> ChangedFile {
 }
 
 fn large_bundle_source(label: &str) -> String {
-    let mut source = format!("/* {label} */\nconst __webpack_require__ = () => {{}};\n");
-    for index in 0..4_000 {
-        source.push_str(&format!("export const filler_{index} = {index};\n"));
+    let mut source = format!("/* {label} */\n;(function(){{var marker=\"@yarnpkg/core\";}})();\n");
+    while source.len() < super::YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES + 4_096 {
+        source.push(';');
     }
     source
 }
@@ -743,6 +743,58 @@ fn import_after_prefix_cap_still_scanned() -> Result<(), String> {
     if last_yarn_bundle_content_skipped_for_test() != 1 {
         return Err(format!(
             "tail import must scan the plugin bundle, got {} skips",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn webpack_comment_only_handwritten_release_is_not_content_skipped() -> Result<(), String> {
+    const HANDWRITTEN_RELEASE: &str = ".yarn/releases/price.cjs";
+    let bundle = "/* __webpack_require__ */\nmodule.exports = { price: () => 0 };\n";
+    let root = ts_unique_tempdir("yarn-webpack-comment-stub")?;
+    ts_write_file(&root.join(HANDWRITTEN_RELEASE), bundle)?;
+    ts_write_file(&root.join(PRODUCTION), DEFAULT_PRODUCTION)?;
+    ts_write_file(&root.join(PRODUCTION_TEST), DEFAULT_TEST)?;
+    ts_write_file(
+        &root.join("package.json"),
+        "{\"name\":\"yarn-comment-marker-fixture\",\"private\":true}\n",
+    )?;
+    let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+    run_diff_in_root(&root, std::slice::from_ref(&production_change))?;
+    let _ = std::fs::remove_dir_all(&root);
+    if last_yarn_bundle_content_skipped_for_test() != 0 {
+        return Err(format!(
+            "comment-only webpack marker must not content-skip, got {} skips",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn commonjs_bridge_requiring_release_marks_release_required() -> Result<(), String> {
+    const RELEASE_STUB: &str = ".yarn/releases/yarn-4.18.1.cjs";
+    const BRIDGE: &str = ".yarn/releases/bridge.cjs";
+    let root = ts_unique_tempdir("yarn-cjs-bridge")?;
+    ts_write_file(
+        &root.join(BRIDGE),
+        "module.exports = require(\"./yarn-4.18.1.cjs\");\n",
+    )?;
+    ts_write_file(&root.join(RELEASE_STUB), &large_bundle_source("release"))?;
+    ts_write_file(&root.join(PRODUCTION), DEFAULT_PRODUCTION)?;
+    ts_write_file(&root.join(PRODUCTION_TEST), DEFAULT_TEST)?;
+    ts_write_file(
+        &root.join("package.json"),
+        "{\"name\":\"yarn-cjs-bridge-fixture\",\"private\":true}\n",
+    )?;
+    let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+    run_diff_in_root(&root, std::slice::from_ref(&production_change))?;
+    let _ = std::fs::remove_dir_all(&root);
+    if last_yarn_bundle_content_skipped_for_test() != 0 {
+        return Err(format!(
+            "bridge require must keep the release bundle indexed, got {} skips",
             last_yarn_bundle_content_skipped_for_test()
         ));
     }

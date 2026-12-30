@@ -29,9 +29,12 @@ pub(crate) const YARN_BUNDLE_CONTENT_SKIPPED_DETAIL_PREFIX: &str =
 /// Most bytes read from one file when scanning test imports for bundle paths.
 pub(crate) const TEST_IMPORT_SCAN_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Webpack-packaged Yarn Berry committed bundles embed this marker; small or
-/// handwritten `.cjs` files under `.yarn/` stay ordinary sources (#21585).
-const YARN_WEBPACK_BUNDLE_MARKER: &str = "__webpack_require__";
+/// Generated Yarn Berry release/plugin bundles are multi-hundred-kilobyte
+/// distributions that embed `@yarnpkg/*` identifiers. Handwritten stubs, bridge
+/// files, and comment-only markers stay ordinary sources (#21585 review).
+pub(crate) const YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES: usize = 250_000;
+
+const YARN_DISTRIBUTION_MARKER: &str = "@yarnpkg/";
 
 /// Overlap between head and tail import-scan windows so specifiers split on
 /// the byte cap boundary are still visible (#21585 review).
@@ -113,6 +116,7 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
         workspace_files,
         &workspace_read.sources,
         &yarn_path_candidates,
+        &eligible_yarn,
         is_test_for_import_scan,
         alias_map.as_ref(),
     );
@@ -181,7 +185,37 @@ fn yarn_bundle_content_skip_eligible(
 }
 
 fn source_eligible_for_yarn_bundle_content_skip(source: &str) -> bool {
-    source.contains(YARN_WEBPACK_BUNDLE_MARKER) || source.contains("__webpack_modules__")
+    if source.len() < YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES {
+        return false;
+    }
+    yarn_distribution_marker_in_code(source)
+}
+
+/// True when `@yarnpkg/` appears outside comments (not comment-only spoofing).
+fn yarn_distribution_marker_in_code(source: &str) -> bool {
+    let mut index = 0;
+    while index < source.len() {
+        if source[index..].starts_with("/*") {
+            let Some(close) = source[index + 2..].find("*/") else {
+                break;
+            };
+            index += 2 + close + 2;
+            continue;
+        }
+        if source[index..].starts_with("//") {
+            let line_end = source[index..]
+                .find('\n')
+                .map(|offset| index + offset)
+                .unwrap_or(source.len());
+            index = line_end.saturating_add(1);
+            continue;
+        }
+        if source[index..].starts_with(YARN_DISTRIBUTION_MARKER) {
+            return true;
+        }
+        index += 1;
+    }
+    false
 }
 
 fn changed_yarn_paths(changed_paths: &[String], yarn_paths: &BTreeSet<String>) -> BTreeSet<String> {
@@ -197,12 +231,14 @@ fn yarn_paths_referenced_by_sources(
     workspace_files: &[PathBuf],
     sources: &HashMap<PathBuf, String>,
     yarn_paths: &BTreeSet<String>,
+    content_skip_eligible: &BTreeSet<String>,
     is_test_for_import_scan: impl Fn(&Path) -> bool,
     alias_map: Option<&TsAliasMap>,
 ) -> BTreeSet<String> {
     let mut imported = BTreeSet::new();
     for file in workspace_files {
-        if is_yarn_committed_package_manager_path(file) {
+        let normalized = normalized_path(file);
+        if content_skip_eligible.contains(normalized.as_str()) {
             continue;
         }
         let Some(source) = sources.get(file) else {
@@ -227,6 +263,53 @@ fn yarn_paths_referenced_by_sources(
                 yarn_path_named_by_import(root, file, &specifier, yarn_paths, alias_map)
             {
                 imported.insert(path);
+            }
+        }
+    }
+    expand_yarn_paths_via_commonjs_requires(
+        root,
+        sources,
+        yarn_paths,
+        content_skip_eligible,
+        alias_map,
+        imported,
+    )
+}
+
+fn expand_yarn_paths_via_commonjs_requires(
+    root: &Path,
+    sources: &HashMap<PathBuf, String>,
+    yarn_paths: &BTreeSet<String>,
+    content_skip_eligible: &BTreeSet<String>,
+    alias_map: Option<&TsAliasMap>,
+    mut imported: BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut queue: Vec<String> = yarn_paths
+        .iter()
+        .filter(|path| {
+            is_yarn_committed_package_manager_path(Path::new(path.as_str()))
+                && !content_skip_eligible.contains(path.as_str())
+        })
+        .cloned()
+        .collect();
+    let mut seen_scanned: BTreeSet<String> = BTreeSet::new();
+    while let Some(path) = queue.pop() {
+        if !seen_scanned.insert(path.clone()) {
+            continue;
+        }
+        let file = PathBuf::from(path.as_str());
+        let Some(source) = sources.get(&file) else {
+            continue;
+        };
+        for specifier in import_specifiers(source) {
+            if let Some(resolved) =
+                yarn_path_named_by_import(root, &file, &specifier, yarn_paths, alias_map)
+            {
+                if imported.insert(resolved.clone()) {
+                    if !content_skip_eligible.contains(resolved.as_str()) {
+                        queue.push(resolved);
+                    }
+                }
             }
         }
     }
