@@ -45,6 +45,11 @@ fn only_a_module_plainly_declared_in_the_same_scope_is_the_librarys_own() {
             "use file::free",
         ),
         (
+            "module gated from inside",
+            "mod file { #![cfg(any())] pub fn free() {} }\npub use file::free;\n",
+            "use file::free",
+        ),
+        (
             "absolute path",
             "mod file;\npub use ::file::free;\n",
             "use ::file::free",

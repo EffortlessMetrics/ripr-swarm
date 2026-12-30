@@ -83,7 +83,7 @@ fn use_scope(file: &ast::SourceFile, use_at: usize) -> Option<SyntaxNode> {
 }
 
 /// Whether every `mod name` among the items of `scope`, and at least one, is
-/// written without a `cfg`: with the module compiled out, the path would name
+/// written without a `cfg`, on it or inside its braces: with the module compiled out, the path would name
 /// an outside crate.
 fn plainly_declares(scope: &SyntaxNode, name: &str) -> bool {
     let mut declarations = scope
@@ -91,7 +91,10 @@ fn plainly_declares(scope: &SyntaxNode, name: &str) -> bool {
         .filter_map(ast::Module::cast)
         .filter(|module| module.name().is_some_and(|written| written.text() == name))
         .peekable();
-    declarations.peek().is_some() && declarations.all(|module| !has_cfg_attr(&module))
+    declarations.peek().is_some()
+        && declarations.all(|module| {
+            !has_cfg_attr(&module) && !module.item_list().is_some_and(|items| has_cfg_attr(&items))
+        })
 }
 
 #[cfg(test)]

@@ -334,6 +334,7 @@ test = [
   { name = "mcp_stdio", path = "tests/mcp_stdio.rs", test = false },
   { name = "mcp_workspace_config", path = "tests/mcp_workspace_config.rs", test = false },
   { name = "member_reexport_owner_call", path = "tests/member_reexport_owner_call.rs", test = false },
+  { name = "member_relative_reexport", path = "tests/member_relative_reexport.rs", test = false },
   { name = "metamorphic_relations", path = "tests/metamorphic_relations.rs", test = false },
   { name = "method_entry_shared_name_reach", path = "tests/method_entry_shared_name_reach.rs", test = false },
   { name = "method_field_assignment_read", path = "tests/method_field_assignment_read.rs", test = false },
