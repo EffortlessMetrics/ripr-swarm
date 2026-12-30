@@ -6207,7 +6207,7 @@ keys); do not take the next number.
 ## Test Mapping
 
 - #20484 (push into the returned array):
-  `crates/ripr/tests/typescript_returned_array_push.rs`, fixture
+  `crates/ripr/tests/typescript_push_onto_returned_array.rs`, fixture
   `typescript_returned_array_push_unentered` and
   `typescript_returned_array_push_var_rebinding`.
 - #17571 (rule 7a): `rtl_screen_query_tests.rs` and the fixtures

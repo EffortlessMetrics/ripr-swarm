@@ -150,6 +150,8 @@ mod typescript_preview_refusal_circle;
 mod typescript_prototype_replacement;
 #[path = "typescript_push_argument_observation.rs"]
 mod typescript_push_argument_observation;
+#[path = "typescript_push_onto_returned_array.rs"]
+mod typescript_push_onto_returned_array;
 #[path = "typescript_query_string_guard.rs"]
 mod typescript_query_string_guard;
 #[path = "typescript_read_budget.rs"]
@@ -166,8 +168,6 @@ mod typescript_related_test_reports;
 mod typescript_replaced_methods;
 #[path = "typescript_replaced_owner_function.rs"]
 mod typescript_replaced_owner_function;
-#[path = "typescript_returned_array_push.rs"]
-mod typescript_returned_array_push;
 #[path = "typescript_script_dispatch_verify_command.rs"]
 mod typescript_script_dispatch_verify_command;
 #[path = "typescript_setup_file_mocks.rs"]
