@@ -7,8 +7,9 @@ use super::language::PythonAdapter;
 #[cfg(feature = "lang-typescript")]
 use super::language::TypeScriptAdapter;
 use super::language::{
-    LanguageDiffResult, LanguageId, LanguageRepoResult, PartialDiffScope, RustAdapter,
-    diff_limit_env, is_script_language, positive_limit_from_env, route, unanalyzed_source_language,
+    DiffCoverage, LanguageDiffResult, LanguageId, LanguageRepoResult, PartialDiffScope,
+    RustAdapter, diff_limit_env, is_script_language, positive_limit_from_env, route,
+    unanalyzed_source_language,
 };
 use super::{
     AnalysisOptions, AnalysisResult, LanguageRun, LanguageRunStatus, PreviewLanguageAdvisory, diff,
@@ -1812,6 +1813,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     let renamed_file_count = parsed_diff.renamed_file_count;
     let pure_rename_file_count = parsed_diff.pure_rename_file_count;
     let pure_rename_paths = parsed_diff.pure_rename_paths;
+    let renames = parsed_diff.renames;
     // #4959: raw line-1 BOM evidence, for the eol-only churn discrimination.
     let raw_line1_bom_paths = parsed_diff.raw_line1_bom_paths;
     // Truncated-stream evidence (#4375): file sections that parsed a textual
@@ -1831,14 +1833,34 @@ fn run_pipeline_for_diff_text_with_language_config(
     // the parser set aside is not in `changed_files`, so the adapter cannot
     // tell that file was edited; a credit that reads an unseen file as
     // unchanged must refuse. Any limitation or non-text section also clears it.
-    let diff_is_whole = limitations.is_empty()
-        && deleted_file_count == 0
-        && binary_paths.is_empty()
+    let every_text_edit_is_seen = limitations.is_empty()
         && submodule_file_count == 0
         && symlink_file_count == 0
         && truncated_file_sections == 0
         && out_of_scope.count == 0
-        && own_artifact_files.is_empty();
+        && own_artifact_files.is_empty()
+        && !diff::has_a_rust_binary_patch(diff_text);
+    let diff_coverage = DiffCoverage {
+        whole: every_text_edit_is_seen && binary_paths.is_empty() && deleted_file_count == 0,
+        // #21350: a deleted file is on no path in the new sources, and an
+        // image holds no name.
+        every_source_edit: every_text_edit_is_seen
+            && !binary_paths.iter().any(|path| {
+                path.extension()
+                    .is_none_or(|extension| extension == "rs" || extension == "toml")
+            }),
+        renames,
+    };
+    // #22006: a changed file that is not in `changed_files`, or that the diff
+    // names by one of its two sides only. Read here, where every limitation
+    // is about such a file.
+    let some_files_unread = !limitations.is_empty()
+        || !configured_exclusions.is_empty()
+        || out_of_scope.count > 0
+        || truncated_file_sections > 0
+        || symlink_file_count > 0
+        || submodule_file_count > 0
+        || renamed_file_count > 0;
     let analysis_changed_files = changed_files
         .iter()
         .filter(|file| !pure_rename_paths.contains(&file.path))
@@ -1883,7 +1905,8 @@ fn run_pipeline_for_diff_text_with_language_config(
                 oracle_policy,
                 &analysis_changed_files,
                 single_file_patch,
-                diff_is_whole,
+                &diff_coverage,
+                &|| diff::every_changed_file(diff_text, &options.root),
                 languages,
                 rust_config,
                 language_config,
@@ -2210,6 +2233,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     preview_fact_caches.push((adapter_language, result.preview_fact_cache.clone()));
                 }
                 value_origins.extend(result.value_origins);
+                rust_consumed_sources.absorb(result.rust_consumed_sources);
                 findings.extend(result.findings);
                 if vouches_evidence_only(&result.limitations) {
                     evidence_only_languages.push(*language);
@@ -2340,7 +2364,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     &scope_label,
                 ));
             }
-            let (adapter_name, files_name) = advisory.prose_names();
+            let (adapter_name, _) = advisory.prose_names();
             let recovery = match advisory.unavailable_adapter_recovery() {
                 Some(recovery) => recovery,
                 None if javascript_present => format!(
@@ -2352,17 +2376,6 @@ fn run_pipeline_for_diff_text_with_language_config(
                     advisory.language
                 ),
             };
-            let detail = if javascript_present {
-                format!(
-                    "{} changed {files_name} file(s), but the {adapter_name} preview adapter was not enabled or available",
-                    advisory.file_count
-                )
-            } else {
-                format!(
-                    "{} changed {} file(s), but the preview adapter was not enabled or available",
-                    advisory.language, advisory.file_count
-                )
-            };
             limitations.push(
                 AnalysisLimitation::new(
                     AnalysisLimitationKind::LanguageAdapterUnavailable,
@@ -2370,7 +2383,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     AnalysisRecovery::new(AnalysisRecoveryKind::EnableLanguage, recovery)?,
                 )
                 .with_affected_items(advisory.file_count as u64)?
-                .with_detail(detail)?,
+                .with_detail(advisory.unavailable_adapter_detail())?,
             );
         }
     }
@@ -2765,6 +2778,12 @@ fn run_pipeline_for_diff_text_with_language_config(
         );
     }
 
+    super::import_redirect::withhold_class_pins(
+        &mut findings,
+        &changed_files,
+        &[deleted_paths.as_slice(), binary_paths.as_slice()].concat(),
+        some_files_unread,
+    );
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_changed_files, &findings);
@@ -2813,6 +2832,15 @@ fn run_pipeline_for_diff_text_with_language_config(
             super::stable_path_text(&file.path),
             file.added_lines.iter().map(|line| line.new_side_line),
         );
+        // Only the Rust stub route reads these (#21814).
+        if file.path.extension().is_some_and(|ext| ext == "rs") {
+            changed_line_index.record_removed_lines(
+                super::stable_path_text(&file.path),
+                file.removed_lines
+                    .iter()
+                    .map(|line| (line.new_side_line, line.text.clone())),
+            );
+        }
     }
     for (path, setting) in configured_exclusions {
         changed_line_index.record_configured_exclusion(path, setting);
@@ -3211,6 +3239,7 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
                         typescript_repo_scope_excluded_files = result.file_accounting.skipped;
                     }
                     value_origins.extend(result.value_origins);
+                    rust_consumed_sources.absorb(result.rust_consumed_sources);
                     findings.extend(result.findings);
                     // The shared adapter's file total covers the whole
                     // TS/JS family. With both ids selected it is attributed

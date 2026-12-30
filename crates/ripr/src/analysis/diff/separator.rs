@@ -20,14 +20,17 @@
 //! opening bracket too, and a comma that could turn a value into a tuple (`(a,)`, `x[a,]`)
 //! keeps the finding. So does a macro call, which can read its own commas, a
 //! TypeScript block, where a comma joins two statements, and any text the reader cannot follow: a string or block comment that
-//! spans lines, or a `/` in TypeScript that could start a regular expression.
+//! spans lines, or a `/` in TypeScript that could start a regular expression. A
+//! line inside a string or comment that spans lines is text, not an element.
 
 use super::{ChangedFile, reconstruct_old_source};
 use crate::domain::LanguageId;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod literal_lines;
+
 /// Lines read back from a changed line to find the bracket it sits in.
-const MAX_LINES_BACK: usize = 200;
+pub(crate) const MAX_LINES_BACK: usize = 200;
 
 /// Words that can stand before a parenthesis that is no call.
 const KEYWORDS: [&str; 20] = [
@@ -80,9 +83,19 @@ pub(crate) fn separator_only_lines(
     };
     let old_lines: Vec<&str> = old_source.lines().collect();
     let new_lines: Vec<&str> = new_source.lines().collect();
+    let old_code = literal_lines::lines_in_code(&old_source, language);
+    let new_code = literal_lines::lines_in_code(new_source, language);
+    let in_code = |lines: &[bool], line: usize| {
+        line.checked_sub(1)
+            .and_then(|index| lines.get(index))
+            .is_some_and(|code| *code)
+    };
     pairs
         .into_iter()
         .filter(|(line, old_line)| {
+            if !in_code(&old_code, *old_line) || !in_code(&new_code, *line) {
+                return false;
+            }
             // The side without the comma says whether the element is the last.
             let (lines, line) = if comma_ends(added_text[line]) {
                 (&old_lines, *old_line)
@@ -95,7 +108,7 @@ pub(crate) fn separator_only_lines(
 }
 
 /// Whether the texts are equal except for one comma at the end of one.
-fn differ_by_one_comma(old: &str, new: &str) -> bool {
+pub(crate) fn differ_by_one_comma(old: &str, new: &str) -> bool {
     let (old, new) = (old.trim_end(), new.trim_end());
     let element = match (old.strip_suffix(','), new.strip_suffix(',')) {
         (Some(element), None) if element == new => element,
@@ -128,8 +141,10 @@ fn ends_the_list(lines: &[&str], line: usize, language: LanguageId) -> bool {
         return false;
     }
     match (closing, language) {
-        (')', LanguageId::Python | LanguageId::Rust) => is_call(before),
-        (']', LanguageId::Python) => !is_value(before),
+        (')', LanguageId::Python) => is_call(before) && !after_raise_or_from(before),
+        (')', LanguageId::Rust) => is_call(before),
+        // `{1: 5}[` indexes a value too.
+        (']', LanguageId::Python) => !is_value(before) && !before.ends_with('}'),
         _ => true,
     }
 }
@@ -274,6 +289,15 @@ fn is_value(before: &str) -> bool {
 /// Whether a parenthesis after `before` opens arguments or parameters.
 fn is_call(before: &str) -> bool {
     is_value(before) || before.ends_with('>') && !before.ends_with("=>") && !before.ends_with("->")
+}
+
+/// Whether a Python `raise` or `from` stands before the parenthesis. Rust
+/// names functions `from`, so the shared keyword list leaves them out.
+fn after_raise_or_from(before: &str) -> bool {
+    before
+        .rsplit(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .next()
+        .is_some_and(|word| matches!(word, "raise" | "from"))
 }
 
 #[cfg(test)]
