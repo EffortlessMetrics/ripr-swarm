@@ -23,6 +23,8 @@ impl Drop for Workspace {
 
 #[path = "typescript_computed_value/classes.rs"]
 mod classes;
+#[path = "typescript_computed_value/shared_objects.rs"]
+mod shared_objects;
 #[path = "typescript_computed_value/throws.rs"]
 mod throws;
 
@@ -1949,4 +1951,17 @@ fn a_test_of_an_object_that_only_one_version_passes_is_credited() {
 #[test]
 fn a_test_of_an_object_that_both_versions_pass_is_left_alone() {
     assert_eq!(misread(classes::KEPT, false), Vec::<String>::new());
+}
+
+#[test]
+fn an_object_made_before_the_check_earns_nothing_when_both_versions_pass() {
+    assert_eq!(misread(shared_objects::KEPT, false), Vec::<String>::new());
+}
+
+#[test]
+fn a_test_file_that_notices_the_edit_another_way_keeps_its_credit() {
+    assert_eq!(
+        misread(shared_objects::CREDITED, true),
+        Vec::<String>::new()
+    );
 }

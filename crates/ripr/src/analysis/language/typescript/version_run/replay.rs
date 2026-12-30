@@ -160,7 +160,8 @@ impl<'a> TestFile<'a> {
                 head.end = value.span().start as usize;
             }
             through.spans.push(head);
-            if !value.is_some_and(Expression::is_literal) {
+            // `let kept = 0;` can carry a result from one test to the next.
+            if !declarator.kind.is_const() || !value.is_some_and(Expression::is_literal) {
                 let names = declarator.id.get_binding_identifiers();
                 let names = names.iter().map(|name| name.name.to_string());
                 through.shared.extend(names);

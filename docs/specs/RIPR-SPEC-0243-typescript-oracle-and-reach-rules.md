@@ -5034,8 +5034,15 @@ owner grant nothing. The same run takes credit away: when every assertion of
 the related tests gives one value on both versions, as
 `expect(new Order(0).fee()).toBe(0)` does for `this.quantity * 2` made `* 3`,
 the finding reads `weakly_exposed` and names an input that tells the versions
-apart (`new Order(1).fee()`). For that the test files may name the class only
-inside observed expressions, and the class's file only where it declares it.
+apart (`new Order(1).fee()`). For that, every use of the class, and of a
+name that can carry one of its objects between tests, must stand in an
+observed expression or in a test or `beforeEach` that runs from its first to
+its last statement on both versions, with every `expect` in it given the same
+value. A check in `afterEach`, in a helper of the file or behind `assert`, a
+`throw` on one version only, and a test handed a table keep the credit. In the
+class's file the class may be named only inside itself. When no other value in
+the assertion separates the versions, the finding names a value the test writes
+before it (`new Account(100)` for `new Account(0)`).
 Owners: `typescript/version_run/classes.rs` and
 `typescript/version_run/replay.rs`.
 
