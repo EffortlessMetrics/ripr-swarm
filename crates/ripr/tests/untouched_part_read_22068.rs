@@ -432,6 +432,12 @@ fn a_mention_or_a_drop_that_may_show_the_change_keeps_the_credit() -> Result<(),
             ),
             (
                 format!(
+                    "{plain}\n/// ```\n/// assert_eq!(demo::Shape::new(5, 2).grown().width, 10);\n/// ```\npub struct Guide;\n"
+                ),
+                blind,
+            ),
+            (
+                format!(
                     "{plain}\nimpl Drop for Shape {{\n    fn drop(&mut self) {{\n        assert!(self.width != 15);\n    }}\n}}\n"
                 ),
                 blind,
@@ -696,7 +702,7 @@ fn a_changed_part_that_may_panic_or_write_keeps_the_credit() -> Result<(), Strin
             (
                 shape("let wide = self.width * 1024 * 1024;\n        Shape::new(wide * 2, self.height)")
                     .replace("i64", "u32"),
-                "assert_eq!(Shape::new(1100, 2).grown().height, 2);",
+                "assert_eq!(Shape::new(1500, 2).grown().height, 2);",
             ),
             (
                 format!(

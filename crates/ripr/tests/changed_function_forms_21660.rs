@@ -821,6 +821,15 @@ pub fn F(left: Pair, right: Pair) -> i32 {
         "assert_eq!(F(Pair { a: 1, b: 1 }, Pair { a: 1, b: 1 }), 4);",
         "assert_eq!(F(Pair { a: 1, b: 1 }, Pair { a: 2, b: 1 }), 5);",
     ),
+    // A text captures the local that holds the result.
+    (
+        "",
+        "pub fn F(n: i32) -> i32 {
+    n «*|+» 2
+}",
+        "let end = F(2);\n    assert_eq!(format!(\"{end:?}\"), \"4\");",
+        "assert_eq!(F(2), 4);\n    let end = F(3);\n    assert_eq!(format!(\"{end:?}\"), \"5\");",
+    ),
 ];
 
 /// `text` with one side of its `«old|new»`.
