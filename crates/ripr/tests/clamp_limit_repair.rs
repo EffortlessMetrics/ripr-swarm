@@ -163,12 +163,9 @@ fn a_python_clamp_starts_no_repair_at_its_limit() -> Result<(), String> {
                 &new,
             )?;
             let class = class_of(&fixture.0, "if n > top:")?;
-            let expected = if at_the_limit && !clamp {
-                "exposed"
-            } else {
-                "weakly_exposed"
-            };
-            assert_eq!(class, expected, "{new}{test}");
+            // Neither test passes a value past `top`, the only one the edit
+            // answers differently.
+            assert_eq!(class, "weakly_exposed", "{new}{test}");
             if at_the_limit {
                 continue;
             }
@@ -179,9 +176,13 @@ fn a_python_clamp_starts_no_repair_at_its_limit() -> Result<(), String> {
                 ],
             )?;
             let started = format!("{stdout}{stderr}");
-            assert_eq!(
-                started.contains("missing discriminator: n == top"),
-                !clamp,
+            // `n == top` returns the same value before and after the edit.
+            assert!(
+                !started.contains("missing discriminator: n == top"),
+                "{new}{started}"
+            );
+            assert!(
+                clamp || started.contains("missing discriminator: n > top"),
                 "{new}{started}"
             );
         }
