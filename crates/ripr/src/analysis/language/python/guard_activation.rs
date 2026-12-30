@@ -115,6 +115,31 @@ pub(super) fn arm_gap_beside_raising_calls(
     )
 }
 
+/// An operand can explain what the inputs do *at* the chain, even when a
+/// preceding exit may intercept some of them (#22311). Only qualify the
+/// wording here. Only the guarded-arm gap can establish that all inputs miss.
+pub(super) fn earlier_exit_may_intercept(
+    owner: &PythonOwner,
+    source: &str,
+    line: usize,
+    candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> bool {
+    let exits = earlier_exits(owner, source, line);
+    if exits.conditional.is_empty() {
+        return false;
+    }
+    let constants = unrebound_constants(owner, candidates);
+    let (rows, gaps) = strong_owner_call_rows_expanding_loops(owner, &constants, candidates, focus);
+    gaps || rows.is_empty()
+        || rows.iter().any(|row| {
+            exits
+                .conditional
+                .iter()
+                .any(|exit| exit.leaves(owner, row, &constants, source) != Some(false))
+        })
+}
+
 /// A repairable branch skipped by every directly observed call, regardless of
 /// what those calls assert. Only a plain guarded raise or an already established
 /// numeric fallback edit can introduce this input-first diagnosis (#10705).

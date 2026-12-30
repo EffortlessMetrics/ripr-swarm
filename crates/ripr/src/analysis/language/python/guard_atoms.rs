@@ -195,15 +195,16 @@ pub(super) fn row_subject(
         constants,
         owner_source,
     };
-    if reader.stable(name) && !row.bindings.contains_key(name) {
-        if let Some(elements) = row.elements.get(name) {
-            // Parametrize case rows bind the decorator literals for `match`/`for`
-            // passage; guard `len(NAME)` still refuses them in [`Reader::elements`].
-            let readable =
-                row.text.contains(PARAMETRIZE_ROW_MARKER) || !reader.container_may_change(name);
-            if readable {
-                return Some(RowSubject::Sequence(elements.clone()));
-            }
+    if reader.stable(name)
+        && !row.bindings.contains_key(name)
+        && let Some(elements) = row.elements.get(name)
+    {
+        // Parametrize case rows bind the decorator literals for `match`/`for`
+        // passage; guard `len(NAME)` still refuses them in [`Reader::elements`].
+        let readable =
+            row.text.contains(PARAMETRIZE_ROW_MARKER) || !reader.container_may_change(name);
+        if readable {
+            return Some(RowSubject::Sequence(elements.clone()));
         }
     }
     if reader.stable(name)

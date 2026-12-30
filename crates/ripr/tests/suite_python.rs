@@ -94,3 +94,5 @@ mod python_stale_raised_type_closure;
 mod python_unread_boundary_input;
 #[path = "python_unread_owner_result_field_repair_start.rs"]
 mod python_unread_owner_result_field_repair_start;
+#[path = "python_wrapped_guard.rs"]
+mod python_wrapped_guard;

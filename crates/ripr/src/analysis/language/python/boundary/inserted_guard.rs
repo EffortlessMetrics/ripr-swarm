@@ -9,7 +9,8 @@
 //! The reading engages when the arm is all new (`inserted_guard_lines`). At the
 //! boundary of a guard wrapped around old code, or of one that spells out an
 //! old conditional expression, the new version may skip code that used to run.
-//! An inclusive comparison (`<=`, `>=`) keeps the equality rule.
+//! An inclusive comparison (`<=`, `>=`) keeps the equality rule for a new arm.
+//! For an old body it also needs a call that skips that body (`wrapped`).
 //!
 //! A call is a witness when the whole condition holds for its arguments, every
 //! condition decided before the header lets it get there, the body can show in
@@ -17,6 +18,7 @@
 //! old code returned. RIPR-SPEC-0028 states the rule and its limits.
 
 mod flow;
+mod wrapped;
 
 use super::super::guard_activation::name_rebound_in_owner;
 use super::guarded_rebinding::owner_function;
@@ -57,14 +59,20 @@ fn span(node: &impl Ranged) -> std::ops::Range<usize> {
     start_of(node)..end_of(node)
 }
 
-/// The added lines of `changed` that are the one-line header of an `if` or
-/// `elif` arm the diff inserts whole.
+/// One-line `if` and `elif` headers, separated by what ran before the edit.
+#[derive(Default)]
+pub(in crate::analysis::language::python) struct InsertedGuards {
+    pub whole: BTreeSet<usize>,
+    pub wrapped: BTreeSet<usize>,
+}
+
 pub(in crate::analysis::language::python) fn inserted_guard_lines(
     source: Option<&str>,
     changed: &ChangedFile,
     counterparts: &BTreeMap<usize, &ChangedLine>,
-) -> BTreeSet<usize> {
-    let mut found = BTreeSet::new();
+    old_source: Option<&str>,
+) -> InsertedGuards {
+    let mut found = InsertedGuards::default();
     let header = |text: &str| {
         let text = text.trim_start();
         ["if ", "if(", "elif ", "elif("]
@@ -82,6 +90,7 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
     let Mod::Module(module) = module.as_ref() else {
         return found;
     };
+    let prior = std::cell::LazyCell::new(|| wrapped::Previous::read(old_source?, changed));
     let text = SourceText::new(source);
     let added: BTreeSet<usize> = changed.added_lines.iter().map(|line| line.line).collect();
     let added_line = |line: usize| added.contains(&line);
@@ -132,8 +141,14 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
         let test_end = text.line_for_offset(end_of(arm.test.as_ref()));
         let end = text.line_for_offset(end_of(closing));
         let chain_end = text.line_for_offset(end_of(arm));
-        if start != test_end
-            || !new(start)
+        if start != test_end || !added_line(start) {
+            return;
+        }
+        if wrapped::old_body(arm, &text, changed, &added, start, || prior.as_ref()) {
+            found.wrapped.insert(start);
+            return;
+        }
+        if !new(start)
             || !(start + 1..=end).all(|line| new(line) || code(line).is_none())
             || ((end + 1..=chain_end).any(added_line)
                 && !(new_chain(&arm.orelse)
@@ -187,7 +202,7 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
             stood_here || moved || compared
         });
         if !replaced {
-            found.insert(start);
+            found.whole.insert(start);
         }
     });
     found
@@ -282,7 +297,13 @@ struct Arm<'a> {
     source: &'a str,
     function: &'a ast::StmtFunctionDef,
     found: &'a ast::StmtIf,
-    /// The statement a call that skips the arm runs next, in the same block.
+    /// A wrapper needs positive reach for both inputs and resolves any
+    /// following elif against the same constants as its own guard.
+    wrapped_constants: Option<&'a [PythonModuleConstant]>,
+    /// A local's initial value may be assigned immediately before the guard.
+    previous: Option<&'a Stmt>,
+    /// For a wrapper, the statement after the chain. A strict arm considers
+    /// only the next statement in its own block when it has no alternative.
     next: Option<&'a Stmt>,
     /// What a call that falls out of the arm goes on with, block by block.
     after: Vec<flow::After<'a>>,
@@ -300,22 +321,32 @@ struct Step<'a> {
     raises: bool,
 }
 
-/// The `if` whose condition starts on `line`, and the statement a call that
-/// skips it runs next in its block. `after` collects the statements that follow
-/// it in its block, then those after each enclosing block.
+/// The condition's immediate neighbors in its own block.
+struct Located<'a> {
+    found: &'a ast::StmtIf,
+    previous: Option<&'a Stmt>,
+    next: Option<&'a Stmt>,
+}
+
+/// Find the `if` whose condition starts on `line`. `after` collects the
+/// statements after it and after each enclosing block.
 fn find_arm<'a>(
     body: &'a [Stmt],
     line: usize,
     text: &SourceText<'_>,
     after: &mut Vec<flow::After<'a>>,
-) -> Option<(&'a ast::StmtIf, Option<&'a Stmt>)> {
+) -> Option<Located<'a>> {
     for (index, stmt) in body.iter().enumerate() {
         let rest = &body[index + 1..];
         let inner = match stmt {
             Stmt::If(found) => {
                 if text.line_for_offset(start_of(found.test.as_ref())) == line {
                     after.push(flow::After::Block(rest));
-                    return Some((found, rest.first().filter(|_| found.orelse.is_empty())));
+                    return Some(Located {
+                        found,
+                        previous: body[..index].last(),
+                        next: rest.first(),
+                    });
                 }
                 find_arm(&found.body, line, text, after)
                     .or_else(|| find_arm(&found.orelse, line, text, after))
@@ -406,11 +437,36 @@ fn only_raises(body: &[Stmt]) -> bool {
 }
 
 impl<'a> Arm<'a> {
-    fn of(module: &'a [Stmt], source: &'a str, owner: &PythonOwner, line: usize) -> Option<Self> {
+    fn of(
+        module: &'a [Stmt],
+        source: &'a str,
+        owner: &PythonOwner,
+        line: usize,
+        wrapped_constants: Option<&'a [PythonModuleConstant]>,
+    ) -> Option<Self> {
         let function = owner_function(module, source, owner)?;
         let text = SourceText::new(source);
         let mut after = Vec::new();
-        let (found, next) = find_arm(&function.body, line, &text, &mut after)?;
+        let Located {
+            found,
+            previous,
+            next,
+        } = find_arm(&function.body, line, &text, &mut after)?;
+        // The final elif may continue after the enclosing chain. Follow
+        // empty enclosing blocks, stopping at try/finally.
+        let next = if wrapped_constants.is_some() {
+            next.or_else(|| {
+                after
+                    .iter()
+                    .map_while(|step| match step {
+                        flow::After::Block(rest) => Some(*rest),
+                        _ => None,
+                    })
+                    .find_map(|rest| rest.first())
+            })
+        } else {
+            next.filter(|_| found.orelse.is_empty())
+        };
         let mut path = Vec::new();
         let start = start_of(found.test.as_ref());
         let reached = steps_to(&function.body, start, &mut path).is_some();
@@ -418,6 +474,8 @@ impl<'a> Arm<'a> {
             source,
             function,
             found,
+            wrapped_constants,
+            previous,
             next,
             after,
             path: reached.then_some(path),
@@ -563,17 +621,21 @@ impl<'a> Arm<'a> {
         flow::shown(self.source, &own, &self.found.body, &self.after)
     }
 
-    /// The new and the old result where both are plain expressions the
-    /// evaluator computes, or one pair of equal values where both are spelled
-    /// alike: the body is one `return`, or rebinds one name, and
-    /// the statement a call that skips it runs next is a `return`.
+    /// Compare entering and skipping an arm that returns or rebinds one
+    /// name. For a wrapper, entering the arm runs the old body. Each path
+    /// can return directly or continue to the return after the condition.
     fn results(
         &self,
         owner: &PythonOwner,
         row: &CallRow,
         filled: Option<Filled<'_>>,
     ) -> Option<(Value, Value)> {
-        let Some(Stmt::Return(next)) = self.next else {
+        let (other, fallback) = if let Some(constants) = self.wrapped_constants {
+            wrapped::alternative(self, owner, row, constants)?
+        } else {
+            (self.next?, None)
+        };
+        let Stmt::Return(next) = other else {
             return None;
         };
         let [body] = self.found.body.as_slice() else {
@@ -591,7 +653,7 @@ impl<'a> Arm<'a> {
         });
         // The arm itself may rebind the parameter: the call's value holds up
         // to it.
-        let mut bindings: Vec<(String, Value)> = row
+        let bindings: Vec<(String, Value)> = row
             .bindings
             .iter()
             .filter(|(name, _)| {
@@ -615,20 +677,32 @@ impl<'a> Arm<'a> {
             }) => returns_filled(body, next, parameter, value),
             _ => self.returns_empty(body, next, row),
         };
-        if self.returns_alike() || returns_same {
+        if self.returns_alike(Some(other)) || returns_same {
             return Some((Value::Bool(true), Value::Bool(true)));
         }
-        let old = computed(next, &bindings)?;
+        let assigned = |assign: &ast::StmtAssign, returned: &Expr| {
+            let [Expr::Name(target)] = assign.targets.as_slice() else {
+                return None;
+            };
+            let value = computed(&assign.value, &bindings)?;
+            let mut changed = bindings.clone();
+            changed.retain(|(name, _)| name != target.id.as_str());
+            changed.push((target.id.to_string(), value));
+            computed(returned, &changed)
+        };
+        let old = match fallback {
+            Some(assign) => assigned(assign, next)?,
+            None => computed(next, &bindings)?,
+        };
         let new = match body {
             Stmt::Return(new) => computed(new.value.as_deref()?, &bindings)?,
+            // The selected arm continues after the chain even when the
+            // skipped path has its own early return.
             Stmt::Assign(assign) => {
-                let [Expr::Name(target)] = assign.targets.as_slice() else {
+                let Stmt::Return(after) = self.next? else {
                     return None;
                 };
-                let value = computed(&assign.value, &bindings)?;
-                bindings.retain(|(name, _)| name != target.id.as_str());
-                bindings.push((target.id.to_string(), value));
-                computed(next, &bindings)?
+                assigned(assign, after.value.as_deref()?)?
             }
             _ => return None,
         };
@@ -636,13 +710,13 @@ impl<'a> Arm<'a> {
     }
 
     /// Whether the body returns what the next statement returns, word for word.
-    fn returns_alike(&self) -> bool {
+    fn returns_alike(&self, other: Option<&Stmt>) -> bool {
         let value = |stmt: Option<&Stmt>| match stmt {
             Some(Stmt::Return(found)) => found.value.as_deref().map(|value| self.text(value)),
             _ => None,
         };
         self.found.body.len() == 1
-            && value(self.found.body.first()).is_some_and(|new| value(self.next) == Some(new))
+            && value(self.found.body.first()).is_some_and(|new| value(other) == Some(new))
     }
 
     /// `return []` above `return items`, for a call that passes no item.
@@ -820,7 +894,7 @@ impl<'a> EnteringLength<'a> {
         let Mod::Module(module) = module else {
             return None;
         };
-        let arm = Arm::of(&module.body, source, owner, line)?;
+        let arm = Arm::of(&module.body, source, owner, line, None)?;
         arm.strict()?;
         let shown = arm.shown();
         Some(Self { arm, shown })
@@ -843,7 +917,8 @@ impl<'a> EnteringLength<'a> {
     /// Whether no length would help: nothing shows the body, or both returns
     /// are spelled alike.
     pub(super) fn helps_no_length(&self) -> bool {
-        (!self.shown.result && self.shown.attributes.is_empty()) || self.arm.returns_alike()
+        (!self.shown.result && self.shown.attributes.is_empty())
+            || self.arm.returns_alike(self.arm.next)
     }
 }
 
@@ -968,13 +1043,20 @@ fn nearest(
     for value in entering.values() {
         let mut tried = like.clone();
         let Some(binding) = tried.bindings.get_mut(entering.variable) else {
+            if arm.wrapped_constants.is_some() {
+                break;
+            }
             found.value = Some(value);
             found.holds = matches!(arm.found.test.as_ref(), Expr::Compare(_));
             break;
         };
         binding.value = value.to_string();
         let held = holds(arm, strict, owner, &tried, calls.constants);
-        if held == Some(false) || arm.reached(owner, &tried, calls) == Some(false) {
+        let reach = arm.reached(owner, &tried, calls);
+        if held == Some(false)
+            || reach == Some(false)
+            || (arm.wrapped_constants.is_some() && reach.is_none())
+        {
             continue;
         }
         if arm.tells(owner, &tried, None) == Some(false) {
@@ -993,11 +1075,11 @@ fn nearest(
     found
 }
 
-/// The input to ask for when no test call was read: the condition of the
-/// inserted arm on `line` with its nearest entering value (`v == -1`), or the
-/// condition itself. None when the arm is not read or not strict.
+/// The inputs to ask for when no strong test call was read. A new strict
+/// arm needs one entering value. A wrapper needs a call on each side.
 pub(in crate::analysis::language::python) fn asked_input(
     line: usize,
+    wrapped: bool,
     source: &str,
     owner: &PythonOwner,
     related: &[PythonRelatedCandidate<'_>],
@@ -1006,8 +1088,22 @@ pub(in crate::analysis::language::python) fn asked_input(
     let Mod::Module(module) = module.as_ref() else {
         return None;
     };
-    let arm = Arm::of(&module.body, source, owner, line)?;
-    let strict = arm.strict()?;
+    let constants = super::unrebound_constants(owner, related);
+    let arm = Arm::of(
+        &module.body,
+        source,
+        owner,
+        line,
+        wrapped.then_some(&constants),
+    )?;
+    let wrapper = wrapped
+        .then(|| wrapped::Wrapper::read(&arm, &constants))
+        .flatten();
+    let strict = if let Some(wrapper) = &wrapper {
+        &wrapper.skip
+    } else {
+        &arm.strict()?
+    };
     if hides_a_binding(source, owner, line) {
         return None;
     }
@@ -1015,7 +1111,6 @@ pub(in crate::analysis::language::python) fn asked_input(
     if !shown.result && shown.attributes.is_empty() {
         return Some(String::new());
     }
-    let constants = super::unrebound_constants(owner, related);
     let condition = arm.text(&arm.found.test).to_string();
     let Some(entering) = strict.entering(&constants) else {
         return Some(condition);
@@ -1049,16 +1144,24 @@ pub(in crate::analysis::language::python) fn asked_input(
         constants: &constants,
         related: &[],
     };
-    let found = nearest(&arm, &strict, &entering, owner, &like, &calls);
+    if let Some(wrapper) = &wrapper {
+        return Some(
+            wrapper
+                .ask(&arm, owner, &calls, &like, false, false)
+                .unwrap_or_default(),
+        );
+    }
+    let found = nearest(&arm, strict, &entering, owner, &like, &calls);
     Some(found.value.map_or(condition, |value| {
         format!("{} == {value}", entering.variable)
     }))
 }
 
-/// Boundary evidence for the strict comparison of an inserted guard on the
-/// 1-based `line` of `source`, or None when the arm is not read.
+/// Boundary evidence for a new guard on the 1-based `line` of `source`,
+/// or None when the arm is not read.
 pub(super) fn evidence(
     line: usize,
+    wrapped: bool,
     source: &str,
     owner: &PythonOwner,
     calls: &Calls<'_>,
@@ -1069,7 +1172,17 @@ pub(super) fn evidence(
     let Mod::Module(module) = module.as_ref() else {
         return None;
     };
-    let arm = Arm::of(&module.body, source, owner, line)?;
+    let arm = Arm::of(
+        &module.body,
+        source,
+        owner,
+        line,
+        wrapped.then_some(calls.constants),
+    )?;
+    if wrapped {
+        let guard = wrapped::Wrapper::read(&arm, calls.constants)?;
+        return Some(guard.evidence(&arm, owner, calls, observed_values, record_observed));
+    }
     let test = arm.found.test.as_ref();
     let strict = arm.strict()?;
     let condition = arm.text(test);
@@ -1251,8 +1364,8 @@ pub(super) fn binds_above(source: &str, owner: &PythonOwner, line: usize, name: 
     let mut after = Vec::new();
     let Some((function, start)) =
         owner_function(&module.body, source, owner).and_then(|function| {
-            let (found, _) = find_arm(&function.body, line, &text, &mut after)?;
-            Some((function, start_of(found.test.as_ref())))
+            let arm = find_arm(&function.body, line, &text, &mut after)?;
+            Some((function, start_of(arm.found.test.as_ref())))
         })
     else {
         return true;

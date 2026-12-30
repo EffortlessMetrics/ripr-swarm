@@ -24,7 +24,9 @@
 //!   builtins the shape names are not rebound.
 //!
 //! On a changed line a call is a witness when the old and the new comparison
-//! give its length different results. An added condition has no old result:
+//! give its length different results. When the setup changes too, place
+//! the same call in each version before comparing the results (#22360).
+//! An added condition has no old result:
 //! the tests must then pass both the length at the bound and one for which
 //! the condition holds, because the bound alone may leave the new arm unrun.
 //! Unless the diff inserts the whole arm or function, the body may be old code,
@@ -172,9 +174,13 @@ fn integer(expr: &Expr) -> Option<usize> {
     }
 }
 
+mod added_flag;
+mod changed_input;
+pub(super) use added_flag::AddedFlag;
+
 /// An earlier condition over the same length that decides whether the changed
 /// one is reached.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Earlier {
     Compared(LengthTest),
     NonEmpty,
@@ -198,11 +204,11 @@ impl Earlier {
         }
     }
 
-    fn takes(&self, length: usize) -> bool {
+    fn takes(&self, length: usize) -> Option<bool> {
         match self {
-            Self::Compared(test) => test.holds(length) == Some(true),
-            Self::NonEmpty => length > 0,
-            Self::Empty => length == 0,
+            Self::Compared(test) => test.holds(length),
+            Self::NonEmpty => Some(length > 0),
+            Self::Empty => Some(length == 0),
         }
     }
 }
@@ -213,6 +219,12 @@ struct LengthGuard {
     new: LengthTest,
     old: Option<LengthTest>,
     parameter: String,
+    /// For a paired comparison only, a leading `ys = xs[n:]` drops up to n items.
+    suffix_start: Option<usize>,
+    /// A leading sorted copy also requires comparable items on this call.
+    sorts: bool,
+    /// The return selected by a false or true comparison in this version.
+    returns: Option<[super::super::doctest_eval::Value; 2]>,
     /// Each condition on the way to the changed one, and the result it must
     /// have for a call to get there.
     earlier: Vec<(Earlier, bool)>,
@@ -278,6 +290,7 @@ impl LengthGuard {
         old_line_text: Option<&str>,
         owner: &PythonOwner,
         source: &str,
+        paired: bool,
     ) -> Option<Self> {
         let new =
             LengthTest::read(&header_condition(line_text)?).filter(LengthTest::is_relational)?;
@@ -327,7 +340,13 @@ impl LengthGuard {
             .chain(&function.args.kwonlyargs)
             .map(|parameter| parameter.def.arg.as_str())
             .collect();
-        let parameter = if parameters.contains(&new.name.as_str()) {
+        let suffix = paired
+            .then(|| changed_input::suffix(function, condition, &new.name))
+            .flatten();
+        let mut sorts = false;
+        let parameter = if let Some((input, _)) = suffix {
+            parameters.contains(&input).then_some(input)?
+        } else if parameters.contains(&new.name.as_str()) {
             new.name.as_str()
         } else {
             let build = built_from(&function.body, &new.name)?;
@@ -335,6 +354,20 @@ impl LengthGuard {
                 || build.end > usize::from(condition.range().start())
             {
                 return None;
+            }
+            // A read such as `n = len(ys)` before `ys = list(xs)` fails
+            // even if both statements look like ordinary measurements.
+            if paired {
+                let start = usize::from(below_docstring(&function.body).first()?.range().start());
+                if mentions(source.get(start..build.end)?, &[&new.name]) != 1 {
+                    return None;
+                }
+                sorts = build.sorts
+                    && matches!(
+                        below_docstring(&function.body),
+                        [Stmt::Assign(_), Stmt::If(guard), ..]
+                            if guard.test.range() == condition.range()
+                    );
             }
             build.parameter
         };
@@ -360,13 +393,16 @@ impl LengthGuard {
         }
         let start = usize::from(condition.range().start());
         let fill = Fill::read(&function.body, parameter, start);
-        if !only_measured_before(
-            function,
-            source,
-            &names,
-            fill.as_ref(),
-            usize::from(condition.range().end()),
-        ) {
+        // A recognized suffix is itself the entire preceding body.
+        if suffix.is_none()
+            && !only_measured_before(
+                function,
+                source,
+                &names,
+                fill.as_ref(),
+                usize::from(condition.range().end()),
+            )
+        {
             return None;
         }
         let earlier = path
@@ -391,9 +427,16 @@ impl LengthGuard {
                     .iter()
                     .any(|method| module_bindings.may_assign_attribute(method))
         };
-        let reports = |value: &Expr| only_reports(value, &names, &reporter);
+        let reports = |value: &Expr| {
+            // For a changed producer the report itself must be reached and
+            // complete. A logger may require arguments or be replaced.
+            let known = |name: &str| reporter(name) && (!paired || name == "print");
+            let ready =
+                |name: &str| !paired || changed_input::assigned_before(function, value, name);
+            only_reports(value, &names, &known, &ready)
+        };
         // Below the condition the name may hold another value.
-        let reports_below = |value: &Expr| only_reports(value, &[], &reporter);
+        let reports_below = |value: &Expr| only_reports(value, &[], &reporter, &|_| true);
         let above_the_fill = below_docstring(&function.body).first().zip(fill.as_ref());
         let length_of_none = above_the_fill.and_then(|(first, fill)| {
             let above = source.get(usize::from(first.range().start())..fill.start)?;
@@ -417,9 +460,9 @@ impl LengthGuard {
                     )
             })
         });
-        let may_raise_first =
-            !only_plain_steps_before(&function.body, &names, fill.as_ref(), &reports, start)
-                || !builtin_ok("str");
+        let may_raise_first = suffix.is_none()
+            && (!only_plain_steps_before(&function.body, &names, fill.as_ref(), &reports, start)
+                || !builtin_ok("str"));
         let condition_start = condition.range().start();
         let mut arm = None;
         visit_statements(&function.body, &mut |stmt| {
@@ -442,6 +485,11 @@ impl LengthGuard {
         });
         Some(Self {
             parameter: parameter.to_string(),
+            suffix_start: suffix.map(|(_, start)| start),
+            sorts,
+            returns: paired
+                .then(|| changed_input::returns(function, condition))
+                .flatten(),
             new,
             old,
             earlier,
@@ -466,7 +514,8 @@ impl LengthGuard {
     fn reached(&self, length: usize) -> bool {
         self.earlier
             .iter()
-            .all(|(earlier, needed)| earlier.takes(length) == *needed)
+            // An unsupported comparison cannot establish either path.
+            .all(|(earlier, needed)| earlier.takes(length) == Some(*needed))
     }
 
     fn stays_out(&self, length: usize) -> bool {
@@ -701,15 +750,21 @@ fn gets_logger(body: &[Stmt], name: &str) -> bool {
 /// not raise in practice (`logging` catches a bad format itself). An argument
 /// whose own string conversion raises is not told apart. `reporter` tells
 /// whether a name is `print` or such a logger.
-fn only_reports(value: &Expr, names: &[&str], reporter: &impl Fn(&str) -> bool) -> bool {
-    fn plain(expr: &Expr, names: &[&str]) -> bool {
+fn only_reports(
+    value: &Expr,
+    names: &[&str],
+    reporter: &impl Fn(&str) -> bool,
+    ready: &impl Fn(&str) -> bool,
+) -> bool {
+    fn plain(expr: &Expr, names: &[&str], ready: &impl Fn(&str) -> bool) -> bool {
         match expr {
-            Expr::Constant(_) | Expr::Name(_) => true,
+            Expr::Constant(_) => true,
+            Expr::Name(name) => ready(name.id.as_str()),
             Expr::JoinedStr(text) => text.values.iter().all(|part| match part {
                 Expr::FormattedValue(field) => {
-                    field.format_spec.is_none() && plain(&field.value, names)
+                    field.format_spec.is_none() && plain(&field.value, names, ready)
                 }
-                part => plain(part, names),
+                part => plain(part, names, ready),
             }),
             _ => measured_name(expr).is_some_and(|name| names.contains(&name)),
         }
@@ -726,7 +781,12 @@ fn only_reports(value: &Expr, names: &[&str], reporter: &impl Fn(&str) -> bool) 
         }
         _ => false,
     };
-    reports && call.keywords.is_empty() && call.args.iter().all(|argument| plain(argument, names))
+    reports
+        && call.keywords.is_empty()
+        && call
+            .args
+            .iter()
+            .all(|argument| plain(argument, names, ready))
 }
 
 /// A constant or an empty display.
@@ -791,7 +851,12 @@ fn is_plain_copy(value: &Expr, names: &[&str]) -> bool {
                 && generator.ifs.is_empty()
                 && !generator.is_async
                 && match copy.elt.as_ref() {
-                    Expr::Call(call) => only_argument(call, &["str"]) && is_item(&call.args[0]),
+                    // In `[str(str) for str in xs]` the item replaces the builtin.
+                    Expr::Call(call) => {
+                        item.id.as_str() != "str"
+                            && only_argument(call, &["str"])
+                            && is_item(&call.args[0])
+                    }
                     elt => is_item(elt),
                 }
         }
@@ -932,6 +997,7 @@ pub(super) fn can_leave(body: &[Stmt]) -> bool {
 struct Build<'a> {
     parameter: &'a str,
     end: usize,
+    sorts: bool,
 }
 
 fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
@@ -956,6 +1022,7 @@ fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
                     Some(Build {
                         parameter: iterable.id.as_str(),
                         end,
+                        sorts: false,
                     })
                 }
                 _ => None,
@@ -969,6 +1036,7 @@ fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
                 Some(Build {
                     parameter: argument.id.as_str(),
                     end,
+                    sorts: function.id.as_str() == "sorted",
                 })
             }
             _ => None,
@@ -1194,17 +1262,17 @@ fn passes_none(row: &CallRow, parameter: &str) -> bool {
 /// The length each call gives the parameter: a list or tuple display's item
 /// count, a plain string literal's character count, or for `None`, passed or
 /// the default, the length the owner fills in.
-fn row_length(row: &CallRow, guard: &LengthGuard) -> Option<usize> {
+fn row_length(row: &CallRow, parameter: &str, length_of_none: Option<usize>) -> Option<usize> {
     if row.text.contains(super::PARAMETRIZE_ROW_MARKER) {
         return None;
     }
-    if let Some(length) = row.lengths.get(&guard.parameter) {
+    if let Some(length) = row.lengths.get(parameter) {
         return Some(*length);
     }
-    if passes_none(row, &guard.parameter) {
-        return guard.length_of_none;
+    if passes_none(row, parameter) {
+        return length_of_none;
     }
-    let text = python_string_literal_value(&row.bindings.get(&guard.parameter)?.value)?;
+    let text = python_string_literal_value(&row.bindings.get(parameter)?.value)?;
     (!text.contains(['\\', '\r'])).then(|| text.chars().count())
 }
 
@@ -1217,12 +1285,30 @@ pub(super) fn evidence(
     source: &str,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    added: AddedCode,
+    added: AddedCode<'_>,
 ) -> Option<PythonBoundaryEvidence> {
     if !line_text.contains("len") {
         return None;
     }
-    let mut guard = LengthGuard::read(line_text, old_line_text, owner, source)?;
+    let previous = added
+        .previous_length
+        .filter(|_| !added.all_new && added.wrapped.is_none());
+    let guard = LengthGuard::read(line_text, old_line_text, owner, source, previous.is_some());
+    if let Some(previous) = previous
+        && let Some(read) = changed_input::evidence(
+            (old_line_text, line_text),
+            previous,
+            (owner, source),
+            guard.as_ref(),
+            related_candidates,
+            focus,
+        )
+    {
+        return Some(read);
+    }
+    // A suffix may only be consumed by the comparison above. An
+    // unrelated edit elsewhere cannot enable it on an unchanged setup.
+    let mut guard = guard.filter(|g| g.suffix_start.is_none())?;
     let module = super::super::module_parse::parse_module_shared(&owner.file, source).ok();
     let entering = added
         .arm
@@ -1237,7 +1323,7 @@ pub(super) fn evidence(
         .iter()
         .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
         .map(|row| {
-            let length = row_length(row, &guard).filter(|_| {
+            let length = row_length(row, &guard.parameter, guard.length_of_none).filter(|_| {
                 !(guard.may_raise_first && expects_an_exception(row, related_candidates))
             });
             (row, length)
@@ -1265,7 +1351,7 @@ pub(super) fn evidence(
                 candidate_call_rows(owner, &constants, candidate, method_call, skip, false);
             guard.settled_unread |= raises && gaps && unread;
             for row in &rows {
-                match row_length(row, &guard) {
+                match row_length(row, &guard.parameter, guard.length_of_none) {
                     Some(length) if empty.contains(&row.line) => guard.settled.push(length),
                     // The value filled in may raise above the condition.
                     Some(length)
