@@ -376,3 +376,68 @@ fn an_export_that_does_not_use_the_class_is_not_the_component() -> Result<(), St
     assert_no_path_and_no_alias_advice(&report, "mocked wrapper module");
     Ok(())
 }
+
+/// The other module imports the class, or what is built from it, by a public
+/// name that is not the declared one.
+#[test]
+fn a_component_exported_under_another_name_relates_through_another_module() -> Result<(), String> {
+    let private = GREETING.replace("export class", "class");
+    for (case, added) in [
+        ("the class", "export { Greeting as Hello }\n"),
+        (
+            "a wrapper",
+            "const Fast = memo(Greeting)\nexport { Fast as Hello }\n",
+        ),
+    ] {
+        let report = rendered(
+            &private,
+            added,
+            &[(
+                "src/Page.tsx",
+                "import { Hello } from './Greeting'\nexport function Page() { return <Hello /> }\n",
+            )],
+            "import { Page } from '../src/Page'",
+            "<Page />",
+        )?;
+        assert_unknown_through(&report, "`Page`", case);
+    }
+    // `Hello` is another component of the same module.
+    let report = rendered(
+        GREETING,
+        "const Other = () => null\nexport { Other as Hello }\n",
+        &[(
+            "src/Page.tsx",
+            "import { Hello } from './Greeting'\nexport function Page() { return <Hello /> }\n",
+        )],
+        "import { Page } from '../src/Page'",
+        "<Page />",
+    )?;
+    assert_no_path_and_no_alias_advice(&report, "another component under the name");
+    Ok(())
+}
+
+#[test]
+fn a_test_that_replaces_the_changed_method_does_not_reach_it() -> Result<(), String> {
+    for (case, line) in [
+        (
+            "spy",
+            "vi.spyOn(Greeting.prototype, 'render').mockImplementation(() => null)",
+        ),
+        ("assignment", "Greeting.prototype.render = () => null"),
+    ] {
+        let test = TEST.replace(
+            "  const { container }",
+            &format!("  {line}\n  const {{ container }}"),
+        );
+        let report = edited(GREETING, &test, "title=\"greeting\"", "title=\"hello\"")?;
+        assert_no_path_and_no_alias_advice(&report, case);
+    }
+    // A spy that only listens leaves the real method running.
+    let test = TEST.replace(
+        "  const { container }",
+        "  vi.spyOn(Greeting.prototype, 'render')\n  const { container }",
+    );
+    let report = edited(GREETING, &test, "title=\"greeting\"", "title=\"hello\"")?;
+    assert_unknown_through_the_render(&report, "render");
+    Ok(())
+}

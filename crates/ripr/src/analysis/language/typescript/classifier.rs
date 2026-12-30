@@ -5508,10 +5508,8 @@ fn ts_unasserted_field_omission(
         return None;
     };
     let index = change.target.index?;
-    let omits = |arguments: &Vec<String>| match arguments.get(index).map(|text| text.trim()) {
-        None => !arguments.iter().any(|text| text.trim().starts_with("...")),
-        Some("undefined" | "{}") => true,
-        Some(_) => false,
+    let omits = |arguments: &Vec<String>| {
+        super::omitted_field::call_omits_field(owner, arguments, index, field)
     };
     candidates
         .iter()
@@ -5522,7 +5520,7 @@ fn ts_unasserted_field_omission(
                 && ts_owner_call_names(candidate, owner, alias_map, workspace_root)
                     .iter()
                     .any(|name| {
-                        owner_call_arguments(test.execution_body(), name, &[])
+                        owner_call_arguments_in_code(test.execution_body(), name)
                             .iter()
                             .any(omits)
                     })
@@ -9825,11 +9823,36 @@ pub(crate) fn owner_call_arguments(
     owner_name: &str,
     owner_receivers: &[String],
 ) -> Vec<Vec<String>> {
+    owner_call_arguments_where(observed, owner_name, owner_receivers, |_| true)
+}
+
+/// [`owner_call_arguments`] of the bare calls in `body`, without those that a
+/// comment or a string only quotes. The arguments are the original text.
+fn owner_call_arguments_in_code(body: &str, owner_name: &str) -> Vec<Vec<String>> {
+    let code = ts_mask_keeping_byte_offsets(body);
+    if code.len() != body.len() {
+        return Vec::new();
+    }
+    owner_call_arguments_where(body, owner_name, &[], |at| {
+        code.get(at..)
+            .is_some_and(|rest| rest.starts_with(owner_name))
+    })
+}
+
+fn owner_call_arguments_where(
+    observed: &str,
+    owner_name: &str,
+    owner_receivers: &[String],
+    counts_at: impl Fn(usize) -> bool,
+) -> Vec<Vec<String>> {
     let mut calls = Vec::new();
     if owner_name.is_empty() {
         return calls;
     }
     for (idx, _) in observed.match_indices(owner_name) {
+        if !counts_at(idx) {
+            continue;
+        }
         // Skip matches embedded in a longer identifier (`otherShippingFee`):
         // the match must start at a real owner call.
         let Some(before) = observed.get(..idx) else {

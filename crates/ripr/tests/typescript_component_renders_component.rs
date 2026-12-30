@@ -144,10 +144,45 @@ import Svg from './Svg'
 const Facebook = memo((props: { title?: string }) => <Svg {...props} />)
 export default Facebook
 ";
+    let member_memo = memo
+        .replace("import { memo }", "import React")
+        .replace("= memo(", "= React.memo(");
+    let forward_ref = "import * as React from 'react'
+import Svg from './Svg'
+
+export default React.forwardRef((props: { title?: string }, ref) => <Svg {...props} />)
+";
     for (case, facebook) in [
         ("direct", FACEBOOK),
         ("nested element", nested.as_str()),
         ("inside memo", memo),
+        ("inside React.memo", member_memo.as_str()),
+        ("inside a default-exported React.forwardRef", forward_ref),
+    ] {
+        assert_unknown_through_the_parent(&edited(facebook, TEST)?, case);
+    }
+    Ok(())
+}
+
+const CLASS_PARENT: &str = "import React from 'react'
+import Svg from './Svg'
+
+export default class Facebook extends React.Component<{ title?: string }> {
+  render() {
+    return <Svg {...this.props} />
+  }
+}
+";
+
+#[test]
+fn a_component_rendered_by_a_class_component_relates() -> Result<(), String> {
+    let helper = CLASS_PARENT.replace("  render() {", "  image() {").replace(
+        "  }\n}\n",
+        "  }\n\n  render() {\n    return <div>{this.image()}</div>\n  }\n}\n",
+    );
+    for (case, facebook) in [
+        ("in render", CLASS_PARENT),
+        ("in a method render calls", helper.as_str()),
     ] {
         assert_unknown_through_the_parent(&edited(facebook, TEST)?, case);
     }
@@ -163,11 +198,22 @@ fn a_component_that_is_not_rendered_there_keeps_no_static_path() -> Result<(), S
     );
     let intrinsic = FACEBOOK.replace("<Svg {...props} />", "<svg />");
     let mocked = TEST.replace("it('names", "vi.mock('../src/Svg')\n\nit('names");
+    let not_react = CLASS_PARENT.replace("from 'react'", "from './base'");
+    let unused_method = CLASS_PARENT.replace(
+        "  render() {",
+        "  render() {\n    return <p />\n  }\n\n  image() {",
+    );
     for (case, facebook, test) in [
         ("another module's Svg", other.as_str(), TEST),
         ("a parameter named Svg", shadowed.as_str(), TEST),
         ("an intrinsic element", intrinsic.as_str(), TEST),
         ("the child is mocked", FACEBOOK, mocked.as_str()),
+        (
+            "a class whose base is not React's",
+            not_react.as_str(),
+            TEST,
+        ),
+        ("a method render does not use", unused_method.as_str(), TEST),
     ] {
         let report = edited(facebook, test)?;
         assert_eq!(

@@ -32,10 +32,10 @@
 use super::module_entries::{References, export_entry};
 use super::*;
 use oxc_ast::ast::{
-    BindingPattern, Class, Declaration, ExportDefaultDeclarationKind, Expression, Program,
-    Statement,
+    BindingPattern, CallExpression, Class, ClassElement, Declaration, ExportDefaultDeclarationKind,
+    Expression, Program, Statement, StaticMemberExpression,
 };
-use oxc_ast_visit::Visit;
+use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -369,6 +369,121 @@ fn component_class_exports<'a>(
     }
     exports.retain(|class, _| components.contains(class.as_str()));
     (components, exports)
+}
+
+/// A top-level class component and what rendering it renders.
+pub(super) struct RenderingClass<'a> {
+    pub(super) name: &'a str,
+    /// The export its own declaration makes: its name, or `default`.
+    pub(super) exported_as: Option<&'a str>,
+    /// Names rendered as an element by `render`, or by a member that `render`
+    /// uses through `this`.
+    pub(super) rendered: BTreeSet<&'a str>,
+}
+
+pub(super) fn rendering_classes<'a>(
+    statements: &'a [Statement<'a>],
+    imports: &[TypeScriptImport],
+) -> Vec<RenderingClass<'a>> {
+    statements
+        .iter()
+        .filter_map(|statement| {
+            let (class, default) = match statement {
+                Statement::ClassDeclaration(class) => (class, None),
+                Statement::ExportNamedDeclaration(export) => match &export.declaration {
+                    Some(Declaration::ClassDeclaration(class)) => (class, Some(false)),
+                    _ => return None,
+                },
+                Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                    ExportDefaultDeclarationKind::ClassDeclaration(class) => (class, Some(true)),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let name = component_name(class, imports)?;
+            let rendered = rendered_by(class);
+            (!rendered.is_empty()).then(|| RenderingClass {
+                name,
+                exported_as: default.map(|default| if default { "default" } else { name }),
+                rendered,
+            })
+        })
+        .collect()
+}
+
+/// What one member of a class renders, and the members it uses on `this`.
+#[derive(Default)]
+struct MemberCode<'a> {
+    names: References<'a>,
+    own_members: BTreeSet<&'a str>,
+}
+
+impl<'a> Visit<'a> for MemberCode<'a> {
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        if matches!(member.object, Expression::ThisExpression(_)) {
+            self.own_members.insert(member.property.name.as_str());
+        }
+        walk::walk_static_member_expression(self, member);
+    }
+}
+
+fn rendered_by<'a>(class: &'a Class<'a>) -> BTreeSet<&'a str> {
+    let members: Vec<(std::borrow::Cow<'a, str>, MemberCode<'a>)> = class
+        .body
+        .body
+        .iter()
+        .filter(|element| !element.r#static())
+        .filter_map(|element| {
+            let name = match element {
+                ClassElement::MethodDefinition(method) => method.key.static_name(),
+                ClassElement::PropertyDefinition(property) => property.key.static_name(),
+                _ => None,
+            }?;
+            let mut code = MemberCode::default();
+            code.visit_class_element(element);
+            code.names.visit_class_element(element);
+            Some((name, code))
+        })
+        .collect();
+    let mut used: BTreeSet<&str> = BTreeSet::from(["render"]);
+    let mut rendered = BTreeSet::new();
+    let mut open = vec!["render"];
+    while let Some(member) = open.pop() {
+        for (_, code) in members.iter().filter(|(name, _)| name.as_ref() == member) {
+            rendered.extend(code.names.unbound_rendered());
+            open.extend(
+                code.own_members
+                    .iter()
+                    .copied()
+                    .filter(|next| used.insert(*next)),
+            );
+        }
+    }
+    rendered
+}
+
+/// Whether `call` is React's `memo` or `forwardRef`, imported by name or read
+/// off the imported module (`React.memo`): what it builds is a component.
+pub(super) fn is_react_wrapper(call: &CallExpression<'_>, imports: &[TypeScriptImport]) -> bool {
+    const WRAPPERS: &[&str] = &["forwardRef", "memo"];
+    let from_react = |local: &str| {
+        imports.iter().find(|import| {
+            import.local == local && COMPONENT_MODULES.contains(&import.source.as_str())
+        })
+    };
+    match &call.callee {
+        Expression::Identifier(callee) => from_react(callee.name.as_str())
+            .and_then(|import| import.imported.as_deref())
+            .is_some_and(|name| WRAPPERS.contains(&name)),
+        Expression::StaticMemberExpression(member) => {
+            WRAPPERS.contains(&member.property.name.as_str())
+                && matches!(&member.object, Expression::Identifier(module)
+                if from_react(module.name.as_str()).is_some_and(|import| {
+                    import.namespace || import.imported.as_deref() == Some("default")
+                }))
+        }
+        _ => false,
+    }
 }
 
 /// The class's name when it extends an imported React component base.

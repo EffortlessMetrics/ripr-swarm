@@ -421,6 +421,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
         collect_statement(
             statement,
             source,
+            imports,
             &mut nodes,
             &mut exports,
             &mut module_values,
@@ -565,6 +566,20 @@ pub(crate) fn module_entries_and_outbound<'a>(
             reassigned.contains(name)
         })
     };
+    // A class component renders what its `render` returns (#20984). Its node
+    // joins the graph only now: the class rules above read `nodes` as names
+    // that are no class.
+    for component in component_class_entries::rendering_classes(statements, imports) {
+        if reassigned.contains(component.name) || nodes.contains_key(component.name) {
+            continue;
+        }
+        let node = nodes.entry(component.name).or_default();
+        node.references.extend(&component.rendered);
+        node.rendered.extend(&component.rendered);
+        if let Some(exported) = component.exported_as {
+            record_export(&mut exports, component.name, exported);
+        }
+    }
     // Imported bindings a node may bare-call: named, value, bound once, and
     // not also a top-level declaration of this module.
     let bindings: BTreeMap<&str, &TypeScriptImport> = imports
@@ -1054,6 +1069,7 @@ fn outbound_value_reads<'a>(
 fn collect_statement<'a>(
     statement: &'a Statement<'a>,
     source: &'a str,
+    imports: &[TypeScriptImport],
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
     exports: &mut BTreeMap<String, BTreeSet<TypeScriptModuleEntry>>,
     values: &mut ModuleValues<'a>,
@@ -1064,7 +1080,7 @@ fn collect_statement<'a>(
             collect_function(func, source, nodes);
         }
         Statement::VariableDeclaration(decl) => {
-            collect_variables(decl, source, nodes, values);
+            collect_variables(decl, source, imports, nodes, values);
         }
         // A module-private class is reached through the exported entries
         // that construct it (#15928); an exported class's own members are
@@ -1083,7 +1099,7 @@ fn collect_statement<'a>(
                     }
                 }
                 Some(Declaration::VariableDeclaration(decl)) => {
-                    for name in collect_variables(decl, source, nodes, values) {
+                    for name in collect_variables(decl, source, imports, nodes, values) {
                         record_export(exports, name, name);
                     }
                     if decl.kind == oxc_ast::ast::VariableDeclarationKind::Const {
@@ -1150,6 +1166,13 @@ fn collect_statement<'a>(
             }
             ExportDefaultDeclarationKind::Identifier(ident) => {
                 record_export(exports, ident.name.as_str(), "default");
+            }
+            // `export default memo(() => <Svg />)`
+            ExportDefaultDeclarationKind::CallExpression(call)
+                if component_class_entries::is_react_wrapper(call, imports) =>
+            {
+                add_call_references(call, "default", nodes);
+                record_export(exports, "default", "default");
             }
             ExportDefaultDeclarationKind::ClassDeclaration(class) => {
                 values
@@ -1500,6 +1523,7 @@ fn is_primitive_literal(init: &Expression<'_>) -> bool {
 fn collect_variables<'a>(
     decl: &'a VariableDeclaration<'a>,
     source: &'a str,
+    imports: &[TypeScriptImport],
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
     values: &mut ModuleValues<'a>,
 ) -> Vec<&'a str> {
@@ -1535,6 +1559,12 @@ fn collect_variables<'a>(
             }
             Expression::CallExpression(call) => {
                 let Expression::Identifier(callee) = unwrap_type_wrappers(&call.callee) else {
+                    // `React.memo(...)` builds a component like `memo(...)`.
+                    if component_class_entries::is_react_wrapper(call, imports) {
+                        add_call_references(call, name, nodes);
+                        names.push(name);
+                        continue;
+                    }
                     add_value(values);
                     if is_const && let Some(value) = built_value(call, name, source) {
                         values.built.insert(name, value);
@@ -1566,16 +1596,7 @@ fn collect_variables<'a>(
                 }
                 // The callee and every argument (callbacks included) are
                 // closure references of the built value (#13592).
-                let mut references = References::default();
-                references.visit_expression(init);
-                let References {
-                    referenced,
-                    bound,
-                    rendered,
-                } = references;
-                let node = nodes.entry(name).or_default();
-                push_unbound(&mut node.rendered, rendered, &bound);
-                push_unbound(&mut node.references, referenced, &bound);
+                add_call_references(call, name, nodes);
                 names.push(name);
             }
             // A non-function `const` value (regex, string, object, array,
@@ -1585,6 +1606,25 @@ fn collect_variables<'a>(
         }
     }
     names
+}
+
+/// The names a call that builds a component or another value uses, callee and
+/// arguments, as closure references of the value `name`.
+fn add_call_references<'a>(
+    call: &oxc_ast::ast::CallExpression<'a>,
+    name: &'a str,
+    nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
+) {
+    let mut references = References::default();
+    references.visit_call_expression(call);
+    let References {
+        referenced,
+        bound,
+        rendered,
+    } = references;
+    let node = nodes.entry(name).or_default();
+    push_unbound(&mut node.rendered, rendered, &bound);
+    push_unbound(&mut node.references, referenced, &bound);
 }
 
 /// An exported `const` object literal whose function-valued properties may be
@@ -1658,6 +1698,14 @@ pub(super) struct References<'a> {
 }
 
 impl<'a> References<'a> {
+    /// The names the code renders as an element and does not bind itself.
+    pub(super) fn unbound_rendered(&self) -> impl Iterator<Item = &'a str> {
+        self.rendered
+            .iter()
+            .copied()
+            .filter(|name| !self.bound.contains(name))
+    }
+
     /// The names the code reads and does not bind itself.
     pub(super) fn unbound(self) -> BTreeSet<&'a str> {
         let Self {

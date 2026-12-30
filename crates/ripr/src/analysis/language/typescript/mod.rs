@@ -385,6 +385,7 @@ mod issue7813_alias_member_tests;
 #[cfg(test)]
 #[path = "tests/issue7815_typeof_mixed_tests.rs"]
 mod issue7815_typeof_mixed_tests;
+mod omitted_field;
 mod private_rename;
 mod registration_tables;
 mod result_reach;

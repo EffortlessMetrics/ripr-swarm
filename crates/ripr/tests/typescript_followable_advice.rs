@@ -130,6 +130,62 @@ it('uppercases by default', () => {{
     Ok(())
 }
 
+/// The advice for the changed `upper` default when the test calls the hook as
+/// `call`, with `before` as the line above.
+fn label_advice(source: &str, before: &str, call: &str) -> Result<String, String> {
+    let test = format!(
+        "{HEAD}import {{ useLabel }} from '../src/hook'
+
+it('uppercases', () => {{
+  {before}
+  const {{ result }} = renderHook(() => {call})
+  expect(result.current).toBe('A')
+}})
+"
+    );
+    advice(source, &test, "upper = true", "upper = false")
+}
+
+#[test]
+fn an_options_object_without_the_field_omits_it() -> Result<(), String> {
+    let source = LABEL.replace("{ upper?: boolean }", "{ upper?: boolean; trim?: boolean }");
+    for call in [
+        "useLabel('a', { trim: true })",
+        "useLabel('a', { upper: undefined })",
+        "useLabel('a', undefined)",
+    ] {
+        let text = label_advice(&source, "", call)?;
+        assert!(
+            text.contains("A related test calls `useLabel` without `upper`"),
+            "{call}: {text}"
+        );
+    }
+    Ok(())
+}
+
+/// Nothing here shows a call that lets the changed default apply.
+#[test]
+fn a_call_that_may_supply_the_field_does_not_omit_it() -> Result<(), String> {
+    let supplied = LABEL.replace("= {}): string", "= { upper: true }): string");
+    let all = "useLabel('a', { upper: true })";
+    for (case, source, before, call) in [
+        (
+            "the parameter default",
+            supplied.as_str(),
+            "",
+            "useLabel('a')",
+        ),
+        ("a spread", LABEL, "", "useLabel('a', { ...options })"),
+        ("a variable", LABEL, "", "useLabel('a', options)"),
+        ("a comment", LABEL, "// useLabel('a') uses the default", all),
+        ("a string", LABEL, "const text = \"useLabel('a')\"", all),
+    ] {
+        let text = label_advice(source, before, call)?;
+        assert!(!text.contains("without `upper`"), "{case}: {text}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_field_every_call_supplies_is_still_asked_for() -> Result<(), String> {
     let test = format!(

@@ -658,13 +658,23 @@ impl ReExportIndex {
                 if normalized_module_path(file) == target_module {
                     continue;
                 }
-                let Some(visited) = self.import_binding_reaches(
-                    file,
-                    &call.import,
-                    &frame.stand_in,
-                    alias_map,
-                    workspace_root,
-                ) else {
+                let reach = |target: &TypeScriptOwner| {
+                    self.import_binding_reaches(
+                        file,
+                        &call.import,
+                        target,
+                        alias_map,
+                        workspace_root,
+                    )
+                };
+                // A component stand-in has its public name, and an import
+                // resolves to the declaration (`export { Greeting as Hello }`).
+                let Some(visited) = reach(&frame.stand_in).or_else(|| {
+                    let declared = component
+                        .then(|| self.declaration_behind(&frame.stand_in))
+                        .flatten()?;
+                    reach(&declared)
+                }) else {
                     continue;
                 };
                 for exported in &call.entries {
@@ -771,6 +781,26 @@ impl ReExportIndex {
     ) -> bool {
         self.import_binding_reaches(importer, import, target, alias_map, workspace_root)
             .is_some()
+    }
+
+    /// `export`, named as its module exports it, under the name its module
+    /// declares it by; `None` when another module declares it.
+    fn declaration_behind(&self, export: &TypeScriptOwner) -> Option<TypeScriptOwner> {
+        let module = normalized_module_path(&export.file);
+        let public = if export.exported_as_default {
+            "default"
+        } else {
+            export.name.as_str()
+        };
+        let ExportResolution::Found(found, name) =
+            self.resolve_export(&module, public, 0, &mut Vec::new(), &|_| false)
+        else {
+            return None;
+        };
+        (found == module).then(|| TypeScriptOwner {
+            name,
+            ..export.clone()
+        })
     }
 
     /// The modules `import`, written in `importer`, resolves through when it
@@ -4411,22 +4441,21 @@ fn reaching_module_entry_positions(
     // runs the replacement and not the class code (#9942): a spy that fabricates
     // the value, an assignment on an instance or the prototype, or a
     // `defineProperty`. A bare call-through spy still runs the real method.
-    let replaced = owner
-        .module_entries
-        .iter()
-        .any(|entry| entry.class_member.is_some())
-        && std::iter::once(owner.name.as_str())
-            .chain(
-                owner
-                    .module_entries
-                    .iter()
-                    .filter(|entry| entry.class_member.is_some())
-                    .map(|entry| entry.name.as_str()),
-            )
-            .any(|name| {
-                test_spies_owner_with_fabrication_for_owner(test, name, false)
-                    || super::method_replacement_guard::class_entry_replaced_in_test(test, name)
-            });
+    let replaced = owner.module_entries.iter().any(|entry| {
+        // React runs a rendered component's methods (#20703).
+        entry.class_member.is_some() || entry.instance_kind == TypeScriptInstanceKind::Component
+    }) && std::iter::once(owner.name.as_str())
+        .chain(
+            owner
+                .module_entries
+                .iter()
+                .filter(|entry| entry.class_member.is_some())
+                .map(|entry| entry.name.as_str()),
+        )
+        .any(|name| {
+            test_spies_owner_with_fabrication_for_owner(test, name, false)
+                || super::method_replacement_guard::class_entry_replaced_in_test(test, name)
+        });
     if replaced {
         return Vec::new();
     }

@@ -139,6 +139,40 @@ fn a_mounted_component_gets_advice_that_can_be_followed() -> Result<(), String> 
     Ok(())
 }
 
+/// `defineComponent` under another local name, or read off the module object.
+#[test]
+fn a_component_built_through_an_alias_gets_the_same_advice() -> Result<(), String> {
+    for (case, import, callee) in [
+        (
+            "renamed import",
+            "import { defineComponent as define, h } from 'vue'",
+            "define(",
+        ),
+        (
+            "module object",
+            "import * as Vue from 'vue'\nimport { h } from 'vue'",
+            "Vue.defineComponent(",
+        ),
+    ] {
+        let source = BADGE
+            .replace("defineComponent(", callee)
+            .replace("import { defineComponent, h } from 'vue'", import);
+        let report = report(
+            &[("test/Badge.test.ts", TEST)],
+            &source,
+            "count <= 0",
+            "count < 0",
+        )?;
+        let finding = &report["findings"][0];
+        assert_eq!(
+            finding["classification"], "weakly_exposed",
+            "{case}: {finding}"
+        );
+        assert_mount_advice(finding);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_component_imported_through_a_barrel_relates_like_a_direct_import() -> Result<(), String> {
     let test = TEST.replace("'../src/Badge'", "'../src'");
