@@ -7820,6 +7820,13 @@ keys); do not take the next number.
   optional-chain and static calls; the
   honesty corpus case `typescript_vitest_unused_method_default` rejects
   promotion independently.
+  A one-line arrow bound to a name (`export const wait = (s, ms = 500) =>
+  s + ms;`) is read the same way (#22131): its recorded source is the arrow
+  alone, so the text before and after it on the file line (`export const
+  wait = `, the `;`) must be the same on both versions and is cut from the old
+  line before the parameters are compared.
+  `a_one_line_arrow_default_every_call_fills_is_not_exposed` pins it with an
+  omitting control.
 - #14817: the converse of #15393. When the edit changes only one default
   parameter value of the owner and every call of every direct, imported, aliased
   or barrel-followed related test omits that argument (no argument reaches its
