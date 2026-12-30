@@ -132,6 +132,13 @@ pub(crate) trait AnalysisProgressSink {
         None
     }
 
+    /// When true, [`ProgressRun::complete`] hands terminal boundaries to an
+    /// outer owner (the CLI) instead of emitting [`AnalysisProgressStage::Completed`]
+    /// immediately (#21570).
+    fn defers_terminal_completion_to_outer_owner(&self) -> bool {
+        false
+    }
+
     /// Records when the in-app check pipeline finished so the CLI can attribute
     /// `finalizing` wall time after rendering (#21570).
     fn note_app_pipeline_finished_for_deferred_cli(
@@ -472,7 +479,8 @@ pub(crate) fn repo_inventory_with_progress<T, R>(
     inventory: impl FnOnce() -> Result<T, String>,
     assemble: impl FnOnce(T) -> Result<R, String>,
 ) -> Result<R, String> {
-    let mut run = if sink.is_some() {
+    let defer_terminal = sink.is_some_and(|sink| sink.defers_terminal_completion_to_outer_owner());
+    let mut run = if defer_terminal {
         ProgressRun::new_deferring_terminal_to_cli(sink, AnalysisProgressScope::Repo)
     } else {
         ProgressRun::new(sink, AnalysisProgressScope::Repo)

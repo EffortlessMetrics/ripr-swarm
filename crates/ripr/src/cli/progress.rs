@@ -915,6 +915,10 @@ impl CliProgressSink {
 }
 
 impl AnalysisProgressSink for CliProgressSink {
+    fn defers_terminal_completion_to_outer_owner(&self) -> bool {
+        true
+    }
+
     fn note_app_pipeline_finished_for_deferred_cli(
         &self,
         app_finished_ms: u64,
