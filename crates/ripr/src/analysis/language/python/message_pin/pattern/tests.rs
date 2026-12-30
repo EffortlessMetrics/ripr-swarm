@@ -68,6 +68,24 @@ fn a_pattern_is_found_where_re_search_finds_it() {
     }
 }
 
+/// Python finds `\d` in `٣` and not in `²`; neither answer is given here.
+#[test]
+fn a_character_only_python_can_class_leaves_the_pattern_open() {
+    for (pattern, message) in [
+        (r"power \d", "power ²"),
+        (r"power \d", "power ½"),
+        (r"power \d", "power ٣"),
+        (r"power [^\d]", "power ²"),
+        (r"power [\d.]", "power ²"),
+        (r"a\wb", "a\u{345}b"),
+    ] {
+        assert_eq!(found(pattern, message), Some(false), "{pattern}: {message}");
+        assert_eq!(may(pattern, message), Some(true), "{pattern}: {message}");
+    }
+    assert_eq!(found(r"power [\d²]", "power ²"), Some(true));
+    assert_eq!(found(r"na\wve", "naïve"), Some(true));
+}
+
 #[test]
 fn other_syntax_is_not_read() {
     for pattern in [

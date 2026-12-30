@@ -25,17 +25,31 @@ enum Class {
 }
 
 impl Class {
-    fn holds(&self, ch: char) -> bool {
-        match self {
+    /// Whether the class holds `ch`, or `None` where only Python's own
+    /// character tables tell: `\d` holds decimal digits of every script but not
+    /// `²` or `½`, and `\w` no combining marks.
+    fn holds(&self, ch: char) -> Option<bool> {
+        Some(match self {
             Self::Char(expected) => *expected == ch,
             Self::Any => ch != '\n',
-            Self::Digit => ch.is_ascii_digit() || (!ch.is_ascii() && ch.is_numeric()),
+            Self::Digit if !ch.is_ascii() && ch.is_numeric() => return None,
+            Self::Digit => ch.is_ascii_digit(),
+            Self::Word if ch >= '\u{300}' && ch.is_alphabetic() => return None,
             Self::Word => ch.is_alphanumeric() || ch == '_',
             Self::Space => ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch),
             Self::Range(first, last) => (*first..=*last).contains(&ch),
-            Self::Not(class) => !class.holds(ch),
-            Self::OneOf(classes) => classes.iter().any(|class| class.holds(ch)),
-        }
+            Self::Not(class) => !class.holds(ch)?,
+            Self::OneOf(classes) => {
+                let answers = || classes.iter().map(|class| class.holds(ch));
+                if answers().any(|answer| answer == Some(true)) {
+                    true
+                } else if answers().any(|answer| answer.is_none()) {
+                    return None;
+                } else {
+                    false
+                }
+            }
+        })
     }
 }
 
@@ -163,7 +177,7 @@ impl Pattern {
                     pending.push((at, read + 1, touched));
                     pending.push((at + 1, read, touched));
                 }
-            } else if class.holds(actual) {
+            } else if class.holds(actual).unwrap_or(loose) {
                 pending.push((at + 1, after, true));
             }
         }
