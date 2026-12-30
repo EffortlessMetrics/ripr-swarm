@@ -96,8 +96,8 @@ fn history_sync_landing_composition_controls_pass() -> Result<(), String> {
 #[cfg(unix)]
 #[test]
 fn mechanical_relocation_result_controls_pass() -> Result<(), String> {
-    // #15217: the verified-relocation evidence rules of the Result block.
-    run_python_control("test_relocation_scope.py", "-q", "Ran 7 tests in")
+    // H inventory admission (#19956) and verified-relocation Result rules (#15217).
+    run_python_control("test_relocation_scope.py", "-q", "Ran 9 tests in")
 }
 
 #[test]

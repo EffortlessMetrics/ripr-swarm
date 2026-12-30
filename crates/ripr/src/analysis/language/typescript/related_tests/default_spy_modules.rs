@@ -168,6 +168,19 @@ impl ReExportIndex {
     }
 }
 
+/// Vitest can load configuration from the package root or a repository
+/// ancestor. An unresolved repository boundary cannot rule out setup code.
+pub(in super::super) fn default_runner_for_root(root: &Path) -> bool {
+    super::super::committed_snapshot::directories_above_root(
+        root,
+        crate::analysis::committed_source::SNAPSHOT_PARENT_LIMIT,
+    )
+    .is_some_and(|parents| {
+        default_runner_directory(root, root)
+            && parents.iter().all(|dir| default_runner_directory(dir, dir))
+    })
+}
+
 /// A runner can replace both module names with a single object. A config
 /// module can install custom resolvers or plugins without naming an alias.
 /// `workspace_root` scopes the committed-input read of `package.json`; a

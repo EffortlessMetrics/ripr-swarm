@@ -56,6 +56,9 @@ mod bolero;
 mod bolero_tests;
 pub(crate) mod member_crates;
 mod model;
+mod package_scope;
+pub(crate) use package_scope::PackageScope;
+pub(in crate::analysis) use package_scope::is_standard_macro;
 mod parameterized_tests;
 mod process_memo;
 pub(crate) use process_memo::enable_process_fact_memo;
@@ -686,6 +689,7 @@ pub(crate) use test_styles::attributes_define_test;
 // Keep compilation-unit rebasing available at the facts facade for index consumers.
 pub(crate) use includes::compilation_unit_path_from_parents;
 pub(crate) use includes::literal_include_fragments;
+pub(crate) use includes::repository_relative_target;
 pub use index::{FactSlice, FileData, FileFactsView};
 pub(crate) use local_test_alias::imported_test_alias_crate;
 #[cfg(test)]

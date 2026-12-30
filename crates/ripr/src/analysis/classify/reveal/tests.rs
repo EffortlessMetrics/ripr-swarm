@@ -472,6 +472,7 @@ fn keyed_field_read_refuses_should_panic_tests() {
         )
     };
     let admission = ReturnOracleAdmission {
+        only_untouched_parts_read: &|_, _| false,
         recording_double_observed: &|_, _| false,
         assertion_has_known_implicit_observer: &|_, _| None,
         owner_return_pin_required: false,
@@ -2247,6 +2248,7 @@ fn discriminate_with_owner_pin(
         &|_, _| false,
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             assertion_has_known_implicit_observer: &|_, _| None,
             owner_return_pin_required: false,
@@ -2368,6 +2370,7 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
             &|_, _| false,
             &|_, _| false,
             &ReturnOracleAdmission {
+                only_untouched_parts_read: &|_, _| false,
                 recording_double_observed: &|_, _| false,
                 assertion_has_known_implicit_observer: &|_, _| None,
                 owner_return_pin_required: false,
@@ -2572,6 +2575,7 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
             &|_, _| false,
             &|_, _| false,
             &ReturnOracleAdmission {
+                only_untouched_parts_read: &|_, _| false,
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
@@ -2707,6 +2711,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
             import,
             package,
             &ReturnOracleAdmission {
+                only_untouched_parts_read: &|_, _| false,
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
@@ -3160,6 +3165,7 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
         &|_, _| false,
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
@@ -3277,6 +3283,7 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
         &|_, _| false,
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
@@ -4717,6 +4724,7 @@ fn reveal_with_assigned_field_read(
         &|_, _| false,
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
@@ -5233,6 +5241,7 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
         &|_test, callee| file_imports_foreign_callee_name(test_source, callee, &crate_names),
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
@@ -5329,6 +5338,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
         &|_, callee| file_imports_foreign_callee_name(without_import, callee, &own_crate_names),
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
@@ -5394,6 +5404,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
         &|_, callee| file_imports_foreign_callee_name(own_crate_import, callee, &own_crate_names),
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
@@ -5480,6 +5491,7 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
         &|_, callee| file_imports_foreign_callee_name(aliased_import, callee, &crate_names),
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
@@ -5568,6 +5580,7 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
         &|_test, callee| file_imports_foreign_callee_name(test_source, callee, &crate_names),
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
@@ -5836,6 +5849,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
         &|_, _| false,
         &|_, _| true,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
@@ -5906,6 +5920,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
         &|_, _| false,
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
@@ -6393,6 +6408,7 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                 &|_, _| false,
                 &|_, _| false,
                 &ReturnOracleAdmission {
+                    only_untouched_parts_read: &|_, _| false,
                     recording_double_observed: &|_, _| false,
                     expected_operand_value: &|_, _| None,
                     call_cannot_store: &|_, _, _, _| None,
@@ -6497,6 +6513,7 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
             &|_, _| false,
             &|_, _| false,
             &ReturnOracleAdmission {
+                only_untouched_parts_read: &|_, _| false,
                 recording_double_observed: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 call_cannot_store: &|_, _, _, _| None,
@@ -6626,6 +6643,7 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
             &|_, _| false,
             &|_, _| false,
             &ReturnOracleAdmission {
+                only_untouched_parts_read: &|_, _| false,
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
@@ -6982,6 +7000,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
         &|_, _| false,
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
@@ -7113,6 +7132,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             &|_, _| false,
             &|_, _| false,
             &ReturnOracleAdmission {
+                only_untouched_parts_read: &|_, _| false,
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
@@ -7187,6 +7207,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
         &|_, _| false,
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
@@ -8018,6 +8039,7 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
         &|_, _| false,
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
@@ -8591,6 +8613,7 @@ fn tax_reveal_with_operand(
         &|_, _| false,
         &|_, _| false,
         &ReturnOracleAdmission {
+            only_untouched_parts_read: &|_, _| false,
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,

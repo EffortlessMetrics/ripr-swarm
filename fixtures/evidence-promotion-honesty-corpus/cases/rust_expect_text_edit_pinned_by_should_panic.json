@@ -1,0 +1,24 @@
+{
+  "id": "rust_expect_text_edit_pinned_by_should_panic_stays_exposed",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_expect_text_edit_pinned_by_should_panic",
+  "vector": "a_should_panic_test_pins_the_changed_panic_text",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

@@ -162,8 +162,8 @@ fn initialize_result_exposes_existing_lsp_capabilities() -> Result<(), String> {
 
 #[test]
 fn workspace_input_watch_requires_contained_cargo_manifest_or_lockfile() {
-    let root =
-        std::env::temp_dir().join(format!("ripr-workspace-input-watch-{}", std::process::id()));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-workspace-input-watch-{}", std::process::id()));
     let root = root.as_path();
     assert!(workspace_input_path_is_relevant(
         root,
@@ -188,7 +188,7 @@ fn workspace_input_watch_requires_contained_cargo_manifest_or_lockfile() {
 #[cfg(windows)]
 #[test]
 fn workspace_input_watch_uses_case_insensitive_windows_containment() {
-    let root = std::env::temp_dir().join(format!(
+    let root = crate::testing::fixture_temp_dir().join(format!(
         "ripr-workspace-input-watch-case-{}",
         std::process::id()
     ));
@@ -18431,7 +18431,8 @@ pub(crate) fn unique_lsp_test_root(name: &str) -> Result<TempLspRoot, String> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-lsp-{name}-{}-{stamp}", std::process::id()));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-lsp-{name}-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(TempLspRoot { path: root })
 }
@@ -24788,7 +24789,8 @@ fn receipt_status_temp_root() -> Result<PathBuf, String> {
         .as_nanos();
     let seq = RECEIPT_STATUS_TEMP_ROOT_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let root = std::env::temp_dir().join(format!("ripr-lsp-receipt-status-{pid}-{stamp}-{seq}"));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-lsp-receipt-status-{pid}-{stamp}-{seq}"));
     std::fs::create_dir_all(root.join("target/ripr/reports"))
         .map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -37036,7 +37038,7 @@ fn show_related_test_params_are_fail_closed() -> Result<(), String> {
         ),
         "no `input_identity`",
     )?;
-    let outside = file_uri_for_path(&std::env::temp_dir().join("elsewhere.rs"))?;
+    let outside = file_uri_for_path(&crate::testing::fixture_temp_dir().join("elsewhere.rs"))?;
     refused(
         show_related_test_params(
             &target(outside.as_str(), 2, &identity),
@@ -39180,7 +39182,7 @@ fn hover_names_a_head_only_arm_result() -> Result<(), String> {
 
 #[test]
 fn non_file_document_keeps_save_then_refresh_outside_a_root() {
-    let root = std::env::temp_dir().join("ripr-15462-root");
+    let root = crate::testing::fixture_temp_dir().join("ripr-15462-root");
     let untitled = Path::new("untitled:Untitled-1");
     assert_eq!(
         disclosed_staleness_reason(
@@ -39190,7 +39192,9 @@ fn non_file_document_keeps_save_then_refresh_outside_a_root() {
         ),
         DocumentStalenessReason::NoAnalyzedSavedContent,
     );
-    let outside = std::env::temp_dir().join("ripr-15462-other").join("lib.rs");
+    let outside = crate::testing::fixture_temp_dir()
+        .join("ripr-15462-other")
+        .join("lib.rs");
     assert_eq!(
         disclosed_staleness_reason(
             Some(&root),

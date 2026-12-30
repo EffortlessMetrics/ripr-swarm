@@ -55,7 +55,7 @@ Evidence
   - related test test/m.test.ts:3 big uses strong exact value oracle: expect(...).toBe(...); misses: no input this test passes was seen reaching `a == 1`
 
 Weakness
-  - Related tests reach `f` with a strong oracle, but no strong assertion observes a `f(...)` call at the changed predicate boundary `a == 1`; inputs on one side of the boundary do not discriminate the changed comparison
+  - Every related assertion calls `f` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm
   - missing discriminator a == 1: changed TypeScript equality-boundary at line 1 lacks a concrete preview discriminator
 
 TypeScript preview card (advisory)
@@ -101,4 +101,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_one_line_function_boundary_unreached/input --diff <cwd>/fixtures/typescript_one_line_function_boundary_unreached/diff.patch --mode fast probe:src_m.ts:typescript_preview:755f8d22
   ripr context --root <cwd>/fixtures/typescript_one_line_function_boundary_unreached/input --diff <cwd>/fixtures/typescript_one_line_function_boundary_unreached/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:755f8d22
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -981,6 +981,41 @@ wrong credits.
      (`a_library_name_bound_to_something_else_is_not_the_library`,
      `a_first_line_the_compiler_reads_as_an_attribute_is_not_a_shebang`,
      `a_cfg_under_its_raw_spelling_is_a_cfg`).
+     A bare call that a module glob delivers (`use fx::*;`) also refuses
+     when an item-position macro call in that module writes another
+     value of the owner's name where the scope table does not show it
+     (#21514): an `include!` (also `std::` and `core::`) of one plain
+     string literal whose file, read inside the repository, parses and
+     declares at its top level a static, constant, function, tuple
+     struct or unit struct of the name, or a call of a `macro_rules!`
+     that has one definition in the calling file and the files below
+     it, when it has one arm whose expansion parses as plain items and
+     declares such an item, and when that definition is shown to be in
+     textual scope at the call: among the calling file's own items
+     before the call, or among the items of a file that a top-level
+     `#[macro_use] mod` under no `cfg` in the calling file mounts
+     before the call. A definition that a file above brings into scope
+     does not withhold, since another target may compile the calling
+     file without it. A definition spelled in a pasted file or inside
+     another macro counts as a further definition of the name. A written
+     item whose own text spells the name again outside comments and
+     strings (`fn scale(n: u32) -> u32 { fx::scale(n) }`,
+     `{ use fx::*; scale(n) }`) may hand the call on and does not
+     withhold. A test
+     whose body also names the owner as the last segment of a path
+     (`fx::scale(2)`, `use fx::scale as real;`) keeps its reading.
+     Pastes and such macro calls inside the pasted file or expansion
+     are followed for a bounded number of steps; a paste an expansion
+     writes starts from the caller's file. Nothing else withholds: a
+     computed path, an unreadable file, an expansion with
+     metavariables, a macro with several arms or several definitions, a
+     definition under `cfg`, in a file with an inner `cfg` or outside a
+     module's own items, a macro name that the calling file imports,
+     aliases or may take from `#[macro_use] extern crate`, a module,
+     import or crate alias named like the call's first segment, a macro of another crate, an
+     imported item (`use`) in the pasted text, and every call,
+     definition or declaration under `cfg` or `cfg_attr` read as before
+     (`an_item_written_beside_a_glob_takes_the_name`).
    - A path call `a::b::name(..)` (#6974) names the same free function only
      when the path resolves to exactly the module that declares the owner.
      There an explicit `fn name` takes the value name from every glob, and
@@ -1018,7 +1053,98 @@ wrong credits.
      the owner (`twin!(name)` may emit a `fn name`
      under a cfg that drops the owner; the assertion macros listed as
      non-returning are exempt) refuse the path. A path to any other module,
-     including one that re-exports the owner, does not pin.
+     including one that re-exports the owner, does not pin under this rule.
+   - Followed names (#21350). When the rules above give no answer, a second
+     reading follows what the files write:
+     - a re-export in a crate root that starts at a child module without
+       `self::` (`mod rates; pub use rates::scale;`). A path that starts
+       with `::` is not read this way, since from the 2018 edition on it
+       names a dependency;
+     - a glob re-export (`pub use rates::*;`) that names the owner's own
+       module, when it is the only glob import of its module, no import
+       there binds the name, and the module holds no macro call, `include!`
+       or macro definition and no item with an attribute or derive that may
+       be a macro. A written item takes a name from a glob, and a
+       second glob may supply the name when the first cannot hand over a
+       private owner;
+     - a path call that walks module by module to a module that hands over
+       the owner, for an owner outside the crate root file:
+       `krate::rates::scale(2)`, `crate::rates::scale(2)`, `krate::scale(2)`
+       through a root re-export, and `rates::scale(2)` after one plain
+       `use krate::rates;` in the test's own module. For the last form the
+       test body may spell the module's name only as the start of a path
+       and may hold no glob import, the import carries no alias and no
+       `cfg`, and the test's crate may not bind the crate's name.
+     Every out-of-line `mod name;` on the way must be declared in the module
+     the path has reached, not in a function body and not at another depth
+     of the same file. In the 2015 edition, or in a package that sets an
+     edition for one target, a re-export below the crate
+     root that starts with a bare name is not followed, since it starts at
+     the root there. An import in an inner block of the test body gives no
+     answer. The reading is not taken at all for a doc example, or
+     when any module of the test's file holds a macro call or an `include!`
+     among its items (it may write an import or a module that takes the
+     name), when any file of the test's crate renames something to the
+     crate's name, declares or imports that name, or holds a glob import
+     that does not start at it (`extern crate helper as fx;` in the test
+     target's root file reaches every module of the target), when the
+     owner's crate root declares or renames that name, or
+     when the test's file, the owner's file or a file above either starts
+     with `#!` other than `#![`. A build may drop what a `cfg` guards, and
+     then a glob or a macro beside it may supply the name, so this reading
+     also follows no re-export that carries `cfg` or `cfg_attr`, enters no
+     module that carries one, that a file under one mounts or that shares
+     its name with another inline module, and is not taken when an import
+     in the test's file or anything in the test body names `cfg`, when the
+     test's file, the owner's file or a file above the owner spells
+     `r#cfg`, or when a `mod` on the way to the owner has a `path`
+     attribute written in any way but `#[path = ".."]` or
+     `#[path = r".."]`. A path call is not read when the test body holds a
+     `use`, a `mod` or an `extern`, and `use twin::rates::{self};` counts as
+     an import of `rates`. An attribute macro or a custom derive may write
+     an item or replace the one it sits on, so the reading is not taken when
+     any item of the test's file carries one, or when one sits on a `use` or
+     `mod` of a module the path enters. These are not counted: the
+     common compiler built-ins listed in `free_module_path.rs` and
+     `inert_attribute.rs` (`cfg_attr` is not one); `#[test]`; a known test harness
+     attribute written by its full path or imported by it; `#[case]` beside
+     `#[rstest]`; and a derive of bare standard names. `test`, the harness
+     names and the derive names are counted after all when the file, its
+     crate root, the owner's file or the owner's crate root imports the name
+     from elsewhere or holds a `#[macro_use] extern crate`, or when any file
+     binds the harness crate's name to something else. A dependency that
+     `Cargo.toml` renames to a harness crate's name is not detected. Every
+     other attribute or derive is counted, `#[derive(Serialize)]`
+     included. A test the rules above already credit keeps its
+     credit whatever this reading says.
+     The reading finds the function in the new files, and a test tells the
+     two versions apart only when it called the same function in the old
+     ones. So for a diff, the old text of each edited file on the way is
+     read too: the modules the names were looked up in, the owner's module
+     and every module around them must have been there, and the imports,
+     modules and other items in them that give the owner's name or a
+     module's name on the way must be the same, attributes
+     included, comments, layout and visibility apart. Every glob import,
+     `extern crate` and `extern` block there counts, and beside a glob also
+     every item-level macro call and every attribute or derive that may be
+     a macro. The modules of an integration test and the `#[cfg(test)]`
+     modules of a unit test are read as the new files have them, since the
+     new test is what runs against either version. A `#[test]` in a module
+     that product code shares counts that module as on the way. A file on
+     the way that the diff moved there gives no answer, unless it moved
+     between `rates.rs` and `rates/mod.rs` and spells no `path`. When part of the diff was
+     not read (`--path`, `--exclude` or a `linguist-generated` mark left an
+     edited file out, for example), or when it sets or drops a `path`, `package`, `name` or
+     `edition` key, removes a table header or edits a `[lib]` header in an
+     existing `Cargo.toml`, the reading is not taken; a dependency added on
+     one line (`h = { path = "h" }`) is no such edit, unless it has a
+     `package` key or the name of a crate or module on the way. A deleted file does
+     not count as an unread part, since a file on the way still exists, and
+     neither does a binary file with an extension other than `.rs` or
+     `.toml`. An import written without a space after `use`
+     (`use{tw::scale};`) in the test's file or in a file on the way is not
+     read by the rules above, so there the reading is not taken either.
+     Pinned by `crates/ripr/tests/free_module_path_reach.rs`.
    - A method call `recv.name(..)` names only a function with a `self`
      receiver in an `impl` or `trait` block. `recv` must be a plain local
      binding, and every `let` that binds it must be a simple
@@ -1066,7 +1192,75 @@ wrong credits.
      in the workspace refuses (#7160).
      An inline receiver `T::f(..).name(..)` is typed exactly as
      `let recv = T::f(..);` would be, so `Stack::new(1).depth()` pins
-     `Stack::depth` under the same constructor-signature rules.
+     `Stack::depth` under the same constructor-signature rules. One
+     `.unwrap()` or `.expect(..)` may follow the constructor (#20447):
+     `Version::parse("1.0.0").unwrap().is_prerelease()` is typed as
+     `let v = Version::parse("1.0.0").unwrap();` is, unless the receiver
+     itself spells the method's name.
+     White space may stand before each `.` of an inline receiver, as rustfmt
+     writes a long chain; a comment there may not.
+     `krate::Version::parse(..)`, inline or in a `let`, names the type through
+     its library when `krate` is the library's name, its root shows the
+     workspace's one declaration of the type to everyone, and nothing ripr can
+     read may give `krate` to something nearer. An expression, unlike an
+     import, finds an item or glob of its own module before the crates it
+     links. So these refuse: in the test's body, an import of `krate`, a glob,
+     a module or a macro call that spells `use`; in the test's module, an item,
+     import or macro call that may supply `krate`, or a glob import of a module
+     that may, followed for at most three steps; in either, an attribute or a
+     derive that is not known to be the compiler's or the standard library's,
+     since a macro can write an item beside the one it marks. An
+     `extern crate .. as krate` in any file ripr indexes refuses too, with or
+     without a `cfg` and also in a macro, because at a crate's root it names
+     the crate for every module; `extern crate self as krate` in the library's own root does not.
+     The file that roots the test's crate must be one ripr indexed and Cargo
+     builds, and the library's manifest must not make it only a `cdylib` or
+     `staticlib`, which Cargo links to no test. A module of the library that
+     passes the type on by a glob must hold no item macro call and no such
+     attribute or derive. A `mod util;` that several test files mount is
+     read from its default path; one with a `#[path]` is not. `::krate::Version::parse(..)`,
+     documentation tests and a nested module of edition 2015 keep the earlier
+     reading. `assert!(T::f(..).unwrap().name())` on a bool owner is read
+     under Bool-owner pins below.
+     A bare call of a function that declares the type it returns types its
+     receiver too (#20447): `fn version(text: &str) -> Version { .. }` makes
+     `version("1.0.0").is_prerelease()` and `let v = version("1.0.0");
+     v.is_prerelease()` read as `let v: Version = version("1.0.0");` does.
+     Only the type is read; the value the function builds stays unknown. The
+     bare name must reach one indexed function: a function of the test's file
+     by the same-file helper identity; the workspace's only free function of
+     that name by the bare-call rules of this spec; or a visible top-level
+     function of a sibling file module of the integration-test crate
+     (`mod util;`) that the test file's lone glob (`use util::*;`) or its one
+     import of the name (`use util::version;`) binds, with no binding of the
+     name in the test's body. The function is free, has a body, is not
+     `async`, and carries only attributes the compiler resolves to nothing
+     (`track_caller`, `inline`, `allow`, ..), and the test is no documentation
+     test. Its declared return type is one
+     plain name, not one of its type parameters, that leads from the
+     function's own module to the workspace's one declaration of a type of
+     that name, which no `cfg` may drop. A module reaches the declaration by
+     holding it; by its one import of the name, unaliased and without a
+     `cfg`, of a module that reaches it; or, with no import of the name, by a
+     glob import without a `cfg` of a module that reaches it, when the glob
+     can see it (a `pub` item, a `pub(crate)` item within the crate, or any
+     item through `use super::*`). At most three such steps are followed
+     (`use super::*;` over `pub use version::Version;` is two). A module
+     declared twice, or behind a `cfg` the function does not share, is not
+     followed, and a glob gives way to an item of its module that takes the
+     name, to an `include!`, and to a macro call when the call or a workspace
+     macro spells the name. Each module on an import path is one that its
+     parent declares or imports once, under that name and without a `cfg`; a
+     module that only a glob or a macro supplies, an alias, and in edition
+     2015 a bare path outside the crate root are not followed. The called
+     name is followed to its function in the same way, from the test's module
+     or its own top-level import; in the test's own crate `#[cfg(test)]` drops
+     nothing. An attribute that may be a macro on an import or a module, and
+     an inner attribute in the function's body, refuse. A name no declaration or import is seen to bind types
+     nothing: `String` of the prelude and `Duration` of `use std::time::*`
+     are not a workspace `String` or `Duration`. A `Result` or
+     `Option` return, a reference, a qualified or generic return type, and a
+     helper called by path (`util::version(..)`) keep the earlier reading.
      A name bound by any other pattern (a closure parameter, a `for` or
      match-arm pattern, a destructuring `let`, a nested `fn`, the test's
      parameters, a macro that mentions it) leaves the type unestablished. A
@@ -1116,7 +1310,13 @@ wrong credits.
      declaration of the name at an out-of-line parent module's root
      shadows the same way (#6950): the test file's composed parent chain
      is its enclosing scope beyond its own file, except the parent root
-     holding a root-level owner, which is the production scope. A
+     holding a root-level owner, which is the production scope. The parent
+     root the owner's own `impl` takes its self type from is the
+     production scope too (#21297): the owner's file declares no item of the
+     name and binds it by one plain top-level `use` of `crate::T`,
+     `super::T` or a longer `super` path, or by a glob of that root with no
+     macro called at the file's top level, and that root declares `T` once,
+     as a written `struct`, `enum` or `union`. A
      qualified call `Type::name(..)` whose type the test's own file
      declares runs that type, so it keeps a name-only relation rather than
      `direct_owner_call` (#19619), in one closed form only. The test fn is a
@@ -1235,7 +1435,10 @@ wrong credits.
      (`mod tests { use super::*; }`) neither sits at the file's top level
      nor imports `T` by crate name. The file must spell exactly one
      `struct`, `enum` or `union T`, as a module-level item, and no
-     `trait`, `mod` or `type` alias of the name and no rename to it. The
+     `trait`, `mod` or `type` alias of the name and no rename to it; or it
+     declares none and its root takes `T` from the ancestor root that
+     declares it (#21297, the production scope above), and that root is then
+     the declaring module. The
      test's module is the declaring module with no `use` binding `T`, or a
      direct inline child of it that takes `T` through a `use super::*;`
      glob or one plain `use super::T;` and no other `use` binding `T`. An
@@ -1789,9 +1992,19 @@ general combinator, callback or mutation adequacy.
      helper only a macro generates, and a duplicate definition in another
      module of the file are refused.
    - The helper runs to its end on every call: no attributes other than
-     `#[track_caller]`, no generic parameters or `where` clause, not `async`,
+     `#[track_caller]`, no generic parameters or `where` clause, not
      `const` or `unsafe`, no `self` parameter, and no `return`
-     anywhere in its body. A `?` in its body is allowed only when every
+     anywhere in its body. An `async fn` helper only builds a future when
+     called, so it is refused unless the test polls that future to completion
+     wherever it names the helper (#20539): every mention of the helper's name
+     in the test is the callee of a direct call that is the operand of
+     `.await` (`check(10, false).await;`), outside any closure, `async` block
+     or nested `fn`, and the helper holds no closure or `async` block of its
+     own. One other mention (`let _ = check(..)`, `tokio::spawn(check(..))`,
+     `let f = check(..); f.await`, a macro operand such as
+     `tokio::join!(check(..))`) refuses the helper for that test. The
+     helper-credit pass that lends the helper's calls and assertions to the
+     test applies the same reading, so both refuse together. A `?` in its body is allowed only when every
      eager call of the helper in the test is the operand of a `?`
      (`check(..)?;` in a `Result` test, #14116): an error that skips the
      borrowed assertion then leaves the test and fails it, as a `?` in a
@@ -2332,6 +2545,34 @@ type, because a one-exit tail need not spell a constructor
    `Option` or `Result`, or an owner file that rebinds the name or binds the
    constructor (or its opposite) as a value, refuses, so a custom `unwrap`
    never reads as the standard one.
+   A macro can give the name another meaning without spelling it where those
+   scans look (`mk!(Option);` beside `macro_rules! mk { ($n:ident) => { pub
+   struct $n<T>(pub T); .. } }`, or an expansion `use other::Maybe as $n;`).
+   What a macro call writes is not read: following the call to its
+   definitions, or asking where the name's token can come from, each left
+   routes open (a wrapper, a rename, a macro handed over by name, a generated
+   macro, a keyword or a path handed over as a fragment, a repetition, a glob
+   import, an included file). So the reading refuses whenever a scope the
+   owner sits in (the file, an inline module, a block) holds a macro call in
+   item or statement position that is not a standard macro known to write no
+   type (`thread_local!`, `compile_error!` and the like, written bare,
+   while no workspace `macro_rules!` takes that name or defines macros, no
+   workspace file spells the word `include` in code or is over the nesting
+   budget and so not parsed, no `#[macro_use] extern crate`
+   brings a dependency's macros in, and no import of the file binds that
+   name; a qualified call such as `core::vec!` is not taken for the standard
+   one, because a manifest can rename a dependency to `core`)
+   (#21901). The file's imports are read again on the syntax tree, so a
+   spelling the text scan misses (`use made::r#Option;`, `use{made::Option};`)
+   refuses as well.
+
+   A macro call inside another function's body, an `impl`, an `extern` block,
+   a type or an expression keeps the reading, as does one in a sibling or
+   nested module such as `mod tests`, whose items reach the owner only
+   through an import. Not read: an attribute or derive macro, and a macro
+   call in another file whose items the owner's file imports by
+   `use super::*;`. Accepted lost credit: an owner beside a macro call that
+   in fact writes no such item.
 2. The comparison keeps the call text it was written with, so the
    same-value fold of #8659 still reads the call's arguments through
    `.unwrap()` and `.expect("..")`: `assert_eq!(scale(0).unwrap(), 0)` beside
@@ -2621,6 +2862,18 @@ The assertion's `oracle_kind` stays the classifier's `relational_check`
 (RIPR-SPEC-0231 keeps `classify_assertion` the single kind authority). Only
 its strength relative to the probe rises to strong, the same probe-relative
 adjustment `probe_relative_oracle_strength` already makes per family.
+One reading changes kind first (#20447): the classifier reads `.unwrap(`,
+`.expect(` or a side check anywhere in the condition as `smoke_only`, also
+where it only builds an input, as in
+`assert!(Version::parse("1.0.0-a").unwrap().is_prerelease())` and
+`assert!(large("11".parse().unwrap()))`. Where this pin admits such an
+assertion, the condition is the owner's bool result, so for that probe alone it
+is read as `relational_check` / weak and then raised like any other bool pin,
+and boundary pairing reads it the same way.
+An assertion the pin refuses keeps `smoke_only`: a condition joined by `&&` or
+`||`, an owner call inside another call, a closure or a message argument, and
+`assert!(owner(..).unwrap())` on an `Option<bool>` owner, which is sound but
+read only as `assert_eq!(owner(..).unwrap(), true)` today.
 Predicate boundary pairing reads the same pin decision, with the same
 foreign-import and cross-package defeats reveal applies, so `exposed` still
 needs one test that feeds the boundary input and pins that call's result.
@@ -4594,6 +4847,41 @@ too (`self.cap` to `self.size` at `Item { size: 5, cap: 5 }`), and telling the
 two apart needs a reading of the receiver. The rows are in
 `crates/ripr/tests/added_field_read_owner.rs`.
 
+#### New functions in new files (#22220)
+
+A function in a new file comes with a new `mod item;` line on its module chain.
+The gate decision (#15104) counts any touched declaration as one that may have
+swapped the owner, which left a new constant, bare name or field read
+`propagation_unknown` although its test pinned the result. The classifier asks
+`diff::added_owner_may_be_swapped` instead, which does not count an added
+out-of-line `mod name;` that carries no attribute, when:
+
+- the diff adds every line of the owner, and no removed `fn` line had its name
+  or the name `deref`;
+- the index holds no other function a call of the owner may have named: another
+  free function of its name, or for a method another of its name on a type of
+  the same name, or a `deref` of that type. A re-export, a glob, a macro or an
+  `include!` may have put such a function where the new module stands, and a
+  test that pins the shared value then passes on both versions. A test named
+  after the function it tests does not count.
+
+It still counts a declaration with any attribute (`cfg`, `path`, `allow`), one
+under an inline module header or a file attribute the diff touches, a new
+declaration on a module path with a name that a removed module declaration,
+inline or not, or a removed `use` spells, and any new declaration when the diff removes a line
+of a macro call or `include!` at item position. A changed function under a new declaration
+keeps the wider question.
+
+Not seen: something of the same value that answered the test's call before the
+diff and that the index does not hold under the owner's name. That is a
+function of a dependency (in draft mode also of another workspace package), of
+a file discovery skips (`src/generated.rs`, `// @generated`) or of a macro
+body, one re-exported from another name (`use old as seven`), a `const` or
+`static` that holds a function, a method on a type that was renamed on import,
+or a method reached through a derived `Deref`. A new function in an existing
+file has the same limit. This is a recorded limit. The rows are in
+`crates/ripr/tests/added_module_owner.rs`.
+
 ## Required Evidence
 
 - Rule 7 (#6482): in the RIPR-SPEC-0219 verdict corpus, `grid-arith-helper`
@@ -6211,10 +6499,13 @@ unmet condition keeps today's reading:
    when the diff retunes the const.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
-   `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
+   `0, 1, 2, 3, 5, 6, 7, 10`, for two or three parameters; four take `0`, `1`
+   and up to six spelled values (#21321), and more are not searched; a single-parameter
    owner also tries `16, 31, 64, 100, 255, 1000, 4096, 65536`, so a divisor or
-   saturation point above ten still separates the versions) finds a call at
-   which the two bodies fold to different values. An equivalent rewrite
+   saturation point above ten still separates the versions; and up to eight
+   integers that either body spells, or their neighbours, because
+   `a > 0 && n > 50` and `a > 0 && n >= 50` differ only at 50, #21289) finds
+   a call at which the two bodies fold to different values. An equivalent rewrite
    (`x * 3` to `3 * x`) has no such call and keeps today's reading: asking for
    a test that tells the versions apart would name one that cannot exist.
 5. The workspace does not rebind `assert`, `debug_assert`, `assert_eq`,
@@ -6544,6 +6835,54 @@ Only this withholding-only reading passes helpers to the fold. Every fold
 that grants credit (the exact-input separation and unary-tail readings, the
 contradiction verdicts and the relational truth reading) still stops at a
 call.
+
+#### A pin of the constant the replaced line returned (#21011)
+
+`0` changed to `out` at the end of a summing loop, under
+`assert_eq!(total(&[]), 0)`, read `exposed`. The old owner answered `0`
+wherever it reached that line and its other lines did not change, so the
+assertion passes on both versions.
+
+When the diff replaces exactly the owner's tail line, or one line that is a
+whole `return` statement, and the replaced line spells one constant, the
+infection stage is `weak` if every use of the owner in the related tests
+expects that same constant. The finding stays below `exposed`, its missing
+check names the old constant, and its next step asks for an input whose result
+differs. A constant is an integer, `bool` or string literal, `None`, an empty
+`Vec` or `String` constructor, `Default::default()` where the declared return
+type has one of those as its default, or `Some`, `Ok` or `Err` around one.
+Where it is `Some` or `Ok` around one, `.unwrap()` or `.expect("..")` on the
+owner's call expects the value inside: `assert_eq!(total(&[]).unwrap(), 0)`
+agrees with a removed `Ok(0)`.
+
+The reading only downgrades, and it is off when:
+
+- a test expects another value, binds the result first, compares it with a
+  name, or uses the owner outside such an assertion;
+- a related test does not name the owner while another function calls it, since
+  that test may run it unseen;
+- a test that pins the constant also asserts something else, or calls anything
+  but a constructor or a plain conversion, since that part may notice the edit;
+- another function calls the owner, and a test that pins the constant calls a
+  constructor or conversion that may be it, beside the pin or in its
+  arguments. `Vec::new()`, `String::new()`, `String::from("..")`, a tuple
+  struct or variant, and `to_string` or `to_owned` on a literal run no function
+  of the workspace;
+- the owner takes a `&mut` parameter or `&mut self`, since the new line may
+  change what the caller holds;
+- a related test is `#[should_panic]`;
+- no test is seen calling the owner, so a call of that name may be another
+  type's (`Some(x).is_some()` beside a changed `is_some` method);
+- the new line is a constant too (`42` changed to `40 + 2` or to `43`): the
+  value is the same, or every test that reaches the line notices;
+- the replaced line is no constant, or sits in a closure, a nested function,
+  or an `async`, `const` or `unsafe` block.
+
+One limit remains. A second test that calls the owner only through a renamed
+re-export (`pub use total::sum as other;` in the test file, then
+`other(&[4])`) is not seen as a use of the owner, so its different expected
+value does not switch the reading off. The finding then stays below `exposed`
+although that test would notice the edit.
 
 #### Receivers, tuple results and other changed syntax (#15272)
 
@@ -7199,3 +7538,60 @@ that contains `mut` is treated as an unread value, because the copy may be
 changed first, and so is a local the test binds more than once.
 
 The tests are `crates/ripr/tests/item_receiver_pin.rs`.
+
+### An exit of an owner with text (#21380)
+
+`return format!("{s}_{x}");` inside `if x > 100 { .. }` is noticed by
+`assert_eq!(label(101, "ab"), "ab_101")` and not by a call that passes 100.
+The closed integer reading (#14387) does not cover it, because the owner takes
+a text and returns one. ripr runs such an owner itself: the old and the new
+version, on the literal arguments of the pinned call. The pin is credited only
+when both results are known, they differ, and the pinned value is one of them.
+
+The owner must be a plain free function whose parameters are integers of one
+type, `bool` or `&str`, and which returns an integer, `bool`, `&str` or
+`String`. Its body is `if` statements and `return`s before a last expression.
+A value is a literal, a parameter, integer arithmetic that stays inside the
+type, a comparison, `&&`, `||`, `!`, `to_string()`, `to_owned()`,
+`String::from(..)`, `String::new()`, or `format!` with `{}`, `{0}` or `{name}`.
+The changed line is a whole `return`, or the last expression of the body or of
+a branch that ends it, and it is the only line of the owner the diff changes.
+
+There is no credit when:
+
+- an argument or the pinned value is not a literal;
+- the call runs a `let`, a loop, a macro other than `format!`, a format
+  specification such as `{x:>4}`, or any other form not listed above, in
+  either version. Such a form in a branch the call does not take is not read;
+- the owner's file gives `String`, `str`, `bool`, `format!` or an integer type
+  another meaning, or calls a macro where items stand (outside a
+  `#[cfg(test)]` module), since that macro may declare one of them;
+- the file starts from `use super::*` and the file that mounts it does any of
+  this, or `ripr` cannot tell which file that is;
+- the workspace declares its own `to_string` or `to_owned`, or hands either
+  name to such a macro;
+- the call runs `to_string()` or `to_owned()` on anything but a `&str`
+  parameter or a string literal, and the owner's file, or a file its root
+  `use super::*` opens, imports from anywhere but the standard library, since a
+  dependency's trait may answer first;
+- any of these held before the diff: each changed file is read again in its old
+  text. A changed Rust file whose old text ripr cannot rebuild, and a removed
+  `macro_use` or `extern crate` line, count as such a case;
+- ripr does not read the whole diff, for example because `--path` leaves a
+  changed file out or the diff deletes one, since a definition may be gone there.
+
+The same two runs answer for a last expression such as `!(x >= 100) && flag`,
+where no other reading shows that the changed line reaches the caller. When
+both versions give one value, for example because `flag` is `false`, the pin
+stays uncredited (#21370 withholds the same case on the lines other readings
+credit). Where this witness is the only one, no other reading of an assertion
+stands in for the pin.
+
+The refusal for a call that never lets the changed comparison decide (#19523)
+also reads `(x >= 100) && flag` and `!(x >= 100) || flag` (#21403), in any
+number of parentheses and with comments inside, and there it only takes back
+credit: a finding that already reads as a gap stays one. As in the form without
+parentheses, only a call that is a whole operand of the assertion, or a local
+bound to it, with a literal `flag` settles it: `own(100, true) as u8` and
+`own(100, on)` read `propagation_unknown`. A chain of three operands, `&`, and
+a call or a compound group as the other operand are not read.
