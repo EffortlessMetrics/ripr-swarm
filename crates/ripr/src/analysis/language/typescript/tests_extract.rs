@@ -8179,14 +8179,44 @@ pub(crate) fn detect_conditional_assertion_credit(
 /// first/last-line range (#8714 review): a line-range check credits
 /// `if (flag) {} expect(...)` when the empty branch and the assertion share
 /// one line, while the probe reads the branch body's real content.
+/// A braceless `if (a) if (b) …` link: the inner `if` is the whole
+/// consequent and no `else` arm exists. Probing it re-walks the tail at
+/// every level (#20756); recursion into the inner `if` already finds any
+/// credited assertion deeper in the chain.
+fn braceless_if_chain_consequent(
+    consequent: &Statement<'_>,
+    alternate: &Option<Statement<'_>>,
+) -> bool {
+    matches!(consequent, Statement::IfStatement(_)) && alternate.is_none()
+}
+
+/// One `else if (x) {}` link before the next arm. The immediate consequent
+/// is empty, so the probe need only run when a later arm might hold an
+/// assertion on this same condition line.
+fn else_if_chain_link(alternate: &Statement<'_>) -> bool {
+    let Statement::IfStatement(inner) = alternate else {
+        return false;
+    };
+    let Statement::BlockStatement(block) = &inner.consequent else {
+        return false;
+    };
+    block.body.is_empty() && inner.alternate.is_some()
+}
+
 fn branch_statements_hold_assertion(
     statements: &[Statement<'_>],
     source: &SourceText<'_>,
-    sample: &CreditSites<'_>,
+    sample: &mut CreditSites<'_>,
 ) -> bool {
-    match sample.bindings {
-        Some(bindings) => statements_collect_assertion_probe_with(statements, source, bindings),
-        None => statements_collect_assertion_probe(statements, source),
+    match statements {
+        [single] => sample.holds_assertion_cached(single, source),
+        [] => false,
+        _ => match sample.bindings {
+            Some(bindings) => {
+                super::oracle::statements_collect_assertion_probe_with(statements, source, bindings)
+            }
+            None => super::oracle::statements_collect_assertion_probe(statements, source),
+        },
     }
 }
 
@@ -8204,6 +8234,10 @@ struct CreditSites<'b> {
     /// the runner-global bindings only.
     bindings: Option<&'b TypeScriptAssertionBindings>,
     covered: &'b [std::ops::Range<usize>],
+    /// Memoizes [`branch_statements_hold_assertion`] per statement span so a
+    /// deep chain of braceless `if`s or `else if`s is not re-walked at every
+    /// level (#20756).
+    holds_probe_cache: std::collections::HashMap<u32, bool>,
 }
 
 impl CreditSites<'_> {
@@ -8233,6 +8267,69 @@ impl CreditSites<'_> {
             sites: self.sites,
         })
     }
+
+    /// Memoized assertion presence for one statement subtree. `IfStatement`
+    /// nodes compose from their children so a deep `if` / `else if` chain is
+    /// visited once per link (#20756) while matching the collector probe.
+    fn holds_assertion_cached(&mut self, stmt: &Statement<'_>, source: &SourceText<'_>) -> bool {
+        let key = stmt.span().start;
+        if let Some(&held) = self.holds_probe_cache.get(&key) {
+            return held;
+        }
+        let held = match stmt {
+            Statement::IfStatement(if_stmt) => match constant_condition_value(&if_stmt.test) {
+                Some(false) => if_stmt
+                    .alternate
+                    .as_ref()
+                    .map(|alternate| self.holds_assertion_cached(alternate, source))
+                    .unwrap_or(false),
+                Some(true) => self.holds_assertion_cached(&if_stmt.consequent, source),
+                None => {
+                    self.holds_assertion_cached(&if_stmt.consequent, source)
+                        || if_stmt
+                            .alternate
+                            .as_ref()
+                            .map(|alternate| self.holds_assertion_cached(alternate, source))
+                            .unwrap_or(false)
+                }
+            },
+            Statement::BlockStatement(block) => match block.body.as_slice() {
+                [] => false,
+                [single] => self.holds_assertion_cached(single, source),
+                many => match self.bindings {
+                    Some(bindings) => super::oracle::statements_collect_assertion_probe_with(
+                        many, source, bindings,
+                    ),
+                    None => super::oracle::statements_collect_assertion_probe(many, source),
+                },
+            },
+            _ => match self.bindings {
+                Some(bindings) => super::oracle::statements_collect_assertion_probe_with(
+                    std::slice::from_ref(stmt),
+                    source,
+                    bindings,
+                ),
+                None => super::oracle::statements_collect_assertion_probe(
+                    std::slice::from_ref(stmt),
+                    source,
+                ),
+            },
+        };
+        self.holds_probe_cache.insert(key, held);
+        held
+    }
+}
+
+/// Chain links whose bodies cannot guard following statements; skip the
+/// quadratic tail probes on them while still walking their conditions (#20756).
+fn if_chain_link_skips_environment_guards(
+    test: &Expression<'_>,
+    consequent: &Statement<'_>,
+    alternate: &Option<Statement<'_>>,
+) -> bool {
+    constant_condition_value(test).is_none()
+        && (braceless_if_chain_consequent(consequent, alternate)
+            || alternate.as_ref().is_some_and(else_if_chain_link))
 }
 
 /// Recursive statement walk mirroring the collection walker: blocks,
@@ -8250,10 +8347,17 @@ fn find_conditional_assertion_credit(
 ) {
     // Statements after an unconditional exit are dead; the collector withholds
     // their assertions, so no live conditional credit can sit there.
-    let live_len = statements
-        .iter()
-        .position(super::oracle::statement_completes_abruptly)
-        .map_or(statements.len(), |index| index + 1);
+    let live_len = if statements.len() <= 1 {
+        // A one-statement slice is common when recursing into a braceless
+        // `if` chain; `position` would call `statement_completes_abruptly` on
+        // the whole nested tail at every level (#20756).
+        statements.len()
+    } else {
+        statements
+            .iter()
+            .position(super::oracle::statement_completes_abruptly)
+            .map_or(statements.len(), |index| index + 1)
+    };
     let statements = &statements[..live_len];
     for (index, stmt) in statements.iter().enumerate() {
         let span = stmt.span();
@@ -8272,7 +8376,17 @@ fn find_conditional_assertion_credit(
         // for every statement walked each following statement once per
         // earlier one, quadratic in a file of many tests (#19963).
         let tail = &statements[index + 1..];
-        if let Some(exit) = super::environment_gate::environment_exit(stmt, raw)
+        let skip_env_guards = matches!(
+            stmt,
+            Statement::IfStatement(if_stmt)
+                if if_chain_link_skips_environment_guards(
+                    &if_stmt.test,
+                    &if_stmt.consequent,
+                    &if_stmt.alternate,
+                )
+        );
+        if !skip_env_guards
+            && let Some(exit) = super::environment_gate::environment_exit(stmt, raw)
             && branch_statements_hold_assertion(tail, source, sample)
         {
             // Conditions inside `stmt` are still walked; the tail is empty,
@@ -8296,7 +8410,8 @@ fn find_conditional_assertion_credit(
             }
             break;
         }
-        if let Some(test) = super::environment_gate::early_return_guard(stmt)
+        if !skip_env_guards
+            && let Some(test) = super::environment_gate::early_return_guard(stmt)
             && constant_condition_value(test).is_none()
             && branch_statements_hold_assertion(tail, source, sample)
         {

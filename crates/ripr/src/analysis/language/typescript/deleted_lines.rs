@@ -146,6 +146,44 @@ pub(super) fn deleted_line_findings(
     out
 }
 
+/// The old-side numbers of the removed lines that [`deleted_line_findings`]
+/// gives a finding. `is_skipped` names new-side lines the caller refuses to
+/// classify.
+pub(super) fn recorded_removed_lines(
+    changed: &ChangedFile,
+    counterparts: &BTreeMap<usize, &ChangedLine>,
+    new_source: Option<&str>,
+    owners: &[TypeScriptOwner],
+    is_skipped: impl Fn(usize) -> bool,
+) -> BTreeSet<usize> {
+    let mut classified: BTreeSet<(usize, String)> = BTreeSet::new();
+    deleted_line_findings(
+        changed,
+        counterparts,
+        new_source,
+        owners,
+        &[],
+        |(line, _), text, owner| {
+            if !is_skipped(line) && (owner.start_line..=owner.end_line).contains(&line) {
+                classified.insert((line, text.trim().to_string()));
+            }
+            None
+        },
+    );
+    changed
+        .removed_lines
+        .iter()
+        .filter(|removed| {
+            let text = removed.text.trim();
+            // A continued condition is classified with its operator in front.
+            ["", "|| ", "&& ", "?? "].iter().any(|operator| {
+                classified.contains(&(removed.new_side_line, format!("{operator}{text}")))
+            })
+        })
+        .map(|removed| removed.line)
+        .collect()
+}
+
 /// The logical operator (`||`, `&&`, `??`) a code line ends with, if any.
 fn trailing_logical_operator(code: &str) -> Option<&'static str> {
     let code = code.trim_end();
