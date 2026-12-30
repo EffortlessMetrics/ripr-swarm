@@ -302,6 +302,14 @@ const PINS: &[Pin] = &[
         2,
     ),
     (
+        "ci.yml",
+        "taiki-e/install-action",
+        "v2.90.3",
+        "cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+        Some("tool: nextest@0.9.149"),
+        1,
+    ),
+    (
         "rust-gates.yml",
         "taiki-e/install-action",
         "v2.91.3",
