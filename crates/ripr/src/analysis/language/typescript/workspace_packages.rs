@@ -61,12 +61,49 @@ pub(crate) struct BuildEntry {
     pub(crate) source: Option<String>,
 }
 
+/// A package a manifest declares as a dependency.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Dependency {
+    Name(String),
+    /// `"ui": "file:../ui"`: the package at a path, whatever its name.
+    Dir(PathBuf),
+}
+
+impl Dependency {
+    /// The package a version text names itself, installed under another name:
+    /// `workspace:@acme/ui@*`, `npm:@acme/ui@1`, `file:../ui`, `link:../ui`.
+    fn renamed(version: &str) -> Option<Self> {
+        if let Some(path) = ["file:", "link:", "portal:"]
+            .iter()
+            .find_map(|protocol| version.strip_prefix(protocol))
+        {
+            return Some(Self::Dir(PathBuf::from(path)));
+        }
+        let target = version
+            .strip_prefix("workspace:")
+            .or_else(|| version.strip_prefix("npm:"))
+            .unwrap_or(version);
+        if target.starts_with("./") || target.starts_with("../") {
+            return Some(Self::Dir(PathBuf::from(target)));
+        }
+        if target == version {
+            return None;
+        }
+        // The `@` that starts a scope is not the one before a version.
+        let name = match target.rfind('@') {
+            Some(at) if at > 0 => &target[..at],
+            _ => target,
+        };
+        Some(Self::Name(name.to_string()))
+    }
+}
+
 /// Workspace packages by `name`; `None` marks a name two manifests share.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WorkspacePackages {
     by_name: BTreeMap<String, Option<WorkspacePackage>>,
     /// The packages each named package declares as a dependency of any kind.
-    depends_on: BTreeMap<String, BTreeSet<String>>,
+    depends_on: BTreeMap<String, BTreeSet<Dependency>>,
     /// An unread root build entry, and its source only when it is unambiguous.
     build_entries: BTreeMap<PathBuf, BuildEntry>,
     /// Normalized workspace-relative paths of the indexed source files.
@@ -133,20 +170,20 @@ impl WorkspacePackages {
             .iter()
             .filter_map(|field| manifest.get(*field).and_then(serde_json::Value::as_object))
             .flatten()
-            // `"ui": "workspace:@acme/ui@*"` installs a package under another name.
-            .flat_map(|(name, version)| {
-                let renamed = version
-                    .as_str()
-                    .and_then(|version| version.strip_prefix("workspace:"))
-                    .and_then(|version| version.rsplit_once('@'))
-                    .map(|(name, _)| name.to_string());
-                std::iter::once(name.clone()).chain(renamed)
-            });
-            packages
-                .depends_on
-                .entry(name.to_string())
-                .or_default()
-                .extend(declared);
+            .collect::<Vec<_>>();
+            let depends_on = packages.depends_on.entry(name.to_string()).or_default();
+            for (installed_as, version) in declared {
+                depends_on.insert(Dependency::Name(installed_as.clone()));
+                depends_on.extend(
+                    version
+                        .as_str()
+                        .and_then(Dependency::renamed)
+                        .map(|renamed| match renamed {
+                            Dependency::Dir(path) => Dependency::Dir(dir.join(path)),
+                            name => name,
+                        }),
+                );
+            }
             let entry_fields = ["source", "module", "main", "types"]
                 .iter()
                 .filter_map(|field| manifest.get(*field).and_then(serde_json::Value::as_str))
@@ -371,7 +408,8 @@ impl WorkspacePackages {
     /// Whether an import of `specifier` may load `file`: the package it names
     /// holds the file, or depends on the package that does, directly or
     /// through other workspace packages. What the manifests leave open (a name
-    /// two packages share, a file below no named package) counts as yes.
+    /// two packages share, a file or a dependency path below no named package)
+    /// counts as yes.
     pub(crate) fn may_load(&self, root: &Path, specifier: &str, file: &Path) -> bool {
         let Some((package, _)) = self.package_for(specifier) else {
             return true;
@@ -405,7 +443,23 @@ impl WorkspacePackages {
                 return true;
             }
             if let Some(declared) = self.depends_on.get(name) {
-                waiting.extend(declared.iter().map(String::as_str));
+                for dependency in declared {
+                    match dependency {
+                        Dependency::Name(name) => waiting.push(name),
+                        Dependency::Dir(dir) => {
+                            let dir = super::tsconfig::normalize_lexically(dir);
+                            let at_dir = self.by_name.iter().find(|(_, package)| {
+                                package
+                                    .as_ref()
+                                    .is_some_and(|package| Some(&package.dir) == dir.as_ref())
+                            });
+                            let Some((name, _)) = at_dir else {
+                                return true;
+                            };
+                            waiting.push(name);
+                        }
+                    }
+                }
             }
         }
         false

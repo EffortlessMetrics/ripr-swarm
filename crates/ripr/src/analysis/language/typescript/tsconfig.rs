@@ -1521,7 +1521,7 @@ fn regular_file_without_symlinks(root: &Path, below: &Path) -> bool {
 
 /// `path` with `.` dropped and `..` applied lexically; `None` when `..`
 /// would climb above the path's own start.
-fn normalize_lexically(path: &Path) -> Option<PathBuf> {
+pub(super) fn normalize_lexically(path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     let mut out = PathBuf::new();
     for part in path.components() {

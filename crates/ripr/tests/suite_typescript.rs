@@ -138,6 +138,8 @@ mod typescript_offpath_mocks;
 mod typescript_one_line_method;
 #[path = "typescript_operand_comparison_far_input.rs"]
 mod typescript_operand_comparison_far_input;
+#[path = "typescript_other_package_import.rs"]
+mod typescript_other_package_import;
 #[path = "typescript_owner_first_related_tests.rs"]
 mod typescript_owner_first_related_tests;
 #[path = "typescript_paths_case_variant.rs"]
@@ -194,8 +196,6 @@ mod typescript_type_test_stems;
 mod typescript_uninvoked_expect;
 #[path = "typescript_unrecognized_runner.rs"]
 mod typescript_unrecognized_runner;
-#[path = "typescript_unrelated_package_import.rs"]
-mod typescript_unrelated_package_import;
 #[path = "typescript_vitest_match_object.rs"]
 mod typescript_vitest_match_object;
 #[path = "typescript_wrapped_callee.rs"]

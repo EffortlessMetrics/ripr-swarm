@@ -649,7 +649,8 @@ name fails closed.
 Unrelated package amendment (#22910): the `typescript_path_alias_unresolved`
 disclosure names an import of a workspace package only when that package
 holds the changed file or depends on the package that does, directly or
-through other workspace packages, by any dependency field. A shared name or a
+through other workspace packages, by any dependency field, also one that installs
+it under another name (`npm:@acme/ui@1`, `link:../ui`). A shared name or a
 file below no named package counts as related.
 
 Nested-template parent amendment (#18068): a `paths` template's own `..`
