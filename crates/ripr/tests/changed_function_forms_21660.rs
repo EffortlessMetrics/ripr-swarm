@@ -545,6 +545,15 @@ impl std::str::FromStr for Count {
         "assert_eq!(Pair { a: 2, b: 0 }.F(2), Pair { a: 4, b: 4 });",
         "assert_eq!(Pair { a: 2, b: 0 }.F(3), Pair { a: 5, b: 5 });",
     ),
+    // A text captures the local that holds the result.
+    (
+        "",
+        "pub fn F(n: i32) -> i32 {
+    n «*|+» 2
+}",
+        "let end = F(2);\n    assert_eq!(format!(\"{end:?}\"), \"4\");",
+        "assert_eq!(F(2), 4);\n    let end = F(3);\n    assert_eq!(format!(\"{end:?}\"), \"5\");",
+    ),
 ];
 
 /// `text` with one side of its `«old|new»`.
