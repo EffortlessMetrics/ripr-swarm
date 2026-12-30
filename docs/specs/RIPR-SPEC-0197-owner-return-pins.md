@@ -1080,6 +1080,13 @@ wrong credits.
        no twin of the name, and its one import of the name, or its only glob,
        leads on to the owner. An import that comes back to a module already
        passed uses up the steps and gives no answer.
+     - a path that starts at another library of the workspace (#22716):
+       `use facade::scale;` or `facade::scale(2)`, where `facade` holds
+       `pub use rates::scale;`. The manifest of the test's package must give
+       that name to one library only, and neither the test's crate nor the
+       root of `facade` may bind the name. The re-exports in `facade` count as
+       steps of the chain above. A crate renamed on the way
+       (`pub use rates as core;`) is not followed.
      Every out-of-line `mod name;` on the way must be declared in the module
      the path has reached, not in a function body and not at another depth
      of the same file. In the 2015 edition, or in a package that sets an

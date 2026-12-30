@@ -648,16 +648,53 @@ impl FreeOwnerBinding<'_> {
             })
     }
 
+    /// The crate root of the one other workspace library that `first` names in
+    /// `scope`'s crate (#22716). A second crate may hand on the owner:
+    /// `pub use fx::scale;` in `facade`, and `use facade::scale;` in a test.
+    pub(super) fn facade_crate_root(
+        &self,
+        first: &str,
+        scope: ScopeContext<'_>,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> Option<PathBuf> {
+        if first.is_empty()
+            || self.krate_root_names_owner_crate(first, scope.file, scope.source, index)
+        {
+            return None;
+        }
+        let owner_root = composed_root(self.owner_file, index);
+        let mut named = index
+            .member_crates
+            .library_root_files()?
+            .into_iter()
+            .filter(|root| {
+                *root != owner_root
+                    && index
+                        .member_crates
+                        .test_import_names(scope.file, root, self.doctest)
+                        .iter()
+                        .any(|name| name == first)
+            });
+        let (Some(root), None) = (named.next(), named.next()) else {
+            return None;
+        };
+        (self.followed_module_is_plain(&root, &[], index, syntax)
+            && !self.crate_name_may_be_rebound(first, scope.file, &root, index, syntax))
+        .then_some(root)
+    }
+
     /// Whether `first`, read from `scope_file`, may name something other
     /// than the crate of that name. An `extern crate .. as first;`, a module
     /// or an import of the name in any file of the test's crate takes it
-    /// from the dependency, and so may a glob import there. The owner's
-    /// crate root may not hold a module or a rename of the name either: a
+    /// from the dependency, and so may a glob import there. The crate's own
+    /// root, `named_root`, may not hold a module or a rename of the name either: a
     /// glob import of the crate would bring it into the test.
     pub(super) fn crate_name_may_be_rebound(
         &self,
         first: &str,
         scope_file: &Path,
+        named_root: &Path,
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
@@ -665,10 +702,9 @@ impl FreeOwnerBinding<'_> {
         let Some(test_root) = roots.root(scope_file, index) else {
             return true;
         };
-        let owner_root = composed_root(self.owner_file, index);
         let key = (
             test_root,
-            format!("followed {first} for {}", owner_root.display()),
+            format!("followed {first} for {}", named_root.display()),
         );
         if let Some(known) = syntax.path_memo.borrow().test_crate_binds.get(&key) {
             return *known;
@@ -681,7 +717,7 @@ impl FreeOwnerBinding<'_> {
         };
         let rebound = index
             .files()
-            .get(&owner_root)
+            .get(named_root)
             .is_none_or(|facts| binds(&facts.data().source))
             || index.files().iter().any(|(path, facts)| {
                 let source: &str = &facts.data().source;
@@ -937,10 +973,19 @@ impl FreeOwnerBinding<'_> {
                 .then(|| (owner_root.clone(), Vec::new())),
             _ if self.library_root_names_owner(root, test, test_source, index, syntax) => {
                 self.note_name(root);
-                (!self.crate_name_may_be_rebound(root, &test.file, index, syntax))
+                (!self.crate_name_may_be_rebound(root, &test.file, &owner_root, index, syntax))
                     .then(|| (owner_root.clone(), Vec::new()))
             }
-            _ => self.imported_module(root, test, test_source, index, syntax),
+            _ => {
+                let scope = ScopeContext {
+                    file: &test.file,
+                    source: test_source,
+                    stack: &[],
+                };
+                self.facade_crate_root(root, scope, index, syntax)
+                    .map(|facade| (facade, Vec::new()))
+                    .or_else(|| self.imported_module(root, test, test_source, index, syntax))
+            }
         };
         let Some((file, stack)) = start else {
             return false;

@@ -12087,16 +12087,35 @@ impl FreeOwnerBinding<'_> {
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
             }
             _ => {
+                if self.follow
+                    && let Some(facade) = self.facade_crate_root(first, scope, index, syntax)
+                {
+                    self.note_name(first);
+                    return self.resolve_module_path(
+                        index,
+                        syntax,
+                        scope,
+                        &facade,
+                        &[],
+                        segments,
+                        reexport_hops,
+                    );
+                }
                 // #21350: the local-module route below belongs to the first
                 // reading; the followed one reads it in `resolve_written_use`.
                 if self.follow
-                    && (self.crate_name_may_be_rebound(first, scope.file, index, syntax)
-                        || !self.krate_root_names_owner_crate(
-                            first,
-                            scope.file,
-                            scope.source,
-                            index,
-                        ))
+                    && (self.crate_name_may_be_rebound(
+                        first,
+                        scope.file,
+                        &composed_root(self.owner_file, index),
+                        index,
+                        syntax,
+                    ) || !self.krate_root_names_owner_crate(
+                        first,
+                        scope.file,
+                        scope.source,
+                        index,
+                    ))
                 {
                     return None;
                 }
@@ -18564,6 +18583,29 @@ pub(in crate::analysis) fn targeted_free_call_reaches_owner(
     syntax: &OwnerPinSyntax,
 ) -> bool {
     free_call_reaches_definition(test, owner, prefix, index, syntax, false)
+}
+
+/// Whether every bare call of the free `owner`'s name in `test` reaches it by
+/// the imports as written, also through a re-export in a second workspace
+/// crate (#22716). No macro of the test's file may write another import or
+/// item of the name.
+pub(in crate::analysis) fn written_imports_reach_owner(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    FreeOwnerBinding {
+        follow: false,
+        route: Default::default(),
+        body_binds_head: false,
+        doctest: index.doctest_source(test).is_some(),
+        name: &owner.name,
+        owner_file: &owner.file,
+        owner_start_line: owner.start_line,
+    }
+    .followed_reading_admits(test, index, syntax)
+        && targeted_free_call_reaches_owner(test, owner, None, index, syntax)
 }
 
 /// A polling helper is available in the test build, unlike the production
