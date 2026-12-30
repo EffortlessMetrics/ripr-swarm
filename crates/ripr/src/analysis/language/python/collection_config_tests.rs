@@ -1268,6 +1268,37 @@ fn collection_item_keyword_filter_reads_paths_and_added_markers() -> Result<(), 
     Ok(())
 }
 
+/// #22134: a conftest or plugin with an open bracket, as while someone types,
+/// may add the keyword. The check never ended on it.
+#[test]
+fn a_module_with_an_open_bracket_may_add_the_keyword() -> Result<(), String> {
+    let mark = "import pytest\n\ndef mark(item):\n    item.add_marker(pytest.mark.fast";
+    let named = "pytest_plugins = ['tests.plugin']\n";
+    let (open, closed) = (format!("{mark}\n"), format!("{mark})\n"));
+    let (open_names, no_marks) = (named.replace(']', ""), "X = 1\n");
+    for (name, conftest, plugin, withheld) in [
+        ("open-conftest", open.as_str(), no_marks, true),
+        ("closed-conftest", closed.as_str(), no_marks, false),
+        ("open-plugin", named, open.as_str(), true),
+        ("closed-plugin", named, closed.as_str(), false),
+        ("open-plugin-list", open_names.as_str(), no_marks, true),
+        ("closed-plugin-list", named, no_marks, false),
+    ] {
+        let files = [
+            ("tests/conftest.py", SLOW_FILTER),
+            ("conftest.py", conftest),
+            ("tests/plugin.py", plugin),
+            ("tests/test_calc.py", TEST_BODY),
+        ];
+        if withheld {
+            assert_withheld(name, &files, super::collection_item_filter::CONTROL)?;
+        } else {
+            assert_credited(name, &files)?;
+        }
+    }
+    Ok(())
+}
+
 /// #18521 review: a mark on the class, a base class or the class body reaches
 /// its methods, and no others.
 #[test]
