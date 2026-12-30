@@ -1401,7 +1401,8 @@ For a fixed boolean expectation, regrade these actual expressions.
   member keys, optional calls and `window` or `globalThis` qualification.
   This is a shape rule. It assumes the named builtins and can also
   weaken a conversion of a boolean owner. A bare boolean owner call
-  still keeps its grade.
+  still keeps its grade, and RIPR-SPEC-0247 rule 5 gives the credit back
+  to `!` on a call to an owner declared `boolean` (#21991).
 - `String(x).startsWith(...)`, `String(x).includes(...)` and a regex
   literal's `test(...)` read smoke. A hit on an anchored plain literal
   regex such as `/^2$/` pins the complete string and keeps its grade; a
@@ -6882,6 +6883,19 @@ keys); do not take the next number.
   production-path positives and negatives, with the fixtures
   `typescript_early_exit_taken_before_change` and
   `typescript_early_exit_passed_before_change`.
+- #22434: the early-exit condition is read only when the diff replaces one
+  line, because in a wider hunk the exit's own guard may be what changed and
+  a call that leaves early on the new side may have reached the line on the
+  old. A function the diff adds whole has no old side (the old module has no
+  function it could have been, `OldOwner::Absent`), so there every changed
+  line reads the early exits before it, whatever the hunk's width. A
+  function that already existed keeps the one-line limit. The condition
+  reader also no longer refuses a `?` inside a string literal
+  (`s.includes("?")`) as if it were a ternary or optional chain.
+  `crates/ripr/tests/typescript_new_function_early_exit.rs` holds the
+  production-path positives and negatives, with the fixtures
+  `typescript_new_function_early_exit_taken` and
+  `typescript_new_function_early_exit_passed`.
 - #8569: a line inside a lone `case <literal>:` clause of `switch (identifier)`
   reads `identifier === literal` when the clause above ends in `break`,
   `return`, `throw` or `continue`, so only dispatch can enter it. Stacked
@@ -7327,7 +7341,13 @@ keys); do not take the next number.
   tell the versions apart: `a && b` to `a || b` or `a && true`, and `n > 0` to
   `n >= 0`, keep every `true`. Both conditions must only read, the result must
   be `true` or `false` itself (a called function must return nothing else),
-  and a clause the old result does not settle refuses. An edit that settles
+  and a clause the old result does not settle refuses. So does a return inside
+  the block of a `try`: the old condition may have thrown for a tested input,
+  and the `catch` returned the expected boolean (#21989). It does not refuse
+  when every judged call passes a string literal and the old expression cannot
+  throw for a string: the `catch` never ran. A return changed to a literal
+  gives the value the `catch` returned, and is judged as outside a `try`; a
+  test that checks what else the `catch` did is a known miss. An edit that settles
   both results, or only reorders or regroups the clauses, changes nothing and
   keeps its reading, and so does a line any other rule already speaks about.
   So does an edit whose two results are already worked out at a checked input
