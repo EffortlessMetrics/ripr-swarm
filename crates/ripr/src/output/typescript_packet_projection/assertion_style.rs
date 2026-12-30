@@ -307,6 +307,40 @@ pub(super) struct RelatedCheck<'a> {
     pub(super) reads_a_structure: bool,
 }
 
+/// Whether abbreviated oracle text reads the callee result as a structure
+/// (`toContain`, `toMatchObject`, `deepEqual`, …) rather than primitive identity.
+pub(super) fn oracle_text_reads_structure(text: &str) -> bool {
+    [
+        ").toStrictEqual(",
+        ").toEqual(",
+        ").toMatchObject(",
+        ").toHaveProperty(",
+        ").toHaveLength(",
+        ").toContain(",
+        ").toContainEqual(",
+        ").toBeInstanceOf(",
+        "assert.deepStrictEqual(",
+        "assert.deepEqual(",
+        "assert.partialDeepStrictEqual(",
+        "t.assert.deepStrictEqual(",
+        "t.assert.deepEqual(",
+        "t.deepEqual(",
+        "t.like(",
+        ").to.deep.",
+        ").to.eql(",
+        ").to.eqls(",
+        ").to.contain(",
+        ").to.includes(",
+        ").to.contains(",
+        ").to.members(",
+        ").to.lengthOf(",
+        ").to.property(",
+        ").to.include(",
+    ]
+    .iter()
+    .any(|token| text.contains(token))
+}
+
 impl RelatedCheck<'_> {
     /// A structural equality check of one primitive literal (`toEqual(3)`).
     fn compares_a_primitive(self) -> bool {

@@ -53,9 +53,9 @@ pub(crate) struct ReturnedLiteralPin {
     /// The new return is another condition, not a literal: `new_text` is
     /// then the result the edit cannot change where it held.
     pub(crate) clause_edit: bool,
-    /// Where the owner catches a throw of the old expression and a test may
-    /// see that it did: the parameters, by position, that every judged call
-    /// must pass a string literal for, since the expression then cannot throw.
+    /// Where the owner catches a throw of the old expression: the parameters,
+    /// by position, that every judged call must pass a string literal for,
+    /// since the expression then cannot throw.
     pub(crate) strings_only: Vec<usize>,
 }
 
@@ -151,13 +151,10 @@ fn only_return_on(
     }
     let found = owner_returns(&owner.file, source)?;
     // The old condition may have thrown for a tested input, and the owner's
-    // `catch` returned the expected boolean (#21989). A literal returns the
-    // expected value there too, but a `catch` that does more than return one
-    // may leave a trace that the test checks. Neither matters for an input the
-    // old expression cannot throw for.
-    let throw_counts =
-        found.traced.contains(&changed) || (value.is_none() && found.guarded.contains(&changed));
-    let strings_only = if throw_counts {
+    // `catch` returned the expected boolean (#21989). That does not matter for
+    // an input the old expression cannot throw for. A new literal is the
+    // expected value either way.
+    let strings_only = if value.is_none() && found.guarded.contains(&changed) {
         super::caught_throws::string_parameters(owner, &found, old_text)?
     } else {
         Vec::new()
@@ -306,7 +303,11 @@ pub(crate) fn ts_returned_literal_already_expected(
         && accounted
             .iter()
             .all(|file| owner_named_only_in_checks(file, owner, root, &[]))
-        && no_other_source_names_owner(owner, &accounted, sources)
+        && no_other_source_names_owner(
+            owner,
+            accounted.iter().map(|file| file.test.file.as_path()),
+            sources,
+        )
         && {
             let mut imported =
                 super::imported_recorders::ImportedModules::of(sources, alias_map, root);
@@ -351,7 +352,7 @@ fn names_the_owner(
 }
 
 /// The analysed snapshot of `file`, decoded and with LF line ends.
-fn snapshot_text(root: &Path, file: &Path) -> Option<String> {
+pub(crate) fn snapshot_text(root: &Path, file: &Path) -> Option<String> {
     crate::analysis::committed_source::read_source_bytes(root, file)
         .ok()
         .flatten()
@@ -461,16 +462,13 @@ fn regex_literal_flags(text: &str) -> Option<&str> {
 /// wrapper in a file discovery leaves out (a build directory, a generated
 /// file) is not in `sources`, so a source that loads one refuses as
 /// well.
-fn no_other_source_names_owner(
+pub(crate) fn no_other_source_names_owner<'a>(
     owner: &TypeScriptOwner,
-    accounted: &[AccountedFile<'_>],
+    judged: impl Iterator<Item = &'a Path>,
     sources: &std::collections::HashMap<PathBuf, String>,
 ) -> bool {
     let own = normalized_path(&owner.file);
-    let judged: Vec<String> = accounted
-        .iter()
-        .map(|file| normalized_path(&file.test.file))
-        .collect();
+    let judged: Vec<String> = judged.map(normalized_path).collect();
     sources.iter().all(|(path, text)| {
         let path = normalized_path(path);
         !loads_an_undiscovered_path(text)
@@ -600,7 +598,11 @@ pub(super) fn owner_result_reaches_only<'a>(
         && accounted
             .iter()
             .all(|file| owner_named_only_in_checks(file, owner, root, allowed))
-        && no_other_source_names_owner(owner, &accounted, sources)
+        && no_other_source_names_owner(
+            owner,
+            accounted.iter().map(|file| file.test.file.as_path()),
+            sources,
+        )
         && !super::discovery::workspace_may_hold_component_sources(root)
 }
 
@@ -953,7 +955,7 @@ pub(super) fn text_after_mentions<'a>(
 /// Which lines of `source` belong to a plain import statement or a static
 /// `require` binding. `None` when an import cannot be read whole, or when it
 /// renames the owner to a local the judged tests do not call it by.
-fn import_lines(
+pub(crate) fn import_lines(
     source: &str,
     masked: &str,
     test: &TypeScriptTest,
@@ -1037,7 +1039,7 @@ fn same_literal(expected: &str, change: &ReturnedLiteralPin) -> bool {
 }
 
 /// `true` when `source` spells `name` as a whole string (`self["f"](0)`).
-fn quotes_the_name(source: &str, name: &str) -> bool {
+pub(crate) fn quotes_the_name(source: &str, name: &str) -> bool {
     ['"', '\'', '`']
         .iter()
         .any(|quote| source.contains(&format!("{quote}{name}{quote}")))
@@ -1046,7 +1048,7 @@ fn quotes_the_name(source: &str, name: &str) -> bool {
 /// `true` when the word-bounded owner name occurs exactly once in the code
 /// of the owner's module (comments and literals masked), not counting a
 /// file-level export of the owner under its own name.
-fn owner_named_once_in_code(owner: &TypeScriptOwner, source: &str) -> bool {
+pub(crate) fn owner_named_once_in_code(owner: &TypeScriptOwner, source: &str) -> bool {
     let exported = super::owner_export_line::owner_export_line_mentions(source, &owner.name);
     super::classifier::word_occurrences(&ts_mask_literals_and_comments(source), &owner.name)
         == 1 + exported
