@@ -10521,7 +10521,7 @@ fn seam_code_actions_omit_assertion_and_related_test_when_evidence_is_missing() 
     );
     assert_eq!(commands[0].0, "Inspect Test Gap - Copy Context");
     assert_eq!(commands[1].0, "Agent handoff: copy packet command");
-    assert_eq!(commands[5].0, "Review result: copy receipt command");
+    assert_eq!(commands[6].0, "Review result: copy receipt command");
     Ok(())
 }
 
