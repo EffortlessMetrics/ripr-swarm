@@ -74,6 +74,15 @@ fn class_of(
 
 /// The class of the changed comparison on line 2 when `old` becomes `new`.
 fn class_of_edit(old: &[String], new: &[String], assertion: &str) -> Result<ExposureClass, String> {
+    Ok(finding_of_edit(old, new, assertion)?.0)
+}
+
+/// The changed comparison's class and the missing discriminator values.
+fn finding_of_edit(
+    old: &[String],
+    new: &[String],
+    assertion: &str,
+) -> Result<(ExposureClass, Vec<String>), String> {
     let lib = format!(
         "{}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn boundary() {{\n        {assertion}\n    }}\n}}\n",
         new.join("\n")
@@ -107,7 +116,15 @@ fn class_of_edit(old: &[String], new: &[String], assertion: &str) -> Result<Expo
         })
         .collect();
     match changed.as_slice() {
-        [finding] => Ok(finding.class.clone()),
+        [finding] => Ok((
+            finding.class.clone(),
+            finding
+                .activation
+                .missing_discriminators
+                .iter()
+                .map(|fact| fact.value.clone())
+                .collect(),
+        )),
         other => Err(format!("{assertion}: {} changed comparisons", other.len())),
     }
 }
@@ -206,6 +223,31 @@ fn a_move_no_input_tells_apart_credits_no_test() -> Result<(), String> {
             ExposureClass::Exposed,
             "guard {guard}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_move_no_input_tells_apart_suggests_no_input() -> Result<(), String> {
+    // #20308 review: `n >= 10` to `n >= 11` returns 10 at every input, so a
+    // missing `n == 11` would be advice no test can follow.
+    for guard in [true, false] {
+        let (class, missing) = finding_of_edit(
+            &cap(">= 10", "10", "n", guard),
+            &cap(">= 11", "10", "n", guard),
+            "assert_eq!(cap(100), 10);",
+        )?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "guard {guard}");
+        assert!(missing.is_empty(), "guard {guard}: {missing:?}");
+    }
+    // Control: a move the branches tell apart keeps its missing input.
+    for guard in [true, false] {
+        let (_, missing) = finding_of_edit(
+            &cap(">= 10", "9", "n", guard),
+            &cap(">= 11", "9", "n", guard),
+            "assert_eq!(cap(100), 9);",
+        )?;
+        assert!(!missing.is_empty(), "guard {guard}");
     }
     Ok(())
 }
