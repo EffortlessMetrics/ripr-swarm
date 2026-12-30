@@ -15,7 +15,6 @@ struct Repo {
 enum PinTests {
     TrueOnly,
     FalseOnly,
-    Both,
 }
 
 impl Repo {
@@ -43,13 +42,13 @@ impl Repo {
         let head = base.replace("String::new()", "format!(\"é{0}-\", x)");
         let true_test = match pins {
             PinTests::FalseOnly => String::new(),
-            PinTests::TrueOnly | PinTests::Both => format!(
+            PinTests::TrueOnly => format!(
                 "\n    #[test]\n    fn pins_true() {{ assert_eq!(own(true), {expected_true}); }}"
             ),
         };
         let false_test = match pins {
             PinTests::TrueOnly => String::new(),
-            PinTests::FalseOnly | PinTests::Both => format!(
+            PinTests::FalseOnly => format!(
                 "\n    #[test]\n    fn pins_false() {{ assert_eq!(own(false), {expected_false}); }}"
             ),
         };
