@@ -7874,6 +7874,16 @@ fn local_rival_module_reading(
     owner: &FunctionSummary,
     test: &TestSummary,
 ) -> bool {
+    // Before `LocalModules::scan`, which reads the whole test file (#22550).
+    let defines_rival = index.functions().iter().any(|function| {
+        function.file == test.file
+            && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
+            && function.item.container == FunctionContainer::Free
+            && function.item.has_body
+    });
+    if !defines_rival {
+        return false;
+    }
     let Some(facts) = index.files().get(&test.file) else {
         return false;
     };
@@ -7886,15 +7896,6 @@ fn local_rival_module_reading(
         test.start_line,
         &test.body,
     );
-    let defines_rival = index.functions().iter().any(|function| {
-        function.file == test.file
-            && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
-            && function.item.container == FunctionContainer::Free
-            && function.item.has_body
-    });
-    if !defines_rival {
-        return false;
-    }
     // #22064 fail-closed rules apply only when the rival is a file-root `fn`,
     // not a `mod local { fn .. }` rival reached by a module import (#14744).
     let file_root_rival_fn = modules.defining.contains(&Vec::new());
