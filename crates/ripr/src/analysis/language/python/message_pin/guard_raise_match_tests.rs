@@ -180,6 +180,44 @@ fn boundary_raises_match_stays_exposed_when_other_arm_does_not_raise() -> Result
 }
 
 #[test]
+fn distinguishing_helper_match_stays_exposed_while_shared_helper_prefix_stays_weak() -> Result<(), String> {
+    let source = "def check(n):\n    raise ValueError('bad big')\n\n\ndef fee(n):\n    if n <= 10:\n        raise ValueError('bad small')\n    return check(n)\n";
+    let owners = extract_owners(Path::new("fee.py"), source);
+    let distinct_tests = extract_tests(
+        Path::new("tests/test_fee.py"),
+        "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad big'):\n        fee(10)\n",
+    );
+    let distinct = classify_change_with_source(
+        Path::new("fee.py"),
+        6,
+        "    if n <= 10:",
+        Some("    if n < 10:"),
+        &owners,
+        &distinct_tests,
+        Some(source),
+    )
+    .ok_or_else(|| "distinguishing helper boundary match must classify".to_string())?;
+    assert_eq!(distinct.class, ExposureClass::Exposed, "{distinct:?}");
+
+    let shared_tests = extract_tests(
+        Path::new("tests/test_fee_shared.py"),
+        "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n",
+    );
+    let shared = classify_change_with_source(
+        Path::new("fee.py"),
+        6,
+        "    if n <= 10:",
+        Some("    if n < 10:"),
+        &owners,
+        &shared_tests,
+        Some(source),
+    )
+    .ok_or_else(|| "shared helper-prefix boundary match must classify".to_string())?;
+    assert_eq!(shared.class, ExposureClass::WeaklyExposed, "{shared:?}");
+    Ok(())
+}
+
+#[test]
 fn shared_boundary_match_stays_weakly_when_off_boundary_test_pins_nine() -> Result<(), String> {
     let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n\ndef test_nine():\n    with pytest.raises(ValueError, match='bad small'):\n        fee(9)\n";
     let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;

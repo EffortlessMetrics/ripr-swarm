@@ -347,10 +347,16 @@ fn classify_pattern(arms: &GuardArms, pattern: &str) -> PatternVerdict {
         if arms.true_message.is_none() {
             return PatternVerdict::FailClosed;
         }
-        if arms.false_message.is_none() {
-            return PatternVerdict::Distinguishing;
+        let Some(true_message) = arms.true_message.as_ref() else {
+            return PatternVerdict::FailClosed;
+        };
+        if arms.false_arm_unresolved_helper_return {
+            if !pattern_matches(pattern, true_message) {
+                return PatternVerdict::Distinguishing;
+            }
+            return PatternVerdict::FailClosed;
         }
-        return PatternVerdict::FailClosed;
+        return PatternVerdict::Distinguishing;
     };
     let matches_true = pattern_matches(pattern, true_message);
     let matches_false = pattern_matches(pattern, false_message);
@@ -389,6 +395,9 @@ struct GuardArms {
     true_message: Option<String>,
     false_message: Option<String>,
     false_arm_literal_return: bool,
+    /// The false arm returns a same-module helper call whose raise message is
+    /// not established on this path (for example `return check(n)`).
+    false_arm_unresolved_helper_return: bool,
 }
 
 /// The static literal messages each side of the changed `if` may raise.
@@ -419,11 +428,14 @@ fn read_guard_arm_messages(owner: &PythonOwner, source: &str, line: usize) -> Op
                 };
                 let false_arm_literal_return =
                     false_message.is_none() && block_is_literal_return(false_block);
+                let false_arm_unresolved_helper_return = false_message.is_none()
+                    && block_is_unresolved_module_helper_return(false_block, &module.body);
                 return Some(GuardArms {
                     exception,
                     true_message: Some(true_message),
                     false_message,
                     false_arm_literal_return,
+                    false_arm_unresolved_helper_return,
                 });
             }
             match stmt {
@@ -474,6 +486,30 @@ fn block_is_literal_return(block: &[Stmt]) -> bool {
         ] => expr_is_static_literal(expr),
         _ => false,
     }
+}
+
+fn block_is_unresolved_module_helper_return(block: &[Stmt], module_body: &[Stmt]) -> bool {
+    let [
+        Stmt::Return(ast::StmtReturn {
+            value: Some(expression),
+            ..
+        }),
+    ] = block
+    else {
+        return false;
+    };
+    let Expr::Call(call) = expression.as_ref() else {
+        return false;
+    };
+    let Expr::Name(ast::ExprName { id, .. }) = call.func.as_ref() else {
+        return false;
+    };
+    module_body.iter().any(|stmt| {
+        matches!(
+            stmt,
+            Stmt::FunctionDef(function) if function.name.as_str() == id.as_str()
+        )
+    })
 }
 
 fn expr_is_static_literal(expr: &Expr) -> bool {
