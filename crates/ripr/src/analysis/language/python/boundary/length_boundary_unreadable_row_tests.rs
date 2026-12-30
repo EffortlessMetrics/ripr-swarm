@@ -114,6 +114,26 @@ fn starred_parametrize_row_with_dict_keys_starts_guided_repair() -> Result<(), S
 }
 
 #[test]
+fn escaped_string_set_parametrize_row_withholds_repair() -> Result<(), String> {
+    let tests = imports(
+        "@pytest.mark.parametrize(\"items, expected\", [\n    ([\"a\"], \"a\"),\n    ({\"a\", \"\\x61\"}, \"a\"),\n    ([\"a\", \"b\", \"c\"], \"a, b and c\"),\n])\ndef test_natural_list(items, expected):\n    assert natural_list(items) == expected\n",
+    );
+    let finding = classify(&tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(python_repair_card(&finding).is_none());
+    assert!(
+        finding.missing.iter().any(|line| {
+            line.contains("unresolved inputs")
+                || line.contains("cannot bind")
+                || line.contains("binds a literal argument")
+        }),
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+#[test]
 fn filtered_generator_and_opaque_rows_still_withhold_repair() -> Result<(), String> {
     for tests in [
         imports(

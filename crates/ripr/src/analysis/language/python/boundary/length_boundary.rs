@@ -173,6 +173,12 @@ fn distinct_literal_elements(source: &str, elements: &[Expr]) -> Option<usize> {
 
 /// Count distinct literal values; `None` when equality is unknown between two strings.
 fn distinct_literal_count(values: &[String]) -> Option<usize> {
+    use super::super::discriminators::python_string_literal_value;
+    for value in values {
+        if python_string_literal_value(value).is_some_and(|body| body.contains('\\')) {
+            return None;
+        }
+    }
     let mut distinct: Vec<String> = Vec::new();
     'next_value: for value in values {
         for existing in &distinct {

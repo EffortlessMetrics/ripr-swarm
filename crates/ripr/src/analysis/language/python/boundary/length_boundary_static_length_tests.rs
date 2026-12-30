@@ -11,6 +11,7 @@ fn static_length_reads_dict_literal_keys_values_and_items() -> Result<(), String
     assert_eq!(static_length(r#"{"a": 1, 'a': 2}.keys()"#), Some(1));
     assert_eq!(static_length("{1: 1, 1.0: 2}.keys()"), Some(1));
     assert_eq!(static_length("{1: 1, True: 2}.values()"), Some(1));
+    assert_eq!(static_length(r#"{"a": 1, "\x61": 2}.keys()"#), None);
     Ok(())
 }
 
