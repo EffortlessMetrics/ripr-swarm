@@ -207,7 +207,7 @@ fn a_file_that_may_change_what_a_task_runs_keeps_the_limit() {
     assert!(!read(handler, "django/__init__.py", ""));
     // None of this says anything about the task.
     for source in [
-        "import subprocess\nfrom shop.tasks import price\nsubprocess.run([\"x\"])\n",
+        "import worker\nfrom shop.tasks import price\nworker.run([\"x\"])\n",
         "from shop.jobs import other\nother.run = fake\n",
         "from shop.tasks import price\n\n\ndef test_price(monkeypatch):\n    monkeypatch.setattr(price, \"run\", fake)\n",
         "import asyncio\nwait: asyncio.Task = start()\nassert wait.Task == 1\n",
