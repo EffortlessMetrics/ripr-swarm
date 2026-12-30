@@ -151,6 +151,10 @@ pub(crate) fn selected_triage_finding<'a>(
     triage::select_human_triage(output, config).selected
 }
 
+/// The gap the selected finding leads ahead of only because no test reaches it
+/// (#21212), so the check pipeline can look up that gap's repair start.
+pub(crate) use triage::displaced_gap_in;
+
 /// The selected subject and the eligible rows from the first 20 omitted
 /// findings in report order, which is the stub-route cutoff rather than the
 /// displayed Hidden window. The app resolves these before rendering, without

@@ -18,9 +18,9 @@ use super::classify::{
     TransitiveReachIndex, TupleFlowContext, ambiguous_helper_entry_called_by_tests_of,
     associated_const_binding, binding_return_assertion_runs, confidence_score,
     evaluate_binding_return_flow, evaluate_const_flow, evaluate_display_text_flow,
-    find_related_tests_with_candidate_index, is_assertion_shaped_owner, relation_establishes_reach,
-    same_file_binding_helpers, same_file_const_readers, same_file_functions_named,
-    shares_module_scope,
+    evaluate_from_str_flow, find_related_tests_with_candidate_index, is_assertion_shaped_owner,
+    relation_establishes_reach, same_file_binding_helpers, same_file_const_readers,
+    same_file_functions_named, shares_module_scope,
 };
 use super::probes::parser_expression_for_probe;
 use super::rust_index::{FunctionSummary, RustIndex, TestSummary, find_file_facts};
@@ -686,14 +686,24 @@ fn classify_with_owner(
             candidate_index.module_declarations(),
             workspace_complete,
         )?;
-        related_tests
-            .retain(|(existing, _)| !tests.iter().any(|test| std::ptr::eq(*test, *existing)));
-        related_tests.splice(
-            0..0,
-            tests
-                .into_iter()
-                .map(|test| (test, RelationReason::HelperOwnerCall)),
-        );
+        put_first(&mut related_tests, tests, RelationReason::HelperOwnerCall);
+        Some(flow)
+    });
+    // #5334: a test that parses the text of a changed `from_str` arm notices it,
+    // though it may name neither.
+    let from_str_flow = owner_fn.zip(changed_file).and_then(|(owner, changed)| {
+        let (flow, tests) = evaluate_from_str_flow(
+            probe,
+            owner,
+            changed,
+            index,
+            candidate_index.owner_pin_syntax(),
+            candidate_index.module_declarations(),
+            // A file of the diff that this run does not see may have given
+            // the test another type before.
+            workspace_complete && candidate_index.changed_line_counts().is_some(),
+        )?;
+        put_first(&mut related_tests, tests, RelationReason::DirectOwnerCall);
         Some(flow)
     });
     // RIPR-SPEC-0133: detect assertion-shaped owners (oracles) here, where the
@@ -728,6 +738,7 @@ fn classify_with_owner(
     context.const_flow = const_flow;
     context.binding_return_flow = binding_return_flow;
     context.display_text_flow = display_text_flow;
+    context.from_str_flow = from_str_flow;
     // #14852: a returned constant replaced by a different constant, read
     // from the owner's base-side body in the diff (never `probe.before`).
     context.constant_tail_change = changed_file.zip(owner_fn).and_then(|(changed, owner)| {
@@ -751,6 +762,17 @@ fn classify_with_owner(
             candidate_index.module_declarations(),
         )
     });
+    context.unread_panic_text = changed_file
+        .zip(owner_fn)
+        .and_then(|(changed, owner)| {
+            super::classify::panic_text_change(probe, owner, changed, index)
+        })
+        .is_some_and(|change| {
+            !context
+                .related_tests
+                .iter()
+                .any(|(test, _)| change.is_read_by(test))
+        });
     // #15104: the legacy constant-tail edge reads only the new-side owner,
     // so it asks the shared owner's gate decision whether a test may run a
     // `cfg` twin instead, only for a probe that edge would read. The #13037
@@ -777,8 +799,20 @@ fn classify_with_owner(
         })
     };
     let file_may_swap = |owner: &FunctionSummary| {
+        // #22220: a new function in a new file comes with a new `mod` line.
+        let added = changed_file
+            .zip(candidate_index.changed_line_counts())
+            .is_some_and(|(changed, counts)| {
+                super::classify::adds_owner(owner, changed, counts)
+                    && !super::classify::has_namesake(owner, index)
+            });
+        let may_be_swapped = if added {
+            crate::analysis::diff::added_owner_may_be_swapped
+        } else {
+            crate::analysis::diff::owner_may_be_swapped
+        };
         find_file_facts(index, &owner.file).is_none_or(|facts| {
-            crate::analysis::diff::owner_may_be_swapped(
+            may_be_swapped(
                 facts.source.as_ref(),
                 &owner.file,
                 candidate_index.module_declarations(),
@@ -799,6 +833,10 @@ fn classify_with_owner(
     // #21971: refused beside a possible twin instead of joining the condition
     // above, which would also withdraw a witness another reader completes.
     context.added_field_read_tail = changed_file.zip(owner_fn).and_then(|(changed, owner)| {
+        // Establishing the pin reads the whole workspace: once, not per assertion.
+        let pin = std::cell::LazyCell::new(|| {
+            super::classify::OwnerReturnPin::establish(probe, owner, index)
+        });
         super::classify::added_field_read_tail(
             probe,
             owner,
@@ -807,7 +845,7 @@ fn classify_with_owner(
             index,
             &context.related_test_summaries(),
             |test, assertion| {
-                super::classify::OwnerReturnPin::establish(probe, owner, index).is_some_and(|pin| {
+                pin.as_ref().is_some_and(|pin| {
                     pin.admits(
                         test,
                         assertion,
@@ -1146,6 +1184,10 @@ fn classify_with_owner(
         .display_text_flow
         .as_ref()
         .map_or(class, |flow| evidence.apply_display_text_flow(flow));
+    let class = context
+        .from_str_flow
+        .as_ref()
+        .map_or(class, |flow| evidence.apply_from_str_flow(flow));
     // #7532: `build_finding` rewrites a `no_static_path` finding's misses;
     // keep reveal's so a withheld finding can report them again.
     let reveal_misses: Vec<Option<RelatedTestMiss>> = evidence
@@ -1421,6 +1463,16 @@ pub(in crate::analysis) fn withhold_proc_macro_no_path_as_unknown(
             .miss
             .filter(|miss| *miss != RelatedTestMiss::NoCallPath);
     }
+}
+
+/// Lists `tests` before the other related tests, for `reason`.
+fn put_first<'a>(
+    related: &mut Vec<(&'a TestSummary, RelationReason)>,
+    tests: Vec<&'a TestSummary>,
+    reason: RelationReason,
+) {
+    related.retain(|(existing, _)| !tests.iter().any(|test| std::ptr::eq(*test, *existing)));
+    related.splice(0..0, tests.into_iter().map(|test| (test, reason)));
 }
 
 /// #12040: a changed continuation line of a multi-line compile-time assertion

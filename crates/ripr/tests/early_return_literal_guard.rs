@@ -1006,7 +1006,8 @@ fn base_parity_rows() -> Vec<(Row, ExposureClass)> {
                 ("1", "2"),
                 "assert_eq!(calc(\"\", 0), 1);",
             ),
-            WeaklyExposed,
+            // The entered `if` arm is read beside a string parameter too.
+            Exposed,
         ),
         (
             shape(
@@ -1039,7 +1040,8 @@ fn base_parity_rows() -> Vec<(Row, ExposureClass)> {
                 ("true", "false"),
                 "assert_eq!(calc(true), true);",
             ),
-            WeaklyExposed,
+            // Both versions run: `calc(true)` was `true` and is `false`.
+            Exposed,
         ),
         // `&str` guards outside the reading.
         (
