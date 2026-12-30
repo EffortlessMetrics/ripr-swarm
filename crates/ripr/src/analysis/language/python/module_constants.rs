@@ -2687,6 +2687,14 @@ pub(super) fn scope_binds_once(statements: &[Stmt], name: &str) -> bool {
     !bindings.opaque && bindings.names.iter().filter(|bound| *bound == name).count() == 1
 }
 
+/// How many times `name` is bound in the scope that owns `statements`, or
+/// `None` when the walk cannot enumerate every binding there.
+pub(super) fn scope_binding_count(statements: &[Stmt], name: &str) -> Option<usize> {
+    let mut bindings = ScopeBindings::default();
+    collect_scope_bindings(statements, &mut bindings);
+    (!bindings.opaque).then(|| bindings.names.iter().filter(|bound| *bound == name).count())
+}
+
 /// Every binding of a name in one scope, counted per occurrence. `opaque`
 /// marks a construct that can bind names this walk does not enumerate.
 #[derive(Default)]
@@ -2871,7 +2879,7 @@ pub(super) fn visit_statements<F: FnMut(&Stmt)>(statements: &[Stmt], out: &mut F
 }
 
 /// Returning false visits a scope's definition without entering its suite.
-fn visit_statements_while<F: FnMut(&Stmt) -> bool>(statements: &[Stmt], out: &mut F) {
+pub(super) fn visit_statements_while<F: FnMut(&Stmt) -> bool>(statements: &[Stmt], out: &mut F) {
     for stmt in statements {
         if !out(stmt) {
             continue;
