@@ -21,6 +21,10 @@ The finding stays `exposed`: the spy is on another object.
 Separate executed evidence, recorded when the fixture was added (vitest
 5.1.2): `npx vitest run` fails before the change and passes after it.
 
+```expected-classes
+probe:src_cart.ts:typescript_preview:f98e3196 -> exposed
+```
+
 ## Must Not
 
 - Withdraw credit from a check of the real method.
