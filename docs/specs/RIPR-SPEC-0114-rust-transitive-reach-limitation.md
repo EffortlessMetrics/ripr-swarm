@@ -247,6 +247,63 @@ A doc example is compiled as its own crate and cannot call a private owner
 names the first ordinary test of that file instead, and is omitted when the
 file has none.
 
+### A test holds the value whose trait method changed (#21363)
+
+A loop, an adapter such as `rev()` or a helper that takes any iterator runs
+`next`, `size_hint` or `fold` without naming them, and `to_string()` runs
+`Display::fmt`. When no test is seen calling such a method and no traced
+witness exists, ripr names `rust_trait_dispatch_unresolved` if a test holds a
+value of the type:
+
+- the owner takes `self` and is in a production `impl Trait for Type`, where
+  `Trait` is `Iterator`, `DoubleEndedIterator`, `ExactSizeIterator` or
+  `Display`;
+- the test is not ignored and belongs to the owner's own known package;
+- the test names `Type` in code, or calls a function whose every production
+  definition in the index declares `Type` as its return type. A call bound
+  with `let _ =` drops the value at once and does not count;
+- the name is that type's own: written plainly or through `crate`, `self`,
+  `super` or the package's library name. `foreign::Type`, or a `Type` the test's
+  file imports from another crate or module, is another type;
+- for `Display`, the test also formats something: `to_string` or a formatting
+  macro.
+
+A test that is only named like the method, such as `mul_size_hints` for a
+`size_hint`, does not prevent this, unless that test itself holds a value of
+the type: then its own assertion is read and the gap stays.
+
+The finding keeps its class, no test is credited or related, and the next step
+names one test to read, first one that calls a method of the same name, and
+asks for a new test when that one would not fail. A `static_unknown` finding
+whose related tests are linked by a shared file, module or name only takes the
+same limits as the other classes.
+
+Where the implicit-call rule of RIPR-SPEC-0240 applies, that rule keeps the
+finding.
+
+### A trait method that only trait code runs (#21495)
+
+A framework or a function that takes `dyn Trait` runs the methods of a
+project's `impl Trait for Type`; no test names them. The rule above also
+applies to these traits:
+
+- `Trait` is declared in the workspace and code outside the tests takes any
+  value of it: `dyn Trait`, `impl Trait` or a generic bound. The test holds a
+  value of `Type`, read as above, and calls something besides the function that
+  made the value. The owner may have no `self`, because the value's type
+  selects it.
+- `Trait` is any trait outside the standard library, the owner takes `self`,
+  and a test calls `.method(` with the owner's name on a value whose type is
+  not read. The test's file names the trait, which Rust needs in scope for the
+  call, and the method is not one that standard types have too (`get`, `len`,
+  `insert`). A test that names another type with a method of that name, or calls
+  a function that returns one, is about that type and does not count. The next
+  step says that the type is not read.
+
+Traits of the standard library other than the four above stay out: a `.clone()`
+in a test is nearly always on another value. The finding keeps its class, and
+no test is credited or related.
+
 ### Advice for a line behind a caller (#21363)
 
 When a traced witness names the limit on a `weakly_exposed`,
