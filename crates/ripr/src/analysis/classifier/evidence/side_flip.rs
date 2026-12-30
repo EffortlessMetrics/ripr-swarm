@@ -1124,3 +1124,6 @@ fn parse_expression(text: &str) -> Option<ast::Expr> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod refusal_tests;

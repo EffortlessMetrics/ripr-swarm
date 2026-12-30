@@ -296,11 +296,15 @@ fn run_test(
         let ended = machine.run(test_line);
         failed = machine.failed;
         wanted = machine.wanted.take();
-        ended.map(|()| machine.asserted)
+        ended?;
+        if machine.asserted {
+            Ok(())
+        } else {
+            Err(Stop::Unknown("no assertion ran"))
+        }
     })();
     match outcome {
-        Ok(true) => Ok(TestAnswer::Passes),
-        Ok(false) => Err(("no assertion ran", None)),
+        Ok(()) => Ok(TestAnswer::Passes),
         Err(Stop::Thrown) => {
             let line = |at: u32| {
                 let before = test.source.bytes().take(at as usize);

@@ -6,33 +6,14 @@
 //! the matcher nor the query, so a missing discriminator is not established.
 //! The same holds for a callback prop that a rendered component calls.
 
+mod observed;
+
 use super::super::paths::normalized_path;
-use super::super::types::{
-    TypeScriptAssertion, TypeScriptOwner, TypeScriptRelatedCandidate, TypeScriptTest,
-};
+use super::super::types::{TypeScriptAssertion, TypeScriptOwner, TypeScriptRelatedCandidate};
+use super::{TsAliasMap, ts_references_identifier};
 use crate::domain::{OracleKind, OwnerKind};
-
-const QUERY_VERBS: &[&str] = &[
-    "getBy",
-    "getAllBy",
-    "queryBy",
-    "queryAllBy",
-    "findBy",
-    "findAllBy",
-];
-
-/// What Testing Library looks up. `getById` or `findByEmail` is a project's
-/// own lookup.
-const QUERY_SUBJECTS: &[&str] = &[
-    "Role",
-    "LabelText",
-    "PlaceholderText",
-    "Text",
-    "DisplayValue",
-    "AltText",
-    "Title",
-    "TestId",
-];
+use observed::{Observed, TestBody};
+use std::path::Path;
 
 /// One assertion the adapter reached but could not read.
 #[derive(Debug, PartialEq, Eq)]
@@ -61,10 +42,15 @@ impl UnreadCheck {
 }
 
 /// The first unread assertion of a related test that may observe the owner.
+/// `rendered_text` holds the changed line before and after the edit when it
+/// returns a component's page.
 pub(super) fn first_unread_check(
     owner: &TypeScriptOwner,
     strongest_kind: &OracleKind,
     candidates: &[TypeScriptRelatedCandidate<'_>],
+    rendered_text: &[&str],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
 ) -> Option<UnreadCheck> {
     // No assertion reads what the component returns, so one on a callback the
     // test passes in is the check of this change, if there is one.
@@ -76,75 +62,75 @@ pub(super) fn first_unread_check(
             candidate.relation.uses_oracle() && candidate.test.conditional_registration.is_none()
         })
         .find_map(|candidate| {
-            candidate.test.assertions.iter().find_map(|assertion| {
-                let called = unread_call(candidate.test, assertion, reads_callbacks)
-                    .filter(|called| *called != owner.name)?;
-                Some(UnreadCheck {
+            let mut may_be_unread = candidate
+                .test
+                .assertions
+                .iter()
+                .filter(|assertion| may_be_unread(assertion, reads_callbacks))
+                .peekable();
+            may_be_unread.peek()?;
+            let body = TestBody::read(owner, candidate, alias_map, workspace_root)?;
+            may_be_unread.find_map(|assertion| {
+                let observed = body.observed(assertion)?;
+                if repeats_changed_text(&observed, rendered_text) {
+                    return None;
+                }
+                let called = match assertion.oracle_kind {
+                    OracleKind::SmokeOnly | OracleKind::RelationalCheck => {
+                        body.page_query(&observed)?
+                    }
+                    _ => &assertion.matcher,
+                };
+                (called != owner.name && body.may_read_owner(&observed)).then(|| UnreadCheck {
                     test_name: candidate.test.name.clone(),
                     site: format!(
                         "{}:{}",
                         normalized_path(&candidate.test.file),
                         candidate.test.evidence_line(assertion)
                     ),
-                    called,
+                    called: called.to_string(),
                 })
             })
         })
 }
 
-fn unread_call(
-    test: &TypeScriptTest,
-    assertion: &TypeScriptAssertion,
-    reads_callbacks: bool,
-) -> Option<String> {
+/// Whether the adapter cannot read what the assertion checks. A truthiness or
+/// size check is unread only on a page query, which the test body shows.
+fn may_be_unread(assertion: &TypeScriptAssertion, reads_callbacks: bool) -> bool {
     // Another assertion library has its own reading of its methods.
     if assertion.rendered_call.is_some() {
-        return None;
+        return false;
     }
     match assertion.oracle_kind {
-        OracleKind::Unknown
-            if !assertion.matcher.is_empty()
+        OracleKind::Unknown => {
+            !assertion.matcher.is_empty()
                 && matches!(
                     super::super::oracle::oracle_for_matcher(&assertion.matcher).0,
                     OracleKind::Unknown
-                ) =>
-        {
-            Some(assertion.matcher.clone())
+                )
         }
-        OracleKind::MockExpectation if reads_callbacks => Some(assertion.matcher.clone()),
+        OracleKind::MockExpectation => reads_callbacks,
         OracleKind::SmokeOnly | OracleKind::RelationalCheck => {
-            let observed = assertion.observed_expression.as_deref()?;
-            page_query(observed)
-                .or_else(|| page_query(bound_value(&test.body_text, observed)?))
-                .map(str::to_string)
+            assertion.observed_expression.is_some()
         }
-        _ => None,
+        _ => false,
     }
 }
 
-/// The Testing Library query that `text` calls, such as `getByRole`.
-fn page_query(text: &str) -> Option<&str> {
-    text.split(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$' | '(')))
-        .flat_map(|word| {
-            let mut names: Vec<&str> = word.split('(').collect();
-            // The last piece has no `(` after it.
-            names.pop();
-            names
+/// Whether the check looks up a literal text that the changed line spells,
+/// before or after the edit. Such a query can be compared with the edit, so
+/// it is no unread check: the finding keeps the reading it has.
+fn repeats_changed_text(observed: &Observed, rendered_text: &[&str]) -> bool {
+    let Some(text) = observed.queried_text() else {
+        return false;
+    };
+    rendered_text.iter().any(|line| {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        line.match_indices(text).any(|(at, _)| {
+            line[..at].trim_end().ends_with(['"', '\'', '`', '>', '}'])
+                && line[at + text.len()..]
+                    .trim_start()
+                    .starts_with(['"', '\'', '`', '<', '{'])
         })
-        .find(|name| {
-            QUERY_VERBS.iter().any(|verb| {
-                name.strip_prefix(verb)
-                    .is_some_and(|rest| QUERY_SUBJECTS.contains(&rest))
-            })
-        })
-}
-
-/// The initializer of the `const` the observed expression starts with.
-fn bound_value<'a>(body: &'a str, observed: &str) -> Option<&'a str> {
-    let name = observed
-        .split(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$')))
-        .next()
-        .filter(|name| !name.is_empty())?;
-    let (_, value) = body.split_once(&format!("const {name} = "))?;
-    value.split([';', '\n']).next()
+    })
 }

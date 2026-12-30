@@ -230,3 +230,176 @@ fn a_lookup_with_a_query_like_name_keeps_the_gap() -> Result<(), String> {
     assert_eq!(beside["classification"], "weakly_exposed");
     Ok(())
 }
+
+/// The only finding for `n * 2` becoming `n * 3` in `total`, with `body` as
+/// its one test.
+fn total_finding(body: &str) -> Result<Value, String> {
+    let test = format!(
+        "import {{ expect, it, vi }} from 'vitest';\nimport {{ other, total }} from './total';\nit('adds up', () => {{\n{body}\n}});\n"
+    );
+    edit(
+        "src/total.ts",
+        "export function total(n: number): number {\n  return n * 3;\n}\nexport function other(n: number): number {\n  return n + 1;\n}\n",
+        "@@ -2 +2 @@\n-  return n * 2;\n+  return n * 3;\n",
+        ("src/total.test.ts", &test),
+    )
+}
+
+/// A check that ripr cannot read says something about the change only when it
+/// may see the changed function.
+#[test]
+fn an_unread_check_of_something_else_keeps_the_gap() -> Result<(), String> {
+    for (body, class) in [
+        (
+            "  expect(total(2)).toBeGreaterThan(0);\n  expect('x').toBeTypeOf('string');",
+            "weakly_exposed",
+        ),
+        (
+            "  expect(total(2)).toBeTruthy();\n  expect(other(1)).toBeTypeOf('number');",
+            "weakly_exposed",
+        ),
+        (
+            "  const n = 2;\n  expect(n).toBeTypeOf('number');\n  expect(total(n)).toBeGreaterThan(0);",
+            "weakly_exposed",
+        ),
+        (
+            "  const store = { getByTitle: (t: string) => ({ t }) };\n  expect(total(2)).toBeGreaterThan(1);\n  expect(store.getByTitle('a')).toBeDefined();",
+            "weakly_exposed",
+        ),
+        (
+            "  const books = { getByTitle: (t: string) => ({ price: total(2) }) };\n  expect(books.getByTitle('Dune').price).toBeGreaterThan(0);",
+            "weakly_exposed",
+        ),
+        (
+            "  expect(total('getByText(x)'.length)).toBeTruthy();",
+            "weakly_exposed",
+        ),
+        // The closest checks that do read `total`.
+        ("  expect(total(2)).toBeTypeOf('number');", "static_unknown"),
+        (
+            "  const sum = total(2);\n  const parts = { sum };\n  expect(parts).toBeTypeOf('object');",
+            "static_unknown",
+        ),
+        (
+            "  const sums: number[] = [];\n  sums.push(total(2));\n  expect(sums).toBeTypeOf('object');",
+            "static_unknown",
+        ),
+        (
+            "  let sum;\n  sum = total(2);\n  expect(6).toBeCloseToFee(sum);",
+            "static_unknown",
+        ),
+    ] {
+        assert_eq!(total_finding(body)?["classification"], class, "{body}");
+    }
+    Ok(())
+}
+
+/// A page query looks at the component once the test has rendered it, and a
+/// mock says something about it once the test has passed it in.
+#[test]
+fn an_unread_check_needs_the_component_on_the_page() -> Result<(), String> {
+    let source = "export function Pick({ id, onPick }: { id: number; onPick?: (id: number) => void }) {\n  return <button onClick={() => onPick?.(id + 1)}>Pick</button>;\n}\nexport function Legend() {\n  return <i title=\"legend\">Legend</i>;\n}\n";
+    for (body, class) in [
+        (
+            "  render(<Legend />);\n  expect(screen.getByText('Legend')).toBeInTheDocument();\n  render(<Pick id={4} />);",
+            "weakly_exposed",
+        ),
+        (
+            "  const warn = vi.fn();\n  warn(1);\n  render(<Pick id={4} />);\n  expect(warn).toHaveBeenCalledWith(1);",
+            "weakly_exposed",
+        ),
+        (
+            "  const store = { getByTitle: (t: string) => t };\n  render(<Pick id={4} />);\n  expect(store.getByTitle('x')).toBeTruthy();",
+            "weakly_exposed",
+        ),
+        (
+            "  render(<Pick id={4} />);\n  expect(screen.getByRole('button')).toBeInTheDocument();",
+            "static_unknown",
+        ),
+        (
+            "  const { getByRole } = render(<Pick id={4} />);\n  expect(getByRole('button')).toBeTruthy();",
+            "static_unknown",
+        ),
+        (
+            "  const props = { id: 4, onPick: vi.fn() };\n  render(<Pick {...props} />);\n  expect(props.onPick).toHaveBeenCalledWith(4);",
+            "static_unknown",
+        ),
+        (
+            "  const seen: number[] = [];\n  render(<Pick id={4} onPick={(id) => seen.push(id)} />);\n  expect(seen).toBeSorted();",
+            "static_unknown",
+        ),
+    ] {
+        let test = format!(
+            "import {{ render, screen }} from '@testing-library/react';\nimport {{ expect, it, vi }} from 'vitest';\nimport {{ Legend, Pick }} from './Pick';\nit('picks', () => {{\n{body}\n}});\n"
+        );
+        let finding = edit(
+            "src/Pick.tsx",
+            source,
+            "@@ -2 +2 @@\n-  return <button onClick={() => onPick?.(id)}>Pick</button>;\n+  return <button onClick={() => onPick?.(id + 1)}>Pick</button>;\n",
+            ("src/Pick.test.tsx", &test),
+        )?;
+        assert_eq!(finding["classification"], class, "{body}");
+    }
+    Ok(())
+}
+
+/// The gap of a missed boundary stands whatever the branches return, also
+/// when a returned text spells the function's own name.
+#[test]
+fn a_missed_boundary_stays_a_gap_when_the_function_returns_text() -> Result<(), String> {
+    for (input, class) in [("20", "weakly_exposed"), ("10", "static_unknown")] {
+        let test = format!(
+            "import {{ expect, it }} from 'vitest';\nimport {{ big }} from './big';\nit('sizes', () => {{\n  expect(big({input})).toBeTypeOf('string');\n}});\n"
+        );
+        let finding = edit(
+            "src/big.ts",
+            "export function big(n: number): string {\n  if (n >= 10) {\n    return \"big\";\n  }\n  return \"small\";\n}\n",
+            "@@ -2 +2 @@\n-  if (n > 10) {\n+  if (n >= 10) {\n",
+            ("src/big.test.ts", &test),
+        )?;
+        assert_eq!(finding["classification"], class, "big({input})");
+    }
+    Ok(())
+}
+
+/// A query for a literal text that the edit adds or removes can be compared
+/// with the edit, so the finding keeps its reading.
+#[test]
+fn a_query_for_the_changed_text_is_not_an_unread_check() -> Result<(), String> {
+    for (query, class) in [
+        ("getByText('9+')", "weakly_exposed"),
+        ("getByText('3')", "static_unknown"),
+        ("getByText(/9/)", "static_unknown"),
+    ] {
+        let test = format!(
+            "import {{ render, screen }} from '@testing-library/react';\nimport {{ expect, it }} from 'vitest';\nimport {{ Badge }} from './Badge';\nit('counts', () => {{\n  render(<Badge n={{3}} />);\n  expect(screen.{query}).toBeInTheDocument();\n}});\n"
+        );
+        let finding = edit(
+            "src/Badge.tsx",
+            "export function Badge({ n }: { n: number }) {\n  return <span>{n > 9 ? \"10+\" : String(n)}</span>;\n}\n",
+            "@@ -2 +2 @@\n-  return <span>{n > 9 ? \"9+\" : String(n)}</span>;\n+  return <span>{n > 9 ? \"10+\" : String(n)}</span>;\n",
+            ("src/Badge.test.tsx", &test),
+        )?;
+        assert_eq!(finding["classification"], class, "{query}");
+    }
+    Ok(())
+}
+
+/// A page says something about a changed helper only when a component that
+/// calls the helper is on it.
+#[test]
+fn a_page_without_the_changed_helper_is_no_check_of_it() -> Result<(), String> {
+    for (component, class) in [("Legend", "weakly_exposed"), ("Sum", "static_unknown")] {
+        let test = format!(
+            "import {{ render, screen }} from '@testing-library/react';\nimport {{ expect, it }} from 'vitest';\nimport {{ Legend, Sum, total }} from './total';\nit('adds up', () => {{\n  expect(total(2)).toBeGreaterThan(0);\n  render(<{component} />);\n  expect(screen.getByRole('note')).toBeInTheDocument();\n}});\n"
+        );
+        let finding = edit(
+            "src/total.tsx",
+            "export function total(n: number): number {\n  return n * 3;\n}\nexport function Sum() {\n  return <b role=\"note\">{total(2)}</b>;\n}\nexport function Legend() {\n  return <i role=\"note\">Legend</i>;\n}\n",
+            "@@ -2 +2 @@\n-  return n * 2;\n+  return n * 3;\n",
+            ("src/total.test.tsx", &test),
+        )?;
+        assert_eq!(finding["classification"], class, "{component}");
+    }
+    Ok(())
+}

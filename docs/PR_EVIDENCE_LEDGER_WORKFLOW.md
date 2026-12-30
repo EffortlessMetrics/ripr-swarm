@@ -60,8 +60,9 @@ never auto-commit the ledger.
 
 ## Read The First Screen
 
-Start with the GitHub job summary or
-`target/ripr/reports/pr-evidence-ledger.md`. A reviewer should not need to
+Open `target/ripr/reports/pr-evidence-ledger.md`; from a CI run, it is
+`ripr/reports/pr-evidence-ledger.md` in the `ripr-reports` artifact (the default
+job summary only links it). A reviewer should not need to
 open raw JSON to decide what happened.
 
 Read the main fields this way:
@@ -75,7 +76,7 @@ Read the main fields this way:
 | `Suppressed gaps` | Durable policy exceptions or configured-off findings. | Audit separately from waivers and baseline debt. |
 | `Blocking candidates` | Candidates the gate decision says can block under the explicit mode. | Follow the repair or acknowledgement path in the summary. |
 | `Visible unresolved gaps` | Current visible debt after baseline, acknowledgement, suppression, and gate context are joined. | Use as a PR-local burn-down signal. |
-| `Top repair route` | The best bounded focused-test handoff copied from existing artifacts. | Assign it to a human or coding agent. |
+| `Start here` block | The best bounded focused-test handoff copied from existing artifacts. | Assign it to a human or coding agent. |
 | `Coverage/grip frontier` | Optional comparison of execution coverage movement and RIPR behavioral grip movement. | Use it to understand whether grip improved without treating coverage as adequacy. |
 | `History trend` | Optional trend from prior ledger records. | Use only when history input was supplied. |
 

@@ -23,3 +23,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_field_construction_nested_record_field_read_past (3)
+
+Reason:
+RIPR-SPEC-0197: the test asserts a field the change does not touch, so the literal-tail fold (#20262) reads the changed field as weak infection; class unchanged
+
+Command:
+`cargo xtask goldens bless rust_field_construction_nested_record_field_read_past --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

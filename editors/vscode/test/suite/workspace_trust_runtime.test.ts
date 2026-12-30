@@ -19,7 +19,7 @@ const enabledConfig: RiprConfig = {
 };
 
 suite('Workspace Trust Runtime', () => {
-  test('untrusted start performs zero resolver, process, watcher, or client work', async () => {
+  test('untrusted start and restart perform zero resolver, process, watcher, or client work', async () => {
     let resolverCalls = 0;
     let processCalls = 0;
     let watcherCalls = 0;
@@ -84,6 +84,19 @@ suite('Workspace Trust Runtime', () => {
     assert.strictEqual(clientCalls, 0, 'language client creation must remain unreachable');
     assert.ok(
       outputLines.some((line) => line.includes('workspace is not trusted; refusing to start server or download')),
+      outputLines.join('\n')
+    );
+
+    // `ripr: Restart Server` stops and starts again; it meets the same gate (#4001).
+    await controller.restart();
+
+    assert.strictEqual(resolverCalls, 0, 'a restart must not resolve or download a server');
+    assert.strictEqual(processCalls, 0, 'a restart must not run ripr');
+    assert.strictEqual(watcherCalls, 0, 'a restart must not create file watchers');
+    assert.strictEqual(clientCalls, 0, 'a restart must not create a language client');
+    assert.strictEqual(
+      outputLines.filter((line) => line.includes('refusing to start server or download')).length,
+      2,
       outputLines.join('\n')
     );
   });

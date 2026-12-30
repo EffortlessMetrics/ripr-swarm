@@ -1325,10 +1325,6 @@ fn a_fixture_receiver_shape_that_differs_keeps_the_finding() -> Result<(), Strin
             "        let cart = Cart { items: vec![] };\n        assert_eq!(cart.total(), 0);",
         ),
         (
-            "a rebinding the helper does not build",
-            "        let cart = Cart { items: vec![(\"a\".to_string(), 1)] };\n        assert_eq!(cart.total(), 1);",
-        ),
-        (
             "assert_ne pins nothing",
             "        assert_ne!(fixture().total(), 0);",
         ),
@@ -1339,6 +1335,24 @@ fn a_fixture_receiver_shape_that_differs_keeps_the_finding() -> Result<(), Strin
     ] {
         keeps_gap(&cart_source(body), &cart_edit(), 6, label)?;
     }
+    Ok(())
+}
+
+/// #21258: a receiver built in the test is outside the fixture reader, but the
+/// exact pin still reads what the closure feeds, so ripr cannot tell whether it
+/// notices the edit. Neither a gap nor `exposed`.
+#[test]
+fn a_receiver_built_in_the_test_reads_as_an_unread_pin_not_a_fixture() -> Result<(), String> {
+    let source = cart_source(
+        "        let cart = Cart { items: vec![(\"a\".to_string(), 1)] };\n        assert_eq!(cart.total(), 1);",
+    );
+    let findings = findings_on(&source, &cart_edit(), 6)?;
+    let reasons: Vec<_> = findings
+        .iter()
+        .map(|finding| finding.static_limit_kind.map(|kind| kind.as_str()))
+        .collect();
+    assert_eq!(reasons, [Some("rust_pinned_shape_unresolved")]);
+    assert_eq!(findings[0].class, ExposureClass::StaticUnknown);
     Ok(())
 }
 

@@ -24,11 +24,19 @@
 //! which `build.rs` and the release gate identify by its commit
 //! (`crates/ripr/src/build_commit_record.rs`).
 //!
-//! The strip is fail-closed: a file that does not parse before or after the
-//! edit stops the stage, and the rehearsal then compiles the packaged crate.
+//! Since #20334 the stage also blanks the comments no reader of the published
+//! crate can see (`publish_stage/comments.rs`): by 2026-12-24 the crate was
+//! back within 1.5% of the limit with no inline test module left, and
+//! comment-only lines were more than a quarter of the packaged source. Line
+//! breaks are kept, so published line numbers equal the repository's.
+//!
+//! The transform is fail-closed: a file that does not parse before or after
+//! the edit stops the stage, and the rehearsal then compiles the packaged
+//! crate.
 
 mod clean_inputs;
 mod clone_path;
+mod comments;
 
 use std::fs;
 use std::path::Path;
@@ -63,7 +71,7 @@ pub(crate) struct StageReport {
     pub(crate) stripped_files: usize,
     pub(crate) stripped_modules: usize,
     pub(crate) stripped_bytes: usize,
-    /// Fingerprint of the exact stripped path/content set, so a later check
+    /// Fingerprint of the exact transformed path/content set, so a later check
     /// can tell this stage from one whose stripped file was restored.
     pub(crate) strip_digest: String,
 }
@@ -202,7 +210,7 @@ fn prepare_workspace(
         // The strict transform API requires something to strip; staging none
         // means the strip did not run on it, not that there was nothing to do.
         return Err(format!(
-            "no inline #[cfg(test)] module was stripped under {STRIPPED_SOURCE_ROOT}; the stage would package every test"
+            "the publish transform changed no file under {STRIPPED_SOURCE_ROOT}; the stage would package the checkout as it is"
         ));
     }
     let marker = stage.join("crates/ripr").join(PUBLISH_STAGE_MARKER);
@@ -244,9 +252,9 @@ fn strip_tree(stage: &Path, dir: &Path, report: &mut StageReport) -> Result<(), 
             let text = fs::read_to_string(&path)
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             let relative = path.strip_prefix(stage).unwrap_or(&path);
-            let stripped = strip_inline_test_modules(&text)
-                .map_err(|e| format!("{}: {e}", relative.display()))?;
-            if stripped.modules > 0 {
+            let stripped =
+                publish_transform(&text).map_err(|e| format!("{}: {e}", relative.display()))?;
+            if stripped.changed() {
                 fs::write(&path, &stripped.text)
                     .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
                 report.stripped_files += 1;
@@ -331,13 +339,12 @@ pub(crate) fn verify_stage(stage: &Path) -> Result<StripIdentity, String> {
             }
             " M " if path.starts_with(STRIPPED_SOURCE_ROOT) && path.ends_with(".rs") => {
                 let original = git_raw(stage, &["show", &format!("HEAD:{path}")])?;
-                let expected =
-                    strip_inline_test_modules(&original).map_err(|e| format!("{path}: {e}"))?;
+                let expected = publish_transform(&original).map_err(|e| format!("{path}: {e}"))?;
                 let actual = fs::read_to_string(stage.join(path))
                     .map_err(|e| format!("cannot read {path}: {e}"))?;
-                if expected.modules == 0 || expected.text != actual {
+                if !expected.changed() || expected.text != actual {
                     return Err(format!(
-                        "publish stage file {path} is not its HEAD content with inline test modules stripped"
+                        "publish stage file {path} is not its HEAD content with inline test modules stripped and unpublished comments blanked"
                     ));
                 }
                 identity.files += 1;
@@ -449,10 +456,10 @@ pub(crate) fn verify_rehearsal_stage(
     for path in paths {
         let actual = fs::read_to_string(stage.join(&path))
             .map_err(|e| format!("cannot read committed {path}: {e}"))?;
-        let stripped = strip_inline_test_modules(&actual).map_err(|e| format!("{path}: {e}"))?;
-        if stripped.modules != 0 {
+        let stripped = publish_transform(&actual).map_err(|e| format!("{path}: {e}"))?;
+        if stripped.changed() {
             return Err(format!(
-                "retained clean rehearsal source has inline tests: {path}"
+                "retained clean rehearsal source has inline tests or unpublished comments: {path}"
             ));
         }
     }
@@ -470,6 +477,32 @@ fn sha256_hex(bytes: &[u8]) -> String {
 pub(crate) struct Stripped {
     pub(crate) text: String,
     pub(crate) modules: usize,
+    /// Comments blanked by [`publish_transform`]; always zero from
+    /// [`strip_inline_test_modules`] alone.
+    pub(crate) comments: usize,
+}
+
+impl Stripped {
+    /// Whether the transform changed the file at all.
+    pub(crate) fn changed(&self) -> bool {
+        self.modules > 0 || self.comments > 0
+    }
+}
+
+/// The whole publish-stage edit of one `crates/ripr/src` file: inline
+/// `#[cfg(test)]` modules removed ([`strip_inline_test_modules`]), then the
+/// comments no reader of the published crate can see blanked
+/// (`publish_stage/comments.rs`, #20334). Every caller that stages, verifies
+/// or inventories a staged file uses this one function, so they cannot
+/// disagree about what a staged file is.
+pub(crate) fn publish_transform(source: &str) -> Result<Stripped, String> {
+    let stripped = strip_inline_test_modules(source)?;
+    let (text, comments) = comments::blank_unpublished_comments(&stripped.text)?;
+    Ok(Stripped {
+        text,
+        modules: stripped.modules,
+        comments,
+    })
 }
 
 /// Remove every inline module (`mod name { .. }`) carrying the attribute
@@ -527,7 +560,11 @@ pub(crate) fn strip_inline_test_modules(source: &str) -> Result<Stripped, String
             return Err("still holds an inline #[cfg(test)] module after the strip".to_string());
         }
     }
-    Ok(Stripped { text, modules })
+    Ok(Stripped {
+        text,
+        modules,
+        comments: 0,
+    })
 }
 
 fn is_cfg_test(module: &ast::Module) -> bool {
@@ -1059,8 +1096,50 @@ mod tests {
             &[],
         )?;
         let refused = stage_workspace(&workspace, &root.join("stage"));
+        assert!(matches!(refused, Err(e) if e.contains("the publish transform changed no file")));
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_changed_only_by_blanked_comments_is_staged_and_verified() -> Result<(), String> {
+        let io = |e: std::io::Error| e.to_string();
+        let root = std::env::temp_dir().join(format!("ripr-stage-comments-{}", std::process::id()));
+        let commented = "//! Kept module docs.\n\n// A note no build reads.\n/// Private docs.\nfn hidden() {}\n\n/// Public docs.\npub fn shown() {\n    hidden(); // trailing\n}\n";
+        let workspace = committed_workspace(
+            &root,
+            &[
+                ("Cargo.toml", "[workspace]\n"),
+                ("crates/ripr/src/lib.rs", commented),
+                ("crates/ripr-contract/src/lib.rs", commented),
+            ],
+            &[],
+        )?;
+        let stage = root.join("stage");
+        let report = stage_workspace(&workspace, &stage)?;
+        assert_eq!((report.stripped_files, report.stripped_modules), (1, 0));
+        let staged = fs::read_to_string(stage.join("crates/ripr/src/lib.rs")).map_err(io)?;
+        assert_eq!(
+            staged,
+            "//! Kept module docs.\n\n\n\nfn hidden() {}\n\n/// Public docs.\npub fn shown() {\n    hidden();\n}\n"
+        );
+        assert_eq!(report.stripped_bytes, commented.len() - staged.len());
+        // Only ripr is transformed; the contract crate keeps its comments.
+        assert_eq!(
+            fs::read_to_string(stage.join("crates/ripr-contract/src/lib.rs")).map_err(io)?,
+            commented
+        );
+        verify_stage_matches(&stage, &report.identity())?;
+        // A comment put back by hand is not the transform of HEAD.
+        fs::write(
+            stage.join("crates/ripr/src/lib.rs"),
+            staged.replace("hidden();", "hidden(); // back"),
+        )
+        .map_err(io)?;
+        let refused = verify_stage(&stage);
         assert!(
-            matches!(refused, Err(e) if e.contains("no inline #[cfg(test)] module was stripped"))
+            matches!(&refused, Err(e) if e.contains("unpublished comments blanked")),
+            "{refused:?}"
         );
         let _ = fs::remove_dir_all(&root);
         Ok(())

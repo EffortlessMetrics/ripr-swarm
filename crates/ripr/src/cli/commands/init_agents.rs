@@ -30,13 +30,13 @@ tests or mutants; "exposed" is static evidence only. It does not edit files.
 Before you start: save the source change; steps 1-5 read it uncommitted. Commit it only for guided repair.
 Only edit tests; never change production code to make a gap go away. Resolve the intended base
 to a commit once (`git rev-parse <branch>`) and pass `--worktree` with that fixed `--base <sha>`
-to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore.
+to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore. Run `cargo test` on the change first: a test that fails already notices it, so STOP and report that instead of writing one.
 
-Loop (max 3 rounds per gap):
+Write the tests for your change first, then use this loop (2 `ripr check` runs in total is normal, 3 is the limit):
 1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
            Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
            `unconfirmed_gaps=` rows are gaps too (advisory). `unanalyzed=`: `git add -N` a file only if your change needs it. Never force-add ignored generated files.
-2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
+2. DETAIL  Optional, most gaps do not need it. Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
            Otherwise follow the printed `ripr explain ...` with its selector and scope. Add `--format agent`
            only if no `--format` is present; for `--from` plus `--suppression-policy`, keep it as printed.
            Under `open=`, follow a printed `next=ripr context ...` as-is (JSON); skip it after `done=` or `stop=`. Optional: `ripr agent stub --at FILE:LINE --kind KIND [--write]`.
@@ -48,14 +48,14 @@ Loop (max 3 rounds per gap):
            (new files need `git add -N PATH`); check its exit status before reading it, and change no inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND; if inputs change, repeat VERIFY before DONE.
            `verify=refused` with no gap row, a missing `verify=` line, or a cut-off report means STOP; `done=` or an empty gap list alone is never enough.
            Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
 - verify is refused with no gap row: only `limits=` remain (analyzer limits; rows without `missing=` are limits, not gaps); report them and any `stop=` advice as unproven;
-- the same gap remains after 3 exact-assert tests (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
+- the same gap remains after one more exact-assert test, or after your third `ripr check` (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
 
 Optional guided repair (Rust seams ripr can bind to one test file; commit the production change first, as above — tests stay editable):
   `ripr repair <seam-id-or-probe-id> --root .` -> edit only the named test file -> `ripr continue`
@@ -100,9 +100,19 @@ impl AgentLanguages {
     /// Detect from the file markers `ripr check` uses, keeping the preview
     /// languages `enabled` (the effective `[languages].enabled`) turns on.
     /// Nothing covered means Rust, the primary language.
+    ///
+    /// The marker scan is shallow. When it finds no Rust and `enabled` does
+    /// not name `rust`, the enabled preview languages count as found too, so a
+    /// repository `ripr init` enabled from its deeper source (#20301) is not
+    /// given the Rust instructions. This trusts the written config: every
+    /// enabled preview language is added, with no check that its source exists.
     pub(super) fn detect(root: &Path, enabled: &[LanguageId]) -> Self {
         let outcome = crate::config::language_detection::detect_languages_with_outcome(root);
-        let mut languages = Self::from_languages(&outcome.languages, enabled);
+        let mut found = outcome.languages;
+        if !found.contains(&LanguageId::Rust) && !enabled.contains(&LanguageId::Rust) {
+            found.extend_from_slice(enabled);
+        }
+        let mut languages = Self::from_languages(&found, enabled);
         // A partial walk cannot prove a language absent (#16387): keep the
         // block's language choice, but disclose the incomplete scan instead
         // of silently writing instructions for the wrong language set.
@@ -208,7 +218,7 @@ impl AgentLanguages {
         }
         if self.rust {
             return format!(
-                "{AGENT_BLOCK}\nPython/TypeScript files here are a preview and their results are advisory: steps 1, 2\nand 5 are the same, but `ripr repair` and `ripr agent stub` are Rust only. Write the\ntest by hand next to the related test with exact values, and verify it with {}.\n",
+                "{AGENT_BLOCK}\nPython/TypeScript files here are a preview and their results are advisory: steps 1, 2\nand 5 are the same, but `ripr repair` and `ripr agent stub` are Rust only. Before\nthe loop, run the Python/TypeScript tests on the change too: a test that fails already\nnotices it, so STOP and report that instead of writing one. Write the test by hand next\nto the related test with exact values, and verify it with {}.\n",
                 self.verify_command()
             );
         }
@@ -224,13 +234,15 @@ Keep the same --base and source options for every check below: resolve the inten
 commit once (`git rev-parse <branch>`), then pass `--worktree` with that fixed `--base <sha>` to
 every check, so each run reads the same saved source against the same base. Untracked files are
 invisible to the analysis until `git add -N PATH` records intent-to-add for them.
+Run the project's tests on the change first: a test that fails already notices it, so STOP and
+report that instead of writing one.
 
-Loop (max 3 rounds per gap):
+Write the tests for your change first, then use this loop (2 `ripr check` runs in total is normal, 3 is the limit):
 1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
            Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
            An `open=`, `stop=` or `done=` line saying preview evidence is advisory is expected.
            `unconfirmed_gaps=` rows are gaps too (advisory). `unanalyzed=`: `git add -N` a file only if your change needs it. Never force-add ignored generated files.
-2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
+2. DETAIL  Optional, most gaps do not need it. Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
            Otherwise follow the printed `ripr explain ...` command as printed, then the
            `ripr context ...` it names, if any (JSON).
 3. WRITE   One focused test next to the related test. Pin what the change is meant to do: the new
@@ -245,7 +257,7 @@ Loop (max 3 rounds per gap):
            run's exit status before reading it; do not change inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND; if inputs change, repeat VERIFY before DONE.
            `verify=refused` with no gap row, a missing `verify=` line, or a cut-off report means STOP.
            `done=` or an empty gap list alone is never enough.
            Report tests and static result; this does not establish runtime bug detection.
@@ -253,7 +265,7 @@ Loop (max 3 rounds per gap):
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
 - verify is refused with no gap row: only `limits=` remain (analyzer limits; rows without `missing=` are limits, not gaps); report them and any `stop=` advice as unproven;
-- the same gap remains after 3 exact-assert tests (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
+- the same gap remains after one more exact-assert test, or after your third `ripr check` (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
 
 `ripr repair` and `--seam-id` are Rust only. If `ripr check` prints a
 `ripr agent repair --gap-id ...` start, run that exact command; otherwise use the manual loop
