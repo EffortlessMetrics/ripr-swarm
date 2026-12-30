@@ -112,7 +112,14 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     };
     // A bare local stays a name here, so its binding is read by the rule
     // every other local follows.
-    let operands = compared_operands(oracle_text, reading.test_body);
+    // The condition of a bare `assert!` is asked about only when no test tells
+    // the versions apart: alone, `assert!(f(100) > 0)` is weak for its own
+    // reason, which its next step names.
+    let operands = if files.returned_value_change {
+        compared_operands(oracle_text, reading.test_body)
+    } else {
+        invisibility_operands(oracle_text, reading.test_body)
+    };
     let current = owner.body.as_str();
     let baseline = baseline_text(current, change, files.old_owner);
     if files.returned_value_change
