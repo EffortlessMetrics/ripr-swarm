@@ -2071,7 +2071,9 @@ impl ReExportIndex {
                 else {
                     continue;
                 };
-                if target_module != barrel && !mocked(&target_module) {
+                // `export { trigger as Trigger }` of the module itself has no
+                // hop, but a call of it does not spell the owner (#22929).
+                if (target_module != barrel || target_name != *last) && !mocked(&target_module) {
                     members.push(TypeScriptBarrelNamespaceMember {
                         local: local.clone(),
                         member: member.clone(),
@@ -2563,6 +2565,38 @@ pub(crate) fn barrel_namespace_chain_calls(
                 && lands_on_owner(&member.module, &member.name, &owner_module, owner)
         })
         .map(|member| (member.local.clone(), member.member.clone()))
+        .collect()
+}
+
+/// Each call or JSX element of the test that reaches `owner` through a member
+/// of an ES namespace import with another name, as it is written:
+/// `Menubar.Trigger` for `export { MenubarTrigger as Trigger }` (#22929).
+pub(crate) fn renamed_namespace_member_calls(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+) -> Vec<String> {
+    if test.barrel_namespace_members_in_file.is_empty() {
+        return Vec::new();
+    }
+    let owner_module = normalized_module_path(&owner.file);
+    test.barrel_namespace_members_in_file
+        .iter()
+        .filter(|member| {
+            member.member.rsplit('.').next() != Some(owner.name.as_str())
+                && lands_on_owner(&member.module, &member.name, &owner_module, owner)
+                && !local_identifier_declared_in_test_body(&test.body_text, &member.local)
+                && !enclosing_scope_shadows(test, &member.local)
+        })
+        .filter_map(|member| {
+            let written = format!("{}.{}", member.local, member.member);
+            (contains_namespace_chain_call(&test.body_text, &member.local, &member.member)
+                || super::jsx_render::contains_jsx_element_name(
+                    &test.file,
+                    &test.body_text,
+                    &written,
+                ))
+            .then_some(written)
+        })
         .collect()
 }
 
@@ -4084,6 +4118,9 @@ fn owner_call_relation_with_imports(
             && !local_identifier_declared_in_test_body(&test.body_text, local)
             && !enclosing_scope_shadows(test, local)
     }) {
+        return Some(TypeScriptRelationKind::ReExportChainFollowed);
+    }
+    if !renamed_namespace_member_calls(test, owner).is_empty() {
         return Some(TypeScriptRelationKind::ReExportChainFollowed);
     }
     // A call through `export * as ns` links, `z.core.util.owner(...)` (#18086).

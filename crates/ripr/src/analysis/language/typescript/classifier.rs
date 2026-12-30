@@ -6087,6 +6087,9 @@ pub(crate) fn ts_predicate_boundary_row_activation(
     let default_member_calls =
         renamed_default_member_calls(candidate.test, owner, alias_map, workspace_root);
     alias_locals.extend(default_member_calls.iter().map(String::as_str));
+    let namespace_member_calls =
+        super::related_tests::renamed_namespace_member_calls(candidate.test, owner);
+    alias_locals.extend(namespace_member_calls.iter().map(String::as_str));
     // #16482: a method is called through a receiver the relation resolved:
     // a local bound to `new C()`, the class itself for a static, or an inline
     // `new C(...)`, which the assertion loop rewrites to one placeholder

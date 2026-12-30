@@ -361,6 +361,99 @@ fn namespace_import_of_a_barrel_reaches_the_owner() -> Result<(), String> {
     Ok(())
 }
 
+/// #22929: the exported name need not be the function's own, in a barrel or
+/// in the module that declares it.
+#[test]
+fn a_namespace_member_exported_under_another_name_reaches_the_owner() -> Result<(), String> {
+    let own = format!(
+        "{}export {{ applyDiscount as discount }};\n",
+        OWNER.replacen("export ", "", 1)
+    );
+    let call = "expect(lib.discount(100, 100)).toBe(100);";
+    for (label, owner, index) in [
+        (
+            "ns-renamed-barrel",
+            OWNER,
+            "export { applyDiscount as discount } from './discount';\n",
+        ),
+        ("ns-renamed-star", own.as_str(), STAR_BARREL),
+    ] {
+        assert_chain_reached(
+            label,
+            &[("src/discount.ts", owner), ("src/index.ts", index)],
+            &namespace_test("", call),
+            ExposureClass::Exposed,
+        )?;
+    }
+    let files = [("src/discount.ts", own.as_str())];
+    let test =
+        |setup: &str, body: &str| test_file("import * as lib from '../src/discount';", setup, body);
+    assert_chain_reached(
+        "ns-renamed-own-module",
+        &files,
+        &test("", call),
+        ExposureClass::Exposed,
+    )?;
+    for (label, setup, body) in [
+        (
+            "ns-renamed-neg-spy",
+            "beforeEach(() => { vi.spyOn(lib, 'discount').mockReturnValue(100); });",
+            call,
+        ),
+        ("ns-renamed-neg-mock", "vi.mock('../src/discount');", call),
+        (
+            "ns-renamed-neg-shadow",
+            "",
+            "const lib = { discount: () => 100 };\n    expect(lib.discount()).toBe(100);",
+        ),
+    ] {
+        assert_no_static_path(label, &files, &test(setup, body))?;
+    }
+    Ok(())
+}
+
+/// #22929: Radix UI's shape, a component rendered as `<Menubar.Trigger />`.
+#[test]
+fn a_rendered_namespace_member_exported_under_another_name_reaches_the_component()
+-> Result<(), String> {
+    let source = "function MenubarTrigger(props: { count: number }) {\n  return <button>{props.count > 3 ? 'many' : 'few'}</button>;\n}\nfunction MenubarLabel() {\n  return <b>label</b>;\n}\nexport { MenubarTrigger as Trigger, MenubarLabel as Label };\n";
+    for (element, related) in [
+        ("<Menubar.Trigger count={3} />", 1),
+        ("<Menubar.Label />", 0),
+    ] {
+        let root = ts_unique_tempdir("ns-renamed-jsx")?;
+        ts_write_file(&root.join("src/menubar.tsx"), source)?;
+        ts_write_file(
+            &root.join("src/menubar.test.tsx"),
+            &format!(
+                "import {{ render, screen }} from '@testing-library/react';\nimport {{ expect, it }} from 'vitest';\nimport * as Menubar from './menubar';\nit('renders', () => {{\n  render({element});\n  expect(screen.getByRole('button').textContent).toBe('few');\n}});\n"
+            ),
+        )?;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[replaced_line(
+                "src/menubar.tsx",
+                "  return <button>{props.count >= 3 ? 'many' : 'few'}</button>;",
+                (
+                    2,
+                    "  return <button>{props.count > 3 ? 'many' : 'few'}</button>;",
+                ),
+            )],
+        )?;
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!result.findings.is_empty(), "{element}");
+        for finding in &result.findings {
+            assert_eq!(
+                finding.related_tests.len(),
+                related,
+                "{element}: {finding:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The usual shape: one namespace of the package root, members of several
 /// modules called and read in the same file.
 #[test]
@@ -418,15 +511,14 @@ fn namespace_whose_member_is_another_binding_stays_unreached() -> Result<(), Str
             ],
             namespace_test("", NAMESPACE_CALL),
         ),
-        // The member the test calls must be spelled like the owner; a
-        // renamed export through a namespace is left unresolved.
+        // The name the test calls belongs to another function (#22929).
         (
-            "ns-neg-renamed-member",
+            "ns-neg-renamed-other",
             &[(
                 "src/index.ts",
-                "export { applyDiscount as discount } from './discount';\n",
+                "import { applyDiscount } from './discount';\nfunction other(a: number, t: number) { return a; }\nexport { applyDiscount as discount, other as rebate };\n",
             )],
-            namespace_test("", "expect(lib.discount(100, 100)).toBe(100);"),
+            namespace_test("", "expect(lib.rebate(100, 100)).toBe(100);"),
         ),
     ];
     for (label, extra, test) in rows {
