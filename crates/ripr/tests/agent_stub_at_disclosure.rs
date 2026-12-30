@@ -846,3 +846,20 @@ fn a_bare_location_keeps_the_refusal_of_its_own_condition() -> Result<(), String
     }
     Ok(())
 }
+
+/// Cut down from fd `cli.rs`, whose long help got a new sentence (#22540).
+#[test]
+fn a_line_of_help_text_gets_a_reason_and_no_stub() -> Result<(), String> {
+    let source = "pub struct Arg(pub String);\nimpl Arg {\n    pub fn long_help(self, text: &str) -> Self {\n        Arg(self.0 + text)\n    }\n    pub fn named(self, text: &str) -> Self {\n        Arg(self.0 + text)\n    }\n}\npub fn exec(arg: Arg) -> Arg {\n    arg.long_help(\n        \"Execute a command.\\n\\\n         '{}': path\",\n    )\n}\npub fn exec_name(arg: Arg) -> Arg {\n    arg.named(\n        \"exec\",\n    )\n}\n#[cfg(test)]\nmod tests {\n}\n";
+    let scratch = Scratch::create("help_text", source)?;
+    let help = stub(&scratch.0, "src/lib.rs:13", Some("return_value"), false)?;
+    let said = String::from_utf8_lossy(&help.stderr).to_string();
+    assert!(!help.status.success(), "{said}");
+    assert!(said.contains("holds only help text"), "{said}");
+    // The same text handed to another method is a value like any other.
+    let name = stub(&scratch.0, "src/lib.rs:18", Some("return_value"), false)?;
+    let said = String::from_utf8_lossy(&name.stdout).to_string();
+    assert!(name.status.success(), "{said}");
+    assert!(said.contains("exec_name("), "{said}");
+    Ok(())
+}

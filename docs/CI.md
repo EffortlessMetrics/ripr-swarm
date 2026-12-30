@@ -1228,7 +1228,10 @@ normalization behavior surfaced only on a maintainer's local run.
 - **Contract.** Clippy and test outcomes are advisory and appear in the job
   summary. A missing log or exit status, a missing test executable, or a
   library run whose last result line does not account for every test it
-  started, fails the job. It is not a required check.
+  started, fails the job. A library-test job runs only when every leg of
+  `macos-advisory` succeeded; a failed leg leaves it skipped rather than
+  starting it to fail on an executable that was never handed over. It is not a
+  required check.
 - **Selection.** A daily schedule and explicit `workflow_dispatch` only.
   The retained job predicates do not restore a PR or label subscription.
 

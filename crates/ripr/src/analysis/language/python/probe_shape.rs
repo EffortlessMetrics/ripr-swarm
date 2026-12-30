@@ -87,7 +87,11 @@ fn classify_probe_shape_gated(
         let lhs = trimmed[..eq_idx].trim();
         if lhs.contains('.')
             && lhs.chars().all(|ch| {
-                ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' || ch == '[' || ch == ']'
+                crate::analysis::is_name_letter(ch)
+                    || ch == '_'
+                    || ch == '.'
+                    || ch == '['
+                    || ch == ']'
             })
         {
             return (ProbeFamily::FieldConstruction, DeltaKind::Value);
@@ -139,7 +143,7 @@ pub(super) fn is_python_plain_local_value_assignment(line_text: &str) -> bool {
             let annotation = annotation.trim();
             let clean = !annotation.is_empty()
                 && annotation.chars().all(|ch| {
-                    ch.is_ascii_alphanumeric()
+                    crate::analysis::is_name_letter(ch)
                         || matches!(ch, '_' | '.' | '[' | ']' | ',' | ' ' | '|')
                 })
                 && python_brackets_balanced(annotation)
@@ -216,8 +220,8 @@ fn is_python_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn python_brackets_balanced(text: &str) -> bool {
@@ -322,7 +326,7 @@ fn normalize_gap_key_text(text: &str) -> String {
     let mut pending_separator = false;
 
     for character in text.chars() {
-        if character.is_ascii_alphanumeric() || character == '_' || character == '.' {
+        if crate::analysis::is_name_letter(character) || character == '_' || character == '.' {
             if pending_separator && previous_was_word {
                 normalized.push('_');
             }
