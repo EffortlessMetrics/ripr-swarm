@@ -23,6 +23,7 @@ pub(super) use owner_mentions::CallerText;
 
 mod class_field;
 mod nullish_param_guard;
+mod projected_read;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
 
@@ -12251,10 +12252,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// #18940: the owner read once as a lookup collection, for the rows that
     /// name a member no source spells.
     pub(crate) collection_member_scan: CollectionMemberScan,
-    /// A test loads modules by a computed path and a module it may load
-    /// imports the owner (#18359): the `missing` line a `no_static_path`
-    /// finding reads as unknown instead.
-    pub(crate) computed_module_load: Option<String>,
+    /// A test may reach the owner by a route ripr does not trace; a
+    /// `no_static_path` finding reads as unknown instead.
+    pub(crate) untraced_reach: Option<UntracedReach>,
     /// #21293: a test that uses something whose code leads to the owner, set
     /// only when no test relates to it.
     pub(crate) caller_reach: Option<super::caller_reach::CallerReach>,
@@ -12299,6 +12299,26 @@ impl RefWriteFacts<'_> {
         });
         let line = found.next()?.line;
         found.next().is_none().then_some(line)
+    }
+}
+
+/// A route from a test to an owner no test is related to. Each variant
+/// carries the finding's `missing` line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UntracedReach {
+    /// A test loads modules by a computed path and a module it may load
+    /// imports the owner (#18359).
+    ComputedLoad(String),
+    /// A test loads a component file ripr does not read (`.vue`, `.svelte`)
+    /// and that component reaches the owner (#20700).
+    Component(String),
+}
+
+impl UntracedReach {
+    fn missing(&self) -> &str {
+        match self {
+            Self::ComputedLoad(missing) | Self::Component(missing) => missing,
+        }
     }
 }
 
@@ -12368,7 +12388,7 @@ pub(crate) fn owner_line_context<'a>(
         cross_module_fan_in_limited: false,
         tested_callers,
         collection_member_scan: CollectionMemberScan::default(),
-        computed_module_load: None,
+        untraced_reach: None,
         caller_reach: None,
         untied_build_output: None,
         changed_paths: Vec::new(),
@@ -14148,6 +14168,23 @@ fn classify_resolved_owner_once(
                 alias_map,
             )
         });
+    // #20317: the owner call returns another value after the edit, but every
+    // strong assertion reads it through a part read, a rounding or a clamp
+    // that gives the same value on both versions.
+    let projected_read_hides_change = strong_oracle_present
+        && !returned_expression_unexercised
+        && !shape_has_its_own_rule
+        && projected_read::ts_projected_read_hides_change(
+            line,
+            line_text,
+            old_line_text,
+            owner,
+            related_candidates,
+            sources.filter(|_| context.collection_member_scan.workspace_read_complete),
+            alias_map,
+            workspace_root,
+            !pin_facts.is_empty() || lookup_change.is_some(),
+        );
     // #18978: past the boundary readers above, a changed constant's label
     // and missing-discriminator readers name the discriminating comparison
     // (or none), not the edited line's own comparison.
@@ -14239,6 +14276,7 @@ fn classify_resolved_owner_once(
         && assigned_field_unreturned.is_none()
         && unmatched_offset.is_none()
         && !returned_expression_unexercised
+        && !projected_read_hides_change
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
         && (field_update_witnessed
@@ -14381,18 +14419,19 @@ fn classify_resolved_owner_once(
             )],
         )
     } else if related.is_empty()
-        && let Some(missing) = &context.computed_module_load
+        && let Some(reach) = &context.untraced_reach
     {
-        // #18359: a test loads modules by a computed path, and one of the
-        // modules it may load imports the owner. An empty relation set says
-        // nothing about whether that test reaches it. Unknown, not the
-        // confident negative `no_static_path` would be.
+        // #18359, #20700: a test loads modules by a computed path, or loads a
+        // component file ripr does not read, and a module on that route
+        // imports the owner. An empty relation set says nothing about whether
+        // that test reaches it. Unknown, not the confident negative
+        // `no_static_path` would be.
         (
             ExposureClass::StaticUnknown,
             StageState::Unknown,
             StageState::Unknown,
             StageState::Unknown,
-            vec![missing.clone()],
+            vec![reach.missing().to_string()],
         )
     } else if related.is_empty()
         && alias_gap.is_none()
@@ -14659,6 +14698,11 @@ fn classify_resolved_owner_once(
                 "The changed field is part of an argument passed to a call outside the project, not part of what `{}` returns; an exact assertion on its result passes on both versions when that call is stubbed. Assert the argument the call receives, for example with `toHaveBeenCalledWith`.",
                 owner.name
             )
+        } else if projected_read_hides_change {
+            format!(
+                "Every related assertion reads the result of `{}` through a part read, a rounding or a clamp that gives the same value for the old and the changed code on its literal inputs, so it passes on both versions. Assert the whole returned value, or use an input on which the read part differs.",
+                owner.name
+            )
         } else if let Some(gap) = field_gap {
             gap.reason.clone()
         } else if let Some(reason) = assertion_gap {
@@ -14794,21 +14838,22 @@ fn classify_resolved_owner_once(
         && !private_member_unknown
         && related.is_empty()
         && context.cross_module_fan_in_limited;
-    // #18359: the computed-module-load arm, an empty-relation unknown too.
-    let computed_load_unknown = ladder_unresolved_unknown
-        && !private_member_unknown
-        && named_object_site.is_none()
-        && !fan_in_limited_unknown
-        && side_effect_module_load.is_none()
-        && related.is_empty()
-        && context.computed_module_load.is_some();
+    // #18359, #20700: the untraced-reach arm, an empty-relation unknown too.
+    let untraced_reach = context.untraced_reach.as_ref().filter(|_| {
+        ladder_unresolved_unknown
+            && !private_member_unknown
+            && named_object_site.is_none()
+            && !fan_in_limited_unknown
+            && side_effect_module_load.is_none()
+            && related.is_empty()
+    });
     // #21293: the arm for a test that uses a caller of the owner.
     let caller_reach_unknown = ladder_unresolved_unknown
         && !private_member_unknown
         && named_object_site.is_none()
         && !fan_in_limited_unknown
         && side_effect_module_load.is_none()
-        && !computed_load_unknown
+        && untraced_reach.is_none()
         && related.is_empty()
         && alias_gap.is_none()
         && context.caller_reach.is_some();
@@ -14818,14 +14863,14 @@ fn classify_resolved_owner_once(
         && named_object_site.is_none()
         && !fan_in_limited_unknown
         && side_effect_module_load.is_none()
-        && !computed_load_unknown
+        && untraced_reach.is_none()
         && !caller_reach_unknown
         && related.is_empty()
         && context.unrecognized_runner.is_some();
     let conditional_registration_unknown = ladder_unresolved_unknown
         && !private_member_unknown
         && !fan_in_limited_unknown
-        && !computed_load_unknown
+        && untraced_reach.is_none()
         && !caller_reach_unknown
         && !unrecognized_runner_unknown
         && only_conditionally_registered_tests(related_candidates);
@@ -15418,17 +15463,18 @@ fn classify_resolved_owner_once(
     let named_member_reach_unknown =
         matches!(class, ExposureClass::StaticUnknown) && named_object_site.is_some();
     // #18359: so is reach through modules a test loads by a computed path.
+    // #20700: and reach through a component file ripr does not read.
     // #18376: and reach through more cross-module importers than ripr follows.
     // #16962: an unrecognised runner's reach is likewise unresolved.
     let private_reach_unknown = matches!(class, ExposureClass::StaticUnknown)
         && (private_member_unknown
-            || computed_load_unknown
+            || untraced_reach.is_some()
             || caller_reach_unknown
             || fan_in_limited_unknown
             || unrecognized_runner_unknown);
     let unresolved_callback_unknown = matches!(class, ExposureClass::StaticUnknown)
         && !private_member_unknown
-        && !computed_load_unknown
+        && untraced_reach.is_none()
         && !caller_reach_unknown
         && !fan_in_limited_unknown
         && !unrecognized_runner_unknown
@@ -15869,8 +15915,10 @@ fn classify_resolved_owner_once(
         format!(
             "TypeScript preview adapter: more than {MAX_CROSS_MODULE_ENTRIES} exported functions of other modules import and call the changed owner, past the limit ripr follows, so reach through them was not checked; discriminate unknown (RIPR-SPEC-0243)."
         )
-    } else if computed_load_unknown {
+    } else if let Some(UntracedReach::ComputedLoad(_)) = untraced_reach {
         "TypeScript preview adapter: a test loads modules by a computed path and one of the modules it may load imports the changed owner; which modules it loads is not modeled, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
+    } else if let Some(UntracedReach::Component(_)) = untraced_reach {
+        "TypeScript preview adapter: a test loads a component file ripr does not read, and the changed owner is reached from that component, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if caller_reach_unknown {
         "TypeScript preview adapter: tests reach the changed owner only through other functions ripr does not follow; reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if unrecognized_runner_unknown {
@@ -15965,6 +16013,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {
         "TypeScript preview adapter: strong oracle found but the changed field is passed to a call outside the project; no assertion observes that argument.".to_string()
+    } else if projected_read_hides_change {
+        "TypeScript preview adapter: strong oracle found but what it reads of the result is the same for the old and the changed code; the assertion does not discriminate the change.".to_string()
     } else if strongest_strength >= OracleStrength::Strong.rank() {
         // RIPR-SPEC-0098: strong oracle exists but observation guard failed.
         "TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; observation_unverified — discriminate unknown.".to_string()
@@ -16103,7 +16153,12 @@ fn classify_resolved_owner_once(
                 "TypeScript preview advisory: more than {MAX_CROSS_MODULE_ENTRIES} exported functions of other modules import and call the changed owner, so reach through them was not checked; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted."
             )
         }
-        ExposureClass::StaticUnknown if computed_load_unknown => {
+        ExposureClass::StaticUnknown
+            if matches!(untraced_reach, Some(UntracedReach::Component(_))) =>
+        {
+            "TypeScript preview advisory: tests may reach this change through a component file ripr does not read. Check by hand whether a test that renders that component asserts what this change affects, before adding a test. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if untraced_reach.is_some() => {
             "TypeScript preview advisory: a test loads modules by a computed path (for example `import(resolve(dir, name))` over a directory listing), and a module it may load imports the changed owner; check by hand whether that test observes the change. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if caller_reach_unknown => {
