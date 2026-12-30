@@ -6052,7 +6052,7 @@ fn missing_boundary_discriminator_in(
                             .map(|operand| operand.value)
                     });
                 right_value.as_deref().is_some_and(|value| {
-                    comparable_value(value) == comparable_value(&left_value.value)
+                    boundary_side_values_equal(&left_value.value, value, right_constant.as_ref())
                 })
             })
         })
@@ -13091,6 +13091,9 @@ fn boundary_side_values_equal(
     constant: Option<&BoundaryConstant>,
 ) -> bool {
     if comparable_value(input) == comparable_value(boundary) {
+        return true;
+    }
+    if crate::analysis::value_resolution::integer_literals_equal(input, boundary) {
         return true;
     }
     constant.is_some_and(|constant| constant.offset == 0 && input == constant.name)

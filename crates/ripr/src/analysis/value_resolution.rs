@@ -835,7 +835,8 @@ fn extract_let_bindings(body: &str) -> BTreeMap<String, String> {
         if !looks_like_literal(rhs) {
             continue;
         }
-        out.insert(ident.to_string(), rhs.to_string());
+        let stored = canonical_decimal_integer_literal(rhs).unwrap_or_else(|| rhs.to_string());
+        out.insert(ident.to_string(), stored);
     }
     out
 }
@@ -1235,6 +1236,13 @@ fn radix_digit_run(text: &str, radix: u32) -> bool {
 
 /// Two integer literal spellings name the same value when they are equal
 /// text or parse to the same `i128` (for example `255` and `0xff`).
+/// Decimal text for a Rust integer literal when it parses; used when
+/// storing `let` bindings so owner inputs and boundaries can compare by
+/// value without widening shared exact-literal readers (#21878).
+pub(crate) fn canonical_decimal_integer_literal(text: &str) -> Option<String> {
+    parse_rust_integer_literal(text).map(|value| value.to_string())
+}
+
 pub(crate) fn integer_literals_equal(left: &str, right: &str) -> bool {
     if left.trim() == right.trim() {
         return true;
