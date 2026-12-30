@@ -939,16 +939,16 @@ wrong credits.
      `extern crate` alias can redirect the name. An uncertain root, an
      edition override or a possible redirect leaves the ordinary checks
      in force. In Rust 2015 the path starts at the crate root.
-     This extra reading only admits direct `assert_eq!` comparisons in
-     which every mention of the function can be placed. For the input
-     comparison, the absolute import in the test body and a discarded
-     path such as `let _ = fx::scale;` add no calls. An unexplained
-     mention leaves the ordinary reading in force.
-     A test that checks only `scale(0)` still misses the change from
-     `n * 2` to `n * 3`
+     For this additional diff reading, a direct `assert_eq!` comparison
+     must pin an integer literal that exactly one version returns at that
+     call. Both versions must evaluate there. A body import, a discarded
+     path, a dead assertion or a call in another function cannot supply
+     the input. A test that checks only `scale(0)` misses the change from
+     `n * 2` to `n * 3`. A live check of `scale(2)` can distinguish them
      (`absolute_imports_beside_a_local_module`,
      `an_absolute_import_needs_a_live_library_binding`,
      `an_absolute_import_is_not_a_second_call`,
+     `an_absolute_import_needs_a_distinguishing_assertion`,
      `owner_pin_absolute_import`, `owner_pin_absolute_import_equal`).
      The library's name at the head of a `use` may be bound to
      something the scope table does not show (#21514). The reading

@@ -610,6 +610,20 @@ impl PointerReturnChange {
         expected_value != changed && expected_value != unchanged
     }
 
+    /// #22022: a new absolute-import reading needs positive evidence at
+    /// this call. The expected integer must match exactly one version.
+    pub(in crate::analysis) fn literal_pin_separates(&self, call: &str, expected: &str) -> bool {
+        let comparison = owner_comparison_integer_suffix(self.current.as_ref());
+        if expected_integer_literal_fits_its_spelling(expected, comparison) != Some(true) {
+            return false;
+        }
+        let Some(value) = fold_expression(expected, &BTreeMap::new()) else {
+            return false;
+        };
+        self.versions_at_call(call, None)
+            .is_some_and(|(after, before)| (value == after) != (value == before))
+    }
+
     /// Both versions folded at the literal arguments of `call`: `Some(true)`
     /// when they return one value, `Some(false)` when they differ, `None`
     /// when either version or an argument is not read.
@@ -1234,26 +1248,9 @@ fn change_is_invisible_given(
         } else {
             0
         };
-        let mentions = code_name_tokens(test.body.as_str(), &owner.name);
-        let mut accounted = resolved_mentions + relational_mentions + discarded_mentions;
-        // #22022: a verified absolute import in the body and a discarded
-        // path to the local twin add no inputs to the asserted calls.
-        if mentions > accounted
-            && discriminants.is_none()
-            && !current_fold.has_receiver()
-            && test.body.contains("::")
-            && let Some(index) = index
-            && let Some(binding) =
-                crate::analysis::classify::OwnerPinSyntax::absolute_library_binding(
-                    index,
-                    test,
-                    &owner.file,
-                    &owner.name,
-                )
+        if code_name_tokens(test.body.as_str(), &owner.name)
+            != resolved_mentions + relational_mentions + discarded_mentions
         {
-            accounted += binding.non_calls;
-        }
-        if mentions != accounted {
             return None;
         }
         let mut assertions = resolved.iter().zip(equality_assertions);

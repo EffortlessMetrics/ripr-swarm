@@ -236,34 +236,67 @@ fn pattern_white_space(character: char) -> bool {
     )
 }
 
-/// #22022: both the binding and the input reading have to agree on
-/// which mentions are calls. The import itself never runs the function.
-pub(in crate::analysis) struct AbsoluteLibraryBinding {
-    head: String,
-    in_body: bool,
-    pub(in crate::analysis) non_calls: usize,
+impl super::OwnerReturnPin {
+    /// #22022: the absolute import can settle this comparison only. A
+    /// different assertion (possibly in a dead branch) or a production
+    /// caller cannot supply a distinguishing input for the asserted call.
+    pub(super) fn absolute_library_comparison(
+        &self,
+        test: &super::TestSummary,
+        assertion: &super::OracleFact,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        if !self.returns_integer
+            || !matches!(self.path, super::ReturnPathGate::Any)
+            || !super::is_plain_macro(&assertion.text, "assert_eq")
+        {
+            return false;
+        }
+        let Some(change) = &self.pointer_return_change else {
+            return false;
+        };
+        let Some([left, right]) = super::assertion_comparison_operands(&assertion.text) else {
+            return false;
+        };
+        [(left, right), (right, left)]
+            .into_iter()
+            .any(|(call, expected)| {
+                super::direct_call_name(call) == Some(self.name.as_str())
+                    && change.literal_pin_separates(call.trim(), expected.trim())
+            })
+            && self
+                .binding(false)
+                .absolute_library_import(test, index, syntax)
+    }
 }
 
-impl OwnerPinSyntax {
-    /// The direct, unconditional absolute import of `name` in an integration test.
-    pub(in crate::analysis) fn absolute_library_binding(
-        index: &RustIndex,
+impl FreeOwnerBinding<'_> {
+    /// A modern absolute import starts at the extern prelude. Only
+    /// admit the integration target's own direct, public library function.
+    fn absolute_library_import(
+        &self,
         test: &super::TestSummary,
-        owner_file: &Path,
-        name: &str,
-    ) -> Option<AbsoluteLibraryBinding> {
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
         use crate::analysis::classify::call_identity::{package_key_in, under_tests_dir};
 
         if !under_tests_dir(&test.file) {
-            return None;
+            return false;
         }
-        let source = index.source_syntax.get(index, &test.file)?;
-        let scopes = source.name_scopes(test)?;
-        let [body, module, ..] = scopes.scopes.as_slice() else {
-            return None;
+        let Some(source) = index.source_syntax.get(index, &test.file) else {
+            return false;
         };
-        // A compact body import can shadow the module import. An import
-        // inside a nested block cannot settle the binding for the test.
+        let (Some(tree), Some(scopes)) = (source.tree(), source.name_scopes(test)) else {
+            return false;
+        };
+        let [body, module, ..] = scopes.scopes.as_slice() else {
+            return false;
+        };
+        // Prefer a binding in the test body. An import inside a nested
+        // block or a macro cannot settle a call for the whole test.
+        let name = self.name.as_str();
         let in_body = body.imports_of(name).next().is_some();
         if !body.fn_body
             || module.fn_body
@@ -271,39 +304,40 @@ impl OwnerPinSyntax {
             || body.defines.contains(name)
             || body.macro_may_bind(name)
             || body.local_bindings.contains_key(name)
-            || (!in_body && !body.globs.is_empty())
+            || (!in_body && (!body.globs.is_empty() || module.defines.contains(name)))
         {
-            return None;
+            return false;
         }
         let scope = if in_body { body } else { module };
         let mut imports = scope.imports.iter().filter(|item| item.bound == name);
         let (Some(actual), None) = (imports.next(), imports.next()) else {
-            return None;
+            return false;
         };
-        let [head, leaf] = actual.absolute_path.as_deref()? else {
-            return None;
+        let Some([head, leaf]) = actual.absolute_path.as_deref() else {
+            return false;
         };
         if actual.conditional
             || leaf != name
-            || package_key_in(index, &test.file) != package_key_in(index, owner_file)
+            || package_key_in(index, &test.file) != package_key_in(index, self.owner_file)
             || !index
                 .member_crates
                 .foreign_dependency_names(&test.file)
                 .extern_prelude_paths
             || !index
                 .member_crates
-                .test_import_names(&test.file, owner_file, false)
+                .test_import_names(&test.file, self.owner_file, false)
                 .contains(head)
         {
-            return None;
+            return false;
         }
-        // A local module or `use` cannot redirect an extern-prelude path.
-        // A root `extern crate` alias can, even for a nested test. An item
-        // macro or a first line skipped by the parser can hide such an alias.
-        let roots = &index.execution_context(&test.file)?.roots;
-        let tree = source.tree()?;
-        if roots.len() != 1
-            || !roots.contains(&test.file)
+        // A local module or `use` cannot redirect the import. A root
+        // `extern crate` alias can, even for a nested test. A macro or
+        // a first line skipped by the parser can hide such an alias.
+        let Some(context) = index.execution_context(&test.file) else {
+            return false;
+        };
+        if context.roots.len() != 1
+            || !context.roots.contains(&test.file)
             || tree.shebang_token().is_some()
             || tree.items().any(|item| match item {
                 ast::Item::ExternCrate(item) => item
@@ -314,86 +348,9 @@ impl OwnerPinSyntax {
                 _ => false,
             })
         {
-            return None;
-        }
-        let non_calls = absolute_non_calls(test, head, name, in_body)?;
-        Some(AbsoluteLibraryBinding {
-            head: head.clone(),
-            in_body,
-            non_calls,
-        })
-    }
-}
-
-/// Only direct comparisons with all mentions accounted for. Otherwise,
-/// e.g. `let spare = price(2);` beside an assertion on `price(0)`, the
-/// input reading may see an extra call and credit an unchanged result.
-fn absolute_non_calls(
-    test: &super::TestSummary,
-    head: &str,
-    name: &str,
-    in_body: bool,
-) -> Option<usize> {
-    if test.assertions.is_empty()
-        || !test.assertions.iter().all(|oracle| {
-            super::is_plain_macro(&oracle.text, "assert_eq")
-                && super::assertion_comparison_operands(&oracle.text).is_some_and(|operands| {
-                    super::compared_mentions(&operands, name) == 1
-                        && operands
-                            .iter()
-                            .any(|side| super::direct_call_name(side) == Some(name))
-                })
-        })
-    {
-        return None;
-    }
-    let mentions = whole_word_offsets(&mask_comments_and_strings(&test.body), name).len();
-    let extra = mentions.checked_sub(test.assertions.len())?;
-    let mut non_calls = usize::from(in_body);
-    if extra > non_calls {
-        // The issue's `let _ = app::price;` names the local item without
-        // calling it. Never discount a call, binding or assertion here.
-        let parse = crate::analysis::syntax::parse_clean_source_file_memoized(&test.body)?;
-        let function = parse
-            .tree()
-            .syntax()
-            .descendants()
-            .find_map(ast::Fn::cast)?;
-        for statement in function.body()?.stmt_list()?.statements() {
-            if let ast::Stmt::LetStmt(binding) = statement
-                && matches!(binding.pat()?, ast::Pat::WildcardPat(_))
-                && binding.let_else().is_none()
-                && let Some(ast::Expr::PathExpr(value)) = binding.initializer()
-                && let Some(path) = value.path()
-                && path
-                    .qualifier()
-                    .and_then(|part| part.as_single_name_ref())
-                    .is_some_and(|part| part.text() == head)
-                && path.segment()?.name_ref()?.text() == name
-            {
-                non_calls += 1;
-            }
-        }
-    }
-    (extra == non_calls).then_some(non_calls)
-}
-
-impl FreeOwnerBinding<'_> {
-    pub(super) fn absolute_library_import(
-        &self,
-        import: &UsePath,
-        test: &super::TestSummary,
-        in_body: bool,
-        index: &RustIndex,
-        syntax: &OwnerPinSyntax,
-    ) -> bool {
-        let Some((first, middle)) = super::split_binding_use(import, self.name) else {
             return false;
-        };
-        middle.is_empty()
-            && OwnerPinSyntax::absolute_library_binding(index, test, self.owner_file, self.name)
-                .is_some_and(|binding| binding.head == first && binding.in_body == in_body)
-            && syntax.target_roots(index).root(&test.file, index).as_ref() == Some(&test.file)
+        }
+        syntax.target_roots(index).root(&test.file, index).as_ref() == Some(&test.file)
             && !syntax.file_cfg_gated(index, &test.file)
             && !syntax.file_cfg_gated(index, self.owner_file)
             && self.direct_public_function(index)

@@ -5,6 +5,7 @@ tests = [
   "crates/ripr/tests/unseen_rebinding_reach.rs::absolute_imports_beside_a_local_module",
   "crates/ripr/tests/unseen_rebinding_reach.rs::an_absolute_import_needs_a_live_library_binding",
   "crates/ripr/tests/unseen_rebinding_reach.rs::an_absolute_import_is_not_a_second_call",
+  "crates/ripr/tests/unseen_rebinding_reach.rs::an_absolute_import_needs_a_distinguishing_assertion",
 ]
 fixtures = [
   "fixtures/owner_pin_absolute_import",

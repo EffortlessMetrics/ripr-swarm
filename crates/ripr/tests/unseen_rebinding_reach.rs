@@ -276,6 +276,52 @@ fn an_absolute_import_is_not_a_second_call() -> Result<(), String> {
     Ok(())
 }
 
+// RIPR-SPEC-0197 (#22022): credit only the comparison that actually runs.
+// The distinguishing input can sit in a dead branch or another function.
+#[test]
+fn an_absolute_import_needs_a_distinguishing_assertion() -> Result<(), String> {
+    for (other, extra, exposed) in [
+        ("", "if false { assert_eq!(scale(2), 10); }", false),
+        ("", "assert_eq!(scale(2), 10);", true),
+        ("pub fn unused() -> u32 { scale(1) }", "", false),
+        (
+            "pub fn unused() -> u32 { scale(1) }",
+            "assert_eq!(scale(2), 10);",
+            true,
+        ),
+    ] {
+        let lib = format!("{LIB}{other}\n");
+        let test = format!(
+            "mod fx {{ {TWIN}}}\nuse ::fx::scale;\n#[test]\nfn scales() {{ assert_eq!(scale(0), 0); {extra} }}\n"
+        );
+        confirm(
+            &format!("{lib}{test}"),
+            exposed,
+            reading(&[("src/lib.rs", &lib), ("tests/t.rs", &test)], "src/lib.rs")?,
+        )?;
+    }
+    // An old value also distinguishes the versions. A literal that
+    // neither returns and an input the comparison cannot read do not.
+    for (assertion, exposed) in [
+        ("assert_eq!(6, scale(2));", true),
+        ("assert_eq!(11, scale(2));", false),
+        (
+            "let n = std::hint::black_box(2); assert_eq!(scale(n), 10);",
+            false,
+        ),
+    ] {
+        let test = format!(
+            "mod fx {{ {TWIN}}}\n#[test]\nfn scales() {{ use ::fx::scale; {assertion} }}\n"
+        );
+        confirm(
+            &test,
+            exposed,
+            reading(&[("tests/t.rs", &test)], "src/lib.rs")?,
+        )?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_library_name_bound_to_something_else_is_not_the_library() -> Result<(), String> {
     let helper_lib = format!("{TWIN}pub mod fx {{ {TWIN}}}\n");
