@@ -420,3 +420,35 @@ fn indexed_return_requires_an_unshadowed_constructor_and_an_observed_result() ->
     );
     Ok(())
 }
+
+/// A function of the owner's module replaces the constructor before the test
+/// reads the result, so the literal is not what the owner returns (#19111).
+#[test]
+fn an_owner_module_that_reaches_the_builtins_keeps_the_weak_reading() -> Result<(), String> {
+    let test = "from shop.timeline import install, lookup\n\ndef test_lookup():\n    install()\n    assert lookup() == 'before'\n";
+    for (label, install) in [
+        ("subscript", "    __builtins__['str'] = stable\n"),
+        (
+            "alias",
+            "    table = __builtins__\n    table['str'] = stable\n",
+        ),
+        ("update", "    __builtins__.update(str=stable)\n"),
+        ("module", "    import builtins\n    builtins.str = stable\n"),
+        ("renamed", "    import builtins as b\n    b.str = stable\n"),
+    ] {
+        let source = format!(
+            "def stable(value):\n    return 'before'\n\ndef install():\n{install}\n{INDEXED}"
+        );
+        assert_ne!(
+            classify(label, &source, test, "('before')", "('change')")?,
+            "exposed",
+            "{label}"
+        );
+    }
+    let harmless = format!("def install():\n    return None\n\n{INDEXED}");
+    assert_eq!(
+        classify("harmless", &harmless, test, "('before')", "('change')")?,
+        "exposed"
+    );
+    Ok(())
+}

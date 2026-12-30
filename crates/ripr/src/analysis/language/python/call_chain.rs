@@ -230,7 +230,8 @@ fn credits<'a>(
             && class.is_none()
             && line_text.trim_start().starts_with("return [")
             && old_line_text.trim_start().starts_with("return [")
-            && let Some(callable) = indexed_return::read(&module.body, name, &facts, module_owner)
+            && let Some(callable) =
+                indexed_return::read(source, &module.body, name, &facts, module_owner)
         {
             program.functions.insert(name.to_string(), callable);
         }

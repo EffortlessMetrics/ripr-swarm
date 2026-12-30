@@ -4,10 +4,12 @@
 //! old result and fails on the new one.
 
 use super::super::dunder_truthiness::plain_method;
+use super::super::module_constants::mentions_identifier;
 use super::{Callable, ModuleBindingFacts, PythonOwner, is_string};
 use rustpython_parser::ast::{self, Expr, Stmt};
 
 pub(super) fn read(
+    source: &str,
     body: &[Stmt],
     name: &str,
     facts: &ModuleBindingFacts,
@@ -26,7 +28,7 @@ pub(super) fn read(
     // the constructor anywhere in the enclosing scope invalidates the read.
     if !facts.bound_once(name)
         || !facts.unbound(builtin)
-        || !facts.unbound("__builtins__")
+        || writes_reach_builtins(source)
         || module_owner
             .foreign_writes
             .may_rebind(builtin, &module_owner.file)
@@ -71,6 +73,16 @@ pub(super) fn read(
         expression: value.clone(),
         projected_arity: Some(required..=args.args.len()),
     })
+}
+
+/// The owner's own module may replace a constructor inside a function that a
+/// test calls first: `__builtins__["str"] = stable`, through an alias of that
+/// mapping, or as an attribute of the `builtins` module. No code of such a
+/// module is read for a harmless use.
+fn writes_reach_builtins(source: &str) -> bool {
+    ["__builtins__", "builtins"]
+        .into_iter()
+        .any(|name| mentions_identifier(source, name))
 }
 
 /// `[f("a") for f in (str,)][0]` returns `"a"`. Each constructor must
