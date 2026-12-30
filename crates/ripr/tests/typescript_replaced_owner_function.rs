@@ -628,11 +628,14 @@ fn a_write_that_may_reach_the_module_is_withheld_with_its_certainty() -> Result<
         );
         assert!(names_limitation(&finding), "{statement}: {finding}");
         let text = finding.to_string();
-        assert_eq!(
-            text.contains("ripr cannot rule out that the file of test"),
-            !certain,
-            "{statement}: {finding}"
-        );
+        // An object that no name leads to has a wording of its own.
+        let open = [
+            "ripr cannot rule out that the file of test",
+            "stubs an object that cannot be identified, which may replace",
+        ]
+        .iter()
+        .any(|wording| text.contains(wording));
+        assert_eq!(open, !certain, "{statement}: {finding}");
         // The file runs tape, so the advice names no other runner.
         assert!(
             !text.contains("direct Jest/Vitest"),
