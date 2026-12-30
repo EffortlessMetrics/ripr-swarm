@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_scan.py:4 test_check uses strong exact value oracle: assert check(["a.key"]) == 1; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `check`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `check`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_check` (tests/test_scan.py:4); if it still passes, check that a test runs `check`, and add an assertion that fails when the line is wrong
   - missing discriminator output contains "Refused {name}": changed Python output/log/call effect at line 5 lacks a concrete repair discriminator
 
 Next step

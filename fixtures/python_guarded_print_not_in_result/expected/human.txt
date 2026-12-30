@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/python_guarded_print_not_in_result/input
 config: <cwd>/fixtures/python_guarded_print_not_in_result/input/ripr.toml
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 1 partly noticed
 
 Changed file(s) by language: python = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+  Counts: 1 changed file, 2 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -30,13 +30,15 @@ Start here:
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Why weak: a related test reaches this change, but ripr could not tell whether it would notice it
   Gap ID (for scripts): gap:python:app/scan.py:check:call_or_output_effect:side_effect:print_f_refused_name
   Changed behavior: print(f"Refused {name}")
-  Missing check (1 of 2): A strong Python oracle reaches `check`, but its assertion does not observe
-    the changed owner's output; static evidence cannot confirm the changed behavior is
-    discriminated. Add an assertion on the changed owner's output
+  Missing check (1 of 2): A strong Python oracle reaches `check`, but ripr cannot tell whether it
+    would notice this change. Break the changed line and run `test_check` (tests/test_scan.py:4); if
+    it still passes, check that a test runs `check`, and add an assertion that fails when the line
+    is wrong
   Related test: tests/test_scan.py:4 test_check (ripr could not confirm that this assertion observes the changed behavior)
+  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change
   Suggested test file: tests/test_scan.py
   Suggested test: test_check
   Test node: tests/test_scan.py::test_check
@@ -54,8 +56,6 @@ Next: drill into the top finding:
   ripr context --root <cwd>/fixtures/python_guarded_print_not_in_result/input --diff <cwd>/fixtures/python_guarded_print_not_in_result/diff.patch --mode fast --at probe:app_scan.py:python_preview:v1-a9325161
   no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`
 
-More:
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+More: rerun with --format human-full (full evidence) or --format json (machine data)
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
