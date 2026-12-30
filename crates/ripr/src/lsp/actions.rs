@@ -2494,11 +2494,11 @@ pub(super) fn python_repair_instructions(
                 .to_string(),
         );
     }
-    let stop_conditions = card
+    let stop_conditions: Vec<&str> = card
         .get("stop_conditions")
         .and_then(Value::as_array)
         .map(|items| items.iter().filter_map(non_empty_string).collect())
-        .unwrap_or_else(Vec::new);
+        .unwrap_or_default();
     if !stop_conditions.is_empty() {
         lines.push(String::new());
         lines.extend(stop_conditions.iter().map(|item| format!("- {item}")));
