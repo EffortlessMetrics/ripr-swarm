@@ -9,8 +9,11 @@
 //!
 //! Fail-closed:
 //! - an edge is a `self.` / `cls.` call or bound-method alias the extractor
-//!   records in `same_class_callees` (no `getattr`, `super()`, nested function
-//!   or lambda edges);
+//!   records in `same_class_callees`, or a called name dispatch
+//!   `getattr(self, "_led_%s" % kind)` whose literal prefix and suffix the
+//!   method's name fits (`same_class_dispatch`, #18358; none where a
+//!   `__getattribute__` in the owner's file may answer the lookup); no
+//!   `super()`, nested function or lambda edges;
 //! - the owner's name is defined once in its class body, and no other class in
 //!   the owner's file defines a method of that name: a subclass override would
 //!   take the `self.` call when the test's receiver is a subclass instance;
@@ -42,11 +45,13 @@
 
 use super::super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::super::source_facts::parse_module_result;
-use super::super::{PythonOwner, PythonTest};
+use super::super::{PythonImport, PythonOwner, PythonTest};
 use super::{instance_bound_receivers, owner_class_locals, test_references_owner_class};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::path::Path;
+
+pub(super) mod nested_class;
 
 /// Most `self.` hops followed backwards from the owner, the bound RIPR-SPEC-0201
 /// and the dunder-entry search use.
@@ -107,6 +112,11 @@ pub(super) fn same_class_method_callers<'o>(
                 && defined_once_in_class(&other.name)
         })
         .collect();
+    // A `__getattribute__` of the class or a base may hand back anything for a
+    // built name.
+    let dispatch_read = !owners
+        .iter()
+        .any(|other| other.file == owner.file && other.name == "__getattribute__");
     let mut callers: Vec<&'o PythonOwner> = Vec::new();
     let mut frontier: Vec<&str> = vec![owner.name.as_str()];
     for _ in 0..MAX_SAME_CLASS_CALL_DEPTH {
@@ -115,10 +125,15 @@ pub(super) fn same_class_method_callers<'o>(
             .copied()
             .filter(|method| {
                 !callers.iter().any(|seen| std::ptr::eq(*seen, *method))
-                    && method
+                    && (method
                         .same_class_callees
                         .iter()
                         .any(|callee| frontier.contains(&callee.as_str()))
+                        || dispatch_read
+                            && method
+                                .same_class_dispatch
+                                .iter()
+                                .any(|pattern| frontier.iter().any(|name| pattern.matches(name))))
             })
             .collect();
         if hop.is_empty() {
@@ -209,14 +224,10 @@ fn chain_may_be_replaced(
     owners: &[PythonOwner],
 ) -> bool {
     let body = test.body_text.as_str();
-    let aliased_patch_import = test.imports.iter().any(|import| {
-        [&import.imported, &import.alias, &import.source_module]
-            .iter()
-            .any(|name| {
-                let lower = name.to_ascii_lowercase();
-                lower.contains("patch") || lower.contains("mock")
-            })
-    });
+    let aliased_patch_import = test
+        .imports
+        .iter()
+        .any(|import| is_mocking_import(import) && !spells_its_patches(import));
     let route_replaced = |name: &str| {
         replaces_owner_name(body, name) || (aliased_patch_import && contains_word(body, name))
     };
@@ -251,6 +262,40 @@ fn chain_may_be_replaced(
 
 fn owner_class_name(owner: &PythonOwner) -> &str {
     owner.class_path.rsplit('.').next().unwrap_or_default()
+}
+
+fn is_mocking_import(import: &PythonImport) -> bool {
+    [&import.imported, &import.alias, &import.source_module]
+        .iter()
+        .any(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower.contains("patch") || lower.contains("mock")
+        })
+}
+
+/// Whether a use of this mocking import that replaces something must spell
+/// `patch` in the test body, where the readers of the body see it: the module
+/// `unittest.mock` (`mock.patch(...)`, `m.patch(...)`), `patch` under its own
+/// name, and the stand-in classes, which replace nothing by themselves
+/// (#21329).
+fn spells_its_patches(import: &PythonImport) -> bool {
+    match (import.source_module.as_str(), import.imported.as_str()) {
+        ("", "unittest.mock" | "mock") | ("unittest", "mock") => true,
+        ("unittest.mock" | "mock", "patch") => import.alias == "patch",
+        ("unittest.mock" | "mock", name) => matches!(
+            name,
+            "ANY"
+                | "AsyncMock"
+                | "DEFAULT"
+                | "MagicMock"
+                | "Mock"
+                | "NonCallableMock"
+                | "PropertyMock"
+                | "call"
+                | "sentinel"
+        ),
+        _ => false,
+    }
 }
 
 fn has_patch_writer(body: &str) -> bool {
@@ -312,22 +357,42 @@ fn calls_caller_on_class_bound_receiver(
     owner: &PythonOwner,
     caller: &PythonOwner,
 ) -> bool {
+    calls_caller_on_class_bound_receiver_scoped(test, owner, caller, None)
+}
+
+/// Like [`calls_caller_on_class_bound_receiver`], but reuses a parsed test body
+/// when the caller already read it for other nested-class entries (#21965).
+pub(in super::super) fn calls_caller_on_class_bound_receiver_scoped(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    caller: &PythonOwner,
+    scope: Option<&(Vec<String>, Vec<Stmt>)>,
+) -> bool {
     let class = owner.class_path.as_str();
-    let Some((parameters, statements)) =
-        super::super::sink_alignment::parse_test_function_scope(&test.body_text)
-    else {
-        return false;
+    let parsed_scope;
+    let scope_ref: &(Vec<String>, Vec<Stmt>) = match scope {
+        Some(pair) => pair,
+        None => {
+            let Some(parsed) =
+                super::super::sink_alignment::parse_test_function_scope(&test.body_text)
+            else {
+                return false;
+            };
+            parsed_scope = parsed;
+            &parsed_scope
+        }
     };
+    let (parameters, statements) = scope_ref;
     let is_parameter = |name: &str| parameters.iter().any(|parameter| parameter == name);
     let mut spellings = owner_class_locals(test, caller, class);
     spellings.retain(|spelling| {
         let root = spelling.split('.').next().unwrap_or_default();
-        let bindings = NameBindings::read(&statements, root, &[]);
+        let bindings = NameBindings::read(statements, root, &[]);
         !is_parameter(root) && !bindings.other
     });
     let held = instance_bound_receivers(test, caller, class, &caller.name);
     if held.iter().any(|receiver| {
-        let bindings = NameBindings::read(&statements, receiver, &spellings);
+        let bindings = NameBindings::read(statements, receiver, &spellings);
         !bindings.other && !bindings.imported
     }) {
         return true;
@@ -336,7 +401,7 @@ fn calls_caller_on_class_bound_receiver(
         return false;
     }
     let mut reached = false;
-    visit_exprs_in_statements(&statements, &mut |expr| {
+    visit_exprs_in_statements(statements, &mut |expr| {
         if reached {
             return;
         }
@@ -348,7 +413,7 @@ fn calls_caller_on_class_bound_receiver(
             reached = constructs_class(receiver, &spellings)
                 || dotted_name(receiver).is_some_and(|name| spellings.contains(&name))
                 || matches!(receiver, Expr::Name(name) if {
-                    let bindings = NameBindings::read(&statements, name.id.as_str(), &spellings);
+                    let bindings = NameBindings::read(statements, name.id.as_str(), &spellings);
                     !is_parameter(name.id.as_str())
                         && bindings.constructed
                         && !bindings.other

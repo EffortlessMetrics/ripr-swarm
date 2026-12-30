@@ -168,7 +168,17 @@ impl WorkspaceRootAuthority {
         {
             return *valid;
         }
-        let valid = authority.valid
+        let valid = self.file_matches_index(path, authority);
+        if let Ok(mut cache) = self.current_files.lock() {
+            cache.insert(path.to_path_buf(), (fingerprint, valid));
+        }
+        valid
+    }
+
+    /// Whether `path` still resolves inside the root, holds the indexed text
+    /// and belongs to the indexed package.
+    fn file_matches_index(&self, path: &Path, authority: &WorkspaceFileAuthority) -> bool {
+        authority.valid
             && self.root.join(path).canonicalize().is_ok_and(|full| {
                 // Read through the committed-source seam: in committed-history
                 // mode the index holds `HEAD` bytes for dirty paths, so the
@@ -180,20 +190,34 @@ impl WorkspaceRootAuthority {
                         .is_some_and(|bytes| {
                             // `source_digest` hashes the indexed text, so the
                             // re-read bytes go through the same decode (BOM
-                            // dropped, non-UTF-8 lossy) before comparing.
+                            // dropped, non-UTF-8 lossy) and the same reading
+                            // of function locals before comparing.
                             let indexed = super::build::rust_source_text(&bytes);
-                            source_digest(indexed.text.as_bytes()) == authority.source_digest
+                            let read = crate::analysis::syntax::text_as_read(&indexed.text);
+                            source_digest(read.as_bytes()) == authority.source_digest
                         })
                     && matches!(
                         resolve_package_identity(&self.root, path),
                         PackageIdentity::Known(ref identity)
                             if identity == &authority.package_identity
                     )
-            });
-        if let Ok(mut cache) = self.current_files.lock() {
-            cache.insert(path.to_path_buf(), (fingerprint, valid));
-        }
-        valid
+            })
+    }
+
+    /// Whether the pass admitted `path` as current and its bytes, location and
+    /// package still are. Answers a fingerprint that moved without the file
+    /// changing: an entry created beside it moves its directory's ctime
+    /// (#20747).
+    fn admitted_file_is_unchanged(&self, path: &Path) -> bool {
+        let admitted_valid = self
+            .current_files
+            .lock()
+            .is_ok_and(|cache| cache.get(path).is_some_and(|(_, valid)| *valid));
+        admitted_valid
+            && self
+                .files
+                .get(path)
+                .is_some_and(|authority| self.file_matches_index(path, authority))
     }
 }
 
@@ -246,29 +270,24 @@ impl EvidencePassFilesystemCurrentness {
         fingerprint
     }
 
-    pub(crate) fn terminal_generation_matches(&self, authority: &WorkspaceRootAuthority) -> bool {
-        let Ok(initial) = self.initial_fingerprints.lock() else {
-            return false;
+    /// Recapture every admitted path. The error names the first file that
+    /// changed, or none when the capture itself could not be read back.
+    pub(crate) fn verify_terminal_generation(
+        &self,
+        authority: &WorkspaceRootAuthority,
+    ) -> Result<(), Option<PathBuf>> {
+        let initial = match self.initial_fingerprints.lock() {
+            Ok(initial) => initial.clone(),
+            Err(_) => return Err(None),
         };
-        if initial.is_empty() {
-            return true;
-        }
-        let paths: Vec<PathBuf> = initial.keys().cloned().collect();
-        drop(initial);
         let mut observed = ObservedEntries::default();
-        for path in paths {
+        for (path, before) in initial {
             let after = filesystem_fingerprint(&authority.root, &path, &mut observed, false);
-            let Ok(map) = self.initial_fingerprints.lock() else {
-                return false;
-            };
-            let Some(before) = map.get(&path) else {
-                return false;
-            };
-            if before != &after {
-                return false;
+            if before != after && !authority.admitted_file_is_unchanged(&path) {
+                return Err(Some(path));
             }
         }
-        true
+        Ok(())
     }
 }
 
@@ -1254,6 +1273,23 @@ pub struct LetBindingFact {
     /// (#20180): callers fall back to `line`-only shadow rules.
     #[serde(default)]
     pub shadow_after_offset: u32,
+    /// Where a scoped pattern binding stops shadowing: a closure or function
+    /// parameter, a `for` pattern, a match arm, or `if let` / `while let`.
+    /// Such a fact starts at its scope (`line`, `shadow_after_offset`) and is
+    /// recorded only when the scope calls the name. `None` is a `let`
+    /// statement or renaming `use`, which holds through the rest of the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_end: Option<BindingScopeEnd>,
+}
+
+/// The exclusive end of a scoped [`LetBindingFact`], on the same line and
+/// offset basis as the fact's start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BindingScopeEnd {
+    /// Last body-relative line the scope reaches.
+    pub line: usize,
+    /// Byte offset in the stored function body where the scope ends.
+    pub offset: u32,
 }
 
 /// The item container a function is declared in, read from the parser
