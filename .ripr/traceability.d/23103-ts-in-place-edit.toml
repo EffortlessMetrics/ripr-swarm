@@ -1,0 +1,19 @@
+# Registers the lists a function changes in place (#23103).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/printed/tests.rs::a_call_that_prints_names_is_found",
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/tests.rs::a_printed_value_is_left_to_no_check",
+  "crates/ripr/src/analysis/language/typescript/version_run/tests.rs::a_list_changed_where_it_stands_is_followed",
+]
+fixtures = [
+  "fixtures/typescript_in_place_order_equal_numbers",
+  "fixtures/typescript_in_place_order_two_numbers_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_in_place_order_equal_numbers",
+  "fixtures/typescript_in_place_order_two_numbers_control",
+]

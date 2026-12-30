@@ -1,0 +1,11 @@
+diff --git a/src/order.ts b/src/order.ts
+index 0000000..1111111 100644
+--- a/src/order.ts
++++ b/src/order.ts
+@@ -1,5 +1,5 @@
+ export function order(xs: number[]): number[] {
+   const out = [...xs];
+-  out.sort();
++  out.reverse();
+   return out;
+ }

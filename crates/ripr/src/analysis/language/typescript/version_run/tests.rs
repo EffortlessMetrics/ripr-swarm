@@ -1650,3 +1650,56 @@ fn a_call_near_the_tested_one_tells_the_versions_apart() {
         );
     }
 }
+
+/// A list that only one name holds changes where it stands (#23103).
+#[test]
+fn a_list_changed_where_it_stands_is_followed() {
+    for (expression, value) in [
+        (
+            r#"((a) => { a.sort(); return a; })([2, 10, 1])"#,
+            r#"[1, 10, 2]"#,
+        ),
+        (
+            r#"((a) => { a.sort((x, y) => x - y); return a; })([2, 10, 1])"#,
+            r#"[1, 2, 10]"#,
+        ),
+        (
+            r#"((a) => { a.reverse(); return a; })([1, , 3])"#,
+            r#"[3, undefined, 1]"#,
+        ),
+        (r#"((a) => a.sort())(["b", "a"])"#, r#"["a", "b"]"#),
+        (
+            r#"((a) => { const b = [a.pop(), a.shift()]; return [b, a]; })([1, 2, 3])"#,
+            r#"[[3, 1], [2]]"#,
+        ),
+        (
+            r#"((a) => [a.pop(), a.shift(), a.length])([])"#,
+            r#"[undefined, undefined, 0]"#,
+        ),
+        (
+            r#"((a) => { const cut = a.splice(1, 1); return [cut, a]; })([1, 2, 3])"#,
+            r#"[[2], [1, 3]]"#,
+        ),
+        (
+            r#"((a) => { a.splice(1, 0, 8, 9); return a; })([1, 2])"#,
+            r#"[1, 8, 9, 2]"#,
+        ),
+        (r#"((a) => { a.fill(0); return a; })([1, 2])"#, r#"[0, 0]"#),
+        (
+            r#"((a) => { const b = [...a]; b.reverse(); return [a, b]; })([1, 2])"#,
+            r#"[[1, 2], [2, 1]]"#,
+        ),
+    ] {
+        assert_eq!(read(expression).as_deref(), Some(value), "{expression}");
+    }
+    // Another name, or a member, holds the same list.
+    for expression in [
+        "((a) => { const b = a; a.sort(); return b; })([2, 1])",
+        "((a) => { const b = { a }; a.pop(); return b.a; })([2, 1])",
+        "((a) => { const b = a.sort(); a.push(3); return b; })([2, 1])",
+        "((a) => { a.sort((x, y) => { a.pop(); return x - y; }); return a; })([2, 1])",
+        "((a) => { a.splice(-1, 1); return a; })([2, 1])",
+    ] {
+        assert_eq!(read(expression), None, "{expression}");
+    }
+}
