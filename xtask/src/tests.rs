@@ -8372,6 +8372,43 @@ fn windows_absolute_path_tokens_preserve_separator_boundaries_and_unicode() {
 }
 
 #[test]
+fn windows_absolute_path_tokens_skip_rust_escapes_after_one_letter_names() {
+    // #22521: Python source held in Rust strings, as in the four reported
+    // test files. None of these is a drive root.
+    for line in [
+        r#"    "if m:\n        return 1","#,
+        r#"let source = "def f(x):\n    if x:\n        pass\n";"#,
+        r#""    if a:\n","#,
+        r#""class P:\n\\n""#,
+        r#"    if a:\t pass"#,
+        r#"end r:\r"#,
+        r#"nul z:\0"#,
+    ] {
+        assert!(windows_absolute_path_tokens(line).is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn windows_absolute_path_tokens_keep_paths_that_start_like_escapes() {
+    let users = concat!("C:", "\\Users\\steven\\x");
+    let new_folder = concat!("P:", "\\new-folder");
+    let temp = concat!("F:", "/Temp");
+    let escaped = concat!("C:", "\\\\Users\\\\me");
+    let tab_dir = concat!("D:", "\\tmp\\out");
+    let line = format!("{users} {new_folder} {temp} \"{escaped}\" {tab_dir};");
+    assert_eq!(
+        windows_absolute_path_tokens(&line),
+        vec![
+            users.to_string(),
+            new_folder.to_string(),
+            temp.to_string(),
+            escaped.to_string(),
+            tab_dir.to_string(),
+        ]
+    );
+}
+
+#[test]
 fn windows_absolute_path_tokens_keep_empty_roots_and_distinct_paths() {
     let first = concat!("C:", "/");
     let second = concat!("Z:", "\\");
@@ -8942,6 +8979,10 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
             "needs a non-numeric glibc version that the ${GLIBC_FLOOR} floor cannot bound\"\n            exit 1\n          fi",
             "if grep -v -x -E '[0-9][0-9.]*' glibc-need-names.txt; then",
             "      - name: Verify Linux glibc floor\n        if: runner.os == 'Linux'\n",
+            "      - name: Start the extracted Linux binary at the glibc floor\n        if: runner.os == 'Linux'\n",
+            "test \"${floor_glibc}\" = \"glibc 2.34\"",
+            "test \"${findings}\" -gt 0",
+            "target/ripr/distribution/v*/${{ matrix.target }}/native-closure.json\n",
             "      - name: Start the extracted Windows binary without the Visual C++ runtime\n        if: runner.os == 'Windows'\n",
             "CLEAN_IMAGE: mcr.microsoft.com/windows/servercore:",
             "if exist %SystemRoot%\\System32\\vcruntime140.dll exit 3",
@@ -9033,6 +9074,18 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
                 "cargo xtask release-server-archive",
                 "cargo build --release -p ripr",
             ),
+        ),
+        (
+            "dropped native closure receipt",
+            workflow.replacen(
+                "            target/ripr/distribution/v*/${{ matrix.target }}/native-closure.json\n",
+                "",
+                1,
+            ),
+        ),
+        (
+            "Linux floor start on a newer system",
+            workflow.replacen("\"glibc 2.34\"", "\"glibc 2.41\"", 1),
         ),
         (
             "newer glibc runner",
@@ -50965,7 +51018,7 @@ fn preview_editor_workflow_fixtures_pin_preview_boundaries() -> Result<(), Strin
     assert!(
         python
             .action_titles
-            .contains(&"Inspect finding: copy context packet".to_string())
+            .contains(&"Inspect finding: copy details as JSON".to_string())
     );
     assert!(python.context.refresh_available);
     assert!(!python.context.agent_packet_command_available);
@@ -50982,7 +51035,7 @@ fn preview_editor_workflow_fixtures_pin_preview_boundaries() -> Result<(), Strin
     assert!(
         typescript
             .action_titles
-            .contains(&"Inspect finding: copy context packet".to_string())
+            .contains(&"Inspect finding: copy details as JSON".to_string())
     );
     assert!(typescript.context.refresh_available);
     assert!(!typescript.context.agent_packet_command_available);

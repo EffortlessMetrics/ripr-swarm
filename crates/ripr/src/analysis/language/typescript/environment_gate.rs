@@ -48,6 +48,13 @@ const ENVIRONMENT_READS: [(&str, &str); 7] = [
 /// must start an identifier (`subprocess.env` and `macos.platform()` do not
 /// match); optional chaining (`process?.env`) is read like a plain member.
 pub(crate) fn reads_environment(condition: &str) -> bool {
+    // The tight spelling keeps every root, so text without one is not read.
+    if !ENVIRONMENT_READS
+        .iter()
+        .any(|(root, _)| condition.contains(root))
+    {
+        return false;
+    }
     let compact = compact_member_access(condition);
     ENVIRONMENT_READS.iter().any(|(root, member)| {
         let needle = format!("{root}{member}");
