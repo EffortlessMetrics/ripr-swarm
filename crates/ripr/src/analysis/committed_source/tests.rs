@@ -168,12 +168,7 @@ fn cargo_authority_uses_real_committed_overlay() -> Result<(), String> {
     )?;
     let overlay =
         probe(&repo.0, DEADLINE)?.ok_or("deleted/untracked manifests must produce an overlay")?;
-    assert!(overlay.committed_paths_missing_on_disk().is_empty());
     with_overlay(Some(Arc::new(overlay)), || {
-        assert_eq!(
-            committed_workspace_paths_missing_on_disk(&repo.0),
-            ["app/Cargo.toml"]
-        );
         assert!(members.is_default_binary_root(bin));
         assert!(members.binary_imports_macro(bin, macro_file, "my_macros"));
     });
@@ -190,14 +185,20 @@ fn cargo_authority_uses_real_committed_overlay() -> Result<(), String> {
         assert!(members.binary_imports_macro(bin, macro_file, "my_macros"));
     });
 
-    // A changed Cargo config is not safe to interpret through the raw
-    // configuration scanner, so dependency admission remains closed.
+    // `HEAD` holds no Cargo config, so an uncommitted one says nothing about
+    // the commit. Committed, it closes dependency admission again.
     write(
         &repo.0,
         ".cargo/config.toml",
         "[source.crates-io]\nreplace-with='other'\n",
     )?;
     let overlay = probe(&repo.0, DEADLINE)?.ok_or("untracked config must produce an overlay")?;
+    with_overlay(Some(Arc::new(overlay)), || {
+        assert!(members.binary_imports_macro(bin, macro_file, "my_macros"));
+    });
+    git(&repo.0, &["add", "-f", ".cargo/config.toml"])?;
+    git(&repo.0, &["commit", "-q", "-m", "cargo config"])?;
+    let overlay = probe(&repo.0, DEADLINE)?.ok_or("the manifest is still edited")?;
     with_overlay(Some(Arc::new(overlay)), || {
         assert!(!members.binary_imports_macro(bin, macro_file, "my_macros"));
     });
@@ -373,10 +374,6 @@ fn untracked_source_reads_absent_and_only_source_paths_raise_the_note() -> Resul
         vec!["tests/new.rs".to_string()],
         "the untracked test file is named; the tracked README edit is not in the set"
     );
-    assert!(
-        overlay.committed_paths_missing_on_disk().is_empty(),
-        "an untracked file has no HEAD content to miss"
-    );
     with_overlay(Some(Arc::new(overlay)), || {
         assert_eq!(
             lookup(&repo.0, Path::new("tests/new.rs")),
@@ -440,13 +437,10 @@ fn dirty_paths_read_head_bytes_and_staged_additions_read_absent() -> Result<(), 
         ],
         "both sides of a staged rename and the staged addition are dirty"
     );
-    assert_eq!(
-        overlay.committed_paths_missing_on_disk(),
-        vec!["src/moved.rs".to_string()],
-        "the rename source exists at HEAD but not on disk"
-    );
     let overlay = Some(Arc::new(overlay));
     with_overlay(overlay, || -> Result<(), String> {
+        let listed = names_at(&repo.0.join("src"))?;
+        assert_eq!(listed, ["clean.rs", "lib.rs", "moved.rs"]);
         assert_eq!(
             read_source_bytes(&repo.0, Path::new("src/lib.rs")).map_err(|e| e.to_string())?,
             Some(b"pub fn committed() -> u8 { 1 }\n".to_vec()),
@@ -952,8 +946,8 @@ fn porcelain_parser_records_unrouted_snapshot_inputs() -> Result<(), String> {
         ]
     );
     assert_eq!(
-        parsed.dirty,
-        vec!["vite.config.ts", "vitest.config.ts", "src/a.ts"]
+        parsed.dirty.join(" "),
+        "package.json vite.config.ts vitest.config.ts src/a.ts"
     );
     assert_eq!(parsed.ignored_files, vec!["jest.config.js"]);
     assert_eq!(parsed.untracked, Vec::<String>::new());
@@ -997,32 +991,6 @@ fn snapshot_inputs_differ_only_in_their_own_directory() {
     with_overlay(Some(Arc::new(clean)), || {
         assert!(!snapshot_inputs_differ_in(&root, Path::new("")));
     });
-}
-
-#[test]
-fn missing_on_disk_disclosure_names_bounded_paths() {
-    // The disclosure lives with the pipeline wiring; keep the key contract
-    // here: only committed (Some) entries missing on disk are named.
-    let overlay = CommittedSourceOverlay {
-        root: std::env::temp_dir().join("ripr-committed-source-missing-none"),
-        canonical_root: None,
-        unsupported_head: BTreeSet::new(),
-        ignored: IgnoredPaths::default(),
-        untracked: BTreeSet::new(),
-        snapshot_inputs: BTreeSet::new(),
-        parent_snapshot_config_changed: false,
-        #[cfg(feature = "lang-typescript")]
-        superproject_unverified: false,
-        head_regular_files: OnceLock::new(),
-        entries: BTreeMap::from([
-            ("gone.rs".to_string(), Some(b"x".to_vec())),
-            ("never.rs".to_string(), None),
-        ]),
-    };
-    assert_eq!(
-        overlay.committed_paths_missing_on_disk(),
-        vec!["gone.rs".to_string()]
-    );
 }
 
 /// The committed-range diff binds line numbers to HEAD content. A dirty,
@@ -1595,10 +1563,10 @@ fn ignored_file_records_leave_out_tool_output_and_unrouted_files() -> Result<(),
 }
 
 #[test]
-fn ignored_authority_file_absence_needs_an_ignored_missing_file_in_the_served_root()
--> Result<(), String> {
+fn an_ignored_authority_file_is_absent_from_the_commit_of_the_served_root() -> Result<(), String> {
     let repo = fixture_root("ignored-authority")?;
     let config = Path::new(".cargo/config.toml");
+    let ignored_authority_file_is_absent = |root: &Path, at: &Path| absent_at_head(&root.join(at));
     let absent = |root: &Path, overlay: CommittedSourceOverlay, path: &Path| {
         with_overlay(Some(Arc::new(overlay)), || {
             ignored_authority_file_is_absent(root, path)
@@ -1617,12 +1585,12 @@ fn ignored_authority_file_absence_needs_an_ignored_missing_file_in_the_served_ro
         "a path that is not ignored says nothing about the file"
     );
     assert!(
-        !absent(
+        absent(
             &repo.0,
             ignoring(vec![(".cargo/config.toml", None)]),
             config
         ),
-        "an explicit entry records a change, not an unrelated ignored directory"
+        "an explicit entry records a file the commit does not hold"
     );
     assert!(
         !absent(&repo.0.join("src"), ignoring(Vec::new()), config),
@@ -1630,8 +1598,8 @@ fn ignored_authority_file_absence_needs_an_ignored_missing_file_in_the_served_ro
     );
     write(&repo.0, ".cargo/config.toml", "[build]\n")?;
     assert!(
-        !absent(&repo.0, ignoring(Vec::new()), config),
-        "a config file on disk is not absent"
+        absent(&repo.0, ignoring(Vec::new()), config),
+        "an ignored config file on disk is not in the commit"
     );
     Ok(())
 }
@@ -1764,4 +1732,128 @@ fn head_presence_of_unchanged_paths_reads_the_committed_listing() -> Result<(), 
         });
     }
     Ok(())
+}
+
+fn committed_repo(name: &str, files: &[(&str, &str)]) -> Result<RepoGuard, String> {
+    let guard = fixture_root(name)?;
+    for (path, text) in files {
+        write(&guard.0, path, text)?;
+    }
+    commit_all(&guard.0, "initial")?;
+    Ok(guard)
+}
+
+#[test]
+fn a_joined_path_reads_the_analysed_commit() -> Result<(), String> {
+    let files = [
+        ("kept/a.py", ""),
+        ("kept/n.so", ""),
+        ("Cargo.toml", "committed"),
+    ];
+    let repo = committed_repo("absent-at-head", &files)?;
+    let root = &repo.0;
+    std::fs::remove_file(root.join("kept/n.so")).map_err(|error| error.to_string())?;
+    let edited = "kept/draft.pyd Cargo.toml pytest.ini draft/b.py kept/b.py";
+    for path in edited.split(' ') {
+        write(root, path, "worktree")?;
+    }
+    let overlay = probe(root, DEADLINE)?.ok_or("the tree is dirty")?;
+    with_overlay(Some(Arc::new(overlay)), || {
+        assert!(absent_at_head(&root.join("kept/b.py")));
+        assert!(!absent_at_head(&root.join("kept/a.py")));
+        assert!(directory_absent_at_head(&root.join("draft")));
+        assert!(!directory_absent_at_head(&root.join("kept")));
+        assert!(!exists_at(&root.join("draft")));
+        assert!(exists_at(&root.join("kept")));
+        let read =
+            |path| crate::bounded_input::read_metadata_toml(root.join(path)).map_err(|e| e.kind());
+        assert_eq!(read("Cargo.toml").as_deref(), Ok("committed"));
+        assert_eq!(read("pytest.ini"), Err(std::io::ErrorKind::NotFound));
+        assert_eq!(names_at(&root.join("kept"))?, ["a.py", "n.so"]);
+        Ok::<_, String>(())
+    })?;
+    assert!(!absent_at_head(&root.join("kept/b.py")), "no overlay");
+    Ok(())
+}
+
+/// Cargo is asked about the committed manifests in a copy that holds them,
+/// and its answer names the analysed root.
+#[test]
+fn cargo_metadata_runs_beside_the_committed_manifests() -> Result<(), String> {
+    let manifest = "[package]\nname = \"a\"\nversion = \"0.0.0\"\n\n[workspace]\n";
+    let files = [("Cargo.toml", manifest), ("tests/a.rs", "")];
+    let repo = committed_repo("head-cargo-root", &files)?;
+    let root = &repo.0;
+    write(root, "Cargo.toml", "[[[")?;
+    write(root, "tests/draft.rs", "")?;
+    std::fs::remove_file(root.join("tests/a.rs")).map_err(|error| error.to_string())?;
+    let overlay = Arc::new(probe(root, DEADLINE)?.ok_or("the tree is dirty")?);
+    let copy = with_overlay(Some(overlay), || match cargo_metadata_root(root) {
+        CargoMetadataRoot::Head(copy) => Ok(copy),
+        _ => Err("the committed layout was not laid out".to_string()),
+    })?;
+    let path = copy.path().to_path_buf();
+    // Cargo would obey a configuration above the copy. The checkout running
+    // this test has one, and its temporary directory is inside it.
+    let mut checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors();
+    let configured = |above: &Path| above.join(".cargo/config.toml").exists();
+    assert!(!checkout.any(|above| path.starts_with(above) && configured(above)));
+    let text = std::fs::read_to_string(path.join("Cargo.toml")).map_err(|e| e.to_string())?;
+    assert_eq!(text, manifest);
+    assert!(path.join("tests/a.rs").is_file());
+    assert!(!path.join("tests/draft.rs").exists());
+    let mut answer = serde_json::json!([path.join("Cargo.toml")]);
+    copy.relocate(&mut answer);
+    let real = root.canonicalize().map_err(|error| error.to_string())?;
+    let real = crate::analysis::plain_drive_verbatim_path(&real, cfg!(windows));
+    assert_eq!(answer, serde_json::json!([real.join("Cargo.toml")]));
+    drop(copy);
+    assert!(!path.exists(), "the copy is removed with the run");
+    Ok(())
+}
+
+fn names_at(directory: &Path) -> Result<Vec<String>, String> {
+    let entries = read_dir_at(directory).and_then(Iterator::collect::<std::io::Result<Vec<_>>>);
+    let entries = entries.map_err(|error| error.to_string())?;
+    let names = (entries.iter()).map(|entry| entry.file_name().to_string_lossy().into_owned());
+    Ok(names.collect::<BTreeSet<_>>().into_iter().collect())
+}
+
+/// A link in a committed directory's place may lead out of the repository.
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_a_committed_directory_lists_the_commit() -> Result<(), String> {
+    let files = [("src/a.ts", ""), ("src/in/b.ts", ""), ("root.ts", "")];
+    let repo = committed_repo("linked-away", &files)?;
+    let outside = fixture_root("linked-away-outside")?;
+    for path in ["a.ts", "secret.ts", "in/other.ts"] {
+        write(&outside.0, path, "")?;
+    }
+    let source = repo.0.join("src");
+    std::fs::remove_dir_all(&source).map_err(|error| error.to_string())?;
+    std::os::unix::fs::symlink(&outside.0, &source).map_err(|error| error.to_string())?;
+    let overlay = probe(&repo.0, DEADLINE)?.ok_or("the tree is dirty")?;
+    with_overlay(Some(Arc::new(overlay)), || {
+        assert_eq!(names_at(&source)?, ["a.ts", "in"]);
+        assert_eq!(names_at(&source.join("in"))?, ["b.ts"]);
+        assert!(names_at(&repo.0)?.contains(&"src".to_string()));
+        Ok(())
+    })
+}
+
+/// Walks stop at an entry cap, so a listing must not read past what they take.
+#[test]
+fn a_listing_reads_the_disk_only_as_far_as_its_caller() {
+    let read = std::cell::Cell::new(0);
+    let kind = EntryKind::File;
+    let disk = (0..100).map(|index| {
+        read.set(read.get() + 1);
+        let path = PathBuf::from(format!("{index}.ts"));
+        Ok(SnapshotEntry { path, kind })
+    });
+    let committed = BTreeMap::from([("1.ts".to_string(), kind), ("lost.ts".to_string(), kind)]);
+    let mut listing = list_at_head(PathBuf::new(), disk, committed);
+    assert_eq!(listing.by_ref().take(2).count(), 2);
+    assert_eq!(read.get(), 2);
+    assert_eq!(listing.count(), 99, "each name once, the lost one included");
 }
