@@ -12,10 +12,11 @@ pub(crate) mod diagnostic_origin;
 mod diff;
 mod diff_scope_filter;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-pub(crate) use ripr_contract::analysis::disk_spelling;
+pub(crate) mod disk_spelling;
 mod executable_tests;
 mod extract;
 mod facts;
+pub(crate) use classify::HELPER_VALUE_REACH_ONLY;
 pub(crate) use classify::compares_value_with_its_own_copy;
 #[cfg(all(test, feature = "lang-rust"))]
 pub(crate) use facts::index_build_probe;
@@ -46,12 +47,13 @@ pub(crate) mod go_package;
 pub(crate) mod language;
 pub(crate) mod language_outcome;
 mod linguist_attributes;
+pub(crate) use linguist_attributes::{partition_linguist_marked, with_attributes_from_head};
 mod name_letter;
 pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
 pub(crate) use ripr_contract::analysis::path_glob;
 mod pipeline;
-pub(crate) use name_letter::{is_name_byte_at, is_name_letter, starts_value_name};
+pub(crate) use name_letter::{folds_to_itself, is_name_byte_at, is_name_letter, starts_value_name};
 pub(crate) mod python_env;
 pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
 // Source-role recognition stays with the cfg-predicate authority (#3530/#3534);
@@ -228,6 +230,7 @@ pub(crate) use seam_inventory::file_fact_store_failure_rows;
 pub(crate) use seam_inventory::hold_seam_limit_mutators;
 #[cfg(test)]
 pub(crate) use seam_inventory::inventory_seams_from_index;
+pub(crate) use seam_inventory::layout_role_context;
 pub(crate) use seam_inventory::{
     ClassifiedChangeReport, ClassifiedSeamsReport, DEFAULT_REPO_EXPOSURE_SEAM_LIMIT,
     DiffScopedCacheStatsAttribution, FileSeamIndex, PilotCanonicalSnapshotSeamLimits,
@@ -249,8 +252,8 @@ pub(crate) use seam_inventory::{
     inventory_seams_at_with_config, inventory_stub_choices, locate_seam_file_at_with_config,
     prepare_diff_scoped_classified_workspace, probe_family_for_seam_kind, repair_widens_cut,
     repo_exposure_seam_limit, scoped_file_seams, seam_kind_for_probe_family,
-    with_shared_complete_preparation, workspace_cache_key_and_production_files_at_with_config,
-    workspace_cache_key_at_with_config,
+    untracked_diff_only_rust_files, with_shared_complete_preparation,
+    workspace_cache_key_and_production_files_at_with_config, workspace_cache_key_at_with_config,
 };
 pub(crate) use seam_inventory::{PILOT_PACKET_BUDGET_ENV, pilot_packet_budget};
 #[cfg(test)]
@@ -279,6 +282,7 @@ pub(crate) use workspace::changed_source_files_absent_from_worktree;
 pub(crate) use workspace::classify_with;
 pub(crate) use workspace::context_for_files;
 pub(crate) use workspace::declared_crate_root_paths_from_manifest;
+pub(crate) use workspace::enclosing_workspace;
 pub(crate) use workspace::is_declared_cargo_test_surface;
 pub(crate) use workspace::is_regular_source_below_root;
 pub(crate) use workspace::is_test_surface;
@@ -290,6 +294,7 @@ pub(crate) use workspace::seeds_diff_probes;
 pub(crate) use workspace::seeds_repo_seams;
 pub(crate) use workspace::{ImplicitRootReason, resolve_project_root};
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
+pub(crate) use workspace::{enclosing_cargo_package_above, owning_manifest_dir};
 pub(crate) use workspace::{normalize_path, package_root, reverse_dependent_scope_expansion};
 
 /// Re-export workspace discovery helpers for the output layer so it can
@@ -430,7 +435,7 @@ pub(crate) fn targeted_typescript_findings_for_scope(
         ));
     }
     let absolute = root.join(file);
-    let source = std::fs::read_to_string(&absolute).map_err(|err| {
+    let source = crate::bounded_input::read_repository_artifact(&absolute).map_err(|err| {
         format!(
             "read TypeScript rerun scope {} failed: {err}",
             absolute.display()

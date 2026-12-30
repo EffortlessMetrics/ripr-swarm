@@ -726,8 +726,8 @@ Options:
                    that kind on one line are refused with their seam IDs.
                    `ripr check` prints it. Without it, --at considers only
                    the file's reported gaps; when existing tests already pin
-                   the seam, the refusal says no reported gap is in the
-                   function. Pass --kind FAMILY or --seam-id ID instead.
+                   the seam, the refusal says no gap ripr can stub is in
+                   the function. Pass --kind FAMILY or --seam-id ID instead.
   --was CONDITION  The old condition a changed comparison replaced, such as
                    'value >= 10', so the inputs tell the two apart. Pass
                    `false` when the change added the comparison as a guard
@@ -1810,9 +1810,8 @@ Options:
                            or malformed policy fails the run. Every other
                            format (json-terse, badge and repo formats)
                            refuses the flag as a usage error. Without the
-                           flag, sarif,
-                           sarif-compact, badge-json, badge-shields and the
-                           badge-plus formats read [suppressions] path from
+                           flag, sarif, sarif-compact, every badge format and
+                           repo-exposure-summary-json read [suppressions] path from
                            ripr.toml (default .ripr/suppressions.toml); the
                            flag replaces that file for sarif.
   --output-dir DIR         With a named --diff file, write native badge.json,
