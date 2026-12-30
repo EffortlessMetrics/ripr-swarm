@@ -1071,7 +1071,9 @@ boundary without changing the guards (#4104 E):
   the bare name and `(` must fit in 512 bytes and contain only
   `<number>` and ordinary whitespace. The call must have one safe
   decimal integer literal, optionally asserted as `number` below.
-  The general generic call scan retains its single-line restriction.
+  The general generic call scan reads a wrapped argument list like one on
+  a single line (#23023); the name, the type arguments and the opening
+  parenthesis must still share a line there.
   Parentheses may group the whole generic call, as in
   `const r = (pick<number>(2))`. The bounded scan and the parser must
   agree on where the value arguments start. The parser must confirm
