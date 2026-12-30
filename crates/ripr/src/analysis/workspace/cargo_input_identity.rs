@@ -123,7 +123,7 @@ pub(crate) fn root_depends_on_ancestor_cargo_inputs(root: &Path) -> bool {
 
 /// `package.workspace` is present and does not resolve to `root` itself.
 fn package_workspace_leaves_root(manifest: &Path, root: &Path) -> bool {
-    let Some(table) = crate::bounded_input::read_repository_artifact(manifest)
+    let Some(table) = std::fs::read_to_string(manifest)
         .ok()
         .and_then(|text| text.parse::<toml::Table>().ok())
     else {

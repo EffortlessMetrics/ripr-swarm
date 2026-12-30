@@ -668,8 +668,9 @@ fn plain_compiler_configuration(root: &std::path::Path) -> bool {
             directory.join(".cargo/config.toml"),
         ]);
     }
-    paths.iter().all(
-        |path| match crate::bounded_input::read_repository_artifact(path) {
+    paths
+        .iter()
+        .all(|path| match std::fs::read_to_string(path) {
             Ok(text) => toml::from_str::<toml::Value>(&text)
                 .ok()
                 .is_some_and(|config| {
@@ -697,6 +698,5 @@ fn plain_compiler_configuration(root: &std::path::Path) -> bool {
                         })
                 }),
             Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-        },
-    )
+        })
 }

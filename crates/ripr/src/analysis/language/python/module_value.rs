@@ -1111,7 +1111,7 @@ pub(super) fn unchecked_bytecode<'a>(root: &Path, files: impl Iterator<Item = &'
 fn pyc_unchecked(pyc: &Path) -> bool {
     use std::io::Read;
     let mut header = [0_u8; 8];
-    let Ok(mut opened) = crate::bounded_input::open_repository_file(pyc) else {
+    let Ok(mut opened) = std::fs::File::open(pyc) else {
         return true;
     };
     if opened.read_exact(&mut header).is_err() {

@@ -1220,7 +1220,7 @@ fn module_may_be_declared_invisibly(
     sources.push(package_dir.join("build.rs"));
     sources.iter().any(|source| {
         let full = workspace_root.join(source);
-        match crate::bounded_input::read_repository_artifact(&full) {
+        match std::fs::read_to_string(&full) {
             Ok(text) => {
                 text.contains("macro_rules!")
                     || text.contains("cfg_if")

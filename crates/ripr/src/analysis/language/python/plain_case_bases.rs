@@ -324,13 +324,11 @@ fn collection_option_above(file: &Path, sources: &HashMap<PathBuf, String>, root
             };
             let found = match sources.get(&relative) {
                 Some(text) => mentions(text),
-                None => {
-                    match crate::bounded_input::read_repository_artifact(root.join(&relative)) {
-                        Ok(text) => mentions(&text),
-                        // A file that exists but cannot be read may set the option.
-                        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-                    }
-                }
+                None => match std::fs::read_to_string(root.join(&relative)) {
+                    Ok(text) => mentions(&text),
+                    // A file that exists but cannot be read may set the option.
+                    Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+                },
             };
             if found {
                 return true;

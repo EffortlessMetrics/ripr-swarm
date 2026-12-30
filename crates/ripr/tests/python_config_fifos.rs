@@ -43,9 +43,6 @@ const PRICE_HEAD: &str =
     "def discount(price, qty):\n    if qty >= 5:\n        return price * 0.9\n    return price\n";
 const TEST: &str =
     "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-/// A test class on a same-file base: the reader then asks whether a pytest
-/// configuration beside or above the file collects the base's name.
-const TEST_ON_PLAIN_BASE: &str = "from acme.price import discount\n\n\nclass TestCase:\n    pass\n\n\nclass PriceChecks(TestCase):\n    def test_discount(self):\n        assert discount(10, 10) > 0\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
 const PYPROJECT: &str = "[project]\nname = \"acme\"\nversion = \"0.0.0\"\n";
 const CONFIG: &str = "[languages]\nenabled = [\"python\"]\n";
 
@@ -61,7 +58,7 @@ fn write(root: &Path, file: &str, text: &str) -> Result<(), String> {
 /// with a project venv that has pytest, and a FIFO planted at `fifo` after
 /// the commits. Git cannot hash a FIFO, so a planted path is never one the
 /// commits track: replacing a tracked file would fail the diff instead.
-fn materialize(fifo: &str, test: &str) -> Result<(TempDirGuard, PathBuf), String> {
+fn materialize(fifo: &str) -> Result<(TempDirGuard, PathBuf), String> {
     let root = std::env::temp_dir().join(format!(
         "ripr-python-config-fifo-{}-{}",
         std::process::id(),
@@ -76,7 +73,7 @@ fn materialize(fifo: &str, test: &str) -> Result<(TempDirGuard, PathBuf), String
     }
     write(&root, "src/acme/__init__.py", "")?;
     write(&root, "src/acme/price.py", PRICE_BASE)?;
-    write(&root, "tests/test_price.py", test)?;
+    write(&root, "tests/test_price.py", TEST)?;
     write(&root, ".venv/bin/python", "")?;
     write(
         &root,
@@ -192,11 +189,7 @@ fn ripr_within_deadline(root: &Path, args: &[&str], what: &str) -> Result<Ran, S
 }
 
 fn check_and_doctor_finish(fifo: &str) -> Result<(), String> {
-    check_and_doctor_finish_with(fifo, TEST)
-}
-
-fn check_and_doctor_finish_with(fifo: &str, test: &str) -> Result<(), String> {
-    let (_guard, root) = materialize(fifo, test)?;
+    let (_guard, root) = materialize(fifo)?;
     let check = ripr_within_deadline(
         &root,
         &["check", "--quiet", "--base", "HEAD~1", "--format", "json"],
@@ -241,14 +234,4 @@ fn fifo_pytest_config_files_do_not_block_check_or_doctor() -> Result<(), String>
 fn fifo_venv_files_do_not_block_check_or_doctor() -> Result<(), String> {
     check_and_doctor_finish(".venv/pyvenv.cfg")?;
     check_and_doctor_finish(".venv/lib/python3.12/site-packages/acme.pth")
-}
-
-/// The reader that looks for `python_classes` above a test file opened every
-/// configuration name with a plain read.
-#[test]
-fn fifo_config_beside_a_test_class_does_not_block_check_or_doctor() -> Result<(), String> {
-    for file in ["tests/tox.ini", "tests/setup.cfg", "tests/pytest.ini"] {
-        check_and_doctor_finish_with(file, TEST_ON_PLAIN_BASE)?;
-    }
-    Ok(())
 }

@@ -338,9 +338,7 @@ pub(crate) fn decode_source_bytes(bytes: Vec<u8>) -> Option<String> {
 
 /// `std::fs::read_to_string` with the BOM dropped.
 pub(crate) fn read_source_text(path: &Path) -> Option<String> {
-    crate::bounded_input::read_repository_artifact(path)
-        .ok()
-        .map(without_utf8_bom)
+    std::fs::read_to_string(path).ok().map(without_utf8_bom)
 }
 
 /// The file on disk, within the size limit. Never the committed copy: for files
