@@ -814,7 +814,7 @@ fn quoted_stub_command(text: &str) -> Option<Vec<String>> {
 }
 
 /// The words after `ripr` of a printed command. A root such as
-/// `C:/Users/RUNNER~1/x` is printed in quotes, which the shell removes; the
+/// `RUNNER~1` is printed in quotes, which the shell removes; the
 /// fixture paths hold no space.
 fn command_words(command: &str) -> Vec<String> {
     command

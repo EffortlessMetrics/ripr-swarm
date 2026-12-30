@@ -39,7 +39,7 @@ fn explain_names_the_changed_line_the_missing_boundary_and_a_next_step() -> Resu
     let (diff, _) = rest
         .split_once(" --at ")
         .ok_or_else(|| format!("no --at in `{next}`"))?;
-    // A path such as `C:/Users/RUNNER~1` is printed in quotes.
+    // A path such as `RUNNER~1` is printed in quotes.
     let (root, diff) = (
         root.trim_matches(['"', '\'']),
         diff.trim_matches(['"', '\'']),
