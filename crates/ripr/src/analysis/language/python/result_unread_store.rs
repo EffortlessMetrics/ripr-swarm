@@ -136,10 +136,10 @@ impl UnreadStore {
         let wrapped = format!("{head}\n{span}");
         let body = owner_body(&wrapped)?;
         // `wrapped` has one line before the owner's first.
-        let on_line = super::line_index::line_offsets(&wrapped, line + 1 - owner.start_line)?;
+        let text = super::source_utils::SourceText::new(&wrapped);
+        let line_of = |offset| owner.start_line + text.line_for_offset(usize::from(offset)) - 2;
         let changed = body.iter().find(|statement| {
-            on_line.contains(&usize::from(statement.range().start()))
-                && on_line.contains(&usize::from(statement.range().end()))
+            line_of(statement.range().start()) == line && line_of(statement.range().end()) == line
         })?;
         if !matches!(
             changed,

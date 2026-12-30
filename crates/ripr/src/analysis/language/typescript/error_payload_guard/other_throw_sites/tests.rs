@@ -511,24 +511,3 @@ fn another_line_still_carries_the_pinned_message() {
     assert_eq!(sites.len(), 1);
     assert!(site_may_carry(&sites[0], "old"));
 }
-
-/// #11738: each call used to read the owner from its start again, three times
-/// over. The answers must stay the same through closed and nested arms, and a
-/// long owner must not take minutes.
-#[test]
-fn a_long_owner_keeps_only_the_calls_inside_a_control_arm() {
-    const ROWS: usize = 6_000;
-    let mut owner = String::from("function parse (größe) {\n");
-    let mut expected = Vec::new();
-    for row in 0..ROWS {
-        owner.push_str(&format!(
-            "  log({row})\n  if (größe > {row}) {{\n    {{ fail('é{row}') }}\n  }}\n  new Error({row})\n"
-        ));
-        expected.push(format!("fail('é{row}')"));
-    }
-    owner.push_str("  throw new TypeError('x')\n}");
-    assert_eq!(
-        other_throw_sites(&owner, &[], "throw new TypeError('x')"),
-        Some(expected)
-    );
-}

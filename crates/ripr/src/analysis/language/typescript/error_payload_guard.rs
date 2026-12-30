@@ -268,15 +268,17 @@ pub(super) fn masked_invocation_may_throw(
     if word.contains('.') {
         return true;
     }
+    let before: String = body_chars[..start].iter().collect();
+    let before = before.trim_end();
     if KEYWORDS.contains(&word.as_str()) {
         return false;
     }
     // `new Error(..)` and other built-in constructions run no user code;
     // `new Custom(..)` can throw from its constructor.
-    if (NON_THROWING_BUILTINS.contains(&word.as_str())
-        || BUILTIN_ERROR_CLASSES.contains(&word.as_str()))
-        && follows_new(&body_chars[..start])
-    {
+    if before.ends_with("new") && NON_THROWING_BUILTINS.contains(&word.as_str()) {
+        return false;
+    }
+    if before.ends_with("new") && BUILTIN_ERROR_CLASSES.contains(&word.as_str()) {
         return false;
     }
     // A parameter callback may throw its own error. It is exempt only
@@ -287,17 +289,6 @@ pub(super) fn masked_invocation_may_throw(
         return false;
     }
     true
-}
-
-/// Whether `before` ends in `new`, white space after it aside. Reads only
-/// that end: one copy of the whole text per call made an owner of 800 calls
-/// take seconds for each changed line (#11738).
-fn follows_new(before: &[char]) -> bool {
-    let end = before
-        .iter()
-        .rposition(|c| !c.is_whitespace())
-        .map_or(0, |at| at + 1);
-    before[..end].ends_with(&['n', 'e', 'w'])
 }
 
 /// [`calls_unknown_function`], optionally treating a pure `Math` method call

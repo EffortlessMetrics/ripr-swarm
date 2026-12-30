@@ -797,7 +797,8 @@ struct PythonOwner {
     /// test that imports the name from one of them (and from no module that
     /// may be this owner's) exercises that definition instead. Empty until
     /// the workspace pass fills it.
-    rival_definition_modules: Vec<String>,
+    #[serde(with = "related_tests::rival_definition_modules::serde_impl")]
+    rival_definition_modules: related_tests::RivalDefinitionModules,
     /// Whether some file uses this top-level function in a way the caller walk
     /// does not follow, such as `REG = {"f": f}` (`other_uses.rs`, #20411).
     /// Only filled for the functions of a changed file.

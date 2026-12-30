@@ -182,8 +182,6 @@ fn other_may_throw_call_sites(
     let masked_body = masked.find('{').map_or(masked, |at| &masked[at..]);
     let body_offset = owner_source.len() - owner_body.len();
     let masked_body_chars: Vec<char> = masked_body.chars().collect();
-    let char_starts: Vec<usize> = masked_body.char_indices().map(|(at, _)| at).collect();
-    let mut arms = BracedControlArms::default();
     let changed = changed_line.trim();
     let mut sites = Vec::new();
     for (rel_at, ch) in masked_body_chars.iter().enumerate() {
@@ -207,11 +205,11 @@ fn other_may_throw_call_sites(
         {
             continue;
         }
-        if !bare_call_may_be_throw_helper(&masked_body_chars, rel_at, &mut arms) {
+        if !bare_call_may_be_throw_helper(&masked_body_chars, rel_at) {
             continue;
         }
         let Some((rel_start, rel_end)) =
-            call_expression_byte_span(&char_starts, &masked_body_chars, rel_at)
+            call_expression_byte_span(masked_body, &masked_body_chars, rel_at)
         else {
             continue;
         };
@@ -239,12 +237,9 @@ fn other_may_throw_call_sites(
 /// `for` arm on the same line, or inside that arm's `{ ... }` block (#18995).
 /// Plain body statements such as `instanceofCheck(a)` after an `if (a) throw`
 /// are not counted.
-fn bare_call_may_be_throw_helper(
-    body_chars: &[char],
-    open_paren: usize,
-    arms: &mut BracedControlArms,
-) -> bool {
-    control_header_shares_call_line(body_chars, open_paren) || arms.hold(body_chars, open_paren)
+fn bare_call_may_be_throw_helper(body_chars: &[char], open_paren: usize) -> bool {
+    control_header_shares_call_line(body_chars, open_paren)
+        || inside_braced_control_arm(body_chars, open_paren)
 }
 
 fn control_header_shares_call_line(body_chars: &[char], open_paren: usize) -> bool {
@@ -305,41 +300,33 @@ fn word_at(chars: &[char], at: usize, word: &str) -> bool {
     find_word_start(chars, word, at) == Some(at)
 }
 
-/// The braces open at one place of a body, kept while its calls are asked
-/// about in source order. Reading from the start for every call made an owner
-/// of 800 calls take seconds for each changed line (#11738).
-#[derive(Default)]
-struct BracedControlArms {
-    read: usize,
-    depth: i32,
-    control_depths: Vec<i32>,
-}
-
-impl BracedControlArms {
-    /// Whether `open_paren` is inside the braces of an `if`, `else`, `do`,
-    /// `while`, `for` or `catch`. It must not be before the place asked about
-    /// last.
-    fn hold(&mut self, body_chars: &[char], open_paren: usize) -> bool {
-        for index in self.read..open_paren.min(body_chars.len()) {
-            match body_chars[index] {
-                '{' => {
-                    self.depth += 1;
-                    if brace_opens_control_arm(body_chars, index) {
-                        self.control_depths.push(self.depth);
-                    }
-                }
-                '}' => {
-                    if self.control_depths.last() == Some(&self.depth) {
-                        self.control_depths.pop();
-                    }
-                    self.depth -= 1;
-                }
-                _ => {}
-            }
+fn inside_braced_control_arm(body_chars: &[char], open_paren: usize) -> bool {
+    let mut depth = 0i32;
+    let mut control_depths = Vec::<i32>::new();
+    for (index, ch) in body_chars.iter().enumerate() {
+        if index >= open_paren {
+            break;
         }
-        self.read = self.read.max(open_paren);
-        !self.control_depths.is_empty()
+        match ch {
+            '{' => {
+                depth += 1;
+                if brace_opens_control_arm(body_chars, index) {
+                    control_depths.push(depth);
+                }
+            }
+            '}' => {
+                if control_depths
+                    .last()
+                    .is_some_and(|control| *control == depth)
+                {
+                    control_depths.pop();
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
     }
+    !control_depths.is_empty()
 }
 
 fn brace_opens_control_arm(body_chars: &[char], brace_at: usize) -> bool {
@@ -479,9 +466,8 @@ fn callee_word(body_chars: &[char], open_paren: usize) -> Option<String> {
 
 /// Byte span of one `callee(...)` whose argument list opens at the
 /// parenthesis's character index in `body`.
-/// `char_starts` holds the byte offset of each of `body_chars`.
 fn call_expression_byte_span(
-    char_starts: &[usize],
+    body: &str,
     body_chars: &[char],
     open_paren: usize,
 ) -> Option<(usize, usize)> {
@@ -512,8 +498,9 @@ fn call_expression_byte_span(
     {
         start -= 1;
     }
-    // `close` is at a `)`, which is one byte.
-    Some((*char_starts.get(start)?, char_starts.get(close)? + 1))
+    let byte_start = body.char_indices().nth(start)?.0;
+    let (byte_end, ch) = body.char_indices().nth(close)?;
+    Some((byte_start, byte_end + ch.len_utf8()))
 }
 
 /// Whether a thrown or rejected site may carry `message`. A site is ruled

@@ -46,6 +46,7 @@ use super::related_tests::{
     helper_caller_walk_incomplete, helper_owner_call_candidates,
     import_source_module_matches_owner, owner_import_modules_for, owner_module_callees,
 };
+use super::source_utils::SourceText;
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
@@ -187,7 +188,7 @@ fn straight_prefix(source: &str, owner: &PythonOwner, line: usize) -> Option<Vec
     let Mod::Module(module) = module.as_ref() else {
         return None;
     };
-    let on_line = super::line_index::line_offsets(source, line.checked_sub(1)?)?;
+    let text = SourceText::new(source);
     let bodies: Vec<&[Stmt]> = module
         .body
         .iter()
@@ -210,7 +211,7 @@ fn straight_prefix(source: &str, owner: &PythonOwner, line: usize) -> Option<Vec
     bodies.iter().find_map(|body| {
         let mut bound = Vec::new();
         for statement in *body {
-            if on_line.contains(&usize::from(statement.range().start())) {
+            if text.line_for_offset(usize::from(ast::Ranged::range(statement).start())) == line {
                 return Some(bound);
             }
             match statement {

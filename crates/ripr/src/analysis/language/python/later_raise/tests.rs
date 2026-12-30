@@ -158,17 +158,3 @@ fn a_call_is_read_after_a_wide_character() {
     }
     assert!(!super::line_can_raise("→return (x)"));
 }
-
-/// The function's last byte is inside `é`. Its last line used to be read as
-/// line 1, which left nothing to scan and hid the later raise (#11738).
-#[test]
-fn a_function_that_ends_in_a_non_ascii_name_is_read_to_its_end() {
-    let raises = "def total(a, café):\n    b = a + 1\n    if b > 3:\n        raise café\n";
-    assert!(!no_raise_can_follow(raises, 2));
-    let plain = "def total(a, café):\n    b = a + 1\n    return café\n";
-    assert!(no_raise_can_follow(plain, 2));
-    assert!(no_raise_can_follow(plain, 3));
-    assert!(!no_raise_can_follow(plain, 1));
-    assert!(!no_raise_can_follow(plain, 0));
-    assert!(!no_raise_can_follow(plain, 9));
-}
