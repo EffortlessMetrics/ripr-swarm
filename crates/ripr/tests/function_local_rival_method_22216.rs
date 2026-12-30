@@ -38,6 +38,27 @@ const FREE_FN_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
 +pub fn name(v: &V) -> &str { v.name }
 ";
 
+const TAG_LIB: &str = "pub fn tag(n: u32) -> u32 {
+    n + 1
+}
+
+pub mod p {
+    pub fn tag(n: u32) -> u32 {
+        n + 2
+    }
+}
+";
+
+const TAG_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn tag(n: u32) -> u32 {
+-    n + 1
++    n + 2
+ }
+";
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -72,11 +93,25 @@ fn finding_root_free_name(
     })
 }
 
+fn finding_root_tag(
+    lib: &str,
+    diff: &str,
+    body: &str,
+) -> Result<(ExposureClass, RelationReason), String> {
+    finding(lib, diff, body, |finding| {
+        finding
+            .probe
+            .owner
+            .as_ref()
+            .is_some_and(|owner| owner.0.contains("tag"))
+    })
+}
+
 fn finding(
     lib: &str,
     diff: &str,
     body: &str,
-    select: impl FnMut(&ripr::domain::Finding) -> bool,
+    mut select: impl FnMut(&ripr::domain::Finding) -> bool,
 ) -> Result<(ExposureClass, RelationReason), String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let root = Scratch(std::env::temp_dir().join(format!(
@@ -128,16 +163,8 @@ fn a_function_item_of_a_rival_type_method_stays_weak() -> Result<(), String> {
     let f = p::V::name;
     assert_eq!(f(&q), \"ab\");";
     let (class, reason) = finding_method(METHOD_LIB, METHOD_DIFF, body)?;
-    assert_ne!(
-        class,
-        ExposureClass::Exposed,
-        "rival-bound alias was exposed"
-    );
-    assert_ne!(
-        reason,
-        RelationReason::DirectOwnerCall,
-        "assertion on p::V::name alias must not be a direct owner call"
-    );
+    assert_eq!(class, ExposureClass::ReachableUnrevealed);
+    assert_ne!(reason, RelationReason::DirectOwnerCall);
     Ok(())
 }
 
@@ -208,5 +235,45 @@ fn owner_method_ufcs_assertion_stays_exposed_for_method_owner() -> Result<(), St
     let (class, reason) = finding_method(METHOD_LIB, METHOD_DIFF, body)?;
     assert_eq!(class, ExposureClass::Exposed);
     assert_eq!(reason, RelationReason::DirectOwnerCall);
+    Ok(())
+}
+
+#[test]
+fn owner_free_fn_binding_assertion_stays_exposed_beside_rival_call() -> Result<(), String> {
+    let body = "let got = tag(1);
+    assert_eq!(got, 3);
+    assert_eq!(p::tag(1), 3);";
+    let (class, reason) = finding_root_tag(TAG_LIB, TAG_DIFF, body)?;
+    assert_eq!(reason, RelationReason::DirectOwnerCall);
+    assert_ne!(
+        class,
+        ExposureClass::ReachableUnrevealed,
+        "rival assertion beside owner binding must not demote the owner (#22216)"
+    );
+    Ok(())
+}
+
+#[test]
+fn owner_free_fn_binding_assertion_stays_exposed_with_only_owner_read() -> Result<(), String> {
+    let body = "let got = tag(1);
+    assert_eq!(got, 3);";
+    let (class, reason) = finding_root_tag(TAG_LIB, TAG_DIFF, body)?;
+    assert_eq!(reason, RelationReason::DirectOwnerCall);
+    assert_ne!(class, ExposureClass::ReachableUnrevealed);
+    Ok(())
+}
+
+#[test]
+fn rival_free_fn_alias_assertion_stays_unrevealed() -> Result<(), String> {
+    let body = "let _ = tag(1);
+    let f = p::tag;
+    assert_eq!(f(1), 3);";
+    let (class, reason) = finding_root_tag(TAG_LIB, TAG_DIFF, body)?;
+    assert_ne!(reason, RelationReason::DirectOwnerCall);
+    assert_ne!(
+        class,
+        ExposureClass::Exposed,
+        "rival free-fn alias must not credit the root owner (#22216)"
+    );
     Ok(())
 }

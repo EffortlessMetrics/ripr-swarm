@@ -7782,6 +7782,71 @@ fn source_spells_rename_to(source: &str, name: &str) -> bool {
 /// function and never the owner. A qualified
 /// spelling (`super::discount(..)`) or a value mention that may still reach
 /// the owner keeps the prior relation.
+fn free_fn_initializer_calls_owner(
+    index: &RustIndex,
+    _owner: &FunctionSummary,
+    test: &TestSummary,
+    identity: &OwnerCallIdentity,
+    name: &str,
+    init: &str,
+) -> bool {
+    let as_call = if init.ends_with(')') {
+        init.to_string()
+    } else {
+        format!("{init}()")
+    };
+    call_sites(&as_call, name, true)
+        .into_iter()
+        .any(|(qualifier, is_method)| {
+            !is_method
+                && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
+                    == CallTarget::Owner
+        })
+}
+
+fn ident_appears_in_text(text: &str, ident: &str) -> bool {
+    if ident.is_empty() {
+        return false;
+    }
+    text.match_indices(ident)
+        .any(|(at, _)| !ident_char_before(text, at) && !ident_char_at(text, at + ident.len()))
+}
+
+fn assertion_reads_owner_free_fn_binding(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    identity: &OwnerCallIdentity,
+    name: &str,
+) -> bool {
+    let body_lines: Vec<&str> = test.body.lines().collect();
+    let Some(assertion_offset) = assertion.line.checked_sub(test.start_line + 1) else {
+        return false;
+    };
+    let read_as = body_lines
+        .get(assertion_offset)
+        .copied()
+        .unwrap_or(assertion.text.as_ref());
+    for (offset, line) in body_lines.iter().enumerate() {
+        if offset >= assertion_offset {
+            break;
+        }
+        let Some((binding_name, init)) = simple_let_initializer_binding(line) else {
+            continue;
+        };
+        if !free_fn_initializer_calls_owner(index, owner, test, identity, name, &init) {
+            continue;
+        }
+        if ident_appears_in_text(read_as, &binding_name)
+            || ident_appears_in_text(assertion.text.as_ref(), &binding_name)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether an assertion line's owner-name calls (including alias-expanded
 /// facts) settle on the production owner (#22216 free-function form).
 pub(in crate::analysis) fn test_assertion_observes_free_owner_call(
@@ -7794,15 +7859,20 @@ pub(in crate::analysis) fn test_assertion_observes_free_owner_call(
     };
     let name = &owner.name;
     test.assertions.iter().any(|assertion| {
-        test.calls
-            .iter()
-            .filter(|call| call.line == assertion.line && call.name == *name)
-            .flat_map(|call| call_sites(&call.text, name, true))
-            .any(|(qualifier, is_method)| {
-                !is_method
-                    && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
-                        == CallTarget::Owner
-            })
+        assertion_reads_owner_free_fn_binding(index, owner, test, assertion, &identity, name)
+            || test
+                .calls
+                .iter()
+                .filter(|call| call.line == assertion.line && call.name == *name)
+                .flat_map(|call| call_sites(&call.text, name, true))
+                .any(|(qualifier, is_method)| {
+                    !is_method
+                        && identity.resolve_call(
+                            test,
+                            index,
+                            qualifier.as_deref().unwrap_or_default(),
+                        ) == CallTarget::Owner
+                })
     })
 }
 
