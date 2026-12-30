@@ -195,11 +195,14 @@ pub(crate) use language::{
     python_module_fstring_reader_finding, python_module_reader_assertion_parses,
     python_module_string_reader_finding, python_module_value_without_import_identity,
 };
+#[cfg(any(feature = "lang-python", feature = "lang-perl"))]
+pub(crate) use probes::escape_id_path;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use probes::normalize_expression;
 pub(crate) use probes::{before_is_whole_line_over_condition, old_condition_of_whole_line};
 pub(crate) use probes::{
-    fingerprint_probe_id, legacy_whole_line_diff_probe_id, normalize_rust_expression, sanitize_path,
+    escape_id_controls, fingerprint_probe_id, legacy_whole_line_diff_probe_id,
+    normalize_rust_expression, sanitize_path,
 };
 pub(crate) use rust_index::{DeclinedRustFile, IndexDisclosureRun, RustIndex};
 #[cfg(test)]
