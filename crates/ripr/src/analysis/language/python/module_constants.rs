@@ -1919,6 +1919,7 @@ fn contains_nested_scope(statements: &[Stmt]) -> bool {
 /// code, so its text still counts, and a module the lexer rejects falls back
 /// to the whole-text scan. A false match only leaves constants unresolved.
 fn writes_namespace_dynamically(source: &str) -> bool {
+    crate::analysis::work_counts::record_python_text_read(source.len());
     // In unescaped ASCII, a writer name in an identifier, string, f-string
     // or the lexer-error fallback must be present verbatim. A spaced
     // sys . modules access still contains sys. Keep the lexer authoritative

@@ -637,6 +637,7 @@ pub(super) fn multi_line_string_line_ranges(
     source: &str,
 ) -> Option<Vec<std::ops::RangeInclusive<usize>>> {
     use rustpython_parser::{Mode, Tok, lexer::lex};
+    crate::analysis::work_counts::record_python_text_read(source.len());
     // One running count of line breaks, so a file with many strings is read
     // once.
     let (mut line, mut scanned) = (1usize, 0usize);
