@@ -140,6 +140,8 @@ mod typescript_one_line_method;
 mod typescript_operand_comparison_far_input;
 #[path = "typescript_owner_first_related_tests.rs"]
 mod typescript_owner_first_related_tests;
+#[path = "typescript_package_test_script.rs"]
+mod typescript_package_test_script;
 #[path = "typescript_paths_case_variant.rs"]
 mod typescript_paths_case_variant;
 #[path = "typescript_paths_directory_target.rs"]
@@ -166,8 +168,6 @@ mod typescript_related_test_reports;
 mod typescript_replaced_methods;
 #[path = "typescript_replaced_owner_function.rs"]
 mod typescript_replaced_owner_function;
-#[path = "typescript_runner_script_verify.rs"]
-mod typescript_runner_script_verify;
 #[path = "typescript_script_dispatch_verify_command.rs"]
 mod typescript_script_dispatch_verify_command;
 #[path = "typescript_setup_file_mocks.rs"]
