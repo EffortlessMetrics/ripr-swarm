@@ -103,7 +103,11 @@ pub(crate) fn rendered_call_is_jest_rejection(rendered: &str) -> bool {
 /// chai and AVA assertions render their own call and are not (#17786).
 pub(crate) fn assertion_is_jest_matcher_form(assertion: &TypeScriptAssertion) -> bool {
     match &assertion.rendered_call {
-        Some(rendered) => rendered_call_is_jest_rejection(rendered),
+        Some(rendered) => {
+            rendered_call_is_jest_rejection(rendered)
+                // `expect(x).not.toBeTruthy()`, or a truthiness check read as `toBe`.
+                || assertion.matcher.starts_with("toBe") && rendered.starts_with("expect(...).")
+        }
         None => !is_execution_context_assertion_matcher(&assertion.matcher),
     }
 }
@@ -1843,6 +1847,10 @@ pub(crate) fn expect_assertion_from_expression(
         // synchronous throw form, and the packet projection cannot tell that
         // the test waits for a promise (#20219).
         Some(format!("await expect(...).rejects.{matcher}()"))
+    } else if negated && async_modifier.is_none() && matches!(matcher, "toBeTruthy" | "toBeFalsy") {
+        // `not` turns the answer around, and on a `boolean` function the
+        // answer is the whole value (`asked_answer`, #21991).
+        Some(format!("expect(...).not.{matcher}()"))
     } else {
         None
     };
