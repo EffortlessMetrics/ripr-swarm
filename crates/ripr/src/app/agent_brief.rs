@@ -5,6 +5,7 @@ use crate::analysis::seams::{SeamGripClass, SeamKind};
 use crate::analysis::test_grip_evidence::{RelatedTestGrip, RelationConfidence};
 use crate::analysis::{ClassifiedSeam, RepoSeam};
 use crate::config::{ConfigSeverity, RiprConfig};
+use crate::output::review_comments::is_test_like_path;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1090,7 +1091,7 @@ impl<'a> NormalizedAgentBriefWorkingSet<'a> {
             .iter()
             .filter(|enclosing| {
                 let enclosing_file = normalized_path(&enclosing.file);
-                !is_test_like_source_path(&enclosing.file)
+                !is_test_like_path(&enclosing.file)
                     && !changed_owners.iter().any(|(owner_file, owner)| {
                         owner_file == &enclosing_file && owner.owner == enclosing.owner
                     })
@@ -1650,16 +1651,6 @@ fn normalized_path(path: &Path) -> String {
         .strip_prefix("./")
         .unwrap_or(&normalized)
         .to_string()
-}
-
-/// Mirrors `output::review_comments::placement::is_test_like_path` so changed
-/// scope stays aligned with `same_file_changed_line` placement (#21632).
-fn is_test_like_source_path(path: &Path) -> bool {
-    let text = normalized_path(path);
-    text.starts_with("tests/")
-        || text.contains("/tests/")
-        || text.ends_with("_test.rs")
-        || text.ends_with("_tests.rs")
 }
 
 fn display_path(path: &Path) -> String {
