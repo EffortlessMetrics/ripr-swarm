@@ -1284,11 +1284,11 @@ fn is_plain_decimal_integer_literal(value: &str) -> bool {
         return false;
     }
     let bytes = body.as_bytes();
-    if bytes.first() == Some(&b'0') && body.len() > 1 {
-        match bytes.get(1) {
-            Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O' | b'_') => return false,
-            _ => {}
-        }
+    if bytes.first() == Some(&b'0')
+        && body.len() > 1
+        && let Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O' | b'_') = bytes.get(1)
+    {
+        return false;
     }
     decimal_literal_magnitude(body).is_some()
 }
