@@ -12402,6 +12402,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Exports that call the owner and that a test asserts on, when other
     /// tests call the owner itself (`tested_callers`).
     pub(crate) tested_callers: Vec<String>,
+    /// No test relates to the owner, and a skipped one calls it (#20706): a
+    /// `no_static_path` finding names that call.
+    pub(crate) skipped_call: Option<super::skipped_calls::SkippedCall>,
     /// #18940: the owner read once as a lookup collection, for the rows that
     /// name a member no source spells.
     pub(crate) collection_member_scan: CollectionMemberScan,
@@ -12544,6 +12547,7 @@ pub(crate) fn owner_line_context<'a>(
         removed_lines_keep_names: false,
         cross_module_fan_in_limited: false,
         tested_callers,
+        skipped_call: None,
         collection_member_scan: CollectionMemberScan::default(),
         untraced_reach: None,
         caller_reach: None,
@@ -14791,10 +14795,13 @@ fn classify_resolved_owner_once(
                 StageState::No,
                 StageState::No,
                 StageState::No,
-                vec![match untied_build_output {
-                    Some(untied) if untied.likely => untied.missing.clone(),
-                    Some(untied) => format!("{} {}", no_static_path_missing(owner), untied.missing),
-                    None => no_static_path_missing(owner),
+                vec![match (&context.skipped_call, untied_build_output) {
+                    (Some(call), _) => skipped_call_missing(owner, call),
+                    (None, Some(untied)) if untied.likely => untied.missing.clone(),
+                    (None, Some(untied)) => {
+                        format!("{} {}", no_static_path_missing(owner), untied.missing)
+                    }
+                    (None, None) => no_static_path_missing(owner),
                 }],
             )
         }
@@ -15118,6 +15125,15 @@ fn classify_resolved_owner_once(
                 )
             } else if push_raw_eligible {
                 push_facts.wording(related_candidates).missing.to_string()
+            } else if let Some(summary) = super::oracle::cleanup_missing_summary(
+                &owner.name,
+                &strongest_kind,
+                &probe_shape.family,
+                mock_payload_oracle.as_deref(),
+                [Some(line_text), old_line_text],
+                related_candidates,
+            ) {
+                summary
             } else {
                 weak_oracle_missing_summary(
                     &owner.name,
@@ -16699,6 +16715,9 @@ fn classify_resolved_owner_once(
             if infection.is_none() && let Some(edit) = &hook_edit =>
         {
             edit.step.to_string()
+        }
+        ExposureClass::NoStaticPath if let Some(call) = &context.skipped_call => {
+            skipped_call_recommendation(owner, call)
         }
         ExposureClass::NoStaticPath => untied_build_output
             .filter(|untied| untied.likely)
@@ -22268,6 +22287,37 @@ pub(crate) fn unrecognized_runner_missing(owner: &TypeScriptOwner, runner: &str)
     format!(
         "This package's tests run under `{runner}`, which ripr does not recognise (ripr reads test registrations for Jest, Vitest, Bun, Mocha, Ava and `node --test`), so whether a test reaches `{}` is not established either way; run the suite or inspect its test files by hand.",
         owner.name
+    )
+}
+
+/// The skipped call as finding text names it: `test/a.test.ts:6`.
+fn skipped_call_place(call: &super::skipped_calls::SkippedCall) -> String {
+    format!(
+        "{}:{}",
+        call.test_file.display().to_string().replace('\\', "/"),
+        call.line
+    )
+}
+
+fn skipped_call_missing(
+    owner: &TypeScriptOwner,
+    call: &super::skipped_calls::SkippedCall,
+) -> String {
+    format!(
+        "`{}` calls `{}`, but in a skipped test. No statically linked test that runs was established.",
+        skipped_call_place(call),
+        owner.name
+    )
+}
+
+fn skipped_call_recommendation(
+    owner: &TypeScriptOwner,
+    call: &super::skipped_calls::SkippedCall,
+) -> String {
+    format!(
+        "TypeScript preview advisory: the call of `{}` at `{}` is in a skipped test, which gives no evidence. Enable that test, or add one that runs and asserts the changed behavior. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
+        owner.name,
+        skipped_call_place(call)
     )
 }
 
