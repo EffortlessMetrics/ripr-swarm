@@ -1083,6 +1083,13 @@ pub(super) type DefSignatureSkeleton = (
     Option<String>,                // **kwargs name
 );
 
+/// Whether a one-line `def` / `async def` header names a parameter default.
+pub(crate) fn def_line_has_parameter_default(line: &str) -> bool {
+    def_signature_skeleton(line).is_some_and(|(_, _, _, _, params, _, _)| {
+        params.iter().any(|(_, default)| default.is_some())
+    })
+}
+
 pub(super) fn def_signature_skeleton(line: &str) -> Option<DefSignatureSkeleton> {
     let trimmed = line.trim_start();
     if !(trimmed.starts_with("def ") || trimmed.starts_with("async def ")) {
@@ -1392,7 +1399,7 @@ pub(super) fn is_structural_def_header_text(text: &str) -> bool {
 fn is_inert_annotation(annotation: &str) -> bool {
     !annotation.is_empty()
         && annotation.chars().all(|ch| {
-            ch.is_ascii_alphanumeric()
+            crate::analysis::is_name_letter(ch)
                 || matches!(ch, '_' | '.' | '[' | ']' | ',' | ' ' | '|' | '"' | '\'')
         })
 }
@@ -1574,7 +1581,7 @@ fn variable_annotation_skeleton(line: &str) -> Option<VariableAnnotationSkeleton
     let name_end = trimmed.find(':').filter(|&idx| {
         trimmed[..idx]
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_')
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_')
     })?;
     if name_end == 0 {
         return None;
@@ -1891,7 +1898,7 @@ pub(super) fn call_arglists_with_offsets<'a>(
         // preceding `.` is an attribute access, which is the only accepted
         // form for a method call and a rejected form for a free call.
         let prev = body[..name_start].chars().next_back();
-        if prev.is_some_and(|prev| prev == '_' || prev.is_alphanumeric())
+        if prev.is_some_and(|prev| prev == '_' || crate::analysis::is_name_letter(prev))
             || (prev == Some('.')) != method_call
         {
             continue;
@@ -1907,7 +1914,7 @@ pub(super) fn call_arglists_with_offsets<'a>(
         let rest = &body[name_end..];
         // Not part of a longer identifier after the name (`renderer`).
         if let Some(next) = rest.chars().next()
-            && (next == '_' || next.is_alphanumeric())
+            && (next == '_' || crate::analysis::is_name_letter(next))
         {
             continue;
         }
