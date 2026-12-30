@@ -4229,11 +4229,8 @@ fn a_constant_row_table_feeds_one_input_row_per_table_row() {
         "fn table() {\n    for (cents, want) in [(5_000, true)] {\n        for cents in [1] {\n            assert_eq!(score(cents, 7), want);\n        }\n    }\n}",
         // A row of another arity.
         "fn table() {\n    for (cents, want) in [(5_000, true), (1, false, 2)] {\n        assert_eq!(score(cents, 7), want);\n    }\n}",
-        // A nested pattern.
-        "fn table() {\n    for ((cents, _), want) in [((5_000, 1), true)] {\n        assert_eq!(score(cents, 7), want);\n    }\n}",
-        // A jump after the call: only the first row reaches it.
-        "fn table() {\n    for (cents, want) in [(4_999, false), (5_000, true)] {\n        assert_eq!(score(cents, 7), want);\n        break;\n    }\n}",
-        "fn table() {\n    for (cents, want) in [(4_999, false), (5_000, true)] {\n        assert_eq!(score(cents, 7), want);\n        return;\n    }\n}",
+        // A jump before the call: some rows never reach it.
+        "fn table() {\n    for (cents, want) in [(4_999, false), (5_000, true)] {\n        if want {\n            break;\n        }\n        assert_eq!(score(cents, 7), want);\n    }\n}",
         // A row-dependent branch skips the assertion for some rows.
         "fn table() {\n    for (cents, want) in [(4_999, None), (5_000, Some(true))] {\n        if let Some(want) = want {\n            assert_eq!(score(cents, 7), want);\n        }\n    }\n}",
         "fn table() {\n    for (cents, want) in [(4_999, false), (5_000, true)] {\n        match cents {\n            5_000 => assert_eq!(score(cents, 7), want),\n            _ => {}\n        }\n    }\n}",
@@ -4246,6 +4243,29 @@ fn a_constant_row_table_feeds_one_input_row_per_table_row() {
         assert!(
             owner_argument_values(&test, "cents").is_empty(),
             "{unreadable}"
+        );
+    }
+    // #23002: a part of the row, and only the rows that run before a jump
+    // after the call.
+    for (readable, value) in [
+        (
+            "fn table() {\n    for ((cents, _), want) in [((5_000, 1), true)] {\n        assert_eq!(score(cents, 7), want);\n    }\n}",
+            "5_000",
+        ),
+        (
+            "fn table() {\n    for (cents, want) in [(4_999, false), (5_000, true)] {\n        assert_eq!(score(cents, 7), want);\n        break;\n    }\n}",
+            "4_999",
+        ),
+        (
+            "fn table() {\n    for (cents, want) in [(4_999, false), (5_000, true)] {\n        assert_eq!(score(cents, 7), want);\n        return;\n    }\n}",
+            "4_999",
+        ),
+    ] {
+        let test = test_with_body_calls(readable, &[(12, "score(cents, 7)")]);
+        assert_eq!(
+            owner_argument_values(&test, "cents"),
+            vec![value.to_string()],
+            "{readable}"
         );
     }
     // An rstest column drops the cases it cannot read, so its values no
