@@ -2743,13 +2743,14 @@ fn a_table_that_holds_the_expected_value_is_read_by_its_rows() -> Result<(), Str
         new: "Math.floor(n / 3)",
     };
     let forms = |row: &str| {
-        let input = row.trim_start_matches('[').split(',').next().unwrap_or("0");
+        let cells = row.trim_matches(['[', ']']);
+        let (input, want) = cells.split_once(", ").unwrap_or((cells, "0"));
         [
             format!("const rows = [{row}];\nit.each(rows)(\"c %#\", (n, want) => {{ expect(half(n)).toBe(want); }});\n"),
-            format!("const rows = [{{ n: {input}, want: 0 }}];\nit.each(rows)(\"c %#\", ({{ n, want }}) => {{ expect(half(n)).toBe(want); }});\n"),
+            format!("const rows = [{{ n: {input}, want: {want} }}];\nit.each(rows)(\"c %#\", ({{ n, want }}) => {{ expect(half(n)).toBe(want); }});\n"),
             format!("const rows = [{row}];\nfor (const [n, want] of rows) {{ it(\"c\" + n, () => {{ expect(half(n)).toBe(want); }}); }}\n"),
             format!("it(\"c\", () => {{ for (const [n, want] of [{row}]) {{ expect(half(n)).toBe(want); }} }});\n"),
-            format!("it(\"c\", () => {{ for (const n of [0, {input}]) {{ expect(half(n)).toBe(0); }} }});\n"),
+            format!("it(\"c\", () => {{ for (const n of [0, {input}]) {{ expect(half(n)).toBe(n && {want}); }} }});\n"),
         ]
         .map(|body| file(&format!("import {{ half }} from \"./m\";\n{body}")))
     };
