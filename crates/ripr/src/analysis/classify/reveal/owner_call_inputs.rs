@@ -22,7 +22,7 @@ use crate::analysis::extract::mask_comments_and_strings;
 
 /// The changed owner as an assertion can call it.
 #[derive(Clone, Copy)]
-pub(super) struct Callee<'a> {
+pub(in crate::analysis) struct Callee<'a> {
     /// The bare name (`next`).
     pub(super) name: &'a str,
     /// The type of an associated function (`V`), when known.
@@ -32,6 +32,28 @@ pub(super) struct Callee<'a> {
 }
 
 /// `text` with the inputs of every call of `owner` replaced by spaces.
+/// The helper-chain entry a test may call instead of the changed owner.
+pub(in crate::analysis) fn callee_for_function(
+    function: &crate::analysis::facts::FunctionSummary,
+) -> Callee<'_> {
+    let (impl_type, free) = match &function.impl_context {
+        crate::analysis::facts::FunctionImplContext::Free => (None, true),
+        crate::analysis::facts::FunctionImplContext::Impl { self_type } => (
+            self_type
+                .rsplit("::")
+                .next()
+                .filter(|segment| !segment.is_empty()),
+            false,
+        ),
+        crate::analysis::facts::FunctionImplContext::Unknown => (None, false),
+    };
+    Callee {
+        name: &function.name,
+        impl_type,
+        free,
+    }
+}
+
 pub(super) fn without_owner_call_inputs(text: &str, owner: Callee<'_>) -> String {
     let mut kept = text.to_string();
     if owner.name.is_empty() {

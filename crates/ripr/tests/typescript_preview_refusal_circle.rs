@@ -48,6 +48,12 @@ fn write(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
 }
 
 fn repo() -> Result<Repo, String> {
+    repo_in("ts")
+}
+
+/// The same project with `ext` source files: `ts` is typed, `js` is the
+/// untyped JavaScript the shared adapter also analyzes.
+fn repo_in(ext: &str) -> Result<Repo, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-refusal-circle-{}-{}",
@@ -64,23 +70,24 @@ fn repo() -> Result<Repo, String> {
         "package.json",
         "{\"name\":\"r\",\"devDependencies\":{\"vitest\":\"^1.0.0\"}}\n",
     )?;
+    let source = |default: u8| match ext {
+        "js" => format!("export function f(x, n = {default}) {{\n  return x * n;\n}}\n"),
+        _ => format!(
+            "export function f(x: number, n: number = {default}): number {{\n  return x * n;\n}}\n"
+        ),
+    };
+    write(root, &format!("src/f.{ext}"), &source(3))?;
     write(
         root,
-        "src/f.ts",
-        "export function f(x: number, n: number = 3): number {\n  return x * n;\n}\n",
-    )?;
-    write(
-        root,
-        "src/f.test.ts",
-        "import { test, expect } from 'vitest';\nimport { f } from './f';\ntest('pins', () => { expect(f(0)).toBe(0); });\n",
+        &format!("src/f.test.{ext}"),
+        "import { test, expect } from 'vitest';
+import { f } from './f';
+test('pins', () => { expect(f(0)).toBe(0); });
+",
     )?;
     git(root, &["add", "-A"])?;
     git(root, &["commit", "-q", "-m", "base"])?;
-    write(
-        root,
-        "src/f.ts",
-        "export function f(x: number, n: number = 4): number {\n  return x * n;\n}\n",
-    )?;
+    write(root, &format!("src/f.{ext}"), &source(4))?;
     git(root, &["commit", "-q", "-am", "change"])?;
     Ok(repo)
 }
@@ -180,5 +187,35 @@ fn check_and_agent_repair_stop_pointing_at_output_the_other_never_prints() -> Re
             && !refusal.contains("remain the manual route"),
         "the not-ready refusal points at no route check does not print:\n{refusal}"
     );
+    Ok(())
+}
+
+/// #17731: the reason a repair start is withheld names the finding's own
+/// language wherever the screen gives it. The `Safe next action` line gives
+/// it, so the withheld-start line only points there. While the two lines
+/// named different languages, a JavaScript finding printed both reasons.
+#[test]
+fn withheld_start_reason_names_the_findings_own_language() -> Result<(), String> {
+    for (ext, own, other) in [
+        ("js", "JavaScript", "TypeScript"),
+        ("ts", "TypeScript", "JavaScript"),
+    ] {
+        let repo = repo_in(ext)?;
+        let (_, check) = ripr(&repo.0, &["check", "--base", "HEAD~1"])?;
+        assert!(
+            check.contains(&format!(
+                "this {own} preview finding's repair packet is not ready ({own} preview "
+            )),
+            "precondition: {ext} check gives the reason in the action line:\n{check}"
+        );
+        assert!(
+            check.contains("no repair start offered: see the Safe next action above"),
+            "{ext}: the withheld start points at that reason:\n{check}"
+        );
+        assert!(
+            !check.contains(&format!("{other} preview")),
+            "{ext}: no line names the other language:\n{check}"
+        );
+    }
     Ok(())
 }
