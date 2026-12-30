@@ -14752,9 +14752,7 @@ fn owner_argument_values_in(test: &TestSummary, argument: &str, text_cells: bool
                 }
                 crate::analysis::value_resolution::integer_literal_has_radix_prefix(value)
                     && scalars.len() == 1
-                    && crate::analysis::value_resolution::integer_literals_equal(
-                        &scalars[0], value,
-                    )
+                    && crate::analysis::value_resolution::integer_literals_equal(&scalars[0], value)
             })
             .into_iter()
             .collect();

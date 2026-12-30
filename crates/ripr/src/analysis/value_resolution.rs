@@ -851,7 +851,9 @@ pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> 
     if !test_has_one_immutable_let_before(body, ident, body.len()) {
         return None;
     }
-    extract_let_bindings(body).remove(ident).map(let_binding_owner_input_spelling)
+    extract_let_bindings(body)
+        .remove(ident)
+        .map(let_binding_owner_input_spelling)
 }
 
 /// Spelling of a single-binding `let` initializer when read as an owner-call
@@ -1185,18 +1187,11 @@ pub(crate) fn is_rust_integer_literal(text: &str) -> bool {
 
 /// Whether `text` spells a radix-prefixed Rust integer (`0x`, `0b`, `0o`).
 pub(crate) fn integer_literal_has_radix_prefix(text: &str) -> bool {
-    let body = text
-        .trim()
-        .strip_prefix('-')
-        .unwrap_or(text.trim())
-        .trim();
+    let body = text.trim().strip_prefix('-').unwrap_or(text.trim()).trim();
     let bytes = body.as_bytes();
     bytes.first() == Some(&b'0')
         && bytes.len() > 1
-        && matches!(
-            bytes.get(1),
-            Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
-        )
+        && matches!(bytes.get(1), Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O'))
 }
 
 /// The `i128` value of a plain Rust integer literal. Computed expressions,
@@ -1307,9 +1302,7 @@ fn strip_rust_integer_suffix(body: &str, policy: SuffixStripPolicy) -> Option<&s
     for suffix in RUST_INTEGER_SUFFIXES {
         if let Some(prefix) = body.strip_suffix(suffix) {
             let strip = match policy {
-                SuffixStripPolicy::Conservative => {
-                    prefix.is_empty() || prefix.ends_with('_')
-                }
+                SuffixStripPolicy::Conservative => prefix.is_empty() || prefix.ends_with('_'),
                 SuffixStripPolicy::TypedSuffix => !prefix.is_empty(),
             };
             if strip {

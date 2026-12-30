@@ -1179,7 +1179,9 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         || crate::analysis::value_resolution::integer_literal_has_radix_prefix(
                             input,
                         ))
-                        && crate::analysis::value_resolution::integer_literals_equal(boundary, input)
+                        && crate::analysis::value_resolution::integer_literals_equal(
+                            boundary, input,
+                        )
                 })
             };
             let boundary_input_literals = probe_literals
