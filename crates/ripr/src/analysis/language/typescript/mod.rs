@@ -2249,10 +2249,7 @@ impl TypeScriptAdapter {
                 {
                     continue;
                 }
-                let commented_header = guard_changes
-                    .as_ref()
-                    .and_then(|changes| changes.commented_header(added.line, &added.text));
-                if !is_probe_candidate(added.line, commented_header.unwrap_or(&added.text)) {
+                if !is_probe_candidate(added.line, &added.text) {
                     continue;
                 }
                 if wrapped_header_lines.contains(&added.line) || renamed_lines.contains(&added.line)
@@ -2504,21 +2501,11 @@ impl TypeScriptAdapter {
                                 .collect();
                             context
                         });
-                        // #22501: only the verified split/join may retain this
-                        // header. Keep the full source line for the finding.
-                        if commented_header.is_some()
-                            && !context
-                                .added_guard
-                                .as_ref()
-                                .is_some_and(|guard| guard.reflowed)
-                        {
-                            return None;
-                        }
                         classify_resolved_owner(
                             &changed.path,
                             added.line,
-                            &added.text,
-                            old_line_text,
+                            &blank_leading_comments(&added.text),
+                            old_line_text.map(blank_leading_comments).as_deref(),
                             owner,
                             owner_plan.owners(),
                             context,
@@ -2543,6 +2530,8 @@ impl TypeScriptAdapter {
                         )
                     });
                 if let Some(mut finding) = resolved_finding {
+                    // The line is judged on its code and shown as written.
+                    finding.probe.expression.clone_from(&added.text);
                     test_index_consumed = true;
                     let best_test = crate::domain::typescript_script_preview_related_test(&finding)
                         .map(|test| (test.file.clone(), test.line));

@@ -292,3 +292,33 @@ fn consecutive_block_comments_do_not_restore_credit_for_the_same_exit() -> Resul
     }
     Ok(())
 }
+
+/// #22886: the line reads as the same code without the comment, and shows the
+/// text as it is written.
+#[test]
+fn a_comment_in_front_of_a_changed_line_leaves_its_reading_alone() -> Result<(), String> {
+    for (old, new, tail) in [
+        (INLINE, "if (v > 11) return 1;", "0"),
+        ("  return v + 2;", "return v + 1;", ""),
+        ("  const k = v > 10;", "const k = v > 12;", "k ? 1 : 0"),
+    ] {
+        for assertions in ["expect(f(50)).toBe(1);", "expect(f(11)).toBe(0);"] {
+            let bare = inspect(old, &format!("  {new}"), tail, assertions)?;
+            for comment in ["/* limit */ ", "/* a *//* b */ ", "\u{feff}/* a */"] {
+                let line = format!("  {comment}{new}");
+                let rows = inspect(old, &line, tail, assertions)?;
+                assert_eq!(rows.len(), bare.len(), "{line}");
+                for (row, bare) in rows.iter().zip(&bare) {
+                    assert_eq!(row["probe"]["expression"], line.as_str());
+                    assert_eq!(row["probe"]["family"], bare["probe"]["family"], "{line}");
+                    assert_eq!(row["classification"], bare["classification"], "{line}");
+                    assert_eq!(
+                        row["missing_discriminators"], bare["missing_discriminators"],
+                        "{line}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

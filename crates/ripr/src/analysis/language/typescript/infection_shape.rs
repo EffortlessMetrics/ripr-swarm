@@ -147,11 +147,12 @@ pub(super) fn standalone_literal_default_changed(
         .is_some()
 }
 
-/// Whether two lines have the same executable text (a trailing `//` comment
-/// and surrounding whitespace aside; the semicolon is part of the text) and
-/// both split into code and comment reliably (#10706).
+/// Whether two lines have the same executable text (leading block comments, a
+/// trailing `//` comment and surrounding whitespace aside; the semicolon is
+/// part of the text) and both split into code and comment reliably (#10706).
 pub(crate) fn same_executable_text(old: &str, new: &str) -> bool {
-    let (old_exec, new_exec) = (without_comment(old), without_comment(new));
+    let code = |line| without_comment(super::probe_shape::code_after_leading_comments(line));
+    let (old_exec, new_exec) = (code(old), code(new));
     !is_undecidable_line(old)
         && !is_undecidable_line(new)
         && old_exec == new_exec
