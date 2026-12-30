@@ -4436,7 +4436,7 @@ fn production_role_context<'a>(
 }
 
 /// Manifest and configured roles, available without walking module declarations.
-fn layout_role_context<'a>(
+pub(crate) fn layout_role_context<'a>(
     workspace_root: &Path,
     config: &RiprConfig,
     files: impl IntoIterator<Item = &'a Path>,
