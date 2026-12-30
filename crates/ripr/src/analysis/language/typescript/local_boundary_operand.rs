@@ -342,13 +342,8 @@ fn comparison_local_use_offset(
     let candidate = owner_line_text_at(owner, comparison_line)?;
     if line_has_comparison(&candidate) {
         if candidate.trim_end() != comparison_line_text.trim_end()
-            && let Some(offset) = use_offset_on_comparison_line(
-                owner,
-                comparison_line,
-                &candidate,
-                identifier,
-                false,
-            )
+            && let Some(offset) =
+                use_offset_on_comparison_line(owner, comparison_line, &candidate, identifier, false)
         {
             return Some(offset);
         }
