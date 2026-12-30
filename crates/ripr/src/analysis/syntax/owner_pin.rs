@@ -6516,8 +6516,7 @@ fn statements_diverge_at(
         .find_map(|statement| match statement {
             ast::Stmt::ExprStmt(statement) => statement
                 .expr()
-                .filter(|expression| expression_diverges(expression, function, process))
-                .map(|expression| divergence_point(&expression, function, process)),
+                .and_then(|expression| divergence_point(&expression, function, process)),
             // A `let` bound to a `todo!()`/`unimplemented!()` placeholder that
             // a later statement reads is left to the unfilled-placeholder
             // reading (RIPR-SPEC-0231), whose repair advice is more specific
@@ -6527,36 +6526,57 @@ fn statements_diverge_at(
                 .filter(|expression| {
                     !(is_placeholder_macro(expression) && binding_read_later(&statement))
                 })
-                .filter(|expression| expression_diverges(expression, function, process))
-                .map(|expression| match expression {
-                    ast::Expr::BlockExpr(_) => divergence_point(&expression, function, process),
-                    _ => statement.syntax().text_range().start(),
+                .and_then(|expression| {
+                    let point = divergence_point(&expression, function, process)?;
+                    Some(match expression {
+                        ast::Expr::BlockExpr(_) => point,
+                        _ => statement.syntax().text_range().start(),
+                    })
                 }),
             _ => None,
         })
         .or_else(|| {
             statements
                 .tail_expr()
-                .filter(|expression| expression_diverges(expression, function, process))
-                .map(|expression| divergence_point(&expression, function, process))
+                .and_then(|expression| divergence_point(&expression, function, process))
         })
 }
 
-/// Where a diverging `expression` stops the run: inside a plain block, the
-/// diverging statement itself, so a pin earlier in that block still counts
-/// as run (#19595).
+/// Where `expression` stops the run, if it always does: inside a plain block,
+/// the diverging statement itself, so a pin earlier in that block still counts
+/// as run (#19595). Each nested block is read once: asking first whether it
+/// diverges and then where would double the work at every level.
 fn divergence_point(
     expression: &ast::Expr,
     function: &ast::Fn,
     process: &StdProcessNames,
-) -> TextSize {
-    match expression {
-        ast::Expr::BlockExpr(block) => block
+) -> Option<TextSize> {
+    let start = expression.syntax().text_range().start();
+    let ast::Expr::BlockExpr(block) = expression else {
+        return (expression_diverges_itself(expression, function, process)
+            || operand_always_diverges(expression, process))
+        .then_some(start);
+    };
+    let inside = || {
+        block
             .stmt_list()
             .and_then(|statements| statements_diverge_at(&statements, function, process))
-            .unwrap_or_else(|| expression.syntax().text_range().start()),
-        _ => expression.syntax().text_range().start(),
+    };
+    if runs_in_order(block) {
+        inside().or_else(|| operand_always_diverges(expression, process).then_some(start))
+    } else {
+        operand_always_diverges(expression, process).then(|| inside().unwrap_or(start))
     }
+}
+
+/// #19595: a plain or `unsafe` block runs its statements in order, so one that
+/// diverges on its own ends the run. A labeled, `async`, `const` or `gen`
+/// block is its own control context.
+fn runs_in_order(block: &ast::BlockExpr) -> bool {
+    block.label().is_none()
+        && block.async_token().is_none()
+        && block.const_token().is_none()
+        && block.gen_token().is_none()
 }
 
 /// Whether a name `statement` binds is mentioned after it in its block.
@@ -6602,15 +6622,6 @@ fn is_placeholder_macro(expression: &ast::Expr) -> bool {
         .and_then(|path| path.segment())
         .and_then(|segment| segment.name_ref())
         .is_some_and(|name| name.text() == "todo" || name.text() == "unimplemented")
-}
-
-fn expression_diverges(
-    expression: &ast::Expr,
-    function: &ast::Fn,
-    process: &StdProcessNames,
-) -> bool {
-    expression_diverges_itself(expression, function, process)
-        || operand_always_diverges(expression, process)
 }
 
 /// #19988: whether `expression` holds a process exit or a `panic!`-family
@@ -6691,18 +6702,6 @@ fn expression_diverges_itself(
         ast::Expr::TryExpr(attempt) => attempt.expr().is_some_and(|operand| {
             always_fails(&operand) || bound_always_fails(&operand, function)
         }),
-        // #19595: a plain or `unsafe` block runs its statements in order, so
-        // one that diverges on its own ends the run. A labeled, `async`,
-        // `const` or `gen` block is its own control context.
-        ast::Expr::BlockExpr(block) => {
-            block.label().is_none()
-                && block.async_token().is_none()
-                && block.const_token().is_none()
-                && block.gen_token().is_none()
-                && block.stmt_list().is_some_and(|statements| {
-                    statements_diverge_at(&statements, function, process).is_some()
-                })
-        }
         _ => false,
     }
 }
@@ -14037,6 +14036,8 @@ mod for_each_table_tests;
 #[cfg(test)]
 mod skipping_table_tests;
 
+#[cfg(test)]
+mod nested_exit_tests;
 #[cfg(test)]
 mod process_names_scan_tests;
 
