@@ -3612,7 +3612,8 @@ The evidence-first fields are additive in schema `0.2`:
     `typescript_framework_hint` when a framework is detected. Absent when no
     framework is found (fail-closed). Detected from `devDependencies`,
     `dependencies`, and `scripts.test` value (script-name fallback handles
-    composite scripts like `"xo && npm run build && ava"`). Additive: does not
+    composite scripts like `"xo && npm run build && ava"`), or from another
+    script that runs Vitest or Jest (#22857). Additive: does not
     change any existing field. A later item uses this field to infer verify
     commands for runners not yet handled by `verify_command_for_discovery`
     (TS must-use roadmap item 3; RIPR-SPEC-0085).
