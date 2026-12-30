@@ -38,8 +38,7 @@ fn finding(test_body: &str) -> Result<Finding, Box<dyn Error>> {
     for (left, right) in PICK.lines().zip(
         PICK.replace("to < from", "to <= from")
             .lines()
-            .collect::<Vec<_>>()
-            .into_iter(),
+            .collect::<Vec<_>>(),
     ) {
         if left == right {
             patch.push_str(&format!(" {right}\n"));
