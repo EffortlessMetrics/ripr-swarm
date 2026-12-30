@@ -155,6 +155,21 @@ const ROWS: &[Row] = &[
         ["n * 2", "n + 2"],
         "const STEP: u64 = 5;\n        assert_eq!(F(STEP), 10);",
     ),
+    // The assertion reads the file's `TWO`, not the one of the block above it.
+    (
+        Apart,
+        "(n: u64) -> u64",
+        "@",
+        ["n * 3", "n + 2"],
+        "{\n            const TWO: u64 = 1;\n            let _ = TWO;\n        }\n        assert_eq!(F(TWO), 4);",
+    ),
+    (
+        Alike,
+        "(n: u64) -> u64",
+        "@",
+        ["n * 2", "n + 2"],
+        "{\n            const X: u64 = 2;\n            assert_eq!(F(X), 4);\n        }",
+    ),
     // The crate's own `skip` on a slice, not the one of an iterator.
     (
         Apart,
