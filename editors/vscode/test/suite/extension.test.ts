@@ -7440,7 +7440,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showReceiptStatus shows not_available message when LSP returns not_available fields', async () => {
+  test('showReceiptStatus says it has no receipt to show when LSP returns not_available fields', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7454,7 +7454,10 @@ suite('Extension Smoke', () => {
       await context.controller.showReceiptStatus();
 
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr receipt status: ripr has no receipt to show for the top gap.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showReceiptStatus must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7570,7 +7573,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showRouteQuality shows not_available message when LSP returns not_available', async () => {
+  test('showRouteQuality says it has no report to show when LSP returns not_available', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7582,7 +7585,10 @@ suite('Extension Smoke', () => {
       await context.controller.showRouteQuality();
 
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr route quality: ripr has no route quality report to show.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7604,8 +7610,10 @@ suite('Extension Smoke', () => {
       await context.controller.start();
       await context.controller.showRouteQuality();
 
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
-      assert.ok(!context.infoMessages.at(-1)?.includes('attempted=0'));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr route quality: ripr has no route quality report to show.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7756,7 +7764,7 @@ suite('Extension Smoke', () => {
       {
         name: 'showReceiptStatus',
         run: (controller) => controller.showReceiptStatus(),
-        includes: 'not_available'
+        includes: 'ripr has no receipt to show'
       }
     ];
     for (const command of cases) {

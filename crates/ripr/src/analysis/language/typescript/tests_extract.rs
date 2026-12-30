@@ -1,5 +1,6 @@
 //! Test extraction for the TypeScript preview adapter.
 
+use super::angular_test_bed::ModuleSetups;
 use super::registration_tables::{
     Enumeration, TableUses, TableValue, Truthiness, bind_pattern, condition_name, iterated,
     may_exit_early, may_leave_loop, object_enumeration, pattern_fits, pattern_throws, table_value,
@@ -425,6 +426,7 @@ fn extract_tests_expanding_suite_factories(
             .with_unused_callbacks(&ret.program, source),
             admission,
             hook_calls,
+            module_setups: std::rc::Rc::new(ModuleSetups::of_program(&ret.program, &imports)),
             tap_arguments: super::tap::RegistrationArguments::of_program(&ret.program),
             implementation_tables: super::implementation_tables::ImplementationTables::of_program(
                 &ret.program.body,
@@ -1371,6 +1373,7 @@ fn string_value(expression: &Expression<'_>) -> Option<String> {
 pub(crate) struct RegistrationScope {
     context: TypeScriptAdmissionContext,
     bound_vitest: Option<std::rc::Rc<DeclarationBindings>>,
+    module_setups: std::rc::Rc<ModuleSetups>,
     names: RegistrationNames,
     unshadowed_undefined: bool,
     /// The object-row table loop this list is the body of (#11196).
@@ -1387,6 +1390,7 @@ impl RegistrationScope {
                 .filter(|row_loop| row_loop.applies_at(scope.levels.len())),
             context: scope.admission.registration_context(),
             bound_vitest: scope.bound_vitest.clone(),
+            module_setups: scope.module_setups.clone(),
             names: RegistrationNames::new(
                 scope
                     .levels
@@ -1444,7 +1448,10 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             &mut level,
             &mut sites,
             scope.admission.block_functions_are_lexical,
-            &scope.hook_calls,
+            HookFacts {
+                calls: &scope.hook_calls,
+                setups: &scope.module_setups,
+            },
             &mut untrusted_hook_entries,
         );
         // A namespace pick declares a name in this scope. Resolve it
@@ -2130,6 +2137,8 @@ const TEST_RUNNER_MODULES: [&str; 5] = [
 pub(crate) struct TestScope {
     /// The callable identity captured at each hook registration.
     hook_calls: HookCalls,
+    /// What the file's testing modules may replace.
+    module_setups: std::rc::Rc<ModuleSetups>,
     /// Describe names, outermost first.
     describe_names: Vec<String>,
     /// Name bindings of the file and each enclosing describe, outermost first.
@@ -2312,6 +2321,13 @@ impl TestScope {
     }
 }
 
+/// What the file says about its hooks, for [`collect_scope_bindings`].
+#[derive(Clone, Copy)]
+struct HookFacts<'a> {
+    calls: &'a HookCalls,
+    setups: &'a ModuleSetups,
+}
+
 /// Record the names one scope-level statement binds for every test in the
 /// scope: declarations, assignments made by a `beforeEach`/`beforeAll` hook,
 /// and, as ambiguous, writes made by any other callback at this level (a
@@ -2325,7 +2341,7 @@ fn collect_scope_bindings(
     out: &mut Vec<ScopeEntry>,
     sites: &mut Vec<usize>,
     block_functions_are_lexical: bool,
-    hook_calls: &HookCalls,
+    hooks: HookFacts<'_>,
     untrusted_hook_entries: &mut Vec<usize>,
 ) {
     match stmt {
@@ -2407,7 +2423,7 @@ fn collect_scope_bindings(
                         &mut locals,
                         &mut Vec::new(),
                         block_functions_are_lexical,
-                        hook_calls,
+                        hooks,
                         &mut Vec::new(),
                     );
                 }
@@ -2425,14 +2441,9 @@ fn collect_scope_bindings(
                 );
                 let mut writes = Vec::new();
                 let mut returned = false;
-                // NestJS testing modules this callback compiles (#18085). The
-                // file-wide import scan runs only for a callback that compiles
-                // one, so a file with many hooks is not rescanned per hook.
-                let mut modules = super::nest_testing_module::testing_modules(body);
-                if !modules.is_empty() && !super::nest_testing_module::imports_nest_testing(source)
-                {
-                    modules.clear();
-                }
+                // Testing modules and component fixtures this callback makes
+                // (#18085, #22401).
+                let modules = super::nest_testing_module::testing_modules(body, hooks.setups);
                 for inner in body {
                     // Only a runner hook's writes are recorded; any other
                     // callback's writes stay unrecorded, so they withhold.
@@ -2444,6 +2455,7 @@ fn collect_scope_bindings(
                         &mut writes,
                         &mut callback_sites,
                         &modules,
+                        hooks.setups,
                     );
                     if phase != Phase::Interleaved {
                         sites.extend(callback_sites);
@@ -2479,7 +2491,7 @@ fn collect_scope_bindings(
                     .collect();
                 let start = out.len();
                 out.extend(writes);
-                if phase != Phase::Interleaved && !hook_calls.contains(call) {
+                if phase != Phase::Interleaved && !hooks.calls.contains(call) {
                     untrusted_hook_entries.extend(start..out.len());
                 }
                 out.extend(
@@ -2503,6 +2515,7 @@ fn collect_hook_assignment(
     out: &mut Vec<(String, ScopeValue)>,
     sites: &mut Vec<usize>,
     modules: &[super::nest_testing_module::TestingModule],
+    setups: &ModuleSetups,
 ) {
     match stmt {
         Statement::BlockStatement(block) => {
@@ -2512,7 +2525,7 @@ fn collect_hook_assignment(
             collect_registration_scope_names(&block.body, &mut locals, true);
             let mut writes = Vec::new();
             for inner in &block.body {
-                collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[]);
+                collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[], setups);
             }
             out.extend(
                 writes
@@ -2550,11 +2563,14 @@ fn collect_hook_assignment(
                 sites.push(target.span.start as usize);
                 // A NestJS testing module's `get(X)` hands back its `X`
                 // instance, like `new X()` (#18085).
-                let value =
-                    match super::nest_testing_module::resolved_class(&assignment.right, modules) {
-                        Some(class) => ScopeValue::Constructed(class),
-                        None => constructed_value(&assignment.right),
-                    };
+                let value = match super::nest_testing_module::resolved_class(
+                    &assignment.right,
+                    modules,
+                    setups,
+                ) {
+                    Some(class) => ScopeValue::Constructed(class),
+                    None => constructed_value(&assignment.right),
+                };
                 out.push((target.name.to_string(), value));
                 return;
             }
@@ -2564,7 +2580,7 @@ fn collect_hook_assignment(
                     .iter()
                     .any(|argument| function_body_statements_from_argument(argument).is_some())
             {
-                collect_callback_call_writes(call, source, out);
+                collect_callback_call_writes(call, source, out, setups);
                 return;
             }
         }
@@ -2599,6 +2615,7 @@ fn collect_callback_call_writes(
     call: &oxc_ast::ast::CallExpression<'_>,
     source: &str,
     out: &mut Vec<(String, ScopeValue)>,
+    setups: &ModuleSetups,
 ) {
     // One string-literal walk of the call serves every textual slice of it.
     let mut strings = StringLiteralSpans::default();
@@ -2638,7 +2655,7 @@ fn collect_callback_call_writes(
         for inner in body {
             // Every write leaves here as ambiguous, so a testing-module class
             // read from the callback could not be used.
-            collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[]);
+            collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[], setups);
         }
         out.extend(
             writes
@@ -4798,9 +4815,11 @@ pub(crate) fn test_from_statement<'s, 'a>(
         setup_hook_bodies: Vec::new(),
         conditional_registration: None,
     };
-    if referenced.is_none() {
+    if referenced.is_none()
+        && let Some(registration) = registration
+    {
         test.testing_module_receivers =
-            body_testing_module_receivers(call, source, &test.body_text);
+            body_testing_module_receivers(call, &registration.module_setups, &test.body_text);
     }
     if source_type_for(file).is_typescript() {
         erased_signature::filter(&mut test, call, referenced);
@@ -4814,7 +4833,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
 /// redeclaration) may hold another object at the call, so it is dropped.
 fn body_testing_module_receivers(
     call: &oxc_ast::ast::CallExpression<'_>,
-    source: &str,
+    setups: &ModuleSetups,
     body_text: &str,
 ) -> Vec<(String, String)> {
     let mut callbacks = call.arguments.iter().filter_map(|argument| {
@@ -4823,7 +4842,7 @@ fn body_testing_module_receivers(
     let (Some((callback, statements)), None) = (callbacks.next(), callbacks.next()) else {
         return Vec::new();
     };
-    let receivers = super::nest_testing_module::body_receivers(callback, statements, source);
+    let receivers = super::nest_testing_module::body_receivers(callback, statements, setups);
     if receivers.is_empty() {
         return Vec::new();
     }
