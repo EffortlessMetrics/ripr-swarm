@@ -38,6 +38,10 @@ use crate::{domain::ValueContext, value_origins::LocatedValueFact as ValueFact};
 use earlier_exits::{EarlierExit, earlier_exits};
 use std::collections::HashMap;
 
+/// How the reason starts when an earlier arm takes observed inputs (#20271).
+pub(super) const KEPT_OFF_REASON: &str =
+    "every strong related test input is kept off the changed line";
+
 /// Why a guarded changed line never executes under any observed input.
 pub(super) struct GuardedArmGap {
     /// The guarding comparison a call input would need to satisfy
@@ -63,7 +67,13 @@ impl GuardedArmGap {
     /// No input is shown to get past an earlier exit, and no concrete input
     /// can be named that would (#20142).
     pub(super) fn passage_not_established(&self) -> bool {
-        self.discriminator.is_empty() && !self.no_input_runs
+        self.discriminator.is_empty() && !self.no_input_runs && !self.way_in_not_named()
+    }
+
+    /// Every observed input is kept off the line, and what an input must meet
+    /// to run it is more than ripr can spell (#20271).
+    pub(super) fn way_in_not_named(&self) -> bool {
+        self.discriminator.is_empty() && self.reason.starts_with(KEPT_OFF_REASON)
     }
 }
 
