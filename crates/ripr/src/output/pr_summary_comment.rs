@@ -13,6 +13,7 @@
 
 use crate::output::ci_summary::gate_verdict::GateVerdict;
 use crate::output::review_comments::digest::ReviewDigest;
+use crate::output::review_comments_receipt::HeadUnbound;
 use serde_json::{Value, json};
 
 /// First line of the comment. Only a comment posted by the workflow's own
@@ -22,6 +23,7 @@ const WORKFLOW_BOT_LOGIN: &str = "github-actions[bot]";
 /// Rows shown before the digest points at the full report.
 const MAX_ROWS: usize = 5;
 const MAX_CELL_CHARS: usize = 160;
+const MAX_LABEL_CHARS: usize = 600;
 
 /// The gate facts of this run the comment depends on.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -74,7 +76,10 @@ pub(crate) fn summary_request(
     {
         return None;
     }
-    let body = render_body(&digest, head_sha, run_url, gate);
+    // #19107: what the run receipt says about the files the report was read
+    // from decides how the footer may name the head commit.
+    let head_unbound = HeadUnbound::of_guidance(guidance);
+    let body = render_body(&digest, head_sha, run_url, gate, head_unbound);
     Some(match existing {
         Some(id) => SummaryRequest {
             method: "PATCH",
@@ -147,6 +152,7 @@ fn render_body(
     head_sha: &str,
     run_url: &str,
     gate: &GateState,
+    head_unbound: Option<HeadUnbound>,
 ) -> String {
     let mut body = format!("{SUMMARY_MARKER}\n### RIPR test-evidence review\n\n");
     if let Some(verdict) = &gate.verdict {
@@ -159,19 +165,15 @@ fn render_body(
         body.push_str(&format!("{note}\n\n"));
     }
     if let Some(row) = digest.limited.first() {
-        body.push_str(&format!("Changed-line findings requiring manual review: {}. First: {} — {}. Inspect the changed behavior and its tests in the diff check report.\n\n", digest.limited.len(), code(&format!("{}:{}", text(&row["file"]), row["line"])), code(&crate::output::review_comments::digest::limitation_label(row))));
+        body.push_str(&format!("Changed-line findings requiring manual review: {}. First: {} — {}. Inspect the changed behavior and its tests in the diff check report.\n\n", digest.limited.len(), code(&format!("{}:{}", text(&row["file"]), row["line"])), label_code(&crate::output::review_comments::digest::limitation_label(row))));
     }
     if digest.is_clean() {
         body.push_str("RIPR found no weak-evidence spots on the changed lines of this revision (static, advisory; not a statement that the tests are sufficient).\n");
     }
     if !rows.is_empty() {
-        let spots = if total == 1 {
-            "1 changed-behavior spot".to_string()
-        } else {
-            format!("{total} changed-behavior spots")
-        };
         body.push_str(&format!(
-            "{spots} where the tests may not notice a wrong result.\n\n"
+            "{} where the tests may not notice a wrong result.\n\n",
+            digest.changed_spots()
         ));
         body.push_str("| Where | Changed code | What the tests may miss |\n| --- | --- | --- |\n");
         for row in rows.iter().take(MAX_ROWS) {
@@ -181,7 +183,7 @@ fn render_body(
                 "| {} | {} | {} |\n",
                 code(&place),
                 changed_code(row),
-                prose(may_miss(row))
+                may_miss_cell(row)
             ));
         }
         let hidden = total.saturating_sub(MAX_ROWS);
@@ -200,14 +202,24 @@ fn render_body(
     }
     // Cards with no test to suggest are counted apart from the weak spots
     // and never given a "what the tests may miss" cell (#20318).
-    if let (Some(count), Some(row)) = (digest.no_suggestion_line(), digest.no_suggestion.first()) {
-        let (file, line) = crate::output::review_comments::digest::row_location(row);
+    for (index, group) in digest.no_suggestion_groups().iter().enumerate() {
+        let (file, line) = crate::output::review_comments::digest::row_location(group.first);
         let place = format!("{}:{line}", clean(&file));
-        let lead = if rows.is_empty() { "" } else { "\n" };
+        let lead = if rows.is_empty() && index == 0 {
+            ""
+        } else {
+            "\n"
+        };
+        let step = group.next_step(code);
+        let mut letters = step.chars();
+        let step = letters.next().map_or_else(String::new, |first| {
+            format!("{}{}", first.to_ascii_uppercase(), letters.as_str())
+        });
         body.push_str(&format!(
-            "{lead}{count}. First: {} — {}. Review the change and its tests by hand; the reason is in the full report.\n",
+            "{lead}{}. First: {} — {}. {step}\n",
+            group.count,
             code(&place),
-            changed_code(row)
+            changed_code(group.first)
         ));
     }
     if let Some(context) = digest.context_note() {
@@ -216,20 +228,35 @@ fn render_body(
     if let Some(url) = safe_url(run_url) {
         body.push_str(&format!("\n[Full report and artifacts]({url})\n"));
     }
-    let sha: String = head_sha.chars().take(7).collect();
-    if gate.can_block() {
-        body.push_str(&format!(
-            "\n<sub>Static evidence for {}. Not a mutation run and not coverage. Not advisory: `RIPR_GATE_MODE` is set to {}, so this check can block merging.</sub>\n",
-            code(&sha),
-            code(&gate.mode)
-        ));
-    } else {
-        body.push_str(&format!(
-            "\n<sub>Advisory static evidence for {}. Not a mutation run, not coverage, and it does not block merging.</sub>\n",
-            code(&sha)
-        ));
-    }
+    body.push_str(&footer(head_sha, gate, head_unbound));
     body
+}
+
+/// The closing line: what the evidence describes and whether the check can
+/// block. When the run receipt says the report was read from files that are
+/// not, or were not shown to be, the head commit, the line says that instead
+/// of calling the report evidence for that commit (#19107).
+fn footer(head_sha: &str, gate: &GateState, head_unbound: Option<HeadUnbound>) -> String {
+    let sha: String = head_sha.chars().take(7).collect();
+    let subject = match head_unbound {
+        None => format!("static evidence for {}.", code(&sha)),
+        Some(unbound) => format!(
+            "static evidence read from a working tree that {} {}, so it does not describe that commit.",
+            unbound.relation(),
+            code(&sha)
+        ),
+    };
+    if gate.can_block() {
+        let subject = subject.replacen("static", "Static", 1);
+        format!(
+            "\n<sub>{subject} Not a mutation run and not coverage. Not advisory: `RIPR_GATE_MODE` is set to {}, so this check can block merging.</sub>\n",
+            code(&gate.mode)
+        )
+    } else {
+        format!(
+            "\n<sub>Advisory {subject} Not a mutation run, not coverage, and it does not block merging.</sub>\n"
+        )
+    }
 }
 
 /// The changed expression and the short name of its owner, or the seam kind
@@ -238,24 +265,57 @@ fn changed_code(row: &Value) -> String {
     let owner = row["owner"]
         .as_str()
         .filter(|owner| !owner.trim().is_empty());
+    if is_preview_card(row)
+        && let Some(expression) = non_blank(&row["changed_source"]["expression"])
+    {
+        let owner = row["changed_source"]["owner"].as_str();
+        return in_owner(verbatim_code(&cut_to_cell(expression)), owner);
+    }
     let Some(expression) = non_blank(&row["seam"]["expression"]) else {
-        // A gap-ledger card has no seam or owner: its kind alone (#17926).
+        // A card with no changed source and no seam: its kind alone (#17926).
         return code(&clean(
             &crate::output::review_comments::digest::row_behavior(row),
         ));
     };
-    let expression = if expression.chars().count() > MAX_CELL_CHARS {
-        let mut cut: String = expression.chars().take(MAX_CELL_CHARS - 1).collect();
-        cut.push('…');
-        cut
-    } else {
-        expression.to_string()
-    };
+    in_owner(expression_code(&cut_to_cell(expression)), owner)
+}
+
+/// The quoted code, followed by the short name of its owner when there is one.
+fn in_owner(quoted: String, owner: Option<&str>) -> String {
     match owner.and_then(|owner| owner.rsplit("::").next()) {
         Some(short) if !short.trim().is_empty() => {
-            format!("{} in {}", expression_code(&expression), code(short.trim()))
+            format!("{quoted} in {}", code(short.trim()))
         }
-        _ => expression_code(&expression),
+        _ => quoted,
+    }
+}
+
+/// `raw` cut to the cell limit, with an ellipsis when something was cut.
+fn cut_to_cell(raw: &str) -> String {
+    if raw.chars().count() <= MAX_CELL_CHARS {
+        return raw.to_string();
+    }
+    let mut cut: String = raw.chars().take(MAX_CELL_CHARS - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// A gap-ledger card for a Python, TypeScript or JavaScript finding.
+fn is_preview_card(row: &Value) -> bool {
+    row["source"] == "gap_decision_ledger"
+        && row["language"]
+            .as_str()
+            .is_some_and(crate::output::gap_decision_ledger::is_preview_source_language)
+}
+
+/// The third cell. A preview card's missing check and reason quote source, so
+/// they are shown as code; everything else is escaped prose. So is a card
+/// without its changed source, as an older ledger writes it.
+fn may_miss_cell(row: &Value) -> String {
+    if is_preview_card(row) && non_blank(&row["changed_source"]["expression"]).is_some() {
+        verbatim_code(&cut_to_cell(may_miss(row)))
+    } else {
+        prose(may_miss(row))
     }
 }
 
@@ -402,6 +462,51 @@ fn safe_url(url: &str) -> Option<&str> {
     let ok = url.starts_with("https://")
         && !url.contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>' | '`'));
     ok.then_some(url)
+}
+
+/// Source text as a code span that reads as written and stays inert in a
+/// table cell (#20338): GFM turns `\|` back into `|` even inside a code span,
+/// and a span holding backticks takes a longer fence. Every other character
+/// goes through `clean_for`, as in `expression_code`.
+fn verbatim_code(raw: &str) -> String {
+    let text = raw
+        .split('|')
+        .map(|cell| {
+            cell.split('`')
+                .map(|part| clean_for(part, Angles::Keep))
+                .collect::<Vec<_>>()
+                .join("`")
+        })
+        .collect::<Vec<_>>()
+        .join("\\|");
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// A limitation label as a code span. It is bounded where it is built, so it
+/// is not cut at the table-cell limit; `<` and `>` are kept as in
+/// `expression_code`. It is not in a table, so `|` is kept too: a changed
+/// `||` must not read as `//`.
+fn label_code(raw: &str) -> String {
+    let label: Vec<char> = raw.chars().take(MAX_LABEL_CHARS).collect();
+    // `clean_for` stops at the cell limit, so the label goes through it in
+    // pieces. With `Angles::Keep` no character depends on its neighbours.
+    let cleaned: String = label
+        .split(|c| *c == '|')
+        .map(|part| {
+            part.chunks(MAX_CELL_CHARS)
+                .map(|piece| clean_for(&piece.iter().collect::<String>(), Angles::Keep))
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("|");
+    format!("`{cleaned}`")
 }
 
 #[cfg(test)]

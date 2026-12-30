@@ -1,0 +1,14 @@
+# RIPR-SPEC-0028 boundary rule: a boundary result only read by a check every result passes (#20311).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/boundary/discarded_call/tests.rs::a_read_every_result_passes_does_not_activate_the_boundary",
+  "crates/ripr/src/analysis/language/python/boundary/discarded_call/tests.rs::a_read_that_may_tell_two_results_apart_keeps_the_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/discarded_call/weak_read.rs",
+]
+fixtures = [
+  "fixtures/python_boundary_weakly_read_result",
+  "fixtures/python_boundary_none_check_separates_control",
+]

@@ -1,0 +1,5 @@
+# A familiar macro is read for rebinding once per name (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = ["crates/ripr/src/analysis/probes/diff/tests.rs::a_familiar_macro_is_read_for_rebinding_once_per_name"]
+code = ["crates/ripr/src/analysis/probes/diff.rs"]
