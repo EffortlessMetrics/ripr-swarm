@@ -110,7 +110,7 @@ pub(crate) fn assertion_is_jest_matcher_form(assertion: &TypeScriptAssertion) ->
 
 /// The built-in cleanup function a changed line calls as a statement:
 /// `clearInterval(id)`, `window.removeEventListener("x", f)`.
-pub(crate) fn cleanup_call(line: &str) -> Option<&'static str> {
+fn cleanup_call(line: &str) -> Option<&'static str> {
     const CLEANUPS: [&str; 5] = [
         "cancelAnimationFrame",
         "clearInterval",
@@ -128,12 +128,39 @@ pub(crate) fn cleanup_call(line: &str) -> Option<&'static str> {
         .find(|name| is_path && line.contains('(') && *name == called)
 }
 
+/// The missing-evidence line for a changed cleanup call whose strongest
+/// related check is a spy on something else (#20706). `None` for any other
+/// change or check, and when a test names the call, since it may spy on it.
+pub(crate) fn cleanup_missing_summary(
+    owner_name: &str,
+    oracle_kind: &OracleKind,
+    probe_family: &ProbeFamily,
+    mock_payload_oracle: Option<&str>,
+    changed_lines: [Option<&str>; 2],
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+) -> Option<String> {
+    if !matches!(oracle_kind, OracleKind::MockExpectation)
+        || !matches!(probe_family, ProbeFamily::SideEffect)
+    {
+        return None;
+    }
+    let oracle = mock_payload_oracle?;
+    let call = changed_lines.into_iter().flatten().find_map(cleanup_call)?;
+    let named = candidates
+        .iter()
+        .any(|candidate| candidate.test.body_text.contains(call));
+    (!named).then(|| {
+        format!(
+            "Related test reaches `{owner_name}`, but `{oracle}` does not name the changed `{call}(...)` call. Check that a test fails when `{call}` is not called, for example by running the cleanup and asserting that nothing fires afterwards."
+        )
+    })
+}
+
 pub(crate) fn weak_oracle_missing_summary(
     owner_name: &str,
     oracle_kind: &OracleKind,
     probe_family: &ProbeFamily,
     mock_payload_oracle: Option<&str>,
-    cleanup_call: Option<&str>,
     jest_matcher_form: bool,
     error_payload_callback_mismatch: bool,
 ) -> String {
@@ -149,15 +176,9 @@ pub(crate) fn weak_oracle_missing_summary(
                 || format!(
                     "Related test reaches `{owner_name}` with a mock interaction oracle, but TypeScript preview does not yet establish the changed call payload; keep the item advisory until mock-shape actionability can name the callee, expected arguments, verify command, receipt command, and edit boundaries."
                 ),
-                |oracle| match cleanup_call {
-                    // #20706: the oracle is a spy on something else.
-                    Some(call) => format!(
-                        "Related test reaches `{owner_name}`, but `{oracle}` does not name the changed `{call}(...)` call. Check that a test fails when `{call}` is not called, for example by running the cleanup and asserting that nothing fires afterwards."
-                    ),
-                    None => format!(
-                        "Related test reaches `{owner_name}` with bounded mock payload evidence `{oracle}`; keep the item advisory until mock-shape actionability can name verify command, receipt command, evidence refs, and edit boundaries."
-                    ),
-                },
+                |oracle| format!(
+                    "Related test reaches `{owner_name}` with bounded mock payload evidence `{oracle}`; keep the item advisory until mock-shape actionability can name verify command, receipt command, evidence refs, and edit boundaries."
+                ),
             )
         }
         OracleKind::BroadError if error_payload_callback_mismatch => format!(

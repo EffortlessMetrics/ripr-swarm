@@ -14714,20 +14714,21 @@ fn classify_resolved_owner_once(
                 )
             } else if push_raw_eligible {
                 push_facts.wording(related_candidates).missing.to_string()
+            } else if let Some(summary) = super::oracle::cleanup_missing_summary(
+                &owner.name,
+                &strongest_kind,
+                &probe_shape.family,
+                mock_payload_oracle.as_deref(),
+                [Some(line_text), old_line_text],
+                related_candidates,
+            ) {
+                summary
             } else {
                 weak_oracle_missing_summary(
                     &owner.name,
                     &strongest_kind,
                     &probe_shape.family,
                     mock_payload_oracle.as_deref(),
-                    super::oracle::cleanup_call(line_text)
-                        .or_else(|| old_line_text.and_then(super::oracle::cleanup_call))
-                        .filter(|call| {
-                            // A test that names the call may spy on it.
-                            !related_candidates
-                                .iter()
-                                .any(|candidate| candidate.test.body_text.contains(call))
-                        }),
                     related_candidates
                         .iter()
                         .flat_map(|candidate| &candidate.test.assertions)
