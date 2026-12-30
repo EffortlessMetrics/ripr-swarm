@@ -484,6 +484,7 @@ fn insert_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     let mut index = RustIndex::default();
     let mut content_hash = FilesContentHashBuilder::new();
     let token = cancellation::current_token();
+    let cache_base_answers = crate::analysis::seam_cache::current_cache_base_answer_scope();
     for batch in batches {
         let batch = batch?;
         let batch = batch.as_ref();
@@ -499,15 +500,20 @@ fn insert_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
         let lookups: Vec<Result<Lookup, String>> = batch
             .par_iter()
             .map(|(file, bytes)| {
-                cancellation::with_optional_token(token.as_ref(), || {
-                    cancellation::checkpoint()?;
-                    let key = RepoFileFactCacheKey::new(file, bytes);
-                    if let Some(facts) = memo.and_then(|memo| memo.lookup(file, bytes)) {
-                        return Ok((key, CacheLoad::Hit(facts), true));
-                    }
-                    let load = cache.load_file_facts_for_path(&key, file);
-                    Ok((key, load, false))
-                })
+                crate::analysis::seam_cache::with_cache_base_answer_scope(
+                    &cache_base_answers,
+                    || {
+                        cancellation::with_optional_token(token.as_ref(), || {
+                            cancellation::checkpoint()?;
+                            let key = RepoFileFactCacheKey::new(file, bytes);
+                            if let Some(facts) = memo.and_then(|memo| memo.lookup(file, bytes)) {
+                                return Ok((key, CacheLoad::Hit(facts), true));
+                            }
+                            let load = cache.load_file_facts_for_path(&key, file);
+                            Ok((key, load, false))
+                        })
+                    },
+                )
             })
             .collect();
         let mut pending: Vec<Pending> = Vec::with_capacity(batch.len());
@@ -1030,10 +1036,15 @@ fn workspace_member_directories(root: &Path) -> Vec<PathBuf> {
     let mut members: Vec<(String, bool)> = Vec::new();
     for pattern in patterns("members") {
         if let Some(parent) = pattern.strip_suffix("/*") {
-            let Ok(entries) = std::fs::read_dir(root.join(parent)) else {
+            use crate::analysis::committed_source::{absent_at_head, read_dir_at};
+            let Ok(entries) = read_dir_at(&root.join(parent)) else {
                 continue;
             };
             for entry in entries.flatten() {
+                // A glob does not reach a member HEAD has no manifest for.
+                if absent_at_head(&entry.path().join("Cargo.toml")) {
+                    continue;
+                }
                 if let Some(name) = entry.file_name().to_str() {
                     members.push((format!("{parent}/{name}"), false));
                 }

@@ -166,20 +166,23 @@ impl RustNotAnalyzed {
     /// `None` when Rust is off or the inventory analyzed something.
     pub(crate) fn from_inventory(
         root: &Path,
-        rust_enabled: bool,
+        config: &crate::config::RiprConfig,
         analyzed_production_files: usize,
         classified_seams: usize,
         rust_file_count: usize,
         skipped_generated: &[PathBuf],
         skipped_by_name: &[PathBuf],
     ) -> Option<Self> {
+        let rust_enabled = config.languages().enabled().contains(&LanguageId::Rust);
         if !rust_enabled || analyzed_production_files > 0 || classified_seams > 0 {
             return None;
         }
         // Only a file the seam inventory would have ranked explains the empty
-        // ranking, so ask the inventory's own rule.
-        let context = crate::analysis::context_for_files(
+        // ranking, so ask the inventory's own rule with the configured roles:
+        // an opted-in test target is ranked too (#21095).
+        let context = crate::analysis::layout_role_context(
             root,
+            config,
             skipped_generated.iter().map(PathBuf::as_path),
         );
         let generated: Vec<&PathBuf> = skipped_generated
@@ -608,8 +611,19 @@ pub(crate) enum CheckBlocker {
 }
 
 impl CheckBlocker {
+    /// What stops `ripr check` at `root` now; `None` when nothing known does.
+    pub(crate) fn probe(root: &Path) -> Option<Self> {
+        use crate::output::doctor::{WorkTreeProbe, work_tree_probe};
+        match work_tree_probe(root)? {
+            WorkTreeProbe::Outside => Some(Self::NotWorkTree),
+            WorkTreeProbe::Bare => Some(Self::BareRepository),
+            WorkTreeProbe::GitMissing => Some(Self::GitMissing),
+            WorkTreeProbe::Inside | WorkTreeProbe::Refused(_) => None,
+        }
+    }
+
     /// The route that works at this root, in place of the refused check.
-    fn route_text(self, root: &Path) -> String {
+    pub(crate) fn route_text(self, root: &Path) -> String {
         let shown = shell_arg(&root_path_display(&bound_root_path(root)));
         match self {
             CheckBlocker::NotWorkTree => format!(
