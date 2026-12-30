@@ -425,6 +425,16 @@ the only word about a live finding:
   `diagnostic_profile = "full"` escape hatch — so the status reconciles
   with `analysis_outcome.finding_count` on the wire. No snapshot renders
   `null`; the `full` profile renders a zero count with no route.
+- `ripr/analysisStatus` carries `start_here` (#21212): `file`
+  (workspace-relative), `line` and `class` of the finding `ripr check` names
+  under `Start here`, chosen by the same function
+  (`output::human::lead_finding`), in either profile. It is `null` without a
+  snapshot, when no finding is current on the candidate side, and when the
+  first finding reads `exposed`. It says where to look first; it is not a
+  repair route and does not change any class, count or severity. Additive
+  field. The VS Code client puts the place in front of the next step on the
+  ready, deferred, filtered and static-limit statuses, and leaves a stale or
+  degraded status to its recovery.
 - `ripr/analysisStatus` carries `unavailable_languages` — typed
   `language`, skipped changed-file `file_count` and `recovery` rows for
   changed files whose language adapter is not enabled or compiled in
@@ -446,7 +456,7 @@ the only word about a live finding:
   typed rows, never the limitation's detail text.
 - `ripr/analysisStatus` carries `resolved_findings` (#13636): `count`, at
   most 20 `rows` (`path`, `line`, `expression`, `previous_class`, `class`
-  = `exposed`, the witness-selected related `test` or `null`, and a static
+  = `exposed`, the related `test` or `null`, and a static
   `text` such as `src/pricing.rs:88: now exposed: a test appears to observe
   the changed behavior`), `omitted`, and `evidence` = `static`. A row names
   a finding that the previous committed snapshot of the same root listed as
@@ -457,7 +467,20 @@ the only word about a live finding:
   the changed line moved): the match fails quiet. The set is computed once,
   at snapshot commit, cleared with the snapshot, and read under the same
   guard as the snapshot, so a later commit with nothing moved reports
-  `count` 0. It is static evidence, not a runtime mutation outcome. The VS
+  `count` 0. `test` is set only when the two snapshots show that test is
+  new for the finding (#21624): it has no row (same file and name) in the
+  previous snapshot, and a row in the new one that is not proximity-only,
+  carries an oracle and records no miss. A name is given when there is
+  exactly one such test, or when there are several and the witness-selected
+  test is one of them. No name is given when either snapshot lists fewer
+  rows than its matched total. A test that was already related is never
+  named, also when its assertion was strengthened, because row contents can
+  follow the finding's class; a renamed test reads as new. The text states
+  the name as "(new related test: `name`)", a fact of the two snapshots,
+  not a claim that this test closed the gap: a save that strengthens an
+  existing test and adds another cannot be told apart. A doctest is
+  matched without the ` (line N)` suffix of its name, so text added above
+  the example does not make it new. It is static evidence, not a runtime mutation outcome. The VS
   Code client shows one information message per row set and adds the rows to the status
   detail, so a diagnostic that stops after a saved test reads as progress,
   not a silent failure.
@@ -485,8 +508,10 @@ evidence and is never counted or marked as "not shown in the editor"
 
 The editor surface must not end on an empty list either. Each file with
 withheld preview gap findings carries exactly one passive Hint diagnostic,
-code `ripr-diagnostic-preview-withheld`, anchored on the first withheld
-finding, with a `preview:`-prefixed message such as `preview: 1 preview python
+code `ripr-diagnostic-preview-withheld`, anchored on the withheld finding of
+that file that `ripr check` would lead with (#21212; when the file's withheld
+findings span several lines the message ends with `Of these, look at this line
+first`), with a `preview:`-prefixed message such as `preview: 1 preview python
 finding(s) not shown in the editor; to show them, set diagnosticProfile to
 full (VS Code setting `ripr.diagnosticProfile`, or `[lsp] diagnostic_profile =
 "full"` in ripr.toml) or run `ripr check``. It carries no finding identity, repair data, witness,

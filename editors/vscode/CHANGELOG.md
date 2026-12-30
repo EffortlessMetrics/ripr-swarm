@@ -38,6 +38,7 @@ shows through its diagnostics and commands, are in the
 
 ### Changed
 
+- The status now says which file and line to look at first, the same finding `ripr check` starts with. The note on a file with hidden findings sits on that line, and with `ripr.diagnosticProfile` set to `full` findings about removed code no longer appear above current ones in the Problems list.
 - Command titles all start with a lowercase `ripr:` prefix, and the two
   result-record copy commands have distinct names ([#2052](https://github.com/EffortlessMetrics/ripr-swarm/issues/2052), [#2471](https://github.com/EffortlessMetrics/ripr-swarm/issues/2471)).
 - The status bar is colored by state: red for errors, yellow for warnings

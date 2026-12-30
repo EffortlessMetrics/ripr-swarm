@@ -84,6 +84,13 @@ static-language vocabulary:
 | any | No snapshot age: an editor keeps a rendered title until it asks again, so an age in it goes wrong at once. The hover states the age |
 | Any TS/Python finding (preview) | Prefix with `"preview: "`; the class in parentheses does not repeat "preview" (#14462) |
 
+After a refresh that ends without a result (it failed, was cancelled, or a
+broken `ripr.toml` paused analysis), lenses still come from the retained
+snapshot. Their titles then start with `stale · `, and the client is asked to
+fetch them again once (#20781). The marker belongs to that snapshot: the next
+committed snapshot clears it, and a refresh that is only queued or running
+never adds or removes it.
+
 Forbidden words in any codeLens title (enforced by `check-static-language`):
 `killed`, `survived`, `proven`, `adequate`, `covered`, `passing`, and the
 runtime-mutation-testing synonym for "no related tests found".

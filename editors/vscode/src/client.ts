@@ -25,7 +25,7 @@ import {
   serverLaunchCommand,
   windowsBatchShimCommandLine
 } from './serverResolver';
-import { windowsShellArguments } from './lspCompatibility';
+import { PROBE_STDERR_LIMIT, windowsShellArguments } from './lspCompatibility';
 import { setupFilePath, hasUnsafeShellMetacharacter, redirectTargetMatches, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
 import { riprDocumentSelectorsForWorkspace, integerSetting, extensionVersion, traceFromConfig, currentWorkspaceRootState, workspaceRootStateNoWorkspace, workspaceRootStateLabel, workspaceRootStateDetail, workspaceRootPickItems, ANALYZABLE_PROJECT_MARKERS, NESTED_PROJECT_MARKER_MAX_DEPTH } from './workspaceHelpers';
 import type { WorkspaceRootPickItem } from './workspaceHelpers';
@@ -40,6 +40,7 @@ import {
   topLimitationNextStep,
   topLimitationReportLines
 } from './statusPlainLanguage';
+import { isFileNotFound, readReportFile } from './reportFile';
 import {
   validateFirstPrPacket,
   firstPrSummaryPacket,
@@ -464,6 +465,7 @@ interface StartRepairAction {
 export interface RiprLanguageClient {
   onNotification(method: string, handler: (params: unknown) => void): vscode.Disposable;
   sendRequest(method: string, params: unknown): Promise<unknown>;
+  sendNotification?(method: string, params: unknown): Promise<void>;
   setTrace(trace: Trace): void;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -558,7 +560,7 @@ const defaultRuntime: RiprClientRuntime = {
         )
       : new LanguageClient('ripr', 'ripr', serverOptions, clientOptions),
   createFileSystemWatcher: (pattern) => vscode.workspace.createFileSystemWatcher(pattern),
-  readFile: readOptionalFile,
+  readFile: readReportFile,
   fileExists: fileExistsOnDisk,
   openFileInEditor: openFileInVsCodeEditor,
   runRipr,
@@ -913,9 +915,11 @@ export class RiprClientController {
     });
     const server = await this.runtime.resolveServer(this.context, config, this.output);
     if (!('command' in server)) {
+      // "Server missing" is only true when none was found (#8587 covered
+      // the same mislabel after launch).
       this.updateStatus({
-        kind: 'serverUnavailable',
-        summary: 'ripr server is not available.',
+        kind: server.startProblem ? 'serverFailed' : 'serverUnavailable',
+        summary: server.startProblem ? server.message : 'ripr server is not available.',
         detail: server.detail,
         nextStep: `${resolutionFailureGuidance(server, config.autoDownload)} Then run ripr: Restart Server.`
       });
@@ -954,6 +958,9 @@ export class RiprClientController {
     const workspaceRoot = this.workspaceRoot;
     const sessionSettings = optionalSessionSettings(config);
     this.initializedSessionSettings = sessionSettings;
+    // The client this attempt creates, so its close events can be told apart
+    // from those of a released or replacement client.
+    let sessionClient: RiprLanguageClient | undefined;
     const clientOptions: LanguageClientOptions = {
       documentSelector: riprDocumentSelectorsForWorkspace(workspaceRoot),
       // Bind the session to the one folder this controller selected. Without
@@ -995,12 +1002,6 @@ export class RiprClientController {
           }
         }
       },
-      synchronize: {
-        configurationSection: 'ripr',
-        fileEvents: this.runtime.createFileSystemWatcher(
-          new vscode.RelativePattern(this.workspaceRoot, '**/{Cargo.toml,ripr.toml}')
-        )
-      },
       errorHandler: {
         error: (_error, _message, count) => {
           if (count !== undefined && count <= 3) {
@@ -1008,7 +1009,7 @@ export class RiprClientController {
           }
           return { action: ErrorAction.Shutdown };
         },
-        closed: () => this.handleLanguageClientClosed()
+        closed: () => this.handleLanguageClientClosed(sessionClient)
       }
     };
 
@@ -1023,23 +1024,52 @@ export class RiprClientController {
       this.output.appendLine('ripr server start aborted: stop() ran during setup.');
       return;
     }
-    const client = this.runtime.createLanguageClient(
-      serverOptions,
-      clientOptions,
-      riprExperimentalClientCapabilities(extensionVersion(this.context))
+    // vscode-languageclient only detaches its listeners from a watcher passed
+    // in synchronize.fileEvents; it never disposes the watcher. Each client
+    // therefore owns its watcher and releases it with its registrations (#2977).
+    const fileWatcher = this.runtime.createFileSystemWatcher(
+      new vscode.RelativePattern(workspaceRoot, '**/{Cargo.toml,ripr.toml}')
     );
+    // No `configurationSection`: the library's own listener would send
+    // didChangeConfiguration to a client a restart-triggering change is
+    // about to stop, and report the failed send as an error popup.
+    // notifyConfigurationChanged() owns that notification.
+    clientOptions.synchronize = { fileEvents: fileWatcher };
+    const registrations: vscode.Disposable[] = [fileWatcher];
+    let client: RiprLanguageClient;
+    try {
+      client = this.runtime.createLanguageClient(
+        serverOptions,
+        clientOptions,
+        riprExperimentalClientCapabilities(extensionVersion(this.context))
+      );
+      client.setTrace(traceFromConfig(config.traceServer));
+      registrations.push(
+        client.onNotification('ripr/analysisStatus', (params) => this.handleAnalysisStatus(params)),
+        client.onNotification('window/logMessage', (params) => this.handleServerLog(params))
+      );
+      if (client.onDidChangeState) {
+        registrations.push(client.onDidChangeState((event) => this.handleClientStateChange(client, event)));
+      }
+    } catch (error) {
+      for (const registration of registrations) {
+        registration.dispose();
+      }
+      throw error;
+    }
+    // A retry left over from an earlier failed session must not restart the
+    // session this attempt is about to create.
+    this.crashRecovery.cancelPendingRetry();
+    sessionClient = client;
     this.client = client;
-    client.setTrace(traceFromConfig(config.traceServer));
-    const stateListener = client.onDidChangeState
-      ? client.onDidChangeState((event) => this.handleClientStateChange(client, event))
-      : undefined;
-    this.notificationDisposables.set(client, [
-      client.onNotification('ripr/analysisStatus', (params) => this.handleAnalysisStatus(params)),
-      client.onNotification('window/logMessage', (params) => this.handleServerLog(params)),
-      ...(stateListener ? [stateListener] : [])
-    ]);
+    this.notificationDisposables.set(client, registrations);
     try {
       await client.start();
+      // start() can resolve although the handshake failed: when the server
+      // exits during initialize, the library's close handling wins the race.
+      if (client.state === State.StartFailed) {
+        throw new Error('The ripr server connection closed during startup.');
+      }
       // Re-apply the configured trace level after the handshake (#2082
       // review): a ripr.trace change that landed while start() was in
       // flight (before this.client was assigned, so the live path was a
@@ -1047,7 +1077,8 @@ export class RiprClientController {
       // with any live update that already ran.
       this.setTraceFromConfig();
     } catch (error) {
-      if (startGeneration === this.startGeneration) {
+      // An open crash-recovery circuit already painted the more specific status.
+      if (startGeneration === this.startGeneration && !this.crashRecovery.isCircuitOpen()) {
         // Without this the status bar keeps spinning on "starting" for a
         // server that already died at the handshake.
         const reason = error instanceof Error ? error.message : String(error);
@@ -1064,7 +1095,7 @@ export class RiprClientController {
       // if it still points at OUR client — a replacement start() may have
       // already installed a different one (the restart race, #2123).
       try {
-        await client.stop();
+        await this.stopLanguageClient(client);
       } catch (stopError) {
         // A failed cleanup may still own a process. Keep its client visible
         // for an explicit stop retry, and report both failed transitions.
@@ -1090,6 +1121,9 @@ export class RiprClientController {
       this.output.appendLine('ripr server start completed but stop() ran during startup; aborting setup.');
       return;
     }
+    // A settings change that landed during start() may have missed the
+    // server's first configuration pull; ask it to pull again.
+    void this.notifyConfigurationChanged();
     await this.refreshSetupStatusFiles();
     if (this.startGeneration !== startGeneration) {
       return;
@@ -1119,6 +1153,32 @@ export class RiprClientController {
     this.resetCrashRecoveryForExplicitRestart();
     await this.stop();
     await this.start();
+  }
+
+  /**
+   * Tell the running server that `ripr.*` settings changed, so it pulls them
+   * again. Callers must not call this for a change that restarts the server:
+   * the replacement session reads the settings when it starts.
+   */
+  async notifyConfigurationChanged(): Promise<void> {
+    const client = this.client;
+    if (!client?.sendNotification || this.stoppingClient
+      || (client.state !== undefined && client.state !== State.Running)) {
+      return;
+    }
+    const resource = this.workspaceRoot ? vscode.Uri.file(this.workspaceRoot) : undefined;
+    try {
+      await client.sendNotification('workspace/didChangeConfiguration', {
+        settings: { ripr: vscode.workspace.getConfiguration(undefined, resource).get('ripr') }
+      });
+    } catch (error) {
+      // A stop or restart that overtook the send makes it moot.
+      if (this.client !== client || this.stoppingClient) {
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      this.output.appendLine(`ripr could not send the changed settings to the server: ${message}`);
+    }
   }
 
   /**
@@ -1390,8 +1450,10 @@ export class RiprClientController {
     return client.state === State.Running || client.state === State.Starting;
   }
 
-  private handleLanguageClientClosed(): { action: CloseAction; handled?: boolean } {
-    if (this.stoppingClient || this.client === undefined) {
+  private handleLanguageClientClosed(
+    client: RiprLanguageClient | undefined
+  ): { action: CloseAction; handled?: boolean } {
+    if (this.stoppingClient || this.client === undefined || this.client !== client) {
       return { action: CloseAction.DoNotRestart, handled: true };
     }
     this.maybeChargeUnexpectedSessionEnd();
@@ -1564,6 +1626,22 @@ export class RiprClientController {
       });
   }
 
+  /**
+   * Stop a client. vscode-languageclient 10.1.2 rejects stop() for a client
+   * whose start failed; there is no session left to stop (the library ends the
+   * server process itself), so the caller must still release the client.
+   * Any other rejection propagates and the client stays owned for a retry.
+   */
+  private async stopLanguageClient(client: RiprLanguageClient): Promise<void> {
+    try {
+      await client.stop();
+    } catch (error) {
+      if (client.state !== State.StartFailed) {
+        throw error;
+      }
+    }
+  }
+
   private disposeNotifications(client: RiprLanguageClient): void {
     const registrations = this.notificationDisposables.get(client);
     this.notificationDisposables.delete(client);
@@ -1618,7 +1696,7 @@ export class RiprClientController {
       this.stoppingClient = true;
       try {
         if (client) {
-          await client.stop();
+          await this.stopLanguageClient(client);
           this.client = undefined;
           this.disposeNotifications(client);
         }
@@ -2618,7 +2696,8 @@ export class RiprClientController {
           outcomeKind: status.analysis_outcome?.kind,
           withheldCount: typeof status.withheld_findings?.count === 'number'
             ? status.withheld_findings.count
-            : undefined
+            : undefined,
+          startHere: status.start_here ?? undefined
         };
         this.lastCompletedStatus = statusForRunStatus(status.run_status, cleanInput);
         this.updateStatus(statusForRunStatus(status.run_status, {
@@ -3248,6 +3327,12 @@ export class RiprClientController {
     const detail = failure.detail;
     this.output.appendLine(summary);
     this.output.appendLine(detail);
+    const stderr = failure.serverStderr
+      ? `ripr server stderr (first ${PROBE_STDERR_LIMIT} characters):\n${failure.serverStderr}`
+      : undefined;
+    if (stderr) {
+      this.output.appendLine(stderr);
+    }
     // Name the actual failure (HTTP/checksum/manifest) in the popup body —
     // the hard-coded generic message alone sent users down Retry loops and
     // install paths that could not fix it (#2078). When resolution fell all
@@ -3267,7 +3352,9 @@ export class RiprClientController {
       await vscode.commands.executeCommand('workbench.action.openSettings', 'ripr.server');
     } else if (selection === COPY_DIAGNOSTIC_ACTION) {
       try {
-        await this.runtime.writeClipboard(`ripr server is not available\n${summary}\n${detail}`);
+        await this.runtime.writeClipboard(
+          ['ripr server is not available', summary, detail, stderr].filter(Boolean).join('\n')
+        );
         this.runtime.showInformationMessage('Copied the ripr server diagnostic to the clipboard.');
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -3296,6 +3383,7 @@ export class RiprClientController {
       activeDocumentRelativePath: activeDocumentRelativePath(this.reportedRootState().root),
       serverNotStarted: this.status.kind === 'noProject' && !this.server,
       server: this.server,
+      serverUnusable: this.status.kind === 'serverFailed' && !this.server,
       documentLanguages: RIPR_DOCUMENT_SELECTORS.map((selector) => selector.language),
       setupStatus: this.setupStatus,
       reportedEnabledLanguages: this.reportedEnabledLanguages
@@ -3398,6 +3486,8 @@ export interface RiprStatusContext {
   /** True while idle with no project: no server was looked up. */
   serverNotStarted?: boolean;
   server?: ResolvedServer;
+  /** True when a server was found but could not start or serve. */
+  serverUnusable?: boolean;
   documentLanguages: string[];
   setupStatus: RiprSetupStatus;
   /** Enabled languages the server last reported for this session, used when
@@ -3592,6 +3682,7 @@ function statusContextLines(status: RiprStatusState, context: RiprStatusContext)
 type RiprSetupState =
   | 'extension_version_ok'
   | 'ripr_missing'
+  | 'ripr_unusable'
   | 'ripr_not_started'
   | 'ripr_version_ok'
   | 'ripr_version_too_old'
@@ -3632,6 +3723,9 @@ function setupRepairBlocker(context: RiprStatusContext): string | undefined {
   }
   if (serverState.state === 'ripr_missing') {
     return 'ripr setup is not ready for repair actions: ripr_missing. Run ripr: Diagnose Setup for install and server path guidance.';
+  }
+  if (serverState.state === 'ripr_unusable') {
+    return 'ripr setup is not ready for repair actions: ripr_unusable. Run ripr: Show Output to see why the server could not start, then ripr: Restart Server.';
   }
   if (serverState.state === 'ripr_version_too_old') {
     return 'ripr setup is not ready for repair actions: ripr_version_too_old. Update the ripr server or pin a compatible ripr.server.version.';
@@ -3680,7 +3774,7 @@ function riprServerVersionState(context: RiprStatusContext): { state: RiprSetupS
     return { state: 'ripr_not_started', detail: 'no project found, so no server has been looked up' };
   }
   if (!context.server) {
-    return { state: 'ripr_missing' };
+    return { state: context.serverUnusable ? 'ripr_unusable' : 'ripr_missing' };
   }
   if (!version || version.trim() === '') {
     return { state: 'ripr_version_unknown', detail: 'server did not report --version output' };
@@ -4218,6 +4312,16 @@ interface RiprAnalysisStatusPayload {
     classes?: string[];
     recovery_route?: string | null;
   } | null;
+  /** #21212: the place of the finding `ripr check` leads with, in either
+   * profile; null without a snapshot or when no finding asks for a look. */
+  start_here?: AnalysisStatusStartHere | null;
+}
+
+/** The `start_here` place from `ripr/analysisStatus` (#21212). */
+export interface AnalysisStatusStartHere {
+  file?: string;
+  line?: number;
+  class?: string;
 }
 
 /** One typed `unavailable_languages` row from `ripr/analysisStatus` (#8585, #2962). */
@@ -4462,9 +4566,11 @@ export function statusForRunStatus(
     outcomeKind?: string;
     /** Canonical findings the diagnostic profile withheld (#5276). */
     withheldCount?: number;
+    /** The finding to look at first (#21212). */
+    startHere?: AnalysisStatusStartHere;
   } = {}
 ): RiprStatusState {
-  const status = presentRunStatus(runStatus, input);
+  const status = withStartHere(presentRunStatus(runStatus, input), input.startHere);
   // #2962: the validated unavailable-language rows ride on every status, not
   // only the `languageNotEnabled` presentation, so Diagnose Setup still prints
   // their availability state and remediation when a stale, deferred, cache,
@@ -4476,6 +4582,32 @@ export function statusForRunStatus(
   return rows.length > 0
     ? { ...status, unavailableLanguages: rows.map((row) => ({ ...row })) }
     : status;
+}
+
+/**
+ * #21212: the Problems list is sorted by severity and line, so the topmost row
+ * is often one ripr could not classify. Name the finding `ripr check` leads
+ * with in front of the next step. A stale, incomplete or otherwise degraded run
+ * keeps its recovery as the only step.
+ */
+function withStartHere(
+  status: RiprStatusState,
+  startHere: AnalysisStatusStartHere | undefined
+): RiprStatusState {
+  const trusted = status.kind === 'analysisReady'
+    || status.kind === 'analysisDeferred'
+    || status.kind === 'analysisFiltered'
+    || status.kind === 'analysisStaticLimit';
+  if (
+    !trusted
+    || typeof startHere?.file !== 'string'
+    || startHere.file.trim().length === 0
+    || typeof startHere.line !== 'number'
+  ) {
+    return status;
+  }
+  const place = `Look at ${startHere.file}:${startHere.line} first.`;
+  return { ...status, nextStep: status.nextStep ? `${place} ${status.nextStep}` : place };
 }
 
 function presentRunStatus(
@@ -5220,22 +5352,6 @@ async function fileExistsOnDisk(filePath: string): Promise<boolean> {
     }
     throw error;
   }
-}
-
-async function readOptionalFile(filePath: string): Promise<string | undefined> {
-  try {
-    return await fs.readFile(filePath, 'utf8');
-  } catch (error) {
-    if (isFileNotFound(error)) {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
-function isFileNotFound(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error
-    && (error as { code?: unknown }).code === 'ENOENT';
 }
 
 function parseFirstUsefulAction(

@@ -180,7 +180,7 @@ function simpleRecoveryHarness(): {
       };
       return fake;
     },
-    createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+    createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
     readFile: async () => undefined,
     runRipr: async () => '',
     writeClipboard: async () => undefined,
@@ -292,7 +292,7 @@ function recoveryHarness(isWorkspaceTrusted: () => boolean = () => true): {
       client = fake;
       return fake;
     },
-    createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+    createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
     readFile: async () => undefined,
     runRipr: async () => '',
     writeClipboard: async () => undefined,

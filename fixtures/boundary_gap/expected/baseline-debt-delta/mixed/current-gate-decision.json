@@ -117,7 +117,7 @@
       "static_class": "weakly_gripped",
       "severity": "off",
       "source": "pr_guidance",
-      "gate_reason": "configured-hidden or suppressed candidate preserved as `severity_off`",
+      "gate_reason": "changed gap switched off by severity settings in ripr.toml; kept visible as suppressed, not resolved",
       "placement": {
         "path": "src/suppressed.rs",
         "line": 6
