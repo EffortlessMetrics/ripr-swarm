@@ -303,6 +303,18 @@ fn commit_step_git(changed: usize) -> TestResult<Vec<String>> {
         ("src/lib.rs".to_string(), format!("{duration}{modules}")),
     )?;
     write(&root, (".gitignore".to_string(), "target\n".to_string()))?;
+    // `ripr` lists the ignored files of the work tree while another thread
+    // creates its cache under `target/`. A listing that already sees a
+    // `target/` without a Cargo marker asks Git which files in it are tracked,
+    // so whichever came first decided the count (#22354). A built repository
+    // has the marker.
+    write(
+        &root,
+        (
+            "target/CACHEDIR.TAG".to_string(),
+            "Signature: 8a477f597d28d172789f06886806bc55\n".to_string(),
+        ),
+    )?;
     for index in 0..CHANGED {
         write(&root, module(index, 1))?;
     }
@@ -340,6 +352,17 @@ fn commit_step_git(changed: usize) -> TestResult<Vec<String>> {
             .any(|command| command.starts_with("hash-object") && command.contains(&every_file)),
         "no commit step was checked: {git:?}"
     );
+    // #21209: just before the commit check reads HEAD, the route checks for
+    // a nested root once and the edit cage verifies the root independently.
+    // The earlier inline-target check has its own root read.
+    let root_reads = git
+        .iter()
+        .rev()
+        .skip_while(|command| command.as_str() != "rev-parse --verify --quiet HEAD")
+        .skip(1)
+        .take_while(|command| command.as_str() == "rev-parse --show-toplevel")
+        .count();
+    assert_eq!(root_reads, 2, "root reads before the commit check: {git:?}");
     Ok(git)
 }
 
