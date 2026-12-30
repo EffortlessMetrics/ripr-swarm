@@ -8,13 +8,14 @@
 use oxc_ast::ast::{
     Argument, AssignmentExpression, AssignmentTarget, BindingPattern, CallExpression, Declaration,
     Expression, ForInStatement, ForOfStatement, ForStatementLeft, FormalParameter, Function,
-    ImportDeclaration, ImportDeclarationSpecifier, Program, SimpleAssignmentTarget, Statement,
-    TaggedTemplateExpression, UnaryExpression, UpdateExpression, VariableDeclarator,
+    IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, ImportExpression,
+    JSXElement, JSXElementName, Program, SimpleAssignmentTarget, Statement, TSInterfaceDeclaration,
+    TSType, TaggedTemplateExpression, UnaryExpression, UpdateExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::{operator::UnaryOperator, scope::ScopeFlags};
 
-use super::quiet::{MAKERS, from_project};
+use super::quiet::MAKERS;
 use super::value::unwrapped;
 
 /// Methods that change their receiver.
@@ -74,7 +75,12 @@ const LOOKUPS: &[&str] = &[
 
 /// Libraries that leave the objects they are given as they are.
 const READERS: &[&str] = &[
+    "class-variance-authority",
+    "classnames",
+    "clsx",
     "react",
+    "react-dom",
+    "tailwind-merge",
     "vitest",
     "@jest/globals",
     "@testing-library/react",
@@ -84,7 +90,8 @@ const READERS: &[&str] = &[
 /// What one file does to objects that outlive a render.
 #[derive(Clone, Default)]
 pub(super) struct Sharing {
-    /// It writes to an object it did not just make.
+    /// It writes to an object it did not just make, or code that is not read
+    /// may do so.
     writes: bool,
     /// Names it hands to code of another file.
     given_away: Vec<String>,
@@ -116,6 +123,11 @@ impl Sharing {
             sharing: Self::default(),
         };
         seen.visit_program(program);
+        if !in_test_file {
+            let mut unread = Unread::of(program);
+            unread.visit_program(program);
+            seen.sharing.writes |= unread.may_write;
+        }
         seen.sharing
     }
 }
@@ -136,36 +148,23 @@ pub(super) fn holds(
         && files
             .get(index)
             .is_some_and(|(_, sharing)| !sharing.given_away.iter().any(|given| given == name))
-        && (index == 0 || only_the_test_file_sees(test, component, name, may_be_component))
+        && only_the_test_file_sees(test, component, may_be_component)
 }
 
-/// The test file takes only components from the component's file, and when
-/// that file exports `name`, no other project file that could change it.
+/// The test file takes only components from the component's file, and imports
+/// no other file of the project.
 fn only_the_test_file_sees(
     test: &Program<'_>,
     component: &Program<'_>,
-    name: &str,
     may_be_component: impl Fn(&str) -> bool,
 ) -> bool {
-    let exported = component.body.iter().any(|statement| match statement {
-        Statement::ExportNamedDeclaration(export) => {
-            matches!(&export.declaration, Some(Declaration::VariableDeclaration(declared))
-                if declared.declarations.iter().any(|one| binds(&one.id, name)))
-                || export.specifiers.iter().any(|one| one.local.name() == name)
-        }
-        Statement::ExportDefaultDeclaration(export) => !matches!(
-            &export.declaration,
-            oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(_)
-        ),
-        _ => false,
-    });
     let mut project_files = Vec::new();
     for statement in &test.body {
         let Statement::ImportDeclaration(import) = statement else {
             continue;
         };
         let from = import.source.value.as_str();
-        if !from_project(from) || import.import_kind.is_type() {
+        if from_library(from) || import.import_kind.is_type() {
             continue;
         }
         if !project_files.contains(&from) {
@@ -182,7 +181,16 @@ fn only_the_test_file_sees(
             return false;
         }
     }
-    !exported || project_files.len() == 1
+    project_files.len() == 1
+}
+
+/// Whether an import path names a library and no file of the project. Another
+/// path without a dot may be an alias of a project file.
+fn from_library(from: &str) -> bool {
+    READERS.contains(&from)
+        || ["@testing-library/", "node:", "react-dom/", "react/"]
+            .iter()
+            .any(|library| from.starts_with(library))
 }
 
 /// Whether `component` exports `name` as something other than a component.
@@ -527,6 +535,69 @@ impl<'a> Visit<'a> for Writes<'_, '_> {
     }
 }
 
+/// What the component's file does with imports whose code is not read. Such
+/// an import may stand as the tag of an element that is given no value, as
+/// `<Check className="icon" />` does. Used in any other way, it may be handed
+/// an object under some name, or return a function that changes one.
+struct Unread {
+    imports: Vec<String>,
+    may_write: bool,
+}
+
+impl Unread {
+    fn of(program: &Program<'_>) -> Self {
+        let mut imports = vec!["require".to_string()];
+        for statement in &program.body {
+            if let Statement::ImportDeclaration(import) = statement
+                && !import.import_kind.is_type()
+                && !from_library(import.source.value.as_str())
+            {
+                let locals = import.specifiers.iter().flatten();
+                imports.extend(locals.map(|one| one.local().name.to_string()));
+            }
+        }
+        Self {
+            imports,
+            may_write: false,
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Unread {
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        self.may_write |= self.imports.iter().any(|one| it.name == one.as_str());
+    }
+
+    fn visit_jsx_element(&mut self, it: &JSXElement<'a>) {
+        let root = match &it.opening_element.name {
+            JSXElementName::IdentifierReference(id) => Some(id.name.as_str()),
+            JSXElementName::MemberExpression(member) => {
+                member.get_identifier().map(|id| id.name.as_str())
+            }
+            _ => None,
+        };
+        let unread = root.is_some_and(|root| self.imports.iter().any(|one| one == root));
+        if unread {
+            let mut given = Given::default();
+            for one in &it.opening_element.attributes {
+                given.visit_jsx_attribute_item(one);
+            }
+            given.visit_jsx_children(&it.children);
+            self.may_write |= !given.names.is_empty();
+        } else {
+            walk::walk_jsx_element(self, it);
+        }
+    }
+
+    fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
+        self.may_write = true;
+    }
+
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+
+    fn visit_ts_interface_declaration(&mut self, _: &TSInterfaceDeclaration<'a>) {}
+}
+
 /// Every name in the arguments of a call.
 #[derive(Default)]
 struct Given {
@@ -534,7 +605,7 @@ struct Given {
 }
 
 impl<'a> Visit<'a> for Given {
-    fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         self.names.push(it.name.to_string());
     }
 }

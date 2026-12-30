@@ -328,18 +328,29 @@ fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
     let unknown = Err("object that other code may change");
     for before in [
         "",
-        "import { row } from './rows';\n",
         "const patch = () => { let n = 1; n += 1; };\n",
         "const row = { n: 1 };\nit('a', () => { render(<C {...row} />); });\n",
     ] {
         assert_eq!(run(own, HEAD, before), Ok(true), "{before}");
     }
+    // Another file of the project may be handed `S` by the component.
+    assert_eq!(run(own, HEAD, "import { row } from './rows';\n"), unknown);
     // The file shares `S`, and the test file or a helper takes it.
     assert_eq!(run(&shared, HEAD, ""), Ok(true));
     assert_eq!(run(&shared, &head, ""), unknown);
     assert_eq!(
         run(&shared, HEAD, "import { patch } from './patch';\n"),
         unknown
+    );
+    // `lib/patch` may be an alias of a project file.
+    assert_eq!(run(&shared, HEAD, "import 'lib/patch';\n"), unknown);
+    assert_eq!(
+        run(
+            &shared,
+            HEAD,
+            "import '@testing-library/jest-dom/vitest';\n"
+        ),
+        Ok(true)
     );
     let star = HEAD.replace("{ C }", "* as file");
     assert_eq!(
@@ -376,6 +387,23 @@ fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
     let given =
         format!("import {{ patch }} from './patch';\n{own}\nexport const D = () => patch(S);");
     assert_eq!(run(&given, HEAD, ""), unknown);
+    // Code that is not read may be handed it under another name.
+    for (more, answer) in [
+        ("const D = () => <Kid o={S} />;", unknown),
+        ("const D = ({ o = S }) => <Kid {...o} />;", unknown),
+        ("const D = () => <Kid>{S.n}</Kid>;", unknown),
+        ("const D = () => { const o = S; useKid(o); };", unknown),
+        (
+            "const D = () => { const put = useKid(); const o = S; put(o); };",
+            unknown,
+        ),
+        ("const Same = Kid; const D = () => <Same o={S} />;", unknown),
+        ("const D = () => <Kid size=\"2\"><b>go</b></Kid>;", Ok(true)),
+        ("const D = (p: Kid) => <b>{p.n}</b>;", Ok(true)),
+    ] {
+        let component = format!("import {{ Kid, useKid }} from './kid';\n{own}\n{more}");
+        assert_eq!(run(&component, HEAD, ""), answer, "{more}");
+    }
     // Writes to values made on the spot change nothing else.
     for write in [
         "const out = []; out.push(1);",

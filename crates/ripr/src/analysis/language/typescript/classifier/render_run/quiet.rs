@@ -192,7 +192,7 @@ fn root_name<'b>(mut callee: &'b Expression<'_>) -> Option<&'b str> {
 
 /// Whether an import path names a file of the project, also through the usual
 /// path aliases.
-pub(super) fn from_project(from: &str) -> bool {
+fn from_project(from: &str) -> bool {
     [".", "/", "@/", "~", "#", "src/"]
         .iter()
         .any(|own| from.starts_with(own))
