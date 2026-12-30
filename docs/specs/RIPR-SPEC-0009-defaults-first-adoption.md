@@ -120,6 +120,9 @@ The default contract is:
   lists Python for the nested packages that turn Python on without a config
   file (RIPR-SPEC-0082), such as `packages/billing/pyproject.toml` beside
   `Cargo.toml` or `crates/core/Cargo.toml` (#21031, #22769).
+- `init` never leaves out a language that a check with no config file reads: a
+  crate deeper than the project markers look, such as
+  `services/x/core/Cargo.toml`, keeps `rust` in the list (#22083).
 - `ripr init --agents` writes language-appropriate agent instructions. The
   Rust block stays byte-identical to `docs/AGENT_QUICKSTART.md`; a preview
   language (Python, TypeScript/JavaScript) gets its own test runner and
