@@ -64,7 +64,9 @@ prefer the most specific safe explanation it can support:
 | State | Required status behavior |
 | --- | --- |
 | No workspace | Explain that no workspace root is available and no saved-workspace analysis can be matched. |
+| No recognized project | Explain that a folder is open but holds no project marker the extension recognizes, so no server was started; name the markers and both ways forward (open the project root, or restart the server to start anyway). Do not report the workspace as not open or the server as missing. |
 | Server unavailable | Explain that the server did not start or respond and show the known binary path or missing path. |
+| Incomplete input | Name the recovery the server reported for the limitation; suggest a refresh only when the server named none. |
 | Artifact missing | Explain that no supported saved-workspace artifact was found and name the expected artifact path when known. |
 | Artifact stale | Explain that evidence is stale and suppress repair actions except refresh. |
 | Wrong root | Explain that an artifact was ignored because its root does not match the workspace. |
@@ -183,6 +185,20 @@ Server missing:
 
 - Given no usable server binary is resolved, status explains that the server is
   unavailable and suppresses diagnostics and repair actions.
+
+Server present but unable to serve:
+
+- Given a configured server, or a `ripr` on `PATH` with no managed download
+  failure to report, exists but fails the version or LSP check, status reads as
+  failed rather than missing, says whether it is not executable, could not
+  start, exited, did not respond, is not a ripr language server, or is not LSP
+  compatible, and reports the setup state `ripr_unusable`.
+- Given that server passed `--version` with a release other than the expected
+  one, the message names both versions.
+- Given the failed check wrote to stderr, the output channel carries a bounded
+  copy of it.
+- `ripr_missing` and the missing status are reserved for a server that was not
+  found.
 
 Server download unreachable:
 

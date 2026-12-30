@@ -1,0 +1,13 @@
+# #20402: the idle no-project state is reported as such, and incomplete input names the server's recovery.
+[[extend]]
+id = "RIPR-SPEC-0049"
+tests = [
+  "editors/vscode/test/suite/extension.test.ts::activation with no project says the folder is open and how to start (#20402)",
+  "editors/vscode/test/suite/extension.test.ts::incomplete input names the server recovery instead of a refresh retry (#20402)",
+]
+code = [
+  "editors/vscode/src/client.ts",
+  "editors/vscode/src/extension.ts",
+  "editors/vscode/src/statusRender.ts",
+  "editors/vscode/src/statusBar.ts",
+]

@@ -1,6 +1,8 @@
 //! Owner extraction for the TypeScript preview adapter.
 
+mod assigned_names;
 mod default_object;
+mod gate_exempt;
 
 use super::*;
 use oxc_ast::ast::{
@@ -1080,13 +1082,19 @@ fn mark_commonjs_default_binding(
         .map(|comment| comment.span.start as usize..comment.span.end as usize)
         .collect();
     let visible = super::tests_extract::blank_ranges(source, &comments);
+    // A function's own `arguments` object is not the CommonJS wrapper's, and
+    // a call handed `module.exports` cannot rebind it, so the gate reads each
+    // text with those references blanked (#20506). The masks returned for
+    // the later passes keep them.
+    let exempt = gate_exempt::gate_exempt_ranges(program);
+    let gated = |text: &str| super::tests_extract::blank_ranges(text, &exempt);
     let both = super::tests_extract::byte_preserving_code_mask(source)
-        .filter(|code| commonjs_default_gate(code, module_writes))
+        .filter(|code| commonjs_default_gate(&gated(code), module_writes))
         .zip(
             super::tests_extract::byte_preserving_division_mask(source)
-                .filter(|code| commonjs_default_gate(code, module_writes)),
+                .filter(|code| commonjs_default_gate(&gated(code), module_writes)),
         )
-        .filter(|_| commonjs_visible_text_gate(&visible, module_writes))
+        .filter(|_| commonjs_visible_text_gate(&gated(&visible), module_writes))
         .filter(|_| !names_the_module_object_in_text(source));
     let Some((code, division_code)) = both else {
         // Only the inline owners this pass flagged lose their default
@@ -1427,36 +1435,7 @@ fn unsafe_top_level_names(
             oxc_ast_visit::walk::walk_variable_declaration(self, declaration);
         }
     }
-    #[derive(Default)]
-    struct Assigned {
-        names: HashSet<String>,
-    }
-    impl<'a> Visit<'a> for Assigned {
-        fn visit_simple_assignment_target(
-            &mut self,
-            target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
-        ) {
-            if let oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) =
-                target
-            {
-                self.names.insert(identifier.name.as_str().to_string());
-            }
-            oxc_ast_visit::walk::walk_simple_assignment_target(self, target);
-        }
-        // `({ extend } = ...)` reaches the identifier without passing
-        // through a simple assignment target (#13694 review).
-        fn visit_assignment_target_property_identifier(
-            &mut self,
-            property: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
-        ) {
-            self.names.insert(property.binding.name.to_string());
-            oxc_ast_visit::walk::walk_assignment_target_property_identifier(self, property);
-        }
-    }
-    let mut assigned = Assigned::default();
-    for stmt in body {
-        assigned.visit_statement(stmt);
-    }
+    let assigned = assigned_names::module_assigned_names(body);
     let mut imported: HashSet<String> = HashSet::new();
     let mut declared: HashMap<String, Scan> = HashMap::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1558,7 +1537,7 @@ fn unsafe_top_level_names(
         })
         .map(|(name, _)| name.clone())
         .collect();
-    unsafe_names.extend(assigned.names);
+    unsafe_names.extend(assigned);
     unsafe_names.extend(
         members
             .iter()
@@ -2879,6 +2858,8 @@ pub(crate) fn module_export_name_text(name: &ModuleExportName<'_>) -> Option<Str
 /// separate backlog item; this lane only discloses them):
 ///
 /// - `class C { f = (a) => {...} }` — arrow-function class fields.
+/// - `class C { limit = a > 1 ? 10 : 20 }` — class field initializers
+///   (#20705).
 /// - `class C { #adjust(a) {...} }` (also string/numeric/computed keys) —
 ///   class methods whose key the extractor cannot name.
 /// - `class C { static {...} }` — class static blocks.
@@ -3034,12 +3015,13 @@ pub(crate) struct GapShape {
 /// Closed label table mirrored from the extractor sites in this file.
 /// Unknown labels are a cache-integrity failure, not a new shape:
 /// deserializing them must error so the entry is discarded.
-const GAP_SHAPE_LABELS: [&str; 9] = [
+const GAP_SHAPE_LABELS: [&str; 10] = [
     "enum declaration",
     "module/namespace declaration",
     "member-assigned function",
     "function inside a top-level call",
     "arrow-function class field",
+    "class field initializer",
     "class static block",
     "accessor auto-accessor",
     "class method with unsupported key",
@@ -3964,17 +3946,23 @@ fn collect_class_element_shapes(
     for element in &class.body.body {
         let (shape, span) = match element {
             ClassElement::PropertyDefinition(prop) => {
-                // Only function-valued fields are owner-shaped; a plain data
-                // field change is not an extracted-owner regression.
-                let is_function_init = matches!(
-                    prop.value.as_ref(),
-                    Some(Expression::ArrowFunctionExpression(_))
-                        | Some(Expression::FunctionExpression(_))
-                );
-                if !is_function_init {
+                // A field without a value is a type-only declaration.
+                let Some(value) = prop.value.as_ref() else {
                     continue;
+                };
+                if matches!(
+                    value,
+                    Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                ) {
+                    ("arrow-function class field", prop.span)
+                } else {
+                    // `limit = this.log.length > 1 ? 10 : 20` runs at
+                    // construction, and no owner covers it (#20705).
+                    (
+                        super::class_field_values::FIELD_INITIALIZER_SHAPE,
+                        value.span(),
+                    )
                 }
-                ("arrow-function class field", prop.span)
             }
             ClassElement::StaticBlock(block) => ("class static block", block.span),
             ClassElement::AccessorProperty(accessor) => ("accessor auto-accessor", accessor.span),

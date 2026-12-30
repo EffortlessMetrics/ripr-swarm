@@ -1,0 +1,3 @@
+[[extend]]
+id = "RIPR-SPEC-0051"
+code = ["crates/ripr/src/output/first_pr/artifacts.rs", "crates/ripr/src/output/first_pr/packet.rs", "crates/ripr/src/output/first_pr/review_cards.rs", "crates/ripr/src/output/first_pr/selection.rs"]

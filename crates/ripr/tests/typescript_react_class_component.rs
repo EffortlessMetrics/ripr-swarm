@@ -227,7 +227,7 @@ fn assert_unknown_through(report: &Value, export: &str, case: &str) {
     );
     assert!(
         finding["missing"].to_string().contains(&format!(
-            "reach `render` only through a rendered component (`{export}`)"
+            "reach `render` only through a rendered component ({export})"
         )),
         "{case}: {finding}"
     );
@@ -267,7 +267,7 @@ fn a_component_built_from_the_class_relates_its_methods() -> Result<(), String> 
             "export default connect((s) => s)(Greeting)\n",
             "import Connected from '../src/Greeting'",
             "<Connected />",
-            "default",
+            "the module's default export",
         ),
         (
             "connected private class",
@@ -275,7 +275,7 @@ fn a_component_built_from_the_class_relates_its_methods() -> Result<(), String> 
             "export default connect((s) => s)(Greeting)\n",
             "import Connected from '../src/Greeting'",
             "<Connected />",
-            "default",
+            "the module's default export",
         ),
         (
             "memo in an export list",
@@ -283,7 +283,7 @@ fn a_component_built_from_the_class_relates_its_methods() -> Result<(), String> 
             "const Memo = memo(Greeting)\nexport { Memo as Fast }\n",
             "import { Fast } from '../src/Greeting'",
             "<Fast />",
-            "Fast",
+            "`Fast`",
         ),
         (
             "subclass",
@@ -291,7 +291,7 @@ fn a_component_built_from_the_class_relates_its_methods() -> Result<(), String> 
             "export class Fancy extends Greeting {}\n",
             "import { Fancy } from '../src/Greeting'",
             "<Fancy />",
-            "Fancy",
+            "`Fancy`",
         ),
         (
             "function component",
@@ -299,7 +299,7 @@ fn a_component_built_from_the_class_relates_its_methods() -> Result<(), String> 
             "const Inner = () => <Greeting />\nexport function Page() { return <Inner /> }\n",
             "import { Page } from '../src/Greeting'",
             "<Page />",
-            "Page",
+            "`Page`",
         ),
         (
             "createElement",
@@ -307,7 +307,7 @@ fn a_component_built_from_the_class_relates_its_methods() -> Result<(), String> 
             "",
             "import { Greeting } from '../src/Greeting'",
             "createElement(Greeting)",
-            "Greeting",
+            "`Greeting`",
         ),
         (
             "createElement of a wrapper",
@@ -315,7 +315,7 @@ fn a_component_built_from_the_class_relates_its_methods() -> Result<(), String> 
             "export const Themed = withTheme(Greeting)\n",
             "import { Themed } from '../src/Greeting'",
             "createElement(Themed)",
-            "Themed",
+            "`Themed`",
         ),
     ] {
         let report = rendered(source, added, &[], import, element)?;
@@ -339,7 +339,7 @@ fn a_component_another_module_builds_from_the_class_relates_its_methods() -> Res
             "import { Page } from '../src/Page'",
             "<Page />",
         )?;
-        assert_unknown_through(&report, "Page", case);
+        assert_unknown_through(&report, "`Page`", case);
     }
     Ok(())
 }

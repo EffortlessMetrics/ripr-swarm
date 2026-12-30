@@ -1,0 +1,10 @@
+# Registers the pass-through factory tests (#20623) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/factory_pass_through_tests.rs::a_factory_that_passes_an_instance_through_records_its_entry",
+  "crates/ripr/src/analysis/language/typescript/tests/factory_pass_through_tests.rs::a_guard_that_may_yield_something_else_records_no_entry",
+  "crates/ripr/src/analysis/language/typescript/tests/factory_pass_through_tests.rs::a_parameter_that_binds_or_reads_the_class_name_records_no_entry",
+  "crates/ripr/src/analysis/language/typescript/tests/factory_pass_through_tests.rs::a_receiver_from_a_pass_through_factory_reads_like_a_plain_factory",
+  "fixtures/typescript_factory_passes_instance_through",
+]

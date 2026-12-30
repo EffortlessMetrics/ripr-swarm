@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import {
   REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
+  noSnapshotWorkspaceStatusLine,
   repairCockpitLeadsStatus,
   topLimitationHeadline,
   topLimitationNextStep,
@@ -34,6 +35,22 @@ suite('Show Status plain-language lead (#17414)', () => {
     }
     // A real setup problem is never demoted, even on a first run.
     assert.strictEqual(repairCockpitLeadsStatus('missing', true), true);
+  });
+
+  test('no snapshot while an analysis runs says so and does not ask for a save (#18817)', () => {
+    const line = noSnapshotWorkspaceStatusLine(true, REFRESH);
+    assert.ok(line.startsWith('ripr workspace status: No results yet.'), line);
+    assert.ok(line.includes('still running'), line);
+    assert.ok(!/\bsave\b/i.test(line), line);
+    assert.ok(!line.includes(REFRESH), line);
+  });
+
+  test('no snapshot with nothing running names both ways to start (#18817)', () => {
+    const line = noSnapshotWorkspaceStatusLine(false, REFRESH);
+    assert.ok(line.startsWith('ripr workspace status: No analysis yet.'), line);
+    assert.ok(line.includes('Open or save a Rust or enabled preview-language file'), line);
+    assert.ok(line.includes(REFRESH), line);
+    assert.ok(!line.includes('still running'), line);
   });
 
   test('the missing-queue lead line is plain and names the report as optional', () => {

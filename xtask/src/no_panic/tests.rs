@@ -28,6 +28,7 @@ fn no_panic_schema_executes_only_its_complete_scanner() -> Result<(), String> {
                 );
                 let paths = [
                     "crates/ripr/src/lib.rs",
+                    "crates/ripr-contract/src/bounded_input.rs",
                     "crates/ripr/tests/control.rs",
                     "xtask/src/main.rs",
                     "tools/repo-policy/src/lib.rs",

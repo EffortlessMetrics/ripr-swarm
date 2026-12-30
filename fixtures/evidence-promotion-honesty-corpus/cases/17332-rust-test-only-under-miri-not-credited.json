@@ -1,0 +1,25 @@
+{
+  "id": "rust_test_only_under_miri_not_credited",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_test_only_under_miri_not_credited",
+  "vector": "a_test_only_miri_compiles_never_runs_under_cargo_test",
+  "control": "must_stay_below_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

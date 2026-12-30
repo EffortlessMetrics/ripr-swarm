@@ -338,9 +338,14 @@ fn suggested_assertion_shape(
     }
 
     if let Some(step) = finding.recommended_next_step.as_deref().filter(|step| {
+        if *step == crate::domain::RETURNED_CLAUSE_NEXT_STEP {
+            return true;
+        }
         matches!(
             *step,
-            crate::domain::TERNARY_COMPARISON_NEXT_STEP | crate::domain::RETURNED_LITERAL_NEXT_STEP
+            crate::domain::TERNARY_COMPARISON_NEXT_STEP
+                | crate::domain::RETURNED_LITERAL_NEXT_STEP
+                | crate::domain::COLLAPSED_CONDITIONAL_NEXT_STEP
         )
     }) {
         return step.to_string();
@@ -361,7 +366,7 @@ fn suggested_assertion_shape(
             Some(OracleKind::Snapshot | OracleKind::ExactValue)
         )
     {
-        return "The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it."
+        return "The related test's check is already strong, but ripr cannot tie it to the changed line. Check by hand whether that test already notices this change; only if it does not, exercise the changed branch with an input that flips it."
             .to_string();
     }
 
@@ -448,12 +453,10 @@ fn suggested_assertion_shape(
 /// (`typescript_package_root`, #5439), reused as-is. `None` for a root-level
 /// package (`.`), so root-level output stays unchanged. A root that is not a
 /// plain relative path is never rooted: it yields `None`, not a `cd` outside
-/// the selected root. The rooted `(cd -- <dir> && ...)` form is POSIX shell
-/// syntax, so Windows keeps the root-relative route, as nested Python does.
+/// the selected root. The directory is the same on every host: the producer's
+/// command is package-relative on Windows too, so dropping it there left a
+/// command that names a missing file from the selected root (#20838).
 pub(crate) fn typescript_nested_verify_cwd(finding: &Finding) -> Option<String> {
-    if cfg!(windows) {
-        return None;
-    }
     let dir = evidence_value(finding, "typescript_package_root: ")?;
     let path = std::path::Path::new(dir);
     let plain = path

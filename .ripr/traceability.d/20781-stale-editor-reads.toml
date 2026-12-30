@@ -1,0 +1,15 @@
+# Reads served from a snapshot older than the latest refresh say so (#20781).
+[[extend]]
+id = "RIPR-SPEC-0100"
+tests = [
+  "crates/ripr/tests/lsp_lifecycle/stale_reads.rs::reads_are_marked_stale_while_the_repository_config_is_broken",
+  "crates/ripr/tests/lsp_lifecycle/stale_reads.rs::reads_are_marked_stale_after_a_refresh_that_failed",
+  "crates/ripr/src/lsp/backend/stale_reads/tests.rs::marker_tells_a_wait_from_a_failure",
+  "crates/ripr/src/lsp/backend/stale_reads/tests.rs::a_current_snapshot_and_a_missing_one_carry_no_marker",
+]
+code = [
+  "crates/ripr/src/lsp/backend/stale_reads.rs",
+  "crates/ripr/src/lsp/lens.rs",
+  "crates/ripr/src/lsp/backend.rs",
+  "crates/ripr/src/lsp/backend/refresh_orchestrator.rs",
+]
