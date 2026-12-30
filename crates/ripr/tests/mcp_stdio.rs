@@ -3717,6 +3717,9 @@ exec '{git}' "$@"
     if repeated.pointer("/result/isError") != Some(&json!(true))
         || repeated.pointer("/result/structuredContent/failure/code")
             != Some(&json!("analysis_in_flight"))
+        // #21903: the remedy names the tool to poll, not the refused one.
+        || repeated.pointer("/result/structuredContent/failure/remedy/tool")
+            != Some(&json!("ripr_workspace_status"))
     {
         return Err(format!(
             "a repeated refresh was not refused in flight: {repeated}"
