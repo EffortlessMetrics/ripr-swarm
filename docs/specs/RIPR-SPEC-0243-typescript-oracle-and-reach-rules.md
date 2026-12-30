@@ -6126,7 +6126,9 @@ keys); do not take the next number.
   assertion reads anything but the whole result or expects only `true`,
   `false`, `null` or `undefined`, when the line is in a loop or a callback and
   the assertion expects only what an empty input leaves (`0`, `1`, `[]`, `{}`,
-  `''`), and when
+  `''`), when such a line's test passes no list or text with something in it,
+  when an `if` holds its arm on its own line, when an earlier `return` of the
+  owner gives the very literal the test expects, and when
   it is the owner's only changed line. Pinned by
   `crates/ripr/tests/typescript_rewritten_owner.rs`.
 - #15285 case 4 (added input-class fallback): an edit that wraps a read in
