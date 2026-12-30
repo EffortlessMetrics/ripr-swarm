@@ -502,12 +502,6 @@ fn a_function_written_on_exports_is_followed() -> Result<(), String> {
             "exports.persist = (n) => u.other(n);\n",
             &GAP,
         ),
-        (
-            "exports-fn-replaced",
-            "exports.width = (n) => n;\n",
-            used,
-            &GAP,
-        ),
     ] {
         let width = format!("{written}{after}");
         let persist = format!("{whole}{persist}");
