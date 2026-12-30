@@ -16385,12 +16385,16 @@ fn classify_resolved_owner_once(
                     | TypeScriptRelationKind::ReExportChainFollowed
             )
         });
-    // #22005: toThrow(Parent) also accepts an instance of Child. Keep the
-    // verdict independent of the edit a bare matcher can safely receive.
+    // #22005: toThrow(Parent) also accepts an instance of Child. Match
+    // the bare target in the packet projection. Other broad errors such
+    // as assert.throws do not use these facts.
     if matches!(family, ProbeFamily::ErrorPath)
-        && related
-            .iter()
-            .any(|test| test.oracle_kind == OracleKind::BroadError)
+        && related.iter().any(|test| {
+            test.oracle_kind == OracleKind::BroadError
+                && test.oracle.as_deref().is_some_and(|oracle| {
+                    oracle.contains(".toThrow()") || oracle.contains(".toThrowError()")
+                })
+        })
         && let Some(old) = old_line_text
         && let Some(target) = missing_discriminators.first()
         && let Some((class, message)) = error_facts.class_accepting_old_throw(
