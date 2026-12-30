@@ -111,14 +111,19 @@ impl PythonOperandEvidence {
     }
 
     /// What the read rows do, as one clause.
-    pub(super) fn observed(&self) -> String {
+    pub(super) fn observed(&self, may_exit: bool) -> String {
+        let call = if may_exit {
+            "each strong related call, if it reaches the chain,"
+        } else {
+            "every strong related call"
+        };
         match self.inactivity {
             PythonOperandInactivity::NeverEvaluated => format!(
-                "every strong related call lets an operand before `{}` decide the `{}` chain, so `{}` is never evaluated",
+                "{call} lets an operand before `{}` decide the `{}` chain, so `{}` is never evaluated",
                 self.operand, self.connective, self.operand
             ),
             PythonOperandInactivity::SameValue => format!(
-                "every strong related call gives the `{}` chain the same value before and after the edit",
+                "{call} gives the `{}` chain the same value before and after the edit",
                 self.connective
             ),
         }

@@ -133,6 +133,7 @@ const TEST_RUNNERS: &[&str] = &[
     "react-scripts",
     "vue-cli-service",
     "uvu",
+    "ubq",
     "jasmine",
     "karma",
     "playwright",

@@ -1073,6 +1073,7 @@ fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
         screen_query_unsafe_in_file: false,
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        harmless_spies_in_file: Default::default(),
         require_rebound_in_file: false,
         testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
@@ -1081,6 +1082,7 @@ fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
         conditional_registration: None,
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
+        masked_file_text: Default::default(),
         imports_in_file: vec![TypeScriptImport {
             source: "../index.js".into(),
             imported: Some("parseStrict".into()),

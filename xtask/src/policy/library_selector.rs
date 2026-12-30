@@ -122,8 +122,9 @@ fn host_cfg_value(predicate: &str) -> Option<bool> {
         return host_cfg_value(inner).map(|value| !value);
     }
     // The ordinary build never sets the partial lib-test cfgs (#17707):
-    // `RIPR_LIB_TEST_AREAS` is a local, opt-in narrowing, so no area is
-    // skipped and the crate's partial-build lint allowance is inactive.
+    // `RIPR_LIB_TEST_AREAS` is an opt-in narrowing for local builds and the
+    // docs gate's two `docs/CI.md` contracts (#20606), so no area is skipped
+    // and the crate's partial-build lint allowance is inactive.
     if predicate == "ripr_lib_tests" {
         return Some(false);
     }
