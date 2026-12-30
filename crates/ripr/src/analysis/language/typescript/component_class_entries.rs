@@ -84,6 +84,8 @@ pub(super) fn assign_component_class_entries(
                 closure: !every_mount,
                 commonjs_whole: false,
                 exported_class: None,
+                callback_factory: None,
+                object_property: None,
             }));
         owner.module_entries.sort();
     }
