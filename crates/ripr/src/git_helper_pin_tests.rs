@@ -616,12 +616,15 @@ fn filter_listing_runs_inside_the_callers_deadline() -> Result<(), String> {
     Ok(())
 }
 
-/// #15101: a status or diff call that names no submodule option still keeps
-/// git out of a submodule's working tree; an explicit caller choice, a path
-/// after `--`, and other subcommands are left as given.
+/// A status or diff call that names no submodule option still keeps git out of
+/// a submodule's working tree (#15101), and a call that compares versions gets
+/// Git's own comparison. An explicit caller choice, a path after `--`, and
+/// other subcommands are left as given.
 #[test]
-fn submodule_examining_calls_get_pointers_only() {
-    let cases: [(&[&str], &[&str]); 7] = [
+fn calls_get_the_options_their_subcommand_needs() {
+    const NO_TOOL: &str = "--no-ext-diff";
+    const NO_CONVERSION: &str = "--no-textconv";
+    let cases: [(&[&str], &[&str]); 10] = [
         (
             &["status", "--porcelain", "--", "."],
             &["status", SUBMODULE_POINTERS_ONLY, "--porcelain", "--", "."],
@@ -633,6 +636,8 @@ fn submodule_examining_calls_get_pointers_only() {
                 "core.quotePath=true",
                 "diff",
                 SUBMODULE_POINTERS_ONLY,
+                NO_TOOL,
+                NO_CONVERSION,
                 "HEAD",
             ],
         ),
@@ -642,6 +647,8 @@ fn submodule_examining_calls_get_pointers_only() {
                 "--literal-pathspecs",
                 "diff-files",
                 SUBMODULE_POINTERS_ONLY,
+                NO_TOOL,
+                NO_CONVERSION,
                 "-z",
             ],
         ),
@@ -650,6 +657,8 @@ fn submodule_examining_calls_get_pointers_only() {
             &[
                 "diff-index",
                 SUBMODULE_POINTERS_ONLY,
+                NO_TOOL,
+                NO_CONVERSION,
                 "HEAD",
                 "--",
                 "--ignore-submodules=all",
@@ -657,13 +666,42 @@ fn submodule_examining_calls_get_pointers_only() {
         ),
         (
             &["diff", "--ignore-submodules=all", "HEAD"],
-            &["diff", "--ignore-submodules=all", "HEAD"],
+            &[
+                "diff",
+                NO_TOOL,
+                NO_CONVERSION,
+                "--ignore-submodules=all",
+                "HEAD",
+            ],
+        ),
+        (
+            &["diff-tree", "--no-ext-diff", "HEAD~1", "HEAD"],
+            &[
+                "diff-tree",
+                NO_CONVERSION,
+                "--no-ext-diff",
+                "HEAD~1",
+                "HEAD",
+            ],
+        ),
+        (
+            &["diff", "HEAD", "--", "--no-ext-diff"],
+            &[
+                "diff",
+                SUBMODULE_POINTERS_ONLY,
+                NO_TOOL,
+                NO_CONVERSION,
+                "HEAD",
+                "--",
+                "--no-ext-diff",
+            ],
         ),
         (&["log", "-1", "HEAD"], &["log", "-1", "HEAD"]),
         (&["-C", "status", "ls-files"], &["-C", "status", "ls-files"]),
+        (&["-c", "a.b=c"], &["-c", "a.b=c"]),
     ];
     for (args, expected) in cases {
-        assert_eq!(with_submodule_pointers_only(args), expected, "{args:?}");
+        assert_eq!(with_required_options(args), expected, "{args:?}");
     }
 }
 

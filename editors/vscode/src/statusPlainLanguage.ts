@@ -20,8 +20,8 @@ export type RepairQueueState = string;
  * workspace/setup context. It leads whenever it carries something the user
  * must see: a saved queue (repairable, no-action, or any fail-closed reason
  * such as malformed, stale, wrong root or unsafe content) or a setup blocker.
- * Only an absent queue with no setup blocker - the normal first run - moves
- * the cockpit to a labelled details section after the user-facing summary.
+ * An absent queue with no setup blocker, the normal first run, shows
+ * `missingRepairQueueLeadLine` instead.
  */
 export function repairCockpitLeadsStatus(queueState: RepairQueueState, setupBlocked: boolean): boolean {
   if (setupBlocked) {
@@ -29,9 +29,6 @@ export function repairCockpitLeadsStatus(queueState: RepairQueueState, setupBloc
   }
   return queueState !== 'missing' && queueState !== 'noWorkspace';
 }
-
-/** Header that labels the demoted cockpit block. */
-export const REPAIR_COCKPIT_DETAILS_HEADER = 'Details - editor repair cockpit (no saved gap report yet):';
 
 /**
  * The single plain line that replaces the cockpit at the top of Show Status
