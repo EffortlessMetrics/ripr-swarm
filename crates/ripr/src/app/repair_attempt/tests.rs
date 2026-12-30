@@ -337,6 +337,137 @@ fn gap_binding_validation_refuses_malformed_base_and_commit() -> Result<(), Stri
     Ok(())
 }
 
+/// #22429: gap-bound receipt and verify paths thread manifest focus into
+/// check-findings validation so unrelated duplicate canonical gap ids do not
+/// refuse retention or verify binding.
+#[test]
+fn gap_bound_check_findings_paths_allow_unrelated_duplicate_gap_ids() -> Result<(), String> {
+    use crate::agent::artifact::{
+        RETAINED_BEFORE_SUBJECT, recompute_content_commitment, validate_check_findings_artifact,
+        validate_issued_check_findings_commitment, validate_verify_snapshot,
+    };
+    use crate::app::gap_bound_repair::GAP_BOUND_BEFORE_SNAPSHOT_ROLE;
+    use crate::app::repair_attempt::{
+        BeforeArtifactSource, BeforeRepairAttemptIdentity, BeginRepairAttemptOptions,
+        begin_gap_bound_repair_attempt_with_identity,
+    };
+
+    let root = test_repo_root("gap-bound-dup-gap-ids")?;
+    std::fs::create_dir_all(root.join("test"))
+        .map_err(|error| format!("create test dir failed: {error}"))?;
+    let test_file = root.join("test/pricing.test.ts");
+    std::fs::write(&test_file, "// gap-bound test surface\n")
+        .map_err(|error| format!("write {} failed: {error}", test_file.display()))?;
+    run_git(&root, &["add", "test/pricing.test.ts"])?;
+    run_git(
+        &root,
+        &[
+            "commit",
+            "--no-gpg-sign",
+            "-m",
+            "add typescript test surface",
+        ],
+    )?;
+
+    let head = crate::agent::artifact::current_git_head(&root)?;
+    let producer = env!("CARGO_PKG_VERSION");
+    let duplicate_unrelated = "gap:python:shop/core.py:share:return_value:return_value:none";
+    let raw = crate::agent::artifact::seal_test_check_findings_document(
+        &root,
+        producer,
+        &head,
+        serde_json::json!([
+            {"id": "focus", "canonical_gap_id": TS_GAP, "classification": "weakly_exposed",
+             "probe": {"file": "src/a.ts", "line": 1}, "missing_discriminators": [{"value": "x"}]},
+            {"id": "a", "canonical_gap_id": duplicate_unrelated, "classification": "weakly_exposed",
+             "probe": {"file": "shop/core.py", "line": 1}, "missing_discriminators": [{"value": "y"}]},
+            {"id": "b", "canonical_gap_id": duplicate_unrelated, "classification": "weakly_exposed",
+             "probe": {"file": "shop/core.py", "line": 2}, "missing_discriminators": [{"value": "z"}]}
+        ]),
+    )?;
+    let content_sha256 = recompute_content_commitment(&raw)?;
+
+    let workflow = root.join("target/ripr/workflow");
+    std::fs::create_dir_all(&workflow)
+        .map_err(|error| format!("create {} failed: {error}", workflow.display()))?;
+    let before = workflow.join("before-dup-gaps.json");
+    std::fs::write(&before, raw.as_bytes())
+        .map_err(|error| format!("write {} failed: {error}", before.display()))?;
+    let packet = workflow.join("gap-packet.json");
+    let baseline = workflow.join("baseline.json");
+    let packet_text = typescript_gap_packet("test/pricing.test.ts")?;
+    std::fs::write(&packet, packet_text.as_bytes())
+        .map_err(|error| format!("write {} failed: {error}", packet.display()))?;
+    let policy = edit_cage_policy_from_packet(&packet_text, TS_GAP)?;
+    write_edit_cage_baseline(&root, &baseline, &policy)?;
+
+    let identity = BeforeRepairAttemptIdentity::prepare(&root, TS_GAP)?;
+    let prepared = begin_gap_bound_repair_attempt_with_identity(
+        BeginRepairAttemptOptions {
+            root: &root,
+            root_argument: &root,
+            seam_id: TS_GAP,
+            sources: &[
+                BeforeArtifactSource {
+                    role: "before_check_findings",
+                    path: &before,
+                },
+                BeforeArtifactSource {
+                    role: "agent_packet",
+                    path: &packet,
+                },
+                BeforeArtifactSource {
+                    role: "edit_cage_baseline",
+                    path: &baseline,
+                },
+            ],
+            expected_repository_head: None,
+            next_command_suffix: None,
+            store: None,
+        },
+        &identity,
+        RepairAttemptGapBinding {
+            base: "HEAD~1".to_string(),
+            base_commit: Some(head.clone()),
+        },
+    )?;
+
+    let focus =
+        manifest_focus_gap_id(&prepared.manifest).ok_or("gap-bound manifest lost focus gap id")?;
+    assert_eq!(focus, TS_GAP);
+
+    validate_check_findings_artifact(&root, &raw, "retained after", Some(focus))?;
+    validate_issued_check_findings_commitment(
+        &root,
+        &raw,
+        "retained after",
+        producer,
+        Some(focus),
+    )?;
+    validate_verify_snapshot(&root, &raw, RETAINED_BEFORE_SUBJECT, Some(focus))?;
+
+    let before_artifact =
+        find_manifest_artifact(&prepared.manifest, GAP_BOUND_BEFORE_SNAPSHOT_ROLE)?;
+    validate_verify_binding_from(
+        &root,
+        None,
+        prepared.manifest.repair_attempt_id.as_str(),
+        &before_artifact.path,
+        &content_sha256,
+    )?;
+
+    assert!(validate_check_findings_artifact(&root, &raw, "retained after", None).is_err());
+    assert!(
+        validate_issued_check_findings_commitment(&root, &raw, "retained after", producer, None)
+            .is_err()
+    );
+    assert!(validate_verify_snapshot(&root, &raw, RETAINED_BEFORE_SUBJECT, None).is_err());
+
+    std::fs::remove_dir_all(&root)
+        .map_err(|error| format!("remove {} failed: {error}", root.display()))?;
+    Ok(())
+}
+
 /// #9103: recovery narration for a gap-bound attempt names `--gap-id` and
 /// `--base`, never a `--seam-id` the Rust inventory cannot resolve.
 #[test]

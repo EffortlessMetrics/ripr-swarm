@@ -1061,8 +1061,12 @@ fn check_findings_json_refusal_is_rejected_as_a_verify_artifact() -> Result<(), 
     let error = CoreError::repository_root_unusable("synthetic refusal");
     let document = machine_refusal_document(&input, OutputFormat::CheckFindingsJson, &error)
         .ok_or("check-findings-json must carry a refusal document")??;
-    let verdict =
-        crate::agent::artifact::validate_check_findings_artifact(&input.root, &document, "--from");
+    let verdict = crate::agent::artifact::validate_check_findings_artifact(
+        &input.root,
+        &document,
+        "--from",
+        None,
+    );
     assert!(
         verdict.is_err(),
         "a refusal must not validate as a snapshot"
