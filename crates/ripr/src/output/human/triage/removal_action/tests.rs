@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{removal_only_rows, removal_only_safe_action_line};
 use crate::domain::{ExposureClass, Finding, SourceCurrentness};
 
@@ -13,11 +14,11 @@ fn removed_lines_name_their_static_evidence() {
     let weak = removed(ExposureClass::WeaklyExposed);
     let unclear = removed(ExposureClass::PropagationUnknown);
     let no_path = removed(ExposureClass::NoStaticPath);
-    let line = removal_only_safe_action_line(&[&weak, &unclear, &no_path, &unclear]);
+    let line = removal_only_safe_action_line(&[&weak, &unclear, &no_path, &unclear], "--format");
     assert_eq!(
         line.as_deref(),
         Some(
-            "  Safe next action: the diff removes code, and removed code is never an edit target, so nothing is selected for repair; static evidence on the removed code: 1 partly noticed, 1 no test path, 2 unclear. Rerun with --format human-full for the evidence on each removed line\n"
+            "  Safe next action: the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the removed code: 1 partly noticed, 1 no test path, 2 unclear. Rerun with --format human-full for the evidence on each removed line\n"
         )
     );
 }
@@ -27,15 +28,21 @@ fn a_moved_line_keeps_the_earlier_wording() {
     let weak = removed(ExposureClass::WeaklyExposed);
     let mut moved = removed(ExposureClass::NoStaticPath);
     moved.source_currentness = SourceCurrentness::MovedOrRenamed;
-    assert_eq!(removal_only_safe_action_line(&[&weak, &moved]), None);
+    assert_eq!(
+        removal_only_safe_action_line(&[&weak, &moved], "--format"),
+        None
+    );
 }
 
 #[test]
 fn unresolved_or_empty_sets_keep_the_earlier_wording() {
     let mut unresolved: Finding = removed(ExposureClass::Exposed);
     unresolved.source_currentness = SourceCurrentness::UnresolvedSubject;
-    assert_eq!(removal_only_safe_action_line(&[&unresolved]), None);
-    assert_eq!(removal_only_safe_action_line(&[]), None);
+    assert_eq!(
+        removal_only_safe_action_line(&[&unresolved], "--format"),
+        None
+    );
+    assert_eq!(removal_only_safe_action_line(&[], "--format"), None);
 }
 
 fn removed_at(line: usize, code: &str, class: ExposureClass) -> Finding {
@@ -57,7 +64,13 @@ fn removed_rows_name_the_code_and_what_tests_show() {
     );
     raise.base_line = Some(15);
     let unclear = removed_at(9, "", ExposureClass::StaticUnknown);
-    let rows = removal_only_rows(std::path::Path::new("."), &[&guard, &raise, &unclear]);
+    let rows = removal_only_rows(
+        std::path::Path::new("."),
+        &[&guard, &raise, &unclear],
+        "--format",
+    );
+    let (rows, all_listed) = rows.map_or((None, false), |(rows, all)| (Some(rows), all));
+    assert!(all_listed, "three rows fit the block");
     assert_eq!(
         rows.as_deref(),
         Some(
@@ -104,10 +117,10 @@ fn removed_row_reach_wording_is_independent_of_finding_reach() {
             let mut finding = removed_at(2, "removed()", class.clone());
             finding.ripr.reach.state = state;
             finding.ripr.reach.summary = summary.to_string();
-            let rows = removal_only_rows(std::path::Path::new("."), &[&finding]);
+            let rows = removal_only_rows(std::path::Path::new("."), &[&finding], "--format");
             assert!(
                 rows.is_some_and(
-                    |rows| rows.ends_with(&format!("`removed()` (kind: unclear): {gloss}\n"))
+                    |(rows, _)| rows.ends_with(&format!("`removed()` (kind: unclear): {gloss}\n"))
                 ),
                 "{class:?}, {summary}"
             );
@@ -123,7 +136,9 @@ fn removed_rows_are_bounded_and_drop_repeats() {
     let mut refs: Vec<&Finding> = findings.iter().collect();
     // The same line, code and class twice is one row.
     refs.extend(findings.first());
-    let rows = removal_only_rows(std::path::Path::new("."), &refs).unwrap_or_default();
+    let (rows, all_listed) =
+        removal_only_rows(std::path::Path::new("."), &refs, "--format").unwrap_or_default();
+    assert!(!all_listed, "two lines are named only as a count");
     assert_eq!(
         rows.matches("`total = 0` (kind: unclear): no test path was found")
             .count(),
@@ -143,7 +158,7 @@ fn rows_are_withheld_from_every_mix_that_is_not_removal_only() {
     let mut unresolved = removed(ExposureClass::Exposed);
     unresolved.source_currentness = SourceCurrentness::UnresolvedSubject;
     let root = std::path::Path::new(".");
-    assert_eq!(removal_only_rows(root, &[&weak, &moved]), None);
-    assert_eq!(removal_only_rows(root, &[&unresolved]), None);
-    assert_eq!(removal_only_rows(root, &[]), None);
+    assert_eq!(removal_only_rows(root, &[&weak, &moved], "--format"), None);
+    assert_eq!(removal_only_rows(root, &[&unresolved], "--format"), None);
+    assert_eq!(removal_only_rows(root, &[], "--format"), None);
 }

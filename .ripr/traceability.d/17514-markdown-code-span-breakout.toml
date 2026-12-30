@@ -1,0 +1,25 @@
+# Registers the repository-text code-span breakout tests (#17514): a backtick
+# in a repository value stays inside one fenced code span in the CI step
+# summary (RIPR-SPEC-0038) and the editor seam hover (RIPR-SPEC-0005).
+[[extend]]
+id = "RIPR-SPEC-0038"
+tests = [
+  "crates/ripr/tests/ci_summary_code_span_breakout.rs::escaped_single_backtick_span_renders_a_link_but_a_longer_fence_does_not",
+  "crates/ripr/tests/ci_summary_code_span_breakout.rs::repository_values_with_backticks_stay_in_one_code_span",
+  "crates/ripr/tests/ci_summary_code_span_breakout.rs::backtick_free_values_render_unchanged",
+  "crates/ripr/tests/ci_summary_code_span_breakout.rs::base_ref_with_backticks_stays_inside_the_regeneration_command",
+  "crates/ripr/src/output/ci_summary/tests.rs::field_values_are_fenced_into_one_inline_code_span",
+]
+code = [
+  "crates/ripr/src/output/ci_summary.rs",
+  "crates/ripr/src/output/ci_summary/jq.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/src/lsp/hover/seam_hover_tests.rs::repository_text_with_backticks_stays_inside_one_hover_code_span",
+]
+code = [
+  "crates/ripr/src/lsp/hover.rs",
+]

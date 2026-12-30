@@ -86,7 +86,7 @@ pub(crate) fn extract_assertions_in(
         // observes the `Err` side. Join rustfmt-wrapped tails through the
         // first depth-0 `;` so the existing statement-start and receiver
         // gates see the whole statement (#7955).
-        let mut fact_offset = offset;
+        let mut origin = StatementOrigin::new(offset);
         if row_tables.starts_statement(offset)
             && row_tables.window_mentions_err_unwrap(offset)
             && let Some((err_facts, extra_lines, leftover)) =
@@ -98,11 +98,11 @@ pub(crate) fn extract_assertions_in(
             }
             match leftover {
                 Some(rest)
-                    if may_start_assertion(&rest)
-                        || starts_discarded_matcher_computation(&rest) =>
+                    if may_start_assertion(&rest.text)
+                        || starts_discarded_matcher_computation(&rest.text) =>
                 {
-                    trimmed = rest;
-                    fact_offset = offset + extra_lines;
+                    trimmed = rest.text;
+                    origin = rest.origin;
                 }
                 _ => continue,
             }
@@ -120,9 +120,9 @@ pub(crate) fn extract_assertions_in(
             // comparison whose receiver is not live code or sits in a closure.
             let mut expect_comparison = false;
             if has_expect_receiver_macro(&without_whitespace(&trimmed)) {
-                trimmed = row_tables.without_dead_prefix(body, &trimmed, fact_offset);
+                trimmed = row_tables.without_dead_prefix(body, &trimmed, &origin);
                 if crate::analysis::syntax::ra::is_expect_test_comparison_line(&trimmed) {
-                    if !row_tables.admits_expect_receiver(body, &trimmed, fact_offset) {
+                    if !row_tables.admits_expect_receiver(body, &trimmed, &origin) {
                         continue;
                     }
                     expect_comparison = true;
@@ -159,11 +159,11 @@ pub(crate) fn extract_assertions_in(
             let classification = without_unfilled_expected(
                 classification,
                 &trimmed,
-                &scope.on_line(body, fact_offset + preceding_lines, &trimmed),
+                &scope.on_line(body, origin.first_row + preceding_lines, &trimmed),
             );
             let observed_tokens = extract_identifier_tokens(&trimmed);
             out.push(OracleFact {
-                line: start_line + fact_offset + preceding_lines,
+                line: start_line + origin.first_row + preceding_lines,
                 text: trimmed,
                 kind: classification.kind,
                 strength: classification.strength,
@@ -412,7 +412,7 @@ fn parse_guarded_result_match(rest: &str) -> Option<GuardedMatchShape> {
     let path = scrutinee[..open].trim();
     let path_is_plain = !path.is_empty()
         && path.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == ':'
+            crate::analysis::is_name_letter(character) || character == '_' || character == ':'
         })
         && !path.contains('!')
         && path.split("::").all(|segment| !segment.is_empty());
@@ -535,7 +535,7 @@ fn top_level_comma(text: &str, from: usize) -> Option<usize> {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// The closing paren of the call opening at `open` is the scrutinee's final
@@ -723,16 +723,15 @@ fn guarded_match_oracle_fact(shape: &GuardedMatchShape, line: usize) -> Option<O
                 .join(" | "),
             OracleStrength::Strong,
         )
-    } else if let Some(pin) = downcast_pin {
-        (
-            truncate_chars(&pin, PIN_TEXT_MAX_CHARS),
-            OracleStrength::Medium,
-        )
     } else {
         // Wildcard arms, opaque predicates, and message-only diagnostics
         // stay unrecognized: exactness is never inferred from names or
         // payload text (#3709 fail-closed).
-        return None;
+        let pin = downcast_pin?;
+        (
+            truncate_chars(&pin, PIN_TEXT_MAX_CHARS),
+            OracleStrength::Medium,
+        )
     };
     Some(guarded_match_fact(shape, line, pin_text, strength))
 }
@@ -838,7 +837,7 @@ fn asserted_err_arm_pin(shape: &GuardedMatchShape) -> Option<String> {
     let head: String = pattern
         .chars()
         .take_while(|character| {
-            character.is_ascii_alphanumeric() || *character == '_' || *character == ':'
+            crate::analysis::is_name_letter(character) || *character == '_' || *character == ':'
         })
         .collect();
     let alternation_or_guard = pattern.contains('|') || split_pattern_guard(&pattern).1.is_some();
@@ -1024,11 +1023,10 @@ fn err_arm_binding_identifier(pattern_proper: &str) -> Option<&str> {
     }
     let is_binding = candidate
         .chars()
-        .all(|character| character.is_ascii_alphanumeric() || character == '_')
-        && candidate
-            .chars()
-            .next()
-            .is_some_and(|character| character.is_ascii_lowercase() || character == '_');
+        .all(|character| crate::analysis::is_name_letter(character) || character == '_')
+        && candidate.chars().next().is_some_and(|character| {
+            crate::analysis::starts_value_name(character) || character == '_'
+        });
     is_binding.then_some(candidate)
 }
 
@@ -1070,13 +1068,17 @@ fn guard_equality_variant_pin(guard: &str, binding: Option<&str>) -> Option<Stri
                 let rhs_token: String = rhs_rest
                     .chars()
                     .take_while(|character| {
-                        character.is_ascii_alphanumeric() || *character == '_' || *character == ':'
+                        crate::analysis::is_name_letter(character)
+                            || *character == '_'
+                            || *character == ':'
                     })
                     .collect();
                 let lhs_token: String = lhs
                     .chars()
                     .take_while(|character| {
-                        character.is_ascii_alphanumeric() || *character == '_' || *character == ':'
+                        crate::analysis::is_name_letter(character)
+                            || *character == '_'
+                            || *character == ':'
                     })
                     .collect();
                 // The variant path on the right, binding-rooted operand on
@@ -1107,7 +1109,7 @@ fn operand_rooted_at(operand: &str, binding: &str) -> bool {
     };
     rest.chars()
         .next()
-        .is_none_or(|character| !(character.is_ascii_alphanumeric() || character == '_'))
+        .is_none_or(|character| !(crate::analysis::is_name_letter(character) || character == '_'))
 }
 
 /// A plain path token whose final segment names an enum variant
@@ -1116,7 +1118,7 @@ fn is_variant_path(token: &str) -> bool {
     !token.is_empty()
         && token.contains("::")
         && token.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == ':'
+            crate::analysis::is_name_letter(character) || character == '_' || character == ':'
         })
         && token.split("::").all(|segment| !segment.is_empty())
         && token.rsplit("::").next().is_some_and(|segment| {
@@ -1435,7 +1437,7 @@ fn depth_zero_if_parts(statement: &str) -> Option<IfParts<'_>> {
     if rest
         .chars()
         .next()
-        .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_')
+        .is_some_and(|character| crate::analysis::is_name_letter(character) || character == '_')
     {
         return None;
     }
@@ -1459,9 +1461,9 @@ fn depth_zero_if_parts(statement: &str) -> Option<IfParts<'_>> {
     let block = balanced_block(after)?;
     let after_block = after[block.len() + 2..].trim_start();
     let else_tail = after_block.strip_prefix("else").filter(|tail| {
-        tail.chars()
-            .next()
-            .is_none_or(|character| !(character.is_ascii_alphanumeric() || character == '_'))
+        tail.chars().next().is_none_or(|character| {
+            !(crate::analysis::is_name_letter(character) || character == '_')
+        })
     });
     Some(IfParts {
         condition,
@@ -1509,10 +1511,9 @@ fn if_blocks_terminate(block: &str, else_tail: Option<&str>) -> bool {
     };
     let tail = tail.trim_start();
     if let Some(chained) = tail.strip_prefix("if")
-        && chained
-            .chars()
-            .next()
-            .is_none_or(|character| !(character.is_ascii_alphanumeric() || character == '_'))
+        && chained.chars().next().is_none_or(|character| {
+            !(crate::analysis::is_name_letter(character) || character == '_')
+        })
     {
         // `else if` chain: the chained form must itself terminate under the
         // same grammar (its own condition must pin and its own branches
@@ -1596,7 +1597,9 @@ fn condition_pins_changed_error(condition: &str) -> bool {
                 let token: String = rhs
                     .chars()
                     .take_while(|character| {
-                        character.is_ascii_alphanumeric() || *character == '_' || *character == ':'
+                        crate::analysis::is_name_letter(character)
+                            || *character == '_'
+                            || *character == ':'
                     })
                     .collect();
                 if is_variant_path(&token) {
@@ -1709,11 +1712,10 @@ fn let_binding_name(head: &str) -> Option<String> {
         && name != "_"
         && name
             .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
-        && name
-            .chars()
-            .next()
-            .is_some_and(|character| character.is_ascii_lowercase() || character == '_');
+            .all(|character| crate::analysis::is_name_letter(character) || character == '_')
+        && name.chars().next().is_some_and(|character| {
+            crate::analysis::starts_value_name(character) || character == '_'
+        });
     is_name.then(|| name.to_string())
 }
 
@@ -2392,7 +2394,7 @@ fn collect_multiline_assertion<'a, I>(statement: &mut String, lines: &mut std::i
 where
     I: Iterator<Item = (usize, &'a str)>,
 {
-    while delimiter_depth(statement) > 0 {
+    while masked_group_depth(&mask_comments_and_strings(statement)) > 0 {
         let Some((_, next_line)) = lines.peek() else {
             return;
         };
@@ -2411,7 +2413,7 @@ where
     I: Iterator<Item = (usize, &'a str)> + Clone,
 {
     let compact = without_whitespace(statement);
-    if !has_expect_receiver_macro(&compact) || has_expect_comparison_method(&compact) {
+    if !has_expect_receiver_macro(&compact) || has_expect_comparison_method(statement) {
         return;
     }
     let mut candidate = statement.clone();
@@ -2470,60 +2472,6 @@ where
     *statement = candidate;
     *lines = lookahead;
     true
-}
-
-fn delimiter_depth(text: &str) -> i32 {
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut in_line_comment = false;
-    let mut in_block_comment = false;
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_line_comment {
-            if ch == '\n' {
-                in_line_comment = false;
-            }
-            continue;
-        }
-        if in_block_comment {
-            if ch == '*'
-                && let Some('/') = chars.peek().copied()
-            {
-                let _ = chars.next();
-                in_block_comment = false;
-            }
-            continue;
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '/' => match chars.peek().copied() {
-                Some('/') => {
-                    let _ = chars.next();
-                    in_line_comment = true;
-                }
-                Some('*') => {
-                    let _ = chars.next();
-                    in_block_comment = true;
-                }
-                _ => {}
-            },
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    depth
 }
 
 /// Scan a test body for `let <var> = <expr>.unwrap_err()` and
@@ -2619,7 +2567,7 @@ fn non_placeholder_bound_names(masked: &str) -> std::collections::BTreeSet<Strin
 }
 
 fn is_ident_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_'
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 /// Identifiers a pattern binds: `Some(expected)`, `Foo { expected }`, `(a, b)`,
@@ -2630,7 +2578,7 @@ fn pattern_binding_names(pattern: &str) -> std::collections::BTreeSet<String> {
     let mut names = std::collections::BTreeSet::new();
     let mut i = 0;
     while i < chars.len() {
-        if !(chars[i].is_ascii_alphabetic() || chars[i] == '_') {
+        if !(chars[i].is_alphabetic() || chars[i] == '_') {
             i += 1;
             continue;
         }
@@ -2887,8 +2835,9 @@ fn find_top_level_eq(text: &str) -> Option<usize> {
             '<' => {
                 let opens = next != Some('=')
                     && next != Some('<')
-                    && prev
-                        .is_some_and(|p| p.is_alphanumeric() || p == '_' || p == ':' || p == '>');
+                    && prev.is_some_and(|p| {
+                        crate::analysis::is_name_letter(p) || p == '_' || p == ':' || p == '>'
+                    });
                 if opens {
                     angle += 1;
                 }
@@ -2912,7 +2861,7 @@ fn let_binding_parts(line: &str) -> Option<(&str, &str)> {
         .unwrap_or(rest);
     let ident_end = rest
         .char_indices()
-        .find(|(_, ch)| !ch.is_ascii_alphanumeric() && *ch != '_')
+        .find(|(_, ch)| !crate::analysis::is_name_letter(ch) && *ch != '_')
         .map(|(i, _)| i)
         .unwrap_or(rest.len());
     if ident_end == 0 {
@@ -2950,7 +2899,7 @@ fn let_binding_substring(stmt: &str) -> Option<&str> {
             || !stmt[..idx]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         if prev_ok {
             return Some(stmt[idx..].trim_start());
         }
@@ -2968,7 +2917,7 @@ fn extract_unwrap_err_binding(line: &str) -> Option<String> {
     // Grab the identifier (variable name)
     let ident_end = rest
         .char_indices()
-        .find(|(_, ch)| !ch.is_ascii_alphanumeric() && *ch != '_')
+        .find(|(_, ch)| !crate::analysis::is_name_letter(ch) && *ch != '_')
         .map(|(i, _)| i)
         .unwrap_or(rest.len());
     if ident_end == 0 {
@@ -3006,6 +2955,57 @@ fn extract_unwrap_err_binding(line: &str) -> Option<String> {
 /// later observer.
 const UNWRAP_ERR_JOIN_LIMIT: usize = 16;
 
+/// The last row of a joined error-observer scan can contain several
+/// surviving statements separated by discarded ones. Map each copied part
+/// back to its own original endpoint, even when another part follows it.
+#[derive(Default)]
+struct ProjectedRow {
+    text: String,
+    parts: Vec<(std::ops::Range<usize>, usize)>,
+}
+
+impl ProjectedRow {
+    fn push(&mut self, statement: &str, bytes_after: usize) {
+        if !self.parts.is_empty() {
+            self.text.push(' ');
+        }
+        let start = self.text.len();
+        let last_line = statement.rsplit('\n').next().unwrap_or(statement);
+        self.text.push_str(last_line);
+        self.parts.push((start..self.text.len(), bytes_after));
+    }
+
+    fn source_column(&self, source: &str, text: &str, column: usize) -> Option<usize> {
+        let projected = self.text.strip_suffix(text)?.len() + column;
+        let (part, bytes_after) = self
+            .parts
+            .iter()
+            .find(|(part, _)| part.contains(&projected))?;
+        let end = source.len().checked_sub(*bytes_after)?;
+        let prefix = source.get(..end)?.strip_suffix(&self.text[part.clone()])?;
+        Some(prefix.len() + (projected - part.start))
+    }
+}
+
+struct StatementOrigin {
+    first_row: usize,
+    projected_row: Option<(usize, ProjectedRow)>,
+}
+
+impl StatementOrigin {
+    fn new(first_row: usize) -> Self {
+        Self {
+            first_row,
+            projected_row: None,
+        }
+    }
+}
+
+struct RemainingStatement {
+    text: String,
+    origin: StatementOrigin,
+}
+
 /// Uncompared `unwrap_err` / `expect_err` statements that begin on body
 /// line `offset`, including rustfmt-wrapped tails and same-row siblings.
 /// Extra lines are continuations of those statements, not later rows.
@@ -3017,13 +3017,13 @@ fn uncompared_unwrap_err_facts_opening_on_line(
     body: &str,
     offset: usize,
     start_line: usize,
-) -> Option<(Vec<OracleFact>, usize, Option<String>)> {
+) -> Option<(Vec<OracleFact>, usize, Option<RemainingStatement>)> {
     let (first, extra_lines, first_suffix) = take_semicolon_terminated_statement(body, offset)?;
     let suffix_line = offset.saturating_add(extra_lines);
-    let mut statements = vec![(first, offset)];
+    let mut statements = vec![(first, offset, first_suffix.len())];
     let mut suffix = first_suffix;
     while let Some((next, rest)) = first_statement_in_text(&suffix) {
-        statements.push((next, suffix_line));
+        statements.push((next, suffix_line, rest.len()));
         suffix = rest;
     }
     let later = body
@@ -3033,11 +3033,12 @@ fn uncompared_unwrap_err_facts_opening_on_line(
         .join("\n");
     let mut facts = Vec::new();
     let mut leftover_parts = Vec::new();
-    for (index, (statement, line)) in statements.iter().enumerate() {
+    let mut first_row = suffix_line;
+    for (index, (statement, line, bytes_after)) in statements.iter().enumerate() {
         let rest = {
             let following = statements[(index + 1)..]
                 .iter()
-                .map(|(text, _)| text.as_str())
+                .map(|(text, _, _)| text.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
             let mut parts = Vec::new();
@@ -3063,21 +3064,37 @@ fn uncompared_unwrap_err_facts_opening_on_line(
                 ok_value_observed: None,
             });
         } else {
-            leftover_parts.push(statement.trim().to_string());
+            if leftover_parts.is_empty() {
+                first_row = *line;
+            }
+            leftover_parts.push((statement.trim(), *bytes_after));
         }
     }
     let trailing = suffix.trim();
     if !trailing.is_empty() {
-        leftover_parts.push(trailing.to_string());
+        leftover_parts.push((trailing, 0));
     }
     if facts.is_empty() {
         None
     } else {
-        let leftover = if leftover_parts.is_empty() {
-            None
-        } else {
-            Some(leftover_parts.join(" "))
-        };
+        let leftover = (!leftover_parts.is_empty()).then(|| {
+            let mut row = ProjectedRow::default();
+            let mut text = String::new();
+            for (part, bytes_after) in leftover_parts {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(part);
+                row.push(part, bytes_after);
+            }
+            RemainingStatement {
+                text,
+                origin: StatementOrigin {
+                    first_row,
+                    projected_row: Some((suffix_line, row)),
+                },
+            }
+        });
         Some((facts, extra_lines, leftover))
     }
 }
@@ -3301,16 +3318,30 @@ impl RowTables {
     }
 
     /// The body byte where column `column` of the trimmed statement row `text`
-    /// sits, when `text` is the trailing part of body row `row`.
-    fn body_byte(&self, body: &str, row: usize, text: &str, column: usize) -> Option<usize> {
+    /// sits, when `text` ends at its recorded source boundary.
+    fn body_byte(
+        &self,
+        body: &str,
+        origin: &StatementOrigin,
+        relative_row: usize,
+        text: &str,
+        column: usize,
+    ) -> Option<usize> {
+        let row = origin.first_row + relative_row;
         let start = *self.row_starts.get(row)?;
         let end = body[start..].find('\n').map_or(body.len(), |at| start + at);
         let row_text = body[start..end].trim_end();
         let text = text.trim_end();
-        if !row_text.ends_with(text) || column >= text.len() {
+        if column >= text.len() {
             return None;
         }
-        Some(start + row_text.len() - text.len() + column)
+        let source_column = match &origin.projected_row {
+            Some((last_row, projection)) if row == *last_row => {
+                projection.source_column(row_text, text, column)?
+            }
+            _ => row_text.strip_suffix(text)?.len() + column,
+        };
+        Some(start + source_column)
     }
 
     /// Whether body byte `at` is code: the whole-body mask kept it.
@@ -3324,9 +3355,9 @@ impl RowTables {
     /// of that first row that a block comment or string opened on an earlier
     /// row still covers: `*/ expect![..].assert_eq(..)` reads from `expect`, and
     /// a comparison before `// */ code` drops out (#7878).
-    fn without_dead_prefix(&self, body: &str, statement: &str, first_row: usize) -> String {
+    fn without_dead_prefix(&self, body: &str, statement: &str, origin: &StatementOrigin) -> String {
         let (head, tail) = statement.split_once('\n').unwrap_or((statement, ""));
-        let Some(start) = self.body_byte(body, first_row, head, 0) else {
+        let Some(start) = self.body_byte(body, origin, 0, head, 0) else {
             return statement.to_string();
         };
         if head.is_empty() || self.is_live_byte(body, start) {
@@ -3349,7 +3380,12 @@ impl RowTables {
     /// body row `first_row`) has a receiver that is live code outside any
     /// closure, including a closure body opened on an earlier row (#7878).
     /// A receiver that cannot be placed in the body is refused.
-    fn admits_expect_receiver(&self, body: &str, statement: &str, first_row: usize) -> bool {
+    fn admits_expect_receiver(
+        &self,
+        body: &str,
+        statement: &str,
+        origin: &StatementOrigin,
+    ) -> bool {
         crate::analysis::syntax::ra::expect_test_comparison_receiver_offsets(statement)
             .into_iter()
             .any(|offset| {
@@ -3360,7 +3396,8 @@ impl RowTables {
                     .map_or(statement.len(), |at| row_start + at);
                 let Some(at) = self.body_byte(
                     body,
-                    first_row + row,
+                    origin,
+                    row,
                     &statement[row_start..row_end],
                     offset - row_start,
                 ) else {
@@ -3489,9 +3526,9 @@ fn is_call_path(callee: &str) -> bool {
             || (index >= 1
                 && bytes[index - 1] == b'r'
                 && (index == 1 || !is_ident_byte(bytes[index - 2]))
-                && bytes
-                    .get(index + 1)
-                    .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'_'))
+                && bytes.get(index + 1).is_some_and(|next| {
+                    (next.is_ascii_alphabetic() || !next.is_ascii()) || *next == b'_'
+                }))
     });
     // Outside a `::<..>` turbofish, a path has no spaces, commas, angle
     // brackets or `..`: `(a < check(x))`, `(return check(x))`,
@@ -3811,7 +3848,8 @@ fn has_expect_receiver_macro(compact: &str) -> bool {
     compact.contains("expect![") || compact.contains("expect_file![")
 }
 
-fn has_expect_comparison_method(compact: &str) -> bool {
+fn has_expect_comparison_method(statement: &str) -> bool {
+    let compact = without_whitespace(&mask_comments_and_strings(statement));
     EXPECT_COMPARISON_METHODS
         .iter()
         .any(|method| compact.contains(method))
@@ -3822,7 +3860,7 @@ fn may_start_assertion(line: &str) -> bool {
     // classifier checks the complete joined statement and its receiver.
     let compact = without_whitespace(line);
     let expect_comparison_start =
-        has_expect_receiver_macro(&compact) && has_expect_comparison_method(&compact);
+        has_expect_receiver_macro(&compact) && has_expect_comparison_method(line);
     expect_comparison_start || is_assertion_line(line)
 }
 

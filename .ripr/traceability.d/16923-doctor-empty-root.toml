@@ -1,0 +1,3 @@
+[[extend]]
+id = "RIPR-SPEC-0007"
+tests = ["crates/ripr/tests/doctor_json_schema.rs::explicit_empty_root_requires_a_failed_root_directory_check"]

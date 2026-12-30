@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0095"
+fixtures = ["fixtures/typescript_import_named_require"]
+tests = ["crates/ripr/src/analysis/language/typescript/tests.rs::extract_imports_terminates_on_es_import_binding_require"]
+outputs = ["fixtures/typescript_import_named_require/expected/check.json"]

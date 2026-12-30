@@ -68,6 +68,7 @@ mod rust_repair_trust;
 mod sarif;
 mod scale_cliff;
 mod seam_inventory_scaling;
+mod semantic_inventory;
 mod slow_tests;
 mod source_promotion;
 mod spec_maintenance;
@@ -127,15 +128,18 @@ pub(crate) use dogfood::dogfood;
 pub(crate) use dx_scoreboard::dx_scoreboard;
 pub(crate) use eval_sweep::eval_sweep;
 pub(crate) use first_pr::first_pr;
-pub(crate) use fixtures::{ANNOTATION_GOLDEN_SURFACES, HUMAN_GOLDEN_SURFACES};
+pub(crate) use fixtures::{
+    ANNOTATION_GOLDEN_SURFACES, BLESS_LOG_DIR, HUMAN_GOLDEN_SURFACES, bless_record_fixture,
+    is_bless_record_path,
+};
 #[cfg(test)]
 pub(crate) use fixtures::{
     FIXTURE_BINARY_ISOLATE_ENV, GoldenDriftEntry, GoldenDriftProvenance, GoldenDriftSemantics,
     first_line_difference, fixture_cache_dir, fixture_contract_violations,
     golden_assistant_loop_health_contract_violations_at, golden_drift_semantics, golden_drift_type,
-    goldens_check_failure_message, json_string_values_for_key, next_pending_heading,
-    normalize_golden_text, parse_reason, ripr_perl_fixture_binary, run_fixture,
-    run_fixture_outputs, validate_bless_reason, variant_test,
+    goldens_check_failure_message, json_string_values_for_key, normalize_golden_text, parse_reason,
+    ripr_perl_fixture_binary, run_fixture, run_fixture_outputs, validate_bless_reason,
+    variant_test,
 };
 pub(crate) use fixtures::{
     FixtureCheckFormat, PrecommitGoldens, fixture_dirs, fixtures, fixtures_with_args, golden_drift,
@@ -152,7 +156,9 @@ pub(crate) use issue_lifecycle::{
     issue_lifecycle_scorecard_markdown, issue_lifecycle_scorecard_report,
 };
 pub(crate) use lsp::lsp_cockpit_report;
-pub(crate) use lsp_performance::lsp_performance_report;
+pub(crate) use lsp_performance::{
+    SCHEMA_VERSION as LSP_PERFORMANCE_SCHEMA, lsp_performance_report,
+};
 pub(crate) use merge_queue::merge_queue;
 pub(crate) use metrics::metrics_report;
 pub(crate) use module_health::module_health;

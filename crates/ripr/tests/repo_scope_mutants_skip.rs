@@ -708,12 +708,12 @@ fn read_json(path: &std::path::Path) -> Result<Value, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Seam ids whose owner is `src/lib.rs::{base}#L<line>`, keyed by owner.
+/// Seam ids whose owner is `src/lib.rs::{base}#<n>`, keyed by owner.
 fn suffixed_owner_ids(
     document: &Value,
     base: &str,
 ) -> Result<std::collections::BTreeMap<String, BTreeSet<String>>, String> {
-    let prefix = format!("src/lib.rs::{base}#L");
+    let prefix = format!("src/lib.rs::{base}#");
     let mut by_owner = std::collections::BTreeMap::<String, BTreeSet<String>>::new();
     for seam in seams(document)? {
         if let (Some(owner), Some(id)) = (seam["owner"].as_str(), seam["seam_id"].as_str())
@@ -728,11 +728,11 @@ fn suffixed_owner_ids(
     Ok(by_owner)
 }
 
-/// #14139 review: cfg-gated same-named owners are told apart by a
-/// `#L<start_line>` owner suffix, and the inserted attribute line moves that
-/// suffix, so neither the old ids nor the old owner key match the withheld
-/// side. The skipped twin's old seams must still never read as removed
-/// (resolved); the comparison excludes every seam of the base key instead.
+/// #14139 review: cfg-gated same-named owners are told apart by an owner
+/// suffix. Since #18075 it is a source-order `#<n>` that the inserted
+/// attribute line no longer moves (it was `#L<start_line>`), but the seam ids
+/// still move. The skipped twin's old seams must still never read as removed
+/// (resolved); the comparison excludes every seam of the base key.
 #[test]
 fn outcome_does_not_resolve_a_cfg_gated_twin_whose_owner_suffix_moved() -> Result<(), String> {
     let source = |attr: &str| {
@@ -759,8 +759,8 @@ fn outcome_does_not_resolve_a_cfg_gated_twin_whose_owner_suffix_moved() -> Resul
     repo.write_lib(source("#[mutants::skip]\n").as_bytes())?;
     let after = repo.snapshot("after.json")?;
     let after_json = read_json(&after)?;
-    // Fixture: only the first twin is withheld, under a moved suffix that
-    // names no owner of the before snapshot.
+    // Fixture: only the first twin is withheld, under the same ordinal
+    // suffix it carried in the before snapshot (#18075).
     let withheld_owners = after_json["owner_opt_outs"]["owners"]
         .as_array()
         .cloned()
@@ -769,11 +769,9 @@ fn outcome_does_not_resolve_a_cfg_gated_twin_whose_owner_suffix_moved() -> Resul
         return Err(format!("fixture: want one withheld owner: {after_json}"));
     };
     let withheld_owner = withheld_owner.as_str().unwrap_or_default().to_owned();
-    if !withheld_owner.starts_with("src/lib.rs::gate#L")
-        || before_gates.contains_key(&withheld_owner)
-    {
+    if withheld_owner != "src/lib.rs::gate#1" || !before_gates.contains_key(&withheld_owner) {
         return Err(format!(
-            "fixture: the withheld twin's suffix must move: before {before_gates:?}, withheld {withheld_owner}"
+            "fixture: the withheld twin keeps its ordinal suffix: before {before_gates:?}, withheld {withheld_owner}"
         ));
     }
     let new_ids = disclosed_ids(&after_json)?;

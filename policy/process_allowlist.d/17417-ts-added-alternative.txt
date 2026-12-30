@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_added_alternative.rs|Command::new|1|typescript-preview|#17417: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove an added searched-array element or appended replace reads exposed only when a related test input activates it; no shell, network, or user-repository mutation.

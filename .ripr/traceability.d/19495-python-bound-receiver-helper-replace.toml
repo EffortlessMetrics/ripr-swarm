@@ -1,0 +1,14 @@
+# Registers the helper-replacement reading (#19495 item 3, a replacement inside a called helper) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_called_helper_that_replaces_the_method_withholds",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::helpers_are_attached_by_bare_call_and_same_class_self_call",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard.rs",
+  "crates/ripr/src/analysis/language/python/owner_method_result.rs",
+]
+fixtures = [
+  "fixtures/python_bound_receiver_helper_replaced_method_no_exposed_credit",
+]

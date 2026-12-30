@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Repo mode withholds module-identity credit the way diff mode does. Two
 //! workspace passes decide when a test's import names another module than the
 //! owner's: same-named free functions in sibling modules (#8759) and a src
@@ -163,4 +164,29 @@ fn capped_source_identity_withholds_short_import_credit() -> Result<(), String> 
         std::fs::remove_file(root.join(omitted)).map_err(|err| err.to_string())?;
     }
     std::fs::remove_dir_all(root).map_err(|err| err.to_string())
+}
+
+/// #20397 review: repo mode attaches no fixture definitions, so the pass
+/// that withholds a module-level route client a fixture may patch never
+/// runs there. Repo mode therefore reads no module-level client.
+#[test]
+fn given_module_level_route_client_when_repo_mode_then_not_exposed() -> Result<(), String> {
+    let files = [
+        (
+            "shop/app.py",
+            "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get(\"/price\")\ndef price():\n    return {\"price\": \"old\"}\n",
+        ),
+        ("shop/__init__.py", ""),
+        (
+            "tests/conftest.py",
+            "import pytest\n\nfrom shop.app import app\n\n\n@pytest.fixture(autouse=True)\ndef swap():\n    app.router.routes.clear()\n",
+        ),
+        (
+            "tests/test_app.py",
+            "from fastapi.testclient import TestClient\n\nfrom shop.app import app\n\nclient = TestClient(app)\n\n\ndef test_price():\n    response = client.get(\"/price\")\n    assert response.json()[\"price\"] == \"old\"\n",
+        ),
+    ];
+    let finding = repo_finding("module-route-client", &files, "shop/app.py", 8)?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
 }

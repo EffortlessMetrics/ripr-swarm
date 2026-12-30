@@ -1,0 +1,12 @@
+diff --git a/src/m.ts b/src/m.ts
+index 12a64fc..471f2b4 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,6 +1,6 @@
+ export function tier(p: number, vip: boolean): string {
+   if (vip) {
+-    return "vip";
++    return "VIP";
+   }
+   return "base" + p;
+ }

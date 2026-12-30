@@ -14,7 +14,8 @@
 //!   close, reported as `below_target`, and never fails the command.
 //! - **regression**: worse than a committed baseline by more than the
 //!   metric's margin. With `--gate` this exits nonzero. Wall-time and memory
-//!   metrics compare only against a baseline from the same runner class.
+//!   metrics compare only against a baseline from the same runner class;
+//!   measured speed also requires matching recorded build compilers.
 //!
 //! Metrics measured elsewhere (the hand-checked verdict corpus, the scripted
 //! first-run journey) arrive through `--ingest <file>` in the
@@ -30,6 +31,7 @@
 //! meets / below / not-measured / failed / uncompared counts.
 //! `pass_with_gaps` does not exit nonzero; only `fail` does.
 
+mod compiler;
 mod input;
 mod measure;
 mod muse_plugin;
@@ -44,6 +46,13 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Other native gate tests use the same package/target/completion identity
+/// checks as the scoreboard's owned Cargo build, without guessing its layout.
+#[cfg(test)]
+pub(super) fn cargo_build_executable(stdout: &str, manifest: &Path) -> Result<PathBuf, String> {
+    compiler::owned_build(stdout, manifest).map(|built| built.path)
+}
 
 pub(crate) const SCHEMA_VERSION: &str = "ripr-dx-scoreboard-v1";
 const CONFIG_SCHEMA_VERSION: &str = "ripr-dx-scoreboards-v1";
@@ -311,6 +320,88 @@ pub(crate) enum SampleOutcome {
     Failed,
 }
 
+/// Whether this object is a dimensioned case contribution. Those records are
+/// generated evidence and carry several tuple fields, so they use one JSON
+/// line per case instead of one line per scalar; legacy undimensioned
+/// contributions keep the established pretty layout byte for byte.
+fn compact_population_contribution(value: &Value) -> bool {
+    value.get("case_id").is_some()
+        && value.get("definition_sha256").is_some()
+        && value.get("numerator").is_some()
+        && value.get("denominator").is_some()
+        && value.get("origin").is_some()
+        && value.get("truth").is_some()
+        && value.get("outcome").is_some()
+        && value.get("abstention_expected").is_some()
+        && value.get("classification_cluster").is_some()
+        && value.get("stop_reasons").is_some()
+}
+
+fn write_scoreboard_json(value: &Value, indent: usize, out: &mut String) -> Result<(), String> {
+    let padding = "  ".repeat(indent);
+    match value {
+        Value::Array(values) if values.is_empty() => out.push_str("[]"),
+        Value::Array(values) => {
+            out.push('[');
+            for (index, item) in values.iter().enumerate() {
+                out.push('\n');
+                out.push_str(&padding);
+                out.push_str("  ");
+                write_scoreboard_json(item, indent + 1, out)?;
+                if index + 1 != values.len() {
+                    out.push(',');
+                }
+            }
+            out.push('\n');
+            out.push_str(&padding);
+            out.push(']');
+        }
+        Value::Object(map) if map.is_empty() => out.push_str("{}"),
+        Value::Object(map) => {
+            if compact_population_contribution(value) {
+                out.push_str(
+                    &serde_json::to_string(value)
+                        .map_err(|err| format!("serialize case population contribution: {err}"))?,
+                );
+                return Ok(());
+            }
+            out.push('{');
+            let len = map.len();
+            for (index, (key, item)) in map.iter().enumerate() {
+                out.push('\n');
+                out.push_str(&padding);
+                out.push_str("  ");
+                out.push_str(
+                    &serde_json::to_string(key)
+                        .map_err(|err| format!("serialize object key: {err}"))?,
+                );
+                out.push_str(": ");
+                write_scoreboard_json(item, indent + 1, out)?;
+                if index + 1 != len {
+                    out.push(',');
+                }
+            }
+            out.push('\n');
+            out.push_str(&padding);
+            out.push('}');
+        }
+        scalar => out.push_str(
+            &serde_json::to_string(scalar)
+                .map_err(|err| format!("serialize scalar scoreboard value: {err}"))?,
+        ),
+    }
+    Ok(())
+}
+
+/// Pretty report JSON, except dimensioned generated population contributions
+/// are one object per line. This keeps corpus evidence reviewable without
+/// multiplying every added metadata field by hundreds or thousands of rows.
+fn scoreboard_json_text(value: &Value) -> Result<String, String> {
+    let mut out = String::new();
+    write_scoreboard_json(value, 0, &mut out)?;
+    Ok(out)
+}
+
 pub(crate) fn dx_scoreboard(args: &[String]) -> Result<(), String> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{USAGE}");
@@ -344,8 +435,7 @@ pub(crate) fn dx_scoreboard(args: &[String]) -> Result<(), String> {
         options.gate,
         options.strict_completeness,
     );
-    let json_text = serde_json::to_string_pretty(&report)
-        .map_err(|err| format!("serialize dx scoreboard: {err}"))?;
+    let json_text = scoreboard_json_text(&report)?;
     crate::write_report("dx-scoreboard.json", &format!("{json_text}\n"))?;
     let markdown = render_markdown(&report);
     crate::write_report("dx-scoreboard.md", &markdown)?;
@@ -2392,6 +2482,9 @@ pub(crate) struct RunContext {
     pub(crate) revision: String,
     pub(crate) analyzer_version: String,
     pub(crate) runner_class: String,
+    /// Recorded by the Cargo build supplying this run's binary. An explicit
+    /// --ripr-bin remains unrecorded.
+    pub(crate) rustc: Option<String>,
     pub(crate) binary: String,
     pub(crate) corpus: Vec<Value>,
 }
@@ -2469,25 +2562,18 @@ pub(crate) fn build_report_with_options(
         .iter()
         .filter(|row| row["baseline"]["regressed"].as_bool() == Some(true))
         .map(|row| {
-            json!({
+            let comparison = &row["baseline"];
+            let mut entry = json!({
                 "metric": row["id"],
-                "baseline": row["baseline"]["value"],
-                // The compared value: the baseline plus the delta over the
-                // repositories both runs measured, not the overall worst,
-                // which may come from a repository new to this run.
-                "current": if !row["baseline"]["current"].is_null() {
-                    row["baseline"]["current"].clone()
-                } else { match (
-                    row["baseline"]["value"].as_f64(),
-                    row["baseline"]["delta"].as_f64(),
-                ) {
-                    (Some(base), Some(delta)) => json!(round(base + delta)),
-                    _ => row["value"].clone(),
-                } },
-                "allowed_worsening": row["baseline"]["allowed_worsening"],
-                "reason": row["baseline"]["reason"],
-                "regressed_repos": row["baseline"]["regressed_repos"],
-            })
+                "reason": comparison["reason"],
+                "regressed_repos": comparison["regressed_repos"],
+            });
+            if comparison["current"].is_number() {
+                entry["baseline"] = comparison["value"].clone();
+                entry["current"] = comparison["current"].clone();
+                entry["allowed_worsening"] = comparison["allowed_worsening"].clone();
+            }
+            entry
         })
         .collect();
     // Metrics the baseline measured that this run could not compare, such as
@@ -2679,6 +2765,7 @@ pub(crate) fn build_report_with_options(
         "revision": context.revision,
         "analyzer_version": context.analyzer_version,
         "runner_class": context.runner_class,
+        "rustc": context.rustc,
         "binary": context.binary,
         "corpus_version": config.corpus_version,
         "corpus": context.corpus,
@@ -2694,6 +2781,7 @@ pub(crate) fn build_report_with_options(
             "counts": gate_counts,
             "baseline_revision": baseline.map(|b| b["revision"].clone()).unwrap_or(Value::Null),
             "baseline_runner_class": baseline.map(|b| b["runner_class"].clone()).unwrap_or(Value::Null),
+            "baseline_rustc": baseline.map(|b| b["rustc"].clone()).unwrap_or(Value::Null),
             "regressions": regressions,
             "failed_instruments": failed,
             "failed_comparisons": comparison_failures,
@@ -2704,7 +2792,7 @@ pub(crate) fn build_report_with_options(
             "review": review,
             "uncompared": uncompared,
         },
-        "claim_boundary": "Numbers hold for the recorded revision, binary, runner class and pinned corpus only. Targets are proposed bars, not product guarantees. Wall-time and memory metrics are compared only against a baseline from the same runner class; peak memory is sampled from /proc every 10 ms on Linux and is a lower bound. Static verdict metrics do not claim runtime mutation outcomes.",
+        "claim_boundary": "Numbers hold for the recorded revision, binary, runner class, build compiler and pinned corpus only. Targets are proposed bars, not product guarantees. Wall-time and memory metrics require the same runner class; measured speed also requires a matching recorded build compiler. Supplied binaries and historical reports without compiler evidence remain uncompared for measured speed. Peak memory is sampled from /proc every 10 ms on Linux and is a lower bound. Static verdict metrics do not claim runtime mutation outcomes.",
     })
 }
 
@@ -2969,9 +3057,9 @@ fn repo_regressions(
             (worsening(def, *before, current) > allowed).then(|| {
                 json!({
                     "repo": repo,
-                    "baseline": round(*before),
-                    "current": round(current),
-                    "allowed_worsening": round(allowed),
+                    "baseline": before,
+                    "current": current,
+                    "allowed_worsening": allowed,
                 })
             })
         })
@@ -3278,12 +3366,16 @@ fn compare_sample_rows(
     let workloads = workloads::pair(def, row, base_row, context, baseline);
     let missing = missing_repos(row, base_row);
     let lost = repo_completion_losses(row, base_row, &workloads);
+    let compiler_issue = (def.board == "speed" && def.source == "measured")
+        .then(|| compiler::comparison_issue(context.rustc.as_deref(), baseline["rustc"].as_str()))
+        .flatten();
     if !lost.is_empty() || (incomplete(row) && !incomplete(base_row)) {
         // Repositories that completed but got worse would otherwise be hidden
         // behind the lost completion; list them too where values compare.
         let mut lost = lost;
-        if !def.runner_dependent
-            || baseline["runner_class"].as_str() == Some(context.runner_class.as_str())
+        if compiler_issue.is_none()
+            && (!def.runner_dependent
+                || baseline["runner_class"].as_str() == Some(context.runner_class.as_str()))
         {
             for regression in repo_regressions(def, row, base_row, &workloads) {
                 if !lost.iter().any(|entry| entry["repo"] == regression["repo"]) {
@@ -3293,11 +3385,9 @@ fn compare_sample_rows(
         }
         return workloads.retain_exclusions(json!({
             "comparable": true,
-            "value": base_row["value"],
             "delta": Value::Null,
-            "allowed_worsening": 0.0,
             "regressed": true,
-            "reason": "a repository stopped completing or regressed; see each repository below",
+            "reason": "a sample did not complete; no aggregate value comparison",
             "regressed_repos": lost,
             "missing_repos": missing,
             "recovered_repos": recovered_repos(row, base_row, &workloads),
@@ -3314,6 +3404,14 @@ fn compare_sample_rows(
                 baseline["runner_class"].as_str().unwrap_or("unknown"),
                 context.runner_class
             ),
+            "missing_repos": missing,
+        }));
+    }
+    if let Some(reason) = compiler_issue {
+        return workloads.retain_exclusions(json!({
+            "comparable": false,
+            "value": base_row["value"],
+            "reason": reason,
             "missing_repos": missing,
         }));
     }
@@ -3347,23 +3445,29 @@ fn compare_sample_rows(
     let by_repo = repo_regressions(def, row, base_row, &workloads);
     // Each repository's own verdict decides a growth-allowance metric: the
     // worst values compared above can come from different repositories.
-    let aggregate_regressed = worsening(def, base, current) > allowed;
-    let regressed = if def.pick_growth_allowance && growth.is_some() {
-        !by_repo.is_empty()
-    } else {
-        aggregate_regressed || !by_repo.is_empty()
-    };
-    workloads.retain_exclusions(json!({
+    let aggregate_regressed =
+        !(def.pick_growth_allowance && growth.is_some()) && worsening(def, base, current) > allowed;
+    let regressed = aggregate_regressed || !by_repo.is_empty();
+    let mut comparison = json!({
         "comparable": true,
-        "value": round(base),
+        "value": base,
         "delta": round(current - base),
-        "allowed_worsening": round(allowed),
+        "allowed_worsening": allowed,
         "regressed": regressed,
         "regressed_repos": by_repo,
         "new_repos": new_repos,
         "missing_repos": missing,
         "recovered_repos": recovered,
-    }))
+    });
+    if aggregate_regressed {
+        comparison["current"] = json!(current);
+        if comparison["delta"] == 0.0 {
+            comparison["delta"] = json!(current - base);
+        }
+    } else if regressed {
+        comparison["reason"] = json!("a repository exceeded its own regression allowance");
+    }
+    workloads.retain_exclusions(comparison)
 }
 
 /// Repositories the baseline measured that this run has no value for. Their
@@ -3461,6 +3565,18 @@ pub(crate) fn partially_measured(metric: &Value) -> bool {
     metric["partial"] == true && metric["value"].as_f64().is_some()
 }
 
+fn repo_regression_message(repo: &Value) -> String {
+    let id = repo["repo"].as_str().unwrap_or("?");
+    if let Some(reason) = repo["reason"].as_str() {
+        format!("{id}: {reason}")
+    } else {
+        format!(
+            "{id}: baseline {} -> current {} (allowed worsening {})",
+            repo["baseline"], repo["current"], repo["allowed_worsening"],
+        )
+    }
+}
+
 fn gate_failure_message(report: &Value) -> String {
     let header = match report["gate"]["failure_kind"].as_str() {
         Some(kind) => format!("dx-scoreboard gate failed ({kind}):"),
@@ -3486,20 +3602,7 @@ fn gate_failure_message(report: &Value) -> String {
             .into_iter()
             .flatten()
         {
-            if let Some(reason) = repo["reason"].as_str() {
-                lines.push(format!(
-                    "    {}: {reason}",
-                    repo["repo"].as_str().unwrap_or("?")
-                ));
-                continue;
-            }
-            lines.push(format!(
-                "    {}: baseline {} -> current {} (allowed worsening {})",
-                repo["repo"].as_str().unwrap_or("?"),
-                repo["baseline"],
-                repo["current"],
-                repo["allowed_worsening"],
-            ));
+            lines.push(format!("    {}", repo_regression_message(repo)));
         }
     }
     for metric in report["gate"]["failed_instruments"]
@@ -3576,10 +3679,11 @@ pub(crate) fn render_markdown(report: &Value) -> String {
         format!(", {partial_count} partially measured")
     };
     out.push_str(&format!(
-        "Revision `{}` · {} · runner `{}`\n\n",
+        "Revision `{}` · {} · runner `{}` · {}\n\n",
         report["revision"].as_str().unwrap_or("unknown"),
         report["analyzer_version"].as_str().unwrap_or("unknown"),
         report["runner_class"].as_str().unwrap_or("unknown"),
+        compiler::description(report["rustc"].as_str()),
     ));
     out.push_str(&format!(
         "**Rollup:** {} meet target{partial_note}, {} below target, {} not measured, {} failed, {} regressed, {} not compared. Gate: `{}`.\n\n",
@@ -3827,9 +3931,41 @@ fn repo_note(baseline: &Value, key: &str, label: &str) -> String {
     }
 }
 
+fn ratio_text(value: &Value) -> String {
+    format!(
+        "{}/{}",
+        value["numerator"].as_u64().unwrap_or_default(),
+        value["denominator"].as_u64().unwrap_or_default()
+    )
+}
+
+fn segment_lines(baseline: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    for dimension in [
+        "origin",
+        "classification_cluster",
+        "stop_reason_cluster",
+        "origin_stop_reason_cluster",
+    ] {
+        let Some(segments) = baseline["segments"][dimension].as_object() else {
+            continue;
+        };
+        for (name, segment) in segments {
+            lines.push(format!(
+                "{dimension} {name}: common {} → {}; added {}; removed {}",
+                ratio_text(&segment["common"]["baseline"]),
+                ratio_text(&segment["common"]["current"]),
+                ratio_text(&segment["added"]),
+                ratio_text(&segment["removed"]),
+            ));
+        }
+    }
+    lines
+}
+
 fn baseline_cell(baseline: &Value) -> String {
     if !baseline["common"].is_null() {
-        return format!(
+        let mut cell = format!(
             "common {} cases: {}/{} → {}/{} {}; added {} ({}/{}), removed {}, changed definitions {}",
             baseline["common"]["cases_total"],
             baseline["common"]["baseline"]["numerator"],
@@ -3837,11 +3973,17 @@ fn baseline_cell(baseline: &Value) -> String {
             baseline["common"]["current"]["numerator"],
             baseline["common"]["current"]["denominator"],
             if baseline["comparable"] != true {
-                baseline["reason"].as_str().unwrap_or("comparison failed")
+                baseline["reason"]
+                    .as_str()
+                    .unwrap_or("comparison failed")
+                    .to_string()
             } else if baseline["regressed"] == true {
-                "**regressed**"
+                format!(
+                    "**regressed** (allowed worsening {})",
+                    baseline["allowed_worsening"]
+                )
             } else {
-                "ok"
+                "ok".to_string()
             },
             baseline["new_cases"].as_array().map_or(0, Vec::len),
             baseline["added"]["numerator"],
@@ -3851,6 +3993,11 @@ fn baseline_cell(baseline: &Value) -> String {
                 .as_array()
                 .map_or(0, Vec::len)
         );
+        for line in segment_lines(baseline) {
+            cell.push_str("<br>");
+            cell.push_str(&line);
+        }
+        return cell;
     }
     if baseline["comparable"].as_bool() == Some(true) {
         let verdict = if baseline["regressed"].as_bool() == Some(true) {
@@ -3863,11 +4010,22 @@ fn baseline_cell(baseline: &Value) -> String {
         let new_note = repo_note(baseline, "new_repos", "not in baseline")
             + &repo_note(baseline, "recovered_repos", "completed again")
             + &workloads::comparison_note(baseline);
-        format!(
-            "{} (Δ {}) {verdict}{new_note}",
-            display_value(&baseline["value"]),
-            display_value(&baseline["delta"])
-        )
+        let base = display_value(&baseline["value"]);
+        let mut summary = if let Some(reason) = baseline["reason"].as_str() {
+            reason.to_owned()
+        } else if baseline["current"].is_number() && base == display_value(&baseline["current"]) {
+            format!(
+                "{} → {} (allowed worsening {}) {verdict}",
+                baseline["value"], baseline["current"], baseline["allowed_worsening"]
+            )
+        } else {
+            format!("{base} (Δ {}) {verdict}", display_value(&baseline["delta"]))
+        };
+        for repo in baseline["regressed_repos"].as_array().into_iter().flatten() {
+            summary.push_str("; ");
+            summary.push_str(&repo_regression_message(repo));
+        }
+        summary + &new_note
     } else {
         baseline["reason"]
             .as_str()
@@ -3930,6 +4088,8 @@ mod eval_guard_tests {
             revision: "rev-now".to_string(),
             analyzer_version: "0.11.0".to_string(),
             runner_class: "linux-x64".to_string(),
+            // Both sides of these completeness controls use the same compiler.
+            rustc: Some("rustc-v1|1.95.0|59807616e1fa2540724bfbac14d7976d7e4a3860|x86_64-unknown-linux-gnu|22.1.2".to_string()),
             binary: "ripr".to_string(),
             corpus: Vec::new(),
         }
@@ -4129,6 +4289,12 @@ mod eval_guard_tests {
                         definition_sha256: "a".repeat(64),
                         numerator: 1,
                         denominator: 1,
+                        origin: None,
+                        truth: None,
+                        outcome: None,
+                        abstention_expected: None,
+                        classification_cluster: None,
+                        stop_reasons: None,
                     }],
                 }),
                 detail: "ok".to_string(),
@@ -4155,6 +4321,12 @@ mod eval_guard_tests {
                         definition_sha256: "b".repeat(64),
                         numerator: 1,
                         denominator: 1,
+                        origin: None,
+                        truth: None,
+                        outcome: None,
+                        abstention_expected: None,
+                        classification_cluster: None,
+                        stop_reasons: None,
                     }],
                 }),
                 detail: "ok".to_string(),

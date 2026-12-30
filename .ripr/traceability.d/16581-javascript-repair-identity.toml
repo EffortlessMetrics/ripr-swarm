@@ -1,0 +1,11 @@
+# JavaScript producer identity survives TypeScript-family repair projection (#16581).
+[[extend]]
+id = "RIPR-SPEC-0088"
+tests = [
+  "crates/ripr/src/output/typescript_packet_projection/tests.rs::gap_record_preserves_typescript_family_language",
+  "crates/ripr/src/output/gap_decision_ledger/tests.rs::check_output_typescript_family_no_action_preserves_language",
+  "crates/ripr/src/output/gap_decision_ledger/tests.rs::check_output_typescript_family_repair_packet_preserves_language",
+  "crates/ripr/src/output/agent_seam_packets_tests.rs::javascript_gap_repair_packet_renders_through_shared_builder",
+  "crates/ripr/src/output/first_pr/tests.rs::javascript_gap_record_is_selected_with_javascript_wording",
+  "crates/ripr/src/output/review_comments/tests.rs::typescript_review_verify_uses_the_confined_package_root",
+]

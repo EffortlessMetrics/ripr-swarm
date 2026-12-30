@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::framework_oracle"))]
 use super::*;
 
 #[test]

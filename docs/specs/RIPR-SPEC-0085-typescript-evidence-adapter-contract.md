@@ -55,24 +55,15 @@ RIPR already ships a TypeScript adapter. It is **not** greenfield and it is
 0008), and it already performs *preview-grade* test discovery, oracle
 extraction (`toBe` / `toEqual` / `toThrow` / `rejects.toThrow`), owner and
 related-test inference, a Bun cross-language bridge, static limits, and
-actionability classification. Today every TypeScript finding is emitted as
-`preview_advisory_only` with `repair_packet_ready: false` — that is, the
-adapter is already fail-closed, but it cannot yet produce an *actionable*
-result.
+actionability classification. A complete native packet can carry
+`repair_packet_ready: true` while its authority remains
+`preview_advisory_only`. Incomplete evidence requires a named limitation.
+RIPR-SPEC-0087 and RIPR-SPEC-0088 govern validation and projection. The
+configured Bun cross-language route has its own advisory limits under
+RIPR-SPEC-0071.
 
-What is missing is not a parser and not a from-scratch analyzer. What is
-missing is a **single contract** that says, for any TypeScript/JavaScript
-test surface a diff touches:
-
-> Produce exactly one of two things — a bounded repair packet that is safe
-> to delegate, or a named limitation that explains precisely why it is not
-> — and never anything in between.
-
-Without that contract, the capability work (runner inference, package-root
-discovery, the limitation taxonomy, the preview→actionable jump) has no
-shared acceptance bar, and each surface is free to invent its own notion of
-"actionable", which is how fake authority leaks in. This spec is the
-umbrella contract the downstream capability PRs each implement a slice of.
+This umbrella contract defines the shared acceptance criteria for runner
+inference, package ownership, limitations and packet readiness.
 It complements, and does not duplicate:
 
 - [RIPR-SPEC-0027](RIPR-SPEC-0027-typescript-preview-static-facts.md) — the
@@ -112,8 +103,8 @@ read-limit disclosure, including refusals after the first aggregate-budget
 failure. Files that still fit the remaining budget remain eligible. Ordinary
 IO failures retain their separate channel.
 
-The existing shared disclosure samples the first eight refused paths in sorted
-order. More than eight refusals add one summary with the true total in
+The existing shared disclosure samples the first eight refused paths, changed
+files first and then in sorted order. More than eight refusals add one summary with the true total in
 `affected_items`; twelve refusals therefore produce eight paths and one
 summary with `affected_items: 12`. The limited outcome remains explicit and
 recovery names the configured read caps. This bounds emitted entries without
@@ -139,7 +130,7 @@ oracle extraction: expect toBe/toEqual/toStrictEqual/toThrow, rejects.toThrow (p
 ownership:         owner + related-test inference (preview)
 cross-language:    Bun bridge states (preview)
 limits:            generic StaticLimitKind buckets
-actionability:     always preview_advisory_only + repair_packet_ready=false
+actionability:     preview_advisory_only, with readiness subject to packet validation
 ```
 
 ### Repair-packet field contract
@@ -183,7 +174,8 @@ A `verify_command` is emitted only when repo evidence supports it
 ```bash
 bun test <file>
 <launch> vitest run <file>
-<launch> jest <file>
+<launch> vp test run <file>
+<launch> jest --coverage=false <file>
 <launch> ava <file>
 <launch> mocha <file>
 node --test <file>
@@ -191,6 +183,61 @@ npm test -- <file>
 pnpm test -- <file>
 yarn test <file>
 ```
+
+For JavaScript suites under a dispatcher or a chained script, a registration
+through `node:test` supports `node --test <file>`. A finding uses the related
+test's registration. Workspace readiness counts the file once when it finds
+a registered test with the same runner evidence. A quoted pattern such as
+`'a|b'` remains an argument to a single runner; an unquoted pipeline or
+command separator prevents the package-script file fallback (#17146).
+
+For a private npm workspace with a package lock, an explicit member can use
+the root Vitest runner for its own changes (#17529). The root must declare
+Vitest and run `vitest` or `vitest run` directly, with no `pretest`, `posttest`
+or `jest` entry. The command is withheld in each of these cases:
+
+- The member depends on `jest`, `@types/jest`, `ts-jest`, `babel-jest`,
+  `vitest`, `mocha`, `@types/mocha` or `ava`, has a lockfile, `packageManager`
+  or `jest` entry, a `test` or `test:*` script, or any script that names a test
+  runner or `--test`. Typings such as `@types/node` are not a runner.
+- Another root script runs tests in a custom way: it names a runner other than
+  plain Vitest, or runs Vitest with anything besides `run`, `watch`, `--run`,
+  `--watch`, `--coverage`, `--ui` or `--reporter <name>`.
+- Another root script re-invokes a `test` or `test:*` script through `npm`,
+  `pnpm` or `yarn` with anything after the script name. Without arguments, the
+  target script is judged on its own.
+- A Vitest, Vite or Jest config file, `vitest.workspace` or `vitest.projects`
+  sits at the root, in the member, or in a directory above the root up to the
+  repository top.
+- The test file may hold a focused test or suite: an `only` member or option,
+  or an option value that cannot be read. Vitest then skips the related test.
+- The related test, or a `beforeEach` or `aroundEach` hook in its file, may skip
+  the test: its callback is not written in place or takes more than `expect`
+  from the test context. The options `skip`, `todo` and `fails` on the related
+  test count too, unless they are `false`.
+
+A runner is a whole script word, such as `jest` or `node_modules/.bin/jest`,
+or a word ending in `-runner`; a file name such as `tsconfig.vitest.json` is
+not one. A `-c` or `--config` flag on another tool does not count.
+The rule accepts literal members and single-level trailing `/*` patterns.
+The related test must be a call to an imported Vitest `it` or `test` at top
+level, outside `describe`, in a `.test` or `.spec` JavaScript or TypeScript
+file that is not under a `cypress` or `dist` directory. A name that Vitest
+excludes by default, such as `vite.config.test.js`, gets no command. The
+command uses the root as its working directory. A test in a sibling package
+keeps its existing route. Known limit: a script that runs tests through a
+wrapper file (`node scripts/unit.js`) is not recognized as a test run. Nor are
+other wrapper CLIs, such as `nx test` or `turbo test`, or runner packages
+outside the lists above.
+
+Jest runs with `--coverage=false` (#17346): a single-file run cannot meet a
+global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after
+every test passes. Jest also reads a positional argument as a regular
+expression, so a path holding any of `()[]{}+*?^$|`, such as
+`pages/[id]/x.test.ts`, is named with
+`<launch> jest --coverage=false --runTestsByPath <file>` (#20657). Those are the
+only runner options a producer emits, and the command validators accept them
+only directly after `jest`, in that order.
 
 A framework binary installed as a devDependency lives in
 `node_modules/.bin`, which is not on `PATH`, so `<launch>` is the resolved
@@ -201,9 +248,25 @@ the package root. Each launcher runs only the installed binary: `npx` without
 `--no-install` and `bunx` fetch a missing package from the registry (npx skips
 its prompt in a non-interactive shell), which would run an unlocked version.
 
+One more option comes from the package itself (#17346). When `scripts.test` is
+one plain `jest` or `vitest` command that names a config (`--config <path>`,
+`--config=<path>` or `-c <path>`), the command passes the same config directly
+after the runner: `<launch> jest --config <path> --coverage=false <file>` or
+`<launch> vitest run --config <path> <file>`. The path must stay inside the
+package and hold only ASCII letters, digits, spaces and `.` `_` `/` `-` `@`
+`+`. A script that names any other path gets no `verify_command`, because the
+command without the flag would load a different config. The command validators
+apply the same path test and accept the flag once, in that place only.
+
 `npm test -- <file>`, `pnpm test -- <file>` and `yarn test <file>` run the
 manifest's `scripts.test`, so they are never emitted when that script is the
 `npm init` placeholder (`echo "Error: no test specified" && exit 1`).
+
+Choose the verification route from package runner evidence. An import in a
+related test cannot establish that the entire file runs directly under Node.
+File startup still evaluates skipped registration calls, which may rely on a
+package script to supply their runner. Retain the package route when test
+extraction is the only evidence for a direct Node command.
 
 An unresolved or ambiguous runner becomes the named limitation
 `typescript_test_runner_unresolved`. No command is ever synthesized from
@@ -223,16 +286,24 @@ t.equal / t.deepEqual              -> exact_value
 
 #### Execution-context (`t.*`) assertion shapes
 
-The bounded node-tap profile (#9187) admits only a named `test` export,
-including `require('tap').test`, destructured `{ test }`, and named ESM
-imports. Namespace/default imports and other tap exports remain assertion
-packages. Jest-style registration chains are not tap registrations.
-An inline callback may supply two-argument `equal` / `strictEqual` evidence
-only when its context is used solely for those calls and completion: a
-synchronous callback needs one final `t.end()`, while an async callback can
-return its lifetime without `end`. Rebinding, matcher replacement, context
-escape, opaque code, early completion, skipped assertion options and other
-methods (including `same`) withhold oracle credit. Existing registration
+The bounded node-tap profile (#9187) admits the named `test` export from
+`require('tap').test`, destructured `{ test }`, and named ESM imports. A
+default or namespace ESM import also registers through a direct `.test(...)`
+call while the runner object is used only for those calls. The bounded
+reader withholds registration when the object is passed elsewhere, its
+method is replaced or its name is shadowed. Multiple registrations also need
+callbacks with bounded uses of their contexts. A subtest can use its parent
+to replace the runner before a later call. Another Tap import can expose
+the same runner. Jest-style registration chains are outside this profile.
+An inline callback may use two-argument `equal` / `strictEqual`, two-argument
+`same`, and `throws` with one inline synchronous arrow or non-generator
+function. Tap's `same` compares recursively with coercion and supplies weak
+relational evidence. Bare `throws` checks only that an error occurred and
+supplies weak broad-error evidence. Its context is used solely for those calls
+and completion: a synchronous callback needs one final `t.end()`, while an
+async callback can return its lifetime without `end`. Rebinding, matcher
+replacement, context escape, opaque code, early completion, skipped assertion
+options and other methods withhold oracle credit. Existing registration
 skip/todo and detached-callback fences still apply. This profile does not
 establish general tap coverage, runtime adequacy, or a support-tier change.
 Tap callbacks without a modeled oracle keep unresolved assertion admission;
@@ -267,8 +338,9 @@ t.equal / t.strictEqual             -> exact_value (strong)      # tape / node:t
 t.notEqual / t.notStrictEqual       -> relational_check (weak)   # tape / node:test
 t.deepEqual                         -> exact_value (strong)      # shared
 t.notDeepEqual                      -> relational_check (weak)   # shared
+t.true / t.false                    -> exact_value (strong) for AVA's own test import, else smoke_only (smoke)  # RIPR-SPEC-0243, other assertion tables
 t.truthy / t.falsy / t.pass / t.fail / t.assert / t.ok / t.notOk -> smoke_only (smoke)
-t.throws / t.throwsAsync / t.notThrows / t.notThrowsAsync -> broad_error (weak)  # except RIPR-SPEC-0243 rule 10 (AVA message object)
+t.throws / t.throwsAsync / t.notThrows / t.notThrowsAsync -> broad_error (weak)  # except RIPR-SPEC-0243 rule 10 (AVA message object, optionally with instanceOf)
 t.regex / t.notRegex / t.like / t.notLike -> relational_check (weak)
 <any other t.method>                -> not an oracle (fail-closed)
 ```
@@ -408,13 +480,14 @@ output: limitation typescript_test_runner_unresolved (NOT a packet, NOT an inven
 
 ## Test Mapping
 
-This is a proposed contract spec; its acceptance is realized incrementally
-by the downstream capability PRs, each of which adds its own fixtures and
-tests under this contract. The current preview behavior the contract
-extends is already covered by the adapter's in-tree tests
-(`crates/ripr/src/analysis/language/typescript/tests.rs`) and the
-TypeScript fixtures under `fixtures/`. No new tests are introduced by this
-spec itself.
+- `crates/ripr/src/output/gap_decision_ledger/tests.rs::check_output_typescript_repair_packet_becomes_agent_packet_gap_record`
+  checks the complete native route.
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::typescript_gap_repair_packet_stays_fail_closed`
+  checks the refusal boundary. The
+  [complete packet fixture](../../fixtures/ts_repair_packet_complete/SPEC.md)
+  records the advisory authority carried through public output.
+- Real downstream attempts and TypeScript route-quality measurements
+  remain separate acceptance conditions.
 
 ## Implementation Mapping
 
@@ -448,6 +521,9 @@ PR 13 reports          TypeScript limitation leaderboard + route-quality slice
 - `typescript_limitation_leaderboard_reports` — `ripr reports ts-limitations`
   can aggregate existing check-output limitation evidence by kind without
   rerunning analysis or promoting TypeScript/JavaScript preview authority.
+  For each limitation, JSON lists up to three samples in ascending order by
+  finding ID, language, file and numeric line. Missing locations sort first
+  within their key. Markdown shows the first sample in that order (#9040).
   A findings-bounded input must disclose incomplete counts and rankings in
   both report formats, retain the supplied findings as its denominator, and
   name `RIPR_CHECK_FINDINGS_BYTES=0` as the full-document recovery route.

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{AGENT_ARTIFACT_SCHEMAS, VERIFICATION_EXECUTION_RESPONSE_SCHEMA_VERSION};
 use std::collections::BTreeSet;
 
@@ -352,14 +353,14 @@ fn swarm_queue_example_matches_live_envelope_contract() -> Result<(), String> {
             ));
         }
     }
-    if !(follow_on.contains("defaults to `python`") || follow_on.contains("defaults to python")) {
+    if !(follow_on.contains("defaults to `all`") && follow_on.contains("no language filter")) {
         return Err(format!(
-            "queue docs must say --language defaults to python: {follow_on}"
+            "queue docs must say --language defaults to all, with no language filter: {follow_on}"
         ));
     }
     if !(follow_on.contains("language_records_total") && follow_on.contains("--language rust")) {
         return Err(format!(
-            "queue docs must say a Rust-only ledger is empty under the python default: {follow_on}"
+            "queue docs must say --language NAME narrows the queue and a non-matching name reports language_records_total 0: {follow_on}"
         ));
     }
     Ok(())
@@ -458,13 +459,20 @@ fn rerun_example_nested_versions_match_live_cache_identity() -> Result<(), Strin
 fn validate_clean_analyzer_example(identity: &str) -> Result<(), String> {
     let invalid =
         || format!("invalid clean-build analyzer identity in rerun example: {identity:?}");
-    let (commit, languages) = identity
+    let (source, languages) = identity
         .strip_prefix(concat!(env!("CARGO_PKG_VERSION"), "+"))
         .and_then(|source| source.split_once("+languages:"))
         .ok_or_else(invalid)?;
+    let (commit, linked) = source
+        .split_once("+linked-languages-v1:")
+        .ok_or_else(invalid)?;
+    if linked.len() != 5 || !linked.bytes().all(|bit| matches!(bit, b'0' | b'1')) {
+        return Err(invalid());
+    }
     if !crate::build_commit_record::is_full_commit_id(commit) {
         return Err(invalid());
     }
+    let languages = languages.strip_suffix("+preview:go").unwrap_or(languages);
     let mut fields = languages.split(',');
     for name in ["rust", "typescript", "python", "perl"] {
         let bit = fields
@@ -486,7 +494,7 @@ fn rerun_example_analyzer_identity_accepts_language_feature_sets() -> Result<(),
     for commit in ["a".repeat(40), "b".repeat(64)] {
         for bits in 0u8..16 {
             let identity = format!(
-                "{}+{commit}+languages:rust={},typescript={},python={},perl={}",
+                "{}+{commit}+linked-languages-v1:11110+languages:rust={},typescript={},python={},perl={}",
                 env!("CARGO_PKG_VERSION"),
                 bits & 1,
                 (bits >> 1) & 1,
@@ -494,6 +502,7 @@ fn rerun_example_analyzer_identity_accepts_language_feature_sets() -> Result<(),
                 (bits >> 3) & 1,
             );
             validate_clean_analyzer_example(&identity)?;
+            validate_clean_analyzer_example(&format!("{identity}+preview:go"))?;
         }
     }
     Ok(())
@@ -502,6 +511,17 @@ fn rerun_example_analyzer_identity_accepts_language_feature_sets() -> Result<(),
 #[test]
 fn rerun_example_analyzer_identity_rejects_malformed_formats() {
     let source = format!("{}+{}", env!("CARGO_PKG_VERSION"), "a".repeat(40));
+    let suffix = "+languages:rust=1,typescript=1,python=1,perl=0";
+    for linked in [
+        "",
+        "+linked-languages-v1:1111",
+        "+linked-languages-v1:11112",
+        "+linked-languages-v1:111100",
+        "+linked-languages-v2:11110",
+    ] {
+        assert!(validate_clean_analyzer_example(&format!("{source}{linked}{suffix}")).is_err());
+    }
+    let source = format!("{source}+linked-languages-v1:11110");
     for suffix in [
         "",
         "+languages:",
@@ -513,10 +533,12 @@ fn rerun_example_analyzer_identity_rejects_malformed_formats() {
         "+languages:rust=1,typescript=1,python=1,perl=0,perl=1",
         "+languages:rust=1,typescript=1,python=1,perl=0,",
         "+languages:rust=1,typescript=1,python=1,perl=0+extra",
+        "+languages:rust=1,typescript=1,python=1,perl=0+preview:Go",
+        "+languages:rust=1,typescript=1,python=1,perl=0+preview:go+preview:go",
     ] {
         assert!(validate_clean_analyzer_example(&format!("{source}{suffix}")).is_err());
     }
-    let suffix = "+languages:rust=1,typescript=1,python=1,perl=0";
+    let suffix = format!("+linked-languages-v1:11110{suffix}");
     for source in [
         "wrong-package-version+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
         format!("{}+abc123", env!("CARGO_PKG_VERSION")),

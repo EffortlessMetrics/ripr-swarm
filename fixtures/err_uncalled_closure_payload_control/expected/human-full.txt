@@ -1,0 +1,58 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/err_uncalled_closure_payload_control/input
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 1 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+NOTE ./src/lib.rs:10
+  id: probe:src_lib.rs:error_path:42f56271
+
+Changed
+  before: PayError::Code(7)
+  after:  PayError::Code(8)
+
+Change type
+  error handling changed
+  family: error_path
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::pay
+  gap id (for scripts): gap:rust:src/lib.rs:pay:error_variant:error_path:payerror_code_8
+
+Static exposure
+  propagation_unknown (note, confidence 0.66)
+
+Evidence
+  - reach yes: Related tests appear to reach pay: large_amounts_are_refused
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation unknown: Propagation is not statically obvious from syntax-first analysis
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  - local flow reaches unknown sink: error value is built in a closure or async block, not returned by the owner; propagation unknown (line 10) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test tests/check.rs:4 large_amounts_are_refused uses strong exact error variant oracle: assert_eq!(pay(2000), Err(PayError::Code(8)));
+  - source assertion argument value 8 at line 5
+  - source enum variant value PayError::Code at line 5
+  - source function argument value amount = 2000 at line 5
+
+Weakness
+  - ripr could not follow the changed value to something a test can check (a return value or side effect)
+  - No exact error variant discriminator was detected
+
+Stop reasons:
+  - ripr could not tell whether the changed value flows to something a test observes (propagation_evidence_unknown)
+    Next: Assert on the value the change flows into (the return value or an observable field), not only on success.
+
+Next step
+  Trace the changed value to its output or effect, and inspect what the related test actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/err_uncalled_closure_payload_control/input --diff <cwd>/fixtures/err_uncalled_closure_payload_control/diff.patch --mode fast probe:src_lib.rs:error_path:42f56271
+  ripr context --root <cwd>/fixtures/err_uncalled_closure_payload_control/input --diff <cwd>/fixtures/err_uncalled_closure_payload_control/diff.patch --mode fast --at probe:src_lib.rs:error_path:42f56271

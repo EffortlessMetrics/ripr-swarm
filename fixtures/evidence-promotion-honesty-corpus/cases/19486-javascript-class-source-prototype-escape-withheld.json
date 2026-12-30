@@ -1,0 +1,23 @@
+{
+  "id": "javascript_class_source_prototype_escape_withheld",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_class_source_prototype_escape_withheld",
+  "vector": "class_method_replaced_through_a_prototype_passed_to_a_helper_in_the_source_must_not_read_exposed",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    }
+  ]
+}

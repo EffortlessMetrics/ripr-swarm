@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::helper_transfer"))]
 use super::*;
 use crate::analysis::classify::helper_transfer::HelperHop;
 use crate::analysis::facts::FunctionSourceRole;

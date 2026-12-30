@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::inventory_progress"))]
 use super::*;
 use std::sync::Mutex;
 

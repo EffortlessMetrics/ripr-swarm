@@ -1,0 +1,10 @@
+# Published repo exposure report schema: producer bytes against the schema (#17458, #17932).
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/tests/repo_exposure_json_schema.rs::the_checker_covers_every_keyword_the_repo_exposure_schema_uses",
+  "crates/ripr/tests/repo_exposure_json_schema.rs::evidence_record_defs_match_the_agent_packet_schema",
+  "crates/ripr/tests/repo_exposure_json_schema.rs::repo_exposure_json_conforms_to_the_published_schema",
+  "crates/ripr/tests/repo_exposure_json_schema.rs::published_repo_exposure_schema_rejects_documents_it_forbids",
+]
+code = ["crates/ripr/tests/common/published_schema.rs"]

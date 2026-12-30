@@ -1,0 +1,106 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_returned_closure_no_factory_test_control/input",
+  "config_path": "<cwd>/fixtures/python_returned_closure_no_factory_test_control/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":1,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:271d80c3fbd7e137a981c66b6d39ecac42b0dfbbdd69bfd588b80490c2bf3945","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_floats.py:python_preview:33c46e4b",
+      "canonical_gap_id": "gap:python:src/floats.py:make_safe.safe:predicate_boundary:predicate:isinstance_v_dict",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/floats.py:make_safe.safe:predicate_boundary:predicate:isinstance_v_dict",
+        "language": "python",
+        "file": "src/floats.py",
+        "owner": "make_safe.safe",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "isinstance_v_dict"
+
+      },
+      "classification": "no_static_path",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "no_related_test", "summary": "no related test reaches the changed owner"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_floats.py:python_preview:33c46e4b",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/floats.py",
+        "line": 7,
+        "expression": "        if isinstance(v, (dict,)):",
+        "owner": "python:src/floats.py::make_safe.safe"
+       },
+      "ripr": {
+        "reach": {"state":"no","confidence":"low","summary":"0 related Python test(s) found for owner `safe`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python predicate can alter branch selection: `if isinstance(v, (dict,)):`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"no","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 0)"},
+        "discriminate": {"state":"no","confidence":"low","summary":"Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"no","confidence":"low"},
+        {"stage":"discriminate","state":"no","confidence":"low"}
+      ],
+      "evidence_path": ["reach no: 0 related Python test(s) found for owner `safe`", "infection yes: Changed Python predicate can alter branch selection: `if isinstance(v, (dict,)):`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation no: Strongest extracted Python oracle kind: `unknown` (rank 0)", "discriminator no: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches unknown sink: if isinstance(v, (dict,)): (line 7)"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"if isinstance(v, (dict,)):","line":7}
+      ],
+      "evidence": ["owner: make_safe.safe", "owner_kind: function"],
+      "missing": ["ripr found no Python test that references `safe(`; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 0,
+      "related_tests": [
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "Python preview: no statically linked test calls `safe(`; check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner with a focused boundary assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
+      "suggested_next_action": "Python preview: no statically linked test calls `safe(`; check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner with a focused boundary assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "isinstance, dict",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/floats.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/floats.py","digest":"sha256:de6d25be693b69ab24f9d6bf0085403b97c3e1c8f64b62a46dce35e559d7e594"}]}
+}

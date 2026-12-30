@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::arm_selection"))]
 use super::*;
 use crate::domain::{DeltaKind, ProbeFamily, ProbeId, SourceLocation, SymbolId};
 

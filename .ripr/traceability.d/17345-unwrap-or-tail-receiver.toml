@@ -1,0 +1,14 @@
+# A changed receiver of an `.unwrap_or(..)` tail reaches the returned value (#17345).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_pin/fallback_receiver.rs::a_changed_receiver_of_an_unwrap_or_tail_reads_its_fallback",
+  "crates/ripr/src/analysis/classify/owner_pin/fallback_receiver.rs::a_pin_credits_only_a_literal_that_is_not_the_fallback",
+  "crates/ripr/src/analysis/classify/owner_pin/fallback_receiver.rs::a_changed_fallback_closure_or_unread_fallback_is_not_admitted",
+]
+fixtures = [
+  "fixtures/unwrap_or_tail_receiver_exact_pin",
+  "fixtures/unwrap_or_tail_fallback_change_control",
+  "fixtures/unwrap_or_tail_fallback_input_control",
+]
+code = ["crates/ripr/src/analysis/classify/owner_pin/fallback_receiver.rs"]

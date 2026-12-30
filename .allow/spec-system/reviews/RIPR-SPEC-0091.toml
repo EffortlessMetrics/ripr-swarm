@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0091"
+spec_path = "docs/specs/RIPR-SPEC-0091-pilot-artifact-size-bound.md"
+content_digest = "sha256:5bfa02baa940cb3b8c539e275369c89f91a7b09418064395eb0a4f004d961e25"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The sixteen named controls distinguish seam limits from packet limits and cover the public CLI, consumer and disclosure paths. A large-workspace pilot measuring actual artifact sizes under the default 2000-seam budget is still needed."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:821425c6580190d92fae6c5b79ca64d8e39ea32df043299224a61a71c44130c4"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

@@ -1,0 +1,30 @@
+# Registers the #18943 proximity-only constant-token fixtures, their control
+# and the public-API test under RIPR-SPEC-0094 and the honesty corpus.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_same_file_assertion_naming_a_shared_constant_is_not_exposed",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_caller_that_asserts_the_owner_result_stays_exposed",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_direct_caller_comparing_with_the_constant_keeps_its_credit",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_same_file_test_reaching_the_owner_through_a_helper_keeps_its_credit",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_same_file_helper_that_does_not_reach_the_owner_confirms_nothing",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_trait_method_owner_does_not_admit_every_same_file_test",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_macro_body_naming_the_owner_does_not_admit_every_same_file_test",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_predicate_probe_with_a_constant_boundary_stays_below_exposed",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_return_value_probe_with_an_asserted_boundary_stays_exposed",
+]
+fixtures = [
+  "fixtures/return_value_proximity_constant_token",
+  "fixtures/return_value_proximity_constant_token_control",
+]
+outputs = [
+  "fixtures/return_value_proximity_constant_token/expected/check.json",
+  "fixtures/return_value_proximity_constant_token_control/expected/check.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/return_value_proximity_constant_token",
+  "fixtures/return_value_proximity_constant_token_control",
+]

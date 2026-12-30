@@ -74,8 +74,9 @@ A portable measured and candidate-bound producer is separate work; do not
 invent a supported command or reinterpret an incomplete result as pass.
 
 When a run fails on unreadable or malformed input, `ripr plus` first sets aside
-the previous receipt if it was a real result (any status other than
-`indeterminate`):
+the previous receipt if an earlier run composed it: any status other than
+`indeterminate`, or `indeterminate` with cause `quality_evidence_incomplete`
+(every composed receipt carries that pair):
 
 ```text
 target/ripr/reports/ripr-plus.last-good.json
@@ -91,8 +92,9 @@ the `.json`, so if the previous run wrote its `.json` and then failed to write
 its `.md`, the saved `.md` can predate that `.json`. Read the `.json` as the
 record. If
 only one file of the pair could be saved, the message says the receipt was kept
-only partly. An `indeterminate` receipt never becomes the last good one, so a
-second failed run does not overwrite the saved copy. Nothing reads the
+only partly. A failed run's error receipt (any other `indeterminate` cause)
+never becomes the last good one, so a second failed run does not overwrite the
+saved copy. Nothing reads the
 `last-good` files: gates and badges keep reading `ripr-plus.json`. They are a
 recovery copy of an earlier result, not a result for the current head.
 
@@ -237,6 +239,13 @@ not intentional
 eligible for public projection
 ```
 
+"Suppressed" means a live `exposure_gap` entry in `.ripr/suppressions.toml`
+that names the seam by `path`, `path` and `function`, or `finding_id`. An item
+is suppressed only when every actionable seam behind it is. The count moves to
+`suppressed_exposure_gaps`, and an entry that matches nothing or cannot be
+applied is named in `warnings`. `repo-exposure-summary-json` counts the same way
+(#20382).
+
 A limited, stale, unknown, missing, malformed, or wrong-subject source must not
 resolve toward the cleaner-looking zero state.
 
@@ -364,8 +373,9 @@ public-projection fields:
 ```
 
 `kind` is `ripr` or `ripr_plus`. Diff-scoped badges use the same native schema,
-carry their typed analysis outcome and completeness state, and omit the
-repo-only public projection.
+omit the repo-only public projection and, when measured, carry their typed
+analysis outcome and completeness state. The neutral `needs test-efficiency`
+`ripr_plus` badge has both set to `null`.
 
 The closed public-projection states are:
 
@@ -404,7 +414,14 @@ native artifact.
 ## Preview-language honesty
 
 Diff-scoped native JSON carries `preview_skipped` when a preview-language file
-was detected but its adapter was not enabled.
+was detected but its adapter was not enabled. Repo-scoped native JSON carries
+it for diff-first preview languages (Python, TypeScript, JavaScript) at the
+root, and a root with no analyzed seam and no Rust source resolves to the
+`limited` public state instead of `0 actionable` (#18309).
+
+The same holds for a root with nothing to analyze, and for a root with no
+analyzed seam where ripr could not parse a Rust file: both render `limited`,
+with the reason and the next step in `limited_reason` (#20380).
 
 A non-empty value is not a clean Rust-grade result. When the count would
 otherwise be zero, the badge is downgraded to a warning state such as:
@@ -434,14 +451,15 @@ The ordinary count thresholds are:
 | `0` | `pass` | `brightgreen` |
 | `1–3` | `warn` | `yellow` |
 | `4+` | `warn` | `orange` |
-| nonzero with `--fail-on-nonzero` | `fail` | `red` |
 
 Limited, stale, unknown, preview-skipped, or missing-input states override these
 count thresholds. A diff outcome with no analysis subject (`no_scope`,
 `no_changed_lines`, or `no_behavioral_candidates`) also renders a yellow
 `warn` badge naming that kind, even though the typed analysis outcome is
 complete. An analyzed `complete_no_findings` outcome can retain the green zero.
-Badge status and CI exit policy remain separate decisions.
+Badge status and CI exit policy remain separate decisions. The badge JSON
+carries `policy.fail_on_nonzero`, but no CLI flag sets it: it is always
+`false`, so a nonzero count never renders a red `fail` badge.
 
 ## CLI shape
 

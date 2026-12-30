@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 use super::*;
 
 /// These controls exercise a healthy root before its first analysis. Bind
@@ -29,19 +30,22 @@ async fn delayed_durable_read_leaves_the_async_executor_and_status_available() -
     let reader_server = server.clone();
     let worker = tokio::spawn(async move {
         reader_server
-            .repair_read_document_with("repair-attempt:delayed", false, move || {
-                let _ = started_tx.send(());
-                release_rx
-                    .recv_timeout(std::time::Duration::from_secs(2))
-                    .map_err(|error| {
-                        workspace::AttemptFailure::new(
-                            workspace::CODE_ANALYSIS_FAILED,
-                            format!("delayed reader was not released: {error}"),
-                            "test reader release",
-                        )
-                    })?;
-                Ok(serde_json::json!({ "read": "completed" }))
-            })
+            .repair_read_document_with(
+                repair::OwnedRepairDurableRead::Attempt("repair-attempt:delayed".to_string()),
+                move || {
+                    let _ = started_tx.send(());
+                    release_rx
+                        .recv_timeout(std::time::Duration::from_secs(2))
+                        .map_err(|error| {
+                            workspace::AttemptFailure::new(
+                                workspace::CODE_ANALYSIS_FAILED,
+                                format!("delayed reader was not released: {error}"),
+                                "test reader release",
+                            )
+                        })?;
+                    Ok(serde_json::json!({ "read": "completed" }))
+                },
+            )
             .await
     });
     let started = tokio::time::timeout(std::time::Duration::from_secs(1), started_rx).await;
@@ -419,6 +423,7 @@ async fn oversized_gap_item_leaves_mcp_through_the_real_routes() -> Result<(), S
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -537,6 +542,7 @@ async fn window_sized_gap_item_refuses_typed_instead_of_dropping_structured_cont
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -1157,6 +1163,36 @@ async fn receipt_status_fails_closed_before_refresh() -> Result<(), String> {
     {
         return Err(format!(
             "pre-refresh get_receipt_status lost attempt_not_found: {value}"
+        ));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn receipt_resource_malformed_id_fails_closed_before_refresh() -> Result<(), String> {
+    let server = McpServer::new(WorkspaceStatus::resolve_with_root(None).0, None)
+        .map_err(|error| error.to_string())?;
+    let error = match server
+        .read_resource_uri_for_test("ripr://receipt/receipt:absent")
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => {
+            return Err(
+                "pre-refresh receipt resource must fail for malformed receipt id".to_string(),
+            );
+        }
+    };
+    if error.code != rmcp::model::ErrorCode::RESOURCE_NOT_FOUND {
+        return Err(format!(
+            "malformed receipt resource must be a resource miss, got {:?}: {error:?}",
+            error.code
+        ));
+    }
+    let data = error.data.ok_or("receipt resource miss lost typed data")?;
+    if data["code"] != serde_json::json!(repair::CODE_ATTEMPT_NOT_FOUND) {
+        return Err(format!(
+            "pre-refresh receipt resource lost attempt_not_found: {data}"
         ));
     }
     Ok(())
@@ -2371,8 +2407,8 @@ async fn refresh_wire(
 /// #13196: the emitted post-edit `verify.mcp` arguments follow the retained
 /// snapshot's analysed scope, never a later request's. A default-base snapshot
 /// followed by a failed other-base request keeps the base-less route; an
-/// explicit-base snapshot keeps its own base; with no snapshot at all the
-/// requested base is the only scope there is.
+/// explicit-base snapshot keeps its own base; a failed request with no
+/// snapshot at all offers no verify route (#17486).
 #[tokio::test(flavor = "current_thread")]
 async fn refresh_verify_route_follows_the_retained_snapshot_base() -> Result<(), String> {
     let root = verify_route_fixture("verify-base")?;
@@ -2431,10 +2467,18 @@ async fn refresh_verify_route_follows_the_retained_snapshot_base() -> Result<(),
         serde_json::json!(true),
         "{no_snapshot}"
     );
-    assert_eq!(
-        verify_arguments(&no_snapshot),
-        serde_json::json!({ "source": "worktree", "base": "no-such-revision-13196" }),
-        "with no snapshot the requested base is the only scope"
+    // #17486: with no snapshot a failed attempt analyzed nothing, so it
+    // offers no post-edit re-check of the base that just failed; the
+    // failure's recovery is the route.
+    assert!(
+        no_snapshot["structuredContent"].get("verify").is_none(),
+        "a failed first refresh must not offer a verify route: {no_snapshot}"
+    );
+    assert!(
+        no_snapshot["structuredContent"]["attempt"]["failure"]["recovery"]
+            .as_str()
+            .is_some_and(|recovery| recovery.contains("base")),
+        "the failure's own recovery still names the base route: {no_snapshot}"
     );
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
@@ -2665,6 +2709,109 @@ fn absolute_file_filter_is_relativized_under_the_root_and_refused_outside() -> R
         assert!(!error.message.contains(path.as_str()), "{}", error.message);
         let data = invalid_params_data(&error)?;
         assert_eq!(data["argument"], serde_json::json!("file"));
+    }
+    Ok(())
+}
+
+/// #20653: on Windows the analysis root is the canonical verbatim form while
+/// a client sends the plain spelling its editor or shell holds. Every such
+/// spelling under the root narrows as the relative form, a backslash-relative
+/// filter takes the `/` item paths use, and containment stays lexical and
+/// whole-segment. The host is named, so the Linux matrix runs the Windows
+/// rule too; the drive is assembled so no host path literal sits in source.
+#[test]
+fn windows_file_filter_reads_plain_spellings_against_a_verbatim_root() -> Result<(), String> {
+    let drive = concat!("C", ":");
+    let lower = concat!("c", ":");
+    let verbatim_root = std::path::PathBuf::from(format!(r"\\?\{drive}\work\repo"));
+    let plain_root = std::path::PathBuf::from(format!(r"{drive}\work\repo"));
+    for root in [&verbatim_root, &plain_root] {
+        for spelling in [
+            format!(r"{drive}\work\repo\src\lib.rs"),
+            format!("{drive}/work/repo/src/lib.rs"),
+            format!(r"{lower}\work\repo\src\lib.rs"),
+            format!(r"{drive}\Work\Repo\src\lib.rs"),
+            format!(r"\\?\{drive}\work\repo\src\lib.rs"),
+        ] {
+            assert_eq!(
+                workspace_relative_file_filter_on(spelling.clone(), Some(root), true),
+                Ok("src/lib.rs".to_string()),
+                "{spelling} under {root:?}"
+            );
+        }
+        // The remainder keeps the caller's own case: item matching is exact.
+        assert_eq!(
+            workspace_relative_file_filter_on(
+                format!(r"{drive}\work\repo\Src\Lib.rs"),
+                Some(root),
+                true
+            ),
+            Ok("Src/Lib.rs".to_string())
+        );
+        assert_eq!(
+            workspace_relative_file_filter_on(
+                format!(r"{drive}\work\repo\sale%off\lib.rs"),
+                Some(root),
+                true
+            ),
+            Ok("sale%25off/lib.rs".to_string())
+        );
+        let outside = "does not resolve below this workspace root";
+        for (spelling, needle) in [
+            (format!(r"{drive}\work\repo-sibling\lib.rs"), outside),
+            (format!(r"{drive}\work\repo\..\lib.rs"), outside),
+            (format!(r"D{}\work\repo\src\lib.rs", ":"), outside),
+            (format!(r"{drive}\work"), outside),
+            (
+                format!(r"{drive}\work\repo"),
+                "omit file to list every item",
+            ),
+            (
+                format!(r"{lower}/work/repo/"),
+                "omit file to list every item",
+            ),
+        ] {
+            let error = workspace_relative_file_filter_on(spelling.clone(), Some(root), true)
+                .err()
+                .ok_or_else(|| format!("{spelling} must be refused under {root:?}"))?;
+            assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert!(error.message.contains(needle), "{}", error.message);
+            assert!(
+                !error.message.contains(spelling.as_str()),
+                "{}",
+                error.message
+            );
+        }
+    }
+    // A rootless server still refuses an absolute filter.
+    let rootless =
+        workspace_relative_file_filter_on(format!(r"{drive}\work\repo\src\lib.rs"), None, true)
+            .err()
+            .ok_or("an absolute filter without a root must be refused")?;
+    assert!(rootless.message.contains("does not resolve below"));
+
+    // Relative filters: separators unified on Windows only.
+    for (sent, windows, applied) in [
+        (r"src\lib.rs", true, "src/lib.rs"),
+        (r".\src\lib.rs", true, "./src/lib.rs"),
+        (r"src\", true, "src/"),
+        ("src/lib.rs", true, "src/lib.rs"),
+        (r"src\lib.rs", false, r"src\lib.rs"),
+    ] {
+        assert_eq!(
+            workspace_relative_file_filter_on(sent.to_string(), Some(&verbatim_root), windows),
+            Ok(applied.to_string()),
+            "{sent} (windows={windows})"
+        );
+    }
+    // A drive spelling is not a Windows path on other hosts: the native rule
+    // still passes it through as the relative text it is there.
+    let spelling = format!(r"{drive}\work\repo\src\lib.rs");
+    if !cfg!(windows) {
+        assert_eq!(
+            workspace_relative_file_filter_on(spelling.clone(), Some(&verbatim_root), false),
+            Ok(spelling)
+        );
     }
     Ok(())
 }

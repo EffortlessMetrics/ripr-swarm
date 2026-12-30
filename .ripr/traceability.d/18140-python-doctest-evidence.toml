@@ -1,0 +1,14 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/doctest_tests/glob/tests.rs::executable_skip_or_fixture_access_refuses_only_its_file",
+  "crates/ripr/src/analysis/language/python/doctest_tests/glob/tests.rs::one_text_snapshot_preserves_same_stem_prompts_and_multiple_modules",
+  "crates/ripr/src/analysis/language/python/doctest_gate_tests.rs::module_doctest_points_at_real_prompt_without_inventing_a_pytest_node",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/doctest_tests/glob.rs",
+  "crates/ripr/src/analysis/language/python/doctest_tests.rs",
+  "crates/ripr/src/analysis/language/python/related_tests.rs",
+]
+fixtures = ["fixtures/python_doctest_glob_text_file_reach", "fixtures/python_doctest_glob_skipped_text"]
+outputs = ["fixtures/python_doctest_glob_text_file_reach/expected/check.json", "fixtures/python_doctest_glob_skipped_text/expected/check.json"]

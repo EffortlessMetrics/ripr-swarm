@@ -108,9 +108,11 @@ read-only and without execution authority (ADR 0022):
   high-confidence directly-related test on a shared edit-cage test-surface
   path; for a `weakly_exposed` finding that names its missing discriminator the
   fix site is instead the high-confidence directly-related test of graded
-  non-strong oracle strength that the repair extends, exactly the "test to
+  non-strong oracle strength that the repair targets, exactly the "test to
   extend" `ripr repair` names, because a strong direct test would make the item
-  exposed; an ungraded oracle, a lower-confidence relation or an off-surface
+  exposed; the edit cage keeps that test byte-identical and admits only a new
+  test function beside it, so `established_by` never tells the agent to extend
+  it; an ungraded oracle, a lower-confidence relation or an off-surface
   path stays refused, and the packet's `fix_site.oracle_strength` and
   `established_by` say so). The first failing gate is the typed reason (`not_candidate_actionable`,
   `missing_discriminator`,
@@ -179,18 +181,43 @@ read-only and without execution authority (ADR 0022):
   canonical id, and root identity), an `awaiting_edit` state, the fix-site
   bounded packet (allowed edit surface limited to the test file,
   `must_not_change` edit-cage statements, stop conditions, before-evidence
-  identity, an empty `command_routes` list with the typed limitation that
-  concrete `CommandSpec` routes are published only by the durable CLI
-  before phase), the shared non-claims, and resource links. Repeating the
-  call for the same current snapshot, item, and root returns the identical
-  document and never creates a second transaction, except that a live
-  durable attempt that appeared since (below) turns the replay into the
-  durable-attempt refusal, and a replay re-runs the consumed-source custody
-  check, so an edit to a checked file made since the snapshot and before
+  identity, an empty `command_routes` list with
+  `command_route_limitation`), the shared non-claims, and resource links.
+  Repeating the call for the same current snapshot, item, and root returns
+  the same transaction and never creates a second one. Two fields are live
+  and read again on each call, so they can differ between replays:
+  `next.cli_repair_route` and `command_route_limitation` (below). They are
+  not part of the stored transaction, whose `packet` on
+  `ripr_get_repair_attempt` carries no route. The response byte bound applies
+  to the served document. A live durable attempt that appeared since (below)
+  turns the replay into the durable-attempt refusal, and a replay re-runs the
+  consumed-source custody check, so an edit to a checked file made since the snapshot and before
   that check turns it into `stale_snapshot`. The check is point-in-time:
   the server does not lock workspace files, so an edit landing after the
   check is caught only by a later call. The transaction is
   in-memory like the snapshot: a restart drops it.
+- Durable start on the ready packet (#20435): the session transaction gets no
+  receipt, so a ready packet's `next.cli_repair_route` carries the complete
+  before-phase `command` (`ripr agent repair --gap-id <canonical_id> --base
+  <base> --root . --phase before`), spelled by the shared gap-bound start
+  owner, with `run_from`, `gap_id`, `base`, `phase` and an ordering `note`.
+  `base` is the refresh's explicit base, or else the default base the analysis
+  resolved. The route is projected on a call only when the gap id resolves,
+  over the snapshot's seam inventory, to the seam the packet is bound to
+  (eligibility is as of the snapshot: a file added since is seen only after
+  the next refresh, and the CLI start can refuse over it),
+  `HEAD` and the base still name the analyzed commits, and none of the shared
+  before-phase preconditions holds the start: the root is the Git top-level;
+  check does not read the changed seam as having no test path; the seam's
+  packet names a test file the edit can be confined to; no uncommitted tracked
+  file, including a staged change to the inline target, refuses it; and
+  Cargo's build directory exists and is Git-ignored. Otherwise the route is
+  omitted and `command_route_limitation` names why and the next step (a long
+  list of held files is named by its first five and a count). The
+  projection cannot answer for the CLI's workflow locks, writability and
+  containment of `target/ripr`, edit-cage baseline capture, or changes made
+  after the call; the start rechecks the live workspace and can still refuse.
+  MCP runs nothing.
 - Single attempt per seam (#15244): when the shared CLI rule
   (`reusable_awaiting_attempt`: an ordinary durable attempt for the item's
   seam, awaiting its edit at the current HEAD) finds a live durable attempt,
@@ -210,9 +237,19 @@ read-only and without execution authority (ADR 0022):
   `current_snapshot_id`) before anything is created. MCP still creates and
   edits nothing durable.
 - When a gate is not established, the tool returns an
-  `isError: false` document with `repair_packet_ready: false`, the typed
-  `ineligibility.reason`, and `attempt: null` — never a failure envelope,
-  never a created attempt, never a guessed field.
+  `isError: true` document with `repair_packet_ready: false`, the typed
+  `ineligibility.reason`, and `attempt: null` (#11571, #11620). It is still
+  the retained packet document, not a typed operational-failure document:
+  it carries no nested `failure` member, and neither kind creates an
+  attempt or guesses a field. The outer `isError` flag is the opposite of
+  `repair_packet_ready`.
+- When the seam lookup returns `seam_not_found` for a committed Python
+  gap, prepare can still name the separate gap-bound CLI start in
+  `next.cli_repair_route` (`next.kind: "run_cli_repair"`). This route is
+  advisory and uses the shared gap-packet admission; the CLI rechecks the
+  live workspace. The refusal, `repair_packet_ready: false`, and
+  `attempt: null` still describe the MCP transaction. If no CLI gap route
+  is available, the existing manual next step and any stub route remain.
 - `ripr_get_repair_attempt` and the `ripr://repair-attempt/{attempt_id}`
   resource read one transaction by identity: session transactions answer
   first; otherwise the durable attempt store of this session's root is
@@ -341,10 +378,16 @@ read-only and without execution authority (ADR 0022):
 - `CommandSpec` projection round-trips direct, shell-required, and manual
   modes without granting display authority, and a removal experiment shows a
   spaced display argument cannot be reconstructed from the display string.
-- Wire controls: the SDK session discovers all seven tools and four
-  templates; the stdio fail-closed control pins the typed pre-refresh
-  failures for the new tools; the inline-version recovery control expects
-  the seven-tool surface.
+- Wire controls: the SDK session (`crates/ripr/tests/mcp_sdk.rs`) checks
+  that discovery contains named tools and resource templates, including this
+  slice's three tools and two templates, and that the workspace-status
+  inventory counts match the advertised tool bounds; it does not assert an
+  exact discovery set. The stdio fail-closed control pins the typed
+  pre-refresh failures for the new tools, and the inline-version recovery
+  control checks the advertised tool count of the current catalog. When this
+  slice landed, these controls pinned the then-complete seven-tool,
+  four-template surface; that count is the slice's historical baseline (see
+  Metrics), not a current inventory promise.
 
 ## Non-Goals
 
@@ -415,7 +458,7 @@ read-only and without execution authority (ADR 0022):
 
 ## Test Mapping
 
-- `crates/ripr/src/mcp/repair.rs::tests` — session transaction route,
+- `crates/ripr/src/mcp/repair/tests.rs` — session transaction route,
   ineligibility, fail-closed states, root-bound identity, supersession,
   receipt status, durable-store negatives, vocabulary mapping, and
   `CommandSpec` projection experiments. #5199 gives every semantic fixture
@@ -436,7 +479,12 @@ read-only and without execution authority (ADR 0022):
   legacy normalization and field priority, incomplete/missing-status guards,
   and near-token refusal. They do not establish producer or retention
   authenticity for those compatibility inputs.
-- `crates/ripr/src/mcp/gaps.rs::tests` — the committed producer
+- `crates/ripr/tests/mcp_cli_repair_parity.rs::ready_prepare_packet_command_reaches_a_durable_receipt`
+  `::replayed_prepare_reads_the_durable_command_again`,
+  `::prepare_withholds_the_command_until_the_build_directory_is_ignored`,
+  `::prepare_withholds_the_command_over_a_staged_inline_target` and
+  `::prepare_below_the_git_top_level_names_the_server_restart` (#20435).
+- `crates/ripr/src/mcp/gaps/tests.rs` — the committed producer
   repair-readiness evaluation and its fail-closed gates.
 - `crates/ripr/tests/mcp_stdio.rs`
   `mcp_readiness_never_exceeds_the_cli_repair_gate` and
@@ -445,11 +493,12 @@ read-only and without execution authority (ADR 0022):
   (#8717).
 - `crates/ripr/tests/mcp_stdio.rs`
   `mcp_prepare_repair_agrees_with_the_cli_on_inline_test_seams` and
-  `crates/ripr/src/mcp/gaps.rs::tests::inline_admission_lifts_only_the_matching_non_surface_fix_site`
+  `crates/ripr/src/mcp/gaps/tests.rs::inline_admission_lifts_only_the_matching_non_surface_fix_site`
   — one governed inline module is repair-ready with the module confinement
   stated, two candidate modules stay refused, and the lift needs the exact
   admitted file (#5516).
-- `crates/ripr/src/mcp/protocol.rs::tests` + `server_tests.rs` —
+- `crates/ripr/src/mcp/protocol/tests.rs` +
+  `crates/ripr/src/mcp/server_tests.rs` —
   descriptors, vocabulary, instructions, dispatch-edge rejections, and
   pre-refresh typed failures.
 - `crates/ripr/tests/mcp_sdk.rs`, `crates/ripr/tests/mcp_stdio.rs` —
@@ -473,7 +522,10 @@ read-only and without execution authority (ADR 0022):
 
 ## Metrics
 
-- `mcp_tools` (7) and `mcp_resource_templates` (4) on the slice surface
+- `mcp_tools` (7) and `mcp_resource_templates` (4) on the slice surface:
+  the historical baseline when this slice landed (it contributed three tools
+  and two templates). Later slices grew the catalog; the current inventory
+  is whatever `ripr_workspace_status` reports, not this count.
 - typed pre-refresh failure controls on the wire for the three new tools
   (target: prepare → `no_snapshot`; attempt/receipt reads →
   `attempt_not_found`)

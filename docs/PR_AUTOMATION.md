@@ -163,8 +163,9 @@ read the current head, label and admitted run state, including the run subject:
 
 ### PR-native continuation record
 
-Keep one current block in the existing PR body or owned issue/PR comment. Edit
-it at a meaningful transition; link the underlying reviews and reports instead of
+Keep one current block in the existing PR body or in the PR's one
+[record comment](agent-context/remote-wait-discipline.md#few-writes-and-stop-when-throttled),
+which also holds the inspection record. Edit it at a meaningful transition; link the underlying reviews and reports instead of
 repeating their prose. Tracking is support work, not an additional delivery gate
 or a parent payload approval requirement. Live GitHub metadata remains authoritative
 over a stale block; an unavailable read is an evidence limit, not invented state.
@@ -210,7 +211,12 @@ actor records its claim:
 - Add a single PR comment `Converging this PR: <actor id>, started <UTC
   timestamp>`, or reuse an existing owned-convergence comment by editing it.
   Keep one current claim comment per actor, edited at transitions — the same
-  discipline as the PR-native continuation record above.
+  discipline as the PR-native continuation record above. Keep the claim in its
+  own short comment, not in the record comment. Admission reads a claim's age
+  from the comment's update time, so every record edit would renew a claim that
+  has ended. The hosted `goldens-rebless` workflow reads the creation time, so a
+  claim more than four hours after its comment was created does not hold off a
+  dispatched re-bless, whatever edits it has had.
 - Respect an existing actor's claim and any active work. While ownership is
   held, do not push to the branch, re-bless, or change labels without an
   accepted handoff. This coordinates writers; it does not replace
@@ -300,7 +306,8 @@ cargo xtask check-doc-artifacts
 cargo xtask check-doc-index
 cargo xtask check-doc-roles
 cargo xtask check-droid-review-config
-cargo xtask check-evidence-promotion-honesty [--pinned-external] [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>
+cargo xtask check-evidence-promotion-honesty [--producer-schemas | --pinned-external [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>]
+cargo xtask honesty-report-recapture <case-id>
 cargo xtask check-executable-files
 cargo xtask check-file-policy
 cargo xtask check-covered-by
@@ -312,6 +319,7 @@ cargo xtask check-local-context
 cargo xtask check-network-policy
 cargo xtask check-no-panic-family [--propose]
 cargo xtask check-output-contracts
+cargo xtask check-parallel-build-dir
 cargo xtask check-identity-registry
 cargo xtask check-positioning-language
 cargo xtask check-pr
@@ -362,6 +370,7 @@ cargo xtask lsp-performance-report
 cargo xtask markdown-links
 cargo xtask merge-queue capture [--repo <owner/name>] [--out <dir>] [--input <path>] [--prior <path>]
 cargo xtask merge-queue conflicts <new-output-directory> [--input <saved-queue-pages.json>]
+cargo xtask merge-queue health [--hours <n>] [--out <dir>] [--input <saved.json>]
 cargo xtask metrics
 cargo xtask module-health [--threshold <n>]
 cargo xtask mutation-calibration [root] --mutants-json <path>
@@ -380,7 +389,6 @@ cargo xtask recommendation-calibration [--root <path>] [--pr-guidance <path>] [-
 cargo xtask release-readiness --version <version>
 cargo xtask release-server-archive --version <version> --target <triple> --executable <name> --archive <zip\|tar.gz>
 cargo xtask release-server-manifest --version <version> --repository <owner/repo>
-cargo xtask release-upload-assets --version <version>
 cargo xtask release-crates-io-transaction-observe --request <request.json>
 cargo xtask release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>
 cargo xtask release-crates-io-transaction-prepare --source <root> --stage <root> --packages <directory> --ship-packet <file> --stable-decision <file>
@@ -489,6 +497,40 @@ stand in for formatting proof. Formatting runs once in the hosted early step,
 instead of again inside `ci-policy` (#8198). The later dependency, process and
 network steps are retained. No measured duration saving or complete 20-minute
 route is claimed. Ordinary local `precommit` keeps formatting and selected Clippy.
+When that selection lints `ripr` (or widens to the workspace), local
+`precommit` also runs the merge queue's Rust-only library Clippy,
+`cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings`.
+The default-feature `--all-targets` pass cannot see items that are dead only in
+the Rust-only build, and until #19956 the queue's test shard was the first
+place that lint ran.
+
+Local `precommit` then runs two cheap `ripr` contract tests that otherwise
+first fail in the merge queue (#19956), in one Cargo invocation:
+`cargo test -p ripr --locked --no-fail-fast --test refusal_next_step --test cli_reference_doc`.
+They are selected when the change set touches `crates/ripr/src/`,
+`crates/ripr-contract/src/`, `policy/refusal-next-step.d/`,
+`crates/ripr/Cargo.toml`, `docs/CLI_REFERENCE.md` or either test file; any
+other change set records a skipped row with that reason and builds nothing.
+`refusal_next_step` fails when a new error message names no next step, or when
+a baseline line under `policy/refusal-next-step.d/` no longer offends
+(`RIPR_PRUNE_REFUSAL_BASELINE=1 cargo test -p ripr --test refusal_next_step`
+drops such lines and never adds one). `cli_reference_doc` fails when
+`docs/CLI_REFERENCE.md` differs from the binary's help text; regenerate it with
+`RIPR_BLESS_CLI_REFERENCE=1 cargo test -p ripr --test cli_reference_doc`. A
+failure fails `precommit` and names these commands. When an earlier step fails,
+the report lists the contract tests as not run. Hosted `ci-policy` and the
+frozen docs qualification route do not run this step: the queue's test shards
+and the docs route's own markdown contract test step keep those obligations.
+The relocation indirect-owner list check
+(`mechanical_relocation.py indirect-owners --check`) is not part of local
+`precommit`: it needs `python3`, which `cargo xtask precommit` does not spawn.
+`precommit` refuses to run the two tests, with an incomplete-evidence failure
+that names the variable, while `RIPR_BLESS_CLI_REFERENCE` is set to any value
+or `RIPR_PRUNE_REFUSAL_BASELINE` is set to `1`: under either the tests rewrite
+files and pass, and `precommit` does not write source files. The scratch
+repository that `refusal_next_step` builds ignores inherited `GIT_*` variables
+and its commit runs no hooks, so a run from the managed Git hook cannot reach
+the caller's index or repository.
 
 `precommit` is the cheap non-mutating guardrail. It checks formatting, spec
 format and numbering, and the policy surfaces that should fail quickly before
@@ -533,8 +575,12 @@ every host. The hosted workflow keeps its explicit `cargo fmt --check` step.
 Local `precommit` also runs `goldens check` when the diff against
 `origin/main` touches output-surface code (`crates/ripr/src/output/`,
 `crates/ripr-contract/src/domain/`, `lsp.rs`, `docs/OUTPUT_SCHEMA.md`,
-`policy/output_contracts.txt`) or a fixture `expected/` file, because renderer
-wording changes make stale goldens the usual way main goes red (#8421). Other
+`policy/output_contracts.txt`), production analysis source under
+`crates/ripr/src/analysis/` or `crates/ripr-contract/src/analysis/` (test
+modules excluded), or a fixture `expected/` file. Renderer wording changes
+make stale goldens the usual way main goes red
+(#8421), and analysis-only diffs that flip a fixture already on main were the
+most common golden failure in the merge queue on 2026-12-20 (#19956). Other
 diffs print a skip line and do not pay for the fixture run. Real drift fails
 `precommit`. If fixtures only fail because their locked dependencies cannot be
 prepared in the environment, `precommit` prints `goldens check: INCOMPLETE
@@ -542,9 +588,13 @@ prepared in the environment, `precommit` prints `goldens check: INCOMPLETE
 to close the gap, and hosted CI still owns those fixtures. The step is not part
 of the hosted collect-all policy run, which has its own goldens job.
 
-Start `cargo xtask check-fast`, `ci-fast`, `precommit` and `shape` at the
-RIPR workspace root. A call from a member or documentation directory reports
-the resolved root and exits before formatting or writing gate reports.
+Run `cargo xtask shape`, `fix-pr`, `check-fast`, `ci-fast`, `precommit`,
+`check-pr` and `ci-full` from the RIPR workspace root. From a member or
+documentation directory, the command prints the current directory and the
+required root. Change to that root and rerun the command. The check also
+rejects a different Cargo workspace missing the expected RIPR members.
+These refusals precede formatting, allowlist edits, gate reports and
+`check-pr` scratch files.
 
 The strict `check-fast` receipt consumer requires all six unconditional `Ran`
 receipts (`fmt --check`, static-language, command-catalog, generated,
@@ -785,6 +835,10 @@ identity as separate facts under `--out` (default
 For conflicting queued PR heads, the operator can inspect a frozen
 [main-versus-head report](CI.md#inspect-queued-heads-against-main).
 
+`merge-queue health` reports merges, additions, removals by reason, queue
+length, rebuilt groups and run times over a recent window. See
+[how to read it](CI.md#read-the-queue-health-report).
+
 `suggested-fixes` writes `target/ripr/reports/suggested-fixes.patch` and
 `target/ripr/reports/suggested-fixes.md` with safe deterministic repair
 suggestions. The patch covers allowlist ordering under `.ripr/*.txt` and
@@ -831,10 +885,10 @@ outputs without mutating checked-in files. It also writes
 `target/ripr/reports/golden-drift.json` so reviewers can inspect semantic drift
 before any blessing. `goldens bless <fixture> --reason "RIPR-SPEC-NNNN: <reviewed change>"` requires both placeholders filled with the fixture name, a governing spec id from `docs/specs/`, and a short reviewed change description; the reason must cite an existing `RIPR-SPEC-NNNN`, then records
 the explicit blessing reason, updates expected JSON and human outputs, and
-appends the fixture expected-output changelog only for surfaces that differ
+writes one `expected/bless-log/` entry naming only the surfaces that differ
 under the gate comparison. Gate-equivalent output preserves the original
-expected bytes and leaves the changelog untouched. On Windows, any genuine
-change is refused before writing expected files or the changelog: the Windows
+expected bytes and writes no entry. On Windows, any genuine
+change is refused before writing expected files or an entry: the Windows
 projection cannot establish canonical Linux golden bytes. Apply changes from
 the Linux arbiter platform; the sanctioned route is documented in
 [Validation commands](agent-context/validation.md#golden-fixtures-and-the-blessing-platform).
@@ -1028,8 +1082,8 @@ state files. It writes `target/ripr/reports/local-context.md` and
 
 `check-supply-chain` runs `cargo deny check advisories licenses bans sources`
 using `deny.toml` and writes `target/ripr/reports/supply-chain.md`. It is a
-local and CI security preflight; duplicate dependency findings are warnings
-until the dependency graph baseline is stable.
+local and CI security preflight; a crate built at two versions fails unless
+it is in the reasoned `[bans] skip` baseline in `deny.toml` (#17933).
 
 `ci-fast` is the current non-mutating local and CI check lane. It runs the Rust
 checks plus the existing policy checks for static language, panic-family usage,
@@ -1395,6 +1449,7 @@ cargo xtask check-workflows
 cargo xtask check-droid-review-config
 cargo xtask check-spec-format
 cargo xtask check-spec-numbering
+cargo xtask check-generation-pins
 cargo xtask check-fixture-contracts
 cargo xtask check-rust-judged-panel
 cargo xtask check-release-challenge-selection
@@ -1410,6 +1465,7 @@ cargo xtask check-output-contracts
 cargo xtask check-identity-registry
 cargo xtask check-doc-artifacts
 cargo xtask check-doc-index
+cargo xtask check-doc-roles
 cargo xtask check-changelog-fragments
 cargo xtask check-readme-state
 cargo xtask markdown-links
@@ -1418,12 +1474,15 @@ cargo xtask check-command-catalog
 cargo xtask check-generated
 cargo xtask check-badge-diff-policy
 cargo xtask check-generated-clean
+cargo xtask check-ripr-agent-disposition
 cargo xtask check-proof-packs
 cargo xtask check-release-targets
+cargo xtask check-package-content
 cargo xtask check-dependencies
 cargo xtask check-process-policy
 cargo xtask check-network-policy
 cargo xtask check-lint-policy
+cargo xtask check-user-text
 ```
 
 Install local git hooks with:
@@ -1437,6 +1496,34 @@ This writes a ripr-managed `.git/hooks/pre-commit` hook that runs
 pre-existing hook is already ripr-managed, the command updates it idempotently.
 If a pre-existing hook is not ripr-managed, the command refuses to overwrite it
 so local user hooks are not clobbered.
+
+## Compare a declared release retention obligation
+
+From the swarm checkout, capture one PR observation and compare it with the
+0.11.0 cut checklist. For example, #16434 accepted an explicit amendment of the
+W7 row for #3529. Its squash commit is the receipt for that amendment.
+
+```bash
+gh pr view 3529 --repo EffortlessMetrics/ripr-swarm --json number,state,url > pr-state.json &&
+cargo xtask check-release-targets --retention-pr pr-state.json --accepted-amendment d6beee1f578fbad331fbc28b3bd4c13431feabae
+```
+
+For an outstanding obligation, omit `--accepted-amendment`. A closed or
+merged PR with its “Retain PR #…” row unchecked produces a nonzero mismatch.
+An open PR passes the closure comparison. Missing, ambiguous or unreadable
+inputs produce an error. The result describes the supplied observation.
+
+For a checked row, supply the full commit named by the release owner's
+accepted consumption or supersession decision. The checker verifies local
+`origin/main` ancestry, the unchecked-to-checked change, a changed record
+explicitly consuming or superseding the linked PR, and agreement with the
+row in the checkout. The compact form is a single affirmative sentence such
+as `[PR #3529](https://github.com/EffortlessMetrics/ripr-swarm/pull/3529) is explicitly superseded by [successor](https://github.com/EffortlessMetrics/ripr/issues/1768).`
+The checker also recognizes the recorded 0.11.0 transaction form in #16434.
+Other wording remains unverified. Choosing the accepted decision requires
+reading the owner's record. The checker does not establish live successor
+or artifact availability or grant approval. It reads one
+declared checklist form and prints its finding without contacting GitHub.
 
 ## Release milestone fixture comparison
 

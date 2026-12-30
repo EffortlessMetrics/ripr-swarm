@@ -1,0 +1,54 @@
+{
+  "case_id": "loop-range-bound-input",
+  "subject_id": "authored-loop-range-bound-bound",
+  "diff": "cases/loop-range-bound-input.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 3
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "loop_range_bound",
+  "test_shape": "exact_pin_on_bound_input",
+  "hard_case": "bound_input_zero passes a local binding, not a decimal literal readable for the range-bound pin gate.",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "acc -= i;",
+        "mutated_line": "acc -= i;",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: a separating pin would fail, but zero_sums_to_zero still passes"
+      },
+      {
+        "replacement": "(delete the statement)",
+        "mutated_line": "",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: empty range still returns zero for sum_to(0)"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "Without a literal argument, the pinned-shape gate must withhold exposed or gap credit for the header edit even though this pin does not separate body mutants.",
+  "labeling_observation": {
+    "ripr_commit": "pending",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "static_unknown"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "spec_examples": [
+    "RIPR-SPEC-0370#3"
+  ]
+}

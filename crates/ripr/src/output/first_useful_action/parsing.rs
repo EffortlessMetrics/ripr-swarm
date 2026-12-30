@@ -41,6 +41,21 @@ pub(super) fn parse_sources(input: &FirstUsefulActionInput) -> ParsedSources {
         &input.gap_ledger_json,
         &mut parsed,
     );
+    // #16512: an unsupported stamped ledger is invalid input; no record is read.
+    if let Some(Err(message)) = parsed
+        .gap_ledger
+        .as_ref()
+        .map(crate::output::gap_decision_ledger::validate_stamped_gap_ledger_schema)
+    {
+        let path = input.gap_ledger_path.as_deref().unwrap_or_default();
+        parsed.warnings.push(format!(
+            "optional gap decision ledger input {path} is invalid: {message}"
+        ));
+        parsed
+            .read_errors
+            .push(("gap decision ledger".to_string(), path.to_string()));
+        parsed.gap_ledger = None;
+    }
     parsed.ledger = parse_optional_json(
         "PR evidence ledger",
         input.ledger_path.as_deref(),

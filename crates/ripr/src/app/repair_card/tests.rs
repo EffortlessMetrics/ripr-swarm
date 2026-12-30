@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 use crate::analysis::new_test_target::{
     NewTestKind, NewTestProposalProvenance, NewTestTargetProposal,
@@ -85,7 +86,7 @@ fn done_when() -> RepairCardDoneWhen {
 fn verify_command() -> CommandSpec {
     CommandSpec {
         schema_version: "1".to_string(),
-        command_id: "cmd:verify:demo".to_string(),
+        command_id: crate::testing::fixture_command_id("cmd:verify:demo"),
         role: CommandRole::Verify,
         execution_mode: crate::domain::CommandExecutionMode::Direct,
         program: "cargo".to_string(),

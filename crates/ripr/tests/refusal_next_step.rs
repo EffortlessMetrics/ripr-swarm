@@ -34,7 +34,19 @@ const FRAGMENT_DIR: &str = "policy/refusal-next-step.d";
 
 // These production owners moved out of the facade without losing their source
 // floor. Keep the real owner in each key; a same-named facade literal is distinct.
-const LOWERED_SOURCE_OWNERS: &[&str] = &["crates/ripr-contract/src/cache_integrity.rs"];
+const LOWERED_SOURCE_OWNERS: &[&str] = &[
+    "crates/ripr-contract/src/analysis/command_words.rs",
+    "crates/ripr-contract/src/analysis/disk_spelling.rs",
+    "crates/ripr-contract/src/analysis/input_boundary.rs",
+    "crates/ripr-contract/src/analysis/path_glob.rs",
+    "crates/ripr-contract/src/analysis/read_limit_disclosure.rs",
+    "crates/ripr-contract/src/analysis/router.rs",
+    "crates/ripr-contract/src/analysis/source_text.rs",
+    "crates/ripr-contract/src/analysis/trace_env.rs",
+    "crates/ripr-contract/src/analysis/work_counts.rs",
+    "crates/ripr-contract/src/bounded_input.rs",
+    "crates/ripr-contract/src/cache_integrity.rs",
+];
 
 /// Words that mark a literal as describing a failure or refusal.
 const REASON_CUES: &[&str] = &[
@@ -398,23 +410,25 @@ fn lex_at(bytes: &[u8], at: usize) -> (Lexeme, usize) {
 
 /// The string literals inside the call whose opening paren ends just before
 /// `start`, one entry per literal (the baseline key joins them with spaces;
-/// the cue check reads each as its own phrase). The walk stops at the matching close paren, so
-/// a message in expression position (`Err("..".to_string())` as a match arm or
-/// tail expression) is judged on its own text and cannot borrow a cue from the
-/// next statement. `window` bounds a call that never closes.
-fn literal_parts(source: &str, start: usize, window: usize) -> Vec<String> {
+/// the cue check reads each as its own phrase). The walk stops at the matching
+/// close paren, so a message in expression position (`Err("..".to_string())` as
+/// a match arm or tail expression) is judged on its own text and cannot borrow
+/// a cue from the next statement. For an incomplete call, `end` caps the walk;
+/// a literal that closes at or before `end` is kept, one that would cross it is
+/// not used because it could be partial.
+fn literal_parts(source: &str, start: usize, end: usize) -> Vec<String> {
     let bytes = source.as_bytes();
-    let end = (start + window).min(bytes.len());
+    let end = end.min(bytes.len());
     let mut out = Vec::new();
     let mut depth = 1usize;
     let mut at = start;
     while at < end {
         let (lexeme, next) = lex_at(bytes, at);
         match lexeme {
-            Lexeme::Str(from, to) => {
+            Lexeme::Str(from, to) if next <= end => {
                 out.push(String::from_utf8_lossy(&bytes[from..to.min(bytes.len())]).to_string());
             }
-            Lexeme::Skip => {}
+            Lexeme::Str(..) | Lexeme::Skip => {}
             Lexeme::Code(b'(') => depth += 1,
             Lexeme::Code(b')') => {
                 depth -= 1;
@@ -429,20 +443,44 @@ fn literal_parts(source: &str, start: usize, window: usize) -> Vec<String> {
     out
 }
 
-/// For each byte of `source`, whether it is code (not inside a string, char
-/// literal or comment).
-fn code_positions(source: &str) -> Vec<bool> {
+/// Discover code positions and balanced call ends in the same lexical pass.
+/// Delimiters in strings, chars and comments never participate.
+fn lexical_layout(source: &str) -> (Vec<bool>, BTreeMap<usize, usize>) {
     let bytes = source.as_bytes();
     let mut in_code = vec![false; bytes.len()];
+    let mut delimiters = Vec::new();
+    let mut call_ends = BTreeMap::new();
     let mut at = 0;
     while at < bytes.len() {
         let (lexeme, next) = lex_at(bytes, at);
-        if matches!(lexeme, Lexeme::Code(_)) {
+        if let Lexeme::Code(byte) = lexeme {
             in_code[at] = true;
+            match byte {
+                b'(' => delimiters.push((b')', at)),
+                b'[' => delimiters.push((b']', at)),
+                b'{' => delimiters.push((b'}', at)),
+                b')' | b']' | b'}' => {
+                    if let Some((close, open)) = delimiters.pop()
+                        && close == byte
+                    {
+                        if byte == b')'
+                            && TRIGGERS
+                                .iter()
+                                .any(|trigger| bytes[..=open].ends_with(trigger.as_bytes()))
+                        {
+                            call_ends.insert(open, next);
+                        }
+                    } else {
+                        // No unmatched opening delimiter can cross this error.
+                        delimiters.clear();
+                    }
+                }
+                _ => {}
+            }
         }
         at = next;
     }
-    in_code
+    (in_code, call_ends)
 }
 
 const TEST_ATTRIBUTE: &str = "#[cfg(test)]";
@@ -561,7 +599,8 @@ fn offenders_in(relative: &str, source: &str) -> BTreeSet<String> {
 }
 
 fn offenders_in_production(relative: &str, body: &str) -> BTreeSet<String> {
-    let in_code = code_positions(body);
+    const INCOMPLETE_CALL_LIMIT: usize = 2_000;
+    let (in_code, call_ends) = lexical_layout(body);
     let mut keys = BTreeSet::new();
     for trigger in TRIGGERS {
         let mut from = 0;
@@ -576,7 +615,11 @@ fn offenders_in_production(relative: &str, body: &str) -> BTreeSet<String> {
             if !message_follows(trigger, &body[from..]) {
                 continue;
             }
-            let parts = literal_parts(body, from, 2000);
+            let end = call_ends
+                .get(&(from - 1))
+                .copied()
+                .unwrap_or_else(|| (from + INCOMPLETE_CALL_LIMIT).min(body.len()));
+            let parts = literal_parts(body, from, end);
             let text = parts.join(" ");
             if text.chars().count() < 12 {
                 continue;
@@ -1117,6 +1160,19 @@ const LIVE_CASES: &[Case] = &[
     },
 ];
 
+/// Drop inherited `GIT_*` selectors (for example a hook's `GIT_INDEX_FILE` or
+/// `GIT_DIR`), so the scratch setup and the binary answer for the scratch
+/// directory and cannot touch the caller's repository. `cargo xtask precommit`
+/// runs this test and can itself run from a Git hook (#19956).
+fn without_inherited_git_selectors(command: &mut Command) -> &mut Command {
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(key);
+        }
+    }
+    command
+}
+
 fn scratch_repo(tag: &str) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join(format!(
         "ripr-refusal-next-step-{tag}-{}",
@@ -1139,11 +1195,20 @@ fn scratch_repo(tag: &str) -> Result<PathBuf, String> {
         vec!["config", "user.email", "t@example.com"],
         vec!["config", "user.name", "t"],
         vec!["add", "-A"],
-        vec!["commit", "-q", "-m", "init"],
+        vec![
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
     ] {
-        let status = Command::new("git")
-            .args(&args)
-            .current_dir(&dir)
+        let mut git = Command::new("git");
+        git.args(&args).current_dir(&dir);
+        let status = without_inherited_git_selectors(&mut git)
             .status()
             .map_err(|error| format!("git {args:?}: {error}"))?;
         if !status.success() {
@@ -1158,9 +1223,9 @@ fn live_refusals_name_a_next_step() -> Result<(), String> {
     let repo = scratch_repo("live")?;
     let mut failures = Vec::new();
     for case in LIVE_CASES {
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args(case.args)
-            .current_dir(&repo)
+        let mut ripr = Command::new(env!("CARGO_BIN_EXE_ripr"));
+        ripr.args(case.args).current_dir(&repo);
+        let output = without_inherited_git_selectors(&mut ripr)
             .output()
             .map_err(|error| format!("run ripr {:?}: {error}", case.args))?;
         let label = format!("ripr {}", case.args.join(" "));
@@ -1225,6 +1290,70 @@ fn scan_distinguishes_uncued_messages_after_character_110() {
 }
 
 #[test]
+fn scan_distinguishes_uncued_arguments_after_byte_2000() {
+    let prefix = format!("widget is missing {}", "é".repeat(1_050));
+    let call = |label: &str| format!(r#"Err(format!("{prefix} {{}}", "{label}"))"#);
+    let first = call("alpha");
+    let second = call("beta");
+    assert!(first.find("alpha").is_some_and(|at| at > 2_000));
+    let fixture = |calls: &str| format!("fn live() -> Result<(), String> {{ {calls} }}");
+    let keys = offenders_in(
+        "x.rs",
+        &fixture(&format!("let _: Result<(), String> = {first}; {second}")),
+    );
+    let baselined = offenders_in("x.rs", &fixture(&first));
+    assert_eq!(keys.intersection(&baselined).count(), 1);
+    let full_prefix = format!("x.rs|{prefix} {{}} ");
+    let not_baselined: Vec<_> = keys
+        .difference(&baselined)
+        .map(|key| key.strip_prefix(&full_prefix))
+        .collect();
+    assert_eq!(not_baselined, [Some("beta")]);
+}
+
+#[test]
+fn scan_does_not_borrow_literals_from_the_next_statement() {
+    let source = r##"
+fn live() -> Result<(), String> {
+    let _: Result<(), String> =
+        Err(format!("widget is missing {}", /* ) */ [r#"widget (alpha)"#][0]));
+    let _ = "install the widget";
+    Ok(())
+}
+"##;
+    assert_eq!(
+        offender_messages(source),
+        ["widget is missing {} widget (alpha)"]
+    );
+}
+
+#[test]
+fn scan_bounds_an_incomplete_call_without_truncating_the_next_call() {
+    let long = format!("{}; install the widget", "é".repeat(1_050));
+    let source = format!(
+        r#"
+fn incomplete() {{ let _ = Err("widget is missing", "{long}"; }}
+fn following() -> Result<(), &'static str> {{ Err("other widget is missing") }}
+"#
+    );
+    assert_eq!(
+        offender_messages(&source),
+        ["other widget is missing", "widget is missing"]
+    );
+}
+
+#[test]
+fn scan_keeps_a_literal_that_closes_exactly_at_the_fallback_cut() {
+    // The literal spans exactly the 2,000 fallback bytes after the open paren.
+    let body = format!(
+        "widget is missing {}",
+        "x".repeat(1_998 - "widget is missing ".len())
+    );
+    let source = format!(r#"fn incomplete() {{ let _ = Err("{body}"; }} fn after() {{}}"#);
+    assert_eq!(offender_messages(&source), [body]);
+}
+
+#[test]
 fn scan_skips_the_body_after_a_braced_const_argument() {
     let source = r#"
 #[cfg(test)]
@@ -1262,6 +1391,14 @@ fn scan_keeps_lowered_cache_refusals_under_their_actual_owner()
         facade.join("lib.rs"),
         r#"fn f() { Err("shared widget is missing"); }"#,
     )?;
+    // Every lowered owner is read; only the cache owner holds messages here.
+    for relative in LOWERED_SOURCE_OWNERS {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, "")?;
+    }
     let owner = contract.join("cache_integrity.rs");
     std::fs::write(
         &owner,
@@ -1823,9 +1960,9 @@ fn json_refusals_carry_a_grounded_structured_remedy() -> Result<(), String> {
     let mut failures = Vec::new();
     for case in JSON_CASES {
         let label = format!("ripr {}", case.args.join(" "));
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args(case.args)
-            .current_dir(&repo)
+        let mut ripr = Command::new(env!("CARGO_BIN_EXE_ripr"));
+        ripr.args(case.args).current_dir(&repo);
+        let output = without_inherited_git_selectors(&mut ripr)
             .output()
             .map_err(|error| format!("run {label}: {error}"))?;
         if output.status.code() != Some(case.exit) {

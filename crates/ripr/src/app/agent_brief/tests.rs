@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamKind};
 use crate::analysis::test_grip_evidence::{
@@ -8,6 +9,7 @@ use crate::domain::{
     Confidence, DiscriminatorShape, MissingDiscriminatorFact, OracleKind, OracleStrength,
     StageEvidence, StageState,
 };
+use std::collections::BTreeMap;
 
 fn stage(state: StageState) -> StageEvidence {
     StageEvidence::new(state, Confidence::Medium, "test stage")
@@ -72,6 +74,7 @@ pub(super) fn classified(
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
     }
 }
@@ -1546,6 +1549,8 @@ fn selection_counts_every_policy_omission_in_omitted_by_policy() -> Result<(), S
     assert_eq!(selection.omitted_by_policy, 13);
     // #14082: configured off is a choice, not a seam ripr could not judge.
     assert_eq!(selection.omitted_static_limited, 0);
+    // #18050: a configured-off weak seam is not evidence of resolution.
+    assert_eq!(selection.omitted_strongly_gripped, 0);
     let class = SeamGripClass::Ungripped;
     for unknown in [
         SeamGripClass::ActivationUnknown,
@@ -1574,6 +1579,77 @@ fn selection_counts_every_policy_omission_in_omitted_by_policy() -> Result<(), S
     // An explicit --seam request never reaches review-comments (its
     // scope is not diff-scoped), so its fixed 0 cannot enable a false
     // resolution.
+    Ok(())
+}
+
+/// #18050: strongly gripped seams omitted by policy (default `off`, or a
+/// visible severity that is still not a gap) are counted apart, so baseline
+/// diff can tell "evaluated and strong" from "dropped unread".
+#[test]
+fn selection_counts_strongly_gripped_policy_omissions_apart() -> Result<(), String> {
+    let seams = vec![
+        classified(
+            "src/pricing.rs",
+            10,
+            "pricing::strong_a",
+            "amount > 1",
+            SeamGripClass::StronglyGripped,
+        ),
+        classified(
+            "src/pricing.rs",
+            11,
+            "pricing::strong_b",
+            "amount > 2",
+            SeamGripClass::StronglyGripped,
+        ),
+        classified(
+            "src/pricing.rs",
+            12,
+            "pricing::weak",
+            "amount > 3",
+            SeamGripClass::WeaklyGripped,
+        ),
+    ];
+    let working_set = AgentBriefResolvedWorkingSet::files(vec![PathBuf::from("src/pricing.rs")]);
+    for config_text in ["", "[severity.seams]\nstrongly_gripped = \"note\"\n"] {
+        let config = tests_only_parse(config_text)?;
+        let selection = select_with_config(&seams, &working_set, 3, &config);
+        assert_eq!(selection.top_seams.len(), 1, "{config_text:?}");
+        assert_eq!(selection.omitted_by_policy, 2, "{config_text:?}");
+        assert_eq!(selection.omitted_strongly_gripped, 2, "{config_text:?}");
+    }
+    let config = tests_only_parse("[severity.seams]\nweakly_gripped = \"off\"\n")?;
+    let selection = select_with_config(&seams, &working_set, 3, &config);
+    assert_eq!(selection.omitted_by_policy, 3);
+    assert_eq!(selection.omitted_strongly_gripped, 2);
+    for (omission, strong) in [
+        (
+            AgentBriefOmission::ConfiguredOff(SeamGripClass::StronglyGripped),
+            true,
+        ),
+        (
+            AgentBriefOmission::NotActionable(SeamGripClass::StronglyGripped),
+            true,
+        ),
+        (
+            AgentBriefOmission::ConfiguredOff(SeamGripClass::WeaklyGripped),
+            false,
+        ),
+        (
+            AgentBriefOmission::NotActionable(SeamGripClass::Intentional),
+            false,
+        ),
+        (
+            AgentBriefOmission::NotActionable(SeamGripClass::Suppressed),
+            false,
+        ),
+        (
+            AgentBriefOmission::EvidenceLimited(SeamGripClass::WeaklyGripped),
+            false,
+        ),
+    ] {
+        assert_eq!(omission.is_strongly_gripped(), strong, "{omission:?}");
+    }
     Ok(())
 }
 
@@ -2110,6 +2186,47 @@ fn changed_scope_static_limited_gap_seams_are_itemized_in_both_selection_paths()
 }
 
 #[test]
+fn a_switched_off_changed_gap_is_itemized_in_both_selection_paths() -> Result<(), String> {
+    // #21216: the class is off for every seam here, but only the gap on the
+    // changed line is changed behavior a reader must hear about.
+    let config = tests_only_parse("[severity.seams]\nweakly_gripped = \"off\"\n")?;
+    let seams = vec![
+        classified(
+            "src/pricing.rs",
+            40,
+            "pricing::other",
+            "n > 1",
+            SeamGripClass::WeaklyGripped,
+        ),
+        classified(
+            "src/pricing.rs",
+            3,
+            "pricing::total",
+            "n >= 100",
+            SeamGripClass::WeaklyGripped,
+        ),
+    ];
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/pricing.rs", 3)]);
+    let direct = select_with_config(&seams, &working_set, 3, &config);
+    assert_eq!(direct.withheld_changed_gaps.len(), 1, "{direct:?}");
+    let gap = &direct.withheld_changed_gaps[0];
+    assert_eq!((gap.line, gap.reason), (3, SEVERITY_OFF_CHANGED_GAP_REASON));
+    assert!(gap.message.contains("ripr.toml"), "{}", gap.message);
+
+    let mut bounded =
+        BoundedAgentBrief::new(&working_set, 3, AgentBriefPolicy::from_config(&config))?;
+    for (ordinal, entry) in seams.iter().enumerate() {
+        bounded.observe(ordinal, entry.clone())?;
+    }
+    assert_eq!(
+        bounded.selection()?.withheld_changed_gaps,
+        direct.withheld_changed_gaps
+    );
+    Ok(())
+}
+
+#[test]
 fn changed_owner_gap_is_itemized_even_when_a_related_test_line_also_changed() -> Result<(), String>
 {
     // Devin on #13924: the PR edits another line inside the owner and the
@@ -2245,7 +2362,11 @@ fn brief_names_a_head_only_arm_seam_result() -> Result<(), String> {
         omitted_by_cap: 0,
         omitted_by_policy: 0,
         omitted_static_limited: 0,
+        omitted_strongly_gripped: 0,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
         withheld_changed_gaps: Vec::new(),
+        fully_judged_changed_functions: Vec::new(),
     };
     attach_agent_brief_arm_results(&root, &mut selection);
     let results = selection

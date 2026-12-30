@@ -2,6 +2,7 @@
 
 use ripr::app::{CheckInput, OutputFormat, check_workspace, render_check};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Fixture(PathBuf);
 impl Drop for Fixture {
@@ -10,14 +11,24 @@ impl Drop for Fixture {
     }
 }
 
+/// Process-wide fixture sequence. The two tests in this file run on parallel
+/// threads of one process (one pid), and wall-clock nanos can tie across
+/// threads: a stamp-only root lets the oversized-source test overwrite the
+/// shared dir while the boundary test reads it (advisory lane run 49071240050
+/// run 2 read 42 literals with a 1200-byte head instead of `100, 101, ...`).
+/// The sequence makes every root unique within the process; the stamp keeps
+/// it unique across processes and time.
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
 fn report(late_match: bool, oversized: bool) -> Result<serde_json::Value, String> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| error.to_string())?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "ripr-infection-elision-{}-{stamp}",
-        std::process::id()
+        "ripr-infection-elision-{}-{stamp}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
     let fixture = Fixture(root);

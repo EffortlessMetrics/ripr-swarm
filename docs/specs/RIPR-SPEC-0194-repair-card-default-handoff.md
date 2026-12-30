@@ -261,21 +261,21 @@ live caller (`git_output`, `task_for`, `TASK_WRITE_TARGETED_TEST`).
   `long_literal_gap_round_trips_through_explain_repair_and_receipt` checks
   the human repair handoff and the exact source in its packet.
 
-- `crates/ripr/src/app/repair_card_handoff.rs` unit tests cover the pure
+- `crates/ripr/src/app/repair_card_handoff/tests.rs` unit tests cover the pure
   assembly over producer-owned facts: the nine-family projection with the
   packet route, the closed-gate omission of the next action, the default
   budget bounds, the owner-discriminated gap match, the probe-line twin
   split (`producer_finding_binds_only_the_twin_seam_at_its_line`), the
   packet-queue omission failing closed on the canonical packet family, and
   the foreign-head attempt projecting `stale`.
-- `crates/ripr/src/cli/commands/agent_card.rs` unit test
+- `crates/ripr/src/cli/commands/agent_card_tests.rs` unit test
   `prose_prints_each_limitation_once` covers the human limitation
   duplicate-elision rule: when the canonical next-action block prints a
   `limitations:` line, the closing line carries only card limitations the
   block did not already say (identical lists print once, partial overlap
   prints the shared entries once and the remainder once, and a card without a
   canonical block prints its own list).
-- `crates/ripr/src/cli/commands/agent_card.rs` unit test
+- `crates/ripr/src/cli/commands/agent_card_tests.rs` unit test
   `prose_words_enums_for_a_newcomer_and_omits_the_schema_line` covers the
   human summary wording (#9244): the snapshot currentness, the instruction
   state and the five done-when axes print in plain language, the

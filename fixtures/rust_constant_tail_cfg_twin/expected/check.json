@@ -10,14 +10,14 @@
   },
   "findings": [
     {
-      "id": "probe:src_lib.rs:return_value:70ec7281",
-      "canonical_gap_id": "gap:rust:src/lib.rs:ready#L2:return_value:return_value:2",
+      "id": "probe:src_lib.rs:return_value:66aafba0",
+      "canonical_gap_id": "gap:rust:src/lib.rs:ready#1:return_value:return_value:2",
       "canonical_gap_group_size": 1,
       "canonical_gap": {
-        "id": "gap:rust:src/lib.rs:ready#L2:return_value:return_value:2",
+        "id": "gap:rust:src/lib.rs:ready#1:return_value:return_value:2",
         "language": "rust",
         "file": "src/lib.rs",
-        "owner": "ready#L2",
+        "owner": "ready#1",
         "behavior_kind": "return_value",
         "probe_kind": "return_value",
         "normalized_discriminator": "2"
@@ -27,7 +27,7 @@
       "severity": "note",
       "confidence": 0.66,
       "probe": {
-        "id": "probe:src_lib.rs:return_value:70ec7281",
+        "id": "probe:src_lib.rs:return_value:66aafba0",
         "family": "return_value",
         "delta": "value",
         "file": "./src/lib.rs",

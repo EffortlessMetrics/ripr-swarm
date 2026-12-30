@@ -13,6 +13,26 @@ use crate::domain::{
     RepairCardTestKind, RepairCardV1, StaticMovementGoal,
 };
 
+/// A witness limitation in the words of the brief's reader (#20589). JSON and
+/// `--verbose` keep the producer's sentence, and any other limitation is
+/// printed as given.
+fn plain_limit(limit: &str) -> &str {
+    use crate::domain::{
+        WITNESS_LIMIT_NO_ASSERTION, WITNESS_LIMIT_NO_DISCRIMINATOR, WITNESS_LIMIT_NO_FIX_SITE,
+        WITNESS_LIMIT_NO_ORACLE_LINE, WITNESS_LIMIT_NO_ORACLE_TEXT,
+    };
+    match limit {
+        WITNESS_LIMIT_NO_DISCRIMINATOR => "ripr could not name the exact missing check",
+        WITNESS_LIMIT_NO_FIX_SITE => "ripr found no related test for this change",
+        WITNESS_LIMIT_NO_ORACLE_TEXT => "ripr could not read the related test's assertion",
+        WITNESS_LIMIT_NO_ORACLE_LINE => {
+            "ripr does not know which line the related test's assertion is on"
+        }
+        WITNESS_LIMIT_NO_ASSERTION => "ripr has no finished assertion for you to paste",
+        other => other,
+    }
+}
+
 /// The default human card: a short brief a first-time reader can act on.
 /// Every line is projected from a typed card field; nothing is re-derived and
 /// the JSON card is untouched. The ledger rows (producer, subject, non-claim,
@@ -143,6 +163,13 @@ pub(crate) fn agent_card_plain_lines(
         }) => {
             lines.push(format!("  Nearby test (left unchanged): {file}:{line}"));
         }
+        // #17030: every Rust test-file target is caged the same way (a pure
+        // insertion of new test functions, #8710), so its anchor is a model
+        // too. Only a non-Rust target (Python strengthens the named test in
+        // place) keeps "Test to extend".
+        Some(RepairCardTarget::Existing { file, line, .. }) if file.ends_with(".rs") => {
+            lines.push(format!("  Nearby test (left unchanged): {file}:{line}"));
+        }
         Some(RepairCardTarget::Existing { file, line, .. }) => {
             lines.push(format!("  Test to extend: {file}:{line}"));
         }
@@ -255,10 +282,12 @@ pub(crate) fn agent_card_plain_lines(
         .collect();
     if !limits.is_empty() {
         // Keep the brief short: two limits inline, the rest behind --verbose.
+        // A limit is a full sentence; its own full stop would sit against
+        // the `; ` that joins the list (#17731).
         let shown = limits
             .iter()
             .take(2)
-            .copied()
+            .map(|limit| plain_limit(limit).trim_end().trim_end_matches('.'))
             .collect::<Vec<_>>()
             .join("; ");
         let more = limits.len().saturating_sub(2);
@@ -318,7 +347,7 @@ fn plain_done_when_line(done: &RepairCardDoneWhen) -> String {
         }
     };
     let gap = match done.static_movement {
-        StaticMovementGoal::ClosedBySelectedRoute => "the gap no longer shows in `ripr check`",
+        StaticMovementGoal::ClosedBySelectedRoute => "`ripr check` reports no test gap for it",
         StaticMovementGoal::ImprovedAccordingToSelectedRoute => {
             "`ripr check` shows the gap improved"
         }

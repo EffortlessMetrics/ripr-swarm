@@ -1,0 +1,2 @@
+crates/ripr/tests/doctest_owner_rows.rs|Command::new|1|doctest-owner-rows|#19478: runs git init/add/commit in a temp crate so a committed-history check can read the committed manifest; no network or credential operation.
+crates/ripr/tests/doctest_owner_rows.rs|use std::process::Command|1|doctest-owner-rows|#19478: imports Command only for the bounded git invocation described above.

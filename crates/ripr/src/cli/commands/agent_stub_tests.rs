@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 #[test]
@@ -16,6 +17,7 @@ fn stub_detail_lines_escape_repository_controls() {
                 .to_string(),
         ),
         input_setup: Some("s = \"\u{1b}[2J\", as in the existing test `t`".to_string()),
+        replaced_condition: None,
     };
     let lines = stub_detail_lines(&stub);
     assert_eq!(
@@ -33,16 +35,22 @@ fn stub_detail_lines_escape_repository_controls() {
 
 #[test]
 fn human_refusal_carries_the_at_substitution_note() {
-    let plain = refusal_message("seam:1", "observer_required", "needs an observer", None);
+    let plain = refusal_message(
+        "seam:1",
+        "observer_required",
+        "needs an observer",
+        [&None, &None],
+    );
     assert_eq!(
         plain,
         "agent stub: no test stub for seam seam:1 (observer_required): needs an observer"
     );
+    let note = Some("note: src/lib.rs:8 has no stubbable gap".to_string());
     let noted = refusal_message(
         "seam:1",
         "observer_required",
         "needs an observer",
-        Some("note: src/lib.rs:8 has no stubbable gap"),
+        [&note, &None],
     );
     assert_eq!(
         noted,
@@ -312,6 +320,7 @@ fn stub_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), CommandEr
         root: root.to_path_buf(),
         root_explicit: true,
         selector,
+        was: None,
         write: false,
         json: false,
     })
@@ -325,6 +334,7 @@ fn stub_write_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), Com
         root: root.to_path_buf(),
         root_explicit: true,
         selector,
+        was: None,
         write: true,
         json: false,
     })
@@ -337,17 +347,13 @@ fn stub_write_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), Com
 #[test]
 fn second_write_for_the_same_seam_reports_already_written() -> Result<(), String> {
     const OPEN_GAP: &str =
-        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
     let root = scratch_crate("rewrite-clarity", OPEN_GAP)?;
     stub_write_at(&root, "src/lib.rs:2", "predicate")
         .map_err(|error| format!("first write must succeed: {error:?}"))?;
     let written =
         std::fs::read_to_string(root.join("src/lib.rs")).map_err(|error| error.to_string())?;
-    if written
-        .matches("fn clamp_to_boundary_discriminator(")
-        .count()
-        != 1
-    {
+    if written.matches("fn clamp_to_boundary_test(").count() != 1 {
         let _ = std::fs::remove_dir_all(&root);
         return Err(format!(
             "first write must add exactly one base-named stub:\n{written}"
@@ -360,8 +366,9 @@ fn second_write_for_the_same_seam_reports_already_written() -> Result<(), String
     let selector = TestStubSelector::parse_at("src/lib.rs:2")
         .and_then(|selector| selector.with_kind("predicate"))
         .map_err(|error| error.to_string())?;
-    let resolution = resolve_test_stub(&root, &RiprConfig::default(), &selector)
-        .map_err(|error| format!("{error:?}"))?;
+    let resolution =
+        crate::app::test_stub::resolve_test_stub(&root, &RiprConfig::default(), &selector)
+            .map_err(|error| format!("{error:?}"))?;
     let already_present = resolution
         .outcome
         .as_ref()
@@ -379,12 +386,7 @@ fn second_write_for_the_same_seam_reports_already_written() -> Result<(), String
         already_present,
         "the byte-identical recompute must be detected as already present"
     );
-    if rewritten
-        .matches("fn clamp_to_boundary_discriminator(")
-        .count()
-        != 1
-        || rewritten.contains("_2(")
-    {
+    if rewritten.matches("fn clamp_to_boundary_test(").count() != 1 || rewritten.contains("_2(") {
         return Err(format!(
             "second write must not append a `_2` duplicate:\n{rewritten}"
         ));
@@ -414,7 +416,7 @@ fn second_write_keeps_copied_inputs_when_the_owner_is_named_actual() -> Result<(
             "fixture: the first write must copy `amount` and bind `actual`:\n{first}"
         ));
     }
-    if first.matches("fn actual_boundary_discriminator").count() != 1 {
+    if first.matches("fn actual_boundary_test").count() != 1 {
         return Err(format!("first write must add exactly one stub:\n{first}"));
     }
     if rewritten != first {
@@ -433,14 +435,15 @@ fn second_write_keeps_copied_inputs_when_the_owner_is_named_actual() -> Result<(
 #[test]
 fn already_present_write_revalidates_the_placement_file() -> Result<(), String> {
     const OPEN_GAP: &str =
-        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
     let root = scratch_crate("rewrite-stale", OPEN_GAP)?;
     stub_write_at(&root, "src/lib.rs:2", "predicate")
         .map_err(|error| format!("first write must succeed: {error:?}"))?;
     let selector = TestStubSelector::parse_at("src/lib.rs:2")?.with_kind("predicate")?;
     // Resolve while the stub is on disk: already_present.
-    let resolution = resolve_test_stub(&root, &RiprConfig::default(), &selector)
-        .map_err(|error| format!("{error:?}"))?;
+    let resolution =
+        crate::app::test_stub::resolve_test_stub(&root, &RiprConfig::default(), &selector)
+            .map_err(|error| format!("{error:?}"))?;
     let present = resolution
         .outcome
         .as_ref()
@@ -450,7 +453,7 @@ fn already_present_write_revalidates_the_placement_file() -> Result<(), String> 
         return Err("fixture: the stub on disk must resolve as already present".to_string());
     }
     // Unchanged bytes: the skip survives the re-read.
-    match revalidate_already_present_stub(&root, &RiprConfig::default(), &selector) {
+    match revalidate_already_present_stub(&root, &RiprConfig::default(), &selector, None) {
         Ok(AlreadyPresentRevalidation::Current(_)) => {}
         other => {
             let _ = std::fs::remove_dir_all(&root);
@@ -464,7 +467,7 @@ fn already_present_write_revalidates_the_placement_file() -> Result<(), String> 
     // returns a fresh resolution whose stub writes through the guarded
     // path.
     std::fs::write(root.join("src/lib.rs"), OPEN_GAP).map_err(|error| error.to_string())?;
-    let outcome = revalidate_already_present_stub(&root, &RiprConfig::default(), &selector);
+    let outcome = revalidate_already_present_stub(&root, &RiprConfig::default(), &selector, None);
     let AlreadyPresentRevalidation::Rewrite(fresh) = outcome.inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&root);
     })?
@@ -486,11 +489,7 @@ fn already_present_write_revalidates_the_placement_file() -> Result<(), String> 
     let rewritten =
         std::fs::read_to_string(root.join("src/lib.rs")).map_err(|error| error.to_string())?;
     let _ = std::fs::remove_dir_all(&root);
-    if rewritten
-        .matches("fn clamp_to_boundary_discriminator(")
-        .count()
-        != 1
-    {
+    if rewritten.matches("fn clamp_to_boundary_test(").count() != 1 {
         return Err(format!(
             "the rewritten stub must be back in the file:\n{rewritten}"
         ));
@@ -503,10 +502,10 @@ fn already_present_write_revalidates_the_placement_file() -> Result<(), String> 
 /// is the function's closing brace, so `--at` substitutes. The #8364 test
 /// covers `return_value` through `resolve_test_stub`; this one is the CLI
 /// adapter and a different family (`predicate`).
-const GRIPPED_PREDICATE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 100);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 100);\n    }\n}\n";
+const GRIPPED_PREDICATE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 0);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 0);\n    }\n}\n";
 
 const ASYNC_PREDICATE: &str =
-    "pub async fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+    "pub async fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
 
 /// #8444 item 3: an off-line `--at` whose nearest gap is stubbable still
 /// returns a ready stub through the CLI adapter, not a selector miss.

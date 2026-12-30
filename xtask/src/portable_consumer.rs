@@ -13,6 +13,7 @@ use std::time::Duration;
 
 const RUN_PY: &str = "tools/python/portable-ripr-consumer/run.py";
 const PACKET_SCHEMA: &str = "ripr.portable_consumer.packet/v1";
+const MIN_PYTHON: &str = "3.11";
 #[cfg(unix)]
 const CONSUMER_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -50,20 +51,57 @@ fn packet_digest(binary_relative: &str, binary_sha: &str, script_sha: &str) -> S
 
 #[cfg(unix)]
 fn python3() -> Result<PathBuf, String> {
-    for candidate in [
+    select_python3(&[
         "/usr/bin/python3",
         "/usr/local/bin/python3",
         "/opt/homebrew/bin/python3",
-    ] {
-        let path = Path::new(candidate);
-        if path.is_file() {
-            return Ok(path.to_path_buf());
+    ])
+}
+
+#[cfg(unix)]
+fn select_python3(candidates: &[&str]) -> Result<PathBuf, String> {
+    let probe = [
+        "-I",
+        "-c",
+        concat!(
+            "import sys\n",
+            "print(sys.version.split()[0])\n",
+            "required = tuple(map(int, sys.argv[1].split('.')))\n",
+            "sys.exit(sys.version_info[:2] < required)",
+        ),
+        MIN_PYTHON,
+    ]
+    .map(str::to_owned);
+    let mut observations = Vec::new();
+    for &candidate in candidates {
+        if !Path::new(candidate).is_file() {
+            continue;
         }
+        let detail = match crate::run::capture_output_with_timeout(
+            candidate,
+            &probe,
+            &[],
+            Duration::from_secs(5),
+            "probe portable consumer test Python",
+        ) {
+            Ok(output) if output.timed_out => "version probe timed out".to_string(),
+            Ok(output) if output.status.is_some_and(|status| status.success()) => {
+                return Ok(PathBuf::from(candidate));
+            }
+            Ok(output) if !output.stdout.trim().is_empty() => output.stdout.trim().to_owned(),
+            Ok(output) => format!(
+                "probe failed ({:?}): {}",
+                output.status,
+                output.stderr.trim()
+            ),
+            Err(error) => error,
+        };
+        observations.push(format!("{candidate}: {detail}"));
     }
-    Err(
-        "python3 is not available at /usr/bin/python3, /usr/local/bin/python3, or /opt/homebrew/bin/python3"
-            .to_string(),
-    )
+    Err(format!(
+        "portable consumer tests require Python >={MIN_PYTHON}; provide it at one of {}; probe results: {observations:?}",
+        candidates.join(", ")
+    ))
 }
 
 struct TempDirGuard {
@@ -139,7 +177,7 @@ fn stage_packet(
         "consumer": {
             "script": "run.py",
             "sha256": script_sha256,
-            "python_requires": ">=3.11",
+            "python_requires": format!(">={MIN_PYTHON}"),
         },
         "operations": ["check", "pilot"],
         "timeout_seconds_default": 5,
@@ -500,6 +538,40 @@ print(mod.tree_digest(pathlib.Path(sys.argv[2])))
             if source.contains(forbidden) {
                 return Err(format!("run.py contains forbidden token {forbidden}"));
             }
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interpreter_selection_keeps_the_first_compatible_candidate() -> Result<(), String> {
+        let fixture = temp_dir("python-selection")?;
+        let rejected = fixture.path.join("old-python");
+        write_stub(&rejected, "#!/bin/sh\nprintf '3.10.12\\n'\nexit 1\n")?;
+        let python = python3()?;
+        let preferred = fixture.path.join("preferred-python");
+        std::os::unix::fs::symlink(&python, &preferred)
+            .map_err(|error| format!("link preferred Python: {error}"))?;
+        let rejected = rejected.to_str().ok_or("invalid fixture path")?;
+        let preferred_path = preferred.to_str().ok_or("invalid fixture path")?;
+        let other = python.to_str().ok_or("invalid Python path")?;
+
+        let selected = select_python3(&[rejected, preferred_path, other])?;
+        if selected != preferred {
+            return Err(format!(
+                "expected first compatible {preferred:?}, got {selected:?}"
+            ));
+        }
+        let Err(reason) = select_python3(&[rejected]) else {
+            return Err("incompatible interpreter was selected".to_string());
+        };
+        if !reason.contains("Python >=3.11")
+            || !reason.contains(rejected)
+            || !reason.contains("3.10.12")
+        {
+            return Err(format!(
+                "missing interpreter prerequisite details: {reason}"
+            ));
         }
         Ok(())
     }

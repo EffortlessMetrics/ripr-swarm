@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::*;
 
 /// The rebase prefix must be composed from the same stable identity
@@ -509,7 +510,8 @@ fn added_file_rebase_check_reads_parsed_directives_not_mentions() {
 fn added_file_mentioning_include_extends_in_place_and_real_include_rebuilds() -> Result<(), String>
 {
     use crate::analysis::facts::{
-        build_analysis_index_from_loaded_files, index_build_probe, reuse_cached_index_in_run,
+        build_extensible_analysis_index_from_loaded_files, index_build_probe,
+        reuse_cached_index_in_run,
     };
     let root = std::env::temp_dir().join(format!(
         "ripr-include-rebase-{}-{}",
@@ -588,14 +590,15 @@ fn added_file_mentioning_include_extends_in_place_and_real_include_rebuilds() ->
         target_sources.push(("src/added.rs", added_source));
         write_fixture(&root, &[("src/added.rs", added_source)])
             .map_err(|error| error.to_string())?;
-        let core = build_analysis_index_from_loaded_files(&root, &load(&core_sources), &[])?;
+        let core =
+            build_extensible_analysis_index_from_loaded_files(&root, &load(&core_sources), &[])?;
         let target = load(&target_sources);
         let (reused, rebuilds) = index_build_probe::observe_rebase_fallbacks(|| {
             reuse_cached_index_in_run(core, &root, &target, &[])
         });
         let reused = reused?;
         assert_eq!(rebuilds, expect_rebuild, "{added_source}");
-        let fresh = build_analysis_index_from_loaded_files(&root, &target, &[])?;
+        let fresh = build_extensible_analysis_index_from_loaded_files(&root, &target, &[])?;
         assert_eq!(
             snapshot(&reused.index)?,
             snapshot(&fresh.index)?,
@@ -604,4 +607,19 @@ fn added_file_mentioning_include_extends_in_place_and_real_include_rebuilds() ->
     }
     let _ = fs::remove_dir_all(&root);
     Ok(())
+}
+
+/// An include literal climbing past the repository root refuses rather than
+/// folding a leading `..` away (#19173).
+#[test]
+fn repository_relative_target_refuses_an_escaping_literal() {
+    let parent = Path::new("src/lib.rs");
+    assert_eq!(
+        repository_relative_target(parent, Path::new("../../x.rs")),
+        None
+    );
+    assert_eq!(
+        repository_relative_target(parent, Path::new("../x.rs")),
+        Some(PathBuf::from("x.rs"))
+    );
 }

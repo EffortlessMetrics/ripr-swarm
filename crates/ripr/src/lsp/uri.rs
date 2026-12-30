@@ -759,9 +759,15 @@ pub(super) fn normalize_path(path: &Path) -> PathBuf {
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normalized.pop();
+                }
+                // A rooted path never climbs past its root; a relative one
+                // keeps the `..` it cannot fold (#19173).
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => normalized.push(".."),
+            },
             Component::Normal(value) => normalized.push(value),
             Component::RootDir | Component::Prefix(_) => normalized.push(component.as_os_str()),
         }

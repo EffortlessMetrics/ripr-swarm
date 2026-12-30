@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_stub"))]
 use super::*;
 use crate::analysis::new_test_target::NewTestProposalProvenance;
 use crate::analysis::seams::ExpectedSink;
@@ -65,7 +66,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
             offset: close,
         }
     );
-    assert_eq!(stub.test_name, "price_boundary_discriminator");
+    assert_eq!(stub.test_name, "price_boundary_test");
     assert_eq!(
         stub.derived_inputs,
         vec!["amount = 100".to_string(), "threshold = 100".to_string()]
@@ -74,11 +75,11 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
     // ripr: discriminate `amount >= threshold` in `price` (src/lib.rs:2).
     #[test]
     #[allow(unreachable_code)] // delete with the last todo!()
-    fn price_boundary_discriminator() {
+    fn price_boundary_test() {
         use super::*;
         let amount: u32 = 100;
         let threshold: u32 = 100;
-        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100\");
+        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)\");
         assert_eq!(price(amount, threshold), expected);
     }
 ";
@@ -125,7 +126,7 @@ fn recomputed_stub_for_the_same_seam_is_flagged_already_present() -> Result<(), 
     )?;
     let first = rust_test_stub(&seam, None, PRICE, None).map_err(|r| r.reason().to_string())?;
     assert!(!first.already_present);
-    assert_eq!(first.test_name, "price_boundary_discriminator");
+    assert_eq!(first.test_name, "price_boundary_test");
     // Simulate the first `--write`: the insertion is the stub text at the
     // placement offset.
     let close = PRICE.rfind('}').ok_or("module close brace")?;
@@ -145,7 +146,7 @@ fn recomputed_stub_for_the_same_seam_is_flagged_already_present() -> Result<(), 
         "the byte-identical recompute must be detected as already present"
     );
     assert_eq!(
-        second.test_name, "price_boundary_discriminator",
+        second.test_name, "price_boundary_test",
         "no `_2` suffix for ripr's own earlier write"
     );
     Ok(())
@@ -165,7 +166,7 @@ fn same_named_but_different_test_still_suffixes() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn price_boundary_discriminator() {
+    fn price_boundary_test() {
         assert_eq!(price(100, 100), 90);
     }
 }
@@ -179,7 +180,7 @@ mod tests {
     )?;
     let stub =
         rust_test_stub(&seam, None, with_other_test, None).map_err(|r| r.reason().to_string())?;
-    assert_eq!(stub.test_name, "price_boundary_discriminator_2");
+    assert_eq!(stub.test_name, "price_boundary_test_2");
     assert!(
         !stub.already_present,
         "a genuinely different test with the same name is not an already-written stub"
@@ -204,7 +205,7 @@ mod tests {
         "the second run must find ripr's own `_2` write under the suffixed name, not suffix a `_3`"
     );
     assert_eq!(
-        second.test_name, "price_boundary_discriminator_2",
+        second.test_name, "price_boundary_test_2",
         "the already-written report names the test on disk"
     );
     // The library still renders the stub text; the no-edit guarantee is the
@@ -249,7 +250,7 @@ fn commented_stub_does_not_count_as_written_or_named() -> Result<(), String> {
         let stub =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
         assert_eq!(
-            stub.test_name, "price_boundary_discriminator",
+            stub.test_name, "price_boundary_test",
             "a commented-out stub does not occupy the base name: {embedded}"
         );
         assert!(
@@ -482,7 +483,7 @@ pub fn count(n: u8) -> Option<Vec<u8>> { if n > 2 { Some(vec![n]) } else { None 
 
 #[test]
 fn existing_test_name_gets_a_numbered_suffix() -> Result<(), String> {
-    let source = PRICE.replace("fn price_works()", "fn price_boundary_discriminator()");
+    let source = PRICE.replace("fn price_works()", "fn price_boundary_test()");
     let seam = seam_at(
         "src/lib.rs",
         &source,
@@ -491,7 +492,66 @@ fn existing_test_name_gets_a_numbered_suffix() -> Result<(), String> {
         boundary("amount == threshold"),
     )?;
     let stub = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
-    assert_eq!(stub.test_name, "price_boundary_discriminator_2");
+    assert_eq!(stub.test_name, "price_boundary_test_2");
+    Ok(())
+}
+
+/// A free helper or inherent method that writes through a `&mut Formatter`
+/// gets a named refusal, never a `let mut f: Formatter = todo!()` no test
+/// can fill in (#18827). A `&mut String` out-parameter and the `Display::fmt`
+/// method itself keep their stubs.
+#[test]
+fn formatter_parameter_outside_a_fmt_trait_method_is_refused() -> Result<(), String> {
+    let refused = [
+        "use core::fmt;\npub fn lower(s: &str, f: &mut fmt::Formatter) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "pub fn lower(s: &str, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "use std::fmt::Formatter;\npub fn lower<'a>(s: &str, f: &'a mut Formatter<'_>) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "extern crate alloc;\npub fn lower(s: &str, f: &mut ::alloc::fmt::Formatter<'_>) -> core::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "use core::fmt;\npub struct W(pub u8);\nimpl W { pub fn put(&self, s: &str, f: &mut fmt::Formatter) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } } }\n",
+        // #19004 review: `&mut` before a line break, and a spaced path.
+        "use core::fmt;\npub fn lower(\n    s: &str,\n    f: &mut\n        fmt::Formatter<'_>,\n) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "pub fn lower(s: &str, f: &mut std :: fmt :: Formatter) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+    ];
+    for source in refused {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            "s.len() > 3",
+            SeamKind::PredicateBoundary,
+            boundary(""),
+        )?;
+        assert_eq!(
+            rust_test_stub(&seam, None, source, None),
+            Err(TestStubRefusal::FormatterParameter),
+            "{source}"
+        );
+    }
+    assert!(
+        TestStubRefusal::FormatterParameter
+            .reason()
+            .contains("`Display::fmt`")
+    );
+    assert_eq!(
+        TestStubRefusal::FormatterParameter.as_str(),
+        "formatter_parameter"
+    );
+
+    let kept = [
+        "pub fn lower(s: &str, out: &mut String) -> bool { if s.len() > 3 { out.push('l'); true } else { false } }\n",
+        "use core::fmt;\npub struct W(pub u8);\nimpl fmt::Display for W { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { if self.0 > 3 { write!(f, \"long\") } else { write!(f, \"short\") } } }\n",
+    ];
+    for (source, needle) in kept.into_iter().zip(["s.len() > 3", "self.0 > 3"]) {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            needle,
+            SeamKind::PredicateBoundary,
+            boundary(""),
+        )?;
+        let stub = rust_test_stub(&seam, None, source, None)
+            .map_err(|refusal| format!("{source}: {}", refusal.reason()))?;
+        assert!(!stub.text.contains("Formatter ="), "{}", stub.text);
+    }
     Ok(())
 }
 
@@ -1182,6 +1242,286 @@ fn trait_impl_method_is_called_through_its_trait_path() -> Result<(), String> {
 }
 
 #[test]
+fn trait_projection_requires_the_owning_impl_and_expected_value_precedes_the_change()
+-> Result<(), String> {
+    for (declaration, assignment, buffer_type, can_name) in [
+        ("", "", "Self::Buffer", false),
+        ("", "", "ty!(Self::Buffer)", false),
+        (
+            "",
+            "#[cfg(any())] type Buffer = u32;",
+            "Self::Buffer",
+            false,
+        ),
+        ("type Buffer;", "type Buffer = u32;", "Self::Buffer", true),
+        ("type Buffer;", "type Buffer = u32;", "Self::r#Buffer", true),
+        (
+            "type r#Buffer;",
+            "type r#Buffer = u32;",
+            "Self::Buffer",
+            true,
+        ),
+    ] {
+        for condition in ["self == 0", "self != 0"] {
+            let sealed_type = if can_name { "" } else { "type Buffer;" };
+            let sealed_impl = if can_name { "" } else { "type Buffer = u32;" };
+            let source = format!("macro_rules! ty {{ ($t:ty) => {{ $t }}; }}
+mod private {{ pub trait Sealed {{ {sealed_type} }} impl Sealed for u128 {{ {sealed_impl} }} }}
+trait Number: private::Sealed {{ {declaration} fn score(self, buf: &mut {buffer_type}) -> u32; }}
+trait Other {{ type Buffer; }} impl Other for i64 {{ type Buffer = u32; }}
+impl Number for u128 {{ {assignment}
+    fn score(self, buf: &mut {buffer_type}) -> u32 {{ if {condition} {{ *buf + 4 }} else {{ *buf }} }}
+}}");
+            let seam = seam_at(
+                "src/lib.rs",
+                &source,
+                condition,
+                SeamKind::PredicateBoundary,
+                boundary(condition),
+            )?;
+            let result = rust_test_stub(&seam, None, &source, None);
+            if can_name {
+                let stub = result.map_err(|e| e.reason().to_string())?;
+                assert!(
+                    stub.text
+                        .contains("let mut buf: <u128 as Number>::Buffer =")
+                        || stub
+                            .text
+                            .contains("let mut buf: <u128 as Number>::r#Buffer =")
+                );
+                // The inputs are not written for this boundary, so the label names
+                // the condition (#16390) and then the pre-change value contract.
+                let expected = format!(
+                    "ripr: write the value `score` should return when {condition} after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"
+                );
+                assert!(
+                    stub.fill_ins.iter().any(|line| line.as_str() == expected),
+                    "fill-ins: {:?}",
+                    stub.fill_ins
+                );
+            } else {
+                assert_eq!(result, Err(TestStubRefusal::ParameterUnsupported));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn trait_projection_resolves_members_the_implemented_trait_declares() -> Result<(), String> {
+    // `Self::N` names the implemented trait's own member whether the impl
+    // restates it or the trait supplies the default; a supertrait's member, a
+    // cfg-disabled default and a trait this file does not declare under the
+    // impl's bare name stay refused.
+    let sealed = "mod sealed { pub trait Sealed { const N: usize = 3; } impl Sealed for u128 {} }";
+    // A trait signature cannot use `Self::N` as an array length; the impl can.
+    let declared = "fn score(self, buf: [u8; 3]) -> u32";
+    let method = "fn score(self, buf: [u8; Self::N]) -> u32";
+    let body = "{ if self == 0 { u32::from(buf[0]) + 4 } else { u32::from(buf[0]) } }";
+    for (case, source, can_name) in [
+        (
+            "trait default, no impl override",
+            format!(
+                "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "trait declaration without default, impl value",
+            format!(
+                "trait Number {{ const N: usize; {declared}; }}\nimpl Number for u128 {{ const N: usize = 3; {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "explicit impl override of a trait default",
+            format!(
+                "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ const N: usize = 4; {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "raw trait name",
+            format!(
+                "trait r#Number {{ const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "supertrait-only member",
+            format!(
+                "{sealed}\ntrait Number: sealed::Sealed {{ {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "cfg-disabled trait default",
+            format!(
+                "{sealed}\ntrait Number: sealed::Sealed {{ #[cfg(any())] const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "qualified trait path",
+            format!(
+                "mod a {{ pub trait Number {{ const N: usize = 3; {declared}; }} }}\nimpl a::Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "imported trait beside a cfg-disabled local namesake",
+            format!(
+                "mod a {{ pub trait Number {{ const N: usize = 3; {declared}; }} }}\nuse a::Number;\n#[cfg(any())] trait Number {{ const N: usize = 3; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "trait declared in a sibling module",
+            format!(
+                "mod a {{ pub trait Number {{ const N: usize = 3; {declared}; }} }}\nmod b {{ use super::a::Number; impl Number for u128 {{ {method} {body} }} }}"
+            ),
+            false,
+        ),
+        (
+            "primitive inherent constant shadows the trait default",
+            format!(
+                "trait Number {{ const BITS: u32 = 3; fn score(self, buf: [u8; 128]) -> u32; }}\nimpl Number for u128 {{ fn score(self, buf: [u8; Self::BITS as usize]) -> u32 {body} }}"
+            ),
+            false,
+        ),
+        (
+            "primitive inherent constant shadows the impl's own value",
+            format!(
+                "trait Number {{ const BITS: u32; fn score(self, buf: [u8; 128]) -> u32; }}\nimpl Number for u128 {{ const BITS: u32 = 3; fn score(self, buf: [u8; Self::BITS as usize]) -> u32 {body} }}"
+            ),
+            false,
+        ),
+        (
+            "local type's inherent constant shadows the trait default",
+            format!(
+                "pub struct Meter(u8);\nimpl Meter {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "local type's inherent constant declared through a type alias",
+            format!(
+                "pub struct Meter(u8);\ntype Alias = Meter;\nimpl Alias {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "inherent impl through a use rename",
+            format!(
+                "pub struct Meter(u8);\nuse self::Meter as M;\nimpl M {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "inherent impl with a parenthesized self type",
+            format!(
+                "pub struct Meter(u8);\nimpl (Meter) {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "inherent impl from a local macro",
+            format!(
+                "pub struct Meter(u8);\nmacro_rules! inh {{ () => {{ impl Meter {{ const N: usize = 9; }} }} }}\ninh!();\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "macro call inside the type's inherent impl",
+            format!(
+                "pub struct Meter(u8);\nimpl Meter {{ consts!(); }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "item-level macro call in the file",
+            format!(
+                "pub struct Meter(u8);\nsome_crate::declare!();\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "foreign self type with unknown inherent constants",
+            format!(
+                "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for String {{ {method} {body} }}"
+            ),
+            false,
+        ),
+    ] {
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "self == 0",
+            SeamKind::PredicateBoundary,
+            boundary("self == 0"),
+        )?;
+        let result = rust_test_stub(&seam, None, &source, None);
+        if can_name {
+            let stub = result.map_err(|e| format!("{case}: {}", e.reason()))?;
+            assert!(
+                stub.text.contains("let buf: [u8; <u128 as Number>::N] =")
+                    || stub.text.contains("let buf: [u8; <u128 as r#Number>::N] ="),
+                "{case}: {}",
+                stub.text
+            );
+        } else {
+            assert_eq!(result, Err(TestStubRefusal::ParameterUnsupported), "{case}");
+        }
+    }
+    // A local type whose inherent impl declares other constants keeps the stub.
+    let source = format!(
+        "pub struct Meter(u8);\nimpl Meter {{ const M: usize = 9; }}\ntrait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for Meter {{ {method} {body} }}"
+    );
+    let seam = seam_at(
+        "src/lib.rs",
+        &source,
+        "self == 0",
+        SeamKind::PredicateBoundary,
+        boundary("self == 0"),
+    )?;
+    let stub = rust_test_stub(&seam, None, &source, None).map_err(|e| e.reason().to_string())?;
+    assert!(
+        stub.text.contains("let buf: [u8; <Meter as Number>::N] ="),
+        "{}",
+        stub.text
+    );
+    Ok(())
+}
+
+#[test]
+fn inherited_result_can_still_use_the_untyped_assertion() -> Result<(), String> {
+    let source = "mod private { pub trait Sealed { type Buffer; } impl Sealed for u128 { type Buffer = u32; } }
+trait Number: private::Sealed { fn score(self) -> Self::Buffer; }
+impl Number for u128 { fn score(self) -> Self::Buffer { if self != 0 { 7 } else { 3 } } }";
+    let seam = seam_at(
+        "src/lib.rs",
+        source,
+        "self != 0",
+        SeamKind::PredicateBoundary,
+        boundary("self != 0"),
+    )?;
+    let stub = rust_test_stub(&seam, None, source, None).map_err(|e| e.reason().to_string())?;
+    assert!(
+        stub.text
+            .contains("let actual = <u128 as Number>::score(subject);")
+    );
+    assert!(!stub.text.contains(">::Buffer"));
+    // No input is written for this boundary: the label names the condition
+    // (#16390) and then the pre-change value contract.
+    assert!(
+        stub.text.contains(
+            "when self != 0 after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"
+        )
+    );
+    Ok(())
+}
+
+#[test]
 fn trait_impl_method_with_a_receiver_passes_it_by_reference() -> Result<(), String> {
     let source = "pub struct Meter(u32);
 impl std::fmt::Display for Meter {
@@ -1257,6 +1597,36 @@ mod tests {
 ";
 
 #[test]
+fn format_trait_predicate_prompt_asks_for_the_text_before_the_change() -> Result<(), String> {
+    let source = "use std::fmt;
+pub struct Level(pub u8);
+impl fmt::Display for Level {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if self.0 > 3 { write!(f, \"high\") } else { write!(f, \"low\") }
+    }
+}
+";
+    let seam = seam_at(
+        "src/lib.rs",
+        source,
+        "self.0 > 3",
+        SeamKind::PredicateBoundary,
+        boundary("self.0 == 3"),
+    )?;
+    let stub = rust_test_stub(&seam, None, source, None).map_err(|r| r.reason().to_string())?;
+    let label = stub
+        .fill_ins
+        .iter()
+        .find(|line| line.starts_with("ripr: write the exact text `"))
+        .ok_or_else(|| format!("format fill-in: {:?}", stub.fill_ins))?;
+    assert!(
+        label.ends_with(" after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"),
+        "{label}"
+    );
+    Ok(())
+}
+
+#[test]
 fn format_trait_fmt_owner_stub_formats_the_value_instead_of_building_a_formatter()
 -> Result<(), String> {
     for (needle, rendered) in [
@@ -1287,6 +1657,11 @@ fn format_trait_fmt_owner_stub_formats_the_value_instead_of_building_a_formatter
         );
         assert!(!stub.text.contains("Formatter"), "{needle}: {}", stub.text);
         assert!(!stub.text.contains("::fmt("), "{needle}: {}", stub.text);
+        assert!(
+            !stub.text.contains("predicate change"),
+            "{needle}: {}",
+            stub.text
+        );
         assert!(
             stub.text.contains("extern crate std;"),
             "{needle}: {}",
@@ -1746,7 +2121,7 @@ fn field_of_the_returned_struct_literal_asserts_the_whole_return_value() -> Resu
         field("minor: self.minor + 1"),
     )?;
     let stub = rust_test_stub(&seam, None, VERSION, None).map_err(|r| r.reason().to_string())?;
-    assert_eq!(stub.test_name, "next_minor_field_discriminator");
+    assert_eq!(stub.test_name, "next_minor_field_test");
     assert!(
         stub.text
             .contains("assert_eq!(subject.next_minor(), expected);"),
@@ -2280,6 +2655,88 @@ impl Bucket {
         "inputs satisfying the changed comparison itself do not separate `>` from `>=`: {}",
         stub.text
     );
+    Ok(())
+}
+
+/// #20654: the boundary condition goes only on an input the boundary names
+/// as a whole identifier. `n` and `d` are letters of `bound`, and `limit` is
+/// a field of `cfg` here, not the parameter.
+#[test]
+fn boundary_condition_is_not_attached_by_substring() -> Result<(), String> {
+    const SOURCE: &str = "pub struct Cfg {
+    pub limit: u64,
+}
+
+pub fn f(n: &str, d: &str, cfg: &Cfg, limit: &str, bound: &str, k: &str) -> usize {
+    if k.len() <= bound.len() + cfg.limit as usize { n.len() + d.len() + limit.len() } else { 0 }
+}
+";
+    const COMPARISON: &str = "k.len() <= bound.len() + cfg.limit as usize";
+    let seam = seam_at(
+        "src/lib.rs",
+        SOURCE,
+        COMPARISON,
+        SeamKind::PredicateBoundary,
+        boundary(COMPARISON),
+    )?;
+    let stub = rust_test_stub(&seam, None, SOURCE, None).map_err(|r| r.reason().to_string())?;
+    for named in ["k", "bound", "cfg"] {
+        assert!(
+            stub.fill_ins
+                .iter()
+                .any(|fill_in| fill_in.starts_with(&format!("ripr: choose `{named}` so that "))),
+            "`{named}` is in the boundary: {:?}",
+            stub.fill_ins
+        );
+    }
+    for other in ["n", "d", "limit"] {
+        assert!(
+            stub.fill_ins
+                .iter()
+                .any(|fill_in| fill_in == &format!("ripr: choose `{other}`")),
+            "`{other}` cannot affect the boundary: {:?}",
+            stub.fill_ins
+        );
+    }
+    Ok(())
+}
+
+/// #21565: with a parameter `x`, `C { x: base }` names the field and
+/// `"depth"` a word; a raw parameter is read without its prefix.
+#[test]
+fn boundary_condition_follows_the_parsed_expression() -> Result<(), String> {
+    const SOURCE: &str = "#[derive(PartialEq, PartialOrd)]
+pub struct C {
+    pub x: usize,
+}
+
+pub fn f(x: &str, depth: &str, r#val: &str, base: &str) -> usize {
+    if (C { x: base.len() }) > (C { x: val.len() + \"depth\".len() }) { x.len() + depth.len() } else { 0 }
+}
+";
+    const COMPARISON: &str = "(C { x: base.len() }) > (C { x: val.len() + \"depth\".len() })";
+    let seam = seam_at(
+        "src/lib.rs",
+        SOURCE,
+        COMPARISON,
+        SeamKind::PredicateBoundary,
+        boundary(COMPARISON),
+    )?;
+    let stub = rust_test_stub(&seam, None, SOURCE, None).map_err(|r| r.reason().to_string())?;
+    for (input, read) in [
+        ("base", true),
+        ("r#val", true),
+        ("x", false),
+        ("depth", false),
+    ] {
+        let plain = format!("ripr: choose `{input}`");
+        let fill_in = stub
+            .fill_ins
+            .iter()
+            .find(|fill_in| fill_in.starts_with(&plain))
+            .ok_or_else(|| format!("no `{input}` in {:?}", stub.fill_ins))?;
+        assert_eq!(fill_in != &plain, read, "{fill_in}");
+    }
     Ok(())
 }
 
@@ -3413,11 +3870,233 @@ impl Machine {
     Ok(())
 }
 
+#[test]
+fn old_predicate_prompt_preserves_existing_written_stub() -> Result<(), String> {
+    let seam = seam_at(
+        "src/lib.rs",
+        PRICE,
+        "amount >= threshold",
+        SeamKind::PredicateBoundary,
+        boundary("amount == threshold"),
+    )?;
+    let first = rust_test_stub(&seam, None, PRICE, None).map_err(|r| r.reason().to_string())?;
+    let TestStubPlacement::ExistingInlineModule { offset, .. } = first.placement else {
+        return Err("expected inline placement".to_string());
+    };
+    // Both earlier endings: the pre-change prompt, and the #17726 one that
+    // asked for what the changed code returns (replaced in #20247).
+    for old_hint in PREVIOUS_PREDICATE_CHANGE_HINTS {
+        let previous = first.text.replace(PREDICATE_CHANGE_HINT, old_hint);
+        if previous == first.text {
+            return Err("fixture must contain the predicate prompt".to_string());
+        }
+        let (head, tail) = PRICE
+            .split_at_checked(offset)
+            .ok_or("invalid placement offset")?;
+        let source = format!("{head}{previous}{tail}");
+        let second =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        if !second.already_present || second.test_name != first.test_name {
+            return Err(format!(
+                "old predicate prompt {old_hint:?} would create a duplicate: {}",
+                second.test_name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A stub with one prompt per mutable output carries the previous wording
+/// once per prompt; matching it must replace every occurrence, or `--write`
+/// adds `_2` beside the stub an older ripr already wrote (#19158 review).
+#[test]
+fn old_predicate_prompts_for_two_outputs_preserve_the_written_stub() -> Result<(), String> {
+    const TWO_OUTPUTS: &str = "pub fn split(x: u32, a: &mut u32, b: &mut u32) {
+    if x >= 10 { *a = 1; *b = 2; } else { *a = 0; *b = 0; }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn split_works() {
+        let (mut a, mut b) = (0, 0);
+        split(1, &mut a, &mut b);
+        assert_eq!(a + b, 0);
+    }
+}
+";
+    let seam = seam_at(
+        "src/lib.rs",
+        TWO_OUTPUTS,
+        "x >= 10",
+        SeamKind::PredicateBoundary,
+        boundary("x == 10"),
+    )?;
+    let first =
+        rust_test_stub(&seam, None, TWO_OUTPUTS, None).map_err(|r| r.reason().to_string())?;
+    if first.text.matches(PREDICATE_CHANGE_HINT).count() < 2 {
+        return Err(format!(
+            "fixture must carry one prompt per mutable output:\n{}",
+            first.text
+        ));
+    }
+    let TestStubPlacement::ExistingInlineModule { offset, .. } = first.placement else {
+        return Err("expected inline placement".to_string());
+    };
+    let previous = first
+        .text
+        .replace(PREDICATE_CHANGE_HINT, " before the predicate change");
+    let (head, tail) = TWO_OUTPUTS
+        .split_at_checked(offset)
+        .ok_or("invalid placement offset")?;
+    let source = format!("{head}{previous}{tail}");
+    let second = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+    if !second.already_present || second.test_name != first.test_name {
+        return Err(format!(
+            "two old prompts would create a duplicate: {}",
+            second.test_name
+        ));
+    }
+    Ok(())
+}
+
+/// The known-result comparison reads integer spellings inside a tuple or a
+/// prelude wrapper too (#19158 review): `Some(0x78_u32)` at `x == 120` is
+/// `Some(120)` under both operators, while `Some(121)` still discriminates.
+#[test]
+fn boundary_stub_compares_wrapped_and_tuple_returns_by_value() -> Result<(), String> {
+    for (ret, body, refused) in [
+        (
+            "Option<u32>",
+            "if x > 120 { Some(0x78_u32) } else { Some(x) }",
+            true,
+        ),
+        (
+            "Option<u32>",
+            "if x > 120 { Some(121) } else { Some(x) }",
+            false,
+        ),
+        (
+            "(u32, u32)",
+            "if x > 120 { (0x78, 1_u32) } else { (x, 1) }",
+            true,
+        ),
+        (
+            "(u32, u32)",
+            "if x > 120 { (0x78, 2) } else { (x, 1) }",
+            false,
+        ),
+        (
+            "&'static str",
+            "if x > 120 { \"0x78\" } else { \"120\" }",
+            false,
+        ),
+        (
+            "Option<&'static str>",
+            "if x > 120 { Some(\"1_0\") } else { Some(\"10\") }",
+            false,
+        ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"same\") } else { (x, \"same\") }",
+            true,
+        ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"a\\\"0x1\") } else { (x, \"a\\\"1\") }",
+            false,
+        ),
+        (
+            "(u32, char)",
+            "if x > 120 { (0x78_u32, 'a') } else { (x, 'a') }",
+            true,
+        ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"bar\") } else { (x, \"bar\") }",
+            true,
+        ),
+        (
+            "(u32, char)",
+            "if x > 120 { (0x78_u32, '1') } else { (x, '2') }",
+            false,
+        ),
+    ] {
+        let source = format!("pub fn cap(x: u32) -> {ret} {{ {body} }}");
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "x > 120",
+            SeamKind::PredicateBoundary,
+            boundary("x == 120"),
+        )?;
+        match rust_test_stub(&seam, None, &source, None) {
+            Err(reason) if refused && reason.as_str() == "same_boundary_output" => {}
+            Ok(stub) if !refused && stub.derived_inputs.iter().any(|input| input == "x = 120") => {}
+            result => return Err(format!("{body}: unexpected stub result: {result:?}")),
+        }
+    }
+    Ok(())
+}
+
+/// Integer normalization touches only integer tokens: quoted contents,
+/// escapes and lifetimes are copied as written, and text the scan cannot
+/// delimit is not normalized.
+#[test]
+fn integer_spellings_normalized_leaves_quoted_text_alone() {
+    use super::expected_value::integer_spellings_normalized as norm;
+    let cases: [(&str, Option<&str>); 12] = [
+        ("Some(0x78_u32)", Some("Some(120)")),
+        ("(0x78, \"0x78\")", Some("(120, \"0x78\")")),
+        ("(1_0, \"a\\\"0x1\")", Some("(10, \"a\\\"0x1\")")),
+        ("(0x78, 'a')", Some("(120, 'a')")),
+        ("(0b1, '1')", Some("(1, '1')")),
+        ("(0x78, '\\'')", Some("(120, '\\'')")),
+        ("Wrap<'a>(0x10)", Some("Wrap<'a>(16)")),
+        ("(0x78, \"bar\")", Some("(120, \"bar\")")),
+        ("(0x78, \"r#\")", Some("(120, \"r#\")")),
+        ("(1, r\"2\")", None),
+        ("(1, r#\"2\"#)", None),
+        ("(1, \"open)", None),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(norm(text).as_deref(), expected, "{text}");
+    }
+}
+
+/// The same equality input can either distinguish a strict boundary or make
+/// both arms return the same value. A missing neighboring result is neither.
+#[test]
+fn boundary_stub_requires_a_discriminating_known_return() -> Result<(), String> {
+    for (body, refused) in [
+        ("if x > 120 { 120 } else { x }", true),
+        ("if x > 120 { 0x78_u32 } else { x }", true),
+        ("if x > 120 { 121 } else { x }", false),
+        ("if x > 120 { x + 1 } else { x }", false),
+    ] {
+        let source = format!("pub fn cap(x: u32) -> u32 {{ {body} }}");
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "x > 120",
+            SeamKind::PredicateBoundary,
+            boundary("x == 120"),
+        )?;
+        match rust_test_stub(&seam, None, &source, None) {
+            Err(reason) if refused && reason.as_str() == "same_boundary_output" => {}
+            Ok(stub) if !refused && stub.derived_inputs.iter().any(|input| input == "x = 120") => {}
+            result => return Err(format!("{body}: unexpected stub result: {result:?}")),
+        }
+    }
+    Ok(())
+}
+
 /// #8361: when the written inputs decide the owner's path to a constant, the
 /// `expected` fill-in names what the changed code returns (and, for a
 /// relational boundary, what the neighbor operator returns); the value
-/// itself stays a `todo!()`. Anything the evaluation cannot decide gets no
-/// hint.
+/// itself stays a `todo!()`. An undecided path gets no inferred value.
+/// Predicate guidance still asks for the current result.
 #[test]
 fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> {
     let module = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n";
@@ -3583,10 +4262,15 @@ fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> 
             "{needle}: {}",
             stub.text
         );
+        assert_eq!(
+            expected.contains("after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"),
+            kind == SeamKind::PredicateBoundary,
+            "{needle}: {expected}"
+        );
         match hint {
             Some(hint) => assert!(expected.ends_with(hint), "{needle}: {expected}"),
             None => assert!(
-                !expected.contains("the changed code returns"),
+                !expected.contains("(the changed code returns "),
                 "{needle}: {expected}"
             ),
         }
@@ -4285,11 +4969,19 @@ fn boundary_stub_copies_other_inputs_from_an_existing_test() -> Result<(), Strin
         )?;
         let stub =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
-        assert!(
-            stub.text.contains("let rate: u32 = 10_000;"),
-            "{}",
-            stub.text
-        );
+        // #20286: a `mut` parameter reassigned before the comparison, a
+        // `let rate = ..` rebinding and a non-standard macro call naming
+        // `rate` (which could rebind it) leave no boundary value of the parameter's own,
+        // so `rate` stays a fill-in there.
+        let rate_line = if ["mut rate", "let rate", "zero!(rate"]
+            .iter()
+            .any(|form| source.contains(form))
+        {
+            "let rate: u32 = todo!("
+        } else {
+            "let rate: u32 = 10_000;"
+        };
+        assert!(stub.text.contains(rate_line), "{source}\n{}", stub.text);
         // The expected value always stays the developer's to write.
         assert!(
             stub.text.contains(if source.contains("-> Unit {") {
@@ -4400,4 +5092,580 @@ fn copied_literal_must_fit_the_parameter_type() {
     for (ty, literal) in misfits {
         assert!(!literal_fits(ty, literal), "{ty} refuses {literal}");
     }
+}
+
+/// #16061 review: the `extern crate` decision for a new integration file reads
+/// the package that owns the file (a workspace member, not the virtual root)
+/// and resolves an inherited `[workspace.package]` edition.
+#[test]
+fn placed_file_edition_reads_the_owning_member_and_inherited_editions() -> Result<(), String> {
+    let base = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = base.path();
+    let write = |relative: &str, text: &str| -> Result<(), String> {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(path, text).map_err(|error| error.to_string())
+    };
+    let package = |name: &str, edition: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{edition}")
+    };
+    write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"legacy\", \"modern\", \"bare\", \"up15\", \"up18\", \"odd\"]\n\n[workspace.package]\nedition = \"2015\"\n",
+    )?;
+    write(
+        "legacy/Cargo.toml",
+        &package("legacy", "edition = \"2015\"\n"),
+    )?;
+    write(
+        "modern/Cargo.toml",
+        &package("modern", "edition = \"2021\"\n"),
+    )?;
+    write("bare/Cargo.toml", &package("bare", ""))?;
+    write(
+        "up15/Cargo.toml",
+        &package("up15", "edition.workspace = true\n"),
+    )?;
+    write("odd/Cargo.toml", &package("odd", "edition = 2015\n"))?;
+    for (file, expected) in [
+        ("legacy/tests/new.rs", true),
+        ("modern/tests/new.rs", false),
+        ("bare/tests/new.rs", true),
+        ("up15/tests/new.rs", true),
+        ("odd/tests/new.rs", false),
+        // The virtual root owns no package, so nothing above a member's
+        // directory decides for it.
+        ("tests/new.rs", false),
+    ] {
+        assert_eq!(
+            placed_file_is_edition_2015(root, Path::new(file)),
+            expected,
+            "{file}"
+        );
+    }
+    // A second workspace whose shared edition is 2018 is not 2015 when inherited.
+    let other = tempfile::tempdir().map_err(|error| error.to_string())?;
+    std::fs::write(
+        other.path().join("Cargo.toml"),
+        "[package]\nname = \"up18\"\nversion = \"0.1.0\"\nedition.workspace = true\n\n[workspace]\n\n[workspace.package]\nedition = \"2018\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    assert!(!placed_file_is_edition_2015(
+        other.path(),
+        Path::new("tests/new.rs")
+    ));
+    // #17235: a workspace with no shared edition leaves inheritance
+    // unresolved, so no `extern crate` line is claimed.
+    let unshared = tempfile::tempdir().map_err(|error| error.to_string())?;
+    std::fs::write(
+        unshared.path().join("Cargo.toml"),
+        "[package]\nname = \"noshare\"\nversion = \"0.1.0\"\nedition.workspace = true\n\n[workspace]\n",
+    )
+    .map_err(|error| error.to_string())?;
+    assert!(!placed_file_is_edition_2015(
+        unshared.path(),
+        Path::new("tests/new.rs")
+    ));
+    // #17235: an explicit `package.workspace` pointer skips a nearer
+    // workspace, as Cargo does. The outer workspace shares 2015 and the
+    // nearer `nested` workspace shares 2021.
+    let pointed = tempfile::tempdir().map_err(|error| error.to_string())?;
+    for (relative, text) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"nested/pricing\"]\n\n[workspace.package]\nedition = \"2015\"\n",
+        ),
+        (
+            "nested/Cargo.toml",
+            "[workspace]\n\n[workspace.package]\nedition = \"2021\"\n",
+        ),
+        (
+            "nested/pricing/Cargo.toml",
+            "[package]\nname = \"pricing\"\nversion = \"0.1.0\"\nworkspace = \"../..\"\nedition.workspace = true\n",
+        ),
+        (
+            "nested/plain/Cargo.toml",
+            "[package]\nname = \"plain\"\nversion = \"0.1.0\"\nedition.workspace = true\n",
+        ),
+    ] {
+        let path = pointed.path().join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(path, text).map_err(|error| error.to_string())?;
+    }
+    assert!(placed_file_is_edition_2015(
+        pointed.path(),
+        Path::new("nested/pricing/tests/new.rs")
+    ));
+    // Without the pointer the nearer 2021 workspace governs.
+    assert!(!placed_file_is_edition_2015(
+        pointed.path(),
+        Path::new("nested/plain/tests/new.rs")
+    ));
+    Ok(())
+}
+
+/// #20286: a boundary input is written only where the compared name still
+/// holds the parameter's value, and a constant the owner declares in its
+/// own body stays a fill-in. The plain owner keeps its derived input.
+#[test]
+fn boundary_input_needs_the_parameter_itself_at_the_comparison() -> Result<(), String> {
+    let module = |body: &str| {
+        format!(
+            "pub fn over(amount: u32) -> u32 {{\n{body}}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn works() {{\n        assert!(over(1) < 2);\n    }}\n}}\n"
+        )
+    };
+    let derived = |source: &str, needle: &str| -> Result<Vec<String>, String> {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            needle,
+            SeamKind::PredicateBoundary,
+            boundary(&needle.replace(">=", "==")),
+        )?;
+        rust_test_stub(&seam, None, source, None)
+            .map(|stub| stub.derived_inputs)
+            .map_err(|refusal| refusal.reason().to_string())
+    };
+    let plain = module("    if amount >= 100 { 1 } else { 0 }\n");
+    assert_eq!(
+        derived(&plain, "amount >= 100")?,
+        vec!["amount = 100".to_string()],
+        "the plain parameter keeps its boundary input"
+    );
+    let checked = module("    debug_assert!(amount > 0);\n    if amount >= 100 { 1 } else { 0 }\n");
+    assert_eq!(
+        derived(&checked, "amount >= 100")?,
+        vec!["amount = 100".to_string()],
+        "a standard assertion that only reads the parameter keeps it"
+    );
+    for (label, body, needle) in [
+        (
+            "rebound",
+            "    let amount = amount * 2;\n    if amount >= 100 { 1 } else { 0 }\n",
+            "amount >= 100",
+        ),
+        (
+            "mutated",
+            "    let mut amount = amount;\n    amount += 7;\n    if amount >= 100 { 1 } else { 0 }\n",
+            "amount >= 100",
+        ),
+        (
+            "local constant",
+            "    const LIMIT: u32 = 100;\n    if amount >= LIMIT { 1 } else { 0 }\n",
+            "amount >= LIMIT",
+        ),
+    ] {
+        let source = module(body);
+        let inputs = derived(&source, needle)?;
+        assert!(
+            !inputs.iter().any(|input| input.starts_with("amount = ")),
+            "{label}: no boundary input for `amount`, got {inputs:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), String> {
+    let owner = "pub struct Till;\nimpl Till {\n    pub fn new() -> Self {\n        Till\n    }\n    pub fn tax(&self, amount: i64, rate: u32) -> i64 {\n        if rate >= 10_000 {\n            return 0;\n        }\n        amount\n    }\n    pub fn fee(amount: i64, rate: u32) -> i64 {\n        if rate >= 500 {\n            return 1;\n        }\n        amount\n    }\n}\npub struct Other;\nimpl Other {\n    pub fn new() -> Self {\n        Other\n    }\n    pub fn tax(&self, _amount: i64, _rate: u32) -> i64 {\n        0\n    }\n    pub fn fee(_amount: i64, _rate: u32) -> i64 {\n        0\n    }\n}\n";
+    let test = |body: &str| format!("    #[test]\n    fn computes() {{\n{body}\n    }}\n");
+    let module = |owner: &str, body: &str| {
+        format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{}}}\n",
+            test(body)
+        )
+    };
+    let by_value = owner.replace("tax(&self, amount", "tax(self, amount");
+    let traited =
+        format!("{owner}pub trait Levy {{\n    fn tax(self, amount: i64, rate: u32) -> i64;\n}}\n");
+    // (owner source, test body, changed comparison, the copied `amount`)
+    let by_mut = owner.replace("tax(&self, amount", "tax(&mut self, amount");
+    let levied = format!("{owner}impl Levy for Till {{}}\n");
+    let blanket = format!("{owner}impl<T> Levy for T {{}}\n");
+    let displayed = format!(
+        "{owner}impl std::fmt::Display for Till {{\n    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        Ok(())\n    }}\n}}\n"
+    );
+    // A defaulted type parameter with a second impl of the same method.
+    let generic = owner.replace("pub struct Till;", "pub struct Till<T = u8> {\n    pub unit: T,\n}\nimpl Till<u16> {\n    pub fn tax(&self, amount: i64, _rate: u32) -> i64 {\n        amount * 2\n    }\n}");
+    let elsewhere = owner.replace("pub struct Till;\n", "pub use other::Till;\n");
+    // A trait that only shares a standard name, by path or by import.
+    let qualified = format!("{owner}impl levy::Display for Till {{}}\n");
+    let imported = format!("{owner}use crate::levy::Display;\nimpl Display for Till {{}}\n");
+    // A glob at the top of the file may bring in another file's `Display`.
+    let globbed = format!("use super::*;\n{owner}impl Display for Till {{}}\n");
+    // A rename hides which type a trait impl is for, as an alias does.
+    let renamed = format!("{owner}use self::Till as Cash;\nimpl Levy for Cash {{}}\n");
+    // An alias hides which type a trait impl is for.
+    let aliased = format!("{owner}pub type Cash = Till;\nimpl Levy for Cash {{}}\n");
+    // A glob nested in a group is a glob too (#21645 review).
+    let nested_glob = format!("{owner}use crate::levy::{{self, *}};\nimpl Display for Till {{}}\n");
+    let grouped_glob =
+        format!("{owner}use crate::levy::{{prelude::*}};\nimpl Display for Till {{}}\n");
+    // `std` or `core` may itself be another crate or module.
+    let shim = format!("{owner}use crate::levy as core;\nimpl core::Display for Till {{}}\n");
+    let plain_shim = format!("{owner}use crate::levy::core;\nimpl core::Display for Till {{}}\n");
+    // Another standard trait renamed to a harmless name.
+    let std_renamed =
+        format!("{owner}use std::iter::Iterator as Display;\nimpl Display for Till {{}}\n");
+    // A trait the file declares under a standard name.
+    let declared = format!("{owner}pub trait Display {{}}\nimpl Display for Till {{}}\n");
+    // The standard trait imported from `std` stays harmless.
+    let standard = format!(
+        "{owner}use std::fmt::Display;\nimpl Display for Till {{\n    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        Ok(())\n    }}\n}}\n"
+    );
+    // An attribute macro on the impl may rewrite the owner.
+    let attributed = owner.replace("impl Till", "#[instrumented]\nimpl Till");
+    let cases: Vec<(&str, &str, &str, Option<&str>)> = vec![
+        (
+            &nested_glob,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &grouped_glob,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &shim,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &plain_shim,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &std_renamed,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &declared,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &standard,
+            "        let till = Till::new();\n        let _ = till.tax(3, 5);",
+            "rate >= 10_000",
+            Some("3"),
+        ),
+        (
+            &attributed,
+            "        assert_eq!(Till::fee(4, 25), 4);",
+            "rate >= 500",
+            None,
+        ),
+        // `use other::Till::{self};` binds another `Till` in the test.
+        (
+            owner,
+            "        use crate::other::Till::{self};\n        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        use crate::other::Till::{self};\n        let _ = Till::fee(77, 25);",
+            "rate >= 500",
+            None,
+        ),
+        // An import in the test's own body may bring in a trait that takes
+        // the method call there and not in the stub (#21645 review).
+        (
+            owner,
+            "        use crate::levy::Levy;\n        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A leading `::` names the crate root in the 2015 edition.
+        (
+            owner,
+            "        let _ = ::Till::fee(77, 25);",
+            "rate >= 500",
+            None,
+        ),
+        // The same group form from the owner's module names the owner.
+        (
+            owner,
+            "        use super::Till::{self};\n        let _ = Till::fee(8, 25);",
+            "rate >= 500",
+            Some("8"),
+        ),
+        (
+            &generic,
+            "        assert_eq!(Till { unit: 1u16 }.tax(77, 5), 154);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &generic,
+            "        let till: Till<u16> = make();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A type declared in another file may have parameters.
+        (
+            &elsewhere,
+            "        assert_eq!(Till::fee(4, 25), 4);",
+            "rate >= 500",
+            None,
+        ),
+        // A trait `&self` method wins over an inherent `&mut self` one.
+        (
+            &by_mut,
+            "        let mut till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &by_mut,
+            "        let mut till = Till::new();\n        let _ = Till::tax(&mut till, 3, 5);",
+            "rate >= 10_000",
+            Some("3"),
+        ),
+        // A trait impl in the file may bring a default method of the name.
+        (
+            &levied,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &blanket,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &displayed,
+            "        let till = Till::new();\n        let _ = till.tax(2, 5);",
+            "rate >= 10_000",
+            Some("2"),
+        ),
+        (
+            &qualified,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &imported,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &aliased,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &globbed,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &renamed,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A local bound from a constructor, an annotation or a literal.
+        (
+            owner,
+            "        let till = Till::new();\n        assert_eq!(till.tax(7, 825), 7);",
+            "rate >= 10_000",
+            Some("7"),
+        ),
+        (
+            owner,
+            "        let till: Till = make();\n        let _ = till.tax(8, 825);",
+            "rate >= 10_000",
+            Some("8"),
+        ),
+        (
+            owner,
+            "        assert_eq!(Till {}.tax(9, 825), 9);",
+            "rate >= 10_000",
+            Some("9"),
+        ),
+        (
+            owner,
+            "        assert_eq!(Till::new().tax(6, 825), 6);",
+            "rate >= 10_000",
+            Some("6"),
+        ),
+        // The path form, with the receiver first.
+        (
+            owner,
+            "        let till = Till::new();\n        assert_eq!(Till::tax(&till, 5, 825), 5);",
+            "rate >= 10_000",
+            Some("5"),
+        ),
+        // An associated function.
+        (
+            owner,
+            "        assert_eq!(Till::fee(4, 25), 4);",
+            "rate >= 500",
+            Some("4"),
+        ),
+        // The same method name on another type.
+        (
+            owner,
+            "        let till = Other::new();\n        assert_eq!(till.tax(7, 825), 0);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        assert_eq!(Other::fee(4, 25), 0);",
+            "rate >= 500",
+            None,
+        ),
+        (
+            owner,
+            "        assert_eq!(Other::tax(&Other, 4, 25), 0);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A receiver of unknown or shadowed type.
+        (
+            owner,
+            "        let till = make();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        let till = Till::new();\n        let till = till.wrap();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        let till: Box<Other> = make();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        let _ = self.till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A macro-generated call, or a non-literal argument.
+        (
+            owner,
+            "        let till = Till::new();\n        check!(till.tax(7, 825));",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        let till = Till::new();\n        let n = 7;\n        let _ = till.tax(n, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A trait method of the name may win over `&self`, not over `self`.
+        (
+            &traited,
+            "        let till = Till::new();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &by_value,
+            "        let till = Till::new();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            Some("7"),
+        ),
+    ];
+    // Every case is read before the test fails, so one run names them all.
+    let mut wrong = Vec::new();
+    for (source, body, needle, copied) in cases {
+        let source = module(source, body);
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            needle,
+            SeamKind::PredicateBoundary,
+            boundary(needle),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        let holds = match copied {
+            Some(value) => stub.text.contains(&format!("let amount: i64 = {value};")),
+            None => stub.text.contains("ripr: choose `amount`"),
+        };
+        if !holds {
+            wrong.push(format!(
+                "want {copied:?} for:\n{source}\ngot:\n{}",
+                stub.text
+            ));
+        }
+    }
+    // A test module that imports nothing from the owner's module may spell a
+    // prelude type of the same name, so its call is not the owner's
+    // (#21645 review). The group import `super::Till::{self}` alone names it.
+    // The `{self}` group compiles for an enum; the import is read the same
+    // way for any type. An import inside another test's body, under a
+    // `cfg`, or outside the nested module that holds the call does not
+    // reach the call.
+    for (import, close, copied) in [
+        ("", "", None),
+        ("    use super::Other;\n", "", None),
+        ("    use super::Till::{self};\n", "", Some("4")),
+        ("    use super::Till;\n", "", Some("4")),
+        (
+            "    #[test]\n    fn other() {\n        use super::*;\n    }\n",
+            "",
+            None,
+        ),
+        (
+            "    #[cfg(feature = \"local\")]\n    use super::*;\n",
+            "",
+            None,
+        ),
+        ("    use super::*;\n    mod deep {\n", "    }\n", None),
+    ] {
+        let source = format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n{import}{}{close}}}\n",
+            test("        assert_eq!(Till::fee(4, 25), 4);")
+        );
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "rate >= 500",
+            SeamKind::PredicateBoundary,
+            boundary("rate >= 500"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        let holds = match copied {
+            Some(value) => stub.text.contains(&format!("let amount: i64 = {value};")),
+            None => stub.text.contains("ripr: choose `amount`"),
+        };
+        if !holds {
+            wrong.push(format!(
+                "want {copied:?} for import {import:?}, got:\n{}",
+                stub.text
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n----\n"));
+    Ok(())
 }

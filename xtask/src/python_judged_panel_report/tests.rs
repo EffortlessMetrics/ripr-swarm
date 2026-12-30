@@ -1588,6 +1588,10 @@ fn rate_as_of_identity_binds_the_denominator_cases_records() -> Result<(), Strin
     fs::create_dir_all(&stale_dir).map_err(|error| error.to_string())?;
     for entry in fs::read_dir(&records).map_err(|error| error.to_string())? {
         let path = entry.map_err(|error| error.to_string())?.path();
+        // Replay leaves a non-JSON ownership marker beside its records.
+        if path.extension().and_then(|name| name.to_str()) != Some("json") {
+            continue;
+        }
         let name = path
             .file_name()
             .ok_or("record file name")?

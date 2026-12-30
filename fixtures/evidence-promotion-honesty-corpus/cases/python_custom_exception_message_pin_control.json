@@ -1,0 +1,20 @@
+{
+  "id": "python_custom_exception_message_pin_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_custom_exception_message_pin_control",
+  "vector": "message_pin_that_separates_old_and_new_custom_exception_message_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

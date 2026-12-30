@@ -205,9 +205,10 @@ fn proximity_only_reasons_are_file_module_or_token_nearness() {
     }
 }
 
-/// Sorting by priority puts owner-anchored signals first, a seam callee
-/// call below every owner-anchored signal, and token substrings last;
-/// import affinity and a followed re-export chain tie.
+/// Sorting by priority puts owner-execution signals first, the owner-named
+/// test above file proximity, a seam callee call below every owner-anchored
+/// signal, and token substrings last; import affinity and a followed
+/// re-export chain tie.
 #[test]
 fn relation_reasons_sort_strongest_first() {
     let mut reasons = ALL_REASONS;
@@ -219,9 +220,9 @@ fn relation_reasons_sort_strongest_first() {
             "direct_owner_call",
             "helper_owner_call",
             "assertion_target_affinity",
-            "same_test_file",
-            "same_module",
             "owner_named_test",
+            "same_module",
+            "same_test_file",
             "import_path_affinity",
             "re_export_chain_followed",
             "fixture_owner_affinity",

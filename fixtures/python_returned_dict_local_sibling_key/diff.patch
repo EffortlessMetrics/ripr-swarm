@@ -1,0 +1,10 @@
+diff --git a/src/report.py b/src/report.py
+index 975cf41..c119516 100644
+--- a/src/report.py
++++ b/src/report.py
+@@ -1,4 +1,4 @@
+ def build(values):
+-    items = [value * 2 for value in values]
++    items = [value * 3 for value in values]
+     errors = [value for value in values if value < 0]
+     return {"items": items, "errors": errors}

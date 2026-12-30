@@ -1,0 +1,94 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/javascript_dropped_term_dead_store_control/input
+config: <cwd>/fixtures/javascript_dropped_term_dead_store_control/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: javascript = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING src/wrap.js:2
+  id: probe:src_wrap.js:typescript_preview:9db1f9ea
+
+Changed
+  after:    const unused = a + b + b;
+
+Change type
+  a constructed field changed
+  family: field_construction
+  delta:  value (changes a computed value)
+  owner:  javascript:src/wrap.js::wrap
+
+Language
+  language: javascript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: incomplete_repair_packet
+  repair packet ready: false
+  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  raw evidence: src/wrap.js:2 (typescript_preview_probe) source=probe:src_wrap.js:typescript_preview:9db1f9ea owner=wrap
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `wrap`
+  - infection unknown: JavaScript preview adapter does not yet model infection
+  - propagation unknown: JavaScript preview adapter does not yet model propagation
+  - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - discriminator weak: JavaScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The change to `wrap` only adds or drops the additive term `b`, which is not shown to reach the asserted value: the changed sum is stored, sits on a path some calls skip, or is passed through another call, so an exact assertion can pass on both versions. Add a case whose input makes `b` non-zero
+  - local flow reaches constructed field: const unused = a + b + b; (line 2)
+  - related test tests/wrap.test.js:3 adds uses strong exact value oracle: expect(...).toBe(...)
+
+Weakness
+  - The change to `wrap` only adds or drops the additive term `b`, which is not shown to reach the asserted value: the changed sum is stored, sits on a path some calls skip, or is passed through another call, so an exact assertion can pass on both versions. Add a case whose input makes `b` non-zero
+  - missing discriminator const unused == a + b + b: changed JavaScript field/object value at line 2 lacks a concrete preview discriminator
+
+JavaScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (javascript/preview)
+  owner: wrap
+  owner kind: function
+  changed behavior: field_construction changed at src/wrap.js:2: `const unused = a + b + b;`
+  related test: tests/wrap.test.js:3 adds
+  oracle: exact_value (strong)
+  missing discriminator: const unused == a + b + b
+  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  repair packet ready: false
+  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+JavaScript repair packet (advisory)
+  status: not actionable
+  limitation: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+
+Next step
+  JavaScript preview advisory: add or strengthen a focused assertion for the missing check `const unused == a + b + b`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/javascript_dropped_term_dead_store_control/input --diff <cwd>/fixtures/javascript_dropped_term_dead_store_control/diff.patch --mode fast probe:src_wrap.js:typescript_preview:9db1f9ea
+  ripr context --root <cwd>/fixtures/javascript_dropped_term_dead_store_control/input --diff <cwd>/fixtures/javascript_dropped_term_dead_store_control/diff.patch --mode fast --at probe:src_wrap.js:typescript_preview:9db1f9ea
+
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

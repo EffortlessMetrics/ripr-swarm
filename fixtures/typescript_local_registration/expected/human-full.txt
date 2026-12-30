@@ -15,7 +15,7 @@ Changed file(s) by language: typescript = 1
 
 Analysis outcome: limitations below (analysis incomplete; partial_with_limitations)
   The 1 finding(s) below cover only the analyzed scope; behavior outside it has no finding.
-  Limitation: some files were not fully analyzed during language analysis (language_scope_unsupported at language_adapter); affected items: 2; typescript_test_extraction_partial: 2 test file(s) register tests the extractor does not index; e.g. test/it call in loop/callback/nested body at tests/describe.test.ts:5; test/it call in loop/callback/nested body at tests/test.test.ts:5; recovery: inspect the failure (inspect_failure) — Some test files (affected items) register tests in shapes the TypeScript extractor does not index; the JSON limitation detail names samples. Check whether they exercise the changed code before trusting a no-path or weak result, or register them as top-level `test`/`it` calls with plain string titles (array-form `.each` is indexed).
+  Limitation: some files were not fully analyzed during language analysis (language_scope_unsupported at language_adapter); affected items: 2; typescript_test_extraction_partial: 2 test file(s) register tests the extractor does not index; e.g. test/it call in loop/callback/nested body at tests/describe.test.ts:5; test/it call in loop/callback/nested body at tests/test.test.ts:5; recovery: check the tests ripr could not index (inspect_unindexed_tests) — Some test files (affected items) register tests in shapes the TypeScript extractor does not index; the JSON limitation detail names samples. Check whether they exercise the changed code before trusting a no-path or weak result, or register them as top-level `test`/`it` calls with plain string titles (array-form `.each` is indexed).
 
 WARNING src/subject.ts:2
   id: probe:src_subject.ts:typescript_preview:5c135e82
@@ -39,7 +39,7 @@ Preview actionability
   gap state: unknown
   category: missing_context
   repair packet ready: false
-  why not actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  why not actionable: no trusted related test or observer is available for a bounded TypeScript repair route
   repair route: add trusted related-test matching for this owner shape before emitting a repair packet
   missing fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
   evidence needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
@@ -72,7 +72,7 @@ TypeScript preview card (advisory)
   oracle: unknown (none)
   suggested assertion shape: Add an exact boundary assertion for the changed predicate.
   repair packet ready: false
-  why not actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  why not actionable: no trusted related test or observer is available for a bounded TypeScript repair route
   repair route: add trusted related-test matching for this owner shape before emitting a repair packet
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
@@ -81,7 +81,7 @@ TypeScript preview card (advisory)
 
 TypeScript repair packet (advisory)
   status: not actionable
-  limitation: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  limitation: no trusted related test or observer is available for a bounded TypeScript repair route
   next capability needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
 
 Next step

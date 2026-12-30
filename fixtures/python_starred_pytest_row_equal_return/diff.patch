@@ -1,0 +1,12 @@
+diff --git a/src/core.py b/src/core.py
+--- a/src/core.py
++++ b/src/core.py
+@@ -4,7 +4,7 @@
+         return ""
+     if len(words) == 1:
+         return words[0]
+-    elif len(words) == 2:
++    elif len(words) == 3:
+         return f"{words[0]} and {words[1]}"
+     else:
+         return ", ".join(words[:-1]) + f" and {words[-1]}"

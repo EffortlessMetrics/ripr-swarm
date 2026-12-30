@@ -98,6 +98,53 @@ impl ChangedSpan {
     }
 }
 
+/// #19182: `after` with one sub-expression that reads as the whole old
+/// text `kept` swapped for a placeholder name, once per such
+/// sub-expression. A rewrite of `7` to `if strict { 7 } else { 21 }` keeps
+/// the old value at one place in the new text; reading the placeholder
+/// version as the old text asks whether that place is evaluated on every
+/// run. Empty when `after` does not parse, or `kept` is empty or is all of
+/// `after`.
+pub(super) fn with_kept_value_replaced(after: &str, kept: &str) -> Vec<String> {
+    const PLACEHOLDER: &str = "ripr_kept_value";
+    let squeeze =
+        |text: &str| -> String { text.chars().filter(|ch| !ch.is_whitespace()).collect() };
+    let after = collapse(after);
+    let kept = squeeze(&collapse(kept));
+    if kept.is_empty() || kept == squeeze(&after) {
+        return Vec::new();
+    }
+    let Some(parse) = parse_clean_source_file(&format!("{WRAPPER}{after} }}")) else {
+        return Vec::new();
+    };
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for node in parse.tree().syntax().descendants() {
+        if !ast::Expr::can_cast(node.kind()) || squeeze(&node.text().to_string()) != kept {
+            continue;
+        }
+        let range = node.text_range();
+        let (Some(start), Some(end)) = (
+            unwrapped_offset(range.start(), after.len()),
+            unwrapped_offset(range.end(), after.len()),
+        ) else {
+            continue;
+        };
+        if !ranges.contains(&(start, end)) {
+            ranges.push((start, end));
+        }
+    }
+    ranges
+        .into_iter()
+        .filter_map(|(start, end)| {
+            Some(format!(
+                "{}{PLACEHOLDER}{}",
+                after.get(..start)?,
+                after.get(end..)?
+            ))
+        })
+        .collect()
+}
+
 fn binds_outside_closures(node: &SyntaxNode) -> bool {
     node.children().any(|child| {
         if ast::ClosureExpr::can_cast(child.kind()) {

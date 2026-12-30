@@ -162,6 +162,15 @@ fn write_terminal_hint(stdin_is_terminal: bool, stderr: &mut impl std::io::Write
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    let outcome = serve(args);
+    // #17484: the MCP route bypasses `cli::run_with_policy`, so its end-of-run
+    // work counts are emitted here. Nothing prints unless the opt-in latency
+    // trace is set, so MCP stdout frames and default stderr are unchanged.
+    crate::analysis::work_counts::emit_run_work_counts();
+    outcome
+}
+
+fn serve(args: &[String]) -> Result<(), String> {
     // #9867: startup dispatches this route directly, bypassing
     // `CliCommand::from_parts`, so the extended-help rejection owned there
     // must be mirrored here: `mcp --help --all` is a usage error naming the
@@ -237,6 +246,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|error| format!("create MCP runtime: {error}"))?;
+    // The diff check and repo-wide inventory need different indexes. Reuse
+    // Rust parse results for matching inputs across builds and later edits.
+    crate::analysis::enable_process_fact_memo();
+    let _shared_parses = crate::analysis::share_parses();
     let result = runtime.block_on(transport::serve_stdio(explicit_root));
     // Tokio stdin uses a non-cancellable blocking read. Once the SDK service
     // has terminated, that read must not hold process exit until stdin EOF.

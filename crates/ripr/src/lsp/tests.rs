@@ -94,6 +94,7 @@ mod bare_cr_origin_tests;
 mod consumed_source_tests;
 mod diagnostics_generation_tests;
 mod document_store_overflow_tests;
+mod git_ref_registration_tests;
 mod owner_opt_out_tests;
 mod panic_containment_tests;
 mod progress_completion_tests;
@@ -161,8 +162,8 @@ fn initialize_result_exposes_existing_lsp_capabilities() -> Result<(), String> {
 
 #[test]
 fn workspace_input_watch_requires_contained_cargo_manifest_or_lockfile() {
-    let root =
-        std::env::temp_dir().join(format!("ripr-workspace-input-watch-{}", std::process::id()));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-workspace-input-watch-{}", std::process::id()));
     let root = root.as_path();
     assert!(workspace_input_path_is_relevant(
         root,
@@ -187,7 +188,7 @@ fn workspace_input_watch_requires_contained_cargo_manifest_or_lockfile() {
 #[cfg(windows)]
 #[test]
 fn workspace_input_watch_uses_case_insensitive_windows_containment() {
-    let root = std::env::temp_dir().join(format!(
+    let root = crate::testing::fixture_temp_dir().join(format!(
         "ripr-workspace-input-watch-case-{}",
         std::process::id()
     ));
@@ -233,6 +234,7 @@ fn watched_file_batch_preserves_config_and_workspace_graph_signals() -> Result<(
             config_changed: true,
             workspace_graph_changed: true,
             typescript_input_changed: false,
+            python_doctest_input_changed: false,
             diagnostics_input_changed: false,
         }
     );
@@ -524,6 +526,9 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
 -> Result<(), String> {
     work_done_progress_runtime()?.block_on(async {
         let root = unique_lsp_test_root("watched-diagnostics-input")?;
+        // Its own repository: the Git ref watch (#18077) then registers the
+        // same way wherever the temp directory lives.
+        run_lsp_scope_git(root.path(), &["init", "-q"])?;
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (mut client_read, mut client_write) = tokio::io::split(client_io);
         let (server_read, server_write) = tokio::io::split(server_io);
@@ -569,9 +574,10 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
 
         // #4896: the diagnostics inputs register separately from the
         // config/graph watchers, anchored at the workspace root, because
-        // VS Code matches bare string globs against absolute paths.
+        // VS Code matches bare string globs against absolute paths. The
+        // third registration is the Git ref watch.
         let registrations =
-            read_and_answer_registrations(&mut client_read, &mut client_write, 2).await?;
+            read_and_answer_registrations(&mut client_read, &mut client_write, 3).await?;
         let diagnostics = registrations
             .iter()
             .find(|registration| registration["id"] == "ripr-diagnostics-input-watch")
@@ -587,7 +593,7 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "globPattern": {"baseUri": root_uri.as_str(), "pattern": relative}
             })
         })
-        // #14099: a change watcher for analyzed sources and a delete
+        // #14099: a create and change watcher for analyzed sources and a delete
         // watcher for every path under the root (a folder deleted as one
         // entry is reported as the folder) ride the same root-anchored
         // registration.
@@ -597,11 +603,19 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                     "baseUri": root_uri.as_str(),
                     "pattern": "**/*.{rs,py,pm,pl,t,psgi,ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 },
-                "kind": 2,
+                "kind": 3,
             }),
             serde_json::json!({
                 "globPattern": {"baseUri": root_uri.as_str(), "pattern": "**/*"},
                 "kind": 4,
+            }),
+            // The pytest configuration files the Python collection pass reads.
+            serde_json::json!({
+                "globPattern": {
+                    "baseUri": root_uri.as_str(),
+                    "pattern": "**/{pytest.toml,.pytest.toml,pytest.ini,.pytest.ini,pyproject.toml,tox.ini,setup.cfg}",
+                },
+                "kind": 3,
             }),
         ])
         // #15988: the detection inputs of packages below the root ride the
@@ -616,8 +630,11 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "{packages,apps,libs,libraries}/*/package.json",
                 "{packages,apps,libs,libraries}/*/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/lib/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/__tests__/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/resources/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
             ]
             .iter()
             .filter(|_| cfg!(feature = "lang-typescript"))
@@ -1157,6 +1174,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     };
@@ -1212,8 +1230,10 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
 
     // Call the pure code_lens_response directly to verify the handler→helper path.
@@ -3547,6 +3567,69 @@ fn hover_for_position_returns_none_when_no_diagnostic_matches() -> Result<(), St
     }
 }
 
+/// A changed line in a widely used function can have dozens of related tests;
+/// listing each one pushed the rest of the hover out of view.
+#[test]
+fn finding_hover_lists_five_related_tests_and_counts_the_rest() -> Result<(), String> {
+    let hover_text = |count: usize| -> Result<String, String> {
+        let mut finding = sample_finding();
+        finding.related_tests = (0..count)
+            .map(|index| RelatedTest {
+                name: format!("related_{index}"),
+                file: PathBuf::from("tests/pricing.rs"),
+                line: 10 + index,
+                oracle: Some("assert_eq!(total, expected)".to_string()),
+                oracle_kind: OracleKind::ExactValue,
+                oracle_strength: OracleStrength::Strong,
+                relation_reason: None,
+                relation_confidence: None,
+                miss: None,
+                miss_support: None,
+                role: crate::domain::RelatedTestRole::Contributing,
+            })
+            .collect();
+        let diagnostic = diagnostic_for_finding(Path::new("/workspace"), &finding);
+        let uri = test_uri("file:///workspace/src/pricing.rs")?;
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        backend
+            .refresh_plan(sample_workspace_diagnostics(
+                PathBuf::from("/workspace"),
+                uri.clone(),
+                vec![diagnostic],
+                vec![finding],
+            ))
+            .ok_or("expected refresh plan")?;
+        match backend
+            .hover_for_position(&hover_params(uri, 87, 1))
+            .ok_or("expected finding hover")?
+            .contents
+        {
+            HoverContents::Markup(markup) => Ok(markup.value),
+            _ => Err("expected markup hover".to_string()),
+        }
+    };
+    let rows = |text: &str| text.matches("`tests/pricing.rs:").count();
+
+    let five = hover_text(5)?;
+    assert!(rows(&five) >= 5 && five.contains("`related_4`"), "{five}");
+    assert!(!five.contains("more related test"), "{five}");
+
+    let six = hover_text(6)?;
+    assert!(!six.contains("`related_5`"), "{six}");
+    assert!(
+        six.contains("- 1 more related test; `ripr explain`"),
+        "{six}"
+    );
+
+    let many = hover_text(65)?;
+    assert!(
+        many.contains("- 60 more related tests; `ripr explain`"),
+        "{many}"
+    );
+    Ok(())
+}
+
 #[test]
 fn finding_hover_renders_related_tests_and_oracle_text() -> Result<(), String> {
     let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
@@ -4144,6 +4227,7 @@ fn refresh_completion_log_message_counts_gap_artifact_state() -> Result<(), Stri
         .push(ValidatedGapArtifact::GapDecisionLedger(
             ValidatedGapDecisionLedgerArtifact {
                 common: ValidatedGapArtifactCommon {
+                    repair_kind: None,
                     root: Some(".".to_string()),
                     language: Some(LanguageId::Python),
                     language_status: Some(LanguageStatus::Preview),
@@ -4151,6 +4235,7 @@ fn refresh_completion_log_message_counts_gap_artifact_state() -> Result<(), Stri
                     related_paths: vec!["tests/test_pricing.py".to_string()],
                     static_limit_kinds: vec!["missing_import_graph".to_string()],
                     has_text_static_limit: false,
+                    verify_cwd: None,
                 },
                 corpus_currentness: GapArtifactCorpusCurrentness::PreviewOrMixedUnavailable,
                 identities: vec![GapArtifactIdentity {
@@ -4953,6 +5038,109 @@ fn gap_code_actions_project_python_pytest_skeleton_and_target_file() -> Result<(
     Ok(())
 }
 
+/// #17657 (Devin finding on #18802): every Python ledger record carries the
+/// preview static limit, which withholds repair-ready actions. The two
+/// project pytest copy commands are advisory and must still be offered,
+/// without unlocking the repair actions the limit withholds.
+#[test]
+#[cfg(feature = "lang-python")]
+fn gap_code_actions_offer_project_pytest_copies_under_the_python_preview_limit()
+-> Result<(), String> {
+    let root = unique_lsp_test_root("gap-python-project-pytest-actions")?;
+    let uri = file_uri_for_path(&root.path().join("src/pricing.py"))?;
+    let mut diagnostic = gap_action_diagnostic();
+    let data = diagnostic
+        .data
+        .as_mut()
+        .ok_or_else(|| "missing diagnostic data".to_string())?;
+    data["static_limit_kind"] =
+        serde_json::json!(crate::output::gap_decision_ledger::PYTHON_PREVIEW_STATIC_LIMIT_KIND);
+    data["project_verify"] = serde_json::json!({
+        "cwd": "svc/a",
+        "program": "python",
+        "args": ["-m", "pytest", "tests/test_pricing.py::test_total"],
+        "shells": {
+            "powershell": "powershell.exe -NoProfile -Command { exit 0 }",
+            "bash": "(cd -P -- ./svc/a && python -m pytest tests/test_pricing.py::test_total)",
+        },
+    });
+    let mut snapshot = sample_analysis_snapshot(
+        root.path().to_path_buf(),
+        uri.clone(),
+        vec![diagnostic.clone()],
+        Vec::new(),
+    );
+    snapshot.gap_artifacts = vec![validated_gap_artifact()];
+
+    let actions = code_action_response(
+        &code_action_params_for(
+            uri.clone(),
+            diagnostic.range.start.line,
+            vec![diagnostic.clone()],
+        )?,
+        Some(&snapshot),
+        &vscode_client_features()?,
+    );
+    let commands = code_action_commands(&actions)?;
+    for (title, shell) in [
+        (
+            "Verify from Python project: copy PowerShell command",
+            "powershell",
+        ),
+        ("Verify from Python project: copy Git Bash command", "bash"),
+    ] {
+        let target = commands
+            .iter()
+            .find(|(candidate, _, _)| candidate == title)
+            .and_then(|(_, _, args)| args.first())
+            .ok_or_else(|| format!("missing {title:?}: {commands:?}"))?;
+        assert_eq!(target["shell"], shell);
+        assert_eq!(target["project_verify"]["cwd"], "svc/a");
+    }
+    assert!(
+        !commands
+            .iter()
+            .any(|(title, _, _)| title == "Copy repair instructions for an AI agent"),
+        "the preview limit must still withhold repair actions: {commands:?}"
+    );
+
+    // Control: without a published project route, neither copy appears.
+    data_without_project(&mut diagnostic)?;
+    snapshot = sample_analysis_snapshot(
+        root.path().to_path_buf(),
+        uri.clone(),
+        vec![diagnostic.clone()],
+        Vec::new(),
+    );
+    snapshot.gap_artifacts = vec![validated_gap_artifact()];
+    let actions = code_action_response(
+        &code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?,
+        Some(&snapshot),
+        &vscode_client_features()?,
+    );
+    let commands = code_action_commands(&actions)?;
+    assert!(
+        !commands
+            .iter()
+            .any(|(title, _, _)| title.starts_with("Verify from Python project")),
+        "{commands:?}"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "lang-python")]
+fn data_without_project(
+    diagnostic: &mut tower_lsp_server::ls_types::Diagnostic,
+) -> Result<(), String> {
+    diagnostic
+        .data
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or_else(|| "expected object data".to_string())?
+        .remove("project_verify");
+    Ok(())
+}
+
 #[test]
 #[cfg(feature = "lang-python")]
 fn gap_code_actions_omit_partial_or_invalid_typed_specs() -> Result<(), String> {
@@ -5441,11 +5629,11 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     snapshot.classified_seams = vec![seam.clone()];
     let workspace = snapshot.root.to_string_lossy().into_owned();
     let command_root = crate::agent::loop_commands::bound_root(&workspace);
-    let actions = code_action_response(
-        &code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?,
-        Some(&snapshot),
-        &vscode_client_features()?,
-    );
+    let params = code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?;
+    let client = vscode_client_features()?;
+    let actions = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        code_action_response(&params, Some(&snapshot), &client)
+    });
 
     let commands = code_action_commands(&actions)?;
     assert_eq!(
@@ -5519,22 +5707,20 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     // tests); the payload `root` stays the portable role.
     assert_eq!(
         commands[3].2[0]["command"],
-        crate::agent::loop_commands::agent_packet_command(
-            &command_root,
-            seam.seam.id().as_str(),
-            "target/ripr/agent/agent-packet.json",
+        format!(
+            "ripr agent packet --root {} --seam-id {} --json --out target/ripr/agent/agent-packet.json",
+            crate::agent::loop_commands::shell_arg(&command_root),
+            seam.seam.id().as_str()
         )
-        .as_str()
     );
     assert_eq!(commands[4].0, "Agent handoff: copy brief command");
     assert_eq!(
         commands[4].2[0]["command"],
-        crate::agent::loop_commands::agent_brief_command(
-            &command_root,
-            seam.seam.id().as_str(),
-            "target/ripr/agent/agent-brief.json",
+        format!(
+            "ripr agent brief --root {} --seam-id {} --json --out target/ripr/agent/agent-brief.json",
+            crate::agent::loop_commands::shell_arg(&command_root),
+            seam.seam.id().as_str()
         )
-        .as_str()
     );
     assert_eq!(
         commands[5].0,
@@ -5542,9 +5728,8 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     );
     assert_eq!(
         commands[5].2[0]["command"],
-        crate::agent::loop_commands::check_repo_exposure_command_with_base(
+        crate::agent::loop_commands::check_repo_exposure_command(
             &command_root,
-            Some("origin/main"),
             "draft",
             "target/ripr/pilot/after.repo-exposure.json",
         )
@@ -5553,13 +5738,10 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     assert_eq!(commands[6].0, "Verify after test: copy verify command");
     assert_eq!(
         commands[6].2[0]["command"],
-        crate::agent::loop_commands::agent_verify_command(
-            &command_root,
-            "target/ripr/pilot/repo-exposure.json",
-            "target/ripr/pilot/after.repo-exposure.json",
-            Some("target/ripr/agent/agent-verify.json"),
+        format!(
+            "ripr agent verify --root {} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
+            crate::agent::loop_commands::shell_arg(&command_root)
         )
-        .as_str()
     );
     assert_eq!(commands[7].0, "Review result: copy receipt command");
     assert_eq!(
@@ -5929,6 +6111,7 @@ fn seam_repair_card_binds_only_through_the_complete_raw_candidates() -> Result<(
                 missing_discriminators: Vec::new(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: crate::analysis::seams::SeamGripClass::WeaklyGripped,
         }
@@ -6327,7 +6510,9 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
         eligible.seam.id().as_str()
     );
 
-    let eligible_commands = seam_code_action_commands_for(&eligible)?;
+    let eligible_commands = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        seam_code_action_commands_for(&eligible)
+    })?;
     let repair_actions = eligible_commands
         .iter()
         .filter(|(_, command, _)| command == COPY_AGENT_REPAIR_COMMAND)
@@ -6356,7 +6541,9 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
         "the repair start leads the agent loop"
     );
 
-    let eligible_hover = seam_hover_markdown_for(&eligible)?;
+    let eligible_hover = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        seam_hover_markdown_for(&eligible)
+    })?;
     assert!(
         eligible_hover.contains(&format!("- repair (start here): `{expected}`")),
         "{eligible_hover}"
@@ -6910,8 +7097,43 @@ fn seam_hover_markdown_for(seam: &crate::analysis::ClassifiedSeam) -> Result<Str
     }
 }
 
+/// #19062: the evidence-context packet withholds the repair start for a seam
+/// whose class the editor's configuration turns off for agent results, the
+/// same answer the start gives; the default configuration keeps it.
+#[test]
+fn evidence_context_packet_withholds_a_configured_off_repair_start() -> Result<(), String> {
+    let eligible = sample_classified_seam();
+    let kept = collect_evidence_context_packet_with_config(
+        eligible.clone(),
+        Some(crate::config::tests_only_parse("")?),
+    )?;
+    assert!(
+        kept["repair_command"]
+            .as_str()
+            .is_some_and(|command| command.starts_with("ripr agent repair")),
+        "the default configuration keeps the start: {kept:#}"
+    );
+    let off = crate::config::tests_only_parse(&format!(
+        "[severity.seams]\n{} = \"off\"\n",
+        eligible.class.as_str()
+    ))?;
+    let withheld = collect_evidence_context_packet_with_config(eligible, Some(off))?;
+    assert!(
+        withheld["repair_command"].is_null(),
+        "a configured-off class carries no start: {withheld:#}"
+    );
+    Ok(())
+}
+
 fn collect_evidence_context_packet_for(
     seam: crate::analysis::ClassifiedSeam,
+) -> Result<serde_json::Value, String> {
+    collect_evidence_context_packet_with_config(seam, None)
+}
+
+fn collect_evidence_context_packet_with_config(
+    seam: crate::analysis::ClassifiedSeam,
+    config: Option<crate::config::RiprConfig>,
 ) -> Result<serde_json::Value, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -6920,6 +7142,11 @@ fn collect_evidence_context_packet_for(
     runtime.block_on(async {
         let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
         let backend = service.inner();
+        if let Some(config) = config {
+            backend.set_analysis_config_for_test(LspAnalysisConfig::from_repo_config_and_options(
+                config, None,
+            ));
+        }
         let seam_id = seam.seam.id().as_str().to_string();
         let diagnostic = diagnostic_for_classified_seam(Path::new("/workspace"), &seam)
             .ok_or_else(|| "expected seam diagnostic".to_string())?;
@@ -6949,6 +7176,56 @@ fn collect_evidence_context_packet_for(
             .map_err(|err| format!("execute_command failed: {err}"))?
             .ok_or_else(|| "expected evidence context packet".to_string())
     })
+}
+
+#[test]
+fn evidence_context_packet_withholds_a_lone_different_arm_pin_as_related_test() -> Result<(), String>
+{
+    let mut seam = sample_classified_seam();
+    let template = (*seam.evidence.related_tests[0]).clone();
+    let mut pin = template;
+    pin.test_name = "pins_the_err_arm".to_string();
+    pin.oracle_kind = OracleKind::ExactErrorVariant;
+    pin.oracle_strength = OracleStrength::None;
+    pin.evidence_summary =
+        "exact error-variant assertion on a different arm than this seam's returned value"
+            .to_string();
+    seam.evidence.related_tests = vec![std::sync::Arc::new(pin)];
+    let value = collect_evidence_context_packet_for(seam)?;
+    assert!(
+        value
+            .get("related_test")
+            .is_none_or(serde_json::Value::is_null)
+    );
+    assert!(
+        value
+            .get("related_test_location")
+            .is_none_or(serde_json::Value::is_null)
+    );
+    Ok(())
+}
+
+#[test]
+fn evidence_context_packet_prefers_a_followable_related_test_over_a_different_arm_pin()
+-> Result<(), String> {
+    let mut seam = sample_classified_seam();
+    let template = (*seam.evidence.related_tests[0]).clone();
+    let mut pin = template.clone();
+    pin.test_name = "pins_the_err_arm".to_string();
+    pin.oracle_kind = OracleKind::ExactErrorVariant;
+    pin.oracle_strength = OracleStrength::None;
+    pin.evidence_summary =
+        "exact error-variant assertion on a different arm than this seam's returned value"
+            .to_string();
+    seam.evidence.related_tests = vec![std::sync::Arc::new(pin), std::sync::Arc::new(template)];
+    let value = collect_evidence_context_packet_for(seam)?;
+    assert_eq!(
+        value
+            .get("related_test")
+            .and_then(|related| related.as_str()),
+        Some("tests/pricing.rs::below_threshold_has_no_discount")
+    );
+    Ok(())
 }
 
 #[test]
@@ -9423,7 +9700,6 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
     // literally: both build from the same resolution rule).
     let workspace = snapshot.root.to_string_lossy().into_owned();
     let root = shell_arg(&bound_root(&workspace));
-    let base = shell_arg("origin/main with space");
     let anchored = |tail: &str| shell_arg(&anchored_redirect_target(&workspace, tail));
     let commands = code_action_commands(&actions)?;
     let expected_commands = [
@@ -9432,9 +9708,8 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             "agent_packet",
             "target/ripr/agent/agent-packet.json",
             format!(
-                "ripr agent packet --root {root} --seam-id {} --json > {}",
+                "ripr agent packet --root {root} --seam-id {} --json --out target/ripr/agent/agent-packet.json",
                 seam.seam.id().as_str(),
-                anchored("target/ripr/agent/agent-packet.json"),
             ),
         ),
         (
@@ -9442,9 +9717,8 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             "agent_brief",
             "target/ripr/agent/agent-brief.json",
             format!(
-                "ripr agent brief --root {root} --seam-id {} --json > {}",
+                "ripr agent brief --root {root} --seam-id {} --json --out target/ripr/agent/agent-brief.json",
                 seam.seam.id().as_str(),
-                anchored("target/ripr/agent/agent-brief.json"),
             ),
         ),
         (
@@ -9452,7 +9726,7 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             "after_snapshot",
             "target/ripr/pilot/after.repo-exposure.json",
             format!(
-                "ripr check --root {root} --base {base} --mode ready --format repo-exposure-json > {}",
+                "ripr check --root {root} --mode ready --format repo-exposure-json > {}",
                 anchored("target/ripr/pilot/after.repo-exposure.json"),
             ),
         ),
@@ -9461,8 +9735,7 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             "agent_verify",
             "target/ripr/agent/agent-verify.json",
             format!(
-                "ripr agent verify --root {root} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > {}",
-                anchored("target/ripr/agent/agent-verify.json"),
+                "ripr agent verify --root {root} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json"
             ),
         ),
         (
@@ -9581,11 +9854,11 @@ fn seam_code_actions_keep_legacy_finding_context_when_both_diagnostics_are_prese
         vec![sample_finding()],
     );
     snapshot.classified_seams = vec![seam.clone()];
-    let actions = code_action_response(
-        &code_action_params(vec![seam_diagnostic, finding_diagnostic])?,
-        Some(&snapshot),
-        &vscode_client_features()?,
-    );
+    let params = code_action_params(vec![seam_diagnostic, finding_diagnostic])?;
+    let client = vscode_client_features()?;
+    let actions = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        code_action_response(&params, Some(&snapshot), &client)
+    });
 
     let commands = code_action_commands(&actions)?;
     assert_eq!(
@@ -10138,6 +10411,47 @@ fn seam_code_actions_skip_proximity_only_related_tests() -> Result<(), String> {
             .any(|(title, _, _)| title == "Write targeted test: open best related test"),
         "a proximity-only related test must not be opened: {proximity_only:?}"
     );
+
+    // #18052: an assertion-target affinity on a function-bodied owner is a
+    // shared token (a doctest asserting `LevelFilter::Warn` beside a changed
+    // `LevelFilter::max`), not a link to the owner. Unconfirmed (`None`) or
+    // function owners (`Some(false)`) never navigate.
+    let affinity = |non_function: Option<bool>| {
+        std::sync::Arc::new(RelatedTestGrip {
+            assertion_targets_non_function: non_function,
+            test_name: "asserts_shared_token".to_string(),
+            file: PathBuf::from("tests/token_assert.rs"),
+            line: 8,
+            test_target: None,
+            oracle_kind: OracleKind::ExactValue,
+            oracle_strength: OracleStrength::Strong,
+            evidence_summary: "exact value assertion on other code".to_string(),
+            relation_reason: RelationReason::AssertionTargetAffinity,
+            relation_confidence: RelationConfidence::Medium,
+        })
+    };
+    for non_function in [None, Some(false)] {
+        let token_only = commands_for(vec![affinity(non_function)])?;
+        assert!(
+            !token_only
+                .iter()
+                .any(|(title, _, _)| title == "Write targeted test: open best related test"),
+            "an assertion-target affinity on a function owner ({non_function:?}) must not be \
+             opened: {token_only:?}"
+        );
+    }
+    // A confirmed non-function owner is observed through that assertion, so
+    // the affinity reaches it and is offered.
+    let field_owner = commands_for(vec![affinity(Some(true))])?;
+    let Some((_, _, args)) = field_owner
+        .iter()
+        .find(|(title, _, _)| title == "Write targeted test: open best related test")
+    else {
+        return Err(format!(
+            "a confirmed non-function assertion affinity stays a target, got {field_owner:?}"
+        ));
+    };
+    assert_eq!(args[0]["test_name"], "asserts_shared_token");
     Ok(())
 }
 
@@ -10852,6 +11166,84 @@ fn diagnostic_severity_tracks_static_exposure_class() {
     }
 }
 
+/// #17756: the editor shows an unconfirmed-reach `weakly_exposed` /
+/// `reachable_unrevealed` finding at the same effective level as the human
+/// report, GitHub (`notice`) and SARIF (`note`): Information, not Warning.
+/// Base-side evidence goes one step further, to Hint: it asks for no change, so
+/// it must not stand above a current finding in the Problems list (#21212).
+/// Reach `yes` (from `sample_finding`) is the control that keeps Warning.
+#[test]
+fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
+    use crate::domain::{Confidence, StageEvidence, StageState};
+    let root = Path::new("/workspace");
+    for class in [
+        ExposureClass::WeaklyExposed,
+        ExposureClass::ReachableUnrevealed,
+    ] {
+        let mut control = sample_finding();
+        control.class = class.clone();
+        assert_eq!(control.ripr.reach.state, StageState::Yes, "{class:?}");
+        assert_eq!(
+            diagnostic_for_finding(root, &control).severity,
+            Some(DiagnosticSeverity::WARNING),
+            "{class:?}: established reach keeps Warning"
+        );
+
+        let callee_only = format!(
+            "{}: observes_callee_outcome",
+            crate::domain::CALLEE_ONLY_REACH_PREFIX
+        );
+        for (state, summary) in [
+            (StageState::Weak, "tests share only a name token"),
+            (StageState::Unknown, "reach not established"),
+            (StageState::Yes, callee_only.as_str()),
+        ] {
+            let mut finding = control.clone();
+            finding.ripr.reach = StageEvidence::new(state, Confidence::Medium, summary);
+            assert_eq!(
+                diagnostic_for_finding(root, &finding).severity,
+                Some(DiagnosticSeverity::INFORMATION),
+                "{class:?}: {summary}"
+            );
+        }
+
+        let mut base_side = control.clone();
+        base_side.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        assert_eq!(
+            diagnostic_for_finding(root, &base_side).severity,
+            Some(DiagnosticSeverity::HINT),
+            "{class:?}: base-side evidence"
+        );
+    }
+}
+
+/// #18971: an `infection_unknown` finding whose reach is not `yes` is shown at
+/// Information in the editor, like its GitHub `notice` and SARIF `note`. Reach
+/// `yes` (from `sample_finding`) is the control that keeps Warning.
+#[test]
+fn infection_unknown_without_reach_diagnostic_is_information_like_ci() {
+    use crate::domain::{Confidence, StageEvidence, StageState};
+    let root = Path::new("/workspace");
+    let mut control = sample_finding();
+    control.class = ExposureClass::InfectionUnknown;
+    assert_eq!(control.ripr.reach.state, StageState::Yes);
+    assert_eq!(
+        diagnostic_for_finding(root, &control).severity,
+        Some(DiagnosticSeverity::WARNING),
+        "established reach keeps Warning"
+    );
+    for state in [StageState::Weak, StageState::Unknown, StageState::No] {
+        let mut finding = control.clone();
+        finding.ripr.reach =
+            StageEvidence::new(state.clone(), Confidence::Medium, "reach not established");
+        assert_eq!(
+            diagnostic_for_finding(root, &finding).severity,
+            Some(DiagnosticSeverity::INFORMATION),
+            "{state:?}"
+        );
+    }
+}
+
 #[test]
 fn diagnostic_refresh_plan_clears_stale_previous_uris() -> Result<(), String> {
     let stale_uri = test_uri("file:///workspace/src/stale.rs")?;
@@ -11017,11 +11409,17 @@ fn stale_refresh_does_not_rollback_after_root_authority_transition() -> Result<(
             cancellation: AnalysisCancellationToken::new(),
         };
 
-        if !backend.refresh_authority_is_unchanged(&request) {
+        if !backend
+            .refresh_execution_for_test()
+            .refresh_authority_is_unchanged(&request)
+        {
             return Err("expected request authority to match before transition".to_string());
         }
         backend.invalidate_workspace_root_for_test().await;
-        if backend.refresh_authority_is_unchanged(&request) {
+        if backend
+            .refresh_execution_for_test()
+            .refresh_authority_is_unchanged(&request)
+        {
             return Err("expected root transition to invalidate request authority".to_string());
         }
         Ok(())
@@ -11804,8 +12202,10 @@ async fn did_open_matching_disk_bytes_with_stale_committed_snapshot_keeps_refres
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     backend
         .refresh_plan(WorkspaceDiagnostics {
@@ -14657,6 +15057,10 @@ fn workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers
         async {
             let root_a = unique_lsp_test_root("wft-watch-reanchor-a")?;
             let root_b = unique_lsp_test_root("wft-watch-reanchor-b")?;
+            // Separate repositories, so each root also has its own Git ref
+            // watch (#18077) wherever the temp directory lives.
+            run_lsp_scope_git(root_a.path(), &["init", "-q"])?;
+            run_lsp_scope_git(root_b.path(), &["init", "-q"])?;
             let root_a_uri = file_uri_for_path(root_a.path())?;
             let root_b_uri = file_uri_for_path(root_b.path())?;
             let mut client = WorkspaceFolderTransitionsClient::spawn();
@@ -14670,7 +15074,7 @@ fn workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers
                 )
                 .await?;
             let registrations =
-                read_and_answer_registrations(&mut client.reader, &mut client.writer, 2).await?;
+                read_and_answer_registrations(&mut client.reader, &mut client.writer, 3).await?;
             let base_of = |registrations: &[serde_json::Value]| {
                 registrations
                     .iter()
@@ -14707,13 +15111,19 @@ fn workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers
             .await
             .map_err(|_elapsed| "root switch left the root-A watchers registered".to_string())??;
             if unregistration["params"]["unregisterations"]
-                != serde_json::json!([{
-                    "id": "ripr-diagnostics-input-watch",
-                    "method": "workspace/didChangeWatchedFiles"
-                }])
+                != serde_json::json!([
+                    {
+                        "id": "ripr-diagnostics-input-watch",
+                        "method": "workspace/didChangeWatchedFiles"
+                    },
+                    {
+                        "id": "ripr-git-ref-watch",
+                        "method": "workspace/didChangeWatchedFiles"
+                    }
+                ])
             {
                 return Err(format!(
-                    "root switch must release only the diagnostics watchers: {unregistration}"
+                    "root switch must release only the diagnostics and ref watchers: {unregistration}"
                 ));
             }
             write_lsp_message(
@@ -14726,7 +15136,17 @@ fn workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers
             )
             .await?;
             let registrations =
-                read_and_answer_registrations(&mut client.reader, &mut client.writer, 1).await?;
+                read_and_answer_registrations(&mut client.reader, &mut client.writer, 2).await?;
+            let root_b_git = file_uri_for_path(&root_b.path().join(".git"))?;
+            if !registrations.iter().any(|registration| {
+                registration["id"] == "ripr-git-ref-watch"
+                    && registration["registerOptions"]["watchers"][0]["globPattern"]["baseUri"]
+                        == root_b_git.as_str()
+            }) {
+                return Err(format!(
+                    "the ref watch must re-anchor at root B's repository: {registrations:?}"
+                ));
+            }
             if base_of(&registrations).as_deref() != Some(root_b_uri.as_str()) {
                 return Err(format!(
                     "diagnostics watchers must re-anchor at root B: {registrations:?}"
@@ -15616,6 +16036,15 @@ fn generic_client_analysis_failure_is_shown_once_and_only_to_generic_clients() -
                 "the missing-base failure must carry failure.kind=base_unresolvable on the wire: {statuses:?}"
             ));
         }
+        // #21109: the same payload names a step that can work here.
+        if !statuses
+            .iter()
+            .any(|status| status["state"] == "failed" && status["failure"]["next_step"].is_string())
+        {
+            return Err(format!(
+                "the missing-base failure must carry failure.next_step on the wire: {statuses:?}"
+            ));
+        }
         if shown.len() != 1 {
             return Err(format!(
                 "an unchanged failure must be shown exactly once to a generic client: {shown:?}"
@@ -15928,6 +16357,7 @@ fn not_analyzed_marker_names_typescript_and_javascript_labels() -> Result<(), St
             language,
             path,
             &super::config::LspAnalysisConfig::default(),
+            None,
         );
         let name = language.as_str();
         if !marker
@@ -16920,7 +17350,10 @@ fn write_lsp_scope_fixture(root: &Path) -> Result<(), String> {
     .map_err(|err| format!("write fixture test file failed: {err}"))
 }
 
-fn lsp_scope_git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+pub(crate) fn lsp_scope_git_output(
+    root: &Path,
+    args: &[&str],
+) -> Result<std::process::Output, String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(root)
@@ -17667,6 +18100,7 @@ fn gap_action_diagnostic() -> tower_lsp_server::ls_types::Diagnostic {
 fn validated_gap_artifact() -> ValidatedGapArtifact {
     ValidatedGapArtifact::GapDecisionLedger(ValidatedGapDecisionLedgerArtifact {
         common: ValidatedGapArtifactCommon {
+            repair_kind: None,
             root: Some(".".to_string()),
             language: Some(LanguageId::Python),
             language_status: Some(LanguageStatus::Preview),
@@ -17674,6 +18108,7 @@ fn validated_gap_artifact() -> ValidatedGapArtifact {
             related_paths: vec!["tests/test_pricing.py".to_string()],
             static_limit_kinds: vec!["missing_import_graph".to_string()],
             has_text_static_limit: false,
+            verify_cwd: None,
         },
         corpus_currentness: GapArtifactCorpusCurrentness::PreviewOrMixedUnavailable,
         identities: vec![GapArtifactIdentity {
@@ -17736,12 +18171,14 @@ fn sample_analysis_snapshot(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     }
 }
 
-fn sample_workspace_diagnostics(
+pub(super) fn sample_workspace_diagnostics(
     root: PathBuf,
     uri: tower_lsp_server::ls_types::Uri,
     diagnostics: Vec<tower_lsp_server::ls_types::Diagnostic>,
@@ -17994,7 +18431,8 @@ pub(crate) fn unique_lsp_test_root(name: &str) -> Result<TempLspRoot, String> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-lsp-{name}-{}-{stamp}", std::process::id()));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-lsp-{name}-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(TempLspRoot { path: root })
 }
@@ -18399,7 +18837,11 @@ fn pretty_json(value: &serde_json::Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
 }
 
-fn hover_params(uri: tower_lsp_server::ls_types::Uri, line: u32, character: u32) -> HoverParams {
+pub(super) fn hover_params(
+    uri: tower_lsp_server::ls_types::Uri,
+    line: u32,
+    character: u32,
+) -> HoverParams {
     HoverParams {
         text_document_position_params: TextDocumentPositionParams {
             text_document: TextDocumentIdentifier::new(uri),
@@ -18601,6 +19043,67 @@ fn finding_projection_emits_one_limited_diagnostic_for_mixed_canonical_group() -
     Ok(())
 }
 
+/// #21212: two findings of different classes on one removed line are still
+/// only about removed code, so their row stays out of the Problems list. A
+/// current finding in the group keeps the row in it, whichever comes first.
+#[test]
+fn a_mixed_group_is_a_hint_only_when_every_finding_is_about_removed_code() -> Result<(), String> {
+    let base = crate::domain::SourceCurrentness::BaseDeleted;
+    let current = sample_finding().source_currentness;
+    assert!(base.is_base_side() && !current.is_base_side());
+    for (first_side, second_side, second_class, expected) in [
+        (
+            &base,
+            &base,
+            ExposureClass::StaticUnknown,
+            DiagnosticSeverity::HINT,
+        ),
+        (
+            &base,
+            &current,
+            ExposureClass::StaticUnknown,
+            DiagnosticSeverity::INFORMATION,
+        ),
+        (
+            &current,
+            &base,
+            ExposureClass::StaticUnknown,
+            DiagnosticSeverity::INFORMATION,
+        ),
+        (
+            &base,
+            &base,
+            sample_finding().class,
+            DiagnosticSeverity::HINT,
+        ),
+    ] {
+        let mut first = sample_finding();
+        first.canonical_gap = Some(sample_canonical_gap());
+        first.source_currentness = *first_side;
+        let mut second = first.clone();
+        second.id = "probe:pricing:89:predicate".to_string();
+        second.probe.id = ProbeId(second.id.clone());
+        second.probe.location.line = 89;
+        second.class = second_class.clone();
+        second.source_currentness = *second_side;
+        let grouped = finding_diagnostics_by_uri(
+            Path::new("/workspace"),
+            &[first, second],
+            LspAnalysisConfig::default().repo_config().severity(),
+            true,
+            None,
+        )?;
+        let rows = grouped.values().flatten().collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "the fixture must form one group");
+        assert_eq!(
+            rows[0].severity,
+            Some(expected),
+            "{first_side:?} + {second_side:?} ({second_class:?})"
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn sample_finding() -> Finding {
     Finding {
         analysis_scope: crate::domain::AnalysisScope::Diff,
@@ -18667,6 +19170,7 @@ pub(super) fn sample_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -18776,6 +19280,7 @@ fn sample_classified_seam() -> crate::analysis::ClassifiedSeam {
                 drafted_boundary: None,
             }],
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
             statically_contradicted_related_tests: 0,
         },
         class: SeamGripClass::WeaklyGripped,
@@ -18816,6 +19321,7 @@ fn sample_side_effect_seam_without_related_tests() -> crate::analysis::Classifie
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::Ungripped,
     }
@@ -19279,6 +19785,7 @@ fn typescript_preview_finding_publishes_in_both_profiles_despite_incomplete_pack
                 vec![finding],
             );
             let transaction = backend
+                .refresh_execution_for_test()
                 .prepare_refresh_transaction(workspace)
                 .ok_or_else(|| "expected the preview snapshot to prepare".to_string())?;
             let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
@@ -19323,6 +19830,7 @@ fn typescript_preview_finding_publishes_in_both_profiles_despite_incomplete_pack
             let pending_analyzed = BTreeMap::new();
             let pending_entered = Vec::new();
             if backend
+                .refresh_execution_for_test()
                 .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
                 .is_none()
             {
@@ -19793,6 +20301,8 @@ fn hover_for_position_reaches_a_coarse_zero_width_finding_diagnostic() -> Result
         let backend = service.inner();
         let mut diagnostic = diagnostic_for_finding(Path::new("/workspace"), &finding);
         diagnostic.range = coarse_range;
+        diagnostic.data.as_mut().ok_or("missing diagnostic data")?["line_level"] =
+            serde_json::json!(true);
         let uri = test_uri("file:///workspace/src/pricing.rs")?;
         let diagnostics = sample_workspace_diagnostics(
             PathBuf::from("/workspace"),
@@ -19858,6 +20368,8 @@ fn hover_for_position_prefers_a_precise_diagnostic_over_a_coarse_one_on_its_line
         coarse_finding.class = ExposureClass::NoStaticPath;
         let mut coarse = diagnostic_for_finding(Path::new("/workspace"), &coarse_finding);
         coarse.range = coarse_range;
+        coarse.data.as_mut().ok_or("missing diagnostic data")?["line_level"] =
+            serde_json::json!(true);
         assert!(
             precise.range.start != precise.range.end
                 && precise.range != crate::lsp::position::line_span_range(line),
@@ -19899,7 +20411,7 @@ fn hover_for_position_prefers_a_precise_diagnostic_over_a_coarse_one_on_its_line
 }
 
 #[test]
-fn diagnostic_at_position_prefers_a_precise_range_over_a_coarse_one() {
+fn diagnostic_at_position_prefers_a_precise_range_over_a_coarse_one() -> Result<(), String> {
     use super::hover::diagnostic_at_position;
 
     let finding = sample_finding();
@@ -19923,6 +20435,8 @@ fn diagnostic_at_position_prefers_a_precise_range_over_a_coarse_one() {
         let mut coarse = precise.clone();
         coarse.message = "coarse".to_string();
         coarse.range = coarse_range;
+        coarse.data.as_mut().ok_or("missing diagnostic data")?["line_level"] =
+            serde_json::json!(true);
 
         let both = vec![coarse.clone(), precise.clone()];
         assert_eq!(
@@ -19950,6 +20464,7 @@ fn diagnostic_at_position_prefers_a_precise_range_over_a_coarse_one() {
             .is_none()
         );
     }
+    Ok(())
 }
 
 #[test]
@@ -20194,9 +20709,8 @@ fn execute_command_collect_evidence_context_returns_editor_packet_for_known_seam
         // --root (the anchor math itself is pinned in loop_commands tests).
         assert_eq!(
             packet["after_snapshot_command"],
-            crate::agent::loop_commands::check_repo_exposure_command_with_base(
+            crate::agent::loop_commands::check_repo_exposure_command(
                 &command_root,
-                Some("origin/main"),
                 "draft",
                 "target/ripr/pilot/after.repo-exposure.json",
             )
@@ -20204,13 +20718,10 @@ fn execute_command_collect_evidence_context_returns_editor_packet_for_known_seam
         );
         assert_eq!(
             packet["verify_command"],
-            crate::agent::loop_commands::agent_verify_command(
-                &command_root,
-                "target/ripr/pilot/repo-exposure.json",
-                "target/ripr/pilot/after.repo-exposure.json",
-                Some("target/ripr/agent/agent-verify.json"),
+            format!(
+                "ripr agent verify --root {} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
+                crate::agent::loop_commands::shell_arg(&command_root)
             )
-            .as_str()
         );
         assert!(packet["receipt_command"].as_str().is_some_and(|value| {
             value.contains(&format!(
@@ -20269,6 +20780,7 @@ fn oversized_diff_warning_snapshot_prepares_commits_and_publishes() -> Result<()
         }
 
         let transaction = backend
+            .refresh_execution_for_test()
             .prepare_refresh_transaction(diagnostics)
             .ok_or_else(|| "expected the oversized warning snapshot to prepare".to_string())?;
         let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
@@ -20337,6 +20849,7 @@ fn oversized_diff_warning_snapshot_prepares_commits_and_publishes() -> Result<()
         let pending_analyzed = BTreeMap::new();
         let pending_entered = Vec::new();
         if backend
+            .refresh_execution_for_test()
             .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
             .is_none()
         {
@@ -20427,11 +20940,13 @@ fn seam_evidence_is_identity_bound_and_deferred_refresh_returns_typed_stale_resu
         let pending_analyzed = BTreeMap::new();
         let pending_entered = Vec::new();
         let transaction = backend
+            .refresh_execution_for_test()
             .prepare_refresh_transaction(full)
             .ok_or_else(|| "expected full refresh transaction".to_string())?;
         let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
         assert!(
             backend
+                .refresh_execution_for_test()
                 .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
                 .is_some()
         );
@@ -20525,12 +21040,14 @@ fn seam_evidence_is_identity_bound_and_deferred_refresh_returns_typed_stale_resu
         deferred.snapshot.refresh.snapshot_id = Some("snapshot:deferred".to_string());
         deferred.snapshot.seams_deferred = true;
         let transaction = backend
+            .refresh_execution_for_test()
             .prepare_refresh_transaction(deferred)
             .ok_or_else(|| "expected deferred refresh transaction".to_string())?;
         let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
         assert_eq!(plan.clear_uris, vec![uri]);
         assert!(
             backend
+                .refresh_execution_for_test()
                 .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
                 .is_some()
         );
@@ -21098,9 +21615,11 @@ fn failed_refresh_retains_last_snapshot_and_reports_stale_health() -> Result<(),
         backend
             .report_refresh_failure_after(
                 &request,
-                "temporary analysis timeout at /workspace/src/pricing.rs".to_string(),
+                crate::lsp::diagnostics::WorkspaceAnalysisFailure::new(
+                    AnalysisFailureKind::AnalysisError,
+                    "temporary analysis timeout at /workspace/src/pricing.rs",
+                ),
                 Duration::from_millis(25),
-                AnalysisFailureKind::AnalysisError,
             )
             .await;
 
@@ -21684,6 +22203,158 @@ fn resolved_findings_require_the_same_root_and_a_current_gap_before() -> Result<
     Ok(())
 }
 
+/// #21624: the row names a test only when the two snapshots show that test
+/// is new for the finding. A test that was already related while the gap was
+/// open is never credited with closing it, whatever its rows now read.
+#[test]
+fn resolved_findings_name_only_a_new_test() -> Result<(), String> {
+    let uri = test_uri("file:///workspace/src/pricing.rs")?;
+    let related = |name: &str, line: usize| RelatedTest {
+        name: name.to_string(),
+        file: PathBuf::from("tests/pricing.rs"),
+        line,
+        oracle: Some("expect(...).toBe(...)".to_string()),
+        oracle_kind: OracleKind::ExactValue,
+        oracle_strength: OracleStrength::Strong,
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    };
+    let snapshot = |finding: &Finding| {
+        sample_analysis_snapshot(
+            PathBuf::from("/workspace"),
+            uri.clone(),
+            Vec::new(),
+            vec![finding.clone()],
+        )
+    };
+    let named = |before: &Finding, after: &Finding| -> Result<Option<String>, String> {
+        let rows = super::resolved_findings::resolved_since(&snapshot(before), &snapshot(after));
+        let [row] = rows.as_slice() else {
+            return Err(format!("expected one row, got {}", rows.len()));
+        };
+        let text = super::resolved_findings::resolved_row_text(row);
+        match &row.test {
+            Some(test) if !text.ends_with(&format!(" (new related test: `{test}`)")) => {
+                return Err(format!("the text must carry the named test: {text}"));
+            }
+            None if text.contains('`') => {
+                return Err(format!("no test, so the text names none: {text}"));
+            }
+            _ => {}
+        }
+        Ok(row.test.clone())
+    };
+    let boundary = "keeps price at the boundary";
+
+    let mut gap = sample_finding();
+    gap.related_tests = vec![related("leaves small totals", 5)];
+    let mut exposed = gap.clone();
+    exposed.class = ExposureClass::Exposed;
+
+    // The reported case: the old test is listed first, and one test was
+    // added. The added test is the one named.
+    let mut one_added = exposed.clone();
+    one_added.related_tests.push(related(boundary, 11));
+    assert_eq!(
+        crate::domain::DiagnosticWitness::selected_related_test(&one_added)
+            .map(|test| test.name.as_str()),
+        Some("leaves small totals"),
+        "the fixture must reproduce the witness picking the old test"
+    );
+    assert_eq!(named(&gap, &one_added)?.as_deref(), Some(boundary));
+    // One added test with two rows is still exactly one new test.
+    let mut added_two_rows = one_added.clone();
+    let mut extra = related(boundary, 12);
+    extra.oracle = Some("expect(...).toEqual(...)".to_string());
+    added_two_rows.related_tests.push(extra);
+    assert_eq!(named(&gap, &added_two_rows)?.as_deref(), Some(boundary));
+
+    // No new test: nothing is named, also when the old test's rows read
+    // differently. Producers derive `miss`, and for some rows the oracle
+    // text and kind, from the finding's class, so those move on untouched
+    // tests when the class moves.
+    assert_eq!(named(&gap, &exposed)?, None);
+    let mut class_derived = gap.clone();
+    class_derived.related_tests[0].miss = Some(crate::domain::RelatedTestMiss::NoAssertion);
+    class_derived.related_tests[0].oracle = Some("assert price(50) == 50".to_string());
+    class_derived.related_tests[0].oracle_kind = OracleKind::Unknown;
+    class_derived.related_tests[0].oracle_strength = OracleStrength::Weak;
+    class_derived.related_tests[0].line = 9;
+    assert_eq!(named(&class_derived, &exposed)?, None);
+    // With one test added beside such a row, the added test is still named.
+    assert_eq!(
+        named(&class_derived, &one_added)?.as_deref(),
+        Some(boundary)
+    );
+
+    // Two tests were added and the witness picks neither: no single test
+    // can be credited.
+    let mut two_added = one_added.clone();
+    two_added
+        .related_tests
+        .push(related("discounts above the boundary", 17));
+    assert_eq!(named(&gap, &two_added)?, None);
+    // Two were added and the witness picks one of them: that one is named.
+    let mut old_nearby = gap.clone();
+    old_nearby.related_tests[0].relation_reason = Some(crate::domain::RelationReason::SameTestFile);
+    let mut several = two_added.clone();
+    several.related_tests[0].relation_reason = Some(crate::domain::RelationReason::SameTestFile);
+    assert_eq!(named(&old_nearby, &several)?.as_deref(), Some(boundary));
+
+    // A new test is not credited when its row only sits near the change,
+    // carries no oracle, or records a miss.
+    let reject = |spoil: &dyn Fn(&mut RelatedTest)| -> Result<(), String> {
+        let mut row = related("smoke", 30);
+        spoil(&mut row);
+        let mut after = exposed.clone();
+        after.related_tests.push(row);
+        match named(&gap, &after)? {
+            None => Ok(()),
+            Some(test) => Err(format!("`{test}` must not be credited")),
+        }
+    };
+    reject(&|row| row.relation_reason = Some(crate::domain::RelationReason::SameTestFile))?;
+    reject(&|row| row.oracle = None)?;
+    reject(&|row| row.miss = Some(crate::domain::RelatedTestMiss::NoAssertion))?;
+    reject(&|row| row.role = crate::domain::RelatedTestRole::ExaminedOnly)?;
+
+    // A doctest's name carries the line of its example. Text added above
+    // it moves that line; the doctest is still the same test.
+    let mut doc_gap = gap.clone();
+    doc_gap
+        .related_tests
+        .push(related("src/pricing.rs - price (line 12)", 12));
+    let mut doc_moved = doc_gap.clone();
+    doc_moved.class = ExposureClass::Exposed;
+    doc_moved.related_tests[1] = related("src/pricing.rs - price (line 14)", 14);
+    assert_eq!(named(&doc_gap, &doc_moved)?, None);
+    // Only that exact suffix is dropped.
+    assert_eq!(
+        named(&gap, &doc_moved)?.as_deref(),
+        Some("src/pricing.rs - price (line 14)")
+    );
+    let mut lookalike = exposed.clone();
+    lookalike
+        .related_tests
+        .push(related("leaves small totals (line x)", 20));
+    assert_eq!(
+        named(&gap, &lookalike)?.as_deref(),
+        Some("leaves small totals (line x)")
+    );
+
+    // A bounded row list can hide a test, so "new" is not provable.
+    let mut bounded = one_added.clone();
+    bounded.related_tests_matched_total = Some(9);
+    assert_eq!(named(&gap, &bounded)?, None);
+    let mut bounded_before = gap.clone();
+    bounded_before.related_tests_matched_total = Some(9);
+    assert_eq!(named(&bounded_before, &one_added)?, None);
+    Ok(())
+}
+
 #[test]
 fn refresh_transaction_does_not_replace_snapshot_before_commit() -> Result<(), String> {
     let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
@@ -21706,6 +22377,7 @@ fn refresh_transaction_does_not_replace_snapshot_before_commit() -> Result<(), S
     candidate_finding.id = "probe:pricing:99:predicate".to_string();
     candidate_finding.probe.id = ProbeId(candidate_finding.id.clone());
     let transaction = backend
+        .refresh_execution_for_test()
         .prepare_refresh_transaction(sample_workspace_diagnostics(
             PathBuf::from("/workspace"),
             uri,
@@ -21730,6 +22402,7 @@ fn refresh_transaction_does_not_replace_snapshot_before_commit() -> Result<(), S
         ..
     } = transaction;
     if backend
+        .refresh_execution_for_test()
         .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
         .is_none()
     {
@@ -22031,6 +22704,7 @@ fn execute_command_collect_workspace_status_with_actionable_gap_and_rejection_re
             .push(ValidatedGapArtifact::ActionableGaps(
                 ValidatedActionableGapsArtifact {
                     common: ValidatedGapArtifactCommon {
+                        repair_kind: None,
                         root: Some(".".to_string()),
                         language: Some(LanguageId::Rust),
                         language_status: Some(LanguageStatus::Stable),
@@ -22038,6 +22712,7 @@ fn execute_command_collect_workspace_status_with_actionable_gap_and_rejection_re
                         related_paths: vec!["src/pricing.rs".to_string()],
                         static_limit_kinds: Vec::new(),
                         has_text_static_limit: false,
+                        verify_cwd: None,
                     },
                     corpus_currentness: GapArtifactCorpusCurrentness::CurrentRustWorkspace,
                     identities: vec![GapArtifactIdentity {
@@ -22396,6 +23071,49 @@ fn execute_command_collect_repair_packet_incomplete_gap_returns_sentinel() -> Re
             packet["reason"].as_str().is_some_and(|r| !r.is_empty()),
             "sentinel must carry a non-empty reason, got {packet}"
         );
+        Ok(())
+    })
+}
+
+/// The packet names `receipt_command` as the command to run, so it is judged
+/// itself; a safe `receipt_command_or_path` beside it does not vouch for it.
+#[test]
+fn execute_command_collect_repair_packet_refuses_an_unsafe_receipt_command() -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        for (receipt, refused) in [
+            ("ripr agent receipt --root . --json", false),
+            ("ripr agent receipt --root . --json; id", true),
+            ("ripr agent receipt --root . --json\u{1b}[2K", true),
+            ("make receipt", true),
+        ] {
+            let root = unique_lsp_test_root("repair-packet-unsafe-receipt")?;
+            let mut report = complete_actionable_gaps_report();
+            report["packets"][0]["receipt_command"] = serde_json::json!(receipt);
+            write_actionable_gaps_report(root.path(), &report)?;
+            let (service, _socket) =
+                LspService::new(|client| Backend::new(client, root.path().to_path_buf()));
+            let backend = service.inner();
+            seed_successful_snapshot(backend)?;
+            let packet = backend
+                .execute_command(ExecuteCommandParams {
+                    command: COLLECT_REPAIR_PACKET_COMMAND.to_string(),
+                    arguments: vec![],
+                    work_done_progress_params: Default::default(),
+                })
+                .await
+                .map_err(|err| format!("execute_command failed: {err}"))?
+                .ok_or_else(|| "expected a packet or a sentinel".to_string())?;
+            assert_eq!(
+                packet["status"] == "not_actionable_or_incomplete",
+                refused,
+                "{receipt:?}: {packet}"
+            );
+            assert_eq!(packet.get("receipt_command").is_none(), refused, "{packet}");
+        }
         Ok(())
     })
 }
@@ -23112,6 +23830,14 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
             LspService::new(|client| Backend::new(client, root.path().to_path_buf()));
         let backend = service.inner();
         seed_successful_snapshot(backend)?;
+        // #18179: both commands name the server's workspace root, never the
+        // portable `--root .` an editor terminal elsewhere would misread.
+        let root_arg = crate::agent::loop_commands::shell_arg_for(
+            &crate::agent::loop_commands::bound_root(&root.path().to_string_lossy()),
+            cfg!(windows),
+        );
+        let check_route = format!("`ripr check --root {root_arg}`");
+        let repair_route = format!("`ripr repair <id> --root {root_arg}` for Rust");
         for (arguments, subject) in [
             (vec![], "no repair packet:"),
             (
@@ -23134,9 +23860,11 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
             assert!(
                 reason.starts_with(subject)
                     && reason.contains("target/ripr/reports/actionable-gaps.json")
-                    && reason.contains("`ripr check --root .`")
+                    && reason.contains(&check_route)
+                    && reason.contains("`ripr check` writes neither")
                     && reason.contains("the repair start it prints")
-                    && reason.contains("`ripr repair <id> --root .` for Rust")
+                    && reason.contains(&repair_route)
+                    && !reason.contains("--root .")
                     && !reason.contains("ripr pilot")
                     && !reason.contains("gap-ledger"),
                 "reason must name the sources and the check-then-repair route: {reason}"
@@ -23927,6 +24655,127 @@ fn execute_command_collect_workspace_status_includes_receipt_status_summary_fiel
     })
 }
 
+/// #20523: the offered receipt command writes the canonical receipt, not the
+/// ledger, so both status commands read it and say what it recorded.
+#[test]
+fn receipt_status_reads_the_receipt_the_offered_command_writes() -> Result<(), String> {
+    const GAP: &str = "gap:rust:pricing:threshold-boundary";
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        let root = receipt_status_temp_root()?;
+        let (service, _socket) = LspService::new(|client| Backend::new(client, root.clone()));
+        let backend = service.inner();
+        backend.initialize_test_workspace_root();
+        let uri = test_uri("file:///workspace/src/pricing.rs")?;
+        let mut diagnostics =
+            sample_workspace_diagnostics(root.clone(), uri, Vec::new(), Vec::new());
+        // An already-observed gap comes first, as it can in seam order. The
+        // offered receipt command belongs to the second record.
+        let ledger = crate::output::gap_source_subject::with_source_subject_for_test(
+            &root,
+            serde_json::json!({
+                "schema_version": "0.1",
+                "tool": "ripr",
+                "kind": "gap_decision_ledger",
+                "root": ".",
+                "status": "advisory",
+                "records": [
+                    {
+                        "gap_id": "gap:rust:observed",
+                        "canonical_gap_id": "gap:rust:observed",
+                        "language": "rust",
+                        "language_status": "stable",
+                        "gap_state": "already_observed",
+                        "repairability": "no_action",
+                        "verification_commands": ["cargo test observed"],
+                    },
+                    {
+                        "gap_id": GAP,
+                        "canonical_gap_id": GAP,
+                        "language": "rust",
+                        "language_status": "stable",
+                        "gap_state": "actionable",
+                        "repairability": "repairable",
+                        "repair_route": { "route_kind": "AddBoundaryAssertion" },
+                        "verification_commands": ["cargo test"],
+                        "receipt_command": format!("ripr receipt write --gap {GAP}"),
+                        "projection_eligibility": { "lsp_diagnostic": { "eligible": true } },
+                    },
+                ],
+            }),
+        );
+        diagnostics.snapshot.gap_artifacts.push(
+            crate::lsp::gap_artifacts::validate_gap_artifact(
+                &ledger,
+                &crate::lsp::gap_artifacts::GapArtifactValidationContext {
+                    root: &root,
+                    enabled_languages: &[LanguageId::Rust],
+                    repo_config: &crate::config::RiprConfig::default(),
+                },
+            )
+            .map_err(|err| format!("{err:?}"))?,
+        );
+        if backend.refresh_plan(diagnostics).is_none() {
+            return Err("expected refresh plan".to_string());
+        }
+        for (written, expected) in [
+            (None, "not_available"),
+            (Some("not_run"), "verify_not_run"),
+            (Some("passed"), "verify_passed"),
+            (Some("failed"), "verify_failed"),
+        ] {
+            if let Some(status) = written {
+                let path = root.join(crate::app::receipt::receipt_default_path(GAP));
+                let receipt = crate::app::receipt::write_receipt(
+                    &crate::app::receipt::ReceiptWriteOptions {
+                        canonical_gap_id: GAP.to_string(),
+                        packet_id: None,
+                        verify_command: "cargo test".to_string(),
+                        verify_status: status.to_string(),
+                        current_head: None,
+                        out: Some(path.clone()),
+                        json: false,
+                        root: None,
+                    },
+                )?;
+                std::fs::create_dir_all(path.parent().ok_or("receipt path has no parent")?)
+                    .and_then(|()| std::fs::write(&path, receipt))
+                    .map_err(|err| format!("write receipt failed: {err}"))?;
+            }
+            let call = |command: &str| {
+                backend.execute_command(ExecuteCommandParams {
+                    command: command.to_string(),
+                    arguments: vec![],
+                    work_done_progress_params: Default::default(),
+                })
+            };
+            let receipt = call(COLLECT_RECEIPT_STATUS_COMMAND)
+                .await
+                .map_err(|err| format!("collectReceiptStatus failed: {err}"))?
+                .ok_or("expected a receipt status")?;
+            assert_eq!(receipt["receipt_status"], expected, "{receipt:#}");
+            let status = call(COLLECT_WORKSPACE_STATUS_COMMAND)
+                .await
+                .map_err(|err| format!("collectWorkspaceStatus failed: {err}"))?
+                .ok_or("expected a workspace status")?;
+            let packet = &status["top_actionable_packet"];
+            assert_eq!(packet["canonical_gap_id"], GAP, "{status:#}");
+            assert_eq!(packet["repair_kind"], "AddBoundaryAssertion", "{status:#}");
+            let summary = &status["receipt_status_summary"];
+            assert_eq!(summary["receipt_status"], expected, "{status:#}");
+            assert_eq!(
+                summary["receipt_movement"], "not_available",
+                "a verify status is not a movement: {status:#}"
+            );
+        }
+        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup temp root failed: {err}"))?;
+        Ok(())
+    })
+}
+
 // ---- Test helpers for RIPR-SPEC-0081 ----
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23940,7 +24789,8 @@ fn receipt_status_temp_root() -> Result<PathBuf, String> {
         .as_nanos();
     let seq = RECEIPT_STATUS_TEMP_ROOT_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let root = std::env::temp_dir().join(format!("ripr-lsp-receipt-status-{pid}-{stamp}-{seq}"));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-lsp-receipt-status-{pid}-{stamp}-{seq}"));
     std::fs::create_dir_all(root.join("target/ripr/reports"))
         .map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -24192,8 +25042,9 @@ fn spec_0105_non_deferred_snapshot_has_run_status_not_seams_deferred() -> Result
 }
 
 /// Control 4 (RIPR-SPEC-0105): A seams_deferred snapshot applies the limited
-/// policy — severity downgrade (WARNING → INFORMATION) and gap-record
-/// suppression exactly like other non-full statuses (stale/cache_limited/limited).
+/// policy — seam downgrade and gap-record suppression like other non-full
+/// statuses (stale/cache_limited/limited). Finding severity is the exception
+/// (#17338, `finding_severity_ignores_seam_inventory_state`).
 /// This test verifies `snapshot_run_status` + `is_full_run` wiring in
 /// diagnostics.rs by checking the `seams_deferred` flag flow through the
 /// snapshot-construction path via `workspace_diagnostics_with_config`.
@@ -24800,9 +25651,11 @@ fn work_done_progress_failed_end_carries_kind_not_paths() -> Result<(), String> 
         backend
             .report_refresh_failure_after(
                 &request,
-                "analysis blew up at /workspace/src/pricing.rs".to_string(),
+                crate::lsp::diagnostics::WorkspaceAnalysisFailure::new(
+                    AnalysisFailureKind::AnalysisError,
+                    "analysis blew up at /workspace/src/pricing.rs",
+                ),
                 Duration::from_millis(3),
-                AnalysisFailureKind::AnalysisError,
             )
             .await;
         backend
@@ -25740,8 +26593,10 @@ fn quarantine_workspace_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     WorkspaceDiagnostics {
         snapshot,
@@ -25897,7 +26752,7 @@ async fn preview_withheld_marker_respects_document_quarantine() -> Result<(), St
         Range::default(),
         Some("python"),
         1,
-        "set diagnosticProfile: full or run `ripr check`",
+        super::diagnostics::WITHHELD_FINDINGS_RECOVERY,
         "src/a.rs",
     );
     workspace
@@ -26783,8 +27638,10 @@ fn partition_workspace_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     WorkspaceDiagnostics {
         snapshot,
@@ -27000,6 +27857,10 @@ fn python_disabled_adapter_coverage(
                 .iter()
                 .map(|path| (*path).to_string())
                 .collect(),
+            changed_paths: sample_paths
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -27145,8 +28006,10 @@ fn disabled_language_workspace_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter,
+        untracked_routed_paths: Vec::new(),
         language_view: Some(not_selected_language_view("python")),
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     Ok(WorkspaceDiagnostics {
         snapshot,
@@ -27552,13 +28415,16 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
                 language: "perl".to_string(),
                 file_count: 1,
                 sample_paths: vec!["pricing.pl".to_string()],
+                changed_paths: Vec::new(),
                 javascript_file_count: 0,
                 enabled: false,
                 nested_packages: Vec::new(),
             },
         ]),
+        untracked_routed_paths: Vec::new(),
         language_view: Some(not_selected_language_view("perl")),
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     backend
         .refresh_plan(WorkspaceDiagnostics {
@@ -28134,6 +29000,7 @@ async fn superseded_transaction_leaves_document_state_unadvanced() -> Result<(),
     // superseded: it never becomes latest_analysis. Document identities
     // must not advance with it.
     let transaction = backend
+        .refresh_execution_for_test()
         .prepare_refresh_transaction(quarantine_workspace_diagnostics(
             &fixture,
             QUARANTINE_TEXT_A_DIRTY,
@@ -28651,7 +29518,58 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
             ));
         }
 
-        // hover responds — content or an honest status payload.
+        // hover on the saved-state diagnostic answers with its evidence.
+        let evidence_item = saved_items
+            .iter()
+            .find(|item| {
+                item.get("source").and_then(serde_json::Value::as_str) == Some("ripr")
+                    && item["range"]["start"]["line"].as_u64() == Some(1)
+            })
+            .ok_or_else(|| format!("no ripr diagnostic on line 1: {re_served}"))?;
+        let evidence_character = evidence_item["range"]["start"]["character"]
+            .as_u64()
+            .ok_or_else(|| format!("line 1 diagnostic carried no start character: {re_served}"))?;
+        let evidence_message = evidence_item["message"]
+            .as_str()
+            .filter(|message| !message.is_empty())
+            .ok_or_else(|| format!("line 1 diagnostic carried no message: {re_served}"))?;
+        // The paired control below hovers the `if` keyword at character 4;
+        // the fixture geometry must keep it before the diagnostic (#17622).
+        if evidence_character <= 4 {
+            return Err(format!(
+                "the line 1 diagnostic must start after the `if` keyword at character 4: {re_served}"
+            ));
+        }
+        write_lsp_message(
+            &mut client_write,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": next_id,
+                "method": "textDocument/hover",
+                "params": {
+                    "textDocument": { "uri": text_uri },
+                    "position": { "line": 1, "character": evidence_character }
+                }
+            }),
+        )
+        .await?;
+        let hover = read_lsp_response(&mut client_read, next_id).await?;
+        next_id += 1;
+        let hover_value = hover["result"]["contents"]["value"]
+            .as_str()
+            .ok_or_else(|| format!("expected hover markdown value: {hover}"))?;
+        // The finding and gap hovers both render the diagnostic's own
+        // message, which a status-only hover never carries (#17622).
+        if !hover_value.contains(evidence_message) {
+            return Err(format!(
+                "hover on the saved-state diagnostic must carry its evidence message {evidence_message:?}: {hover}"
+            ));
+        }
+
+        // Paired control (#17338): the `if` keyword sits before the
+        // diagnostic's range on the same analyzed line, so it has no
+        // evidence; the server answers null rather than the generic
+        // "ripr estimates static RIPR exposure" pointer.
         write_lsp_message(
             &mut client_write,
             serde_json::json!({
@@ -28665,13 +29583,12 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
             }),
         )
         .await?;
-        let hover = read_lsp_response(&mut client_read, next_id).await?;
+        let quiet = read_lsp_response(&mut client_read, next_id).await?;
         next_id += 1;
-        let hover_value = hover["result"]["contents"]["value"]
-            .as_str()
-            .ok_or_else(|| format!("expected hover markdown value: {hover}"))?;
-        if hover_value.is_empty() {
-            return Err("hover must answer with content or an honest status".to_string());
+        if !quiet["result"].is_null() {
+            return Err(format!(
+                "a position without evidence in an analyzed file must not repeat the generic hover: {quiet}"
+            ));
         }
 
         // Explicit refresh: the full scope runs the deferred seam inventory
@@ -29612,6 +30529,16 @@ fn framed_push_client_pending_marker_names_the_failure_after_a_failed_first_anal
         let file = root.path().join("lib.rs");
         std::fs::write(&file, "fn same() {}\n")
             .map_err(|error| format!("write fixture: {error}"))?;
+        // Its own repository: outside one, the failure is another one.
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "ripr@example.invalid"],
+            &["config", "user.name", "ripr test"],
+            &["add", "."],
+            &["commit", "-q", "-m", "base"],
+        ] {
+            run_lsp_scope_git(root.path(), args)?;
+        }
         let uri = file_uri_for_path(&file)?.as_str().to_string();
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (mut client_read, mut client_write) = tokio::io::split(client_io);
@@ -29704,7 +30631,10 @@ fn framed_push_client_pending_marker_names_the_failure_after_a_failed_first_anal
             ));
         }
         if !failed_message.contains("The last analysis attempt failed:")
-            || !failed_message.contains("Fix that cause")
+            // #21109: the bounded detail can lose its remedy, so the marker
+            // names the step that works in this repository.
+            || !failed_message.contains("`ripr.baseRef`")
+            || !failed_message.contains("Then save a file or run `ripr.refresh`")
             || failed_message.contains("has not analyzed this workspace yet")
         {
             return Err(format!(
@@ -29823,8 +30753,8 @@ fn framed_push_client_marker_follows_the_clean_tree_across_open_documents() -> R
             if items != Some(1) || last["diagnostics"][0]["data"]["kind"] != "empty_scope" {
                 return Err(format!("{uri} must carry exactly one marker: {last}"));
             }
-            if last["diagnostics"][0]["severity"] != serde_json::json!(3) {
-                return Err(format!("the marker must be Information: {last}"));
+            if last["diagnostics"][0]["severity"] != serde_json::json!(4) {
+                return Err(format!("the marker must be a Hint: {last}"));
             }
         }
 
@@ -30076,18 +31006,44 @@ fn incomplete_analysis_marker_count(params: &serde_json::Value) -> Option<usize>
     scope_marker_count(params, "incomplete_analysis")
 }
 
-/// A fixture whose only change is a file-mode flip on `src/lib.rs`: a
-/// well-formed diff with nothing ripr analyzes, so the committed snapshot is
-/// `unsupported_input` with no row and serves the incomplete-analysis scope
-/// marker (#13562) rather than the empty-scope one.
+/// A fixture whose only change is new bytes in a tracked Rust source file Git
+/// renders as binary: a well-formed diff with nothing ripr analyzes, so the
+/// committed snapshot is `unsupported_input` with no row and serves the
+/// incomplete-analysis scope marker (#13562) rather than the empty-scope one.
+/// A file-mode flip (#17359) or an asset no adapter routes, such as a
+/// `logo.png` (#17362), is no longer such a fixture: neither changes a source
+/// byte, so each is an empty scope. Only the Unix-gated framed push-client
+/// tests use this fixture.
 #[cfg(unix)]
-fn incomplete_mode_only_push_root(name: &str) -> Result<TempLspRoot, String> {
-    use std::os::unix::fs::PermissionsExt;
+fn incomplete_binary_only_push_root(name: &str) -> Result<TempLspRoot, String> {
     let temp = boundary_gap_git_fixture_root(name)?;
-    let lib = temp.path().join("src/lib.rs");
-    std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o755))
-        .map_err(|err| format!("chmod failed: {err}"))?;
+    commit_and_edit_binary_asset(temp.path())?;
     Ok(temp)
+}
+
+/// Commit a Rust source file holding a NUL byte (Git renders it as binary),
+/// then change its bytes in the working tree, so the tracked diff against
+/// `HEAD` holds only a binary section of a routed source path (#17362).
+fn commit_and_edit_binary_asset(root: &Path) -> Result<(), String> {
+    let asset = root.join("blob.rs");
+    std::fs::write(&asset, b"\x89PNG\0\0\x01")
+        .map_err(|err| format!("write blob.rs failed: {err}"))?;
+    run_lsp_scope_git(root, &["add", "blob.rs"])?;
+    run_lsp_scope_git(
+        root,
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "binary asset",
+        ],
+    )?;
+    std::fs::write(&asset, b"\x89PNG\0\0\x02").map_err(|err| format!("edit blob.rs failed: {err}"))
 }
 
 #[test]
@@ -30317,7 +31273,7 @@ fn framed_push_client_late_open_and_close_follow_the_incomplete_snapshot_marker(
     // incomplete marker (not the empty-scope one, not stacked), and closing it
     // retracts the marker.
     work_done_progress_runtime()?.block_on(async {
-        let temp = incomplete_mode_only_push_root("push-incomplete-late-open-close")?;
+        let temp = incomplete_binary_only_push_root("push-incomplete-late-open-close")?;
         let root = temp.path().to_path_buf();
         let (mut client_read, mut client_write, mut server_task) =
             framed_incomplete_push_session(&root).await?;
@@ -30386,7 +31342,7 @@ fn framed_push_client_shutdown_retracts_the_served_incomplete_marker() -> Result
     // #13562: the incomplete marker is served, not tracked, so shutdown must
     // still retract it from the open document.
     work_done_progress_runtime()?.block_on(async {
-        let temp = incomplete_mode_only_push_root("push-incomplete-shutdown")?;
+        let temp = incomplete_binary_only_push_root("push-incomplete-shutdown")?;
         let root = temp.path().to_path_buf();
         let lib_uri = file_uri_for_path(&root.join("src/lib.rs"))?
             .as_str()
@@ -30421,7 +31377,7 @@ fn framed_push_client_root_change_retracts_the_served_incomplete_marker() -> Res
     // #13562: a root change drops the snapshot that justified the marker, so
     // the push client must see the open document's marker retracted.
     work_done_progress_runtime()?.block_on(async {
-        let temp = incomplete_mode_only_push_root("push-incomplete-root-change")?;
+        let temp = incomplete_binary_only_push_root("push-incomplete-root-change")?;
         let other = boundary_gap_git_fixture_root("push-incomplete-root-change-other")?;
         let root = temp.path().to_path_buf();
         let lib_uri = file_uri_for_path(&root.join("src/lib.rs"))?
@@ -33292,7 +34248,14 @@ fn framed_lsp_component_degradation_is_typed_logged_and_recovers() -> Result<(),
             return Err(format!("unexpected causal_projection outcome: {causal}"));
         }
         let recovery = causal["recovery"].as_str().unwrap_or("");
-        if !recovery.contains("ripr check") {
+        let detail = causal["message"].as_str().unwrap_or("");
+        if !detail.contains("`ripr pr-evidence --canonical-delta`")
+            || !recovery.contains("`ripr pr-evidence --canonical-delta`")
+            || !recovery.contains(
+                "remove `target/ripr/pr/canonical-delta.json` to omit the causal projection",
+            )
+            || recovery.contains("ripr check")
+        {
             return Err(format!(
                 "the degraded outcome must name a concrete recovery route: {causal}"
             ));
@@ -33392,12 +34355,74 @@ fn framed_lsp_component_degradation_is_typed_logged_and_recovers() -> Result<(),
             ));
         }
 
+        // Refresh 5 (stale, #18061): a well-formed delta recorded for another
+        // head is not projected; it is disclosed as a stale component.
+        // Refresh 6 (control): the same file recorded for this checkout's
+        // HEAD loads, so the refusal is bound to identity, not to the file.
+        let head = crate::git::run_git(&root, &["rev-parse", "HEAD"])
+            .map_err(|err| format!("git rev-parse HEAD: {err}"))?;
+        if head.len() < 40 {
+            return Err(format!(
+                "fixture checkout must have a HEAD commit: {head:?}"
+            ));
+        }
+        let causal_outcome = |messages: &[serde_json::Value]| -> Result<serde_json::Value, String> {
+            let status = analysis_status_params(messages)
+                .last()
+                .cloned()
+                .ok_or_else(|| "refresh published no analysis status".to_string())?;
+            status["components"]
+                .as_array()
+                .and_then(|components| {
+                    components
+                        .iter()
+                        .find(|outcome| outcome["component"].as_str() == Some("causal_projection"))
+                        .cloned()
+                })
+                .ok_or_else(|| format!("components must include causal_projection: {status}"))
+        };
+        let delta_for = |recorded_head: &str| {
+            serde_json::json!({
+                "schema_version": "0.1",
+                "base": {"revision": "HEAD", "commit": recorded_head},
+                "head": {"revision": "HEAD", "commit": recorded_head},
+                "coverage": {"base_items": 0, "head_items": 0, "matched_items": 0,
+                             "ambiguous_items": 0, "unknown_items": 0, "complete": true},
+                "deltas": []
+            })
+            .to_string()
+        };
+        let other_head = "0000000000000000000000000000000000000000";
+        std::fs::write(&delta_path, delta_for(other_head))
+            .map_err(|err| format!("write stale delta failed: {err}"))?;
+        let stale = run_wire_refresh_collecting(&mut client_read, &mut client_write, 6).await?;
+        let stale_outcome = causal_outcome(&stale)?;
+        let stale_message = stale_outcome["message"].as_str().unwrap_or("");
+        if stale_outcome["state"].as_str() != Some("failed")
+            || stale_outcome["kind"].as_str() != Some("causal_projection_stale")
+            || !stale_message.contains(other_head)
+            || !stale_message.contains(&head)
+        {
+            return Err(format!(
+                "a stale delta must be disclosed as stale: {stale_outcome}"
+            ));
+        }
+        std::fs::write(&delta_path, delta_for(&head))
+            .map_err(|err| format!("write current delta failed: {err}"))?;
+        let current = run_wire_refresh_collecting(&mut client_read, &mut client_write, 7).await?;
+        let current_outcome = causal_outcome(&current)?;
+        if current_outcome["state"].as_str() != Some("complete") {
+            return Err(format!(
+                "a delta recorded for this HEAD must load: {current_outcome}"
+            ));
+        }
+
         write_lsp_message(
             &mut client_write,
-            serde_json::json!({"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": null}),
+            serde_json::json!({"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": null}),
         )
         .await?;
-        let shutdown = read_lsp_response(&mut client_read, 6).await?;
+        let shutdown = read_lsp_response(&mut client_read, 8).await?;
         if shutdown.get("error").is_some() {
             return Err(format!("shutdown failed: {shutdown}"));
         }
@@ -34185,7 +35210,7 @@ fn hover_and_lens_prose_uses_plain_words() -> Result<(), String> {
     // name are skipped; everything else is scanned.
     let finding = fix_route_rust_finding();
     let markdown = finding_hover_markdown_for(&finding)?;
-    let lens = super::lens::related_test_lens_title(&finding, None);
+    let lens = super::lens::related_test_lens_title(&finding);
     let mut scanned = 0;
     for line in markdown.lines().chain(std::iter::once(lens.as_str())) {
         // A stage row keeps its exempt stage label (`* discriminator yes:`);
@@ -34218,11 +35243,11 @@ fn hover_and_lens_prose_uses_plain_words() -> Result<(), String> {
 
 #[test]
 fn hover_stage_summary_label_colon_prose_uses_plain_words() -> Result<(), String> {
-    // The pairing-missing summary puts producer prose after a label colon.
-    // A colon rule that leaves the tail verbatim would show "discriminator"
-    // in the hover again (delta review of #12258).
+    // The Python static-limit summary puts producer prose after a label
+    // colon. A colon rule that leaves the tail verbatim would show
+    // "discriminator" in the hover again (delta review of #12258).
     let mut finding = fix_route_rust_finding();
-    finding.ripr.reveal.discriminate.summary = "Discriminator unconfirmed: no admitted discriminating oracle is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact oracle do not establish that discriminator".to_string();
+    finding.ripr.reveal.discriminate.summary = "Discriminator unconfirmed: a static limit hides the cases; cannot prove whether the generated cases include the changed discriminator".to_string();
     let markdown = finding_hover_markdown_for(&finding)?;
     let row = markdown
         .lines()
@@ -34236,10 +35261,35 @@ fn hover_stage_summary_label_colon_prose_uses_plain_words() -> Result<(), String
 }
 
 #[test]
+fn hover_keeps_unbackticked_source_text_in_unlisted_producer_summaries() -> Result<(), String> {
+    // #12284: a summary from a producer off the source-text prefix list that
+    // appends source text without backticks, and the field-value missing-fact
+    // reason (activation.rs), whose tail is the probe expression. Neither may
+    // show "check" or "spot" where the user's code says otherwise.
+    let mut finding = fix_route_rust_finding();
+    finding.ripr.infect.summary =
+        "Unlisted producer saw input names: discriminator, seams".to_string();
+    finding.activation.missing_discriminators[0].reason =
+        "No field-value assertion observes the constructed field: self.discriminator".to_string();
+    let markdown = finding_hover_markdown_for(&finding)?;
+    for verbatim in [
+        "Unlisted producer saw input names: discriminator, seams",
+        "No field-value assertion observes the constructed field: self.discriminator",
+    ] {
+        if !markdown.contains(verbatim) {
+            return Err(format!(
+                "hover rewrote source text {verbatim:?}:\n{markdown}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn hover_discriminator_row_agrees_with_weakly_exposed_lens() -> Result<(), String> {
     let finding = fix_route_rust_finding();
     let markdown = finding_hover_markdown_for(&finding)?;
-    let lens = super::lens::related_test_lens_title(&finding, None);
+    let lens = super::lens::related_test_lens_title(&finding);
     assert!(
         lens.contains("no static check of this change (weak)"),
         "{lens}"
@@ -35988,7 +37038,7 @@ fn show_related_test_params_are_fail_closed() -> Result<(), String> {
         ),
         "no `input_identity`",
     )?;
-    let outside = file_uri_for_path(&std::env::temp_dir().join("elsewhere.rs"))?;
+    let outside = file_uri_for_path(&crate::testing::fixture_temp_dir().join("elsewhere.rs"))?;
     refused(
         show_related_test_params(
             &target(outside.as_str(), 2, &identity),
@@ -36775,6 +37825,29 @@ fn only_parse_failure_limitations_get_the_parse_failure_marker() -> Result<(), S
     Ok(())
 }
 
+/// #17648: the PEP 758 `except A, B:` limitation is a parse failure too, so
+/// the file keeps its marker and its code lens.
+#[test]
+fn pep758_except_limitation_is_a_file_parse_failure() -> Result<(), String> {
+    use crate::analysis_outcome::{
+        AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+        AnalysisStage, PYTHON_PEP758_EXCEPT_RECOVERY,
+    };
+    let limitation = AnalysisLimitation::new(
+        AnalysisLimitationKind::ProducerFailure,
+        AnalysisStage::LanguageAdapter,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::InspectFailure,
+            PYTHON_PEP758_EXCEPT_RECOVERY,
+        )?,
+    )
+    .with_path("src/mod.py")?;
+    assert!(crate::lsp::diagnostics::limitation_is_file_parse_failure(
+        &limitation
+    ));
+    Ok(())
+}
+
 /// #13371 through the real workspace entry point: a saved TypeScript edit that
 /// no longer parses gets the same passive parse-failure marker as Rust and
 /// Python, and the file's code lens stops claiming "no related tests found".
@@ -37081,7 +38154,8 @@ fn untested_rust_edit_discloses_withheld_findings_and_reconciles_status() -> Res
         || !marker
             .message
             .contains(&format!("{live_count} changed-behavior finding(s)"))
-        || !marker.message.contains("diagnosticProfile: full")
+        || !marker.message.contains("set diagnosticProfile to full")
+        || !marker.message.contains("`ripr.diagnosticProfile`")
     {
         return Err(format!(
             "marker must name count and escape hatch: {marker:?}"
@@ -37212,6 +38286,82 @@ fn empty_scope_marker_names_the_requested_base_not_the_resolved_default() -> Res
     Ok(())
 }
 
+/// #17338: on a clean checkout of the default branch no base is requested and
+/// the saved diff against the default base is empty. The disclosure names the
+/// base the run used and says the diff changed nothing ripr reads, instead of
+/// the conditional "when it resolves to the analyzed commit" cause. A
+/// requested base, an unknown run base and a non-empty diff keep their own
+/// sentences.
+#[test]
+fn empty_scope_disclosure_names_the_default_base_for_an_empty_diff() -> Result<(), String> {
+    use crate::analysis_outcome::AnalysisOutcomeKind;
+    use crate::analysis_outcome::{AnalysisIdentity, AnalysisOutcome, AnalysisOutcomeCounts};
+    let outcome = |kind: AnalysisOutcomeKind, base: Option<&str>, counts: AnalysisOutcomeCounts| {
+        AnalysisOutcome::new(
+            kind,
+            AnalysisIdentity {
+                base_revision: base.map(str::to_string),
+                ..AnalysisIdentity::default()
+            },
+            counts,
+            Vec::new(),
+        )
+    };
+    let disclose = |outcome: &AnalysisOutcome, requested: Option<&str>| {
+        super::backend::empty_scope_disclosure(Some(outcome), requested, false, &[])
+            .ok_or_else(|| format!("disclosure expected for {outcome:?}"))
+    };
+
+    let clean_main = outcome(
+        AnalysisOutcomeKind::NoScope,
+        Some("origin/main"),
+        AnalysisOutcomeCounts::default(),
+    )?;
+    let message = disclose(&clean_main, None)?;
+    if !message.contains("no base was passed, so the default base was used (`origin/main`)")
+        || !message.contains("the saved diff against it changes no file ripr reads")
+        || !message.contains("This is not an all-clear")
+        || !message.ends_with(super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE)
+        || message.contains("when it resolves")
+    {
+        return Err(format!(
+            "the empty default-base diff must be named: {message}"
+        ));
+    }
+
+    // A requested base keeps the requested-base sentence.
+    let message = disclose(&clean_main, Some("HEAD"))?;
+    if !message.contains("requested base `HEAD`") || message.contains("origin/main") {
+        return Err(format!(
+            "a requested base must be named as requested: {message}"
+        ));
+    }
+    // Without a recorded run base the conditional cause stays.
+    let unknown_base = outcome(
+        AnalysisOutcomeKind::NoScope,
+        None,
+        AnalysisOutcomeCounts::default(),
+    )?;
+    if !disclose(&unknown_base, None)?.contains("when it resolves to the analyzed commit") {
+        return Err("an unknown run base must keep the conditional cause".to_string());
+    }
+    // A diff with changed lines but no behavior candidate is not empty.
+    let no_candidates = outcome(
+        AnalysisOutcomeKind::NoBehavioralCandidates,
+        Some("origin/main"),
+        // The outcome contract requires changed lines for this kind.
+        AnalysisOutcomeCounts {
+            changed_file_count: 1,
+            changed_line_count: 1,
+            ..AnalysisOutcomeCounts::default()
+        },
+    )?;
+    if disclose(&no_candidates, None)?.contains("changes no file ripr reads") {
+        return Err("a non-empty diff must not be called empty".to_string());
+    }
+    Ok(())
+}
+
 /// #13441 through the real workspace entry point: a clean tree (the base is
 /// HEAD and nothing changed) publishes no row, so every document it serves
 /// carries one passive Information marker that says this is not an all-clear;
@@ -37219,7 +38369,7 @@ fn empty_scope_marker_names_the_requested_base_not_the_resolved_default() -> Res
 #[test]
 fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not()
 -> Result<(), String> {
-    use crate::lsp::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE;
+    use crate::lsp::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE;
     let root = untested_rust_edit_fixture("empty-scope-marker")?;
     let analyze = || {
         let config = LspAnalysisConfig {
@@ -37241,7 +38391,7 @@ fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not(
     let is_marker = |d: &Diagnostic| {
         d.code
             == Some(NumberOrString::String(
-                DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
+                DIAGNOSTIC_EMPTY_SCOPE_CODE.to_string(),
             ))
             && d.data
                 .as_ref()
@@ -37277,7 +38427,7 @@ fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not(
         return Err(format!("exactly one marker expected: {items:?}"));
     };
     if !is_marker(marker)
-        || marker.severity != Some(DiagnosticSeverity::INFORMATION)
+        || marker.severity != Some(DiagnosticSeverity::HINT)
         || !marker.message.contains("not an all-clear")
         || !marker.message.contains("not runtime evidence")
     {
@@ -37299,6 +38449,7 @@ fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not(
         clean.snapshot.analysis_outcome.as_ref(),
         clean.snapshot.base.as_deref(),
         false,
+        &[],
     )
     .ok_or("empty-scope disclosure expected")?;
     if marker.source.as_deref() != Some("ripr")
@@ -37496,6 +38647,7 @@ fn incomplete_marker_limitations_match_the_human_check_output() -> Result<(), St
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         suppression: None,
         analysis_outcome: None,
         partial_scope: None,
@@ -37596,10 +38748,8 @@ fn workspace_result_id_folds_the_complete_incomplete_marker() -> Result<(), Stri
 }
 
 fn scope_marker_kind_of(d: &Diagnostic) -> Option<String> {
-    let is_governed = d.code
-        == Some(NumberOrString::String(
-            super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
-        ));
+    // Each scope marker kind carries its own governed code (#17338).
+    let is_governed = super::diagnostics::is_empty_scope_marker(d);
     d.data
         .as_ref()
         .filter(|_| is_governed)
@@ -37866,20 +39016,19 @@ fn incomplete_outcome_with_no_rows_serves_a_passive_marker_and_nothing_else_does
     Ok(())
 }
 
-/// #13562 through the real workspace entry point: a file-mode-only change is a
-/// well-formed diff with nothing ripr analyzes, so the run is `unsupported_input`
-/// with a `malformed_diff` limitation and no row. The real snapshot serves the
-/// incomplete marker, not the empty-scope one, and a real text edit serves none.
-#[cfg(unix)]
+/// #13562 through the real workspace entry point: a change to a tracked source
+/// file Git renders as binary is a well-formed diff with nothing ripr
+/// analyzes, so the run is
+/// `unsupported_input` with a `malformed_diff` limitation and no row. The real
+/// snapshot serves the incomplete marker, not the empty-scope one, and a real
+/// text edit serves none.
 #[test]
-fn file_mode_only_change_serves_the_incomplete_marker_through_the_real_producer()
--> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let root = untested_rust_edit_fixture("incomplete-mode-only")?;
+fn binary_only_change_serves_the_incomplete_marker_through_the_real_producer() -> Result<(), String>
+{
+    let root = untested_rust_edit_fixture("incomplete-binary-only")?;
     run_lsp_scope_git(root.path(), &["checkout", "--", "src/lib.rs"])?;
+    commit_and_edit_binary_asset(root.path())?;
     let lib = root.path().join("src/lib.rs");
-    std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o755))
-        .map_err(|err| format!("chmod failed: {err}"))?;
     let config = LspAnalysisConfig {
         base_ref: Some("HEAD".to_string()),
         mode: Mode::Instant,
@@ -37895,7 +39044,7 @@ fn file_mode_only_change_serves_the_incomplete_marker_through_the_real_producer(
         || !result.batches.is_empty()
     {
         return Err(format!(
-            "mode-only change must be unsupported_input with no rows: {outcome:?}"
+            "binary-only change must be unsupported_input with no rows: {outcome:?}"
         ));
     }
     let uri = file_uri_for_path(&lib).map_err(|err| format!("uri failed: {err}"))?;
@@ -37912,7 +39061,25 @@ fn file_mode_only_change_serves_the_incomplete_marker_through_the_real_producer(
     {
         return Err(format!("marker must name the producer's text: {marker:?}"));
     }
-    // A text edit on top produces real rows and no marker.
+    // A text edit produces real rows and no marker. The binary-rendered
+    // source is removed from the fixture first: a NUL-byte `.rs` file in the
+    // workspace keeps the run incomplete (#15324), which is not what this
+    // control measures.
+    run_lsp_scope_git(root.path(), &["rm", "-qf", "blob.rs"])?;
+    run_lsp_scope_git(
+        root.path(),
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "drop the binary-rendered source",
+        ],
+    )?;
     std::fs::write(&lib, "pub fn lonely(x: i32) -> i32 {\n    x * 3\n}\n")
         .map_err(|err| format!("edit failed: {err}"))?;
     let edited = workspace_diagnostics_with_config(root.path(), &config, true)?;
@@ -37920,6 +39087,45 @@ fn file_mode_only_change_serves_the_incomplete_marker_through_the_real_producer(
         || super::diagnostics::empty_scope_marker_payload(&edited.snapshot).is_some()
     {
         return Err("a text edit must serve rows and no scope marker".to_string());
+    }
+    Ok(())
+}
+
+/// #17359: a file-mode-only change (`chmod +x`) changes no byte, so the run
+/// is a complete empty scope: the editor serves the empty-scope marker, never
+/// the incomplete-analysis one that says something went unread.
+#[cfg(unix)]
+#[test]
+fn file_mode_only_change_is_an_empty_scope_not_incomplete() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = untested_rust_edit_fixture("empty-scope-mode-only")?;
+    run_lsp_scope_git(root.path(), &["checkout", "--", "src/lib.rs"])?;
+    let lib = root.path().join("src/lib.rs");
+    std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o755))
+        .map_err(|err| format!("chmod failed: {err}"))?;
+    let config = LspAnalysisConfig {
+        base_ref: Some("HEAD".to_string()),
+        mode: Mode::Instant,
+        ..LspAnalysisConfig::default()
+    };
+    let result = workspace_diagnostics_with_config(root.path(), &config, true)?;
+    let outcome = result
+        .snapshot
+        .analysis_outcome
+        .as_ref()
+        .ok_or("real snapshot carries a typed outcome")?;
+    if !outcome.kind.is_complete() || !outcome.limitations.is_empty() {
+        return Err(format!(
+            "mode-only change must be a complete outcome: {outcome:?}"
+        ));
+    }
+    if !outcome.kind.is_empty_scope() || !result.batches.is_empty() {
+        return Err(format!(
+            "mode-only change must be an empty scope with no rows: {outcome:?}"
+        ));
+    }
+    if super::diagnostics::empty_scope_marker_payload(&result.snapshot).is_none() {
+        return Err("mode-only change must serve the empty-scope marker".to_string());
     }
     Ok(())
 }
@@ -37976,7 +39182,7 @@ fn hover_names_a_head_only_arm_result() -> Result<(), String> {
 
 #[test]
 fn non_file_document_keeps_save_then_refresh_outside_a_root() {
-    let root = std::env::temp_dir().join("ripr-15462-root");
+    let root = crate::testing::fixture_temp_dir().join("ripr-15462-root");
     let untitled = Path::new("untitled:Untitled-1");
     assert_eq!(
         disclosed_staleness_reason(
@@ -37986,7 +39192,9 @@ fn non_file_document_keeps_save_then_refresh_outside_a_root() {
         ),
         DocumentStalenessReason::NoAnalyzedSavedContent,
     );
-    let outside = std::env::temp_dir().join("ripr-15462-other").join("lib.rs");
+    let outside = crate::testing::fixture_temp_dir()
+        .join("ripr-15462-other")
+        .join("lib.rs");
     assert_eq!(
         disclosed_staleness_reason(
             Some(&root),
@@ -38003,4 +39211,110 @@ fn non_file_document_keeps_save_then_refresh_outside_a_root() {
         ),
         DocumentStalenessReason::NoAnalyzedSavedContent,
     );
+}
+
+/// The repair-instructions action is built from the diagnostic the real
+/// producer publishes: git workspace, saved-workspace analysis, code actions.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn typescript_repair_instructions_follow_the_producer_packet_readiness() -> Result<(), String> {
+    // `input_is_candidate`: whether the fixture's checked-in sources already
+    // carry the change, or the base the patch applies to.
+    for (fixture_name, packet_ready, input_is_candidate) in [
+        ("ts_repair_packet_complete", true, true),
+        ("ts_repair_packet_boundary_unreachable", false, false),
+    ] {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(fixture_name);
+        let root = unique_lsp_test_root(fixture_name)?;
+        copy_fixture_tree(&fixture.join("input"), root.path())?;
+        let patch = fixture.join("diff.patch");
+        let patch = patch.to_str().ok_or("fixture patch path is not UTF-8")?;
+        run_lsp_scope_git(root.path(), &["init", "-q"])?;
+        if input_is_candidate {
+            run_lsp_scope_git(root.path(), &["apply", "-R", patch])?;
+        }
+        run_lsp_scope_git(root.path(), &["add", "-A"])?;
+        run_lsp_scope_git(
+            root.path(),
+            &[
+                "-c",
+                "user.email=ripr-test@example.com",
+                "-c",
+                "user.name=ripr-test",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-qm",
+                "fixture baseline",
+            ],
+        )?;
+        run_lsp_scope_git(root.path(), &["apply", patch])?;
+
+        let config = boundary_gap_lsp_config(crate::config::load_for_root(root.path())?);
+        let diagnostics = workspace_diagnostics_with_config(root.path(), &config, true)?;
+        let (batch, diagnostic) = diagnostics
+            .batches
+            .iter()
+            .flat_map(|batch| batch.diagnostics.iter().map(move |d| (batch, d)))
+            .find(|(_, diagnostic)| {
+                diagnostic.data.as_ref().is_some_and(|data| {
+                    data["language"] == "typescript" && data["classification"] == "weakly_exposed"
+                })
+            })
+            .ok_or_else(|| format!("{fixture_name}: no TypeScript finding diagnostic"))?;
+        let data = diagnostic.data.as_ref().ok_or("diagnostic data missing")?;
+        assert_eq!(
+            data["preview_actionability"]["repair_packet_ready"].as_bool(),
+            Some(packet_ready),
+            "{fixture_name}: producer readiness"
+        );
+        assert_eq!(
+            data.get("typescript_repair_packet").is_some(),
+            packet_ready,
+            "{fixture_name}: packet is published exactly when it is ready"
+        );
+
+        // What a client echoes is not trusted for the packet: only the
+        // identity of the cited finding is read from it.
+        let mut echoed = diagnostic.clone();
+        if let Some(data) = echoed.data.as_mut().and_then(|data| data.as_object_mut()) {
+            data.remove("typescript_repair_packet");
+        }
+        let actions = code_action_response(
+            &code_action_params_for(batch.uri.clone(), diagnostic.range.start.line, vec![echoed])?,
+            Some(&diagnostics.snapshot),
+            &vscode_client_features()?,
+        );
+        let commands = code_action_commands(&actions)?;
+        let instructions = commands.iter().find(|(title, _, _)| {
+            title == "Copy TypeScript repair instructions for an AI agent (advisory)"
+        });
+        if !packet_ready {
+            assert!(
+                instructions.is_none(),
+                "{fixture_name}: a finding without a ready packet offers no instructions"
+            );
+            continue;
+        }
+        let (_, command, arguments) =
+            instructions.ok_or_else(|| format!("{fixture_name}: action missing: {commands:?}"))?;
+        assert_eq!(command, COPY_CONTEXT_COMMAND);
+        assert_eq!(arguments[0]["label"], "typescript_repair_packet");
+        let text = arguments[0]["packet"]
+            .as_str()
+            .ok_or("instructions text missing")?;
+        for key in ["verify_command", "receipt_command", "assertion_shape"] {
+            let value = data["typescript_repair_packet"][key]
+                .as_str()
+                .ok_or_else(|| format!("{fixture_name}: packet lacks {key}"))?;
+            assert!(text.contains(value), "{fixture_name}: {key} in {text}");
+        }
+        assert!(
+            text.contains("Edit only: tests/discount.test.ts"),
+            "{fixture_name}: edit surface in {text}"
+        );
+    }
+    Ok(())
 }

@@ -1,0 +1,25 @@
+{
+  "id": "rust_owner_value_forwarding_helper_exposed",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_owner_value_forwarding_helper_exposed",
+  "vector": "a_helper_that_returns_its_argument_forwards_the_owner_value_into_the_exact_assertion",
+  "control": "must_stay_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

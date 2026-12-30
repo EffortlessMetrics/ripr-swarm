@@ -22,8 +22,14 @@ are not guaranteed. A finding-level `observed_values` or `missing_discriminators
 array is omitted only when it is non-empty and equal to the same array in that
 finding's `activation`, and each omitted alias name is listed once in
 `dropped_aliases` so the value is restored from `activation`; unequal, empty or
-activation-less copies stay verbatim. `canonical_gap_id` is likewise omitted when it equals `canonical_gap.id`, and `evidence_stages` when it is exactly the basis-free five rows `ripr` yields; both are listed in `dropped_aliases`. The precise fields, alias behavior, and decoding rules are
-specified in [Output Schema](../OUTPUT_SCHEMA.md#json-terse-semantically-compacted-check-json).
+activation-less copies stay verbatim. `canonical_gap_id` is likewise omitted
+when it equals `canonical_gap.id`, and `evidence_stages` when it is exactly the
+basis-free five rows `ripr` yields; both are listed in `dropped_aliases`.
+Exact observed-value or flow-sink object rows repeated at least twice within or
+across findings may be emitted once in document-level tables when the
+integer-index encoding is byte-profitable; each use is the row's zero-based
+table index and restores by lookup. The precise fields, alias behavior, table
+admission, and decoding rules are specified in [Output Schema](../OUTPUT_SCHEMA.md#json-terse-semantically-compacted-check-json).
 
 Given a Rust/Cargo workspace and a diff, `ripr` identifies changed Rust behavior,
 creates mutation-shaped probes, and reports whether current tests appear to
@@ -60,6 +66,67 @@ closes a block opened outside its run (a lone inserted or removed
 moves existing code between branches, so it keeps its probe and the change
 never reads as "no behavioral candidates" (#4216 row 5). The one exception is
 a braces-only added line outside every indexed function span (#10090, below).
+
+A changed Rust, TypeScript or Python line that only gains or loses the comma
+after a list element has no behavior of its own and creates no probe (#21212).
+The removed and added texts must be equal except for that one comma, and the
+reader must find the bracket that holds the element within 200 lines. On the
+side without the comma the next code must be a closing bracket: before another
+element a comma splits a value, as between two adjacent Python strings. A line
+keeps its probe when the comma could make a tuple (a parenthesis that is no
+call or parameter list, or a Python subscript), when the bracket belongs to a
+macro call, a line of a project's own macro or a TypeScript block (where a
+comma joins two statements), when `>` follows, and when a line in between
+cannot be read on its own: a string or block comment over several lines, a
+template or raw string, or a `/` in TypeScript. So does a line inside a string or
+comment that spans lines, where the comma is text. The file is read from its top
+to know this, and once the reader loses its way every later line keeps its probe.
+
+For Python, a line in a multiline string can hold both data and code
+(#21928). A line starting with `#` inside a returned string can change the
+value. Compare the string content on each side, including its indentation.
+Keep a changed data row even beside a renamed private name. Leave a real
+comment after the closing quote out of that comparison. In an f-string,
+spacing in a field can be invisible or printed by a debug field. When
+fields or escapes make the spelling ambiguous, swap just that row's
+text in the token. When the old spelling already shows a change, check
+whether an extra `#` affects the new token. A real field comment leaves
+the tree unchanged. If the spellings are equivalent or only a comma
+changed, the hash can still switch between printed text and a field
+comment. Check both original roles, even when the hypothetical swap
+cannot be parsed. A field comment cannot carry deleted data. The
+deleted-statement rule in RIPR-SPEC-0156 applies. If either role cannot
+be verified or the per-file allowance runs out, this role check leaves
+the previous classification in place.
+
+The extra comparisons share a 1 MiB allowance per file. In a triple-quoted
+f-string, a plain row after the final brace can still be identified as
+printed text when there is no room for another parse. Check that boundary
+on each side. To compare an earlier row, omit the same complete plain rows
+at the end of both temporary strings. Keep every field, escape, embedded
+quote, the newline before the cut and the closing quotes. A replacement
+with a quote or backslash needs the whole token.
+
+First reserve space for comparisons in the same order and at the same
+full token sizes as before. After the last role check, use the bytes
+saved by omitting plain text to revisit rows that did not fit. A shorter
+comparison must never crowd out a later finding. If neither the string
+boundary nor a comparison establishes a row's role, leave its previous
+classification in place. Findings use the original lines and byte spans.
+
+When a line gains or loses only a trailing comma, the reader
+checks the comma and its insertion point against each file's string tokens.
+If the comma is data, the edit keeps its own source line, even beside a
+changed value or when the text looks like a comment, bracket, parameter or
+annotation. A real comment, docstring or type-only block stays quiet on its
+own side. When a docstring replaces a returned value, the old data belongs
+to the base revision under the deleted-statement rule in RIPR-SPEC-0156.
+
+A comma inside an f-string field or after closing quotes can be a Python
+separator. To skip it, toggling that comma alone must preserve the parsed
+statement on **each** side, ignoring source positions. A debug field that
+prints its own expression, a new tuple or a split string keeps its finding.
+If either check is inconclusive, this rule cannot dismiss the edit.
 
 A line that Git reports as both removed and added inside one replacement block
 seeds no probe on either side when its text is byte-identical (leading
@@ -225,6 +292,15 @@ an assertion macro. An ignored or `should_panic` test supplies no reaching
 call. Infection credit does not confirm the predicate's reveal pairing, so an
 exact pin at a separating input stays `weakly_exposed`, not `exposed`.
 
+A boundary input earns no predicate credit when both versions answer alike at
+every call the related tests make. The comparison reads integer, `bool` and
+`char` arguments (a `char` as its code point, #21280), locals that hold one,
+and the rows of a constant table, which must all agree (#21302). When the
+owner returns something the fold does not evaluate, such as a string, an
+`Option` or an enum, the changed condition alone is compared (#21311). That
+needs a condition over unchanged integer and `char` parameters and an owner
+that does not call itself. Anything unread keeps today's reading.
+
 A removed line that is one bare literal (a number, `true`/`false`, or one
 quoted string or char, optionally followed by `,` or `;`) adds no removed-side
 `static_unknown` probe when its positional replacement in the same block
@@ -259,7 +335,14 @@ a `cfg` or `cfg_attr` may compile the function out or swap it for a twin. A
 claim that sees that gate does not credit the function, so a test that runs a
 twin, or a function that no build compiles, never reads `exposed`,
 `weakly_exposed` or `reachable_unrevealed` with propagation credited from the
-changed body. The identity reports a gate when any of these holds:
+changed body. Throughout, a `cfg_attr` counts only when it may change code:
+one whose conditional attributes are all plain lint levels (`allow`, `warn`,
+`deny`, `forbid`, `expect`), `doc`, `no_std`, `deprecated`, `must_use`,
+`inline` or `cold` is no gate, so a crate root's
+`#![cfg_attr(not(feature = "std"), no_std)]` keeps its functions comparable
+(#15274). A `cfg`, `derive`, `path`, nested `cfg_attr`, path-qualified or
+unlisted attribute, or a raw `r#cfg_attr` still gates. The
+identity reports a gate when any of these holds:
 
 - a `cfg`/`cfg_attr` on the function, an enclosing item or the owner file, or
   an inner attribute of the function's own body (`fn f() { #![cfg(..)] .. }`),
@@ -333,23 +416,40 @@ names, and a touched module-emitting macro does not refuse a crate-root owner
 owners than the exact chain would, except for these name-coincidence limits:
 a module of the same name in another directory satisfies the declaration
 check for a file reached only through a renamed `include!`, or only through a
-`mod` inside a macro call the reading cannot expand (`cfg_if::cfg_if!`); and
-a package scope is read from the path layout (a non-exported macro reaches
-every target of its package, no other). Not read: a module or
-re-export emitted by a procedural macro; a private `use` gated only through
-its enclosing module; a gated `use` a macro's tokens emit (a
-`cfg_if::cfg_if!` block, a `macro_rules!` emitting a gated `pub use`, an
-import a macro emits in the test module); and a
-gated alias of a module that only re-exports the owner (`#[cfg(not(test))]
-use api as imp;`), since only the owner's own chain is matched (#15037);
-a gated glob of such a re-export facade module (#15037); an `include!` whose
-path a forwarding macro passes through its arguments (a macro-emitted item);
-and an `include!` through a renamed macro (`use core::include as inc;`),
-whose owner file is still gated when no `mod` declares it. These limits can
-credit on either tail path: the unary-tail reading's own refusals catch some
-(a `cfg_if!` block beside a stand-in) but not, for example, a
-`macro_rules!`-emitted gated `pub use` beside a stand-in that is not a
-function.
+`mod` inside a macro call the reading cannot expand; and a package scope is
+read from the path layout (a non-exported macro reaches every target of its
+package, no other).
+
+Gates outside an attribute on the item itself are read too (#15037). In a
+`cfg_if!` call, matched by its last path segment, each branch gates the `use`
+and out-of-line `mod` items in it, as the branch's attribute on the item
+would. In a `macro_rules!` or `macro` definition, a gated `use` in a
+transcriber gates the names it spells. The definition is read, not its
+invocations, so a macro nothing invokes gates those names too. A gated alias of
+an inline module also gates what that module re-exports with `pub use`, named
+or through a glob. When a mode indexes only part of a package, its other files
+are read for these gates alone, from the same committed or worktree content as
+the indexed ones. They can only add gates. A run records the bytes it read, so a
+later change to one makes the findings stale, but such a file is not an analyzed
+source: the editor never takes it for a file the snapshot covers. Past 64 such
+files with a possible gate, or when one cannot be read, no owner is credited.
+
+Not read: a module or re-export emitted by a procedural macro; a private `use`
+gated only through its enclosing module; a gated `use` whose name reaches a
+macro as an argument; a plain `use` emitted by a macro call that itself carries
+the `cfg`; a gated alias of a module in another file that only re-exports the
+owner; an `include!` whose path a forwarding macro passes through its arguments
+(a macro-emitted item); and an `include!` through a renamed macro (`use
+core::include as inc;`), whose owner file is still gated when no `mod` declares
+it. These limits can credit on either tail path.
+
+When a test calls a changed trait default through a `const` or `static`,
+a single-name block, literal array index, or numbered tuple field can select
+the overriding receiver (#17315). The reader binds the name to a visible declaration and uses the selected
+value's concrete nominal type declared beside that constant. The other
+field of a heterogeneous tuple can keep the default. A local binding, an
+imported alias, an erased type, or a user-defined indexing operation
+supplies no such proof.
 
 ## Required Evidence
 
@@ -535,6 +635,26 @@ between machines and cannot be pinned from the command line, so
 configuration. The ranges, the hunk bodies and every other line are kept as
 Git wrote them. A `--diff` file is read as given (#14230).
 
+The same patches hold a source file's text whatever Git would print for the
+path. A `-diff` or `binary` attribute, or a diff driver marked `binary`,
+makes Git print `Binary files ... differ` in place of hunks, and the
+attribute can come from `.git/info/attributes`, `core.attributesFile` or the
+system attributes file, none of which the repository carries. When a section
+for a path in a language ripr routes comes back binary, the loader asks Git
+for those paths again with `--text` and takes the text section in place of
+the binary one. It takes the section only when it holds no NUL byte, so a
+UTF-16 source file or a binary file with a source extension stays as Git
+printed it and is disclosed as unread (RIPR-SPEC-0083). NUL is Git's own
+test for binary content, applied to a blob's first 8000 bytes, so two
+checkouts of one range load the same patch. One case is left: a NUL past
+those bytes, on a line the patch shows, in a file under a binary attribute,
+which Git alone prints as text and ripr leaves binary and disclosed. A
+committed `.gitattributes` line is read through the same way: an
+attribute does not take a text source file out of the analysis. A deleted
+source file is read the same way, so its removed lines are in the patch on
+both checkouts. Files in other languages and `--diff` input are untouched
+(#14230).
+
 ## Classifications
 
 Static findings may use only these exposure classes:
@@ -563,7 +683,14 @@ owner-named test, but must not name tests linked only by
 `weak_token_substring`. When every related test is a name-token match, the
 summary reads that tests share only a name token without listing names. That
 filter applies only to the reach evidence summary; related-test rows and
-other evidence paths may still name token-linked tests (#8387).
+other evidence paths may still name token-linked tests (#8387). One exception
+applies in a diff run: a related test whose span contains a line the diff adds
+or changes is named first in that look-text whatever links it, because the
+author wrote it for this change. The reach state and confidence are unchanged.
+In the related-test rows, when no row has an established relation (every row
+is a same-file, same-module, owner-named or name-token link), such a
+diff-touched test leads the whole list rather than only its own confidence
+tier; confidences, credit and lists with any reach-bearing row are unchanged.
 When a `weakly_exposed` finding has weak reach and every related row is a
 canonical proximity relation, its next step asks the reader to inspect existing
 tests, doctests and examples before changing assertions. Proximity does not
@@ -575,6 +702,15 @@ For a predicate probe, `exposed` also requires one test that both feeds a
 boundary input to the owner and holds a discriminating oracle on that call's
 result; otherwise the finding is at most `weakly_exposed` and names
 `same_test_pairing_missing` (#4828).
+When the edit touches one comparison of a condition joined by `&&` or `||`, a
+call pairs if the whole condition, evaluated at its arguments, answers
+differently on the two versions (#21351). For `a > 0 && n > 50`, was `n >= 50`,
+`f(1, 50)` pairs and `f(0, 50)` does not. A call does not pair when an outer
+`if` or an earlier `if c { return x; }` keeps it from the condition, when
+something that ripr does not evaluate may do so (a `?`, a loop, a match arm, a
+macro), or when the whole owner is evaluated and returns one value on both
+versions. A constant of the owner's file, such as `LIMIT`, is read as its
+integer value (#21321).
 For a field-construction probe whose every exact pin sits beside a pin of a
 sibling field, bound to one operand of the changed initializer, at the same
 value, the finding is at most `weakly_exposed` and names
@@ -698,6 +834,39 @@ invalidated direct field assignment must stop as
 `field_assignment_value_unresolved` instead of receiving a repair
 recommendation that the analyzer cannot credit.
 
+Parameter-field assignment against a named constant (#6671):
+
+```rust
+pub const CURRENT: u32 = 7;
+pub fn is_stale(manifest: &Manifest) -> bool {
+    CURRENT > manifest.version
+}
+
+// related test
+let mut manifest = Manifest::default();
+manifest.version = 7;
+is_stale(&manifest);
+```
+
+When the changed comparison reads a parameter field against a same-file
+boundary, RIPR credits a direct field assignment in a related test only
+under these conditions:
+
+- **Admission:** the assignment is on the same local object expression
+  passed in the parameter slot of a resolved owner call, so
+  `is_stale(&manifest)` may read `manifest.version` assigned on that
+  `manifest`.
+- **Invalidation:** the owner writes to that field, or shadows or
+  reassigns the base parameter, on or before the predicate line; the
+  caller's field value no longer reaches the comparison.
+- **Identity:** a right-hand side that names the boundary constant counts
+  only when the constant is declared once in the owner file and the test
+  file does not declare a same-named constant; a spelled literal is
+  judged on its own value, without naming the constant.
+- **Operand order:** reversed comparisons (`CURRENT > manifest.version`
+  and `manifest.version < CURRENT`) orient the owner-bound field as the
+  tested input and credit the same assignments.
+
 Boundary-literal infection example:
 
 ```rust
@@ -723,6 +892,35 @@ an oracle, not an input, so it must not produce `infection yes`; RIPR reports
 owner's inputs. A `mut`, shadowed, string, or computed binding is not an
 exact input value.
 
+A changed comparison with a character (`digit > b'9'` to `digit >= b'9'`) often
+reads one character of a text parameter. RIPR traces the compared operand back
+through the owner's body to a `&str`, `&[u8]`, `String` or `Vec<u8>` parameter.
+When a call that a real assertion checks passes that parameter a text literal
+that holds every changed character where the comparison can read it
+(`digits("192a")`), RIPR reports `infection unknown`, names the text, and says
+that it does not follow which characters reach the comparison (#5305). It then
+reports neither "no detected boundary input" nor a missing value for that
+comparison, because the test may already pass it, so a finding that read as a
+gap for that reason alone reads `infection_unknown`. The text never earns
+`infection yes`: the loop may stop before the character. The reading does not
+apply, and the finding stays as it was, when:
+
+- the operand reaches the comparison another way: from another parameter, a
+  field, a helper call, `len()`, `map`, or arithmetic;
+- the owner may change the text or the character in place on the way
+  (`b.reverse()`, `b[0] = x`, a macro that names it);
+- the comparison reads one fixed place (`b[0]`, `chars().next()`) and the text
+  holds something else there, or RIPR cannot tell which place it reads
+  (`b[k]`, `rest[0]` on a cursor, a slice such as `s[1..]`, `skip`, `take`).
+  A cursor that a loop moves on (`rest = &rest[1..]`) and `first()` or another
+  loop reads may stand at every place;
+- the call changes the text first (`"192a".replace('9', "8")`), or the text is
+  only a table cell, a comment, a message or an expected value;
+- no assertion checks that call, or the test is `#[ignore]`d, since that is
+  the clearer gap;
+- a condition was removed, or another changed condition compares with something
+  other than a character.
+
 Every readable direct free-owner call contributes its own input row, including
 repeated or nested calls on one source line (#13373). The source line shared by
 call facts is a location, not a limit of one input. A nested call's input is
@@ -735,6 +933,14 @@ whose return is actually observed. It does not borrow an inner call from a call
 argument, arithmetic, a message or an unsupported wrapper/operator. A readable
 inner input remains evidence; a missing observer association is not a missing
 boundary input. An independently observed direct boundary call retains credit.
+A record literal passed to an owner that reads its parameter only as
+`param.field` feeds the owner only the fields it reads (#17961). In
+`adult(&P { age: 40, score: 18 })` with owner `p.age > 18`, the `18` sits on
+`score`, which `adult` never reads, so it is no boundary input and the value
+finding reads at most `weakly_exposed`. A boundary literal on the read field
+(`P { age: 18, .. }`) keeps its credit. An owner that uses the parameter any
+other way (passes it on, or names it inside a macro) keeps the whole literal as
+its input, the existing reading.
 
 An edit that adds or removes a `&&` or `||` operand (`other > 0 && 100 <=
 points` to `100 < points`, in an `if` or a match guard) changes more than the
@@ -774,8 +980,27 @@ index, block or `?`, as in `name.len() + 10`, `{ x } + 1` or `parse(s)? - 1`)
 or repeats an array element (`&[b'f'; 16]`, whose `16` is a length) yields no
 input value. A table-row or builder line is split at top-level commas with
 full `()`/`[]`/`{}` depth, and a char or byte literal such as `','` or `b'('`
-is one value, never a delimiter, so `(',', true)` passes `','`. Below the
-line itself, only a constructor or variant whose last path segment is
+is one value, never a delimiter, so `(',', true)` passes `','`. An escaped
+char literal (`'\n'`, `'\x41'`, `'\u{2C}'`) closes where the shared
+char-literal reader closes it and is exactly one value: no digit inside the
+escape is read as an input (#17997). A line holding `[(` is a table row only
+when nothing computes around that array: `normalize(&[(10, true)])` hands its
+rows to a lowercase call, so its `10` is not a row, while `for (n, ok) in
+[(10, true)]`, `vec![(10, true)]`, `Some([(10, true)])` and a std collection
+constructor (`HashMap::from([(10, true)])`) stay rows. A row array beneath an
+opaque call (`check_all(&[(2, true)])`, or the multi-line `check_all(&[` form)
+is neither credited nor dropped silently: when no owner input matches the
+boundary the changed boundary is unresolved, not a weak gap, because the call
+may forward the rows to the owner. A line with one dirty `[(` is rejected as a
+whole, and the abstain is conservative: a test whose rows truly miss the
+boundary also reads unresolved. A callee spelled with non-ASCII identifier
+characters (`café(10)`) is a call like any other. A builder call whose argument list is still open at the end of a line
+(`.amount(base` then `+ 10)`) is not read line by line: it leaves the changed
+boundary unresolved, not a weak gap, under the same condition as a deep line.
+That condition also holds when the owner is passed as a path
+(`rows.into_iter().all(score)`), whose rows no call argument shows. A nested
+continuation (`.amount(helper(` then `10))`) is a known limit: the line-at-a-time reader does not detect it. Below
+the line itself, only a constructor or variant whose last path segment is
 UpperCamel (`Some(10)`, `Token::Num(5)`, `Case { n: 1 }`), `vec![..]`, or a
 bare tuple or array passes its contents through; a method call
 (`x.min(10)`, `10.min(x)`), a lowercase function or macro call, an index, or
@@ -791,7 +1016,8 @@ unresolved, so a stray test literal such as an array length never reads as a
 weak gap. A comparison
 operand that computes its value (`CURRENT - 2 > version`, `s.len() < 2 + 2`)
 contributes no boundary literal, so `CURRENT - 2` is never read as the
-boundary `2`. A compound condition
+boundary `2`. Nor does the index of a tuple field: `n > pair.1` is not a
+comparison with `1` (#20424). A compound condition
 (`&&`, `||`) is read one top-level comparison at a time, so a literal inside a
 computed operand of one comparison is not the boundary of the whole condition.
 
@@ -835,7 +1061,11 @@ branches, short-circuit operands, message arguments, bound or computed inputs,
 early returns and any extra owner reference leave the input set unresolved. The
 literal's length is its element count, the call's source and line are the
 witness, and the table gates above (unique free owner, eager path, admitted
-assertion context) still apply.
+assertion context) still apply. In this direct-call form the argument
+may also be exactly `&Vec::new()` or `&vec![]`, length zero (#6501). No indexed
+file may then declare a name `Vec`, or a macro named `vec`, respectively.
+Capacity, repeat or non-empty constructors, qualified or generic paths, `&mut`
+borrows and bound values are not read as empty.
 
 One bounded cardinality family reads a direct immutable slice parameter's
 `.len()` compared with a plain decimal integer. Every reach-bearing related
@@ -989,6 +1219,38 @@ operand of `x > 1 || y` may be masked by `y`. The sink establishes
 propagation only. A test that passes only an original arm's literal still
 leaves infection short of `yes`.
 
+Entered inserted guard with a constant bound (#20535): a pure insertion
+whose line is `if <parameter> <op> <CONSTANT>` (in a diff, and every such
+line of a whole-tree check) can take the inserted-guard reading (#12414),
+which needs the constant's integer value from the owner's file to say
+whether a test input enters the guard. When that reading finds a related
+test input that enters the guard, it names no missing input, and the
+constant bound had no reading of its own. Infection is then `weak` ("Related
+tests pass `<parameter>` the values [...], and none is the changed boundary
+<CONSTANT> [<value>]") only when all of these hold for every related test:
+
+- the test calls nothing but the owner (a name followed by `(` or a
+  turbofish, other than the test's own declaration) and uses no macro but
+  `assert!`, `assert_eq!` and `assert_ne!`;
+- every mention of the owner in it is a direct call that passes the guarded
+  parameter an integer literal of its type, or a name the test binds once to
+  one and uses nowhere else;
+- none of those values is the constant's value.
+
+Otherwise this rule does not apply and the earlier reading stands, which is
+`unknown` when no other rule speaks: a constant with no single readable
+value (another file, two declarations), or a related test that calls a
+helper, a wrapper macro or a constructor, or passes a test constant, a
+fixture or a computed argument. Only the guarded parameter's argument is
+compared, so the constant's value passed as another parameter does not count
+as a boundary input. Two limits are shared with the literal spelling and are
+not changed here: a test that is not a related test of the owner (one that
+reaches it only through a helper, a wrapper macro, a function value or a
+property-test macro) is not read at all, and when the inserted-guard reading
+meets a related test it cannot read before one that enters the guard, it
+leaves the guard to the boundary reading above, which may name the equality
+input as missing.
+
 Guarded boundary rule (#13037): a changed comparison joined by top-level
 `&&` to guards that are each a bare owner parameter or its negation
 (`order_cents >= FREE_OVER_CENTS && !express`) compares the parameter with
@@ -1034,7 +1296,68 @@ below. Then:
   with `express = true`, a row neither version tells apart;
 - when a conjunction includes an unreadable guard such as `ready()`,
   the caller's arguments cannot establish activation;
-- other compound shapes such as `||` and two comparisons retain their existing reading.
+- a condition joined by top-level `||` only (`member || price >= 100`,
+  #20206) keeps the reading it had, with one withholding rule on top. The
+  comparison decides the result only when every other operand is false, so
+  a boundary call that makes another operand true takes the branch on both
+  versions. When some call passes the boundary value and no call of the owner
+  makes the comparison decide, the boundary is unresolved
+  (`infection unknown`) with the guards named. When the related tests
+  lack the boundary value, the missing boundary test is reported as before,
+  whatever a comment or production code passes. The
+  rule acts only on what it reads in full: the changed line is
+  `if <operands> {`, the owner's first decision, in a function without
+  `self`; every other operand is a plain parameter or its negation that the
+  body does not mention earlier; the comparison is between a parameter and a
+  plain decimal number; the edit moved only the operator between the strict
+  and the inclusive form of one direction; and every mention of the owner's
+  name in the workspace is its one definition, a plain `use`, or a call that
+  gives each guard as `true` or `false` and the compared argument as a
+  plain decimal number, with nothing in the argument list but names,
+  numbers and commas, and the compared literal fitting the parameter's
+  integer type. A call gives a value by spelling it, or by a plain name that
+  one immutable `let` in the function holding the call binds to that literal
+  (directly or through plain `let` copies). Apart from those copies the
+  function may use the name only as arguments of that one call. Neither its
+  body nor the owner's may spell `fn`, `mod`, `impl`, `trait`, `const`,
+  `static` or `use`, because an item or an import there may shadow the name.
+  Outside comments and strings neither body may hold a non-ASCII character,
+  because Rust can read two spellings of such a name as one.
+  For the same reason the owner's code before the condition must be ASCII
+  whichever way a call gives its values.
+  The rule runs only on a complete workspace index, and an
+  indexed file that spells `include`, carries a `path` attribute, declares
+  a `mod` whose file is not indexed beside it, or defines a macro beside a
+  mention of the owner also stops it, because a call may sit where the
+  index does not reach. Any other shape, a single call it cannot read, or a
+  call that does hold every guard on the boundary leaves the reading as it
+  was, so the rule never adds credit and never touches a call it has not
+  read. The whole-repo seam reading that `ripr repair` and the repo
+  views use applies the same rule to the comparison's own seam (#20231): a
+  seam has no old operator, so either direction of the boundary is read,
+  and a boundary row that another operand decides no longer counts as a
+  test that notices the boundary there either. It acts only when a related
+  test call passes the boundary value; a suite with no such call keeps its
+  missing boundary value. Like every reading, it sees only indexed files: a test target in a
+  file the workspace walk leaves out (a generated file, a configured
+  exclusion, an ignored directory such as `tests/fixtures/`, a symlink, a
+  path outside the packages) is not seen, nor is a macro defined in another
+  file that rewrites the arguments of a call spelled inside its invocation
+  or declares an item shadowing a `let` or a parameter, and a second hunk that
+  changes the same function is judged by its own finding;
+- an edit that changes a guard beside the comparison (`!flag && price > 100`
+  to `flag && price >= 100`, #20206) is read by the same rule for operands
+  all joined by `||` or all joined by `&&`. The whole old and the whole new
+  condition are evaluated for every call. When the related tests carry the
+  boundary value and both conditions give every call the same result, the
+  boundary is unresolved (`infection unknown`) with both conditions named.
+  The joiner and the compared operands must be the same on both versions, and
+  the line must be the owner's only change, because another edit may have
+  moved what the guard means. The owner's body may spell none of the item
+  or import keywords listed above, nor a non-ASCII character. A call that gets a different result, or
+  that the rule cannot read, leaves the reading as it was;
+- other compound shapes, such as `&&` mixed with `||`, two comparisons, and
+  an edit that swaps `&&` for `||`, retain their existing reading.
 
 Fixture `fixtures/rust_guarded_boundary_guard_missing` and honesty-corpus
 case `rust_guarded_boundary_guard_missing_not_promoted` pin the guard-missing
@@ -1080,6 +1403,12 @@ Output determinism (#14230):
 - `crates/ripr/tests/output_determinism.rs::typescript_check_output_is_byte_identical_across_runs_workers_and_write_order`
 
 Fixture coverage:
+
+- `crates/ripr/tests/whole_tree_constant_boundary.rs` (entered inserted
+  guard with a constant bound: weak and baselined like the literal; an input
+  on the value is not weak; an unreadable constant and a boundary input in a
+  form ripr does not read stay unknown; only the guarded parameter is
+  compared; the diff route names the same gap)
 
 - `crates/ripr/tests/guarded_boundary_13037.rs` (guarded boundary rule: a
   guard-holding boundary pin is exposed; guard-missing rows, no boundary
@@ -1280,6 +1609,74 @@ appended item's identical closer as context. All of the following must hold:
 
 Any other function-end closer keeps its probe. That includes an indented
 method closer followed by its `impl`'s closer, and a closer whose run has a gap.
+
+Before probes are seeded, `check` also re-pairs the unchanged end of an edited
+function (#21997). When code is appended after the function, Git may match the
+function's old last lines (`}`, or `Ok(())` and `}`) with the same text at the
+end of the appended code, and report the function's own end as added. The match
+is swapped, so the end reads as unchanged and the appended lines as added, when
+all of the following hold:
+
+- below the last unchanged line above the function's end, the first old line
+  that Git matched further down starts the rest of the same old function. The
+  same function means that the two stand in the same modules and the same `impl`
+  or trait, and one of two things. Either they have one name, and the new file
+  has no more functions there under that name than the old one. Or the unchanged
+  line above is inside the function on both sides, and no function of the new
+  file has the old name. A helper pulled out above `scaled` is not `scaled`, a
+  second `store` is not the first, and neither is a `store` of another type or a
+  test named `store`. Limits: two functions of one name and place that trade
+  places are not told apart; a function emptied and renamed below an edited copy
+  in the same `impl` or module (or nested in functions of it) reads as a new
+  empty function beside the edited one; and beside an added twin (another
+  `#[cfg]`) or in an `impl` that changed its type, the function's end stays as
+  Git showed it;
+- every old line from there to the old function's end is unchanged text, and the
+  new function ends with exactly those lines;
+- both files parse, and the old file can be rebuilt from the diff.
+
+The result is a diff of the same two files with as many added and removed lines
+as Git's. No line is dropped: an appended production function's own end is
+probed as new code. When a statement was deleted just before the end and the
+appended test repeats it, Git shows no removed line, so the second condition
+fails and the function's end keeps its probe as the only sign of the deletion.
+
+A removed line inside a function whose last line is unchanged is not paired, by
+a shared word or by equal characters, with an added line below that last line.
+A value deleted at the end of one function therefore keeps its probe when the
+next function uses the same name (`self`), and so does a statement moved into a
+helper right below the function. A tail expression replaced by a call to a new
+helper that holds it keeps its own rule (#17432).
+
+An added line that only opens a container whose contents carry their own probes
+gets no finding for its opening text (#22053, #22051). There are two:
+
+- the header of an inherent `impl` block with no attribute but doc comments and
+  no computed const argument, when every line of the block is added;
+- the opening line of a `match` that is a statement or the last value of a
+  block, whose scrutinee only names a value (`*self`, or a path or a field read,
+  behind `&` or parentheses, with no type or const argument), when every line of the
+  enclosing function is added and the old file neither declares a function of
+  that name nor spells the same arms. Git can match an edited function's old text
+  with a copy beside it, so an added function is not new when either was there.
+
+In both, the opening must fill its line or lines. No two items or arms may share
+a line, each item must hold a probe of added code, and each arm must hold a
+`match_arm` probe on the lines of its pattern, other than one for the opening of
+another `match`. A probe in an arm's body says nothing about choosing the arm. A
+blank line or a lone closer may read as unchanged.
+Both sides of the file must parse. The later lines of a header wrapped over
+several lines keep their own probes.
+
+An `impl Trait for V {` header, a scrutinee that computes something and an
+opening line with an old text keep their probes. So does a `match` that something
+around it uses (`total += match k {`, `let x = match k {`, `0 => match k {`,
+`match k { .. }?`), because that probe can be the only one the rest of the line
+has. Limits: a field read through a type's own `Deref` counts as naming a value;
+a function moved from another file with its scrutinee edited on the
+way reads as new here, and so does one in this file that was renamed, with its
+scrutinee edited and any difference in the text of its arms, beside a copy of
+the old one.
 
 A changed line that opens with the `impl` keyword (optionally `unsafe`) and holds
 no body brace, `;` or `fn ` is the first line of a rustfmt-wrapped `impl` header

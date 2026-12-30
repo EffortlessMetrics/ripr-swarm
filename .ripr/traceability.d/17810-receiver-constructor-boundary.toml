@@ -1,0 +1,20 @@
+# Registers the receiver-constructor boundary tests (#17810) under RIPR-SPEC-0158.
+[[extend]]
+id = "RIPR-SPEC-0158"
+tests = [
+  "crates/ripr/tests/receiver_constructor_boundary.rs::a_constructor_that_stores_zero_unchanged_exposes_the_receiver_predicate",
+  "crates/ripr/tests/receiver_constructor_boundary.rs::a_tuple_struct_literal_receiver_exposes_the_receiver_predicate",
+  "crates/ripr/tests/receiver_constructor_boundary.rs::tests_with_only_nonzero_receivers_stay_weak",
+  "crates/ripr/tests/receiver_constructor_boundary.rs::a_transforming_constructor_given_a_nonzero_argument_stays_weak",
+  "crates/ripr/src/analysis/classify/activation/receiver_boundary.rs::a_constructor_that_stores_zero_unchanged_reaches_the_boundary",
+  "crates/ripr/src/analysis/classify/activation/receiver_boundary.rs::a_tuple_struct_literal_receiver_reaches_the_boundary",
+  "crates/ripr/src/analysis/classify/activation/receiver_boundary.rs::nonzero_receivers_never_credit_the_zero_boundary",
+  "crates/ripr/src/analysis/classify/activation/receiver_boundary.rs::a_constructor_that_transforms_the_argument_credits_the_stored_value_only",
+  "crates/ripr/src/analysis/classify/activation/receiver_boundary.rs::an_unreadable_receiver_on_the_line_refuses_the_whole_line",
+  "crates/ripr/src/analysis/classify/activation/receiver_boundary.rs::an_owner_with_a_decision_before_the_comparison_reads_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation.rs",
+  "crates/ripr/src/analysis/classify/helper_transfer.rs",
+  "crates/ripr/src/analysis/classify/boundary_pairing.rs",
+]

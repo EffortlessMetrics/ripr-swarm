@@ -20,14 +20,19 @@
 //!   This check only sets `static_limit_kind` to name the limitation.
 //! - If no candidate transitive path is found the finding is left exactly as-is.
 
+mod isolated_calls;
+mod macro_hop;
+mod reach_kind;
+
 use crate::analysis::classify::call_identity::{
-    production_text_calls_owner, shared_owner_call_identity,
+    path_qualified_call_types, production_text_calls_owner, shared_owner_call_identity,
 };
+use crate::analysis::classify::related_tests::DependentPackageAdmission;
 use crate::analysis::facts::{
     CallFact, FunctionContainer, FunctionSummary, OracleFact, RustIndex, TestFact,
 };
 use crate::domain::StaticLimitKind;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -143,7 +148,7 @@ fn find_transitive_witness(owner_name: &str, index: &RustIndex) -> Option<Transi
 pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     index: &'a RustIndex,
     graph: OnceLock<ReachGraph<'a>>,
-    pub(in crate::analysis) effect_method_names: super::effect_carrier::EffectMethodNames<'a>,
+    pub(in crate::analysis) effect_methods: super::effect_carrier::EffectMethods<'a>,
     /// Answers of [`Self::transitive_witness`] and
     /// [`Self::deep_transitive_witness`] by owner name (#13754). Both read
     /// only the immutable index and graph, so an owner's answer never
@@ -155,36 +160,44 @@ pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     /// within a run, but every seam of one owner asked again: on a repo-wide
     /// walk the repeated reverse walk was the largest single cost.
     reaching: Mutex<HashMap<String, ReachingSlot<'a>>>,
+    /// [`OwnerDispatch`] by owner name.
+    dispatch: Mutex<HashMap<String, DispatchSlot<'a>>>,
 }
+
+type DispatchSlot<'a> = Arc<OnceLock<Arc<OwnerDispatch<'a>>>>;
 
 /// One owner name's memoized reverse walk: filled once, shared by every seam
 /// of that owner.
 type ReachingSlot<'a> = Arc<OnceLock<Arc<HashSet<&'a str>>>>;
 
-/// Per-owner-name answers of the two transitive witness searches.
+/// Per-owner answers of the transitive witness searches.
 #[derive(Default)]
 struct WitnessMemo {
     bounded: Mutex<HashMap<String, Option<TransitiveWitness>>>,
     deep: Mutex<HashMap<String, Option<TransitiveWitness>>>,
-    /// Searches actually run, across both memos (test builds only).
+    /// The admitted twins of the two maps above, by owner id: the admission
+    /// rule reads the owner's own package, which its name does not settle.
+    bounded_from_dependents: Mutex<HashMap<String, Option<TransitiveWitness>>>,
+    deep_from_dependents: Mutex<HashMap<String, Option<TransitiveWitness>>>,
+    /// Searches actually run, across every memo (test builds only).
     #[cfg(test)]
     computed: std::sync::atomic::AtomicUsize,
 }
 
 impl WitnessMemo {
-    /// The memoized answer for `owner_name`, computed without holding the
+    /// The memoized answer for `owner`, computed without holding the
     /// lock: the search is pure, so a racing worker can only insert the same
     /// value, and a nested search never waits on this memo.
     fn get_or_compute(
         &self,
         memo: &Mutex<HashMap<String, Option<TransitiveWitness>>>,
-        owner_name: &str,
+        owner: &str,
         compute: impl FnOnce() -> Option<TransitiveWitness>,
     ) -> Option<TransitiveWitness> {
         if let Some(answer) = memo
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(owner_name)
+            .get(owner)
         {
             return answer.clone();
         }
@@ -194,14 +207,20 @@ impl WitnessMemo {
         let answer = compute();
         memo.lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .entry(owner_name.to_string())
+            .entry(owner.to_string())
             .or_insert(answer)
             .clone()
     }
 }
 
 struct ReachGraph<'a> {
+    index: &'a RustIndex,
+    isolated_test_uses: OnceLock<Option<isolated_calls::TestUses>>,
     all_tests: Vec<&'a TestFact>,
+    /// Names of every indexed test function, filled on first use. Test
+    /// functions are not in `by_name`, yet a test may call another one as a
+    /// helper (#17469 review), so such a call keeps the unindexed allowance.
+    test_names: OnceLock<HashSet<&'a str>>,
     /// Each test body with comments and strings masked, aligned with
     /// `all_tests` and filled on first use. Witness corroboration reads a
     /// test's body for every reaching callee of every owner, and masking it
@@ -247,6 +266,9 @@ struct ReachGraph<'a> {
     /// would find them. Built in one pass over every source, instead of one
     /// pass per owner and invoked macro name.
     macro_definitions: HashMap<&'a str, Vec<Option<&'a str>>>,
+    /// Built when an owner a macro body may reach is first asked about; see
+    /// [`Self::macro_hops`].
+    macro_index: OnceLock<macro_hop::MacroIndex<'a>>,
     /// Invocations of same-file `macro_rules!` generators whose body emits a
     /// `#[test]`. The generated tests are not in `all_tests`, so without
     /// these a test written through a generator has no witness.
@@ -366,6 +388,11 @@ fn admit_any(_test_file: &Path, _entry_symbol: &str) -> bool {
     true
 }
 
+/// The test-name rule of a consumer without one.
+fn any_name(_test_name: &str) -> bool {
+    true
+}
+
 /// An entry's receiver types, split for [`ReachGraph::test_calls_on_any_type`].
 /// `method_call_resolves_to_impl_type_in` accepts an identifier-shaped type
 /// only where the type is an identifier run of the test's masked body or of
@@ -463,6 +490,20 @@ impl InheritedGraphCounter {
 }
 
 impl<'a> ReachGraph<'a> {
+    /// Whether some indexed test function is named `name`. Calling another
+    /// `#[test]` fn is legal Rust, and its body may reach the owner, so the
+    /// call keeps the unindexed allowance whatever the owner's container.
+    fn is_test_name(&self, name: &str) -> bool {
+        self.test_names
+            .get_or_init(|| {
+                self.all_tests
+                    .iter()
+                    .map(|test| test.name.trim_start_matches("r#"))
+                    .collect()
+            })
+            .contains(name.trim_start_matches("r#"))
+    }
+
     fn build(index: &'a RustIndex) -> Self {
         #[cfg(test)]
         GRAPH_BUILD_COUNT.with(|count| {
@@ -558,7 +599,10 @@ impl<'a> ReachGraph<'a> {
             functions.dedup_by(|a, b| a.id == b.id);
         }
         Self {
+            index,
             all_tests,
+            isolated_test_uses: OnceLock::new(),
+            test_names: OnceLock::new(),
             masked_test_bodies,
             test_identifiers,
             receiver_checks,
@@ -571,6 +615,7 @@ impl<'a> ReachGraph<'a> {
             name_graph: OnceLock::new(),
             macro_invocations: OnceLock::new(),
             macro_definitions,
+            macro_index: OnceLock::new(),
             generated_tests,
             derive_entries,
             file_derives: Mutex::default(),
@@ -819,7 +864,7 @@ impl<'a> ReachGraph<'a> {
     /// edges alone would let a function that reaches the owner only through
     /// a macro pass as unrelated to it. A std method sharing a workspace
     /// function's name is the reason this follows callers, not callees.
-    fn names_reaching_unbounded(&self, owner_name: &str) -> HashSet<&'a str> {
+    fn names_reaching_unbounded(&self, owner_name: &str) -> UnboundedReaching<'a> {
         let mut macro_users: Vec<(Option<HashSet<&'a str>>, Vec<&'a str>)> = Vec::new();
         let mut users_by_macro: HashMap<&str, Vec<&'a str>> = HashMap::new();
         for function in self.by_name.values().flatten() {
@@ -884,7 +929,10 @@ impl<'a> ReachGraph<'a> {
                 break;
             }
         }
-        reaching
+        UnboundedReaching {
+            names: reaching,
+            carrying_locals: Mutex::default(),
+        }
     }
 
     /// Whether the functions named `name` can run `owner_name` over
@@ -1021,6 +1069,29 @@ impl<'a> ReachGraph<'a> {
             if !reaches {
                 continue;
             }
+            if let Some(header) = blanket_impl_header(function)
+                && blanket_impl_type_param(&header).is_some()
+                && blanket_impl_body_calls_self_method(function, owner_name)
+            {
+                let pushed_before = self_types.len();
+                for owner_fn in self.by_name.get(owner_name).into_iter().flatten() {
+                    if blanket_trait_binding_established(
+                        function,
+                        owner_fn,
+                        self.by_name.values().flatten().copied(),
+                        self.index,
+                    ) && let Some(ty) = super::related_tests::impl_self_type_name(&owner_fn.id.0)
+                    {
+                        self_types.push(ty);
+                    }
+                }
+                // A blanket entry with no mapped owner impl contributes no
+                // receiver; fall through to the generic path instead of
+                // dropping it, so the witness is not read as corroborated.
+                if self_types.len() > pushed_before {
+                    continue;
+                }
+            }
             self_types.push(super::related_tests::impl_self_type_name(&function.id.0)?);
         }
         if self_types.is_empty() {
@@ -1138,8 +1209,281 @@ impl<'a> ReachGraph<'a> {
     }
 }
 
+/// Rust's primitive type names (#19631). `u64::add(..)` runs std's impl or a
+/// workspace `impl Add<T> for u64`, never an inherent method of another type.
+const PRIMITIVE_TYPES: &[&str] = &[
+    "bool", "char", "str", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16",
+    "u32", "u64", "u128", "usize",
+];
+
 /// Trait methods Rust calls through syntax, macros or scope rather than by
 /// name, so a test reaches them with no call fact (#6297 review).
+/// #20090: the base type names formatted by the `fmt` methods on the
+/// owner's name path, when `fmt` is the only implicit-dispatch method there
+/// and every indexed `fmt` is a trait impl for a named, non-generic type.
+/// Anything else (another implicit method, a trait default `fmt`, an unknown
+/// container, a blanket `impl<T> Display for T`) returns `None`.
+fn fmt_only_dispatch_types(
+    graph: &ReachGraph<'_>,
+    owner_name: &str,
+    reaching: &HashSet<&str>,
+) -> Option<Vec<String>> {
+    let only_fmt = std::iter::once(owner_name)
+        .chain(reaching.iter().copied())
+        .filter(|name| IMPLICIT_DISPATCH_METHODS.contains(name))
+        .all(|name| name == "fmt");
+    if !only_fmt {
+        return None;
+    }
+    let mut types = Vec::new();
+    for function in graph.by_name.get("fmt")? {
+        let FunctionContainer::TraitImpl {
+            self_ty,
+            impl_generics,
+            ..
+        } = &function.item.container
+        else {
+            return None;
+        };
+        let base = self_ty
+            .trim_start_matches('&')
+            .trim()
+            .split(['<', ' '])
+            .next()
+            .unwrap_or("")
+            .rsplit("::")
+            .next()
+            .unwrap_or("");
+        let generic_self = impl_generics.as_deref().is_some_and(|generics| {
+            generics
+                .trim_matches(['<', '>'])
+                .split(',')
+                .any(|param| param.trim().split([':', ' ']).next() == Some(base))
+        });
+        if base.is_empty()
+            || generic_self
+            || !base
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return None;
+        }
+        if !types.iter().any(|known| known == base) {
+            types.push(base.to_string());
+        }
+    }
+    Some(types)
+}
+
+/// `types` plus every name that aliases one of them anywhere in the
+/// workspace (#20090): `use path::Version as V;` (also inside a `{..}` group)
+/// and `type V = path::Version;`, followed through alias chains. A test that
+/// names `V` formats the impl's type as surely as one that names `Version`.
+/// Over-reading a name (`x as V` in an expression) only keeps more tests
+/// reaching, which is main's behavior.
+fn with_type_aliases(mut types: Vec<String>, sources: &[&str]) -> Vec<String> {
+    // Each round adds the aliases of the names known so far; a chain longer
+    // than the bound keeps the names found, which only withholds less.
+    for _ in 0..8 {
+        let mut added = false;
+        for source in sources {
+            for alias in aliases_in(source, &types) {
+                if !types.contains(&alias) {
+                    types.push(alias);
+                    added = true;
+                }
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    types
+}
+
+/// `types` plus the name of every `const` or `static` item in the workspace
+/// (#20090 review): such an item may hold a value of a dispatch type, so a
+/// test that formats it may run the impl's `fmt`. Capitalized names are
+/// already read by [`names_capitalized_item`]; this covers a lowercase
+/// `static big_one: Version` under `#[allow(non_upper_case_globals)]`.
+/// Every such item counts, whatever its declared type: over-reading a name
+/// only keeps more tests reaching, which is main's behavior.
+fn with_value_item_names(mut types: Vec<String>, sources: &[&str]) -> Vec<String> {
+    for source in sources {
+        for name in value_item_names(source) {
+            if !types.contains(&name) {
+                types.push(name);
+            }
+        }
+    }
+    types
+}
+
+/// Names declared by `const NAME:`, `static NAME:` and `static mut NAME:`
+/// in `source`. `const fn` and a `'static` lifetime are not items of a
+/// value, and `const _:` binds no name.
+fn value_item_names(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let mut names = Vec::new();
+    for keyword in ["const", "static"] {
+        for (at, _) in source.match_indices(keyword) {
+            let end = at + keyword.len();
+            if (at > 0 && (is_ident(bytes[at - 1]) || bytes[at - 1] == b'\''))
+                || !bytes.get(end).is_some_and(u8::is_ascii_whitespace)
+            {
+                continue;
+            }
+            let rest = source[end..].trim_start();
+            let rest = rest
+                .strip_prefix("mut")
+                .filter(|after| after.starts_with(|c: char| c.is_ascii_whitespace()))
+                .map_or(rest, str::trim_start);
+            let name = leading_ident(rest);
+            let after = rest[name.len()..].trim_start();
+            if !name.is_empty()
+                && name != "_"
+                && after.starts_with(':')
+                && !after.starts_with("::")
+                && !names.iter().any(|known| known == name)
+            {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
+/// Names that `source` binds to one of `names` by `NAME as ALIAS` or by
+/// `type ALIAS = .. NAME;` / `type ALIAS<..> = .. NAME<..>;`.
+fn aliases_in(source: &str, names: &[String]) -> Vec<String> {
+    let mut aliases = Vec::new();
+    for name in names {
+        let bytes = source.as_bytes();
+        for (at, _) in source.match_indices(name.as_str()) {
+            let end = at + name.len();
+            if (at > 0 && is_ident(bytes[at - 1])) || bytes.get(end).is_some_and(|&b| is_ident(b)) {
+                continue;
+            }
+            let rest = source[end..].trim_start();
+            if let Some(after_as) = rest.strip_prefix("as")
+                && after_as.starts_with(|c: char| c.is_ascii_whitespace())
+            {
+                let alias = leading_ident(after_as.trim_start());
+                if !alias.is_empty() && alias != "_" {
+                    aliases.push(alias.to_string());
+                }
+            }
+        }
+    }
+    for statement in source.split(';') {
+        let Some((head, rhs)) = statement.split_once('=') else {
+            continue;
+        };
+        let Some(at) = head.rfind("type") else {
+            continue;
+        };
+        let head_bytes = head.as_bytes();
+        let keyword_end = at + "type".len();
+        if (at > 0 && is_ident(head_bytes[at - 1]))
+            || !head_bytes
+                .get(keyword_end)
+                .is_some_and(u8::is_ascii_whitespace)
+        {
+            continue;
+        }
+        let alias = leading_ident(head[keyword_end..].trim_start());
+        let mut target = rhs.trim().trim_start_matches('&').trim_start();
+        // A reference alias: `&'a T`, `&mut T`.
+        if let Some(lifetime) = target.strip_prefix('\'') {
+            target = lifetime[leading_ident(lifetime).len()..].trim_start();
+        }
+        target = target.strip_prefix("mut ").unwrap_or(target).trim_start();
+        let target = target
+            .split(['<', ' ', '\n'])
+            .next()
+            .unwrap_or("")
+            .rsplit("::")
+            .next()
+            .unwrap_or("");
+        if !alias.is_empty() && names.iter().any(|name| name == target) {
+            aliases.push(alias.to_string());
+        }
+    }
+    aliases
+}
+
+fn leading_ident(text: &str) -> &str {
+    let end = text
+        .bytes()
+        .position(|byte| !is_ident(byte))
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
+/// Whether `body` contains `word` as a whole identifier.
+fn names_word(body: &str, word: &str) -> bool {
+    let bytes = body.as_bytes();
+    body.match_indices(word).any(|(at, _)| {
+        let end = at + word.len();
+        (at == 0 || !is_ident(bytes[at - 1])) && bytes.get(end).is_none_or(|&byte| !is_ident(byte))
+    })
+}
+
+/// Whether `body` names a capitalized identifier outside the standard
+/// prelude (#20090 review): a `const`, `static`, glob-imported enum variant
+/// or type path such as `BIG`, `High` or `Config::default()` may hold a
+/// value of a dispatch type, so the test may run its `fmt`. Inline format
+/// arguments (`"{BIG}"`) sit in string text, which is scanned too. Reading
+/// a capitalized word in a message string as a name only keeps the
+/// earlier reach.
+fn names_capitalized_item(body: &str) -> bool {
+    const PRELUDE: &[&str] = &[
+        "Some",
+        "None",
+        "Ok",
+        "Err",
+        "Option",
+        "Result",
+        "String",
+        "Vec",
+        "Box",
+        "Self",
+        "Default",
+        "ToString",
+        "Into",
+        "From",
+        "Iterator",
+        "IntoIterator",
+        "Clone",
+        "Copy",
+        "PartialEq",
+        "Eq",
+        "PartialOrd",
+        "Ord",
+        "Debug",
+        "Display",
+        "Send",
+        "Sync",
+        "Sized",
+        "Fn",
+        "FnMut",
+        "FnOnce",
+        "AsRef",
+        "AsMut",
+        "Drop",
+        "Extend",
+        "ToOwned",
+    ];
+    body.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .any(|word| {
+            word.starts_with(|ch: char| ch.is_ascii_uppercase()) && !PRELUDE.contains(&word)
+        })
+}
+
+fn is_ident(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
 pub(super) const IMPLICIT_DISPATCH_METHODS: &[&str] = &[
     "fmt",
     "eq",
@@ -1212,17 +1556,49 @@ impl OwnerCallers<'_> {
     /// orders related tests so the one nearest the owner is named first, and
     /// an unknown call must not move a row.
     pub(in crate::analysis) fn test_calls_owner_or_caller(&self, test: &TestFact) -> bool {
+        let owner_name = self.owner_name.as_str();
         test.calls.iter().any(|call| {
-            let name = call.name.as_str();
-            // Name checks first: the declaration check formats only for a
-            // call that already names the owner or a caller.
-            (name == self.owner_name || self.reaching.contains(name))
-                && !is_macro_call(name)
-                && !(name == test.name
-                    && contains_identifier(&call.text, "fn")
-                    && call.text.contains(&format!("fn {name}")))
+            reach_kind::reach_kind_counts_for_named_caller_ranking(
+                reach_kind::reach_kind_for_test_call(
+                    owner_name,
+                    &self.reaching,
+                    call,
+                    test,
+                    |_| true,
+                ),
+            )
         })
     }
+}
+
+/// What an owner's name walk says about paths that leave no call fact, the
+/// same for every probe of one owner.
+struct OwnerDispatch<'a> {
+    /// The owner is, or is reached from, a trait method the language calls
+    /// without naming it, so any test may run it.
+    implicit_dispatch: bool,
+    /// #20090: when every implicit-dispatch method on the owner's name path
+    /// is a formatting `fmt` of a trait impl, the base names of the types
+    /// those impls format. Formatting runs such a `fmt` only on a value of
+    /// one of them, so a test that names none of them and calls no indexed
+    /// function cannot get one. `None` keeps the blanket reading.
+    fmt_dispatch_types: Option<Vec<String>>,
+    /// The owner is, or is reached from, a method of some trait impl or
+    /// trait, or a function of unknown container. Code ripr does not index
+    /// (std or a dependency, called by a lower-case name) reaches crate code
+    /// only through such a method or a callback the test itself calls, so
+    /// without one an unindexed call cannot run the owner (#17469).
+    trait_dispatch_reachable: bool,
+    /// The name walk is blind to the path: some `macro_rules!` body names
+    /// the owner (a production function may reach it through a macro hop),
+    /// or a chain past `MAX_TRANSITIVE_DEPTH` reaches it (#9167 review).
+    path_untraced: bool,
+    /// The part of `path_untraced` no test can be told apart by: a chain past
+    /// `MAX_TRANSITIVE_DEPTH`. Any test may run the owner.
+    past_depth_bound: OnceLock<bool>,
+    /// The macro hops to the owner, built when `path_untraced` first leaves a
+    /// test's reach open (#21005).
+    macro_hops: OnceLock<macro_hop::MacroHops<'a>>,
 }
 
 /// The reverse name walk from one owner, for asking whether a test may run
@@ -1232,17 +1608,28 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     graph: &'g ReachGraph<'a>,
     owner_name: String,
     reaching: Arc<HashSet<&'a str>>,
-    /// The owner is, or is reached from, a trait method the language calls
-    /// without naming it, so any test may run it.
-    implicit_dispatch: bool,
-    /// The name walk is blind to the path: some `macro_rules!` body names
-    /// the owner (a production function may reach it through a macro hop),
-    /// or a chain past `MAX_TRANSITIVE_DEPTH` reaches it. Any test may run it
-    /// (#9167 review).
-    path_untraced: bool,
+    dispatch: Arc<OwnerDispatch<'a>>,
     /// Every name with a name path to the owner at any depth, built on the
     /// first assertion that asks (#11552).
-    unbounded_reaching: OnceLock<HashSet<&'a str>>,
+    unbounded_reaching: OnceLock<UnboundedReaching<'a>>,
+}
+
+/// Every name with a name path to one owner at any depth, and what was read
+/// with it.
+struct UnboundedReaching<'a> {
+    names: HashSet<&'a str>,
+    /// The locals that may carry the owner's result, by test body. They do
+    /// not depend on the assertion, so a test with many assertions is parsed
+    /// once (#7894).
+    carrying_locals: Mutex<HashMap<String, Arc<BTreeSet<String>>>>,
+}
+
+impl<'a> std::ops::Deref for UnboundedReaching<'a> {
+    type Target = HashSet<&'a str>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.names
+    }
 }
 
 impl OwnerReach<'_, '_> {
@@ -1344,7 +1731,7 @@ impl OwnerReach<'_, '_> {
         assertion: &OracleFact,
         assertion_text: &str,
     ) -> bool {
-        if self.implicit_dispatch {
+        if self.dispatch.implicit_dispatch {
             return false;
         }
         let closure = self
@@ -1409,6 +1796,70 @@ impl OwnerReach<'_, '_> {
             }
         }
         other_indexed
+    }
+
+    /// #7894: whether the value `assertion` reads may come from a call that
+    /// can run the owner, passed on through the test's locals
+    /// (`let c = build(3); let d = wrap(c);`). Such an assertion may still
+    /// observe the owner's result although it reads another function's.
+    pub(in crate::analysis) fn asserted_value_may_derive_from_owner(
+        &self,
+        test: &TestFact,
+        assertion: &OracleFact,
+    ) -> bool {
+        let closure = self
+            .unbounded_reaching
+            .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
+        let is_source = |name: &str| {
+            self.graph
+                .function_may_run_owner(name, &self.owner_name, closure)
+        };
+        let known = closure
+            .carrying_locals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(test.body.as_str())
+            .cloned();
+        let carrying = known.unwrap_or_else(|| {
+            let carrying = Arc::new(super::derived_value::carrying_locals(
+                &test.body, &is_source,
+            ));
+            closure
+                .carrying_locals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(test.body.to_string(), Arc::clone(&carrying));
+            carrying
+        });
+        super::derived_value::asserted_value_may_derive(&carrying, &assertion.text, &is_source)
+    }
+
+    /// #17875: whether every call of the owner's name in `assertion_text` is
+    /// a method call on a value of another workspace type that declares its
+    /// own method of that name, none of which can run the owner
+    /// (`other_receiver_method`). Fail closed when the owner may be reached
+    /// implicitly or through a path the name walk does not trace.
+    pub(in crate::analysis) fn assertion_reads_other_receiver_method(
+        &self,
+        owner: &FunctionSummary,
+        test: &TestFact,
+        assertion: &OracleFact,
+        assertion_text: &str,
+    ) -> bool {
+        if self.dispatch.implicit_dispatch || self.dispatch.path_untraced {
+            return false;
+        }
+        let closure = self
+            .unbounded_reaching
+            .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
+        super::other_receiver_method::assertion_reads_other_receiver_method(
+            self.index,
+            test,
+            owner,
+            assertion,
+            assertion_text,
+            &|name| self.reaching.contains(name) || closure.contains(name),
+        )
     }
 
     /// Shape only selects a candidate. The existing binding authority must
@@ -1542,7 +1993,10 @@ impl OwnerReach<'_, '_> {
             return false;
         };
         let name = name.as_str();
-        if self.implicit_dispatch || name == self.owner_name || self.reaching.contains(name) {
+        if self.dispatch.implicit_dispatch
+            || name == self.owner_name
+            || self.reaching.contains(name)
+        {
             return false;
         }
         let Some([candidate]) = self.graph.by_name.get(name).map(Vec::as_slice) else {
@@ -1581,18 +2035,19 @@ impl OwnerReach<'_, '_> {
     }
 
     /// A same-file direct test can call the owner and independently compare
-    /// a closed value. Only its unconditional, identity-bound comparison
-    /// drops out of the working-set observation (#15807).
+    /// a closed value. A nested comparison can observe the owner through
+    /// its guard only if canonical execution admission accepts the assertion.
     pub(in crate::analysis) fn direct_test_asserts_unrelated_constant(
         &self,
         owner: &FunctionSummary,
         test: &TestFact,
         assertion: &OracleFact,
+        assertion_admitted: impl FnOnce() -> bool,
     ) -> bool {
         if test.file != owner.file {
             return false;
         }
-        super::literal_assertion::is_unconditional_closed_call_assertion(test, assertion, &|path| {
+        super::literal_assertion::has_only_closed_call_operands(assertion, &|path| {
             let name = path.rsplit("::").next().unwrap_or(path);
             self.assertion_calls_closed_constant(owner, test, assertion, path)
                 && self.index.files().get(&test.file).is_some_and(|file| {
@@ -1602,8 +2057,9 @@ impl OwnerReach<'_, '_> {
                         &Default::default(),
                     )
                 })
-                && (path != name || !super::reveal::test_body_shadows_owner(test, name))
-        })
+                && (path != name || !super::arm_selection::test_shadows_owner(test, name))
+        }) && (super::literal_assertion::is_unconditional_statement(test, assertion)
+            || !assertion_admitted())
     }
 
     fn opposite_kind_enum_path_is_closed(
@@ -1712,26 +2168,284 @@ impl OwnerReach<'_, '_> {
     /// it calls the owner, calls a production function that reaches the
     /// owner within `MAX_TRANSITIVE_DEPTH` hops, or calls a lower-case name
     /// with no indexed function: a std or trait method such as `parse` or
-    /// `to_string` can dispatch into the owner unseen. Only constructors and
-    /// indexed functions with no name path to the owner rule it out. Macro
-    /// bodies are the caller's concern.
+    /// `to_string` can dispatch into the owner unseen, but only when the
+    /// owner is, or is reached from, a trait method (#17469): std code does
+    /// not name an inherent crate function. A call to another test function
+    /// (also absent from the production index) keeps the allowance. Only constructors, indexed
+    /// functions with no name path to the owner, and unindexed calls when no
+    /// trait method leads to the owner rule it out. A workspace macro body
+    /// that names the owner, or a name on the way to it, opens only the tests
+    /// with that macro on their own way to it (#21005). Macros outside the
+    /// workspace are the caller's concern.
     pub(in crate::analysis) fn test_may_reach(&self, test: &TestFact) -> bool {
-        if self.implicit_dispatch || self.path_untraced {
+        if self.dispatch.path_untraced
+            && (*self.dispatch.past_depth_bound.get_or_init(|| {
+                self.graph
+                    .walk_past_bound(&self.owner_name, |_| Some(()))
+                    .is_some()
+            }) || self
+                .dispatch
+                .macro_hops
+                .get_or_init(|| self.graph.macro_hops(&self.owner_name))
+                .may_run_owner(test))
+        {
             return true;
         }
+        if self.dispatch.implicit_dispatch && self.fmt_dispatch_may_run(test) {
+            return true;
+        }
+        let owner_name = self.owner_name.as_str();
         test.calls.iter().any(|call| {
             let name = call.name.as_str();
-            // The test's own `fn` line is recorded under its name.
-            let own_declaration = name == test.name
-                && contains_identifier(&call.text, "fn")
-                && call.text.contains(&format!("fn {name}"));
-            !is_macro_call(name)
-                && !own_declaration
-                && (name == self.owner_name
-                    || self.reaching.contains(name)
-                    || (!self.graph.by_name.contains_key(name)
-                        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')))
+            let kind = reach_kind::reach_kind_for_test_call(
+                owner_name,
+                &self.reaching,
+                call,
+                test,
+                |callee| self.graph.by_name.contains_key(callee),
+            );
+            reach_kind::reach_kind_counts_for_may_reach(
+                kind,
+                // A macro body may declare the function or trait method an
+                // unindexed name calls, so the name stays open beside one.
+                self.dispatch.trait_dispatch_reachable || self.dispatch.path_untraced,
+                self.graph.is_test_name(name),
+            )
         })
+    }
+
+    /// Whether implicit dispatch may run the owner under `test`. Formatting
+    /// (#20090) runs a crate `fmt` only on a value of a type it formats: the
+    /// test must name such a type, call a function the index holds (a
+    /// production function or a test helper, which may return one), or invoke
+    /// a macro ripr cannot read. `assert_eq!("123",
+    /// format!("{}", 123u64))` does none of these. Any other implicit-dispatch
+    /// method keeps the blanket reading.
+    fn fmt_dispatch_may_run(&self, test: &TestFact) -> bool {
+        let Some(types) = &self.dispatch.fmt_dispatch_types else {
+            return true;
+        };
+        let body = test.body.as_str();
+        types.iter().any(|name| names_word(body, name))
+            || names_capitalized_item(body)
+            || test.calls.iter().any(|call| {
+                let name = call.name.as_str();
+                // The test's own signature line is a call fact of its name.
+                name != test.name
+                    && (self.graph.by_name.contains_key(name)
+                        || self.graph.is_test_name(name)
+                        || self
+                            .index
+                            .functions()
+                            .iter()
+                            .any(|function| function.name == name))
+            })
+            || super::reach::invokes_opaque_macro(body)
+    }
+
+    /// Whether `test` names a call path to the owner (#18943): it calls the
+    /// owner or an indexed production function that reaches it. Positive
+    /// evidence only, unlike [`Self::test_may_reach`]: an unindexed
+    /// lower-case call (`units.len()`) is not such a path, and neither is a
+    /// blind name walk (implicit dispatch, an untraced path), which would
+    /// admit every test of a `Default::default` or `Clone::clone` owner.
+    pub(in crate::analysis) fn test_calls_owner_reaching(&self, test: &TestFact) -> bool {
+        let owner_name = self.owner_name.as_str();
+        test.calls.iter().any(|call| {
+            reach_kind::reach_kind_counts_for_named_owner_path(
+                reach_kind::reach_kind_for_test_call(
+                    owner_name,
+                    &self.reaching,
+                    call,
+                    test,
+                    |callee| self.graph.by_name.contains_key(callee),
+                ),
+            )
+        })
+    }
+
+    /// Whether the name walk cannot see every call of `owner` (#19151): the
+    /// language can dispatch into it without naming it (`.into()` for a
+    /// `From::from` owner, `Default::default`), or a macro body may name it.
+    /// A test with no named call may still run such an owner.
+    ///
+    /// The implicit-dispatch half is keyed on the selected owner (#19539), not
+    /// on its bare name: an inherent method or free function that merely
+    /// shares a name with some other type's trait method is reached by name
+    /// only, so `Size::from` beside `impl From<u64> for Other` is not blind. An
+    /// inherent method or free function is never dispatchable by its own name:
+    /// trait dispatch never selects it (`.into()` runs `impl From<u64> for
+    /// Size`, not `Size::from`). A differently named trait method on the name
+    /// path to the owner keeps the per-name reading, unless it names the
+    /// owner's name only as another type's function (`u64::add(..)` in `impl
+    /// Mul for Meters`, #19631). A same-named one
+    /// (`impl Add for Meters { fn add(..) { Size::add(..) } }`) does not: the
+    /// bare-name graph cannot tell it from an unrelated `u64::add` call, so
+    /// that shape reads below a grip (a known limit, the fail-closed side).
+    pub(in crate::analysis) fn name_walk_is_blind(&self, owner: &FunctionSummary) -> bool {
+        self.dispatch.path_untraced || self.owner_dispatches_implicitly(owner)
+    }
+
+    fn owner_dispatches_implicitly(&self, owner: &FunctionSummary) -> bool {
+        if !self.dispatch.implicit_dispatch {
+            // The per-name flag is a superset of the keyed reading.
+            return false;
+        }
+        let owner_dispatches = IMPLICIT_DISPATCH_METHODS.contains(&self.owner_name.as_str())
+            && match &owner.item.container {
+                // Trait dispatch never selects an inherent method, so
+                // `.into()` runs `impl From<u64> for Size`, not `Size::from`.
+                FunctionContainer::Free
+                | FunctionContainer::Local
+                | FunctionContainer::Inherent { .. } => false,
+                FunctionContainer::TraitImpl { .. }
+                | FunctionContainer::Trait { .. }
+                | FunctionContainer::Unknown => true,
+            };
+        owner_dispatches
+            || self
+                .reaching
+                .iter()
+                .copied()
+                // The walk never lists the owner's own name as reaching it. A
+                // same-named trait caller (`fn add` calling `Size::add`) is not
+                // added: the bare-name graph cannot tell it from an unrelated
+                // `u64::add` call, and crediting that would be a false grip.
+                .filter(|name| IMPLICIT_DISPATCH_METHODS.contains(name))
+                .filter(|name| !self.callers_reach_only_other_types(name, owner))
+                .any(|name| {
+                    self.graph.by_name.get(name).is_none_or(|functions| {
+                        functions.iter().any(|function| {
+                            matches!(
+                                function.item.container,
+                                FunctionContainer::TraitImpl { .. }
+                                    | FunctionContainer::Trait { .. }
+                                    | FunctionContainer::Unknown
+                            )
+                        })
+                    })
+                })
+    }
+
+    /// Whether every function named `caller` reaches the owner's name only
+    /// through calls path-qualified to another type (#19631), so trait
+    /// dispatch into it never runs the owner: `impl Mul for Meters { fn
+    /// mul(..) { u64::add(..) } }` beside an inherent `Size::add` owner.
+    ///
+    /// Withhold-only: it can only drop a stand-down, which lets the
+    /// constant-name rule refuse a grip. Each such function must call or
+    /// mention no other reaching name, invoke no macro and hold no `use`,
+    /// `type` or `as`,
+    /// and every mention of the owner's name in its body must be a call
+    /// `T::name(..)` where `T` is neither the owner's type nor `Self`, and is
+    /// a primitive type or a type with its own inherent function of that name
+    /// in the caller's module. No workspace function of that name may call
+    /// the name again or a name reaching the owner. A bare or method call, a
+    /// path not called in place (`let f = Size::add;`), an unread qualifier, a
+    /// generic parameter, a module path or an unindexed caller keeps the
+    /// stand-down. Only inherent and free owners: a trait owner dispatches by
+    /// its name. A module-level alias that shadows a primitive name (`use
+    /// Size as u64`) is not read.
+    fn callers_reach_only_other_types(&self, caller: &str, owner: &FunctionSummary) -> bool {
+        let owner_type = match owner.item.container {
+            FunctionContainer::Inherent { .. } => {
+                match super::related_tests::impl_self_type_name(&owner.id.0) {
+                    Some(owner_type) => Some(owner_type),
+                    None => return false,
+                }
+            }
+            FunctionContainer::Free => None,
+            FunctionContainer::Local
+            | FunctionContainer::TraitImpl { .. }
+            | FunctionContainer::Trait { .. }
+            | FunctionContainer::Unknown => return false,
+        };
+        let owner_name = self.owner_name.as_str();
+        let Some(functions) = self.graph.by_name.get(caller) else {
+            return false;
+        };
+        // `T::name(..)` runs std or some workspace function named like the
+        // owner. None of those may call the name again or any name reaching
+        // the owner, or the path could go on to it (`impl Add for Meters {
+        // fn add(..) { Size::add(..) } }`, or a trait default body a primitive
+        // picks up that calls a helper of the owner).
+        let same_named = self
+            .graph
+            .by_name
+            .get(owner_name)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if !same_named.iter().all(|function| {
+            macro_invocations_in_text(&function.body, function.start_line).is_empty()
+                && calls_of(function).all(|call| {
+                    !is_macro_call(&call.name)
+                        && call.name != owner_name
+                        && !self.reaching.contains(call.name.as_str())
+                })
+        }) {
+            return false;
+        }
+        // A non-primitive `T` must hold its own inherent function of that
+        // name, declared in the caller's own module: it wins over any trait
+        // method on `T::name`, and that module cannot also bring the owner's
+        // type in as `T` (`use super::Size as Meters` beside `impl Meters`
+        // is a name clash, and an `impl Meters` on such an alias would
+        // redefine the owner). A `use` or `type` item inside the caller's
+        // body could still rebind `T`, so the caller must hold none.
+        let module_of =
+            |function: &FunctionSummary| function.id.0.split("::impl ").next().map(str::to_string);
+        let other_type = |qualifier: &str, caller: &FunctionSummary| {
+            PRIMITIVE_TYPES.contains(&qualifier)
+                || same_named.iter().any(|function| {
+                    matches!(function.item.container, FunctionContainer::Inherent { .. })
+                        && super::related_tests::impl_self_type_name(&function.id.0).as_deref()
+                            == Some(qualifier)
+                        && function.file == caller.file
+                        && module_of(function) == module_of(caller)
+                })
+        };
+        !functions.is_empty()
+            && functions.iter().all(|function| {
+                // A macro may expand to any call; the call facts do not
+                // always list it (`println!`), so read the body text.
+                macro_invocations_in_text(&function.body, function.start_line).is_empty()
+                    && !identifier_runs(&function.body).any(|word| {
+                        matches!(word, "use" | "type" | "as")
+                            // A reaching helper named without a call
+                            // (`apply(scale, x)`) may still run the owner.
+                            || (word != owner_name
+                                && word != function.name
+                                && self.reaching.contains(word))
+                    })
+                    && calls_of(function).all(|call| {
+                        !is_macro_call(&call.name)
+                            && (call.name == owner_name
+                                || !self.reaching.contains(call.name.as_str()))
+                    })
+                    && path_qualified_call_types(&function.body, owner_name).is_some_and(|types| {
+                        !types.is_empty()
+                            && types.iter().all(|qualifier| {
+                                qualifier != "Self"
+                                    && owner_type.as_deref() != Some(qualifier.as_str())
+                                    && other_type(qualifier, function)
+                            })
+                    })
+            })
+    }
+
+    /// Supplemental negative evidence for a changed field assignment. Keep
+    /// the established opaque/deep and implicit dispatch allowances (#9225).
+    pub(in crate::analysis) fn only_other_tests_use_owner(&self, test: &TestFact) -> bool {
+        !self.dispatch.path_untraced
+            && !self.dispatch.implicit_dispatch
+            && test.generated.is_none()
+            && self
+                .graph
+                .isolated_test_uses
+                .get_or_init(|| isolated_calls::read(self.index))
+                .as_ref()
+                .and_then(|uses| uses.get(&self.owner_name))
+                .is_some_and(|callers| !callers.contains(test.name.trim_start_matches("r#")))
     }
 }
 
@@ -1849,10 +2563,19 @@ impl<'a> TransitiveReachIndex<'a> {
         Self {
             index,
             graph: OnceLock::new(),
-            effect_method_names: super::effect_carrier::EffectMethodNames::new(index),
+            effect_methods: super::effect_carrier::EffectMethods::new(index),
             witnesses: WitnessMemo::default(),
             reaching: Mutex::new(HashMap::new()),
+            dispatch: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Witness searches run so far, across every owner memo.
+    #[cfg(test)]
+    pub(in crate::analysis) fn witness_searches(&self) -> usize {
+        self.witnesses
+            .computed
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn graph(&self) -> &ReachGraph<'a> {
@@ -1873,7 +2596,7 @@ impl<'a> TransitiveReachIndex<'a> {
                 if reaching.is_empty() {
                     return None;
                 }
-                self.witness_through(owner_name, &reaching, &admit_any)
+                self.witness_through(owner_name, &reaching, &admit_any, &any_name)
             })
     }
 
@@ -1906,7 +2629,7 @@ impl<'a> TransitiveReachIndex<'a> {
         if reaching.is_empty() {
             return None;
         }
-        self.witness_through(owner_name, &reaching, &admit_any)
+        self.witness_through(owner_name, &reaching, &admit_any, &any_name)
     }
 
     /// Production functions that call `callee`, using path-aware resolution
@@ -1987,7 +2710,7 @@ impl<'a> TransitiveReachIndex<'a> {
         self.witnesses
             .get_or_compute(&self.witnesses.deep, owner_name, || {
                 self.graph().walk_past_bound(owner_name, |deeper| {
-                    self.witness_through(owner_name, deeper, &admit_any)
+                    self.witness_through(owner_name, deeper, &admit_any, &any_name)
                 })
             })
     }
@@ -1997,7 +2720,7 @@ impl<'a> TransitiveReachIndex<'a> {
     /// eligibility rule (#10127's cross-package admission) asks this instead
     /// of filtering the single best witness, so a nearer ineligible witness
     /// cannot hide an eligible one (#14970). Not memoized: the predicate is
-    /// the caller's.
+    /// the caller's ([`Self::witness_from_dependents`] memoizes that rule).
     pub(in crate::analysis) fn transitive_witness_admitted(
         &self,
         owner_name: &str,
@@ -2010,7 +2733,7 @@ impl<'a> TransitiveReachIndex<'a> {
         if reaching.is_empty() {
             return None;
         }
-        self.witness_through(owner_name, &reaching, admit)
+        self.witness_through(owner_name, &reaching, admit, &any_name)
     }
 
     /// [`Self::deep_transitive_witness`] limited to witnesses `admit` accepts;
@@ -2024,8 +2747,44 @@ impl<'a> TransitiveReachIndex<'a> {
             return None;
         }
         self.graph().walk_past_bound(owner_name, |deeper| {
-            self.witness_through(owner_name, deeper, admit)
+            self.witness_through(owner_name, deeper, admit, &any_name)
         })
+    }
+
+    /// [`Self::transitive_witness_admitted`] under the #10127 dependent-package
+    /// rule, or [`Self::deep_transitive_witness_admitted`] past the bound.
+    /// Memoized by owner id: the index, the graph and `admission`'s dependency
+    /// context stay fixed for a run, so every probe of one changed function
+    /// has the same answer. When no test sits in a package the rule admits,
+    /// every candidate would be refused, so nothing is walked.
+    pub(in crate::analysis) fn witness_from_dependents(
+        &self,
+        owner_name: &str,
+        admission: &DependentPackageAdmission<'_, '_>,
+        past_bound: bool,
+    ) -> Option<TransitiveWitness> {
+        let memo = if past_bound {
+            &self.witnesses.deep_from_dependents
+        } else {
+            &self.witnesses.bounded_from_dependents
+        };
+        self.witnesses
+            .get_or_compute(memo, &admission.owner_id().0, || {
+                if !self
+                    .graph()
+                    .all_tests
+                    .iter()
+                    .any(|test| admission.admits_package_of(&test.file))
+                {
+                    return None;
+                }
+                let admits = |file: &Path, entry: &str| admission.admits(file, entry);
+                if past_bound {
+                    self.deep_transitive_witness_admitted(owner_name, &admits)
+                } else {
+                    self.transitive_witness_admitted(owner_name, &admits)
+                }
+            })
     }
 
     /// Trait-dispatch ambiguity for `owner_name` (RIPR-SPEC-0114, #11719): the
@@ -2090,6 +2849,7 @@ impl<'a> TransitiveReachIndex<'a> {
                 FunctionContainer::TraitImpl {
                     trait_path,
                     self_ty,
+                    ..
                 } => Some((trait_path.as_str(), self_ty.as_str())),
                 _ => None,
             })
@@ -2114,12 +2874,49 @@ impl<'a> TransitiveReachIndex<'a> {
         })
     }
 
+    /// [`Self::transitive_witness`] limited to tests whose name
+    /// `names_test` accepts. The rule is on the test alone, so a refused test
+    /// that ranks first cannot hide an accepted one (#11481). Not memoized:
+    /// callers ask only when the memoized witness is a refused test.
+    pub(in crate::analysis) fn transitive_witness_named(
+        &self,
+        owner_name: &str,
+        names_test: &dyn Fn(&str) -> bool,
+    ) -> Option<TransitiveWitness> {
+        if owner_name.is_empty() {
+            return None;
+        }
+        let reaching = self.names_reaching(owner_name);
+        if reaching.is_empty() {
+            return None;
+        }
+        self.witness_through(owner_name, &reaching, &admit_any, names_test)
+    }
+
+    /// [`Self::deep_transitive_witness`] with the rule of
+    /// [`Self::transitive_witness_named`]; a level whose tests are all refused
+    /// does not end the walk.
+    pub(in crate::analysis) fn deep_transitive_witness_named(
+        &self,
+        owner_name: &str,
+        names_test: &dyn Fn(&str) -> bool,
+    ) -> Option<TransitiveWitness> {
+        if owner_name.is_empty() {
+            return None;
+        }
+        self.graph().walk_past_bound(owner_name, |deeper| {
+            self.witness_through(owner_name, deeper, &admit_any, names_test)
+        })
+    }
+
     /// The best witnessing test among those calling a name in `reaching`.
+    /// A test `names_test` refuses is counted but never named.
     fn witness_through(
         &self,
         owner_name: &str,
         reaching: &HashSet<&'a str>,
         admit: &dyn Fn(&Path, &str) -> bool,
+        names_test: &dyn Fn(&str) -> bool,
     ) -> Option<TransitiveWitness> {
         let graph = self.graph();
 
@@ -2251,6 +3048,9 @@ impl<'a> TransitiveReachIndex<'a> {
                 continue;
             };
             witness_count += 1;
+            if !names_test(&test.name) {
+                continue;
+            }
             if best.as_ref().is_none_or(|current| witness < *current) {
                 best = Some(witness);
             }
@@ -2404,10 +3204,15 @@ impl<'a> TransitiveReachIndex<'a> {
         }))
     }
 
-    /// Drop the memoized reverse walks. They are recomputable, so a windowed
-    /// pass releases them at its window boundary with its other owner detail.
+    /// Drop the memoized reverse walks and what was read from them. They are
+    /// recomputable, so a windowed pass releases them at its window boundary
+    /// with its other owner detail.
     pub(in crate::analysis) fn clear_reaching_memo(&self) {
         self.reaching
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.dispatch
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
@@ -2426,8 +3231,42 @@ impl<'a> TransitiveReachIndex<'a> {
     /// The names that may lead to `owner_name`, computed once so every
     /// same-file test of one probe reuses the reverse walk (#6297).
     pub(in crate::analysis) fn owner_reach(&self, owner_name: &str) -> OwnerReach<'_, 'a> {
-        let graph = self.graph();
         let reaching = self.names_reaching(owner_name);
+        OwnerReach {
+            index: self.index,
+            graph: self.graph(),
+            owner_name: owner_name.to_string(),
+            dispatch: self.owner_dispatch(owner_name, &reaching),
+            reaching,
+            unbounded_reaching: OnceLock::new(),
+        }
+    }
+
+    /// The memoized [`OwnerDispatch`] of `owner_name`. It reads only the
+    /// immutable index and graph, and for an owner a `fmt` impl reaches it
+    /// reads every indexed source, so the probes of one changed function
+    /// share it.
+    fn owner_dispatch(
+        &self,
+        owner_name: &str,
+        reaching: &HashSet<&'a str>,
+    ) -> Arc<OwnerDispatch<'a>> {
+        let slot = Arc::clone(
+            self.dispatch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(owner_name.to_string())
+                .or_default(),
+        );
+        Arc::clone(slot.get_or_init(|| Arc::new(self.compute_owner_dispatch(owner_name, reaching))))
+    }
+
+    fn compute_owner_dispatch(
+        &self,
+        owner_name: &str,
+        reaching: &HashSet<&'a str>,
+    ) -> OwnerDispatch<'a> {
+        let graph = self.graph();
         // A trait method the language calls without naming it (`format!`
         // calls `fmt`, `==` calls `eq`, `+` calls `add`, `for` calls `next`)
         // leaves no call fact, so an owner that is one, or is reached from
@@ -2449,21 +3288,94 @@ impl<'a> TransitiveReachIndex<'a> {
                     })
                 })
             });
+        let fmt_dispatch_types = implicit_dispatch
+            .then(|| fmt_only_dispatch_types(graph, owner_name, reaching))
+            .flatten()
+            .map(|types| {
+                let sources: Vec<&str> = self
+                    .index
+                    .files()
+                    .values()
+                    .map(|file| file.data().source.as_ref())
+                    .collect();
+                with_value_item_names(with_type_aliases(types, &sources), &sources)
+            });
+        let trait_dispatch_reachable = std::iter::once(owner_name)
+            .chain(reaching.iter().copied())
+            .any(|name| {
+                graph.by_name.get(name).is_none_or(|functions| {
+                    functions.iter().any(|function| {
+                        matches!(
+                            function.item.container,
+                            FunctionContainer::TraitImpl { .. }
+                                | FunctionContainer::Trait { .. }
+                                | FunctionContainer::Unknown
+                        )
+                    })
+                })
+            });
         let path_untraced = graph.macro_may_mention(owner_name)
             || reaching.iter().any(|name| graph.macro_may_mention(name))
             || graph.walk_past_bound(owner_name, |_| Some(())).is_some();
-        OwnerReach {
-            index: self.index,
-            graph,
-            owner_name: owner_name.to_string(),
-            reaching,
+        OwnerDispatch {
             implicit_dispatch,
+            fmt_dispatch_types,
+            trait_dispatch_reachable,
             // A macro body naming the owner, or any function on a path to it
             // (`outer -> mac!(helper) -> helper -> owner`), hides a hop from
             // the name walk.
             path_untraced,
-            unbounded_reaching: OnceLock::new(),
+            past_depth_bound: OnceLock::new(),
+            macro_hops: OnceLock::new(),
         }
+    }
+
+    /// The indexed file of the one function `owner_id` names (#18998), in
+    /// the form a test's file is indexed in; `None` when the id is not
+    /// exactly one indexed function.
+    pub(in crate::analysis) fn owner_file(
+        &self,
+        owner_id: &crate::domain::SymbolId,
+        owner_name: &str,
+    ) -> Option<&Path> {
+        let mut owners = self
+            .graph()
+            .by_name
+            .get(owner_name)?
+            .iter()
+            .filter(|function| &function.id == owner_id);
+        match (owners.next(), owners.next()) {
+            (Some(owner), None) => Some(owner.file.as_path()),
+            _ => None,
+        }
+    }
+
+    /// The name of a test that sits in `owner_file` beside the owner, given
+    /// that `witness` reaches the owner (#18998): the witness itself, or, when
+    /// the witness is a doc example, the first ordinary test of that file. A
+    /// doc example compiles as its own crate, so it never shows a place where
+    /// a test can call a private owner directly (#20671).
+    pub(in crate::analysis) fn test_beside_owner<'s>(
+        &'s self,
+        owner_file: &Path,
+        witness: &'s TransitiveWitness,
+    ) -> Option<&'s str> {
+        if witness.test_file != owner_file {
+            return None;
+        }
+        let file_tests = self.index.files().get(owner_file)?.tests;
+        let witness_is_doc_example = file_tests.iter().any(|test| {
+            test.name == witness.test_name
+                && test.start_line == witness.test_line
+                && self.index.doctest_source(test).is_some()
+        });
+        if !witness_is_doc_example {
+            return Some(&witness.test_name);
+        }
+        file_tests
+            .iter()
+            .find(|test| self.index.doctest_source(test).is_none())
+            .map(|test| test.name.as_str())
     }
 
     /// Declaration context for display only. The lexical candidate walk is
@@ -2505,6 +3417,38 @@ impl<'a> TransitiveReachIndex<'a> {
         Some(format!(
             "{privacy} helper `{}` behind public entry point `{entry_name}`; candidate path only",
             owner.name
+        ))
+    }
+
+    /// The first edge the helper-chain resolver could not follow from the
+    /// owner toward `entry_name` (#18010): the callers of the lowest function
+    /// it resolved, with the resolver's own reason. `None` when the owner is
+    /// not indexed, the chain does reach the entry (a later gate declined, so
+    /// no edge failed here), or no stop is recorded. A link that shows reach
+    /// but carries no value counts as not followed. Display only; the
+    /// lexical candidate walk is unchanged.
+    pub(in crate::analysis) fn first_failing_edge(
+        &self,
+        owner_id: &crate::domain::SymbolId,
+        entry_name: &str,
+    ) -> Option<String> {
+        let owner = self
+            .index
+            .functions()
+            .iter()
+            .find(|function| &function.id == owner_id)?;
+        let chain = super::LinkReading::Settled
+            .within(|| super::resolve_chain_for(owner, self.index, true, &[]));
+        if chain.hops.iter().any(|hop| hop.caller.name == entry_name) {
+            return None;
+        }
+        let lowest = chain
+            .hops
+            .last()
+            .map_or(owner.name.as_str(), |hop| hop.caller.name.as_str());
+        let stop = chain.stop_above?;
+        Some(format!(
+            "helper chain from the owner stops at `{lowest}`: {stop}"
         ))
     }
 
@@ -2578,6 +3522,16 @@ impl<'a> TransitiveReachIndex<'a> {
         &self,
         owner_name: &str,
     ) -> Option<MacroReachWitness> {
+        self.macro_reach_witness_named(owner_name, &any_name)
+    }
+
+    /// [`Self::macro_reach_witness`] limited to tests whose name `names_test`
+    /// accepts, as [`Self::transitive_witness_named`] is.
+    pub(in crate::analysis) fn macro_reach_witness_named(
+        &self,
+        owner_name: &str,
+        names_test: &dyn Fn(&str) -> bool,
+    ) -> Option<MacroReachWitness> {
         if owner_name.is_empty() {
             return None;
         }
@@ -2586,7 +3540,7 @@ impl<'a> TransitiveReachIndex<'a> {
             return None;
         }
         let mut sweep = ReachSweep::new(graph, owner_name);
-        macro_reach_witness_with(graph, &mut sweep, owner_name)
+        macro_reach_witness_with(graph, &mut sweep, owner_name, names_test)
     }
 
     /// Like [`Self::macro_reach_witness`], scoped to `owner` when rivals
@@ -2609,6 +3563,7 @@ fn macro_reach_witness_with(
     graph: &ReachGraph<'_>,
     sweep: &mut ReachSweep<'_, '_>,
     owner_name: &str,
+    names_test: &dyn Fn(&str) -> bool,
 ) -> Option<MacroReachWitness> {
     // Existence follows the reverse-walk candidate set, not every test.
     // Witnesses sort by test first, and each test yields at most one, so
@@ -2625,6 +3580,7 @@ fn macro_reach_witness_with(
             graph
                 .all_tests
                 .get(index)
+                .filter(|test| names_test(&test.name))
                 .map(|test| (test_key(test), index))
         })
         .min()
@@ -2686,7 +3642,9 @@ fn macro_reach_witness_with(
         // Only when no indexed test has a macro edge: a generated test is
         // a weaker witness than a test whose body ripr can read.
         for site in &graph.generated_tests {
-            if graph.macro_definition_mentions_owner(&site.macro_name, owner_name) {
+            if names_test(&site.test_name)
+                && graph.macro_definition_mentions_owner(&site.macro_name, owner_name)
+            {
                 witnesses.push(MacroWitnessCandidate {
                     test_file: site.file.to_path_buf(),
                     test_line: site.invocation_line,
@@ -2838,6 +3796,7 @@ pub(in crate::analysis) fn transitive_reach_witness_pointer(witness: &Transitive
 pub(in crate::analysis) fn transitive_reach_limitation_detail_lines(
     witness: &TransitiveWitness,
     owner_name: &str,
+    failing_edge: Option<&str>,
 ) -> [String; 4] {
     let location = format!(
         "{}:{}",
@@ -2862,10 +3821,11 @@ pub(in crate::analysis) fn transitive_reach_limitation_detail_lines(
             ),
         },
         format!(
-            "{}entry `{}` -> owner `{}` through a transitive Rust helper path",
+            "{}entry `{}` -> owner `{}` through a transitive Rust helper path{}",
             crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX,
             witness.entry_symbol,
-            owner_name
+            owner_name,
+            failing_edge.map_or_else(String::new, |edge| format!("; {edge}"))
         ),
         format!(
             "{}analysis/rust-public-api-transitive-reach",
@@ -3927,7 +4887,7 @@ fn top_level_test_attribute(transcriber: &str) -> Option<usize> {
 
 /// The offset of the `}` closing the innermost block that encloses
 /// `offset`, or the text's length at file scope.
-fn enclosing_block_end(masked: &str, offset: usize) -> usize {
+pub(super) fn enclosing_block_end(masked: &str, offset: usize) -> usize {
     let mut depth = 0usize;
     for (index, byte) in masked.bytes().enumerate().skip(offset) {
         match byte {
@@ -4224,6 +5184,650 @@ fn is_ascii_ident_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
+/// Trait-impl header from parser-backed container facts, falling back to the
+/// symbol id when the container is unknown (unit tests).
+fn blanket_impl_header(function: &FunctionSummary) -> Option<String> {
+    match &function.item.container {
+        FunctionContainer::TraitImpl {
+            trait_path,
+            self_ty,
+            impl_generics,
+        } => {
+            let generic = impl_generics
+                .as_deref()
+                .map(|params| format!("{params} "))
+                .unwrap_or_default();
+            Some(format!("{generic}{trait_path} for {self_ty}"))
+        }
+        _ => impl_method_header(&function.id.0).map(str::to_string),
+    }
+}
+
+/// Trait-impl header from a parser-backed symbol id
+/// (`src/lib.rs::impl <T: Render> ToText for T::to_text` → `<T: Render> ToText for T`).
+fn impl_method_header(owner_id: &str) -> Option<&str> {
+    owner_id
+        .split("::impl ")
+        .nth(1)?
+        .rsplit_once("::")
+        .map(|(header, _)| header)
+}
+
+/// When the header is `impl<T: Bound> Trait for T` (also `&T`, `&mut T`, `&'a T`),
+/// the self type parameter name; otherwise `None`.
+fn blanket_impl_type_param(header: &str) -> Option<String> {
+    let (_, self_ty) = header.rsplit_once(" for ")?;
+    let mut self_ty = self_ty.trim();
+    self_ty = self_ty.strip_prefix('&').unwrap_or(self_ty).trim();
+    if self_ty.starts_with('\'') {
+        self_ty = self_ty
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest)
+            .unwrap_or(self_ty)
+            .trim();
+    }
+    self_ty = self_ty.strip_prefix("mut ").unwrap_or(self_ty).trim();
+    let param = self_ty.split('<').next()?.trim();
+    if param.is_empty() || !param.bytes().all(is_ascii_ident_byte) {
+        return None;
+    }
+    // Only the generics that directly lead the header (after an optional
+    // `impl`) are impl generics; a `<...>` after the trait path is the trait's
+    // type arguments, so `Add<Num> for Num` is a concrete impl, not a blanket
+    // one. A blanket impl's Self is a bare generic parameter of the impl.
+    let trait_part = header.rsplit_once(" for ")?.0.trim_start();
+    let trait_part = trait_part
+        .strip_prefix("impl")
+        .unwrap_or(trait_part)
+        .trim_start();
+    let generic = trait_part.strip_prefix('<')?.split('>').next()?;
+    let names_generic_param = generic.split(',').any(|chunk| {
+        chunk
+            .split(':')
+            .next()
+            .is_some_and(|name| name.trim() == param)
+    });
+    names_generic_param.then(|| param.to_string())
+}
+
+/// Whether a block head opens a nested item body. The keyword must be a whole
+/// word and be followed by the item's name (or `<` for a generic `impl`), so
+/// `module`, `implemented` and `fn_name` are not items, and a `fn()` type in an
+/// `if` condition is not a nested item (#13041 review).
+fn head_opens_nested_item(head: &str) -> bool {
+    for keyword in ["fn", "impl", "trait", "mod"] {
+        let mut search = 0;
+        while let Some(relative) = head[search..].find(keyword) {
+            let at = search + relative;
+            let after = at + keyword.len();
+            let boundary_before = head[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !(ch == '_' || ch.is_ascii_alphanumeric()));
+            // The keyword must end at a word boundary: `module` and `fn_name`
+            // continue the identifier, so they are not the `mod`/`fn` keyword.
+            let boundary_after = head[after..]
+                .chars()
+                .next()
+                .is_none_or(|ch| !(ch == '_' || ch.is_ascii_alphanumeric()));
+            let rest = head[after..].trim_start();
+            let opens_item = rest.starts_with('<')
+                || rest.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_');
+            if boundary_before && boundary_after && opens_item {
+                return true;
+            }
+            search = after;
+        }
+    }
+    false
+}
+
+/// Whether byte offset `at` lies inside a nested item body in `masked`.
+pub(in crate::analysis) fn call_site_in_nested_item(masked: &str, at: usize) -> bool {
+    nested_item_body_ranges(masked)
+        .iter()
+        .any(|&(open, close)| at > open && at < close)
+}
+
+/// Byte ranges of nested item bodies (`fn`, `impl`, `trait`, `mod`) inside
+/// `masked`, so a `self` call in a nested item is not read as the entry's own
+/// call. The entry's own body brace is the first one and is never a range
+/// (#13041 review).
+fn nested_item_body_ranges(masked: &str) -> Vec<(usize, usize)> {
+    let bytes = masked.as_bytes();
+    let mut ranges = Vec::new();
+    let mut stack: Vec<(usize, bool)> = Vec::new();
+    let mut head_start = 0usize;
+    let mut first_body = true;
+    for (index, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'{' => {
+                let head = &masked[head_start..index];
+                let nested_item = !first_body && head_opens_nested_item(head);
+                first_body = false;
+                stack.push((index, nested_item));
+                head_start = index + 1;
+            }
+            b'}' => {
+                if let Some((open, nested_item)) = stack.pop()
+                    && nested_item
+                {
+                    ranges.push((open, index + 1));
+                }
+                head_start = index + 1;
+            }
+            b';' => head_start = index + 1,
+            _ => {}
+        }
+    }
+    ranges
+}
+
+/// Whether a captured call is `self.method(..)` rather than another receiver.
+fn self_method_call(text: &str, method: &str) -> bool {
+    let nested = nested_item_body_ranges(text);
+    text.match_indices("self").any(|(start, keyword)| {
+        // A `self` inside a nested item belongs to that item, not the entry.
+        if nested
+            .iter()
+            .any(|&(open, close)| start > open && start < close)
+        {
+            return false;
+        }
+        // `self` must be a whole identifier: not `myself`, `itself`, or a
+        // Unicode identifier that ends in `self` (#13041 review).
+        let starts_identifier = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !(ch == '_' || unicode_ident::is_xid_continue(ch)));
+        let after_self = start + keyword.len();
+        let rest = &text[after_self..];
+        let after_ws = after_self + (rest.len() - rest.trim_start().len());
+        if text.as_bytes().get(after_ws) != Some(&b'.') {
+            return false;
+        }
+        let after_dot = after_ws + 1;
+        let rest = &text[after_dot..];
+        let method_at = after_dot + (rest.len() - rest.trim_start().len());
+        let Some(rest) = text[method_at..].strip_prefix(method) else {
+            return false;
+        };
+        // The method name is a whole identifier followed by a call (or a
+        // turbofish call), not a longer name or a field read.
+        let rest = rest.trim_start();
+        starts_identifier
+            && (rest.starts_with('(') || rest.starts_with("::"))
+            // A call inside a closure the entry never runs, or inside a macro
+            // that discards its tokens, is not an executable call site
+            // (#13041 review).
+            && !super::related_tests::call_site_in_let_closure(text, method_at)
+            && !super::related_tests::call_site_in_dropped_future(text, method_at)
+            && !super::related_tests::call_site_in_discarded_macro(text, method_at)
+            && !super::related_tests::call_site_in_dead_cfg(text, method_at)
+    })
+}
+
+fn blanket_impl_body_calls_self_method(function: &FunctionSummary, method: &str) -> bool {
+    // Synthetic facts (unit tests) may carry only call facts, with no body.
+    if function.body.is_empty() {
+        return calls_of(function)
+            .any(|call| call.name == method && self_method_call(&call.text, method));
+    }
+    // Read the whole masked body, not the per-line call facts: a call fact's
+    // text is the original source line, so a `self.method()` quoted in a
+    // comment or string would match, and a `self` receiver split across two
+    // lines would not (#13041 review). Masking erases comments and strings;
+    // the body keeps its newlines, so a multi-line receiver still reads.
+    let masked = crate::analysis::extract::mask_comments_and_strings(&function.body);
+    self_method_call(&masked, method)
+}
+
+/// The trait path of an impl header, exactly as written
+/// (`<T: Render> ToText for T` → `ToText`, `impl a::Render<u8> for f64` →
+/// `a::Render<u8>`), without the impl generics or the self type.
+fn header_trait_path(header: &str) -> Option<String> {
+    let left = header.rsplit_once(" for ")?.0.trim();
+    let mut rest = left.strip_prefix("impl").unwrap_or(left).trim_start();
+    if rest.starts_with('<') {
+        let mut depth = 0usize;
+        let mut end = None;
+        for (at, ch) in rest.char_indices() {
+            match ch {
+                '<' => depth += 1,
+                '>' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = Some(at + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = rest.get(end?..)?.trim_start();
+    }
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
+/// A trait path that is one bare identifier: no module path, no type
+/// arguments. Only such a name is the same trait wherever it is spelled once
+/// no second trait of that name exists.
+fn bare_trait_name(path: &str) -> Option<&str> {
+    let path = path.trim();
+    (!path.is_empty() && path.bytes().all(is_ascii_ident_byte)).then_some(path)
+}
+
+/// The bounds written on impl generic `param`, verbatim (`Render<u16>`,
+/// `a::Render`), split at top level only. Lifetimes and `?Sized` are not trait
+/// bounds and are dropped.
+fn blanket_impl_bound_paths(header: &str, param: &str) -> Vec<String> {
+    let Some(left) = header.rsplit_once(" for ").map(|(left, _)| left.trim()) else {
+        return Vec::new();
+    };
+    let rest = left.strip_prefix("impl").unwrap_or(left).trim_start();
+    let Some(rest) = rest.strip_prefix('<') else {
+        return Vec::new();
+    };
+    let mut depth = 0usize;
+    let mut params: Vec<String> = vec![String::new()];
+    for ch in rest.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' if depth == 0 => break,
+            '>' => depth -= 1,
+            ',' if depth == 0 => {
+                params.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(chunk) = params.last_mut() {
+            chunk.push(ch);
+        }
+    }
+    let Some(chunk) = params.iter().find(|chunk| {
+        chunk
+            .split(':')
+            .next()
+            .is_some_and(|name| name.trim() == param)
+    }) else {
+        return Vec::new();
+    };
+    let Some((_, bounds)) = chunk.split_once(':') else {
+        return Vec::new();
+    };
+    let mut out = vec![String::new()];
+    let mut depth = 0usize;
+    for ch in bounds.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            '+' if depth == 0 => {
+                out.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(last) = out.last_mut() {
+            last.push(ch);
+        }
+    }
+    out.into_iter()
+        .map(|bound| bound.split_whitespace().collect::<String>())
+        .filter(|bound| !bound.is_empty() && !bound.starts_with('\'') && !bound.starts_with('?'))
+        .collect()
+}
+
+/// Whether `name` denotes one trait across the whole index: exactly one
+/// module declares a `trait name`, and no impl names a differently spelled path
+/// to a trait with this last segment (`b::Render`, `Render<u16>`). Without that
+/// the bare name could be any of them at the use site (two `trait Render` in
+/// sibling modules of one file, or a trait from another crate), and nothing
+/// here reads the test's imports, so the identity is not established.
+fn bare_trait_identity_unique<'f>(
+    name: &str,
+    functions: impl Iterator<Item = &'f FunctionSummary>,
+) -> bool {
+    // A declared trait method's id is its file and module path plus its name,
+    // so the id without its last segment names the declaring module.
+    let mut declaring_modules: BTreeSet<&str> = BTreeSet::new();
+    for function in functions {
+        if let FunctionContainer::Trait { trait_name } = &function.item.container
+            && trait_name == name
+        {
+            let module = function
+                .id
+                .0
+                .rsplit_once("::")
+                .map_or(function.id.0.as_str(), |(module, _)| module);
+            declaring_modules.insert(module);
+        }
+        if let Some(path) = blanket_impl_header(function)
+            .as_deref()
+            .and_then(header_trait_path)
+        {
+            let last = path
+                .split('<')
+                .next()
+                .unwrap_or(&path)
+                .rsplit("::")
+                .next()
+                .unwrap_or(&path)
+                .trim();
+            if last == name && path != name {
+                return false;
+            }
+        }
+    }
+    declaring_modules.len() == 1
+}
+
+/// Collapse whitespace in an impl header so `impl ToText\n    for f64` reads
+/// like `impl ToText for f64` to the header parsers below.
+fn normalize_impl_header_text(header: &str) -> String {
+    header.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `header` (text after the `impl` keyword) names a trait impl.
+fn impl_header_names_trait(header: &str) -> bool {
+    normalize_impl_header_text(header)
+        .split_whitespace()
+        .any(|word| word == "for")
+}
+
+fn impl_substring_has_word_boundaries(masked: &str, at: usize, after_impl: usize) -> bool {
+    let left_ok = at == 0
+        || masked[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+    let right_ok = after_impl >= masked.len()
+        || masked[after_impl..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+    left_ok && right_ok
+}
+
+/// Headers of trait `impl` blocks in `masked` source (`impl Trait for Type`).
+fn trait_impl_headers_in_source(masked: &str) -> Vec<String> {
+    let mut headers = Vec::new();
+    let mut search = 0usize;
+    while search < masked.len() {
+        let Some(relative) = masked[search..].find("impl") else {
+            break;
+        };
+        let at = search + relative;
+        let after_impl = at + 4;
+        if !impl_substring_has_word_boundaries(masked, at, after_impl) {
+            search = after_impl;
+            continue;
+        }
+        let rest = &masked[after_impl..];
+        let mut depth = 0usize;
+        let mut header_end = None;
+        for (index, ch) in rest.char_indices() {
+            match ch {
+                '<' => depth = depth.saturating_add(1),
+                '>' => depth = depth.saturating_sub(1),
+                '{' | ';' if depth == 0 => {
+                    header_end = Some(index);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = header_end else {
+            search = after_impl;
+            continue;
+        };
+        let header = rest[..end].trim();
+        if impl_header_names_trait(header) {
+            let normalized = normalize_impl_header_text(header);
+            headers.push(format!("impl {normalized}"));
+        }
+        search = after_impl + end + 1;
+    }
+    headers
+}
+
+/// Whether any indexed file spells a concrete (non-blanket) `impl entry_trait for ..`.
+fn concrete_entry_trait_impl_in_index(index: &RustIndex, entry_trait: &str) -> bool {
+    index.files().values().any(|file_facts| {
+        let masked = crate::analysis::extract::mask_comments_and_strings(&file_facts.source);
+        trait_impl_headers_in_source(&masked)
+            .into_iter()
+            .any(|header| {
+                header_trait_path(&header)
+                    .as_deref()
+                    .and_then(bare_trait_name)
+                    .is_some_and(|name| name == entry_trait)
+                    && blanket_impl_type_param(&header).is_none()
+            })
+    })
+}
+
+/// Whether the blanket impl `entry` provably dispatches to `owner`'s impl:
+/// the bound on the blanket's type parameter is the owner's trait written the
+/// same bare way (so a module-qualified bound, a different type argument, or a
+/// second trait of that name all refuse), both traits are unique in the
+/// index, and no unrelated function shares the entry method's name, because the
+/// test's call is matched by spelling and could be that function. Fail-closed:
+/// anything not established is `false`.
+fn blanket_trait_binding_established<'f>(
+    entry: &FunctionSummary,
+    owner: &FunctionSummary,
+    functions: impl Iterator<Item = &'f FunctionSummary> + Clone,
+    index: &RustIndex,
+) -> bool {
+    let (Some(entry_header), Some(owner_header)) =
+        (blanket_impl_header(entry), blanket_impl_header(owner))
+    else {
+        return false;
+    };
+    let Some(param) = blanket_impl_type_param(&entry_header) else {
+        return false;
+    };
+    let (Some(entry_path), Some(owner_path)) = (
+        header_trait_path(&entry_header),
+        header_trait_path(&owner_header),
+    ) else {
+        return false;
+    };
+    let (Some(entry_trait), Some(owner_trait)) =
+        (bare_trait_name(&entry_path), bare_trait_name(&owner_path))
+    else {
+        return false;
+    };
+    if !blanket_impl_bound_paths(&entry_header, &param)
+        .iter()
+        .any(|bound| bound == owner_trait)
+    {
+        return false;
+    }
+    if !bare_trait_identity_unique(owner_trait, functions.clone())
+        || !bare_trait_identity_unique(entry_trait, functions.clone())
+    {
+        return false;
+    }
+    // A bare name resolves through the module it is written in: an import
+    // there (`use external::Render;`) would name another crate's trait. A
+    // module cannot both declare `trait Render` and import another `Render`,
+    // so the bound and the owner's trait are established only when the owner
+    // impl, the blanket entry and that declaration share one module.
+    let (Some(entry_module), Some(owner_module)) = (
+        impl_method_module(&entry.id.0),
+        impl_method_module(&owner.id.0),
+    ) else {
+        return false;
+    };
+    if entry_module != owner_module
+        || !trait_declared_in_module(owner_trait, owner_module, functions.clone())
+    {
+        return false;
+    }
+    // A concrete `impl ToText for f64 {}` that inherits a trait default emits
+    // no function fact, so the rival scan below would miss it (#19033).
+    if concrete_entry_trait_impl_in_index(index, entry_trait) {
+        return false;
+    }
+    // Any other function with the entry method's name may be what the test's
+    // call runs: Rust picks a concrete `impl ToText for f64` over the blanket,
+    // and an unrelated trait's method matches the same spelling. Only the
+    // entry trait's own declaration is not a rival.
+    functions.into_iter().all(|other| {
+        if other.name != entry.name || other.id == entry.id {
+            return true;
+        }
+        matches!(
+            &other.item.container,
+            FunctionContainer::Trait { trait_name } if trait_name == entry_trait
+        )
+    })
+}
+
+/// The file-and-module prefix of an impl method's symbol id
+/// (`src/lib.rs::a::impl Render for f64::render` → `src/lib.rs::a`).
+fn impl_method_module(owner_id: &str) -> Option<&str> {
+    owner_id.split_once("::impl ").map(|(module, _)| module)
+}
+
+/// Whether a method of `trait name` is declared directly in `module` (the id
+/// prefix [`impl_method_module`] returns for impls in that module).
+fn trait_declared_in_module<'f>(
+    name: &str,
+    module: &str,
+    functions: impl Iterator<Item = &'f FunctionSummary>,
+) -> bool {
+    functions.into_iter().any(|function| {
+        matches!(
+            &function.item.container,
+            FunctionContainer::Trait { trait_name } if trait_name == name
+        ) && function
+            .id
+            .0
+            .rsplit_once("::")
+            .is_some_and(|(declaring, _)| declaring == module)
+    })
+}
+
+fn blanket_impl_entry_reaches_owner<'f>(
+    entry: &FunctionSummary,
+    owner: &FunctionSummary,
+    functions: impl Iterator<Item = &'f FunctionSummary> + Clone,
+    index: &RustIndex,
+) -> bool {
+    // The cheap structural rejection runs first: masking every function body
+    // before the header check made the scan O(tests x functions x body size)
+    // (#13041 review).
+    blanket_impl_header(entry).is_some_and(|header| blanket_impl_type_param(&header).is_some())
+        && blanket_impl_body_calls_self_method(entry, owner.name.as_str())
+        && blanket_trait_binding_established(entry, owner, functions, index)
+}
+
+/// For every method name that a blanket trait impl entry calls on `self`, the
+/// sorted, deduplicated names of those entries, built in one pass over the
+/// functions. Used only as a conservative related-test candidate prefilter:
+/// an owner absent from the map has no blanket entry that could reach it.
+/// The map is cached on the index, so a run with many withheld findings pays
+/// for the scan once and reads borrow it (#13041 review).
+pub(in crate::analysis) fn blanket_proxy_call_names_by_owner(
+    index: &RustIndex,
+) -> &BTreeMap<String, Vec<String>> {
+    index
+        .blanket_proxy_call_names
+        .get_or_init(|| build_blanket_proxy_call_names(index))
+}
+
+fn build_blanket_proxy_call_names(index: &RustIndex) -> BTreeMap<String, Vec<String>> {
+    let mut by_owner: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for entry in index.functions() {
+        let Some(header) = blanket_impl_header(entry) else {
+            continue;
+        };
+        if blanket_impl_type_param(&header).is_none() {
+            continue;
+        }
+        for call in calls_of(entry) {
+            // Read the whole masked body, the same receiver check the reach
+            // predicate uses: a call fact's text is only its source line, so a
+            // `self` receiver split across lines would be missed here and the
+            // prefilter would drop a relation the full scan accepts
+            // (#13041 review).
+            if blanket_impl_body_calls_self_method(entry, &call.name) {
+                by_owner
+                    .entry(call.name.clone())
+                    .or_default()
+                    .insert(entry.name.clone());
+            }
+        }
+    }
+    by_owner
+        .into_iter()
+        .map(|(owner, names)| (owner, names.into_iter().collect()))
+        .collect()
+}
+
+/// #6732: the test calls a blanket trait impl method on a receiver that resolves
+/// to the owner's concrete `Self`, and that impl's body calls the owner on `self`
+/// through the bound trait (one hop; generic free helpers stay out).
+pub(in crate::analysis) fn test_reaches_trait_owner_through_blanket_impl(
+    test: &TestFact,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    if super::related_tests::impl_trait_name(&owner.id.0).is_none() {
+        return false;
+    }
+    // A specialized self type (`impl Render for Site<u8>`) compacts to `Site`,
+    // so a `Site<u16>` receiver would match the `Site<u8>` owner. Only a plain
+    // named self type has a compact identity that is also the complete one
+    // (#13041 review).
+    if super::related_tests::impl_self_type_is_specialized(&owner.id.0) {
+        return false;
+    }
+    let Some(owner_impl_type) = super::related_tests::impl_self_type_name(&owner.id.0) else {
+        return false;
+    };
+    if super::related_tests::owner_impl_identity_shadowed(test, owner, index) {
+        return false;
+    }
+    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
+    index.functions().iter().any(|entry| {
+        entry.id != owner.id
+            && blanket_impl_entry_reaches_owner(entry, owner, index.functions().iter(), index)
+            && {
+                // The entry's own trait is the dispatch trait of the test's
+                // call, so a qualified `ToText::to_text(&-0.0f64)` or
+                // `<f64 as ToText>::to_text(..)` resolves (#13041 review).
+                let entry_trait = blanket_impl_header(entry)
+                    .as_deref()
+                    .and_then(header_trait_path)
+                    .and_then(|path| bare_trait_name(&path).map(str::to_string));
+                entry_trait.is_some_and(|entry_trait| {
+                    // Execution and receiver are decided at the same call
+                    // site: an executable site that resolves to another type
+                    // must not combine with a discarded site that resolves to
+                    // the owner (#13041 review).
+                    super::related_tests::method_call_sites(&masked, entry.name.as_str()).any(|at| {
+                        !call_site_in_nested_item(&masked, at)
+                            && !super::related_tests::call_site_in_let_closure(&masked, at)
+                            && !super::related_tests::call_site_in_dropped_future(&masked, at)
+                            && !super::related_tests::call_site_in_discarded_macro(&masked, at)
+                            && super::related_tests::method_call_site_resolves_to_impl_type_and_trait_in(
+                                test,
+                                &masked,
+                                at,
+                                entry.name.as_str(),
+                                &owner_impl_type,
+                                &entry_trait,
+                            )
+                    })
+                })
+            }
+    })
+}
+
 fn calls_of(f: &FunctionSummary) -> impl Iterator<Item = &CallFact> {
     calls_after_definition(&f.name, &f.calls)
 }
@@ -4293,8 +5897,16 @@ fn only_declares(line: &str, name: &str) -> bool {
 /// Returns true when the callee name looks like a macro invocation - i.e. it
 /// contains `!`. Lexical call extraction in ripr may or may not retain the
 /// bang; we check containment to fail closed.
-fn is_macro_call(name: &str) -> bool {
+pub(super) fn is_macro_call(name: &str) -> bool {
     name.contains('!')
+}
+
+/// Whether `call` is the test function's own `fn` line indexed as a call.
+pub(super) fn test_call_is_own_fn_declaration(test: &TestFact, call: &CallFact) -> bool {
+    let name = call.name.as_str();
+    name == test.name
+        && contains_identifier(&call.text, "fn")
+        && call.text.contains(&format!("fn {name}"))
 }
 
 /// The `static_limit_kind` a transitive witness names (RIPR-SPEC-0118): an

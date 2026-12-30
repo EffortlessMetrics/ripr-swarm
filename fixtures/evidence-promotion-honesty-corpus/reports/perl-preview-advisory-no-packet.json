@@ -34,7 +34,9 @@
         "agent_packet_ready": false,
         "gate_candidate": false,
         "badge_candidate": false,
+        "baseline_candidate": false,
         "ripr_zero_candidate": false,
+        "ripr_plus_candidate": false,
         "packet_id": "perl-preview:gap:perl:lib/Pricing.pm:Pricing::discount:return_value:exact_return_assertion:return_value",
         "canonical_gap_id": "gap:perl:lib/Pricing.pm:Pricing::discount:return_value:exact_return_assertion:return_value",
         "gap_state": "actionable",
@@ -78,7 +80,84 @@
         "limits": [
           "Perl preview cards are advisory only.",
           "repair_packet_ready stays false until the shared validator path owns public packets."
-        ]
+        ],
+        "gap_record": {
+          "gap_id": "gap:pr:gap:perl:lib/Pricing.pm:Pricing::discount:return_value:exact_return_assertion:return_value",
+          "canonical_gap_id": "gap:perl:lib/Pricing.pm:Pricing::discount:return_value:exact_return_assertion:return_value",
+          "kind": "MissingValueAssertion",
+          "language": "perl",
+          "language_status": "preview",
+          "scope": "pr_local",
+          "evidence_class": "return_value",
+          "gap_state": "actionable",
+          "policy_state": "not_policy_targeted",
+          "repairability": "repairable",
+          "repair_route": {
+            "route_kind": "AddExactReturnAssertion",
+            "target_file": "t/pricing.t",
+            "target_line": 12,
+            "related_test": "discount_smoke",
+            "assertion_shape": "is($price, 90, 'applies threshold discount')",
+            "missing_discriminator": "$amount == $threshold",
+            "changed_behavior": "perl:lib/Pricing.pm::Pricing::discount",
+            "stop_conditions": [
+              "producer packet is partial",
+              "relation confidence drops below direct_owner_call"
+            ]
+          },
+          "static_limit_kind": "perl_preview",
+          "static_limit_detail": "Perl preview cards are advisory Markdown planning evidence only.",
+          "static_limits": [
+            {
+              "kind": "perl_preview_limit",
+              "detail": "Perl preview cards are advisory only."
+            },
+            {
+              "kind": "perl_preview_limit",
+              "detail": "repair_packet_ready stays false until the shared validator path owns public packets."
+            }
+          ],
+          "anchor": {
+            "file": "lib/Pricing.pm",
+            "line": 42,
+            "owner": "perl:lib/Pricing.pm::Pricing::discount",
+            "dedupe_fingerprint": "gap:perl:lib/Pricing.pm:Pricing::discount:return_value:exact_return_assertion:return_value"
+          },
+          "evidence_ids": [
+            "perl:preview:discount-threshold",
+            "gap:perl:lib/Pricing.pm:Pricing::discount:return_value:exact_return_assertion:return_value"
+          ],
+          "projection_eligibility": {
+            "markdown_advisory": {
+              "eligible": true,
+              "reason": "Perl preview cards may appear in gap-ledger Markdown planning only."
+            },
+            "agent_packet": {
+              "eligible": false,
+              "reason": "Perl preview cards are not public agent packets."
+            },
+            "pr_comment": {
+              "eligible": false,
+              "reason": "Perl preview cards are not PR comment routes yet."
+            },
+            "gate_candidate": {
+              "eligible": false,
+              "reason": "Preview Perl evidence has no gate authority."
+            },
+            "ripr_zero_count": {
+              "eligible": false,
+              "reason": "Preview Perl evidence does not contribute to RIPR Zero."
+            },
+            "ripr_plus_count": {
+              "eligible": false,
+              "reason": "Preview Perl evidence does not contribute to calibrated RIPR 0 or ripr+ badge gap counts."
+            }
+          },
+          "verification_commands": [
+            "prove t/pricing.t"
+          ],
+          "authority_boundary": "preview_advisory_only"
+        }
       }
     }
   ]

@@ -10,9 +10,12 @@
   "ideal_verdict": "gap",
   "observed_verdict": "gap",
   "followed_retarget": false,
-  "changed_since_labeling": false,
+  "changed_since_labeling": true,
   "observed_classifications": [
-    "weakly_exposed"
+    "reachable_unrevealed"
+  ],
+  "stop_reasons": [
+    "async_boundary_opaque"
   ],
   "outcome": "ideal",
   "contradictions": [],

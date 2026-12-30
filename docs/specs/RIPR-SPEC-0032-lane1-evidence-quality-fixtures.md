@@ -96,9 +96,9 @@ calibrated.
 
 ## Test Mapping
 
-- `xtask::tests::lane1_evidence_quality_failure_corpus_is_valid` validates the
+- `xtask/src/tests.rs::lane1_evidence_quality_failure_corpus_is_valid` validates the
   checked-in corpus.
-- `xtask::tests::lane1_evidence_quality_failure_guard_reports_contract_drift`
+- `xtask/src/tests.rs::lane1_evidence_quality_failure_guard_reports_contract_drift`
   pins required fields, case kinds, audit signals, positive and negative case
   coverage, and case-specific invariants.
 - `cargo xtask check-fixture-contracts` runs the validator with the normal
@@ -110,7 +110,7 @@ calibrated.
   contains the audit-derived fixture cases.
 - `fixtures/boundary_gap/expected/evidence-quality-failures/README.md`
   explains the corpus boundary.
-- `xtask/src/main.rs` validates the corpus through
+- `xtask/src/fixture_contracts/general_validators.rs` validates the corpus through
   `check-fixture-contracts`.
 
 ## Non-Goals

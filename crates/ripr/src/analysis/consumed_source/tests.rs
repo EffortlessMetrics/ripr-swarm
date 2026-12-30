@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::consumed_source"))]
 use super::*;
 
 /// #11444: a refusal names the changed file with `/` separators on every
@@ -247,4 +248,42 @@ fn agreement_refuses_moved_missing_unobserved_and_empty_observations() -> Result
         "a conflicting findings observation",
     )?;
     Ok(())
+}
+
+/// A file read only for its gates is an input the findings rest on: drift,
+/// a deleted parent directory and agreement all see it. It is not an analyzed
+/// source, so it has no digest to open a document on (#15037).
+#[test]
+fn a_gate_read_is_an_input_but_not_an_analyzed_source() {
+    let lib = Path::new("src/lib.rs");
+    let gate = Path::new("src/nested/gate.rs");
+    let bytes: &[u8] = b"#[cfg(test)]\npub use crate::fake::stub as ready;\n";
+    let mut findings = carrier(&[("src/lib.rs", Some(b"mod nested;\n"))]);
+    findings.record_gate_read(gate, Some(bytes));
+    assert_eq!(findings.digest(gate), None);
+    assert!(findings.digest(lib).is_some());
+    assert!(findings.is_captured_input(gate) && findings.is_captured_input(lib));
+    assert!(findings.any_captured_below(Path::new("src/nested")));
+    let mut absorbed = ConsumedRustSources::default();
+    absorbed.absorb(findings.clone());
+    for sources in [&findings, &absorbed] {
+        assert_eq!(sources.first_drift([gate], |_| Some(bytes.to_vec())), None);
+        assert_eq!(
+            sources.first_drift([gate], |_| Some(b"edited".to_vec())),
+            Some(CustodyRefusal::Drifted(gate.to_path_buf()))
+        );
+    }
+    let inventory = |gate_bytes| {
+        carrier(&[
+            ("src/lib.rs", Some(b"mod nested;\n")),
+            ("src/nested/gate.rs", gate_bytes),
+        ])
+    };
+    let agreement =
+        |inventory| ConsumedRustSources::establish_agreement(&findings, &inventory).err();
+    assert_eq!(agreement(inventory(Some(bytes))), None);
+    assert_eq!(
+        agreement(inventory(Some(b"edited"))),
+        Some(CustodyRefusal::Moved(gate.to_path_buf()))
+    );
 }

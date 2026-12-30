@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::facade_reach"))]
 use super::*;
 
 fn path(names: &[&str]) -> Vec<String> {

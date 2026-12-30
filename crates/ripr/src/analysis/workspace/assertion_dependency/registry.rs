@@ -1,9 +1,10 @@
 //! Resolved registry-edge receipts for audited external semantics.
 
 use super::{
-    MetadataProbeFailure, SOURCE, digest, metadata_probe_result, parse, read_optional, snapshot,
+    MetadataProbeFailure, SOURCE, digest, metadata_probe_answer, parse, platform_metadata_probe,
+    read_optional, snapshot, workspace_metadata_probe,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// serde_json releases whose `json!` expansion is audited for the closed
@@ -17,6 +18,10 @@ const AUDITED_JSON_RELEASES: &[(&str, &str)] = &[
     (
         "1.0.154",
         "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6",
+    ),
+    (
+        "1.0.157",
+        "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
     ),
 ];
 
@@ -37,6 +42,9 @@ pub(crate) struct RegistryIdentity {
     /// question hundreds of syscalls (#14116).
     canonical_manifest_paths: Vec<Option<PathBuf>>,
     proptest_target_configs: BTreeMap<PathBuf, String>,
+    /// Workspace manifests whose edge to the crate the lockfile proves, when
+    /// Cargo had no resolved graph to offer. `None` reads the graph.
+    lock_edges: Option<BTreeSet<PathBuf>>,
     pub(crate) validation_digest: String,
 }
 
@@ -86,18 +94,26 @@ fn locked_packages(root: &Path, name: &str) -> Option<Vec<toml::Value>> {
 /// RIPR-SPEC-0369: whether the lockfile locks `name` exactly once, from the
 /// crates.io registry, at one of the `audited` versions. An unlocked, repeated,
 /// path, git, other-registry or unaudited-version package is not audited.
+#[cfg(test)]
 pub(crate) fn locked_at_audited_version(root: &Path, name: &str, audited: &[&str]) -> bool {
-    let Some(packages) = locked_packages(root, name) else {
-        return false;
-    };
+    locked_audited_version(root, name, audited).is_some()
+}
+
+/// The audited version [`locked_at_audited_version`] admits, so a caller can
+/// also judge it against the manifest requirements (#16334).
+pub(crate) fn locked_audited_version(root: &Path, name: &str, audited: &[&str]) -> Option<String> {
+    let packages = locked_packages(root, name)?;
     let [package] = packages.as_slice() else {
-        return false;
+        return None;
     };
-    package.get("source").and_then(toml::Value::as_str) == Some(SOURCE)
-        && package
-            .get("version")
-            .and_then(toml::Value::as_str)
-            .is_some_and(|version| audited.contains(&version))
+    if package.get("source").and_then(toml::Value::as_str) != Some(SOURCE) {
+        return None;
+    }
+    package
+        .get("version")
+        .and_then(toml::Value::as_str)
+        .filter(|version| audited.contains(version))
+        .map(str::to_string)
 }
 
 /// The function macro, Just strategy and assertion failure path audited in
@@ -154,6 +170,7 @@ pub(crate) fn eligible_bolero_root(root: &Path) -> bool {
         && package.get("checksum").and_then(toml::Value::as_str) == Some(BOLERO_CHECKSUM)
 }
 
+#[cfg(test)]
 pub(crate) fn verified_bolero_identity(root: &Path) -> Option<RegistryIdentity> {
     verified_bolero_identity_result(root).ok().flatten()
 }
@@ -529,6 +546,10 @@ impl RegistryIdentity {
             && self.admits_file(root, file)
     }
 
+    pub(crate) fn snapshot_matches(&self, root: &Path) -> bool {
+        snapshot(root).as_ref() == Some(&self.input_snapshot)
+    }
+
     pub(crate) fn admits_file(&self, root: &Path, file: &Path) -> bool {
         let file = root.join(file);
         let Some(owner_manifest) = file
@@ -604,6 +625,9 @@ impl RegistryIdentity {
             .collect();
         if contexts.len() != deps.len() {
             return false;
+        }
+        if let Some(settled) = &self.lock_edges {
+            return settled.contains(manifest);
         }
         let Some(nodes) = self
             .metadata
@@ -865,6 +889,84 @@ fn decode_registry_metadata(bytes: &[u8]) -> Result<serde_json::Value, MetadataP
     serde_json::from_slice(bytes).map_err(|_error| MetadataProbeFailure::InvalidJson)
 }
 
+/// Workspace manifests whose own lockfile entry names `crate_name`, from
+/// `--no-deps` metadata and the lockfile alone. Offline Cargo refuses the
+/// resolved graph while any locked package is missing from disk, as in a fresh
+/// clone or a CI job that only runs ripr.
+///
+/// The caller has established one locked `crate_name` at an audited version,
+/// source and checksum, and refused every patch, replacement and alternate
+/// source. A lock Cargo would have to change proves nothing about the version
+/// it would then pick, so every member's declarations must already be locked:
+/// each by name, and each crates.io requirement by a locked version it admits.
+fn lock_proven_edges(
+    metadata: &serde_json::Value,
+    lock: &toml::Value,
+    crate_name: &str,
+) -> Option<BTreeSet<PathBuf>> {
+    let text = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    let locked = lock.get("package")?.as_array()?;
+    let field = |package: &toml::Value, key: &str| {
+        package
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .map(str::to_string)
+    };
+    let mut settled = BTreeSet::new();
+    for package in metadata.get("packages")?.as_array()? {
+        let (name, version) = (text(package, "name")?, text(package, "version")?);
+        let mut entries = locked.iter().filter(|entry| {
+            field(entry, "name").as_ref() == Some(&name)
+                && field(entry, "version").as_ref() == Some(&version)
+                && entry.get("source").is_none()
+        });
+        let entry = entries.next()?;
+        if entries.next().is_some() {
+            return None;
+        }
+        // `name`, `name version` or `name version (source)`.
+        let edges: BTreeSet<&str> = entry
+            .get("dependencies")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|edge| edge.as_str()?.split_whitespace().next())
+            .collect();
+        for dependency in package.get("dependencies")?.as_array()? {
+            let wanted = text(dependency, "name")?;
+            if !edges.contains(wanted.as_str()) {
+                return None;
+            }
+            if text(dependency, "source").as_deref() != Some(SOURCE) {
+                continue;
+            }
+            let requirement = semver::VersionReq::parse(&text(dependency, "req")?).ok()?;
+            if !locked.iter().any(|entry| {
+                field(entry, "name").as_ref() == Some(&wanted)
+                    && field(entry, "source").as_deref() == Some(SOURCE)
+                    && field(entry, "version")
+                        .and_then(|version| semver::Version::parse(&version).ok())
+                        .is_some_and(|version| requirement.matches(&version))
+            }) {
+                return None;
+            }
+        }
+        if edges.contains(crate_name) {
+            settled.insert(
+                Path::new(&text(package, "manifest_path")?)
+                    .canonicalize()
+                    .ok()?,
+            );
+        }
+    }
+    Some(settled)
+}
+
 fn verified_registry_identity_result(
     root: &Path,
     crate_name: &'static str,
@@ -886,11 +988,27 @@ fn verified_registry_identity_result(
     let Some(before) = snapshot(&root) else {
         return Ok(None);
     };
-    let bytes = metadata_probe_result(&root)?;
+    // `json!` needs the edge alone, which the lockfile can prove when Cargo
+    // has no graph. The other providers read resolved features and targets.
+    let mut from_lock = false;
+    let mut platform = None;
+    let bytes = if crate_name == "serde_json" {
+        match platform_metadata_probe(&root, None) {
+            Err(MetadataProbeFailure::UnsuccessfulExit(Some(_))) => {
+                from_lock = true;
+                workspace_metadata_probe(&root)?
+            }
+            settled => settled?,
+        }
+    } else {
+        let answer = metadata_probe_answer(&root)?;
+        platform = answer.platform;
+        answer.bytes
+    };
     let metadata = decode_registry_metadata(&bytes)?;
     // All existing identity checks still refuse admission. A refused provider
     // must not be redescribed as a missing dependency or failed Cargo process.
-    let Some((package_id, manifest_digests)) = (|| {
+    let Some((package_id, manifest_digests, lock_edges)) = (|| {
         let workspace = Path::new(metadata.get("workspace_root")?.as_str()?)
             .canonicalize()
             .ok()?;
@@ -912,6 +1030,15 @@ fn verified_registry_identity_result(
         {
             return None;
         }
+        if from_lock {
+            let edges = lock_proven_edges(&metadata, &lock, crate_name)?;
+            let package_id = format!("{SOURCE}#{crate_name}@{version}");
+            return Some((
+                package_id,
+                json_manifest_digests(&metadata, &root)?,
+                Some(edges),
+            ));
+        }
         let packages = metadata.get("packages")?.as_array()?;
         let found: Vec<_> = packages
             .iter()
@@ -927,13 +1054,19 @@ fn verified_registry_identity_result(
         }
         let package_id = package.get("id")?.as_str()?.to_string();
         let manifest_digests = json_manifest_digests(&metadata, &root)?;
-        Some((package_id, manifest_digests))
+        Some((package_id, manifest_digests, None))
     })() else {
         return Ok(None);
     };
     // Preserve the existing confirming probe. This is not an added diagnostic
     // retry: either original probe may supply the observed operational failure.
-    let confirmed_bytes = metadata_probe_result(&root)?;
+    // It repeats the question that was answered, so one passing refusal cannot
+    // make a full graph and a host-only graph disagree.
+    let confirmed_bytes = if from_lock {
+        workspace_metadata_probe(&root)?
+    } else {
+        platform_metadata_probe(&root, platform.as_deref())?
+    };
     Ok((|| {
         if bytes != confirmed_bytes || manifest_digests != json_manifest_digests(&metadata, &root)?
         {
@@ -952,6 +1085,7 @@ fn verified_registry_identity_result(
             package_id,
             manifest_digests: manifest_digests.clone(),
             proptest_target_configs: BTreeMap::new(),
+            lock_edges: lock_edges.clone(),
             validation_digest: digest(
                 &serde_json::to_vec(&(
                     after,
@@ -969,3 +1103,6 @@ fn verified_registry_identity_result(
 
 #[cfg(test)]
 mod metadata_diagnostic_tests;
+
+#[cfg(test)]
+mod lock_proof_tests;

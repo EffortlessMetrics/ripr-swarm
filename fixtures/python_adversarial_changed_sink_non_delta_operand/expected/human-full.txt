@@ -39,17 +39,17 @@ Static exposure
 
 Evidence
   - reach no: 0 related Python test(s) found for owner `balance`
-  - infection unknown: Static limit `decorator_indirection` prevents a safe Python infection claim
-  - propagation unknown: Static limit `decorator_indirection` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python propagation claim
   - observation no: Strongest extracted Python oracle kind: `unknown` (rank 0)
-  - discriminator no: Static limit `decorator_indirection` prevents a safe Python discriminator claim
+  - discriminator no: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python discriminator claim
   - owner: Account.balance
   - owner_kind: method
   - owner_decorators: property
   - static_limit decorator_indirection: `property`
 
 Weakness
-  - Static limit `decorator_indirection`: owner `Account.balance` is decorated with `property`; syntax-first preview evidence does not resolve decorator-modified call behavior
+  - Analysis limit (a decorator or framework wrapper in between): owner `Account.balance` is decorated with `property`; syntax-first preview evidence does not resolve decorator-modified call behavior
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)

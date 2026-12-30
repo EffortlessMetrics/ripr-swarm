@@ -295,6 +295,11 @@ test("live journey installs the real ripr payload through the isolated registry"
   assert.equal(row.executed_payload_hash, `sha256:${require("node:crypto").createHash("sha256").update(bytes).digest("hex")}`);
   assert.ok(row.subject_count >= 18, `expected the full journey, got ${row.subject_count} checks`);
   assert.equal(receipt.cleanup.status, "passed");
+  if (POSIX) {
+    const saved = log.checks.find((item) => item.name === "continuation_saved_stdin_foreign_cwd_offline");
+    assert.ok(saved && saved.detail.bytes > 0);
+    assert.equal(saved.detail.empty_stdin_status, 2);
+  }
   const checkNames = log.checks.map((item) => item.name);
   for (const required of ["typescript_check_nonzero_subject", "continuation_new_process_foreign_cwd_offline",
     "control_missing_optional_package", "control_wrong_native_version", "control_foreign_target_native",
@@ -333,6 +338,23 @@ test("continuation commands split exactly as ripr quotes them on both hosts", ()
   assert.deepEqual(splitCommand('ripr x "say ""hi"""'), ["ripr", "x", 'say "hi"']);
   assert.throws(() => splitCommand("ripr x \"$(printf a)\""), /shell expansion/);
   assert.throws(() => splitCommand("ripr x 'open"), /unterminated/);
+});
+
+test("a same-file explanation must identify exactly the requested finding", () => {
+  const journey = Object.create(Journey.prototype);
+  const finding = { id: "probe:line2", continuation: "ripr explain --worktree probe:line2" };
+  let stdout;
+  journey.npmRun = () => ({ status: 0, stdout });
+  journey.requireDecoyIdle = () => {};
+  stdout = "src/pricing.ts:7\n  id: probe:line7\n";
+  assert.ok(stdout.includes("pricing.ts")); // The former output check passed this wrong finding.
+  assert.throws(() => journey.replayFinding(finding), /expected one id: probe:line2 line/);
+  stdout = "src/pricing.ts:2\r\n  id: probe:line2\r\n";
+  assert.doesNotThrow(() => journey.replayFinding(finding));
+  for (const extra of ["  id: probe:line2\n", "  id: probe:line7\n"]) {
+    stdout = "src/pricing.ts:2\n  id: probe:line2\n" + extra;
+    assert.throws(() => journey.replayFinding(finding), /expected one id: probe:line2 line/);
+  }
 });
 
 test("the consumer PATH keeps git but not a toolchain that shares its directory", (t) => {
@@ -425,6 +447,50 @@ test("a Windows step timeout fails cleanup closed because descendant teardown is
   assert.equal(quick.cleanup(), "passed");
 });
 
+function pricingReport(id, scope) {
+  return JSON.stringify({
+    summary: { changed_files_by_language: [{ language: "typescript", files: 1 }] },
+    findings: [{ id, classification: "weakly_exposed", probe: { file: "src/pricing.ts" } }],
+    finding_routes: [{ finding_id: id, explain_command: `ripr explain ${scope} ${JSON.stringify(id)}` }],
+  });
+}
+
+test("the pricing fixture refuses a consistently substituted finding before explain", async (t) => {
+  if (!POSIX || !currentPlatform()) {
+    t.skip("substituted-executable control uses a POSIX shell payload");
+    return;
+  }
+  // Every surface agrees about the substitute, including the empty-stdin refusal.
+  const script = [
+    "#!/bin/sh",
+    'case "$1" in',
+    `  --version) echo 'ripr ${VERSION} (impostor)' ;;`,
+    '  check) case "$*" in',
+    `    "check --format json") printf '%s\\n' '${pricingReport("   ", "--worktree")}' ;;`,
+    `    "check --format json --diff -") cat >/dev/null; printf '%s\\n' '${pricingReport("not-a-finding", "--diff -")}' ;;`,
+    '    *) exit 2 ;; esac ;;',
+    '  explain) id="$3"',
+    '    if [ "$2" = "--diff" ]; then',
+    '      id="$4"',
+    String.raw`      if [ -z "$(cat)" ]; then printf 'no finding matched "%s"\n' "$id" >&2; exit 2; fi`,
+    '    fi',
+    String.raw`    printf 'src/pricing.ts\n  id: %s\n' "$id" ;;`,
+    "esac",
+    "",
+  ].join("\n");
+  const { dir } = stageFamily("wrong-subject", Buffer.from(script));
+  const { code, receipt, log } = await runJourney(dir);
+  assert.equal(code, 1);
+  assert.equal(receipt.rows[0].status, "failed");
+  const failures = ["typescript_check_nonzero_subject", "continuation_saved_stdin_foreign_cwd_offline"];
+  assert.deepEqual(failedChecks(log), failures);
+  for (const name of failures) {
+    const check = log.checks.find((item) => item.name === name);
+    assert.match(check.detail, /probe:src_pricing\.ts:typescript_preview:e1a31a24/);
+  }
+  assert.ok(!log.commands.some((step) => step.label === "npm exec <emitted continuation>"));
+});
+
 test("journey fails closed when the emitted continuation is unusable", async (t) => {
   if (!POSIX || !currentPlatform()) {
     t.skip("continuation control uses a POSIX shell payload");
@@ -433,16 +499,15 @@ test("journey fails closed when the emitted continuation is unusable", async (t)
   // Behaves like ripr for --version and check, but prints a continuation
   // with a flag its own explain refuses. Replaying a reconstructed command
   // would hide that; replaying the emitted one must not.
-  const report = JSON.stringify({
-    summary: { changed_files_by_language: [{ language: "typescript", files: 1 }] },
-    findings: [{ id: "probe:x", classification: "weakly_exposed", probe: { file: "src/pricing.ts" } }],
-    finding_routes: [{ finding_id: "probe:x", explain_command: "ripr explain --invalid-option probe:x" }],
-  });
+  const report = (scope) => pricingReport("probe:src_pricing.ts:typescript_preview:e1a31a24", `--invalid-option ${scope}`);
   const script = [
     "#!/bin/sh",
     `case "$1" in`,
     `  --version) echo 'ripr ${VERSION} (impostor)' ;;`,
-    `  check) printf '%s\\n' '${report}' ;;`,
+    `  check) case "$*" in`,
+    `    "check --format json") printf '%s\\n' '${report("--worktree")}' ;;`,
+    `    "check --format json --diff -") cat >/dev/null; printf '%s\\n' '${report("--diff -")}' ;;`,
+    `    *) exit 2 ;; esac ;;`,
     `  explain) case "$2" in --invalid-option) echo 'unknown option' >&2; exit 2 ;; *) echo 'src/pricing.ts' ;; esac ;;`,
     "esac",
     "",
@@ -452,7 +517,11 @@ test("journey fails closed when the emitted continuation is unusable", async (t)
   assert.equal(code, 1);
   assert.equal(receipt.rows[0].status, "failed");
   const failures = failedChecks(log);
-  assert.deepEqual(failures, ["continuation_new_process_foreign_cwd_offline"], JSON.stringify(failures));
+  assert.deepEqual(failures, ["continuation_new_process_foreign_cwd_offline", "continuation_saved_stdin_foreign_cwd_offline"]);
+  for (const name of failures) {
+    const check = log.checks.find((item) => item.name === name);
+    assert.match(check.detail, /npm exec -- <emitted continuation> exited 2: unknown option/);
+  }
 });
 
 test("the entrypoint reports its code through ordinary teardown, not process.exit", () => {

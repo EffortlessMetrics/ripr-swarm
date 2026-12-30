@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test that reaches a changed function through a wrapper in another package now shows the `rust_integration_public_api_path_unresolved` limit instead of a missing assertion it may already have, also when the wrapper is in the root package or the test imports it by name. A changed comparison is still read across the packages, and a workspace member's `crate_name::wrapper(..)` call at the boundary input now earns the credit an imported call has (#20139).

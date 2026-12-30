@@ -91,6 +91,13 @@ pub struct Selection {
 /// No runnable selection was produced.
 #[derive(Debug, Eq, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(
+    all(test, not(unix)),
+    expect(
+        dead_code,
+        reason = "only the unix worktree inventory constructs the I/O variants"
+    )
+)]
 pub enum SelectionError {
     /// The selected absolute root or a required file could not be read safely.
     Unavailable,
@@ -274,6 +281,5 @@ fn usable_module<'a>(facts: &PackageFacts<'a>, path: &str) -> Option<&'a str> {
         .then_some(module.path)
 }
 
-pub(crate) fn is_project_file(name: &str) -> bool {
-    matches!(name, "go.mod" | "go.sum" | "go.work" | "go.work.sum")
-}
+#[cfg(test)]
+mod tests;

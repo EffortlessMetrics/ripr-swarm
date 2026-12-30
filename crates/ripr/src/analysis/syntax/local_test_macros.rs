@@ -23,10 +23,14 @@
 //!   invocation, which sits in the same scope or a nested one;
 //! - the invocation is at item position;
 //! - every arm up to the selected one has a matcher of comma-separated
-//!   `$name:fragment` metavariables only, and the selected arm is the first
-//!   whose metavariable count matches the invocation's top-level arguments
-//!   (an `ident`, `literal`, `block` or `tt` argument must also have that
-//!   shape);
+//!   `$name:fragment` metavariables only, each with an optional literal label
+//!   (`uri = $uri:literal`) and the whole with an optional trailing comma
+//!   (written, or `$(,)?`), a one-row matcher (below), or the
+//!   closure-callback shape
+//!   `$name:ident, [$input:expr,] |$param:ident| $body:block` (#6649);
+//!   the selected arm is the first whose metavariable count matches the
+//!   invocation's top-level arguments (an `ident`, `literal`, `block` or `tt`
+//!   argument must also have that shape);
 //! - the selected transcriber contains `#[test]`; its only repetition is
 //!   the table form below;
 //! - no `use` in the file imports the generator's name, and the expansion
@@ -39,7 +43,15 @@
 //! paired with a transcriber that is exactly one separator-free
 //! `$( body )*`. The invocation must split into rows with nothing left
 //! over; the body is emitted once per row. This is itoa's
-//! `test! { name(value, expected) ... }` table (#6925).
+//! `test! { name(value, expected) ... }` table (#6925). The repetition may be
+//! followed by one optional trailing separator, `$(,)?` or `$(;)?`, and the
+//! invocation may then end in that one token (#20304).
+//!
+//! A one-row matcher (#18064) is that row without the repetition, with at
+//! least one separator that is not a comma: heck's
+//! `($t:ident : $s1:expr => $s2:expr)`. The invocation must be exactly one
+//! row, the transcriber is the plain body, and the expansion must pass the
+//! arrow-row refusals (one assertion-only `#[test] fn`, no scope word).
 //!
 //! Each metavariable is replaced by its argument's source text (an `expr`
 //! argument of more than one element is wrapped in parentheses to keep its
@@ -54,6 +66,7 @@ use super::nesting::parse_clean_source_file;
 use super::owner_pin::{OwnerPinAssertions, owner_pin_assertions, supported_item_context};
 use super::ra::{LineIndex, summarize_file_with_parser};
 use crate::analysis::facts::TestFact;
+use argument_matcher::{ArgumentMatcher, argument_matcher};
 use std::path::Path;
 
 /// One invocation of a same-file test-generating macro, expanded to Rust
@@ -156,39 +169,25 @@ fn expand_local_test_macros_uncached(source: &str) -> Vec<ExpandedLocalTestMacro
             continue;
         };
         let range = call.syntax().text_range();
-        generated.push((
-            call,
-            ExpandedLocalTestMacro {
-                macro_name: name,
-                start_line: lines.line(range.start()),
-                end_line: lines.line_for_range_end(range.end()),
-                text,
-            },
-        ));
+        generated.push(ExpandedLocalTestMacro {
+            macro_name: name,
+            start_line: lines.line(range.start()),
+            end_line: lines.line_for_range_end(range.end()),
+            text,
+        });
     }
     // The isolated expansion never sees a sibling or module-level `fn` that
-    // shadows a glob-imported callee (#9967). Reuse the pass-through
-    // shadow helper in `fn_only` mode so an import or glob of the callee,
-    // a rebound `#[test]` attribute, or another item-position macro does
-    // not refuse a healthy generator.
-    let extra: Vec<String> = generated
-        .iter()
-        .map(|(_, expansion)| expansion.text.clone())
-        .collect();
-    let extra_refs: Vec<&str> = extra.iter().map(String::as_str).collect();
-    let identity_names = super::passthrough_item_macros::passthrough_identity_names(root.syntax());
-    for (call, expansion) in generated {
-        if super::passthrough_item_macros::shadowed_by_local_fn(
-            &call,
-            &identity_names,
-            &expansion.text,
-            false,
-            &extra_refs,
-            true,
-        ) {
-            continue;
+    // shadows a glob-imported callee (#9967).
+    if !generated.is_empty() {
+        let texts = generated
+            .iter()
+            .map(|expansion: &ExpandedLocalTestMacro| expansion.text.as_str());
+        if let Some(local) =
+            super::passthrough_item_macros::LocalFnBindings::read(root.syntax(), texts)
+        {
+            generated.retain(|expansion| !local.shadow(&expansion.text));
+            expanded.append(&mut generated);
         }
-        expanded.push(expansion);
     }
     expanded.sort_by_key(|expansion| (expansion.start_line, expansion.end_line));
     expanded
@@ -311,7 +310,8 @@ pub(super) fn inner_elements(tree: &SyntaxNode) -> Vec<NodeOrToken<SyntaxNode, S
 
 /// One invocation argument: its source text and the kinds of its
 /// top-level elements.
-struct Argument {
+#[derive(Clone)]
+pub(super) struct Argument {
     text: String,
     kinds: Vec<SyntaxKind>,
 }
@@ -327,7 +327,7 @@ impl Argument {
 
 /// Splits an invocation's token tree at top-level commas. A trailing comma
 /// is dropped; an empty argument between commas refuses.
-fn top_level_arguments(tree: &ast::TokenTree) -> Option<Vec<Argument>> {
+pub(super) fn top_level_arguments(tree: &ast::TokenTree) -> Option<Vec<Argument>> {
     let elements = inner_elements(tree.syntax());
     let mut arguments = Vec::new();
     let mut current: Vec<NodeOrToken<SyntaxNode, SyntaxToken>> = Vec::new();
@@ -367,15 +367,197 @@ fn argument(elements: &[NodeOrToken<SyntaxNode, SyntaxToken>]) -> Option<Argumen
     })
 }
 
-fn invocation_ends_with_comma(invocation: &ast::TokenTree) -> bool {
+pub(super) fn invocation_ends_with_comma(invocation: &ast::TokenTree) -> bool {
     inner_elements(invocation.syntax())
         .last()
         .is_some_and(|element| element.kind() == SyntaxKind::COMMA)
 }
 
+/// A matcher `$name:ident, [$input:expr,] |$param:ident| $body:block` for
+/// test generators that run asserts inside a closure the generated test
+/// always calls (#6649).
+struct ClosureCallbackMatcher {
+    variables: Vec<(String, String)>,
+    param: String,
+    body: String,
+}
+
+fn closure_callback_matcher(matcher: &SyntaxNode) -> Option<ClosureCallbackMatcher> {
+    let elements = inner_elements(matcher);
+    let mut index = 0;
+    let mut variables = Vec::new();
+    while index < elements.len() {
+        let dollar = elements.get(index)?;
+        if dollar.kind() != SyntaxKind::DOLLAR {
+            return None;
+        }
+        let name = elements.get(index + 1)?;
+        let colon = elements.get(index + 2)?;
+        let fragment = elements.get(index + 3)?;
+        if !is_identifier(name.kind())
+            || colon.kind() != SyntaxKind::COLON
+            || !is_identifier(fragment.kind())
+        {
+            return None;
+        }
+        let fragment = element_text(fragment);
+        if !matches!(fragment.as_str(), "ident" | "expr" | "block") {
+            return None;
+        }
+        variables.push((element_text(name), fragment));
+        index += 4;
+        if index >= elements.len() {
+            break;
+        }
+        // The binder splits the invocation at commas, so a callback without
+        // the comma before its `|` is outside the shape and refuses.
+        if elements.get(index)?.kind() != SyntaxKind::COMMA {
+            return None;
+        }
+        index += 1;
+        if index >= elements.len() {
+            return None;
+        }
+        if elements.get(index)?.kind() == SyntaxKind::PIPE {
+            break;
+        }
+    }
+    if variables.is_empty()
+        || variables.first()?.1 != "ident"
+        || variables.len() > 3
+        || (variables.len() == 3 && variables.get(1)?.1 != "expr")
+    {
+        return None;
+    }
+    if elements.get(index)?.kind() != SyntaxKind::PIPE {
+        return None;
+    }
+    index += 1;
+    let param = parse_metavariable(&elements, &mut index, "ident")?;
+    if elements.get(index)?.kind() != SyntaxKind::PIPE {
+        return None;
+    }
+    index += 1;
+    let body = parse_metavariable(&elements, &mut index, "block")?;
+    if index != elements.len() {
+        return None;
+    }
+    Some(ClosureCallbackMatcher {
+        variables,
+        param,
+        body,
+    })
+}
+
+fn parse_metavariable(
+    elements: &[NodeOrToken<SyntaxNode, SyntaxToken>],
+    index: &mut usize,
+    fragment: &str,
+) -> Option<String> {
+    let dollar = elements.get(*index)?;
+    let name = elements.get(*index + 1)?;
+    let colon = elements.get(*index + 2)?;
+    let kind = elements.get(*index + 3)?;
+    if dollar.kind() != SyntaxKind::DOLLAR
+        || !is_identifier(name.kind())
+        || colon.kind() != SyntaxKind::COLON
+        || !is_identifier(kind.kind())
+        || element_text(kind) != fragment
+    {
+        return None;
+    }
+    let name = element_text(name);
+    *index += 4;
+    Some(name)
+}
+
+/// Parses `|ident| { .. }` from one invocation argument, reading its
+/// top-level tokens with trivia skipped. The outer `None` means ripr cannot
+/// tell whether rustc matches (a keyword parameter, a comment inside the
+/// shape) and the invocation is refused; `Some(None)` is a shape rustc
+/// rejects, so it tries the next arm.
+fn closure_callback_tail(argument: &Argument) -> Option<Option<(String, Argument)>> {
+    let [
+        SyntaxKind::PIPE,
+        param_kind,
+        SyntaxKind::PIPE,
+        SyntaxKind::TOKEN_TREE,
+    ] = argument.kinds.as_slice()
+    else {
+        return Some(None);
+    };
+    if param_kind.is_keyword(ra_ap_syntax::Edition::CURRENT) {
+        return None;
+    }
+    if *param_kind != SyntaxKind::IDENT {
+        return Some(None);
+    }
+    // The argument text starts at its first token, the opening `|`. An
+    // identifier holds no `|`, so the next one closes the parameter unless
+    // a comment sits between them, which is refused below.
+    let rest = argument.text.strip_prefix('|')?;
+    let (param, body_text) = rest.split_once('|')?;
+    let param = param.trim();
+    if param.is_empty() || param.contains(|ch: char| ch.is_whitespace() || ch == '/') {
+        return None;
+    }
+    // Exactly one token tree follows the parameter; a comment before it
+    // is refused, and only a brace-delimited tree is a `block`.
+    let body_text = body_text.trim_start();
+    if body_text.starts_with('/') {
+        return None;
+    }
+    if !body_text.starts_with('{') {
+        return Some(None);
+    }
+    let body = Argument {
+        text: body_text.to_string(),
+        kinds: vec![SyntaxKind::TOKEN_TREE],
+    };
+    Some(Some((param.to_string(), body)))
+}
+
+/// Binds the closure-callback matcher to the invocation's arguments. The
+/// outer `None` means a fragment cannot be decided (the expander refuses);
+/// `Some(None)` means rustc would reject this arm and try the next one. The
+/// closure parameter is any identifier: it is substituted with the actual
+/// name the invocation wrote.
+fn closure_callback_bindings(
+    matcher: &ClosureCallbackMatcher,
+    arguments: &[Argument],
+) -> Option<Option<BTreeMap<String, (String, Argument)>>> {
+    let expected = matcher.variables.len() + 1;
+    if arguments.len() != expected {
+        return Some(None);
+    }
+    let Some((param, body)) = closure_callback_tail(arguments.get(matcher.variables.len())?)?
+    else {
+        return Some(None);
+    };
+    let mut bindings = BTreeMap::new();
+    for ((name, fragment), argument) in matcher.variables.iter().zip(arguments) {
+        if !argument_fits(fragment, argument)? {
+            return Some(None);
+        }
+        bindings.insert(name.clone(), (fragment.clone(), argument.clone()));
+    }
+    bindings.insert(
+        matcher.param.clone(),
+        (
+            "ident".to_string(),
+            Argument {
+                text: param,
+                kinds: vec![SyntaxKind::IDENT],
+            },
+        ),
+    );
+    bindings.insert(matcher.body.clone(), ("block".to_string(), body));
+    Some(Some(bindings))
+}
+
 /// A matcher of comma-separated `$name:fragment` metavariables, as
 /// `(name, fragment)` pairs; `None` for any other matcher.
-fn simple_matcher(matcher: &SyntaxNode) -> Option<Vec<(String, String)>> {
+pub(super) fn simple_matcher(matcher: &SyntaxNode) -> Option<Vec<(String, String)>> {
     let elements = inner_elements(matcher);
     let mut variables = Vec::new();
     let mut index = 0;
@@ -423,7 +605,7 @@ fn element_text(element: &NodeOrToken<SyntaxNode, SyntaxToken>) -> String {
 /// Whether rustc would match `argument` against `fragment`: `Some(false)`
 /// moves on to the next arm, as rustc does; `None` means ripr cannot tell,
 /// and the invocation is refused rather than guessing an arm.
-fn argument_fits(fragment: &str, argument: &Argument) -> Option<bool> {
+pub(super) fn argument_fits(fragment: &str, argument: &Argument) -> Option<bool> {
     match fragment {
         "ident" => match argument.single() {
             Some(SyntaxKind::IDENT) => Some(true),
@@ -491,16 +673,54 @@ fn expand(
                 .any(|item| matches!(item, RowItem::Separator(RowSeparator::FatArrow)));
             return expand_rows(&transcriber, &rows, local_macros, arrow_rows);
         }
-        let variables = simple_matcher(&matcher)?;
+        if let Some(callback) = closure_callback_matcher(&matcher) {
+            let arguments = arguments?;
+            if invocation_ends_with_comma(invocation) {
+                return None;
+            }
+            // A shape mismatch is rustc moving to the next arm, not a
+            // reason to abandon the whole expansion.
+            let Some(bindings) = closure_callback_bindings(&callback, arguments)? else {
+                continue;
+            };
+            let tree = ast::TokenTree::cast(transcriber.clone())?;
+            if !has_test_attribute(&tree) || invokes_local_macro(&tree, local_macros) {
+                return None;
+            }
+            let text = substitute(&transcriber, |name| {
+                bindings
+                    .get(name)
+                    .map(|(fragment, argument)| (fragment.as_str(), argument))
+            })?;
+            return (!text_invokes_local_macro(&text, local_macros)
+                && !text_has_conditional_attribute(&text))
+            .then_some(text);
+        }
+        if let Some(single) = single_row_matcher(&matcher) {
+            // rustc would try a later arm when the row does not fit, but a
+            // row ripr cannot split is not evidence of that, so any miss
+            // refuses the whole invocation, as for a table.
+            let [bindings] = match_rows(&single, invocation)?.try_into().ok()?;
+            return expand_single_row(&transcriber, &bindings, local_macros);
+        }
+        let ArgumentMatcher {
+            labels,
+            variables,
+            trailing_comma,
+        } = argument_matcher(&matcher)?;
         // `top_level_arguments` drops a trailing comma, which a matcher
         // without one would not accept: rustc moves to the next arm.
-        if invocation_ends_with_comma(invocation) {
+        if !trailing_comma.accepts(invocation_ends_with_comma(invocation)) {
             return None;
         }
         let arguments = arguments?;
         if variables.len() != arguments.len() {
             continue;
         }
+        let Some(arguments) = argument_matcher::without_labels(&labels, arguments)? else {
+            continue;
+        };
+        let arguments = arguments.as_slice();
         let mut fits = true;
         for ((_, fragment), argument) in variables.iter().zip(arguments) {
             fits &= argument_fits(fragment, argument)?;
@@ -615,7 +835,7 @@ pub(super) fn imported_names(root: &SyntaxNode) -> BTreeSet<String> {
 /// Replaces each `$name` in a transcriber's body (its delimiters
 /// stripped) with the argument `lookup` binds it to, with that argument's
 /// fragment kind.
-fn substitute<'a>(
+pub(super) fn substitute<'a>(
     transcriber: &SyntaxNode,
     lookup: impl Fn(&str) -> Option<(&'a str, &'a Argument)>,
 ) -> Option<String> {
@@ -770,6 +990,12 @@ fn colon_joined_to_next(
 struct RepetitionMatcher {
     row: Vec<RowItem>,
     separator: Option<SyntaxKind>,
+    /// The `,` or `;` a `$(,)?` or `$(;)?` after the repetition lets the
+    /// invocation end in (#20304).
+    trailing: Option<SyntaxKind>,
+    /// The matcher is one row and not a repetition (#18064): the invocation
+    /// is exactly that row, and a last `expr` runs to the invocation's end.
+    single_row: bool,
 }
 
 /// What each row binds: variable name to (fragment kind, argument).
@@ -777,7 +1003,8 @@ type RowBindings = BTreeMap<String, (String, Argument)>;
 
 fn repetition_matcher(matcher: &SyntaxNode) -> Option<RepetitionMatcher> {
     let elements = inner_elements(matcher);
-    let [dollar, row, rest @ ..] = elements.as_slice() else {
+    let (elements, trailing) = split_optional_trailing_separator(&elements);
+    let [dollar, row, rest @ ..] = elements else {
         return None;
     };
     if dollar.kind() != SyntaxKind::DOLLAR
@@ -802,6 +1029,61 @@ fn repetition_matcher(matcher: &SyntaxNode) -> Option<RepetitionMatcher> {
     Some(RepetitionMatcher {
         row: items,
         separator,
+        trailing,
+        single_row: false,
+    })
+}
+
+/// Splits `$(,)?` or `$(;)?` off the end of a matcher's elements (#20304).
+/// Any other ending, such as `$(,)*` or `$(, $x:expr)?`, stays in place and
+/// the matcher keeps its refusal.
+fn split_optional_trailing_separator(
+    elements: &[NodeOrToken<SyntaxNode, SyntaxToken>],
+) -> (&[NodeOrToken<SyntaxNode, SyntaxToken>], Option<SyntaxKind>) {
+    let [rest @ .., dollar, group, question] = elements else {
+        return (elements, None);
+    };
+    if dollar.kind() != SyntaxKind::DOLLAR || question.kind() != SyntaxKind::QUESTION {
+        return (elements, None);
+    }
+    let Some(group) = group
+        .as_node()
+        .filter(|_| element_text(group).starts_with('('))
+    else {
+        return (elements, None);
+    };
+    match inner_elements(group).as_slice() {
+        [separator] if matches!(separator.kind(), SyntaxKind::COMMA | SyntaxKind::SEMICOLON) => {
+            (rest, Some(separator.kind()))
+        }
+        _ => (elements, None),
+    }
+}
+
+/// A whole matcher that is one row of `$name:fragment` variables with one
+/// literal `,`, `;`, `:` or `=>` between each pair and at least one that is
+/// not a comma, such as heck's `($t:ident : $s1:expr => $s2:expr)` (#18064).
+/// A comma-only matcher stays with [`simple_matcher`]; groups, a leading or
+/// trailing separator and two separators in a row are refused.
+fn single_row_matcher(matcher: &SyntaxNode) -> Option<RepetitionMatcher> {
+    let items = row_items(matcher)?;
+    let mut expect_variable = true;
+    let mut any_other_separator = false;
+    for item in &items {
+        match (item, expect_variable) {
+            (RowItem::Variable { .. }, true) => expect_variable = false,
+            (RowItem::Separator(separator), false) => {
+                any_other_separator |= *separator != RowSeparator::Token(SyntaxKind::COMMA);
+                expect_variable = true;
+            }
+            _ => return None,
+        }
+    }
+    (!expect_variable && any_other_separator).then_some(RepetitionMatcher {
+        row: items,
+        separator: None,
+        trailing: None,
+        single_row: true,
     })
 }
 
@@ -869,9 +1151,43 @@ fn match_rows(
     invocation: &ast::TokenTree,
 ) -> Option<Vec<RowBindings>> {
     let elements = inner_elements(invocation.syntax());
+    // The one optional trailing separator belongs to no row, so it is taken
+    // off before the rows are split.
+    if let Some(trailing) = matcher.trailing
+        && elements.last().map(|element| element.kind()) == Some(trailing)
+        && let Some((_, rows)) = elements.split_last()
+    {
+        let read = rows_of(matcher, rows);
+        // A row that ends in that token or in `$end:tt` may take it itself.
+        let may_end_a_row = match matcher.row.last() {
+            Some(RowItem::Separator(RowSeparator::Token(kind))) => *kind == trailing,
+            Some(RowItem::Variable { fragment, .. }) => fragment == "tt",
+            _ => false,
+        };
+        return if may_end_a_row {
+            match (read, rows_of(matcher, &elements)) {
+                (Some(rows), None) | (None, Some(rows)) => Some(rows),
+                _ => None,
+            }
+        } else {
+            read
+        };
+    }
+    rows_of(matcher, &elements)
+}
+
+/// The rows of a table whose optional trailing separator is taken off.
+fn rows_of(
+    matcher: &RepetitionMatcher,
+    elements: &[NodeOrToken<SyntaxNode, SyntaxToken>],
+) -> Option<Vec<RowBindings>> {
     let mut rows = Vec::new();
     let mut position = 0;
     while position < elements.len() {
+        // A one-row matcher leaves nothing for a second row to take.
+        if matcher.single_row && !rows.is_empty() {
+            return None;
+        }
         if !rows.is_empty()
             && let Some(separator) = matcher.separator
         {
@@ -896,13 +1212,13 @@ fn match_rows(
                     }
                     // A `:` joined to the next `:` is rustc's one `::`
                     // token, which is not this separator.
-                    if *kind == SyntaxKind::COLON && colon_joined_to_next(&elements, position) {
+                    if *kind == SyntaxKind::COLON && colon_joined_to_next(elements, position) {
                         return None;
                     }
                     position += 1;
                 }
                 RowItem::Separator(RowSeparator::FatArrow) => {
-                    if !fat_arrow_at(&elements, position) {
+                    if !fat_arrow_at(elements, position) {
                         return None;
                     }
                     position += 2;
@@ -914,7 +1230,7 @@ fn match_rows(
                         // puncts, but rustc binds each as one `tt`; a punct
                         // fused to the next cannot be bound as one element.
                         "tt" => {
-                            if punct_fused_to_next(&elements, position) {
+                            if punct_fused_to_next(elements, position) {
                                 return None;
                             }
                             1
@@ -931,21 +1247,38 @@ fn match_rows(
                         // makes that visible.
                         "expr" => {
                             let end = match matcher.row.get(index + 1) {
-                                Some(RowItem::Separator(end)) => *end,
-                                None => RowSeparator::Token(matcher.separator?),
+                                Some(RowItem::Separator(end)) => Some(*end),
+                                // The last `expr` of a one-row matcher takes
+                                // the rest of the invocation.
+                                None if matcher.single_row => None,
+                                None => Some(RowSeparator::Token(matcher.separator?)),
                                 Some(_) => return None,
                             };
-                            // rustc rejects a macro whose `expr` is followed
-                            // by anything but `=>`, `,` or `;`.
-                            if end == RowSeparator::Token(SyntaxKind::COLON) {
-                                return None;
+                            match end {
+                                // rustc rejects a macro whose `expr` is
+                                // followed by anything but `=>`, `,` or `;`.
+                                Some(RowSeparator::Token(SyntaxKind::COLON)) => return None,
+                                // rustc ends the invocation's last `expr` at
+                                // a top-level `;` or `,` and then has nothing
+                                // to match them, so either refuses the row.
+                                None => {
+                                    if elements[position..].iter().any(|element| {
+                                        matches!(
+                                            element.kind(),
+                                            SyntaxKind::SEMICOLON | SyntaxKind::COMMA
+                                        )
+                                    }) {
+                                        return None;
+                                    }
+                                    elements.len() - position
+                                }
+                                Some(end) => (position..elements.len())
+                                    .find(|&at| match end {
+                                        RowSeparator::Token(kind) => elements[at].kind() == kind,
+                                        RowSeparator::FatArrow => fat_arrow_at(elements, at),
+                                    })
+                                    .map_or(elements.len() - position, |at| at - position),
                             }
-                            (position..elements.len())
-                                .find(|&at| match end {
-                                    RowSeparator::Token(kind) => elements[at].kind() == kind,
-                                    RowSeparator::FatArrow => fat_arrow_at(&elements, at),
-                                })
-                                .map_or(elements.len() - position, |at| at - position)
                         }
                         _ => return None,
                     };
@@ -1146,7 +1479,7 @@ fn is_assertion_only_test(row: &str) -> bool {
         .is_none_or(|tail| is_assertion(Some(tail)))
 }
 
-/// Whether one substituted row declares a scope word or more than one `fn`.
+/// Whether the text declares a scope word or more than one `fn`.
 fn text_defines_nested_scope(text: &str) -> bool {
     if text.contains('|') {
         return true;
@@ -1168,7 +1501,60 @@ fn text_defines_nested_scope(text: &str) -> bool {
 
 /// Whether a transcriber body declares a scope word or more than one `fn`.
 fn defines_nested_scope(body: &ast::TokenTree) -> bool {
-    text_defines_nested_scope(&body.syntax().text().to_string())
+    text_defines_nested_scope(&text_without_string_contents(body.syntax()))
+}
+
+/// Whether one substituted arrow row (of a table or of a one-row matcher)
+/// declares a scope word or more than one `fn`. A row that does not parse is
+/// refused.
+fn row_defines_nested_scope(row: &str) -> bool {
+    parse_clean_source_file(row).is_none_or(|parse| {
+        text_defines_nested_scope(&text_without_string_contents(parse.tree().syntax()))
+    })
+}
+
+/// The node's text with every string literal token replaced by `""`. The
+/// scope scan reads words and punctuation, and a string literal's content
+/// (`"ABCD!"`, `"let it be"`, `"a|b"`) is data that can name no macro and
+/// bind no name (#18979). Character literals and comments are kept as
+/// written.
+fn text_without_string_contents(node: &SyntaxNode) -> String {
+    node.descendants_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .map(|token| match token.kind() {
+            SyntaxKind::STRING | SyntaxKind::BYTE_STRING | SyntaxKind::C_STRING => {
+                "\"\"".to_string()
+            }
+            _ => token.text().to_string(),
+        })
+        .collect()
+}
+
+/// The transcriber of a [`single_row_matcher`] arm, substituted once. It
+/// keeps the arrow-row table's refusals: the expansion must be exactly one
+/// assertion-only `#[test] fn` that declares no scope (#9967).
+fn expand_single_row(
+    transcriber: &SyntaxNode,
+    bindings: &RowBindings,
+    local_macros: &BTreeSet<String>,
+) -> Option<String> {
+    let tree = ast::TokenTree::cast(transcriber.clone())?;
+    if !has_test_attribute(&tree)
+        || invokes_local_macro(&tree, local_macros)
+        || defines_nested_scope(&tree)
+    {
+        return None;
+    }
+    let text = substitute(transcriber, |name| {
+        bindings
+            .get(name)
+            .map(|(fragment, argument)| (fragment.as_str(), argument))
+    })?;
+    (!row_defines_nested_scope(&text)
+        && is_assertion_only_test(&text)
+        && !text_invokes_local_macro(&text, local_macros)
+        && !text_has_conditional_attribute(&text))
+    .then_some(text)
 }
 
 /// A transcriber that is exactly one separator-free repetition
@@ -1208,8 +1594,7 @@ fn expand_rows(
         })?;
         // A `tt` row element can supply the `fn`, `mod` or `use` the authored
         // body lacks, so the scope refusal also reads each substituted row.
-        if arrow_rows
-            && (text_defines_nested_scope(&expanded) || !is_assertion_only_test(&expanded))
+        if arrow_rows && (row_defines_nested_scope(&expanded) || !is_assertion_only_test(&expanded))
         {
             return None;
         }
@@ -1222,6 +1607,8 @@ fn expand_rows(
     (!text_invokes_local_macro(&text, local_macros) && !text_has_conditional_attribute(&text))
         .then_some(text)
 }
+
+mod argument_matcher;
 
 #[cfg(test)]
 mod tests;

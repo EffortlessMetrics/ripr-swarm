@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::extract"))]
 use super::is_exact_error_variant_assertion;
 
 #[test]

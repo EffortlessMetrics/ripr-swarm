@@ -18,7 +18,7 @@
 //! the escape map has no UTF-8 branch.
 
 use crate::agent::loop_commands::needs_terminal_escape;
-use crate::output::human::terminal_safe;
+use crate::terminal_text::terminal_safe_inline;
 
 /// True when a repository path holds a control or bidi character that no
 /// workflow-command property can carry faithfully. GitHub decodes only
@@ -44,7 +44,7 @@ pub(crate) fn unplaced_location_prefix(path: &str, line: &str) -> String {
     };
     format!(
         "Location (file name has control characters, so not placed): {}. ",
-        terminal_safe(location)
+        terminal_safe_inline(location)
     )
 }
 
@@ -74,15 +74,15 @@ pub(crate) fn unplaced_non_utf8_location_prefix(path: &str, line: &str) -> Strin
     };
     format!(
         "Location (file name is not valid UTF-8, so not placed): {}. ",
-        terminal_safe(location)
+        terminal_safe_inline(location)
     )
 }
 
 /// Escape workflow-command *data* (the message after `::`).
 ///
 /// Control and bidi characters other than the ones GitHub decodes print as
-/// `\u{XX}` (see `human::terminal_safe`), so a hostile path or message cannot
-/// drive the terminal or a log viewer.
+/// `\u{XX}` (see `terminal_text::terminal_safe_inline`), so a hostile path or
+/// message cannot drive the terminal or a log viewer.
 ///
 /// Single pass: each input char is visited once, so the `%` introduced by
 /// an insertion is never rescanned — literal `%0A` sequences survive one
@@ -98,7 +98,7 @@ pub(crate) fn escape_data(value: &str) -> String {
             _ => escaped.push(c),
         }
     }
-    terminal_safe(escaped)
+    terminal_safe_inline(escaped)
 }
 
 /// Escape a workflow-command *property* value from raw text.
@@ -117,7 +117,7 @@ pub(crate) fn escape_property(value: &str) -> String {
             _ => escaped.push(c),
         }
     }
-    terminal_safe(escaped)
+    terminal_safe_inline(escaped)
 }
 
 /// Escape a workflow-command *property* value from stable path text.
@@ -146,7 +146,7 @@ pub(crate) fn escape_property_pre_encoded(value: &str) -> String {
             _ => escaped.push(c),
         }
     }
-    terminal_safe(escaped)
+    terminal_safe_inline(escaped)
 }
 
 #[cfg(test)]

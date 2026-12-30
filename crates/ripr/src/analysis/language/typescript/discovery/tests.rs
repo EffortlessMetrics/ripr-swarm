@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -265,6 +266,75 @@ fn generated_output_directories_are_not_discovered() {
         "generated/vendor dirs must be excluded; got {:?}",
         scan.files
     );
+}
+
+#[test]
+fn bounded_diff_walk_visits_changed_directories_first_in_stable_order() {
+    let workspace = TempWorkspace::new("changed-order");
+    let first = Path::new("a/package/owner.ts");
+    let second = Path::new("b/changed.ts");
+    for name in [
+        "a/package/owner.ts",
+        "a/package/__tests__/owner.test.ts",
+        "a/package/__tests__/fixtures/unrelated.ts",
+        "a/unrelated/other.ts",
+        "b/changed.ts",
+        "z/1.ts",
+        "z/2.ts",
+        "z/3.ts",
+        "z/4.ts",
+    ] {
+        workspace.write(name, "");
+    }
+    let ordinary = visit_workspace_with_handwritten(&workspace.0, 3, &[], &[]);
+    assert!(ordinary.truncated);
+    assert!(ordinary.files.iter().all(|path| path.starts_with("z")));
+
+    // Both changed ancestors take precedence over the unrelated directories.
+    // A nearby test shares the changed directory without appearing in the diff.
+    for changes in [[first, second], [second, first]] {
+        let partial = visit_workspace_with_changed_paths(&workspace.0, 3, &[], &[], &changes);
+        assert!(partial.truncated);
+        assert_eq!(
+            partial.files,
+            [
+                Path::new("a/package/__tests__/owner.test.ts"),
+                first,
+                second
+            ]
+        );
+        assert!(LAST_WALK_TOTAL_ENTRIES.get() <= ts_workspace_entry_backstop(3) + 1);
+    }
+    // Once the local directories have been read, z precedes unrelated
+    // descendants of either changed ancestor, as it did in the ordinary walk.
+    let partial = visit_workspace_with_changed_paths(&workspace.0, 4, &[], &[], &[first, second]);
+    assert!(partial.files.contains(&PathBuf::from("z/1.ts")));
+    let full = visit_workspace_with_handwritten(&workspace.0, 100, &[], &[]);
+    let entries = LAST_WALK_TOTAL_ENTRIES.get();
+    let prioritized = visit_workspace_with_changed_paths(&workspace.0, 100, &[], &[], &[first]);
+    assert!(!prioritized.truncated);
+    assert_eq!(prioritized.files, full.files);
+    assert_eq!(LAST_WALK_TOTAL_ENTRIES.get(), entries);
+}
+
+#[cfg(unix)]
+#[test]
+fn changed_directory_priority_respects_pruning_and_links() -> std::io::Result<()> {
+    let workspace = TempWorkspace::new("changed-pruned");
+    let outside = TempWorkspace::new("outside");
+    outside.write("hidden.ts", "");
+    std::os::unix::fs::symlink(&outside.0, workspace.0.join("link"))?;
+    workspace.write("node_modules/pkg/ignored.ts", "");
+    workspace.write("src/keep.ts", "");
+    let changes = [
+        Path::new("link/hidden.ts"),
+        Path::new("node_modules/pkg/ignored.ts"),
+    ];
+    let scan = visit_workspace_with_changed_paths(&workspace.0, 100, &[], &[], &changes);
+    assert_eq!(scan.files, [Path::new("src/keep.ts")]);
+    assert_eq!(scan.skipped_links, 1);
+    assert!(!scan.truncated);
+    Ok(())
 }
 
 /// #11984 item 2: compiler `tests/baselines/reference` (and `local`)
@@ -1056,6 +1126,9 @@ fn discovery_counts_an_alias_of_a_directory_it_cannot_list() -> std::io::Result<
     let scan =
         visit_workspace_with_handwritten(&workspace.0, DEFAULT_TS_MAX_WORKSPACE_FILES, &[], &[]);
     fs::set_permissions(&private, fs::Permissions::from_mode(0o700))?;
+    // #18940: the directory the walk could not list is counted, and a
+    // directory it could list is not.
+    assert_eq!(scan.unlisted_entries, usize::from(unlistable));
     if unlistable {
         assert_eq!(scan.skipped_links, 1, "{:?}", scan.files);
     }
@@ -1150,4 +1223,77 @@ fn workspace_walk_skips_excluded_and_generated_files_but_keeps_near_misses() {
             scan.files
         );
     }
+}
+
+/// #20592: a text is ruled out without a parse only when the parse would rule
+/// it out too, so every spelling a decoded literal can give the link's name
+/// must be kept.
+#[test]
+fn a_text_ruled_out_without_a_parse_reaches_no_alias() {
+    let file = Path::new("tests/sum.test.tsx");
+    let parts = ["alias".to_string()];
+    let reaching = [
+        "import { sum } from '../alias/sum';\n",
+        "import { sum } from '../al\\u0069as/sum';\n",
+        "import { sum } from '../al\\x69as/sum';\n",
+        "import { sum } from '../\\alias/sum';\n",
+        "import { sum } from '../al\\ias/sum';\n",
+        "import { sum } from '../al\\\nias/sum';\n",
+        "import { sum } from '../al\\\u{2028}ias/sum';\n",
+        "const sum = `../al\\ias/sum`;\n",
+        "const raw = tag`\\8`;\n",
+        "const raw = tag`\\9`;\n",
+        "const broken = ; // /alias\n",
+        "const broken = '\\u0041' = ;\n",
+    ];
+    for text in reaching {
+        assert!(
+            literal_reaches_alias(text, file, "/alias", &parts),
+            "the parse finds the link in {text:?}"
+        );
+        assert!(may_spell_alias(text, "alias"), "{text:?} must be parsed");
+    }
+    let entity = "const sum = <A from=\"../al&#105;as/sum\" />;\n";
+    assert!(may_spell_alias(entity, "alias"), "an entity is parsed");
+    let ruled_out = [
+        "",
+        "import { sum } from '../src/sum';\n",
+        "const row = /\\d+\\s/.test('a\\nb') && flag;\n",
+        "const broken = ;\n",
+        "import { sum } from '../ali/as';\n",
+    ];
+    for text in ruled_out {
+        assert!(!may_spell_alias(text, "alias"), "{text:?} needs no parse");
+        assert!(!literal_reaches_alias(text, file, "/alias", &parts));
+    }
+}
+
+/// One pass over the files answers for every link: only the links a file
+/// imports through count, and an oversized file counts for all of them.
+#[cfg(unix)]
+#[test]
+fn discovery_counts_only_the_aliases_imported_through() -> std::io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let workspace = TempWorkspace::new("link-alias-many");
+    workspace.write("src/sum.ts", "export const sum = 1;\n");
+    for index in 0..40 {
+        workspace.write(
+            &format!("lib/file{index}.ts"),
+            "export const other = 'src/sum';\n",
+        );
+    }
+    workspace.write("tests/a.test.ts", "import { sum } from '../first/sum';\n");
+    for alias in ["first", "second", "third"] {
+        symlink("src", workspace.0.join(alias))?;
+    }
+    let scan =
+        visit_workspace_with_handwritten(&workspace.0, DEFAULT_TS_MAX_WORKSPACE_FILES, &[], &[]);
+    assert_eq!(scan.skipped_links, 1, "{:?}", scan.files);
+
+    let oversized = usize::try_from(ALIAS_IMPORT_SCAN_MAX_BYTES).map_err(std::io::Error::other)?;
+    workspace.write("lib/large.ts", &" ".repeat(oversized + 1));
+    let scan =
+        visit_workspace_with_handwritten(&workspace.0, DEFAULT_TS_MAX_WORKSPACE_FILES, &[], &[]);
+    assert_eq!(scan.skipped_links, 3, "{:?}", scan.files);
+    Ok(())
 }

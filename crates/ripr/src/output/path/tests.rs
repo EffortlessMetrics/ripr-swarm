@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use std::path::{Path, PathBuf};
 
 use super::{
@@ -592,4 +593,28 @@ fn invocation_directory_below_root_rewrites_only_the_dot_slash_form() {
     // At the root, and for files outside the root, the text is unchanged.
     assert_eq!(rel("./a.rs", 0), "./a.rs");
     assert_eq!(rel("/elsewhere/a.rs", 1), "/elsewhere/a.rs");
+}
+
+/// #20823: a printed `cd` starts from the directory `ripr` ran in.
+#[test]
+fn run_dir_is_spelled_from_the_invocation_directory() {
+    use super::run_dir_from;
+    let from = |below: &str, dir: &str| run_dir_from(Path::new(below), dir);
+    assert_eq!(from("packages/b", "packages/b"), None);
+    assert_eq!(from("packages/b", "packages/a").as_deref(), Some("../a"));
+    assert_eq!(from("packages/b/src", "packages/b").as_deref(), Some(".."));
+    assert_eq!(from("packages", "packages/b/web").as_deref(), Some("b/web"));
+    // The root itself, for a root-level package.
+    assert_eq!(from("docs/img", "").as_deref(), Some("../.."));
+    // Whole names are compared, not text prefixes.
+    assert_eq!(from("pack", "packages/a").as_deref(), Some("../packages/a"));
+}
+
+/// `normalize_output_leaf` keeps a relative leading `..` chain (#19173).
+#[test]
+fn normalize_output_leaf_keeps_a_leading_parent_chain() {
+    assert_eq!(
+        super::normalize_output_leaf(Path::new("../..")),
+        PathBuf::from("../..")
+    );
 }

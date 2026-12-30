@@ -1,6 +1,7 @@
 //! Workspace discovery for the TypeScript preview adapter.
 
 use super::*;
+use rayon::prelude::*;
 
 const TEST_FILE_STEM_SUFFIXES: &[&str] =
     &[".test", "-test", "_test", ".spec", ".test-d", ".spec-d"];
@@ -39,6 +40,15 @@ const JASMINE_SPEC_DIRECTORY_NAMES: &[&str] = &["spec"];
 pub(crate) fn is_test_file(path: &Path) -> bool {
     is_typescript_or_javascript_source(path)
         && (has_test_file_stem(path) || has_test_directory_component(path))
+}
+
+/// Whether a path is a test file only by its name: the stem matches a test
+/// convention and no directory component does (#17556). A runner config can
+/// say such a file is production code (`src/scripts/test.js`).
+pub(crate) fn is_name_only_test_file(path: &Path) -> bool {
+    is_typescript_or_javascript_source(path)
+        && has_test_file_stem(path)
+        && !has_test_directory_component(path)
 }
 
 /// `true` for a TypeScript declaration file (`.d.ts`, `.d.mts`, `.d.cts`):
@@ -174,11 +184,15 @@ pub(crate) fn ts_workspace_file_limit() -> usize {
 /// the candidate-source cap or the total-entry backstop tripped (making
 /// `files` a partial set), and how many symlink/junction entries were seen
 /// but deliberately not followed (#4104-D: the count feeds a disclosure so
-/// link-hidden tests are not silently invisible).
+/// link-hidden tests are not silently invisible). `unlisted_entries` counts
+/// directories the walk could not list and entries it could not read or
+/// type (#18940): the walk passes over them, so a claim that no source
+/// holds something must stay off when any exist.
 pub(crate) struct WorkspaceScan {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) truncated: bool,
     pub(crate) skipped_links: usize,
+    pub(crate) unlisted_entries: usize,
 }
 
 /// The workspace scan with the `[languages.typescript] handwritten_files`
@@ -195,6 +209,68 @@ pub(crate) fn collect_workspace_typescript_files_with_handwritten(
     visit_workspace_with_handwritten(root, max_entries, handwritten, excluded_file_patterns)
 }
 
+/// `true` when `path` is a component file whose `<script>` block can call a
+/// TypeScript function (`.vue`, `.svelte`, `.astro`); the workspace scan never
+/// reads these.
+fn is_component_source_path(path: &str) -> bool {
+    let lowered = path.to_ascii_lowercase();
+    [".vue", ".svelte", ".astro"]
+        .iter()
+        .any(|extension| lowered.ends_with(extension))
+}
+
+/// `true` when the workspace holds a component file (see
+/// [`is_component_source_path`]) the TS/JS scan cannot read, or when this
+/// bounded walk cannot tell: a directory it cannot list, or more entries than
+/// the same total-entry backstop the source walk uses. It prunes the same
+/// directory names, never follows links, and reads no file.
+pub(crate) fn workspace_may_hold_component_sources(root: &Path) -> bool {
+    let max_entries = ts_workspace_file_limit_from_env(std::env::var(TS_MAX_WORKSPACE_FILES_ENV))
+        .unwrap_or(DEFAULT_TS_MAX_WORKSPACE_FILES);
+    let max_total_entries = ts_workspace_entry_backstop(max_entries);
+    let mut total_entries = 0usize;
+    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return true;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return true;
+            };
+            total_entries += 1;
+            if total_entries > max_total_entries {
+                return true;
+            }
+            let path = entry.path();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if is_typescript_dir_pruned_from_discovery(name) {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                return true;
+            };
+            if file_type.is_symlink() {
+                // A linked directory is not followed; a linked component
+                // file still counts.
+                if is_component_source_path(name) {
+                    return true;
+                }
+                continue;
+            }
+            if file_type.is_dir() {
+                stack.push(path);
+            } else if is_component_source_path(name) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether `path` is a TS/JS source the walker admits: a routed extension,
 /// minus `*.generated.*` (and the same generated-name family the walk
 /// already refuses). Directories, assets, and other non-source entries are
@@ -203,7 +279,7 @@ fn is_candidate_workspace_source(path: &Path) -> bool {
     TypeScriptAdapter.accepts_path(path) && !is_detectable_generated_typescript_path(path)
 }
 
-/// Iterative workspace walk over an explicit work stack.
+/// Iterative workspace walk without changed-directory preferences.
 ///
 /// Recursion was replaced by a loop so pathologically deep directory trees
 /// cannot overflow the call stack (a hard abort). Only candidate TS/JS source
@@ -218,27 +294,72 @@ pub(crate) fn visit_workspace_with_handwritten(
     handwritten: &[String],
     excluded_file_patterns: &[String],
 ) -> WorkspaceScan {
+    visit_workspace_with_changed_paths(root, max_entries, handwritten, excluded_file_patterns, &[])
+}
+
+/// Prefer ancestors of changed files, then immediate child directories of their
+/// containing directories. No preference allows additional entries past a cap.
+pub(crate) fn visit_workspace_with_changed_paths(
+    root: &Path,
+    max_entries: usize,
+    handwritten: &[String],
+    excluded_file_patterns: &[String],
+    changed_paths: &[&Path],
+) -> WorkspaceScan {
+    // Only reorder directories admitted by the ordinary walk. Opening a
+    // changed path directly could bypass a pruned directory or follow a link.
+    let changed_parents: std::collections::HashSet<&Path> = changed_paths
+        .iter()
+        .filter_map(|path| path.parent())
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .collect();
+    let ancestors: std::collections::HashSet<&Path> = changed_parents
+        .iter()
+        .flat_map(|parent| parent.ancestors())
+        .collect();
     let max_total_entries = ts_workspace_entry_backstop(max_entries);
     let mut out = Vec::new();
     let mut candidates = 0usize;
     let mut total_entries = 0usize;
     let mut truncated = false;
     let mut skipped_links = 0usize;
+    let mut unlisted_entries = 0usize;
     let mut alias_links: Vec<PathBuf> = Vec::new();
-    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut preferred = std::collections::BinaryHeap::from([(true, root.to_path_buf())]);
+    let mut ordinary = Vec::new();
+    let mut ordinary_order_restored = changed_parents.is_empty();
+    while let Some(dir) = preferred.pop().map(|(_, dir)| dir).or_else(|| {
+        // Preferred ancestors can each leave unrelated siblings waiting.
+        // Restore normal descending-path DFS once, then keep its LIFO stack.
+        if !ordinary_order_restored {
+            ordinary.sort_unstable();
+            ordinary_order_restored = true;
+        }
+        ordinary.pop()
+    }) {
+        // A direct child of the containing directory can hold adjacent tests or
+        // modules. Visit those children after all changed paths, one level only.
+        let is_changed_parent = !ordinary_order_restored
+            && dir
+                .strip_prefix(root)
+                .is_ok_and(|p| changed_parents.contains(p));
         let Ok(entries) = std::fs::read_dir(&dir) else {
+            unlisted_entries += 1;
             continue;
         };
-        // Sorted names make DFS LIFO visit later names first (`src` before
-        // `docs`), so a tiny operator cap still indexes the source file
-        // before the docs tree trips the total-entry backstop.
+        // Files within a directory retain their sorted-name order.
         // Enumeration is bounded before sorting: at most one entry past the
         // remaining backstop budget is collected, so one huge directory
         // cannot exhaust memory before the backstop reports truncation.
         let remaining = max_total_entries.saturating_sub(total_entries);
         let mut dir_entries: Vec<_> = entries
-            .flatten()
+            .filter_map(|entry| match entry {
+                Ok(entry) => Some(entry),
+                Err(_) => {
+                    unlisted_entries += 1;
+                    None
+                }
+            })
             .take(remaining.saturating_add(1))
             .collect();
         dir_entries.sort_by_key(|entry| entry.file_name());
@@ -266,7 +387,10 @@ pub(crate) fn visit_workspace_with_handwritten(
             }
             let file_type = match entry.file_type() {
                 Ok(file_type) => file_type,
-                Err(_) => continue,
+                Err(_) => {
+                    unlisted_entries += 1;
+                    continue;
+                }
             };
             if file_type.is_symlink() {
                 // Symlinks and NTFS junctions are NOT followed (fail-closed:
@@ -301,7 +425,12 @@ pub(crate) fn visit_workspace_with_handwritten(
                 {
                     continue;
                 }
-                stack.push(path);
+                let is_changed_ancestor = !ordinary_order_restored && ancestors.contains(relative);
+                if is_changed_ancestor || is_changed_parent {
+                    preferred.push((is_changed_ancestor, path));
+                } else {
+                    ordinary.push(path);
+                }
             } else if file_type.is_file() && is_candidate_workspace_source(&path) {
                 candidates += 1;
                 if candidates > max_entries {
@@ -346,7 +475,6 @@ pub(crate) fn visit_workspace_with_handwritten(
             }
         }
         if stop {
-            stack.clear();
             break;
         }
     }
@@ -354,15 +482,13 @@ pub(crate) fn visit_workspace_with_handwritten(
     LAST_WALK_TOTAL_ENTRIES.set(total_entries);
     out.sort();
     if !alias_links.is_empty() {
-        skipped_links += alias_links
-            .iter()
-            .filter(|alias| any_file_imports_through(root, &out, alias))
-            .count();
+        skipped_links += aliases_imported_through(root, &out, &alias_links);
     }
     WorkspaceScan {
         files: out,
         truncated,
         skipped_links,
+        unlisted_entries,
     }
 }
 
@@ -370,7 +496,7 @@ pub(crate) fn visit_workspace_with_handwritten(
 /// bigger file cannot be shown free of one, so it counts as traversing.
 const ALIAS_IMPORT_SCAN_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-/// `true` when an indexed file may name a path through the alias link.
+/// How many of `aliases` an indexed file may name a path through.
 ///
 /// A parsed file counts when one of its string or template literals is a
 /// relative specifier (`./x`, `../x`) that resolves, lexically from the
@@ -385,25 +511,120 @@ const ALIAS_IMPORT_SCAN_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// `/<name>` match or any character escape, the others always count. Decoded
 /// literal values are used, so `'../al\u0069as/lib'` and `'..\u002falias/lib'`
 /// match.
-fn any_file_imports_through(root: &Path, files: &[PathBuf], alias: &Path) -> bool {
-    let Some(name) = alias.file_name().and_then(|name| name.to_str()) else {
-        return true;
-    };
-    let needle = format!("/{name}");
-    let alias_parts = path_parts(alias);
-    files.iter().any(|file| {
+///
+/// Every indexed file is read once for all the links, on the workers, and one
+/// that cannot spell a link's name is ruled out without a parse
+/// ([`may_spell_alias`]): the scan used to parse the whole workspace once per
+/// link on one thread, half of a warm check on Next.js (#20592).
+fn aliases_imported_through(root: &Path, files: &[PathBuf], aliases: &[PathBuf]) -> usize {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Alias {
+        name: String,
+        needle: String,
+        parts: Vec<String>,
+        path: PathBuf,
+        reached: AtomicBool,
+    }
+    let (named, unnamed): (Vec<_>, Vec<_>) = aliases
+        .iter()
+        .partition(|alias| alias.file_name().and_then(|name| name.to_str()).is_some());
+    let named: Vec<Alias> = named
+        .into_iter()
+        .filter_map(|alias| {
+            let name = alias.file_name()?.to_str()?;
+            Some(Alias {
+                name: name.to_string(),
+                needle: format!("/{name}"),
+                parts: path_parts(alias),
+                path: path_parts(alias).iter().collect(),
+                reached: AtomicBool::new(false),
+            })
+        })
+        .collect();
+    // A link whose name is not UTF-8 cannot be ruled out, so it always counts.
+    let unnamed = unnamed.len();
+    let overlay = crate::analysis::committed_source::current_overlay();
+    let read = |file: &Path| {
         let full = root.join(file);
-        let Ok(metadata) = std::fs::metadata(&full) else {
-            return true;
-        };
+        let metadata = std::fs::metadata(&full).ok()?;
         if metadata.len() > ALIAS_IMPORT_SCAN_MAX_BYTES {
-            return true;
+            return None;
         }
-        let Ok(text) = std::fs::read_to_string(&full) else {
-            return true;
+        super::read_source_text(&full).map(super::bounded_read::normalize_crlf)
+    };
+    files.par_iter().for_each(|file| {
+        let open = || {
+            named
+                .iter()
+                .filter(|alias| !alias.reached.load(Ordering::Relaxed))
         };
-        literal_reaches_alias(&text, file, &needle, &alias_parts)
-    })
+        if open().next().is_none() {
+            return;
+        }
+        crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+            let text = read(file);
+            for alias in open() {
+                let reaches = text.as_deref().is_none_or(|text| {
+                    (file.starts_with(&alias.path) || may_spell_alias(text, &alias.name))
+                        && literal_reaches_alias(text, file, &alias.needle, &alias.parts)
+                });
+                if reaches {
+                    alias.reached.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+    });
+    unnamed
+        + named
+            .iter()
+            .filter(|alias| alias.reached.load(Ordering::Relaxed))
+            .count()
+}
+
+/// `false` only when no literal of `text`, decoded, can hold `name`.
+///
+/// A link is reached through a literal that spells the link's name, or by a
+/// file already beneath the link. A decoded literal differs from the source
+/// text by its escapes: a character escape (`\u0069`) can spell any character,
+/// and any other backslash drops out, with the line break after it. `\8` and
+/// `\9` leave a tagged template with no decoded value, which counts as
+/// reaching the link. A JSX entity (`&#105;`) can spell any character too; the
+/// parser leaves it undecoded today, and such a text is parsed regardless. So a
+/// text without any of these that does not hold `name` once its backslashes
+/// and the breaks after them are gone cannot reach the link, and
+/// [`literal_reaches_alias`] would say so.
+fn may_spell_alias(text: &str, name: &str) -> bool {
+    if text.contains(name)
+        || name.contains('\\')
+        || has_character_escape(text)
+        || text.contains("\\8")
+        || text.contains("\\9")
+    {
+        return true;
+    }
+    let entity = text.match_indices('&').any(|(start, _)| {
+        text[start + 1..]
+            .chars()
+            .next()
+            .is_some_and(|next| next == '#' || next.is_ascii_alphabetic())
+    });
+    if entity {
+        return true;
+    }
+    let mut pieces = text.split('\\');
+    let mut spelled = pieces.next().unwrap_or("").to_string();
+    if spelled.len() == text.len() {
+        return false;
+    }
+    for piece in pieces {
+        spelled.push_str(
+            piece
+                .strip_prefix("\r\n")
+                .or_else(|| piece.strip_prefix(['\r', '\n', '\u{2028}', '\u{2029}']))
+                .unwrap_or(piece),
+        );
+    }
+    spelled.contains(name)
 }
 
 /// Normal components of a root-relative path as strings.
@@ -437,7 +658,7 @@ fn resolve_relative_specifier(file: &Path, value: &str) -> Option<Vec<String>> {
 }
 
 /// Whether one decoded literal value reaches the alias (see
-/// [`any_file_imports_through`]).
+/// [`aliases_imported_through`]).
 fn value_reaches_alias(value: &str, file: &Path, needle: &str, alias_parts: &[String]) -> bool {
     if value.starts_with('/') {
         return names_alias_component(value, needle);
@@ -459,7 +680,12 @@ fn names_alias_component(haystack: &str, needle: &str) -> bool {
 
 /// Whether a literal of the parsed file reaches the alias. A file that does
 /// not parse cleanly cannot be ruled out: it counts on a raw-text
-/// `/<name>` match or any character escape.
+/// `/<name>` match or any character escape. The parse runs through
+/// [`super::parse::parse_on_worker`], so the nesting budget and the
+/// large-stack worker apply here as on every other adapter parse; a file the
+/// budget refuses, or whose worker fails, is treated like a file that does
+/// not parse cleanly (#17468: a deeply nested file reached only through this
+/// scan aborted `ripr check` on the walk thread's stack).
 fn literal_reaches_alias(text: &str, file: &Path, needle: &str, alias_parts: &[String]) -> bool {
     struct Finder<'n> {
         file: &'n Path,
@@ -485,19 +711,26 @@ fn literal_reaches_alias(text: &str, file: &Path, needle: &str, alias_parts: &[S
             };
         }
     }
-    let allocator = oxc_allocator::Allocator::default();
-    let parsed = oxc_parser::Parser::new(&allocator, text, source_type_for(file)).parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
-        return names_alias_component(text, needle) || has_character_escape(text);
+    let owned_needle = needle.to_string();
+    let owned_parts = alias_parts.to_vec();
+    let parsed = super::parse::parse_on_worker(file, text, move |file, text, allocator| {
+        let parsed = oxc_parser::Parser::new(allocator, text, source_type_for(file)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
+        }
+        let mut finder = Finder {
+            file,
+            needle: &owned_needle,
+            alias_parts: &owned_parts,
+            found: false,
+        };
+        oxc_ast_visit::Visit::visit_program(&mut finder, &parsed.program);
+        Some(finder.found)
+    });
+    match parsed {
+        Ok(Some(found)) => found,
+        Ok(None) | Err(_) => names_alias_component(text, needle) || has_character_escape(text),
     }
-    let mut finder = Finder {
-        file,
-        needle,
-        alias_parts,
-        found: false,
-    };
-    oxc_ast_visit::Visit::visit_program(&mut finder, &parsed.program);
-    finder.found
 }
 
 /// `true` when `text` has a backslash followed by `u`, `x` or an octal digit.

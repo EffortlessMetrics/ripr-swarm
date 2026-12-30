@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/tests/typescript_related_test_reports.rs::typescript_rows_survive_source_order_context_and_human_reports",
+  "crates/ripr/tests/lsp_lifecycle.rs::typescript_rows_reach_diagnostic_data_and_related_information",
+  "crates/ripr/tests/mcp_stdio.rs::typescript_rows_reach_mcp_gap_evidence",
+]

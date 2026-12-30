@@ -52,7 +52,7 @@
             }
           ],
           "message": {
-            "text": "Changed code `return payload.strip() == \"ok\"` has no test path that static analysis could find. Next step: Python preview: no statically linked test calls `validate(`; add a test that calls the changed owner with an exact return-value assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding."
+            "text": "Changed code `return payload.strip() == \"ok\"` has no test path that static analysis could find. Next step: Python preview: no statically linked test calls `validate(`; check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner with an exact return-value assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding."
           },
           "partialFingerprints": {
             "riprFingerprintV1": "ripr.finding.no_static_path|probe:src_handler.py:python_preview:c48883f0|probe:src_handler.py:python_preview:c48883f0|fixtures/python_adversarial_free_function_module_collision/input/src/handler.py"
@@ -150,7 +150,7 @@
             },
             "severity": "warning",
             "stop_reasons": [],
-            "suggested_next_action": "Python preview: no statically linked test calls `validate(`; add a test that calls the changed owner with an exact return-value assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
+            "suggested_next_action": "Python preview: no statically linked test calls `validate(`; check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner with an exact return-value assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
             "tool": "ripr"
           },
           "ruleId": "ripr.finding.no_static_path"

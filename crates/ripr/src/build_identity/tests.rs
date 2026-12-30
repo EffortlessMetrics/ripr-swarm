@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "build_identity"))]
 use super::*;
 
 const SHA: &str = "e4da2d4a0c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e";
@@ -93,6 +94,33 @@ fn live_cache_identity_is_stable_and_names_the_version() {
 }
 
 #[test]
+fn linked_language_identity_preserves_each_availability_bit_in_order() {
+    for mask in 0u8..32 {
+        let available = std::array::from_fn(|index| mask & (0b1_0000 >> index) != 0);
+        let key = with_linked_languages("same-source".to_owned(), available);
+        assert_eq!(key, format!("same-source+linked-languages-v1:{mask:05b}"));
+    }
+}
+
+#[test]
+fn live_cache_identity_tracks_the_linked_contract_in_wire_order() {
+    use LanguageId::{JavaScript, Perl, Python, Rust, TypeScript};
+
+    // Independent of the facade cfgs, including with --features ripr-contract/lang-perl.
+    let order = [Rust, TypeScript, JavaScript, Python, Perl];
+    assert_eq!(LanguageId::ALL, order);
+    let bits: String = order
+        .into_iter()
+        .map(|language| if language.is_available() { '1' } else { '0' })
+        .collect();
+    let identity = cache_identity();
+    assert!(
+        identity.contains(&format!("+linked-languages-v1:{bits}+languages:")),
+        "{identity}"
+    );
+}
+
+#[test]
 fn every_analysis_feature_set_has_a_distinct_cache_identity() {
     // Keep the source and schema identities fixed while challenging all
     // feature sets, including default versus default + lang-perl.
@@ -102,10 +130,11 @@ fn every_analysis_feature_set_has_a_distinct_cache_identity() {
         render_cache_identity("0.11.0", None, false, Some("00000000000000aa")),
     ] {
         let mut identities = std::collections::BTreeSet::new();
-        for bits in 0u8..16 {
+        for bits in 0u8..32 {
             let identity = with_analysis_features(
                 source.clone(),
                 [bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0],
+                bits & 16 != 0,
             );
             assert_ne!(
                 identity, source,
@@ -116,14 +145,14 @@ fn every_analysis_feature_set_has_a_distinct_cache_identity() {
                 "feature set {bits} aliases another"
             );
         }
-        assert_eq!(identities.len(), 16);
+        assert_eq!(identities.len(), 32);
     }
     assert_eq!(
-        with_analysis_features("same-source".to_owned(), [true, true, true, false]),
+        with_analysis_features("same-source".to_owned(), [true, true, true, false], false),
         "same-source+languages:rust=1,typescript=1,python=1,perl=0"
     );
     assert_eq!(
-        with_analysis_features("same-source".to_owned(), [true, true, true, true]),
+        with_analysis_features("same-source".to_owned(), [true, true, true, true], false),
         "same-source+languages:rust=1,typescript=1,python=1,perl=1"
     );
 }
@@ -131,6 +160,10 @@ fn every_analysis_feature_set_has_a_distinct_cache_identity() {
 #[test]
 fn live_cache_identity_records_the_compiled_analysis_features() {
     let identity = cache_identity();
+    assert_eq!(
+        identity.ends_with("+preview:go"),
+        cfg!(feature = "go-identity-preview")
+    );
     for (enabled, present, absent) in [
         (cfg!(feature = "lang-rust"), "rust=1", "rust=0"),
         (

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 use super::{
     DerefImpl, alias_names, attributes_are_std_derives, declares_tuple_struct, deref_body_target,
     file_deref_impls, first_param_is_shared_self, ident_run_start, impl_header_names,

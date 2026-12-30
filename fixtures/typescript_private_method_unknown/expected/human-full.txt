@@ -88,7 +88,7 @@ TypeScript repair packet (advisory)
   next capability needed: modeled public-to-private reach and an observer of the changed behavior
 
 Next step
-  TypeScript preview advisory: the changed owner is a `#private` class member, so no test can reference it directly and reach through a public method is not established; no new assertion is needed on that evidence, and no repair packet is emitted
+  TypeScript preview advisory: the changed owner is a `#private` class member, so no test can reference it directly and reach through a public method is not established; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_private_method_unknown/input --diff <cwd>/fixtures/typescript_private_method_unknown/diff.patch --mode fast probe:src_counter.ts:typescript_preview:1aa358b1

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 use super::*;
 
 fn owner_line(source: &str, name: &str) -> Option<usize> {

@@ -8,7 +8,7 @@
   "assertions": [
     {
       "type": "expected_class",
-      "class": "weakly_exposed"
+      "class": "reachable_unrevealed"
     },
     {
       "type": "must_not_promote"

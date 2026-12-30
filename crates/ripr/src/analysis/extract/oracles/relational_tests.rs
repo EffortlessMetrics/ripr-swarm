@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::extract"))]
 use super::{
     classify_assertion, extract_assertions, extract_line_scanned_oracles, is_inequality_assertion,
 };

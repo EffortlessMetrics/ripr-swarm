@@ -24,15 +24,18 @@ jobs:
     name: build PyPI and npm packages from the qualified archives
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      candidate_tree: ${{ steps.subject.outputs.tree }}
+      cargo_lock_sha256: ${{ steps.subject.outputs.lock }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -44,7 +47,15 @@ jobs:
           path: ${{ runner.temp }}/archive-artifacts
 
       - name: Wrap every target's payload as a wheel and a native npm package
-        run: cargo xtask release-server-archive --packages-from "${{ runner.temp }}/archive-artifacts" --out-dir "${{ runner.temp }}/packages"
+        id: subject
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree=$(git rev-parse "${GITHUB_SHA}^{tree}")
+          lock=$(git cat-file blob "${GITHUB_SHA}:Cargo.lock" | sha256sum | cut -d ' ' -f 1)
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          echo "lock=$lock" >> "$GITHUB_OUTPUT"
+          cargo xtask release-server-archive --packages-from "${{ runner.temp }}/archive-artifacts" --out-dir "${{ runner.temp }}/packages"
 
       - name: Stage the installed-wheel verifier
         run: |
@@ -81,15 +92,15 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
 
       # `cargo new` and `ripr doctor` need cargo, rustc and git; pin them rather
       # than relying on whatever each runner image ships.
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -109,6 +120,8 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           CANDIDATE_SHA: ${{ github.sha }}
+          CANDIDATE_TREE: ${{ needs.build.outputs.candidate_tree }}
+          CARGO_LOCK_SHA256: ${{ needs.build.outputs.cargo_lock_sha256 }}
           TARGET: ${{ matrix.target }}
           WHEEL_TAG: ${{ matrix.wheel_tag }}
           NPM_PACKAGE: ${{ matrix.npm_package }}
@@ -241,7 +254,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:

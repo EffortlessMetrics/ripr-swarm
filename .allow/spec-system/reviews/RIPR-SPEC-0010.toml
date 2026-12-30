@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0010"
+spec_path = "docs/specs/RIPR-SPEC-0010-agent-working-set-brief.md"
+content_digest = "sha256:b7e66d05c1fc5ac1d7450951bf05e985781aeca337c6a236c77718251fb94473"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "Although its mapping still says planned, current agent-brief selector, renderer, receipt path, CLI surfaces, traceability entry, and named tests implement the bounded JSON working-set contract, ranking, caps, filtering, value-basis disclosure, and verification guidance; this warrants an acceptance candidate while leaving lifecycle acceptance, every later amendment, and support posture to normative review."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:66351b025d3b4719e4a1b0241ae9f13d1e87cf99fe70b7e5c06ab0ff234256f9"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

@@ -1,6 +1,18 @@
+#![cfg(not(ripr_lib_test_skip = "git"))]
 use super::*;
 use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
 use serial_test::serial;
+
+#[cfg(unix)]
+fn unix_sh_command<I, S>(args: I) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut command = Command::new("sh");
+    command.args(args);
+    command
+}
 
 #[test]
 fn git_commands_disable_terminal_and_gcm_credential_prompts() {
@@ -59,6 +71,8 @@ fn work_tree_root_timeout_omits_inapplicable_deadline_guidance() {
     let projected = work_tree_root_probe_error(shared.clone());
     assert!(projected.starts_with("git_invocation_timeout:"));
     assert!(projected.contains("exceeded the 5000ms deadline (process terminated)"));
+    // Callers append `; cannot verify …`, so no sentence stop may precede it.
+    assert!(projected.ends_with("(process terminated)"), "{projected}");
     for ineffective in ["--git-timeout", "RIPR_GIT_TIMEOUT", "gitTimeoutMs"] {
         assert!(shared.to_string().contains(ineffective));
         assert!(!projected.contains(ineffective), "{projected}");
@@ -116,9 +130,13 @@ fn dubious_ownership_names_the_safe_directory_repair() -> Result<(), String> {
     // #4530: Git's own refusal text, as 2.43 prints it.
     let stderr = b"fatal: detected dubious ownership in repository at '/srv/repo'\n\
 To add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /srv/repo\n";
-    let message =
-        dubious_ownership_message(Path::new("sub"), stderr, " (the analysis did not run)")
-            .ok_or("the refusal must be recognized")?;
+    let message = dubious_ownership_message_for_home(
+        Path::new("sub"),
+        stderr,
+        " (the analysis did not run)",
+        true,
+    )
+    .ok_or("the refusal must be recognized")?;
     if !message.starts_with(
         "Git refuses the repository at `/srv/repo` because another user owns it (the analysis did not run).",
     ) || !message.contains("git config --global --add safe.directory /srv/repo")
@@ -129,8 +147,9 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
     // command (#4606 review): a space splits the value and `$()` runs.
     for path in ["/tmp/ripr repo", "/tmp/$(touch x)", "/tmp/it's"] {
         let stderr = format!("fatal: detected dubious ownership in repository at '{path}'\n");
-        let message = dubious_ownership_message(Path::new("sub"), stderr.as_bytes(), "")
-            .ok_or("the refusal must be recognized")?;
+        let message =
+            dubious_ownership_message_for_home(Path::new("sub"), stderr.as_bytes(), "", true)
+                .ok_or("the refusal must be recognized")?;
         if message.contains(&format!("safe.directory {path}"))
             || !message.contains(&format!("repository at `{path}`"))
             || !message.contains("quoted for your shell")
@@ -146,6 +165,40 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
     .is_some()
     {
         return Err("an ordinary non-repository must not read as an ownership refusal".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn dubious_ownership_without_a_home_names_the_per_run_git_config() -> Result<(), String> {
+    // #17615: in a container with HOME unset (or pointing nowhere),
+    // `git config --global --add safe.directory` fails with "could not lock
+    // config file", so the repair must be one that works there.
+    let stderr = b"fatal: detected dubious ownership in repository at '/repo'\n";
+    let message = dubious_ownership_message_for_home(
+        Path::new("."),
+        stderr,
+        " (the analysis did not run)",
+        false,
+    )
+    .ok_or("the refusal must be recognized")?;
+    let expected = "Git refuses the repository at `/repo` because another user owns it \
+                    (the analysis did not run). If you trust it, put `GIT_CONFIG_COUNT=1 \
+                    GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/repo` before the ripr \
+                    command (`git config --global` cannot write here: HOME is unset or not a \
+                    directory) and retry.";
+    if message != expected {
+        return Err(format!("expected\n{expected}\ngot\n{message}"));
+    }
+    // A path with shell syntax is still never pasted into a command.
+    let stderr = b"fatal: detected dubious ownership in repository at '/tmp/$(touch x)'\n";
+    let message = dubious_ownership_message_for_home(Path::new("."), stderr, "", false)
+        .ok_or("the refusal must be recognized")?;
+    if message.contains("GIT_CONFIG_VALUE_0=/tmp/$(touch x)")
+        || !message.contains("GIT_CONFIG_VALUE_0=<path>")
+        || !message.contains("quoted for your shell")
+    {
+        return Err(format!("unsafe path must not be pasteable: {message}"));
     }
     Ok(())
 }
@@ -1052,9 +1105,8 @@ fn poll_child_returns_promptly_for_a_fast_exiting_child() -> Result<(), String> 
         if best < bound {
             break;
         }
-        let mut command = Command::new("sh");
+        let mut command = unix_sh_command(["-c", "sleep 0.01"]);
         command
-            .args(["-c", "sleep 0.01"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -1137,11 +1189,10 @@ fn a_cancelled_analysis_spawns_no_git_call_and_reports_the_cancellation() -> Res
     Ok(())
 }
 
-/// #15148 review: a deadline that expires after the batch session's
-/// entry but during its filter listing still starts no session. The
-/// budget clock answers live once (the listing's own pre-spawn check)
-/// and expired afterwards, so an entry-only checkpoint would pass and
-/// spawn the session with a refused filter-pin call.
+/// #15148 review: a deadline that expires while the batch session is being
+/// set up still starts no session. Since #15251 the session starts no filter
+/// listing (`cat-file --batch` cannot run a filter driver), so the first
+/// budget check is the one that guards the spawn; it reads expired here.
 #[test]
 fn a_deadline_that_expires_during_the_batch_filter_listing_starts_no_session() -> Result<(), String>
 {
@@ -1154,11 +1205,8 @@ fn a_deadline_that_expires_during_the_batch_filter_listing_starts_no_session() -
         started,
         Duration::from_millis(1),
         std::sync::Arc::new(move || {
-            if clock_checks.fetch_add(1, Ordering::Relaxed) < 1 {
-                started
-            } else {
-                started + Duration::from_secs(1)
-            }
+            clock_checks.fetch_add(1, Ordering::Relaxed);
+            started + Duration::from_secs(1)
         }),
     );
     match with_token(&token, || {
@@ -1176,8 +1224,8 @@ fn a_deadline_that_expires_during_the_batch_filter_listing_starts_no_session() -
             token.observed_abort()
         ));
     }
-    if checks.load(Ordering::Relaxed) < 2 {
-        return Err("the budget clock was not consulted after the listing".to_string());
+    if checks.load(Ordering::Relaxed) < 1 {
+        return Err("the budget clock was not consulted before the spawn".to_string());
     }
     Ok(())
 }
@@ -1537,6 +1585,157 @@ fn deadline_kills_pipe_inheriting_descendants_without_blocking_the_reader() -> R
     Ok(())
 }
 
+/// #21208: a descendant that outlives the kill and holds the output pipes
+/// must not make a timed-out call wait for it. The descendant creates the
+/// marker when it ends, three seconds in: a collector that waits for the pipes
+/// to close returns after the marker exists. The marker must then appear, or
+/// no descendant outlived the kill and the fixture proved nothing.
+#[cfg(unix)]
+#[test]
+fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir().map_err(|err| format!("create marker dir: {err}"))?;
+    let marker = dir.path().join("descendant-ended");
+    let mut command = unix_sh_command(["-c", "(sleep 3; : > \"$1\") & wait", "sh"]);
+    command.arg(&marker);
+    let result = collect_output_with_optional_deadline_and_limit(
+        command,
+        // One second, not a few tens of milliseconds: it gives `sh` room to
+        // fork the subshell before the kill on a stalled runner. The old
+        // five-second wait still fails here, since the pipes close at about
+        // three seconds, inside it.
+        Some(Duration::from_secs(1)),
+        64 * 1024,
+        "pipe-holding-descendant-test",
+    );
+    let descendant_ended = marker.exists();
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => return Err("a hung invocation must fail, not collect output".to_string()),
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!("expected the named timeout error, got: {err}"));
+    }
+    if descendant_ended {
+        return Err(
+            "the timed-out call returned only after its pipe-holding descendant ended".to_string(),
+        );
+    }
+    let waited = Instant::now();
+    while !marker.exists() {
+        if waited.elapsed() > Duration::from_secs(30) {
+            return Err("no descendant outlived the timeout kill to create the marker".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// #22079: when the direct child exits on its own but a background helper still
+/// holds stdout, the collector must not wait on `recv()` past the remaining call
+/// deadline.
+#[cfg(unix)]
+#[test]
+fn clean_exit_with_stdout_holding_descendant_respects_remaining_deadline() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let result = collect_output_with_optional_deadline_and_limit(
+        unix_sh_command(["-c", "sleep 60 & exit 0"]),
+        Some(Duration::from_millis(200)),
+        64 * 1024,
+        "stdout-pipe-holding-after-exit",
+    );
+    if started.elapsed() > Duration::from_secs(2) {
+        return Err(format!(
+            "collector blocked for {:?} waiting on a pipe-holding descendant",
+            started.elapsed()
+        ));
+    }
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => {
+            return Err(
+                "a pipe that never drains must fail after the remaining deadline".to_string(),
+            );
+        }
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!(
+            "expected the named git invocation timeout, got: {err}"
+        ));
+    }
+    Ok(())
+}
+
+/// #22079: same bounded post-exit drain for stderr when the child exited cleanly.
+#[cfg(unix)]
+#[test]
+fn clean_exit_with_stderr_holding_descendant_respects_remaining_deadline() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let result = collect_output_with_deadline(
+        unix_sh_command(["-c", "sleep 60 1>&2 & exit 0"]),
+        Some(Duration::from_millis(200)),
+        "stderr-pipe-holding-after-exit",
+    );
+    if started.elapsed() > Duration::from_secs(2) {
+        return Err(format!(
+            "collector blocked for {:?} waiting on a stderr-holding descendant",
+            started.elapsed()
+        ));
+    }
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => {
+            return Err(
+                "a stderr pipe that never drains must fail after the remaining deadline"
+                    .to_string(),
+            );
+        }
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!(
+            "expected the named git invocation timeout, got: {err}"
+        ));
+    }
+    Ok(())
+}
+
+/// #22079: a fast clean exit with no pipe-holding descendant is unchanged.
+#[cfg(unix)]
+#[test]
+fn clean_fast_exit_with_deadline_still_collects_output() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let output = collect_output_with_optional_deadline_and_limit(
+        unix_sh_command(["-c", "printf ok"]),
+        Some(Duration::from_millis(300)),
+        64 * 1024,
+        "fast-clean-exit",
+    )?;
+    if started.elapsed() > Duration::from_secs(1) {
+        return Err(format!(
+            "fast clean exit should return promptly, took {:?}",
+            started.elapsed()
+        ));
+    }
+    if !output.status.success() {
+        return Err(format!("expected success status, got {}", output.status));
+    }
+    if output.stdout != b"ok" {
+        return Err(format!("unexpected stdout: {:?}", output.stdout));
+    }
+    Ok(())
+}
+
 #[test]
 fn zero_deadline_errors_before_spawning() -> Result<(), String> {
     if reexec_harness() {
@@ -1857,7 +2056,7 @@ fn cat_file_batch_stream_reads_across_chunk_boundaries() -> Result<(), String> {
     stream
         .read_exact(&mut newline, deadline)
         .map_err(|error| format!("framing newline read failed: {error:?}"))?;
-    if newline != [b'\n'] {
+    if newline != *b"\n" {
         return Err(format!("framing newline missing: {newline:?}"));
     }
     let second = stream
@@ -2297,6 +2496,97 @@ fn tracked_files_under_distinguishes_tracked_from_untracked() -> Result<(), Stri
     result
 }
 
+/// Write the entries Git reads as a repository into `dir`, plus one cache
+/// entry under `cache`, and commit them as ordinary files.
+fn commit_repository_layout(root: &Path, dir: &Path, cache: &Path) -> Result<(), String> {
+    for (path, body) in [
+        (dir.join("HEAD"), "ref: refs/heads/main\n"),
+        (dir.join("objects").join("keep"), ""),
+        (dir.join("refs").join("keep"), ""),
+        (cache.join("entry.json"), "{}"),
+    ] {
+        let parent = path.parent().ok_or("fixture path has a parent")?;
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        std::fs::write(&path, body).map_err(|err| err.to_string())?;
+    }
+    fixture_git(root, &["add", "--force", "."])?;
+    fixture_git(
+        root,
+        &[
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "user.name=t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture",
+        ],
+    )
+}
+
+fn expect_layout_refusal(dir: &Path) -> Result<(), String> {
+    match tracked_files_under(dir) {
+        Err(message)
+            if message.contains("has the layout of a Git repository")
+                && message.contains("point RIPR_CACHE_DIR outside the repository") =>
+        {
+            Ok(())
+        }
+        other => Err(format!(
+            "a directory laid out as a repository must be refused, got {other:?}"
+        )),
+    }
+}
+
+/// #17514: tracked files that give the cache directory the layout of a Git
+/// directory must not make the probe answer "nothing tracked".
+#[test]
+fn tracked_files_under_refuses_a_directory_with_repository_layout() -> Result<(), String> {
+    let root = probe_repo("layout")?;
+    let cache = root.join("cache");
+    let result = commit_repository_layout(&root, &cache, &cache)
+        .and_then(|()| expect_layout_refusal(&cache));
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// The same layout on a directory between the cache directory and the
+/// work-tree root.
+#[test]
+fn tracked_files_under_refuses_repository_layout_above_the_directory() -> Result<(), String> {
+    let root = probe_repo("layout-above")?;
+    let parent = root.join("target").join("ripr");
+    let cache = parent.join("cache");
+    let result = commit_repository_layout(&root, &parent, &cache)
+        .and_then(|()| expect_layout_refusal(&cache));
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// Control for the layout tests: the work-tree root is judged by its `.git`
+/// marker, so the same entries there leave the ordinary answers in place.
+#[test]
+fn tracked_files_under_judges_the_work_tree_root_by_its_marker() -> Result<(), String> {
+    let root = probe_repo("layout-root")?;
+    let cache = root.join("cache");
+    let untracked = root.join("other");
+    let result = commit_repository_layout(&root, &root, &cache).and_then(|()| {
+        if !tracked_files_under(&cache)? {
+            return Err("a tracked entry below the work-tree root must be reported".into());
+        }
+        std::fs::create_dir_all(&untracked).map_err(|err| err.to_string())?;
+        if tracked_files_under(&untracked)? {
+            return Err("an untracked directory must not read as repository-shipped".into());
+        }
+        Ok(())
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
 /// An unreadable (here: absent) directory cannot establish "no tracked
 /// files"; it must be an `Err`, never a silent `Ok(false)` admission.
 #[test]
@@ -2330,4 +2620,54 @@ fn probe_work_tree_root_separates_root_from_inside_and_errors_when_absent() -> R
         "absent directory must not verify: {absent:?}"
     );
     Ok(())
+}
+
+fn outside_changes_fixture(root_has_changes: bool) -> OutsideRootChanges {
+    OutsideRootChanges {
+        root: PathBuf::from("/repo/pkg a"),
+        top: PathBuf::from("/repo"),
+        paths: vec!["b/x.py".to_string(), "b/y.py".to_string()],
+        base: None,
+        root_has_changes: false,
+    }
+    .with_root_changes(root_has_changes)
+}
+
+#[test]
+fn outside_root_command_names_the_base_the_files_were_listed_against() {
+    let changes = OutsideRootChanges {
+        base: Some("release base".to_string()),
+        ..outside_changes_fixture(true)
+    };
+    // The base is quoted with the host's shell rule: single quotes on Unix,
+    // double quotes on Windows (#19665).
+    let expected = format!(
+        "ripr check --root /repo --base {}",
+        crate::agent::loop_commands::shell_arg("release base")
+    );
+    assert_eq!(changes.command(), expected);
+    assert!(changes.note().contains(&format!("Run `{expected}`")));
+}
+
+#[test]
+fn outside_root_note_for_an_unchanged_root_keeps_its_original_wording() {
+    let changes = outside_changes_fixture(false);
+    assert!(!changes.root_has_changes());
+    assert_eq!(
+        changes.note(),
+        "ripr: the analysis root `/repo/pkg a` has no changes, but 2 file(s) changed elsewhere in this repository (`b/x.py`, `b/y.py`). Run `ripr check --root /repo` to analyze them."
+    );
+}
+
+#[test]
+fn outside_root_note_for_a_changed_root_says_the_files_were_not_analyzed() {
+    let changes = outside_changes_fixture(true);
+    assert!(changes.root_has_changes());
+    let note = changes.note();
+    assert_eq!(
+        note,
+        "ripr: 2 file(s) changed elsewhere in this repository (`b/x.py`, `b/y.py`) are outside the analysis root `/repo/pkg a` and were not analyzed. Run `ripr check --root /repo` to analyze them too."
+    );
+    assert!(!note.contains("has no changes"), "{note}");
+    assert_eq!(format!("ripr: {}.", changes.partial_scope_sentence()), note);
 }

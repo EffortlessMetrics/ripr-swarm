@@ -18,15 +18,21 @@
 //!   inside string literals, as [`string_literal_spans`] reads them. A changed
 //!   identifier, number or operator keeps today's reading, and so does an
 //!   added line: a row inserted beside an edited one has no counterpart, and
-//!   the probe's display `before` text (the nearest removed line) is not one;
+//!   the probe's display `before` text (the nearest removed line) is not one.
+//!   A probe on the removed half of the pair (a one-line struct row yields
+//!   one for each side) is read through the same pair;
 //! - reach is `weak` and every related test is a proximity relation
-//!   ([`RelationReason::establishes_reach`] is false for each).
+//!   ([`RelationReason::establishes_reach`] is false for each);
+//! - no test assertion quotes a string literal the head side added. A
+//!   base-side probe relates through the old text, so this keeps it from
+//!   contradicting a head-side finding that a test asserts.
 //!
 //! A test whose assertion quotes the changed literal whole relates through
 //! `assertion_target_affinity`, which establishes reach for a probe with no
 //! function owner, so that finding keeps its own reading. Like every
 //! RIPR-SPEC-0240 rule this only withholds: nothing is credited and the
-//! actionability flip stays fail-closed.
+//! actionability flip stays fail-closed. The withheld finding links no test:
+//! the proximity relations it had are dropped and counted in its evidence.
 
 use super::gap_admission::withhold_gap;
 use crate::analysis::diff::ChangedFile;
@@ -57,16 +63,19 @@ pub(in crate::analysis) fn withhold_unowned_literal_gap(
     {
         return false;
     }
-    let line = finding.probe.location.line;
-    // `probe.before` is display text and may be a neighbouring removed line.
-    // Only the diff's positional counterpart says which old line this was.
-    let (Some(before), Some(after)) = (
-        changed.and_then(|changed| changed.replaced_line_counterpart(line)),
-        finding.probe.after.as_deref(),
-    ) else {
+    let Some((before, after, line)) =
+        changed.and_then(|changed| replacement_pair(finding, changed))
+    else {
         return false;
     };
-    if !differs_only_inside_string_literals(&before.text, after) {
+    if !differs_only_inside_string_literals(before, after) {
+        return false;
+    }
+    // A base-side probe relates through its old text, so a test updated to
+    // quote the new text relates only to the head-side probe. Withholding the
+    // base side then says no test reads a row the head side says a test
+    // asserts; keep both readings instead.
+    if new_literal_quoted_by_a_test(index, before, after) {
         return false;
     }
     let file = &finding.probe.location.file;
@@ -85,9 +94,77 @@ pub(in crate::analysis) fn withhold_unowned_literal_gap(
     if !proximity_only {
         return false;
     }
-    let next_step = "The change is string-literal text outside every function, and no test is seen reading it: the related tests only share its file or a name token, so ripr does not report a gap. Check whether a test compares this text, for example a golden file or rendered help output; add one only if none does.".to_string();
+    let next_step = "The change is string-literal text outside every function, and no test is seen reading it: the only nearby tests share its file or a name token, so ripr links none of them and does not report a gap. Check whether a test compares this text, for example a golden file or rendered help output; add one only if none does.".to_string();
     withhold_gap(finding, LIMIT, FIRST_UNRESOLVED_EDGE, next_step, &[]);
+    // #13843: a test that only shares the file or a name token never reaches
+    // the literal. Listing it would point an agent at an unrelated oracle, so
+    // the withheld finding names how many were dropped and links none.
+    let dropped = std::mem::take(&mut finding.related_tests);
+    finding.evidence.push(format!(
+        "proximity_tests_unlinked: {} test(s) related only by file or name token",
+        dropped.len()
+    ));
     true
+}
+
+/// The old and new text of the diff's positional replacement pair that this
+/// probe sits on, with the new-side line of the added half.
+///
+/// A head-side probe carries the added line as `after`; its old line is the
+/// diff's counterpart, never the display `before` (the nearest removed line).
+/// A base-side probe has no `after` and sits at the coordinate its replacement
+/// run starts at, so its added half is found by matching the probe expression
+/// to exactly one paired removed line recorded there. Anything else, including
+/// two paired removed lines with the same text, is no pair.
+fn replacement_pair<'a>(
+    finding: &'a Finding,
+    changed: &'a ChangedFile,
+) -> Option<(&'a str, &'a str, usize)> {
+    let line = finding.probe.location.line;
+    if let Some(after) = finding.probe.after.as_deref() {
+        let before = changed.replaced_line_counterpart(line)?;
+        return Some((&before.text, after, line));
+    }
+    let expression = finding.probe.expression.trim();
+    let mut paired = changed
+        .replacement_counterparts()
+        .into_iter()
+        .filter(|(_, removed)| removed.new_side_line == line && removed.text.trim() == expression);
+    let (added_line, removed) = paired.next()?;
+    if paired.next().is_some() {
+        return None;
+    }
+    let added = changed
+        .added_lines
+        .iter()
+        .find(|added| added.new_side_line == added_line)?;
+    Some((&removed.text, &added.text, added_line))
+}
+
+/// Whether an assertion of any indexed test contains, quotes included, a
+/// string literal of `after` that `before` does not hold.
+fn new_literal_quoted_by_a_test(index: &RustIndex, before: &str, after: &str) -> bool {
+    let old_literals = literals(before);
+    let new_literals: Vec<&str> = literals(after)
+        .into_iter()
+        .filter(|literal| !old_literals.contains(literal))
+        .collect();
+    !new_literals.is_empty()
+        && index.tests().iter().any(|test| {
+            test.assertions.iter().any(|assertion| {
+                new_literals
+                    .iter()
+                    .any(|literal| assertion.text.contains(literal))
+            })
+        })
+}
+
+/// Each terminated string literal of `text`, delimiters included.
+fn literals(text: &str) -> Vec<&str> {
+    string_literal_spans(text)
+        .into_iter()
+        .filter_map(|(open, close, _)| text.get(open..=close))
+        .collect()
 }
 
 /// Whether `before` and `after` differ, each holds a terminated string

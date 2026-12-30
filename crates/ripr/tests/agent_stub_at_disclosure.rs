@@ -374,12 +374,36 @@ fn rust_paths_keep_ready_missing_and_malformed_results() -> Result<(), String> {
     Ok(())
 }
 
+/// #17996 (#6689 item 7): the parse-failure diagnostic reads the path the seam
+/// lookup scoped to. A raw `--at` spelling with a backslash separator names
+/// `src/broken.rs` after scoping but no file under the root as written.
+#[test]
+fn parse_failure_diagnostic_reads_the_scoped_path() -> Result<(), String> {
+    let scratch = Scratch::create(
+        "scoped_parse_diagnostic",
+        "pub fn value(n: u32) -> bool {\n    n > 3\n}\n",
+    )?;
+    let root = &scratch.0;
+    std::fs::write(root.join("src/broken.rs"), "pub fn broken(\n")
+        .map_err(|error| error.to_string())?;
+    for at in ["src/broken.rs:1", "src\\broken.rs:1", "./src/broken.rs:1"] {
+        let output = stub(root, at, None, false)?;
+        assert_eq!(output.status.code(), Some(3), "{at}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("did not parse cleanly as current-edition Rust"),
+            "{at}: the diagnostic must read the scoped file: {stderr}"
+        );
+    }
+    Ok(())
+}
+
 /// Same gripped-predicate fixture as the use-case test in `app/test_stub.rs`.
 /// Line 2 is the comparison; line 3 is the closing brace.
-const GRIPPED_PREDICATE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 100);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 100);\n    }\n}\n";
+const GRIPPED_PREDICATE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 0);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 0);\n    }\n}\n";
 
 const ASYNC_PREDICATE: &str =
-    "pub async fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+    "pub async fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
 
 /// Dropping `disclosure.warnings.insert(0, note)` would put the grip-class
 /// omission first (or leave the note out). The #8364 test never sees this
@@ -488,6 +512,95 @@ fn off_line_at_that_refuses_keeps_the_note_first_in_json_warnings() -> Result<()
     Ok(())
 }
 
+/// #21814: `ripr check` and the stub command it prints name the same input,
+/// and that input tells the old condition from the new one.
+#[test]
+fn check_and_its_stub_suggest_an_input_that_tells_old_from_new() -> Result<(), String> {
+    let returns =
+        |condition: &str| format!("pub fn grade(value: i64) -> bool {{\n    {condition}\n}}\n");
+    let guard = "pub fn grade(value: i64) -> i64 {\n    if value < 0 {\n        return 0;\n    }\n    value * 2\n}\n";
+    let plain = "pub fn grade(value: i64) -> i64 {\n    value * 2\n}\n";
+    let cases = [
+        (
+            "moved",
+            returns("10 <= value"),
+            returns("11 <= value"),
+            "value = 10",
+            if cfg!(windows) {
+                " --was \"10 <= value\""
+            } else {
+                " --was '10 <= value'"
+            },
+        ),
+        (
+            "operator",
+            returns("value > 10"),
+            returns("value >= 10"),
+            "value = 10",
+            "",
+        ),
+        (
+            "guard",
+            plain.to_string(),
+            guard.to_string(),
+            "value = -1",
+            " --was false",
+        ),
+    ];
+    for (label, old, new, input, was) in cases {
+        let scratch = Scratch::create(label, &old)?;
+        let root = &scratch.0;
+        let commit = [
+            "-c",
+            "user.name=ripr",
+            "-c",
+            "user.email=ripr@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "old",
+        ];
+        for args in [&["add", "-A"][..], &commit] {
+            common::fixture_git::fixture_git_ok(root, args)?;
+        }
+        std::fs::write(root.join("src/lib.rs"), &new).map_err(|error| error.to_string())?;
+        let check = ripr_command()
+            .args(["check", "--root"])
+            .arg(root)
+            .output()
+            .map_err(|error| format!("spawn ripr check: {error}"))?;
+        let check = String::from_utf8_lossy(&check.stdout).into_owned();
+        let line = format!("Inputs from the changed code: {input}\n");
+        let ending = format!(" --at src/lib.rs:2 --kind predicate{was}\n");
+        assert!(
+            check.contains(&line) && check.contains(&ending),
+            "{label}: {check}"
+        );
+        let mut command = ripr_command();
+        command.args(["agent", "stub", "--root"]).arg(root).args([
+            "--at",
+            "src/lib.rs:2",
+            "--kind",
+            "predicate",
+        ]);
+        if let Some(was) = was.strip_prefix(" --was ") {
+            command.args(["--was", was.trim_matches(['\'', '"'])]);
+        }
+        let stub = command
+            .output()
+            .map_err(|error| format!("spawn ripr agent stub: {error}"))?;
+        let stub = String::from_utf8_lossy(&stub.stdout).into_owned();
+        assert!(stub.contains(&line), "{label}: {stub}");
+        // Without the old condition the stub says what it does not know.
+        assert_eq!(
+            stub.contains("sit on the new condition's boundary"),
+            was.is_empty(),
+            "{label}: {stub}"
+        );
+    }
+    Ok(())
+}
+
 /// An open-gap seam owns the stub ripr writes; the stub's own seam is then
 /// not `strongly_gripped` but `propagation_unknown`, because the stub's
 /// expected value is still an unfilled `todo!()` and pins nothing (#14810).
@@ -499,7 +612,7 @@ fn off_line_at_that_refuses_keeps_the_note_first_in_json_warnings() -> Result<()
 #[test]
 fn second_write_reports_already_written_instead_of_a_duplicate() -> Result<(), String> {
     const OPEN_GAP: &str =
-        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
     let scratch = Scratch::create("rewrite-clarity", OPEN_GAP)?;
     let root = &scratch.0;
 
@@ -547,9 +660,7 @@ fn second_write_reports_already_written_instead_of_a_duplicate() -> Result<(), S
     }
     let written = std::fs::read_to_string(root.join("src/lib.rs"))
         .map_err(|error| format!("read back the written file: {error}"))?;
-    let occurrences = written
-        .matches("fn clamp_to_boundary_discriminator(")
-        .count();
+    let occurrences = written.matches("fn clamp_to_boundary_test(").count();
     if occurrences != 1 || written.contains("_2(") {
         return Err(format!(
             "the file must hold exactly one base-named stub, no `_2` duplicate:\n{written}"
@@ -681,6 +792,57 @@ fn weak_oracle_pointer_is_withheld_when_the_boundary_input_may_come_from_another
     let repair_err = String::from_utf8_lossy(&repair.stderr).to_string();
     if repair_err.contains("Related test:") {
         return Err(format!("repair must not name a test: {repair_err}"));
+    }
+    Ok(())
+}
+
+/// #21814: with the old condition named, the stub suggests an input that
+/// tells it from the new one, and the command it prints keeps the condition.
+#[test]
+fn a_stated_old_condition_moves_the_suggested_input() -> Result<(), String> {
+    let source = "pub fn grade(value: i64) -> bool {\n    11 <= value\n}\n";
+    let scratch = Scratch::create("stated", source)?;
+    for (was, input) in [
+        (None, "value = 11"),
+        (Some("10 <= value"), "value = 10"),
+        (Some("12 <= value"), "value = 11"),
+    ] {
+        let mut command = ripr_command();
+        command
+            .args(["agent", "stub", "--root"])
+            .arg(&scratch.0)
+            .args(["--at", "src/lib.rs:2", "--kind", "predicate"]);
+        if let Some(was) = was {
+            command.args(["--was", was]);
+        }
+        let output = command
+            .output()
+            .map_err(|error| format!("spawn ripr agent stub: {error}"))?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let line = format!("Inputs from the changed code: {input}\n");
+        assert!(text.contains(&line), "{was:?}: {text}");
+        assert_eq!(
+            text.contains("--kind predicate --was "),
+            was.is_some(),
+            "{was:?}: {text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bare_location_keeps_the_refusal_of_its_own_condition() -> Result<(), String> {
+    let source = "pub fn owner(x: i64) -> i64 {\n    if x >= 10 {\n        return 1;\n    }\n    if x < 100 {\n        return 2;\n    }\n    3\n}\n";
+    let scratch = Scratch::create("bare", source)?;
+    // Line 8 is a return value, and the stub for it says that `--was` is unused.
+    for (at, said) in [(2, "same_condition"), (8, "this gap is not a condition")] {
+        let mut command = ripr_command();
+        command.args(["agent", "stub", "--was", "x > 9", "--root"]);
+        command.arg(&scratch.0).arg(format!("--at=src/lib.rs:{at}"));
+        let output = command.output();
+        let output = output.map_err(|error| format!("spawn ripr agent stub: {error}"))?;
+        let text = format!("{output:?}");
+        assert!(text.contains(said), "{at}: {text}");
     }
     Ok(())
 }

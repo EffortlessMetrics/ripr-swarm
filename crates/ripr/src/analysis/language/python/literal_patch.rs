@@ -12,7 +12,7 @@
 
 use super::approx_band::parse_expression;
 use super::related_tests::{
-    is_python_identifier_char, module_name_identifies_owner_for, owner_module_paths,
+    is_python_identifier_char, module_name_identifies_owner_for, owner_defining_modules_for,
 };
 use super::source_facts::parse_module_result;
 use super::{PythonImport, PythonOwner, PythonTest, expr_full_name};
@@ -70,7 +70,7 @@ pub(super) fn literal_patch_calls(
         // test-local module of that name (#13706) or a rival project's module
         // (#4566) is what `patch` would import instead (#14035).
         let prefix = segments[..segments.len() - 2].join(".");
-        if !owner_module_paths(&owner.file)
+        if !owner_defining_modules_for(owner, &test.file)
             .iter()
             .any(|module| module.as_str() == prefix)
             || !module_name_identifies_owner_for(owner, &prefix, &test.file)
@@ -207,7 +207,7 @@ pub(super) fn without_calls(line: &str, spellings: &[String]) -> String {
             let idx = from + found;
             let before = rest[..idx].chars().next_back();
             if before.is_some_and(|ch| is_python_identifier_char(ch) || ch == '.') {
-                from = idx + 1;
+                from = idx + needle.chars().next().map_or(1, char::len_utf8);
                 continue;
             }
             rest.replace_range(idx..idx + needle.len(), "0");

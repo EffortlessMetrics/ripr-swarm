@@ -13,6 +13,18 @@
 use super::*;
 use std::path::{Path, PathBuf};
 
+/// Names a sibling test (one that does not install the spy) may not use
+/// freely (#19430): `reserved` names never, `fn_only` names only as
+/// `name.fn(` (framework objects, which also load live modules:
+/// `vi.importActual`), and `call_only` names only as `name(` (`expect`,
+/// whose `expect.extend` can replace the spy test's matcher).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct SiblingNames<'a> {
+    pub(super) reserved: Vec<&'a str>,
+    pub(super) fn_only: Vec<&'a str>,
+    pub(super) call_only: Vec<&'a str>,
+}
+
 /// A changed `object.method(...)` call on a module-level object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ModuleObjectCall {
@@ -306,9 +318,27 @@ fn words_outside_members(text: &str) -> impl Iterator<Item = &str> {
 /// (so a commented copy cannot stand in for the real one) and no `\u`
 /// escape could spell another, and the file holds no `each`,
 /// `concurrent`, `retryTimes`, `mock`, `doMock`, module reset or
-/// isolation, `require`, dynamic `import(` or `eval`.
-pub(super) fn spy_safe_test_file(source: &str, source_type: SourceType) -> bool {
-    const RUNS_OR_REPLACES: [&str; 12] = [
+/// isolation, `require`, dynamic `import(`, `eval` or a framework call
+/// that loads a live or mocked module (`importActual`, `requireMock`).
+///
+/// The file may hold other top-level tests besides the one that installs
+/// the spy (#19430), as long as none of them misuses a `siblings` name: the
+/// caller reserves every import binding that could reach the spied object
+/// (the object itself, a namespace or default import, any import outside
+/// the owner's module and the test framework). A sibling test that cannot
+/// name the object cannot leave a mock with calls on its method, so the
+/// spy test's `spyOn` wraps the real method whichever test runs first.
+pub(super) fn spy_safe_test_file(
+    source: &str,
+    source_type: SourceType,
+    siblings: &SiblingNames<'_>,
+) -> bool {
+    const RUNS_OR_REPLACES: [&str; 17] = [
+        "importActual",
+        "importMock",
+        "requireMock",
+        "setMock",
+        "createMockFromModule",
         "each",
         "concurrent",
         "retryTimes",
@@ -324,7 +354,8 @@ pub(super) fn spy_safe_test_file(source: &str, source_type: SourceType) -> bool 
     ];
     let masked = ts_mask_literals_and_comments_for_source_type(source, source_type);
     source.matches("spyOn").count() == 1
-        && one_test_after_imports(&masked)
+        && tests_after_imports(&masked)
+        && siblings_of_spy_test_name_none(&masked, siblings)
         && imports_bind_names(&masked)
         && !source.contains("\\u")
         && !masked.contains("import(")
@@ -334,12 +365,13 @@ pub(super) fn spy_safe_test_file(source: &str, source_type: SourceType) -> bool 
 }
 
 /// `true` when the masked file's top level is named imports (`import ...
-/// from "..."`) and then exactly one `test(...)` or `it(...)` call. The
+/// from "..."`) and then one or more `test(...)` or `it(...)` calls. The
 /// spy wraps whatever `object.method` holds when the test body runs, and
 /// `spyOn` on a method that is already a mock returns that mock with its
-/// earlier calls; so no hook, earlier test, top-level statement or
-/// side-effect import may run first and leave a mock with calls there.
-fn one_test_after_imports(masked: &str) -> bool {
+/// earlier calls; so no hook, top-level statement or side-effect import
+/// may run first and leave a mock with calls there. Earlier tests are
+/// read by [`siblings_of_spy_test_name_none`].
+fn tests_after_imports(masked: &str) -> bool {
     let mut top = String::new();
     let mut depth = 0usize;
     for c in masked.chars() {
@@ -380,8 +412,137 @@ fn one_test_after_imports(masked: &str) -> bool {
         }
         tests += 1;
     }
-    tests == 1
+    tests >= 1
 }
+
+/// `true` when exactly one top-level parenthesized group of the masked
+/// file (a test call's arguments, given [`tests_after_imports`]) holds
+/// `spyOn`, and every other one holds no spread or quoted computed key,
+/// names no `reserved` word or
+/// [`SIBLING_RESERVED_WORDS`] outside member names, no
+/// [`SIBLING_RESERVED_MEMBERS`] anywhere, `jest`, `vi` and the `fn_only`
+/// names only as `name.fn(`, and `expect` and the `call_only` names only
+/// as `name(`. A test that never reaches the spied object (owner-module
+/// code names it only in the owner's call, see [`module_object_calls`])
+/// cannot replace its method with a mock, so it cannot leave recorded
+/// calls for the spy test's `toHaveBeenCalledWith` to match.
+fn siblings_of_spy_test_name_none(masked: &str, siblings: &SiblingNames<'_>) -> bool {
+    let mut groups = Vec::new();
+    let mut depth = 0usize;
+    let mut open = 0usize;
+    for (at, c) in masked.char_indices() {
+        match c {
+            '{' | '(' | '[' => {
+                if depth == 0 && c == '(' {
+                    open = at;
+                }
+                depth += 1;
+            }
+            '}' | ')' | ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && c == ')' {
+                    groups.push(&masked[open..at]);
+                }
+            }
+            _ => {}
+        }
+    }
+    let spy_groups = groups
+        .iter()
+        .filter(|group| identifier_or_member_offsets(group, "spyOn") != 0)
+        .count();
+    let only_followed_by = |group: &str, names: &[&str], next: &str| {
+        names.iter().all(|name| {
+            identifier_offsets(group, name)
+                .into_iter()
+                .all(|at| group[at + name.len()..].starts_with(next))
+        })
+    };
+    let fn_only: Vec<&str> = ["jest", "vi"]
+        .into_iter()
+        .chain(siblings.fn_only.iter().copied())
+        .collect();
+    let call_only: Vec<&str> = ["expect"]
+        .into_iter()
+        .chain(siblings.call_only.iter().copied())
+        .collect();
+    spy_groups == 1
+        && groups
+            .iter()
+            .filter(|group| identifier_or_member_offsets(group, "spyOn") == 0)
+            .all(|group| {
+                // A spread reads as a member access to the word checks
+                // (`[...arguments]`), and a quoted key hides its name
+                // from the mask (`Object["defineProperty"]`,
+                // `Object[("defineProperty")]`).
+                // The word scans count one byte per delimiter, so a
+                // non-ASCII character would misplace their offsets.
+                group.is_ascii()
+                    && !group.contains("...")
+                    && !group
+                        .match_indices('[')
+                        .any(|(at, _)| quoted_computed_key(group, at))
+                    && words_outside_members(group).all(|word| {
+                        !siblings.reserved.contains(&word)
+                            && !SIBLING_RESERVED_WORDS.contains(&word)
+                    })
+                    && SIBLING_RESERVED_MEMBERS
+                        .iter()
+                        .all(|word| identifier_or_member_offsets(group, word) == 0)
+                    && only_followed_by(group, &fn_only, ".fn(")
+                    && only_followed_by(group, &call_only, "(")
+            })
+}
+
+/// `true` when the `[` at `at` in masked `text` opens a computed member
+/// access (it follows a name, `)`, `]`, `}`, `?.` or a string or template
+/// literal) whose key holds a quote or
+/// template, or whose closing `]` cannot be found. An array literal
+/// (`toEqual(["a"])`) follows `(`, `,`, `=` or an operator and is not one.
+fn quoted_computed_key(text: &str, at: usize) -> bool {
+    let member = text[..at].trim_end().chars().next_back().is_some_and(|c| {
+        is_identifier_part(c) || matches!(c, ')' | ']' | '}' | '.' | '"' | '\'' | '`')
+    });
+    member
+        && closing_offset(&text[at..], '[', ']')
+            .is_none_or(|end| text[at..at + end].contains(['"', '\'', '`']))
+}
+
+/// Words no sibling test may name: each reaches a module instance, the
+/// module registry or the CommonJS wrapper's `require` without naming the
+/// spied object (`module.children`, `arguments[1]` in an arrow callback,
+/// `import.meta.glob`). A sibling may use `jest` or `vi` only as
+/// `jest.fn(` / `vi.fn(`: the framework objects also load live module
+/// instances (`vi.importActual`, `jest.requireMock`).
+const SIBLING_RESERVED_WORDS: [&str; 11] = [
+    "import",
+    "module",
+    "exports",
+    "arguments",
+    "globalThis",
+    "global",
+    "window",
+    "self",
+    "process",
+    "Reflect",
+    "Function",
+];
+
+/// Words no sibling test may spell even as a member name: each patches a
+/// shared prototype or builtin that the spy or its matcher reads
+/// (`Object.defineProperty(Object.prototype, ...)`,
+/// `f.constructor.constructor("return vi")()`).
+const SIBLING_RESERVED_MEMBERS: [&str; 9] = [
+    "prototype",
+    "__proto__",
+    "constructor",
+    "defineProperty",
+    "setPrototypeOf",
+    "getPrototypeOf",
+    "getOwnPropertyDescriptor",
+    "getOwnPropertyDescriptors",
+    "extend",
+];
 
 /// `true` when every import clause of the masked file binds a name that is
 /// not a `type` one: `import {} from "x"` and `import { type T } from "x"`

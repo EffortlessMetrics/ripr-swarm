@@ -1,0 +1,10 @@
+diff --git a/core/src/lib.rs b/core/src/lib.rs
+--- a/core/src/lib.rs
++++ b/core/src/lib.rs
+@@ -1,5 +1,5 @@
+ pub fn scale(x: u64) -> u64 {
+-    x * 2
++    x * 3
+ }
+ 
+ #[cfg(test)]

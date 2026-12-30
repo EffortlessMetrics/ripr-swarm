@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::new_test_target"))]
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::new_test_target::{
     NewTestKind, NewTestProposalBlocker, NewTestProposalProvenance, NewTestTargetAdmission,
@@ -5,14 +6,11 @@ use crate::analysis::new_test_target::{
 };
 use crate::analysis::repair_route::{RepairTargetSelection, repair_packet_eligibility};
 use crate::analysis::rust_index::{self, RustIndex};
-use crate::analysis::seam_inventory::{
-    inventory_classified_seams_at, inventory_compact_classified_seams_at_with_config,
-};
+use crate::analysis::seam_inventory::inventory_classified_seams_at;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamKind};
 use crate::analysis::syntax::{
     governed_cfg_test_modules, inline_unit_module_layout, production_owner_module_path,
 };
-use crate::config::RiprConfig;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -886,19 +884,6 @@ fn proposal_file_identity_is_root_relative() -> Result<(), String> {
             "proposal file leaked a checkout path: {}",
             proposal.file.display()
         ));
-    }
-    Ok(())
-}
-
-#[test]
-fn compact_inventory_does_not_admit_inline_unit_proposals() -> Result<(), String> {
-    let root = claim_root("compact")?;
-    write_library(&root.0, "pricing", private_owner_with_inline_tests())?;
-    let compact =
-        inventory_compact_classified_seams_at_with_config(&root.0, &RiprConfig::default())?;
-    let entry = boundary_entry(&compact)?;
-    if entry.evidence.new_test_target.is_some() {
-        return Err("compact evidence must omit new-test proposals".to_string());
     }
     Ok(())
 }

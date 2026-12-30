@@ -31,8 +31,19 @@ fn scratch(label: &str) -> Result<PathBuf, String> {
 }
 
 fn run(dir: &Path, args: &[&str]) -> Result<Output, String> {
+    // The scratch directories sit inside the repository checkout. The commands
+    // that resolve a root (#18180) would otherwise walk up to the checkout and
+    // anchor their outputs there, so pin the scratch directory with `--root .`.
+    let pinned: Vec<&str> = match args {
+        [group @ ("baseline" | "zero" | "pr-ledger"), sub, rest @ ..]
+            if !args.contains(&"--root") =>
+        {
+            [&[*group, *sub, "--root", "."][..], rest].concat()
+        }
+        _ => args.to_vec(),
+    };
     Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .args(args)
+        .args(&pinned)
         .current_dir(dir)
         .output()
         .map_err(|error| format!("run ripr {args:?}: {error}"))
@@ -51,6 +62,8 @@ const CASES: &[Case] = &[
         args: &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "art/in.json",
             "--out",
@@ -65,6 +78,8 @@ const CASES: &[Case] = &[
         args: &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "art/in.json",
             "--out-md",
@@ -189,6 +204,8 @@ const CASES: &[Case] = &[
         args: &[
             "policy",
             "history",
+            "--root",
+            ".",
             "--current",
             "art/in.json",
             "--out",
@@ -203,6 +220,8 @@ const CASES: &[Case] = &[
         args: &[
             "policy",
             "readiness",
+            "--root",
+            ".",
             "--gate-decision",
             "art/in.json",
             "--out",
@@ -296,6 +315,8 @@ const CASES: &[Case] = &[
         args: &[
             "policy",
             "readiness",
+            "--root",
+            ".",
             "--previous-readiness",
             "art/in.json",
             "--out",
@@ -319,7 +340,7 @@ const CASES: &[Case] = &[
             "--manifest",
             "in.json",
             "--out",
-            "art/in.json",
+            "in.json",
         ],
         command: "policy suppression-health",
         out_flag: "--out",
@@ -392,6 +413,8 @@ fn an_absolute_spelling_of_the_input_is_still_refused() -> Result<(), String> {
         &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "art/in.json",
             "--out",
@@ -416,6 +439,8 @@ fn a_symlink_to_the_input_is_still_refused() -> Result<(), String> {
         &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "art/in.json",
             "--out",
@@ -437,6 +462,8 @@ fn distinct_output_paths_still_write() -> Result<(), String> {
         &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "art/in.json",
             "--out",
@@ -540,10 +567,19 @@ fn non_destructive_same_path_flows_are_not_refused() -> Result<(), String> {
         }
         // Seed a real readiness report, then roll it forward in place.
         for args in [
-            &["policy", "readiness", "--out", "art/readiness.json"][..],
             &[
                 "policy",
                 "readiness",
+                "--root",
+                ".",
+                "--out",
+                "art/readiness.json",
+            ][..],
+            &[
+                "policy",
+                "readiness",
+                "--root",
+                ".",
                 "--previous-readiness",
                 "art/readiness.json",
                 "--out",
@@ -591,6 +627,8 @@ fn a_symlinked_parent_followed_by_dotdot_is_not_a_false_match() -> Result<(), St
         &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "in.json",
             "--out",
@@ -610,6 +648,8 @@ fn a_symlinked_parent_followed_by_dotdot_is_not_a_false_match() -> Result<(), St
         &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "in.json",
             "--out",
@@ -754,6 +794,8 @@ fn out_jsonl_naming_an_input_by_absolute_path_or_symlink_is_refused() -> Result<
             &[
                 "policy",
                 "history",
+                "--root",
+                ".",
                 "--current",
                 "art/in.json",
                 "--out-jsonl",
@@ -782,7 +824,14 @@ fn out_jsonl_naming_an_input_by_absolute_path_or_symlink_is_refused() -> Result<
         (
             "policy history",
             "h.jsonl",
-            &["policy", "history", "--current", "art/in.json"][..],
+            &[
+                "policy",
+                "history",
+                "--root",
+                ".",
+                "--current",
+                "art/in.json",
+            ][..],
         ),
         (
             "pr-ledger record",

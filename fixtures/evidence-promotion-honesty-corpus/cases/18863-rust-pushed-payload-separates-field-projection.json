@@ -1,0 +1,25 @@
+{
+  "id": "18863-rust-pushed-payload-separates-field-projection",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/pushed_payload_separates_field_projection",
+  "vector": "tested_call_separates_old_and_new_push",
+  "control": "must_stay_exposed",
+  "probe_family": "side_effect",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

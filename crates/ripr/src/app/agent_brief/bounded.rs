@@ -1,14 +1,15 @@
 //! Bounded full-payload retention for the review-comments consumer.
 //! Ranking and omission meaning stay in the parent agent-brief authority.
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
 
 struct OwnedCandidate {
     ordinal: usize,
     entry: ClassifiedSeam,
     why_now: AgentBriefWhyNow,
+    second_stage: bool,
 }
 
+#[derive(Clone)]
 struct OmissionCount {
     kind: AgentBriefOmission,
     count: usize,
@@ -16,6 +17,21 @@ struct OmissionCount {
     // Eleven positions suffice to recover its first unnamed occurrence.
     first_ordinals: Vec<usize>,
 }
+
+/// Time kept back when the second stage stops at its sub-budget (#12940).
+/// Workers observe the expiry only between seams, and on ripr-swarm one
+/// seam's evidence took up to 28 s, so the in-flight seams overrun the
+/// sub-budget by about that much (measured: a 20 s reserve left the run
+/// finishing at 600.0 of 600 s). Rendering the capped selection and writing
+/// the artifacts take well under a second of the rest.
+const SECOND_STAGE_RESERVE: std::time::Duration = std::time::Duration::from_mins(1);
+
+/// Warning for a streamed selection that dropped retained seams before their
+/// twins folded. PR guidance reads it to keep its cap disclosure
+/// conservative (#17806).
+pub(crate) const RETENTION_OVERFLOW_WARNING: &str = "streamed selection dropped seams past its retention bound before \
+     return_value twins folded; lower-ranked visible seams may be missing \
+     from this brief";
 
 pub(crate) struct BoundedAgentBrief<'a> {
     working_set: &'a AgentBriefResolvedWorkingSet,
@@ -29,9 +45,14 @@ pub(crate) struct BoundedAgentBrief<'a> {
     candidates: Vec<OwnedCandidate>,
     named_omissions: Vec<(usize, AgentBriefOmission, String)>,
     omission_counts: Vec<OmissionCount>,
+    unresolved_owners: BTreeMap<String, usize>,
     // Changed-scope gap seams withheld as static limitations (#13892);
     // fixed-size identity and message only, bounded by the changed scope.
     withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
+    // Normalized file and line of each static-limited omission (#20321). The
+    // second stage's lines stay after a budget stop: they can only withhold
+    // a function from `fully_judged_changed_functions`.
+    unjudged_lines: BTreeSet<(String, usize)>,
     // Only fixed-size identities, never discarded evidence payloads.
     seen_ids: BTreeSet<String>,
     // #14702 twin keys of visible seams. A key names file, line and
@@ -44,6 +65,27 @@ pub(crate) struct BoundedAgentBrief<'a> {
     // are fixed-size text; evidence payloads are never kept here.
     named_ids_once: BTreeSet<String>,
     named_ids_shared: BTreeSet<String>,
+    // #12940: the selection state as the first stage left it, kept while a
+    // second stage that may stop early runs.
+    first_stage: Option<FirstStageSelection>,
+    // Seams the second stage still had to evaluate when its budget ran out.
+    second_stage_stopped: Option<usize>,
+}
+
+/// The selection-bearing state after the first stage (#12940). Candidates
+/// are not copied: the first stage's own are marked and kept in place.
+struct FirstStageSelection {
+    matched_scope: bool,
+    visible_candidates: usize,
+    candidates: usize,
+    named_omissions: Vec<(usize, AgentBriefOmission, String)>,
+    omission_counts: Vec<OmissionCount>,
+    unresolved_owners: BTreeMap<String, usize>,
+    withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
+    visible_error_variants: BTreeSet<String>,
+    visible_return_values: BTreeMap<String, usize>,
+    folded_twins: usize,
+    retention_overflow: bool,
 }
 
 impl<'a> BoundedAgentBrief<'a> {
@@ -69,7 +111,9 @@ impl<'a> BoundedAgentBrief<'a> {
             candidates: Vec::new(),
             named_omissions: Vec::new(),
             omission_counts: Vec::new(),
+            unresolved_owners: BTreeMap::new(),
             withheld_changed_gaps: Vec::new(),
+            unjudged_lines: BTreeSet::new(),
             seen_ids: BTreeSet::new(),
             visible_error_variants: BTreeSet::new(),
             visible_return_values: BTreeMap::new(),
@@ -77,7 +121,17 @@ impl<'a> BoundedAgentBrief<'a> {
             retention_overflow: false,
             named_ids_once: BTreeSet::new(),
             named_ids_shared: BTreeSet::new(),
+            first_stage: None,
+            second_stage_stopped: None,
         })
+    }
+
+    /// Whether any observed seam matched the working set. Until one does the
+    /// candidates are repo-actionable fallback picks drawn only from what the
+    /// scoped inventory evaluated, so a caller wanting the repo-wide fallback
+    /// must select over the complete inventory instead (#17504).
+    pub(crate) fn matched_scope(&self) -> bool {
+        self.matched_scope
     }
 
     /// Seams classified and handed to this consumer so far, whether retained,
@@ -85,6 +139,62 @@ impl<'a> BoundedAgentBrief<'a> {
     /// reports this as work done, never as a completed inventory.
     pub(crate) fn observed_seams(&self) -> usize {
         self.seen_ids.len()
+    }
+
+    /// Seams the second stage still had to evaluate when its sub-budget ran
+    /// out (#12940); `None` when it finished or never ran. The selection then
+    /// holds only what the first stage found.
+    pub(crate) fn second_stage_stopped(&self) -> Option<usize> {
+        self.second_stage_stopped
+    }
+
+    fn begin_second_stage(&mut self) {
+        self.first_stage = Some(FirstStageSelection {
+            matched_scope: self.matched_scope,
+            visible_candidates: self.visible_candidates,
+            candidates: self.candidates.len(),
+            named_omissions: self.named_omissions.clone(),
+            omission_counts: self.omission_counts.clone(),
+            unresolved_owners: self.unresolved_owners.clone(),
+            withheld_changed_gaps: self.withheld_changed_gaps.clone(),
+            visible_error_variants: self.visible_error_variants.clone(),
+            visible_return_values: self.visible_return_values.clone(),
+            folded_twins: self.folded_twins,
+            retention_overflow: self.retention_overflow,
+        });
+    }
+
+    /// Restores the first-stage selection (#12940): the seams on changed
+    /// lines and in changed owners, which `retain_top` keeps through the
+    /// second stage. The second stage's partial picks are dropped, since
+    /// unevaluated seams could outrank them. This is the first-stage
+    /// selection, not the head of a complete one: a changed-owner seam whose
+    /// why-now reason is a related test can rank level with second-stage
+    /// matches. A first-stage candidate that a second-stage twin folded away
+    /// cannot come back; that is disclosed as overflow.
+    fn stop_second_stage(&mut self, pending: usize) {
+        self.second_stage_stopped = Some(pending);
+        let Some(first) = self.first_stage.take() else {
+            return;
+        };
+        self.candidates.retain(|candidate| !candidate.second_stage);
+        let lost = self.candidates.len() < first.candidates;
+        self.matched_scope = first.matched_scope;
+        self.visible_candidates = first.visible_candidates;
+        self.named_omissions = first.named_omissions;
+        self.omission_counts = first.omission_counts;
+        self.unresolved_owners = first.unresolved_owners;
+        self.withheld_changed_gaps = first.withheld_changed_gaps;
+        self.visible_error_variants = first.visible_error_variants;
+        self.visible_return_values = first.visible_return_values;
+        self.folded_twins = first.folded_twins;
+        self.retention_overflow = first.retention_overflow || lost;
+        if !self.matched_scope {
+            // A first stage that matched nothing holds only fallback picks,
+            // which a complete run would choose over the whole inventory.
+            self.candidates.clear();
+            self.visible_candidates = 0;
+        }
     }
 
     /// Check-finding ids that more than one observed seam can be named by,
@@ -148,6 +258,7 @@ impl<'a> BoundedAgentBrief<'a> {
             ordinal,
             entry,
             why_now,
+            second_stage: self.first_stage.is_some(),
         });
         let policy = self.policy;
         self.candidates.sort_by(|left, right| {
@@ -180,11 +291,17 @@ impl<'a> BoundedAgentBrief<'a> {
         let mut overflow = false;
         let limit = self.limit;
         let bound = limit.saturating_mul(2);
+        // #12940: while the second stage runs, its seams never evict a
+        // first-stage candidate, so a budget stop can restore every one. The
+        // first stage's own retention bounds them, so payloads stay within
+        // four times the cap.
+        let protect = self.first_stage.is_some();
         self.candidates.retain(|candidate| {
-            if definite >= limit {
+            let protected = protect && !candidate.second_stage;
+            if definite >= limit && !protected {
                 return false;
             }
-            if kept >= bound {
+            if kept >= bound && !protected {
                 overflow = true;
                 return false;
             }
@@ -248,6 +365,10 @@ impl<'a> BoundedAgentBrief<'a> {
         entry: &ClassifiedSeam,
         kind: AgentBriefOmission,
     ) -> Result<(), String> {
+        count_unresolved_owner(&mut self.unresolved_owners, entry, kind);
+        if kind.is_static_limited() {
+            self.unjudged_lines.insert(seam_line_key(&entry.seam));
+        }
         let position = self
             .omission_counts
             .iter()
@@ -327,7 +448,7 @@ impl<'a> BoundedAgentBrief<'a> {
         }
         more.sort_by_key(|item| item.0);
         warnings.extend(more.into_iter().map(|item| item.1));
-        if !self.matched_scope {
+        if !self.matched_scope && self.second_stage_stopped.is_none() {
             warnings.push(if self.candidates.is_empty() {
                 format!(
                     "No seams matched the requested scope (source: {}), and no other \
@@ -346,12 +467,7 @@ impl<'a> BoundedAgentBrief<'a> {
         if let Some(warning) = folded_twin_warning(self.folded_twins) {
             warnings.push(warning);
             if self.retention_overflow {
-                warnings.push(
-                    "streamed selection dropped seams past its retention bound before \
-                     return_value twins folded; lower-ranked visible seams may be missing \
-                     from this brief"
-                        .to_string(),
-                );
+                warnings.push(RETENTION_OVERFLOW_WARNING.to_string());
             }
         }
         let omitted = self
@@ -384,10 +500,22 @@ impl<'a> BoundedAgentBrief<'a> {
                 sort_withheld_changed_gaps(&mut gaps);
                 gaps
             },
+            omitted_unresolved_new_owners: new_owners(self.working_set, &self.unresolved_owners),
+            omitted_unresolved_owners: self.unresolved_owners.clone(),
+            fully_judged_changed_functions: fully_judged_changed_functions(
+                self.working_set,
+                &self.unjudged_lines,
+            ),
             omitted_static_limited: self
                 .omission_counts
                 .iter()
                 .filter(|item| item.kind.is_static_limited())
+                .map(|item| item.count)
+                .sum(),
+            omitted_strongly_gripped: self
+                .omission_counts
+                .iter()
+                .filter(|item| item.kind.is_strongly_gripped())
                 .map(|item| item.count)
                 .sum(),
         })
@@ -413,6 +541,18 @@ impl crate::analysis::ScopedEvidenceConsumer for BoundedAgentBrief<'_> {
 
     fn retained_payloads(&self) -> usize {
         self.candidates.len()
+    }
+
+    fn second_stage_reserve(&self) -> Option<std::time::Duration> {
+        Some(SECOND_STAGE_RESERVE)
+    }
+
+    fn begin_second_stage(&mut self) {
+        self.begin_second_stage();
+    }
+
+    fn second_stage_stopped(&mut self, pending: usize) {
+        self.stop_second_stage(pending);
     }
 
     fn second_stage_scope(&self) -> Option<crate::analysis::SecondStageScope<'_>> {

@@ -1,0 +1,18 @@
+# Registers the #19801 result-local replaced-key controls under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+fixtures = [
+  "fixtures/python_method_result_local_duplicate_key_weak",
+  "fixtures/python_method_result_local_later_store_weak",
+  "fixtures/python_method_result_local_later_int_store_weak",
+  "fixtures/python_method_result_local_later_store_reads_key_exposed",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_method_result_local_duplicate_key_weak",
+  "fixtures/python_method_result_local_later_store_weak",
+  "fixtures/python_method_result_local_later_int_store_weak",
+  "fixtures/python_method_result_local_later_store_reads_key_exposed",
+]

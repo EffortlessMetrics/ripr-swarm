@@ -1101,17 +1101,9 @@ fn recommendation_for(
             .or_else(|| {
                 // A test whose only assertion pins a different arm shows the
                 // reader nothing to imitate for this seam (#12734).
-                entry
-                    .evidence
-                    .related_tests
-                    .iter()
-                    .map(AsRef::as_ref)
-                    .find(|test| {
-                        !crate::analysis::test_grip_evidence::pins_other_arm(
-                            &test.oracle_kind,
-                            &test.oracle_strength,
-                        )
-                    })
+                crate::analysis::test_grip_evidence::first_related_test_to_follow(
+                    entry.evidence.related_tests.iter().map(AsRef::as_ref),
+                )
             })
             .map(|test| related_test_record(test, &entry.seam));
 
@@ -1176,6 +1168,110 @@ pub(crate) fn repair_start_command_for(entry: &ClassifiedSeam, root: &str) -> Op
         shell_arg(root),
         shell_arg(entry.seam.id().as_str())
     ))
+}
+
+/// Whether configuration keeps `entry` out of agent results, so the repair
+/// transaction's start gate refuses it (#19062). This is the same
+/// `AgentBriefPolicy::omission_reason_for_class` call the gate makes
+/// (`app/task_first.rs::repair_start_refusal_for_entry`) and pilot's
+/// ineligibility reads (#18941): a class turned off under `[severity.seams]`,
+/// or for the gap's file by an `[[overrides]]` row. Without a configuration
+/// nothing is withheld here; [`repair_start_command_for`] stays config-free
+/// for the producers that hold none.
+pub(crate) fn repair_start_configured_off(
+    entry: &ClassifiedSeam,
+    config: Option<&crate::config::RiprConfig>,
+) -> bool {
+    config.is_some_and(|config| {
+        crate::app::agent_brief::AgentBriefPolicy::from_config(config)
+            .omission_reason_for_class(entry.class, Some(entry.seam.file()))
+            .is_some()
+    })
+}
+
+/// What a producer knows, beyond the seam itself, that keeps a repair start
+/// from working. Built once per run, so every surface that run writes gives the
+/// same answer.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RepairStartVeto<'a> {
+    pub(crate) config: Option<&'a crate::config::RiprConfig>,
+    /// Ids of the seams `ripr agent repair` refuses because `ripr check` finds
+    /// no test path to them and other code calls the function (#22136).
+    refused: Option<&'a std::collections::BTreeSet<String>>,
+}
+
+impl<'a> From<Option<&'a crate::config::RiprConfig>> for RepairStartVeto<'a> {
+    fn from(config: Option<&'a crate::config::RiprConfig>) -> Self {
+        Self {
+            config,
+            refused: None,
+        }
+    }
+}
+
+impl<'a> RepairStartVeto<'a> {
+    pub(crate) fn new(
+        config: Option<&'a crate::config::RiprConfig>,
+        refused: Option<&'a std::collections::BTreeSet<String>>,
+    ) -> Self {
+        Self { config, refused }
+    }
+
+    /// Whether check's no-test-path reading refuses the start for this seam.
+    pub(crate) fn check_refuses(&self, entry: &ClassifiedSeam) -> bool {
+        self.refused
+            .is_some_and(|ids| ids.contains(entry.seam.id().as_str()))
+    }
+}
+
+impl EvidenceRecord {
+    /// The record with `canonical_item.repair_command` withheld when
+    /// configuration keeps the gap out of agent results
+    /// ([`repair_start_configured_off`]) or check's no-test-path reading
+    /// refuses the start (#22136). A producer that holds the run's
+    /// configuration applies it to every record it writes, so the record never
+    /// offers a start the gate refuses (#19062).
+    pub(crate) fn with_repair_start_gate<'a>(
+        mut self,
+        entry: &ClassifiedSeam,
+        gate: impl Into<RepairStartVeto<'a>>,
+    ) -> Self {
+        let gate = gate.into();
+        if gate.check_refuses(entry) || repair_start_configured_off(entry, gate.config) {
+            self.canonical_item.repair_command = None;
+        }
+        self
+    }
+}
+
+/// The public `ripr repair <seam> --root <root>` spelling of a start that
+/// [`repair_start_command_for`] built, for human surfaces that show it to a
+/// person (#17620). `ripr check` already prints this spelling, and
+/// `docs/COMMAND_HIERARCHY.md` names `ripr repair` / `ripr continue` the
+/// public transaction; `agent repair --seam-id ... --phase before` is its
+/// advanced compatibility form and runs the same before phase. JSON
+/// artifacts keep the advanced spelling for drivers that read it.
+///
+/// Only the exact template above is rewritten, with the root token reused
+/// verbatim (it is already shell-quoted). Any other command (a gap-bound
+/// `--gap-id` start, a `--store` start, a Python trust start, a next or
+/// regeneration command) returns `None`, and the caller shows it unchanged.
+pub(crate) fn public_repair_start_spelling(command: &str) -> Option<String> {
+    let rest = command
+        .strip_prefix("ripr agent repair --root ")?
+        .strip_suffix(" --phase before")?;
+    let (root, seam) = rest.rsplit_once(" --seam-id ")?;
+    let plain_seam = !seam.is_empty()
+        && seam
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let plain_root = !root.is_empty() && !root.contains(" --");
+    (plain_seam && plain_root).then(|| format!("ripr repair {seam} --root {root}"))
+}
+
+/// [`public_repair_start_spelling`], or the command unchanged.
+pub(crate) fn displayed_repair_start(command: &str) -> String {
+    public_repair_start_spelling(command).unwrap_or_else(|| command.to_string())
 }
 
 pub(crate) fn canonical_receipt_command_for(

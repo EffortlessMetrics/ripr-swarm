@@ -1,0 +1,23 @@
+{
+  "id": "python_expected_any_assignment_literal_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_expected_any_assignment_literal_control",
+  "vector": "assignment_alias_of_a_literal_pins_the_value_and_stays_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

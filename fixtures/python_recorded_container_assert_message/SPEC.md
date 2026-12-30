@@ -5,7 +5,8 @@ Spec: RIPR-SPEC-0238
 ## Given
 
 `Clock.tick` records a value and returns a sum. The assertion pins the sum
-and names the recorded-value reader only in the failure message.
+and names the recorded-value reader in the failure message. The next statement
+is a discarded string literal spelling that same reader name.
 
 ## When
 
@@ -18,4 +19,4 @@ The one finding for `Clock.tick` must be `weakly_exposed`.
 
 ## Must Not
 
-Credit the unexecuted failure message as an assertion on the recorded value.
+Credit the unexecuted failure message or the discarded reader name as an assertion on the recorded value.

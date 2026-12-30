@@ -179,6 +179,56 @@ fn unique_identity(corpus: &[Value], repo: &str) -> Result<WorkloadIdentity, Str
     identity(record, repo)
 }
 
+/// Admission for the committed inventory. Historical reports supplied by a user
+/// still use per-repository exclusions when two workloads differ.
+#[cfg(test)]
+pub(super) fn check_committed_corpus(
+    baseline: &Value,
+    config: &super::Config,
+) -> Result<(), String> {
+    let corpus = baseline["corpus"]
+        .as_array()
+        .ok_or("missing committed corpus array")?;
+    let mut repos = BTreeSet::new();
+    for row in corpus.iter().filter(|row| row["status"] == "measured") {
+        repos.insert(required_text(row, "id")?);
+    }
+    // A removed corpus record must not orphan an actual measured sample.
+    for row in baseline["metrics"]
+        .as_array()
+        .ok_or("missing metrics array")?
+    {
+        if row["source"] == "measured" && row["per_repo"] == true {
+            for sample in row["samples"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|sample| sample["value"].is_number())
+            {
+                repos.insert(required_text(sample, "repo")?);
+            }
+        }
+    }
+    for repo in repos {
+        let recorded = unique_identity(corpus, repo).map_err(|err| format!("{repo}: {err}"))?;
+        let entry = config
+            .corpus
+            .iter()
+            .find(|entry| entry.id == repo)
+            .ok_or_else(|| format!("no configured workload for {repo}"))?;
+        let expected = super::measure::measured_corpus_entry(
+            entry,
+            entry.base_sha.as_deref().unwrap_or("HEAD~1"),
+        );
+        if recorded != identity(&expected, repo)? {
+            return Err(format!(
+                "committed workload differs from the configured pin for {repo}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn sample_repos(row: &Value) -> BTreeSet<&str> {
     row["samples"]
         .as_array()

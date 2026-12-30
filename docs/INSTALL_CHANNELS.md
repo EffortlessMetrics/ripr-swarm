@@ -39,6 +39,8 @@ Git cannot recover an untracked file it never stored. `doctor` is a setup and
 migration diagnostic, not proof that tests pass or that all findings are sound.
 Do not remove the repository's toolchain pin to install RIPR; source-install
 compiler requirements and the project's own verification toolchain are separate.
+A source install of 0.11 compiles a bundled C library, so it needs a C compiler;
+0.10 needed only a linker. The prebuilt archives need neither.
 
 ### Refresh generated CI without resetting configuration
 
@@ -64,6 +66,21 @@ With `--ci`, this refresh keeps an existing `ripr.toml` and replaces the
 generated workflow. **Do not substitute bare `ripr init --force`: that can
 reset configuration customizations.** Reapply intentional workflow edits and
 review the diff before committing. See [CI](CI.md).
+
+### Upgrade CI and every teammate before changing shared files
+
+Move CI and all teammates to 0.11 first. Only then add settings that are new in
+0.11, replace suppression IDs or re-create the baseline. 0.11 reads the files
+0.10 left, but 0.10.0 cannot read everything 0.11 writes:
+
+- **Settings.** 0.10.0 exits `2` on keys it does not know, such as
+  `[analysis] base_ref`, `[lsp] diagnostic_profile`, `[languages.python]` or the
+  `javascript` language name. It names the key.
+- **Suppressions.** A Rust suppression with a 0.11 ID matches nothing in 0.10.0,
+  so the finding comes back there.
+- **Baseline.** 0.11 records only the gaps it still reports, so the 0.10.0
+  `baseline-check` gate blocks on older gaps missing from it. The 0.10 baseline
+  keeps working in 0.11.
 
 ### Re-select the diff and review suppressions
 
@@ -164,8 +181,17 @@ list every case with its old and new value:
   primary identity. Re-create or migrate baselines
   (`ripr baseline update --migrate-legacy-identities`) and re-check
   suppressions keyed on gap ids.
+- **Artifact paths.** Report commands such as `ripr receipt write`, `ripr
+  baseline create` and `ripr zero status` write default and relative outputs
+  under the workspace root, where 0.10 wrote them under the current directory.
+  `ripr receipt write` prints JSON only with `--json`.
+- **Severity.** Some findings that ripr treats as possible rather than confirmed
+  gaps, such as one whose test link it could not confirm, are a GitHub `notice`
+  and a SARIF `note` instead of a warning. GitHub annotation titles now end
+  in `(ripr <class>)` instead of reading `ripr <class>`. The generated
+  workflow uploads only findings ripr judged to be a gap to code scanning.
 - **Text.** Human output says "check" where it said "discriminator", and
-  `ripr -v` prints `mode = draft; scope = worktree`. Prefer `--format json`,
+  `ripr check -v` prints `mode = draft; scope = worktree`. Prefer `--format json`,
   `--format agent` or `--format missed-txt` over matching human text.
 
 ### Let incompatible caches miss; check editor overrides
@@ -179,8 +205,12 @@ No universal install-time or warm-analysis speed is promised by this guide.
 
 In VS Code, check the installed extension and the server version/path shown in
 RIPR's status/output. Updating the CLI does not update the extension, and an
-explicit `ripr.server.path` can keep selecting an older server. The 0.11
-extension forwards `ripr.seamDiagnostics` and `ripr.diagnosticProfile` to the
+explicit `ripr.server.path` or `ripr.server.version` keeps selecting the server
+it names. The 0.11 extension refuses a 0.10.0 server, so ripr's editor features
+stop until you update that binary or version, or clear the setting. A 0.10.0
+`ripr` on `PATH` is passed over for the automatic download; it stops the editor
+features only when `ripr.server.autoDownload` is off or the download fails. The
+0.11 extension forwards `ripr.seamDiagnostics` and `ripr.diagnosticProfile` to the
 server only when a VS Code settings layer sets them, so `ripr.toml`
 `[lsp] seam_diagnostics = false` applies again. Check explicit
 user, workspace and folder settings when `[lsp]` configuration appears ignored;
@@ -207,6 +237,7 @@ The CI row was checked against source on 2026-10-31; the other rows keep their o
 | PyPI `ripr-rs` | Only `0.11.0a1`, Linux x86-64 wheel | `release-server-binaries.yml` wraps each qualified archive payload into a platform wheel for all five targets and installs each one with pip on its native runner (#5378) | The public publisher admits one Linux x86-64 prerelease wheel per qualified source run. A stable or five-wheel release needs a reviewed publisher change and exact-candidate qualification (see [Release binaries](RELEASE_BINARIES.md)). The PyPI name is `ripr-rs`: `pip install ripr` installs an unrelated project (read back from PyPI 2026-11-21, #10732). |
 | npm `@effortlessmetrics/ripr` | `0.11.0-alpha.2` on `next` (`latest` also points at the prerelease `0.11.0-alpha.1`, read back from the registry 2026-11-19), Linux x86-64 only; the launcher README says so | `release-server-binaries.yml` packs the five native packages from the qualified archive payloads plus the launcher, and installs them offline with npm on each native runner (#5378) | The [public source workflow](https://github.com/EffortlessMetrics/ripr/blob/17006048317251e29e663406ff09f02eb383cd81/.github/workflows/publish-npm.yml) stages one qualified Linux x86-64 native tarball for `next`. Publication requires separate maintainer approval. Publishing five native packages before their launcher belongs to a future multi-platform route. |
 | VS Code Marketplace / Open VSX | Marketplace lists 0.10.0 (read back in a browser 2026-10-04; Open VSX not checked) | `publish-extension.yml` is source-owned | The listing's two continuation links omit `/blob/main/` and render "Not Found" (`github.com/EffortlessMetrics/ripr/docs/EDITOR_FIRST_RUN_TO_FIRST_RECEIPT.md` and `.../EDITOR_FIRST_PR_BRIDGE_WORKFLOW.md`); its description still says 0.8.x. A source docs merge does not change a published listing; the next authorized extension publication does. Installed-snippet and continuation work is owned by #4629. |
+| Aqua | Local rehearsal only | [Pinned v0.10.0 Linux x86-64 GNU recipe](../packaging/aqua/README.md) | The other four archive targets await native Aqua qualification under #5557. |
 | Homebrew | None | Formula draft below | Needs a tap repository and Steven's go-ahead. |
 
 ## Install time by route
@@ -243,10 +274,10 @@ one codegen unit with `CARGO_PROFILE_RELEASE_*` environment variables, so
 prebuilt archives keep the fully optimized build. `cargo xtask first-run --install-published`
 times the source route and the scoreboard records it as
 `first_run.install_seconds`. The nightly `first-run-install.yml` workflow runs
-that walk and ingests it, but the metric has no committed baseline sample yet,
-so nothing fails on a slower install until one is committed from that
-workflow's report. `cargo xtask first-run --install-archive VERSION` times the
-prebuilt route (download, checksum, extract) and walks the extracted
+that walk on Linux x86-64 and ARM64, macOS ARM64 and Intel, and Windows, and
+ingests each platform's rows. Timing regressions compare only with a baseline
+from the same runner class. `cargo xtask first-run --install-archive VERSION`
+times the prebuilt route (download, checksum, extract) and walks the extracted
 executable; its sample is kept apart from the source-install metric.
 
 ### Slim single-language source build (opt-in)

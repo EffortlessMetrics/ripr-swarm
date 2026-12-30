@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{
     actionable_repair_route, is_preview_actionability_evidence_line, preview_actionability_for,
     preview_actionability_json_value, projected_preview_actionability_evidence,
@@ -412,6 +413,7 @@ fn sample_typescript_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }

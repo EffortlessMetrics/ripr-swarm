@@ -15,6 +15,7 @@ use crate::edit_cage::{
     AttemptBaseline, EditCagePolicy, EditCageVerdict, HeadMovement,
     evaluate_repository_edit_cage_with_head_movement,
 };
+use ripr_contract::domain::repair_attempt_wire_is_valid;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -63,16 +64,12 @@ pub(crate) struct RepairAttemptId(String);
 impl RepairAttemptId {
     pub(crate) fn parse(value: impl Into<String>) -> Result<Self, String> {
         let value = value.into();
-        let Some(suffix) = value.strip_prefix(REPAIR_ATTEMPT_ID_PREFIX) else {
+        let Some(_suffix) = value.strip_prefix(REPAIR_ATTEMPT_ID_PREFIX) else {
             return Err(format!(
                 "repair attempt ID must start with `{REPAIR_ATTEMPT_ID_PREFIX}`; copy the ID that `ripr agent repair` printed or `ripr agent status` lists"
             ));
         };
-        if suffix.len() != REPAIR_ATTEMPT_ID_HEX_LEN
-            || !suffix
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-        {
+        if !repair_attempt_wire_is_valid(&value) {
             return Err(format!(
                 "repair attempt ID suffix must contain {REPAIR_ATTEMPT_ID_HEX_LEN} lowercase hexadecimal characters; copy the ID that `ripr agent repair` printed or `ripr agent status` lists"
             ));
@@ -430,7 +427,7 @@ pub(crate) fn receipt_binding_from(
     let root_display = bound_root(&root.to_string_lossy());
     let store = resolve_store(root, store, RepairAttemptStoreAccess::Open)?;
     let root = store.canonical_root().to_path_buf();
-    let packet = std::fs::read(packet_path).map_err(|error| {
+    let packet = crate::bounded_input::read_regular_bytes(packet_path).map_err(|error| {
         format!(
             "read repair packet {} failed: {error}",
             packet_path.display()
@@ -546,7 +543,7 @@ pub(crate) fn receipt_binding_from(
         return Err(ReceiptBindingError::Other("repair attempt receipt is stale relative to repository HEAD; start a new attempt with `ripr agent repair` on the current HEAD".to_string()));
     }
     let packet_artifact = find_manifest_artifact(&manifest, "agent_packet")?;
-    let packet_artifact_bytes = std::fs::read(root.join(&packet_artifact.path))
+    let packet_artifact_bytes = crate::bounded_input::read_regular_bytes(root.join(&packet_artifact.path))
         .map_err(|error| format!("read staged agent packet failed: {error}; restore the attempt's staged packet, or start a new attempt with `ripr agent repair`"))?;
     if sha256_bytes(&packet_artifact_bytes) != packet_artifact.sha256
         || packet_artifact.sha256 != packet_sha256
@@ -698,7 +695,7 @@ fn recompute_after_verdict_binding_of_delta(
         return Err("repair attempt has no post-change path identity binding; currentness cannot be established, so start a new attempt with `ripr agent repair`".to_string());
     }
     let baseline_artifact = find_manifest_artifact(manifest, "edit_cage_baseline")?;
-    let baseline_bytes = std::fs::read(root.join(&baseline_artifact.path))
+    let baseline_bytes = crate::bounded_input::read_regular_bytes(root.join(&baseline_artifact.path))
         .map_err(|error| format!("read staged edit-cage baseline failed: {error}; restore the attempt's staged baseline file, or start a new attempt with `ripr agent repair`"))?;
     if sha256_bytes(&baseline_bytes) != baseline_artifact.sha256 {
         return Err("repair attempt edit-cage baseline binding is tampered".to_string());
@@ -1075,7 +1072,7 @@ fn read_retained_before_snapshot(
             attempt_id
         ));
     }
-    std::fs::read_to_string(&expected_path).map_err(|error| {
+    crate::bounded_input::read_regular_input(&expected_path).map_err(|error| {
         format!(
             "read retained before snapshot {} failed: {error}",
             crate::output::path::human_path(&expected_path)
@@ -1974,7 +1971,7 @@ fn complete_repair_attempt(
                 .iter()
                 .find(|artifact| artifact.role == "edit_cage_baseline")
                 .map(|artifact| {
-                    let bytes = std::fs::read(canonical_root.join(&artifact.path)).map_err(
+                    let bytes = crate::bounded_input::read_regular_bytes(canonical_root.join(&artifact.path)).map_err(
                         |error| {
                             format!(
                                 "read staged edit-cage baseline {} failed: {error}",
@@ -2365,6 +2362,23 @@ pub(crate) fn read_terminal_artifact_bytes(
         artifact,
         crate::bounded_input::MAX_CLI_INPUT_BYTES,
     )
+}
+
+/// Most bytes [`read_attempt_artifact_by_role`] reads for a display-only
+/// lookup such as the `ripr continue` selection listing (#15266).
+pub(crate) const ATTEMPT_ARTIFACT_DISPLAY_READ_LIMIT: u64 = 1024 * 1024;
+
+/// The retained artifact for `role`, read through the store's containment,
+/// regular-file, size-cap and digest checks. `None` when the manifest has no
+/// such artifact or any check refuses it.
+pub(crate) fn read_attempt_artifact_by_role(
+    root: &Path,
+    manifest: &RepairAttemptManifest,
+    role: &str,
+    limit: u64,
+) -> Option<Vec<u8>> {
+    let artifact = find_manifest_artifact_by_role(manifest, role)?;
+    read_attempt_artifact_bytes_with_limit(root, manifest, artifact, limit).ok()
 }
 
 fn read_attempt_artifact_bytes_with_limit(
@@ -2876,7 +2890,7 @@ pub(crate) fn complete_pending_terminal_retention_authorized_from(
     if !receipt_path.is_file() || !verify_path.is_file() {
         return Ok(false);
     }
-    let receipt_text = std::fs::read_to_string(&receipt_path)
+    let receipt_text = crate::bounded_input::read_regular_input(&receipt_path)
         .map_err(|error| format!("read {} failed: {error}", receipt_path.display()))?;
     let receipt: serde_json::Value = match serde_json::from_str(&receipt_text) {
         Ok(value) => value,
@@ -2902,7 +2916,7 @@ pub(crate) fn complete_pending_terminal_retention_authorized_from(
     {
         return Ok(false);
     }
-    let verify_bytes = std::fs::read(&verify_path)
+    let verify_bytes = crate::bounded_input::read_regular_bytes(&verify_path)
         .map_err(|error| format!("read {} failed: {error}", verify_path.display()))?;
     if let Some(FocusedReceiptEvaluation::Accepted { verify_sha256, .. }) =
         &manifest.focused_receipt_evaluation
@@ -3101,14 +3115,18 @@ pub(crate) fn write_repair_attempt_manifest(
     let mut rendered = serde_json::to_vec_pretty(manifest)
         .map_err(|error| format!("serialize repair attempt manifest failed: {error}"))?;
     rendered.push(b'\n');
-    write_bytes_atomic(&path, &rendered)?;
+    // #20775: the commitment goes down before the manifest. The inventory
+    // skips a directory with no manifest, so a process stopped between the
+    // two writes leaves a reservation every reader ignores; written the
+    // other way round it left a manifest without its commitment, a row
+    // that made every later `ripr continue` refuse.
     if manifest.state == RepairAttemptState::AwaitingEdit {
         let commitment_path = store
             .attempt_directory(&manifest.repair_attempt_id)
             .join(REPAIR_ATTEMPT_COMMITMENT);
         let commitment = sha256_bytes(&manifest_before_bytes(manifest)?);
         if commitment_path.exists() {
-            let existing = std::fs::read_to_string(&commitment_path)
+            let existing = crate::bounded_input::read_regular_input(&commitment_path)
                 .map_err(|error| format!("read {} failed: {error}", commitment_path.display()))?;
             if existing.trim() != commitment {
                 return Err("repair attempt before commitment mismatch".to_string());
@@ -3117,6 +3135,7 @@ pub(crate) fn write_repair_attempt_manifest(
             write_bytes_atomic(&commitment_path, commitment.as_bytes())?;
         }
     }
+    write_bytes_atomic(&path, &rendered)?;
     Ok(path)
 }
 
@@ -4087,12 +4106,13 @@ pub(crate) fn finish_repair_attempt_with_workflow_backups_from(
             attempt_id.as_str()
         ));
     }
-    let packet = std::fs::read(&retained_packet_path).map_err(|error| {
-        format!(
-            "read repair packet {} failed: {error}",
-            crate::output::path::human_path(&retained_packet_path)
-        )
-    })?;
+    let packet =
+        crate::bounded_input::read_regular_bytes(&retained_packet_path).map_err(|error| {
+            format!(
+                "read repair packet {} failed: {error}",
+                crate::output::path::human_path(&retained_packet_path)
+            )
+        })?;
     let packet_sha256 = sha256_bytes(&packet);
     if u64::try_from(packet.len()).map_err(|error| error.to_string())? != packet_artifact.bytes
         || packet_sha256 != packet_artifact.sha256
@@ -4101,7 +4121,7 @@ pub(crate) fn finish_repair_attempt_with_workflow_backups_from(
     }
     let baseline_artifact = find_manifest_artifact(&manifest, "edit_cage_baseline")?;
     let baseline_path = root.join(&baseline_artifact.path);
-    let baseline_bytes = std::fs::read(&baseline_path)
+    let baseline_bytes = crate::bounded_input::read_regular_bytes(&baseline_path)
         .map_err(|error| format!("read {} failed: {error}", baseline_path.display()))?;
     if u64::try_from(baseline_bytes.len()).map_err(|error| error.to_string())?
         != baseline_artifact.bytes
@@ -4758,7 +4778,7 @@ pub(crate) fn analysis_input_changes_from(
     let (store, _, manifest) = open_attempt(root, store, attempt_id)?;
     let root = store.canonical_root().to_path_buf();
     let baseline_artifact = find_manifest_artifact(&manifest, "edit_cage_baseline")?;
-    let baseline_bytes = std::fs::read(root.join(&baseline_artifact.path))
+    let baseline_bytes = crate::bounded_input::read_regular_bytes(root.join(&baseline_artifact.path))
         .map_err(|error| format!("read staged edit-cage baseline failed: {error}; restore the attempt's staged baseline file, or start a new attempt with `ripr agent repair`"))?;
     if sha256_bytes(&baseline_bytes) != baseline_artifact.sha256 {
         return Err("repair attempt edit-cage baseline binding failed".to_string());
@@ -4872,11 +4892,12 @@ fn missing_manifest_refusal(attempt_id: &RepairAttemptId, path: &Path) -> String
 /// First-commit advice only when Git establishes an unborn HEAD; a committed
 /// checkout whose HEAD ripr cannot use (for example a SHA-256 object ID) keeps
 /// the underlying diagnosis without being told to commit again (#16345 review).
+/// The unborn case is already diagnosed, so it states that in plain words and
+/// leaves out the failed `git rev-parse` invocation and Git's own `fatal:`
+/// text, which name nothing the user can act on.
 fn concrete_head_refusal(root: &Path, error: &str) -> String {
     match crate::analysis::probe_head_ref_state(root, None) {
-        crate::analysis::HeadRefState::Unborn => format!(
-            "repair attempt requires a concrete repository HEAD: {error}; commit the repository at least once, then rerun"
-        ),
+        crate::analysis::HeadRefState::Unborn => "a repair attempt needs a committed base, and this repository has no commits yet; commit once, then rerun".to_string(),
         _ => format!(
             "repair attempt requires a concrete repository HEAD: {error}; fix the Git problem it names, then rerun"
         ),
@@ -4915,8 +4936,8 @@ fn load_repair_attempt_snapshot_by_id(
     if !path.is_file() {
         return Err(missing_manifest_refusal(attempt_id, &path));
     }
-    let raw =
-        std::fs::read(&path).map_err(|error| format!("read {} failed: {error}", path.display()))?;
+    let raw = crate::bounded_input::read_regular_bytes(&path)
+        .map_err(|error| format!("read {} failed: {error}", path.display()))?;
     let manifest = decode_and_validate_repair_attempt_manifest(store, &path, &raw)?;
     if manifest.repair_attempt_id != *attempt_id {
         return Err("repair attempt manifest identity does not match its selector".to_string());
@@ -4928,7 +4949,7 @@ fn read_repair_attempt_manifest_at(
     store: &RepairAttemptStoreRef,
     path: &Path,
 ) -> Result<RepairAttemptManifest, String> {
-    let raw = std::fs::read_to_string(path)
+    let raw = crate::bounded_input::read_regular_input(path)
         .map_err(|error| format!("read {} failed: {error}", path.display()))?;
     decode_and_validate_repair_attempt_manifest(store, path, raw.as_bytes())
 }
@@ -5055,12 +5076,7 @@ fn lock_manifest_for_commit(
     attempt_id: &RepairAttemptId,
 ) -> Result<ManifestCommitLock, String> {
     let lock_path = attempt_dir.join(REPAIR_ATTEMPT_COMMIT_LOCK);
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
+    let file = crate::output::file_write::open_lock(&lock_path)
         .map_err(|error| format!("open {} failed: {error}", lock_path.display()))?;
     if let Err(error) = fs2::FileExt::try_lock_exclusive(&file) {
         if error.kind() == std::io::ErrorKind::WouldBlock
@@ -5104,7 +5120,7 @@ fn commit_manifest_with_held_lock(
     bytes: &[u8],
     check: impl FnOnce(&RepairAttemptManifest) -> Result<(), String>,
 ) -> Result<(), String> {
-    let current_bytes = std::fs::read(manifest_path)
+    let current_bytes = crate::bounded_input::read_regular_bytes(manifest_path)
         .map_err(|error| format!("read {} failed: {error}", manifest_path.display()))?;
     let current: RepairAttemptManifest = serde_json::from_slice(&current_bytes)
         .map_err(|error| format!("decode {} failed: {error}", manifest_path.display()))?;
@@ -5148,9 +5164,13 @@ pub(crate) fn replace_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), S
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
-    if let Err(error) = std::fs::rename(&temporary, path) {
+    if let Err(error) = crate::atomic_file::replace_retry::rename_replacing(&temporary, path) {
         let _ = std::fs::remove_file(&temporary);
-        return Err(format!("replace {} failed: {error}", path.display()));
+        let error = crate::atomic_file::replace_retry::with_holder_hint(path, error);
+        return Err(format!(
+            "replace {} failed: {error}",
+            crate::output::path::human_path_text(&path.to_string_lossy(), cfg!(windows))
+        ));
     }
     Ok(())
 }
@@ -5231,7 +5251,7 @@ fn stage_sources(
             ));
         }
         let read_started = Instant::now();
-        let bytes = std::fs::read(&source_path).map_err(|error| {
+        let bytes = crate::bounded_input::read_regular_bytes(&source_path).map_err(|error| {
             format!(
                 "read {} failed: {error}",
                 crate::output::path::human_path(&source_path)
@@ -5565,7 +5585,7 @@ fn validate_manifest_at(
     let commitment_path = store
         .attempt_directory(&manifest.repair_attempt_id)
         .join(REPAIR_ATTEMPT_COMMITMENT);
-    let commitment = std::fs::read_to_string(&commitment_path)
+    let commitment = crate::bounded_input::read_regular_input(&commitment_path)
         .map_err(|error| format!("read before commitment failed: {error}"))?;
     if commitment.trim() != sha256_bytes(&manifest_before_bytes(manifest)?) {
         return Err("repair attempt before commitment failed".to_string());
@@ -5584,7 +5604,7 @@ fn validate_manifest_at(
                 artifact.path
             ));
         }
-        let bytes = std::fs::read(&canonical)
+        let bytes = crate::bounded_input::read_regular_bytes(&canonical)
             .map_err(|error| format!("read artifact {} failed: {error}", artifact.path))?;
         if u64::try_from(bytes.len()).map_err(|error| error.to_string())? != artifact.bytes
             || sha256_bytes(&bytes) != artifact.sha256
@@ -5781,10 +5801,29 @@ fn dirty_premise_paths(
     attempt_id: Option<&RepairAttemptId>,
     keep: impl Fn(&str) -> bool,
 ) -> Result<Vec<String>, String> {
+    dirty_premise_paths_in(
+        root,
+        &tracked_dirty_paths(root, head)?,
+        store,
+        attempt_id,
+        keep,
+    )
+}
+
+/// [`dirty_premise_paths`] over an inventory the caller already read with
+/// [`tracked_dirty_paths`].
+fn dirty_premise_paths_in(
+    root: &Path,
+    tracked: &[String],
+    store: Option<&Path>,
+    attempt_id: Option<&RepairAttemptId>,
+    keep: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
     let operational = operational_write_rules(root, store, attempt_id)?;
-    Ok(tracked_dirty_paths(root, head)?
-        .into_iter()
+    Ok(tracked
+        .iter()
         .filter(|path| !operational.iter().any(|rule| rule.matches(path)) && keep(path))
+        .cloned()
         .collect())
 }
 
@@ -5811,12 +5850,14 @@ fn dirty_premise_paths(
 /// non-empty answer means the start refuses; an empty one does not promise
 /// it starts (a dirty test file outside the packet's surface can still
 /// refuse; [`seam_start_refused_files`] adds those files, #16519).
-pub(crate) fn seam_start_dirty_premise(
+///
+/// `tracked` is [`seam_start_tracked_dirty_paths`] for `root`.
+fn seam_start_dirty_premise(
     root: &Path,
     held_target: Option<&str>,
+    tracked: &[String],
 ) -> Result<Vec<String>, String> {
-    let head = crate::agent::artifact::current_git_head(root)?;
-    refuse_line_break_paths(dirty_premise_paths(root, &head, None, None, |path| {
+    refuse_line_break_paths(dirty_premise_paths_in(root, tracked, None, None, |path| {
         match dirty_path_sniff(root, path) {
             DirtyPathSniff::Production | DirtyPathSniff::Deleted => true,
             DirtyPathSniff::InlineTestModule => held_target != Some(path),
@@ -5838,13 +5879,43 @@ pub(crate) fn seam_start_refused_files(
     held_target: Option<&str>,
     entry: &crate::analysis::ClassifiedSeam,
 ) -> Result<Vec<String>, String> {
-    let mut files = seam_start_dirty_premise(root, held_target)?;
-    for file in seam_start_surface_refusals(root, entry)? {
+    let tracked = seam_start_tracked_dirty_paths(root)?;
+    let mut files = seam_start_dirty_premise(root, held_target, &tracked)?;
+    for file in seam_start_surface_refusals(root, entry, &tracked)? {
         if !files.contains(&file) {
             files.push(file);
         }
     }
     Ok(files)
+}
+
+/// Tracked paths that differ from the current HEAD, read once for both
+/// checks of [`seam_start_refused_files`]: one HEAD read and one inventory
+/// instead of two of each, and both checks see the same snapshot.
+fn seam_start_tracked_dirty_paths(root: &Path) -> Result<Vec<String>, String> {
+    let head = crate::agent::artifact::current_git_head(root)?;
+    tracked_dirty_paths(root, &head)
+}
+
+/// The edit-cage policy a default-store start of `entry` would run under, from
+/// the seam's own packet.
+pub(crate) fn seam_start_edit_cage_policy(
+    root: &Path,
+    entry: &crate::analysis::ClassifiedSeam,
+) -> Result<EditCagePolicy, String> {
+    let packet = crate::output::agent_seam_packets::render_agent_seam_packet_json_with_context(
+        entry,
+        crate::output::agent_seam_packets::PacketCommandContext::Portable,
+    );
+    let mut policy = edit_cage_policy_from_packet_in(root, &packet, entry.seam.id().as_str())?;
+    include_resolved_explicit_store_operational_write(
+        &mut policy,
+        root,
+        None,
+        None,
+        RepairAttemptStoreAccess::Open,
+    )?;
+    Ok(policy)
 }
 
 /// The files the before phase's exact surface check refuses a start of
@@ -5865,9 +5936,12 @@ pub(crate) fn seam_start_refused_files(
 /// prints a start folds them into its commit step. An error means the check
 /// could not run (no head, a packet with no edit target, a git failure, a
 /// line-breaking name), and callers then offer no start.
-pub(crate) fn seam_start_surface_refusals(
+///
+/// `tracked` is [`seam_start_tracked_dirty_paths`] for `root`.
+fn seam_start_surface_refusals(
     root: &Path,
     entry: &crate::analysis::ClassifiedSeam,
+    tracked: &[String],
 ) -> Result<Vec<String>, String> {
     let seam_id = entry.seam.id().as_str();
     let mut files = Vec::new();
@@ -5878,20 +5952,8 @@ pub(crate) fn seam_start_surface_refusals(
     ) {
         files.push(file);
     }
-    let packet = crate::output::agent_seam_packets::render_agent_seam_packet_json_with_context(
-        entry,
-        crate::output::agent_seam_packets::PacketCommandContext::Portable,
-    );
-    let mut policy = edit_cage_policy_from_packet_in(root, &packet, seam_id)?;
-    include_resolved_explicit_store_operational_write(
-        &mut policy,
-        root,
-        None,
-        None,
-        RepairAttemptStoreAccess::Open,
-    )?;
-    let head = crate::agent::artifact::current_git_head(root)?;
-    for path in trusted_head_surface_violations(root, &policy, &[], &head)? {
+    let policy = seam_start_edit_cage_policy(root, entry)?;
+    for path in trusted_head_surface_violations_in(root, &policy, &[], tracked.to_vec())? {
         if !files.contains(&path) {
             files.push(path);
         }
@@ -6121,7 +6183,7 @@ fn dirty_path_sniff(root: &Path, path: &str) -> DirtyPathSniff {
         }
         Ok(_) => {}
     }
-    match std::fs::read_to_string(&candidate_path) {
+    match crate::bounded_input::read_regular_input(&candidate_path) {
         Ok(content) if file_content_contains_plain_test_gate(&content) => {
             DirtyPathSniff::InlineTestModule
         }
@@ -6142,7 +6204,22 @@ pub(crate) fn trusted_head_surface_violations(
     observed_changes: &[String],
     head: &str,
 ) -> Result<Vec<String>, String> {
-    let tracked = tracked_dirty_paths(root, head)?;
+    trusted_head_surface_violations_in(
+        root,
+        policy,
+        observed_changes,
+        tracked_dirty_paths(root, head)?,
+    )
+}
+
+/// [`trusted_head_surface_violations`] over `tracked`, an inventory the
+/// caller already read with [`tracked_dirty_paths`].
+fn trusted_head_surface_violations_in(
+    root: &Path,
+    policy: &EditCagePolicy,
+    observed_changes: &[String],
+    tracked: Vec<String>,
+) -> Result<Vec<String>, String> {
     let untracked = git_paths(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     let observed = observed_changes
         .iter()

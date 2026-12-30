@@ -562,7 +562,7 @@ count by itself and it does not claim mutation execution.
 | Baseline ledger canonical identity consumer | `crates/ripr/src/output/baseline.rs`, `crates/ripr/src/output/baseline_delta.rs`, `crates/ripr/src/output/baseline_update.rs` |
 | PR evidence ledger canonical identity consumer | `crates/ripr/src/output/pr_evidence_ledger.rs` |
 | Output module registration | `crates/ripr/src/output/mod.rs` |
-| Evidence record fixture contract | `fixtures/boundary_gap/expected/evidence-record-contract/corpus.json`, `xtask/src/main.rs` |
+| Evidence record fixture contract | [Corpus](../../fixtures/boundary_gap/expected/evidence-record-contract/corpus.json), [corpus validator](../../xtask/src/fixture_contracts/general_validators.rs), [record validator](../../xtask/src/fixture_contracts/mod.rs) |
 | Schema reference | `docs/OUTPUT_SCHEMA.md` |
 | Capability tracking | `docs/CAPABILITY_MATRIX.md`, `metrics/capabilities.toml` |
 | Traceability | `.ripr/traceability.toml` |

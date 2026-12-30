@@ -35,7 +35,7 @@ Evidence
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches returned value: false
   - observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
-  - discriminator no: No assertion found on related tests
+  - discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
   - local flow reaches returned value: false (line 9)
   - related test src/lib.rs:26 prelude_some_is_some uses smoke only oracle: assert!(Some(crate::Inner { cap: 1 }).is_some()); misses: no established call path to the changed code; linked by name only
   - source enum variant value crate::Inner at line 27

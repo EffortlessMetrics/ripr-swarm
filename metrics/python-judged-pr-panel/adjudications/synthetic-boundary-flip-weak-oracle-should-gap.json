@@ -1,0 +1,56 @@
+{
+  "schema_version": "0.1",
+  "kind": "python_judged_panel_adjudication_record",
+  "spec": "RIPR-SPEC-0092",
+  "case_id": "synthetic-boundary-flip-weak-oracle-should-gap",
+  "source_envelope": "fixtures/python-judged-pr-panel/manifest.json",
+  "expected_direction": "should_gap",
+  "must_not_claim": [
+    "Do not treat a null label as a passing judgment.",
+    "Do not derive an error rate from unjudged items."
+  ],
+  "cited_replay_record": {
+    "binary_sha256": "5dcb273fecdb0c77699986760877b23c300dbd4a05b8e6854991a7f8c49043ea",
+    "binary_version": "ripr 0.11.0 (9fab5c50dd8fa9a773f56d22dbf80444561a8f08)",
+    "candidate_classification": "weakly_exposed",
+    "diff_sha256": "26b96dcd0c496ae1041de599faba2a69b0b5190c2904ca12368db2af30be2b0c",
+    "file": "synthetic-boundary-flip-weak-oracle-should-gap.json"
+  },
+  "judgments": [
+    {
+      "reviewer_role": "python_domain_adjudicator",
+      "reviewer_identity": "devin-python-lane-bot-c06c0901280f",
+      "recorded_at": "2026-12-06T10:28:41Z",
+      "verdict": "weakly_exposed",
+      "false_actionable": null,
+      "false_exposed": false,
+      "wrong_target": null,
+      "invalid_command": null,
+      "limitation_quality": null,
+      "evidence_references": [
+        "fixtures/python-judged-pr-panel/diffs/boundary_flip_weak_oracle.diff:5-8",
+        "fixtures/python-judged-pr-panel/diffs/boundary_flip_weak_oracle.diff:12-15"
+      ],
+      "notes": "Boundary flips inclusive to exclusive; retained smoke test exercises only the strict-side case 101>100 and has no equality-boundary discriminator, so the change is weakly exposed."
+    },
+    {
+      "reviewer_role": "independent_adjudicator",
+      "reviewer_identity": "devin-independent-adjudication-session-75675dcbe543464095e24af5594dabd0",
+      "recorded_at": "2026-12-06T10:29:55Z",
+      "verdict": "weakly_exposed",
+      "false_actionable": null,
+      "false_exposed": false,
+      "wrong_target": null,
+      "invalid_command": null,
+      "limitation_quality": null,
+      "evidence_references": [
+        "pricing.py:2 changes amount >= threshold to amount > threshold (boundary at amount == threshold)",
+        "tests/test_pricing.py:4 is a strong related call apply_discount(101, 100) binding plain literals; both versions return 90.9",
+        "missing discriminator: apply_discount(100, 100) is 90.0 before and 100 after"
+      ],
+      "notes": "Under the SPEC-0028 weak-oracle rule, the direct literal-bound smoke call both versions satisfy makes this weakly_exposed, not exposed, with a missing equality-boundary discriminator."
+    }
+  ],
+  "row_revision_sha256": "8bd248a801118df343a755598d2703dda9c1bbaaa422a98c1bcfb4263b82469d",
+  "authority_boundary": "review_advisory_only"
+}

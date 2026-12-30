@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_unread_boundary_input.rs::constructor_call_input_fails_closed_naming_the_unread_call",
+  "crates/ripr/tests/python_unread_boundary_input.rs::literal_input_at_the_boundary_keeps_exposed",
+  "crates/ripr/tests/python_unread_boundary_input.rs::literal_default_operands_keep_the_oracle_verdict",
+  "crates/ripr/tests/python_unread_boundary_input.rs::a_readable_list_beside_an_unread_compared_argument_fails_closed",
+]

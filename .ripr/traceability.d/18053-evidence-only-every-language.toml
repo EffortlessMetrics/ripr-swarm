@@ -1,0 +1,29 @@
+# #18053, #18055: Python and TypeScript test-only changes and inline Rust test
+# edits carry `evidence_only_change`; the pipeline keeps it only when every
+# changed language vouched for its files.
+[[extend]]
+id = "RIPR-SPEC-0147"
+tests = [
+  "crates/ripr/tests/evidence_only_change.rs::an_edit_only_inside_an_inline_test_module_is_named",
+  "crates/ripr/tests/evidence_only_change.rs::adding_a_whole_inline_test_module_is_named",
+  "crates/ripr/tests/evidence_only_change.rs::a_production_line_beside_an_inline_test_edit_adds_no_disclosure",
+  "crates/ripr/tests/evidence_only_change.rs::a_production_item_deleted_just_above_a_test_module_is_not_test_code",
+  "crates/ripr/tests/evidence_only_change.rs::a_production_item_deleted_just_above_a_test_fn_is_not_test_code",
+  "crates/ripr/tests/evidence_only_change.rs::a_production_item_deleted_between_two_flat_test_fns_is_not_test_code",
+  "crates/ripr/tests/evidence_only_change.rs::gating_an_existing_module_behind_cfg_test_is_a_production_change",
+  "crates/ripr/tests/evidence_only_change.rs::a_python_test_only_change_is_named",
+  "crates/ripr/tests/evidence_only_change.rs::a_typescript_test_only_change_is_named",
+  "crates/ripr/tests/evidence_only_change.rs::a_python_test_edit_beside_an_unprobed_rust_production_edit_adds_no_disclosure",
+  "crates/ripr/tests/evidence_only_change.rs::rust_and_python_test_edits_are_each_named",
+  "crates/ripr/tests/evidence_only_change.rs::a_deleted_source_file_beside_a_test_edit_adds_no_disclosure",
+]
+code = [
+  "crates/ripr/src/analysis/evidence_only.rs",
+  "crates/ripr/src/analysis/pipeline.rs",
+  "crates/ripr/src/analysis/probes/diff.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+  "crates/ripr/src/analysis/language/python.rs",
+  "crates/ripr/src/analysis/language/typescript/mod.rs",
+  "crates/ripr/src/output/human.rs",
+]
+outputs = ["docs/specs/RIPR-SPEC-0147-analysis-outcome-projection.md"]

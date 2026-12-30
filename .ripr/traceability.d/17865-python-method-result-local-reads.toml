@@ -1,0 +1,24 @@
+# Registers the method-result-local read, mutation and guard checks (#17865) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/method_result_local/tests.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/method_result_local.rs",
+]
+fixtures = [
+  "fixtures/python_method_result_local_other_key_weak",
+  "fixtures/python_method_result_local_mutated_weak",
+  "fixtures/python_method_result_local_guarded_assert_weak",
+  "fixtures/python_method_result_local_assert_helper_weak",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_method_result_local_other_key_weak",
+  "fixtures/python_method_result_local_mutated_weak",
+  "fixtures/python_method_result_local_guarded_assert_weak",
+  "fixtures/python_method_result_local_assert_helper_weak",
+]

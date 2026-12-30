@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/tests/cli_smoke/related_test_miss.rs::rust_grid_rows_keep_static_reach_and_assertion_evidence_in_both_reports",
+]

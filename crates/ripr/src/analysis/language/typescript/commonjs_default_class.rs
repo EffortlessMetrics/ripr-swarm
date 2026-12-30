@@ -81,9 +81,11 @@ pub(super) fn unmark_inline_class_member(owner: &mut TypeScriptOwner) {
 /// identity checks on top of it: exactly one file-level declaration binds the
 /// name and it is a non-`declare` class; neither mask shows a write to the
 /// name (a class binding is assignable); and the file adds no named export
-/// (`module.exports.Cart = Cart`, `exports.Cart = ...`), because the marker
-/// makes a named `require` of the class stop relating. A class exported both
-/// ways keeps its named reading.
+/// of the class (`module.exports.Cart = Cart`, `exports.Cart = ...`), because
+/// the marker makes a named `require` of the class stop relating. A class
+/// exported both ways keeps its named reading. A plain write of another
+/// property (`module.exports.Other = Other;`, `Cart.version = 1;`) changes
+/// neither reading and is allowed (#19460).
 fn commonjs_default_class(
     program: &oxc_ast::ast::Program<'_>,
     name: &str,
@@ -116,11 +118,71 @@ fn commonjs_default_class(
     }
     [code, division_code].iter().all(|text| {
         let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
-        !compact.contains("exports.")
-            && !compact.contains("exports[")
+        !compact.contains("exports[")
+            && named_exports_leave_whole_export(&compact, name)
             && !super::tests_extract::identifier_written_strictly(text, name)
-            && !class_binding_gains_member(text, &compact, name)
+            && !class_binding_gains_member_beyond_statics(text, &compact, name)
     })
+}
+
+/// Property names whose write can change what `require()` of the class, or a
+/// call on its instance, reaches: the class's own name (the named reading
+/// `const { Cart } = require(...)`), its prototype, and the interop names a
+/// default import reads.
+fn reserved_class_property(property: &str, name: &str) -> bool {
+    property == name
+        || matches!(
+            property,
+            "prototype" | "__proto__" | "constructor" | "default" | "__esModule"
+        )
+}
+
+/// `true` when every `exports.` spelling in the whitespace-free `compact` is
+/// a plain write of another name (`module.exports.Other = Other;`, #19460).
+///
+/// `module.exports = Cart;` stays the value `require()` returns, so the
+/// whole-export reading of the class holds beside such a write. A read
+/// (`exports.x()`), a deeper chain (`exports.prototype.total = ...`), a
+/// compound write or a write of a [`reserved_class_property`] keeps the
+/// class's named reading.
+fn named_exports_leave_whole_export(compact: &str, name: &str) -> bool {
+    compact
+        .match_indices("exports.")
+        .all(|(at, spelling)| plain_property_write(&compact[at + spelling.len() - 1..], name))
+}
+
+/// `rest` opens at the `.` of a member access: `true` for `.other = value`
+/// with one property that is not a [`reserved_class_property`] and a plain
+/// `=` (not `==`, `=>` or a compound operator).
+fn plain_property_write(rest: &str, name: &str) -> bool {
+    let Some(rest) = rest.trim_start().strip_prefix('.') else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let property_len = rest
+        .chars()
+        .take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '$')
+        .map(char::len_utf8)
+        .sum::<usize>();
+    let property = &rest[..property_len];
+    let after = rest[property_len..].trim_start();
+    !property.is_empty()
+        && !reserved_class_property(property, name)
+        && after.starts_with('=')
+        && !after.starts_with("==")
+        && !after.starts_with("=>")
+}
+
+/// [`class_binding_gains_member`] without the plain static writes
+/// (`Cart.version = 1;`, #19460): a static property under another name is no
+/// named export of the class and leaves its prototype alone, so `require()`
+/// still hands back the class with its methods.
+fn class_binding_gains_member_beyond_statics(text: &str, compact: &str, name: &str) -> bool {
+    object_call_on_binding(compact, name)
+        || super::tests_extract::identifier_occurrences(text, name).any(|at| {
+            let rest = &text[at + name.len()..];
+            member_chain_is_assigned(rest) && !plain_property_write(rest, name)
+        })
 }
 
 /// `true` when the file may add a property to the class binding `name`: a
@@ -131,7 +193,15 @@ fn commonjs_default_class(
 /// require(...)` reads `Cart.Cart`), so the class keeps its named reading. A
 /// false hit only leaves the class unmarked.
 fn class_binding_gains_member(text: &str, compact: &str, name: &str) -> bool {
-    let object_call = [
+    object_call_on_binding(compact, name)
+        || super::tests_extract::identifier_occurrences(text, name)
+            .any(|at| member_chain_is_assigned(&text[at + name.len()..]))
+}
+
+/// An `Object.assign` / `defineProperty` / `defineProperties` /
+/// `setPrototypeOf` call whose first argument is `name`.
+fn object_call_on_binding(compact: &str, name: &str) -> bool {
+    [
         "assign(",
         "defineProperty(",
         "defineProperties(",
@@ -144,16 +214,13 @@ fn class_binding_gains_member(text: &str, compact: &str, name: &str) -> bool {
                 .strip_prefix(name)
                 .is_some_and(|rest| rest.starts_with(',') || rest.starts_with(')'))
         })
-    });
-    object_call
-        || super::tests_extract::identifier_occurrences(text, name)
-            .any(|at| member_chain_is_assigned(&text[at + name.len()..]))
+    })
 }
 
 /// `rest` is the text after an identifier: `true` when a member chain
 /// (`.a`, `?.a`, `[...]`) opens there and the chain is the target of an
 /// assignment or an update (`=`, `+=`, `??=`, `++`, `--`; not `==` or `=>`).
-fn member_chain_is_assigned(rest: &str) -> bool {
+pub(super) fn member_chain_is_assigned(rest: &str) -> bool {
     let mut depth = 0usize;
     let mut saw_member = false;
     let mut end = rest.len();

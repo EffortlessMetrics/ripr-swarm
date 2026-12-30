@@ -1,0 +1,23 @@
+# An inline `exports.NAME = function` is a module entry, and let/var values it reads are followed when never rebound (#17783).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_inline_export_tests.rs::an_inline_named_export_reads_a_private_value_as_an_entry",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_inline_export_tests.rs::an_inline_export_the_file_can_replace_is_no_entry",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_inline_export_tests.rs::a_private_var_read_by_an_inline_export_is_reached_never_exposed",
+]
+fixtures = [
+  "fixtures/javascript_commonjs_inline_export_private_value_reached",
+  "fixtures/javascript_commonjs_inline_export_private_value_reassigned",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/commonjs_entries.rs",
+  "crates/ripr/src/analysis/language/typescript/module_entries.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_commonjs_inline_export_private_value_reached",
+  "fixtures/javascript_commonjs_inline_export_private_value_reassigned",
+]

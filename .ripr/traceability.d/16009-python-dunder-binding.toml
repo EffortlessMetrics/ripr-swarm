@@ -1,0 +1,16 @@
+# Registers the class dunder binding dispatch-limit tests (#16009) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_dunder_binding_no_related_test_dispatches_through_is_a_dynamic_dispatch_limit",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_dunder_binding_a_related_test_spells_keeps_its_reading",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_non_dunder_alias_is_not_read_as_dunder_dispatch",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_dunder_binding_reads_only_for_a_class_body_rebinding",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_dunder_binding_reads_its_protocol_and_not_implicit_truthiness",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::an_added_or_renamed_dunder_binding_is_a_dynamic_dispatch_limit",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::an_equality_dunder_binding_needs_its_name_not_any_comparison",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_dunder_binding_mention_in_a_comment_or_string_is_not_dispatch",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_context_dunder_binding_needs_its_name_not_any_with_block",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_dunder_binding_fails_open_for_decorated_classes_and_multi_target_bindings",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::excluded_dunders_need_their_name_not_generic_syntax",
+]
