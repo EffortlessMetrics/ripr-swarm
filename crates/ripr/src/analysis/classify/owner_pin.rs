@@ -1441,6 +1441,31 @@ impl OwnerPinSyntax {
             && self.admits_assertion_family(ProbeFamily::ReturnValue, None, test, assertion, index)
     }
 
+    /// #23021: whether only the `for` loop around `assertion`, or the check
+    /// that holds it, keeps it from being admitted. A reader that has written the rows
+    /// or the check out has seen that it runs.
+    pub(in crate::analysis) fn runs_once_a_row_is_written_out(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+    ) -> bool {
+        let is_only_the_loop = |refusal| match refusal {
+            AssertionRefusal::Syntax(AssertionContextRefusal::ConditionalPath(construct)) => {
+                construct.contains("`for` loop")
+            }
+            AssertionRefusal::Syntax(AssertionContextRefusal::HelperPath { .. }) => true,
+            _ => false,
+        };
+        !test.attrs.iter().any(|attr| attr.contains("should_panic"))
+            && self.never_run_refusal(test, assertion, index).is_none()
+            && self.admits_equality_macros(test, assertion, index)
+            && self.admits_assertion_context(test, assertion, index)
+            && self
+                .refusal(test, assertion, index)
+                .is_none_or(is_only_the_loop)
+    }
+
     fn matches_expected_panic_refusal(
         &self,
         probe: &Probe,

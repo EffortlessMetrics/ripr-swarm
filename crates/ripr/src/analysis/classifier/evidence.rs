@@ -179,7 +179,13 @@ pub(in crate::analysis) fn related_test_notices(
                             reason,
                             RelationReason::DirectOwnerCall | RelationReason::HelperOwnerCall
                         )
-                        && syntax.admits_tier_return_assertion(related, assertion, context.index)
+                        && (syntax.admits_tier_return_assertion(related, assertion, context.index)
+                            || (test.body.as_str() != related.body.as_str()
+                                && syntax.runs_once_a_row_is_written_out(
+                                    related,
+                                    assertion,
+                                    context.index,
+                                )))
                         && !another_owner_may_run(owner, related, context.index, syntax)
                 })
             },
@@ -216,9 +222,12 @@ fn another_owner_may_run(
                 (FunctionImplContext::Impl { .. }, FunctionImplContext::Free) => false,
                 (FunctionImplContext::Free, FunctionImplContext::Impl { .. }) => false,
                 (FunctionImplContext::Free, FunctionImplContext::Free) => {
+                    use crate::analysis::classify::{CallTarget, shared_owner_call_identity};
                     !crate::analysis::classify::targeted_free_call_reaches_owner(
                         test, owner, None, index, syntax,
-                    )
+                    ) && !shared_owner_call_identity(index, owner).is_some_and(|identity| {
+                        identity.resolve_test(test, index) == CallTarget::Owner
+                    })
                 }
                 _ => true,
             }
