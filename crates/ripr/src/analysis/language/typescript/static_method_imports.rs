@@ -147,6 +147,7 @@ pub(super) fn outbound(
                             class_name.to_owned(),
                         )),
                         entries: vec![module_entries::export_entry(name)],
+                        value_read: false,
                     });
                 }
             }

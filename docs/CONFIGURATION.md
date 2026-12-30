@@ -101,7 +101,7 @@ need to run it.
 | Oracles | Snapshot and mock-expectation oracles are `medium`; broad error checks are `weak`. |
 | Seam diagnostics | Saved-workspace LSP seam diagnostics are on, with explicit config or initialization options allowed to disable them. |
 | Report caps | Context packets and collect-context commands include up to `5` related tests by default. |
-| Suppressions | SARIF and the diff-scope and `ripr+` badge formats apply `.ripr/suppressions.toml`; human, human-full, JSON, JSON-compact, GitHub and missed-txt only mention a detected default-path file on stderr. A missing file is normal. |
+| Suppressions | SARIF, all badge formats and the repo exposure summary apply `.ripr/suppressions.toml`; human, human-full, JSON, JSON-compact, GitHub and missed-txt only mention a detected default-path file on stderr. A missing file is normal. |
 | Badges | Public repo badges count unresolved canonical actionable gaps, or explicit gap-decision-ledger projection targets when a ledger is supplied. Seam-native counts remain internal inventory. Badge rendering stays advisory unless an explicit failure policy is selected. |
 | Cache | The classified cache store uses an 8 MiB encoded-byte ceiling per entry or shard by default, with a secondary record cap of `20000`. Large repos can opt into higher process-local limits. |
 | CI | Generated GitHub workflows upload advisory pilot/report/agent artifacts, keep SARIF rendering/upload optional, and use `continue-on-error` by default. |
@@ -245,7 +245,9 @@ when the repository has Rust, then each Python or TypeScript project found. A
 repository with no Rust gets only what was detected (for example
 `["typescript"]`), and one where nothing is detected keeps `["rust"]`. Detection
 includes TypeScript source
-directly inside a child directory such as `web/`. In a repository with no Rust,
+directly inside a child directory such as `web/`, and Python packages beside
+nested Rust crates when the root itself is neither (for example
+`packages/billing/pyproject.toml` with `crates/core/Cargo.toml`). In a repository with no Rust,
 `init` also lists the preview languages whose source files are present in layouts
 the project markers miss (for example `mypkg/price.py` with no
 `pyproject.toml`); a root with Python project markers gains nothing this way.
@@ -421,6 +423,7 @@ that needs the tuning.
 | `RIPR_REPO_EXPOSURE_SEAM_LIMIT` | `10000` | Maximum seams a full-repo `repo-exposure` analysis classifies before capping. When the cap fires, the run reports `run_status = "seam_limit_applied"` with a `limitations[]` entry naming the analyzed and total seam counts, this variable, and a repair route. Set to `0` to analyze all seams; any other value that is not a positive integer exits `2` and names the variable. `ripr doctor` reports this cap under its known limitations. `ripr pilot` scopes this built-in default to its seam budget (`RIPR_PILOT_SEAM_BUDGET`, 2000) while the variable is unset, so it does not classify seams it would not rank; the cut is disclosed as the pilot budget. An explicit value, including `0`, applies as set. |
 | `RIPR_PILOT_PACKET_BUDGET` | `3` | Maximum packets written to the `ripr pilot` `agent-seam-packets.json` artifact (#11951). A repo-scope run can hold hundreds of packets (2-4 MB), nearly all `inspect_static_limitation`, which is more than an agent can read. The file keeps `write_targeted_test` packets first, then static-limitation packets, each in its existing order and byte-identical to the uncut packet. When the bound cuts, the file reports `run_status = "packet_bound_applied"` (unless a seam cap or declined files already own it) and a `limitations[]` entry `pilot_packet_bound_applied` with `packets_emitted` and `packets_eligible`, plus `actionable_packets_omitted` and a message when the cut drops `write_targeted_test` packets themselves (#12064). Set to `0` to write every packet; any other value that is not a positive integer exits `2` and names the variable. `ripr check --format agent-seam-packets-json` and the `next` block are unaffected. |
 | `RIPR_PILOT_REPO_EXPOSURE_BYTES` | `8000000` | Byte budget for the `seams[]` entries of the `ripr pilot` `repo-exposure.json` (#12108). `RIPR_PILOT_SEAM_BUDGET` bounds the seam count only: at the default 2000 seams the file measured 13.1 MB on this repository (about 6.6 KB per seam, mostly each seam's `evidence_record`). When the entries exceed the budget, the file keeps the current-change seams first, then the remaining seams in pilot ranking order, then the rest in inventory order (written in inventory order); a seam that does not fit is skipped (counted in `seams_skipped_over_budget` when a later seam of its group was kept), and a group that skipped a seam ends the selection. It sets `run_status = "limited_repo_exposure_bytes"` (a seam limit keeps `seam_limit_applied`), adds a `limitations[]` entry `pilot_repo_exposure_byte_bound_applied` with `seams_rendered`, `seams_total`, `seam_bytes_rendered`, `byte_budget`, `limit_source`, `control` and `repair_route`, drops the `artifact` identity, and `pilot-summary.json` carries `repo_exposure_byte_bound`. A bounded file is not a comparable snapshot: `ripr outcome` and `ripr agent verify` refuse it by name. `agent-seam-packets.json`, `repo-exposure.md` and the ranking still cover every seam. Set to `0` to write every seam; any other value that is not a positive integer exits `2` and names the variable. Agents should read `pilot-summary.json` and `agent-seam-packets.json` first, and treat `repo-exposure.json` as the bounded seam listing. The budget counts each kept entry's bytes plus the 2-byte `,\n` separator the writer adds between entries, so the written `seams[]` content never exceeds it; the document adds a few KB of metadata and array framing. Sizing renders every seam once before the cut (the same per-seam serialization the writer performs), so the control bounds output bytes, not analysis time. Because a bounded file is not a comparable baseline, `ripr pilot` then prints `before_snapshot_command` (`ripr check --format repo-exposure-json` to `before.repo-exposure.json`) and points `outcome_command` at that file; `ripr calibrate cargo-mutants` also refuses a bounded file. |
+| `RIPR_PILOT_MAX_COLD_FILES` | unset | Positive limit on selected Rust files for a pilot inventory that has no usable classified cache entry. Exact cache hits remain eligible at any size. An oversized miss reports both counts and refuses before building the index. Unset to attempt the full inventory. |
 | `RIPR_PILOT_SEAM_BUDGET` | `2000` | Maximum seams written to `ripr pilot` artifacts (`repo-exposure.json`, `agent-seam-packets.json`). Set to `0` to disable the budget and write all seams, which may produce very large files; any other value that is not a positive integer exits `2` and names the variable. When the budget applies, both artifacts carry a `limitations[]` disclosure naming the variable and a repair route. The budget bounds seam count, not bytes: measured on this repository (181,217 seams, budget 2000) `repo-exposure.json` is 13.1 MB (about 6.6 KB per seam on disk, dominated by each seam's `evidence_record`), so size scales roughly as 6.6 KB times the budget (#11951). It is the `ripr outcome --before/--after` snapshot, not a file to read end to end; an agent should follow `next.inspect_packet` to `agent-seam-packets.json` (bounded by `RIPR_PILOT_PACKET_BUDGET`) or `pilot-summary.json`. `RIPR_PILOT_REPO_EXPOSURE_BYTES` now bounds the bytes of `repo-exposure.json` `seams[]` (#12108); a byte-bounded file is no longer a comparable `ripr outcome` snapshot. A file cut by this budget (or by `RIPR_REPO_EXPOSURE_SEAM_LIMIT`) keeps a prefix of the inventory, so `ripr outcome`, `ripr agent verify` and `ripr calibrate cargo-mutants` refuse it by name and control (#12150); `ripr pilot` then points `outcome_command` at a full `before.repo-exposure.json` baseline. |
 | `RIPR_CHECK_FINDINGS_BYTES` | `1000000` | Byte budget for the findings array in `ripr check --format json`. When it engages, the document carries a `limited_findings_bound` run limitation naming the variable and `analysis_outcome.document_complete: false` with rendered/total counts. The budget keeps the highest-priority findings (candidate-current, then the strongest gap classes) and the limitation names the dropped counts per class and file. Set to `0` to remove the cap; an unparseable value fails the run. |
 | `RIPR_SARIF_RESULTS_BYTES` | `1000000` | Byte budget for the results array in `ripr check --format sarif` and `--format repo-sarif`. When it engages, the run properties carry `results_rendered`, `results_total`, `results_omitted`, `results_byte_budget`, `limited_results_bound: true` and `document_complete: false`, the run carries a warning `toolExecutionNotifications` entry, `ripr check` warns on stderr (the generated workflow's log and job summary state the count), and a `run_status` that would read `complete` reads `incomplete` (`sarif`) or `limited_results_bound` (`repo-sarif`); results are kept by level (errors, then warnings, then notes) and rendered in their original order; the first admitted result always renders. Set to `0` to remove the cap; an unparseable value fails the run. |
@@ -1121,7 +1124,7 @@ Not every surface honors the opt-out:
 There is no setting to turn the opt-out off; remove the attribute to see the
 findings again.
 
-Validated by `ripr check --format sarif`, `sarif-compact`, `badge-json`, `badge-shields` and the `badge-plus-*` / `repo-badge-plus-*` formats (loaded relative to `--root`).
+Validated by `ripr check --format sarif`, `sarif-compact`, `badge-json`, `badge-shields`, `repo-badge-json`, `repo-badge-shields`, the `badge-plus-*` / `repo-badge-plus-*` formats and `repo-exposure-summary-json` (loaded relative to `--root`).
 In CI, pass the same file to `ripr check --suppression-policy` and to
 `ripr review-comments --suppression-policy .ripr/suppressions.toml`;
 `ripr gate evaluate` then reads the suppressed seams as non-blocking. See the
@@ -1163,6 +1166,15 @@ static_class = "no_static_path"
 reason = "Generated sources are checked by the generator contract."
 owner = "code-generation"
 ```
+
+**A path glob without `static_class` suppresses every exposure class under
+it**, including findings added later: `path = "src/**"` alone hides every
+exposure gap in `src/`. Keep the glob narrow and pair it with `static_class`.
+An entry takes one class, so write one entry per class you intend to suppress.
+`ripr review-comments` does not apply a `static_class` entry to its own seams
+(see below); to carry a narrowed suppression into review comments and the gate,
+pass it the `ripr check --format json` output produced with the same policy as
+`--check-output`.
 
 Finding ids hash the parsed expression, so editing a suppressed function
 changes its id and silently drops an id-keyed entry. To keep suppressing a
@@ -1600,9 +1612,13 @@ card refuse it); `review-comments` output still lists it, labelled `off`.
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `path` | repo-relative path | `.ripr/suppressions.toml` | `ripr check --format sarif`, `sarif-compact`, `badge-json`, `badge-shields` and the `badge-plus-*` / `repo-badge-plus-*` formats apply suppressions from this path; for `sarif` and `sarif-compact`, `--suppression-policy` replaces it for the run. `repo-badge-json` and `repo-badge-shields` count canonical actionable gaps from the classified seam inventory and load no suppressions. The other findings formats leave the file unapplied unless `--suppression-policy` names a policy; human, human-full, JSON, JSON-compact, GitHub and missed-txt mention a detected `.ripr/suppressions.toml` (the default path only) on stderr; `agent` does not mention it on stderr but discloses an explicit `--suppression-policy` on stdout `policy=` lines. Absolute paths, `..`, and backslashes are rejected. |
+| `path` | repo-relative path | `.ripr/suppressions.toml` | `ripr check --format sarif`, `sarif-compact`, `badge-json`, `badge-shields`, `repo-badge-json`, `repo-badge-shields`, the `badge-plus-*` / `repo-badge-plus-*` formats and `repo-exposure-summary-json` apply suppressions from this path; for `sarif` and `sarif-compact`, `--suppression-policy` replaces it for the run. The repo formats match entries against repo seams, which have no finding class, so an entry with `static_class` is not applied there and is named in `warnings`. The other findings formats leave the file unapplied unless `--suppression-policy` names a policy; human, human-full, JSON, JSON-compact, GitHub and missed-txt mention a detected `.ripr/suppressions.toml` (the default path only) on stderr; `agent` does not mention it on stderr but discloses an explicit `--suppression-policy` on stdout `policy=` lines. Absolute paths, `..`, and backslashes are rejected. |
 
 ### `[languages]`
+
+A `package.json` beside JavaScript or TypeScript source under `resources/`, the
+layout of a Laravel app, selects `typescript` in the same way as one beside
+`src/` or `lib/`.
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |

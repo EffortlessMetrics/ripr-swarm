@@ -300,7 +300,15 @@ official SDK transport:
     replaces an earlier snapshot in the same session; the first refresh and
     a failed one omit it. The server keeps only a per-item digest of the
     replaced snapshot (canonical id, class, related-test count, static
-    limitation), never its evidence. The block names the previous snapshot
+    limitation, and the line and finding id that pair and address the members
+    of a shared canonical id, #20431), never its evidence. Items sharing a
+    canonical id are compared one by one in source order: an unchanged count
+    pairs them in order; a changed count pairs them only when the larger side's
+    members hold the same compared facts, and otherwise lists every earlier
+    member as `removed` and every current one as added, so no class change is
+    reported as unchanged. An added member of a shared id is listed by finding
+    id, and the other
+    lists' entries for a shared id also carry `finding_id`. The block names the previous snapshot
     id, base and source, `comparable` (false when the previous snapshot
     analyzed another base; a committed-then-worktree pair over one base is
     comparable, since the worktree capture adds saved edits to the same base
@@ -466,6 +474,19 @@ official SDK transport:
     files are re-verified; a `HEAD` move that changes no bound file is not
     detected per read, and the card's `currentness.basis` remains the
     refresh-time statement.
+  - Gap, limitation and prepare currentness for Python, TypeScript and
+    JavaScript items (#20432). `ripr_get_gap`, `ripr_get_top_limitation` and
+    `ripr_prepare_repair` compare the item's own file, its fix-site file and
+    its related test files with the raw bytes the language adapter read during
+    the refresh, and refuse with `stale_snapshot` on a difference. Where a file
+    has no recorded bytes to compare with, the item is served with
+    `source_currentness: "not_checked"` in place of `candidate_current`
+    (RIPR-SPEC-0151); the same holds for every Rust item of a snapshot that
+    bound no Rust custody. `not_checked` is projected at read time only, on
+    the gap document; the limitation and prepare documents name the file in
+    `limitations` instead, because their schemas are closed. A related test
+    in another language than Rust is looked at for an item in a Rust file too
+    (a cross-language item).
   - Residuals under #7357 / #1765 / #1602, worktree mode: a Rust file
     that only the inventory read and the findings producer did not (a new file
     or one the findings scope did not select) is bound into the commitment but

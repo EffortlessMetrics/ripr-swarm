@@ -253,7 +253,7 @@ impl RepoScopedInventoryCache {
         if let Some(reason) = self.unusable_base_reason() {
             return Err(reason.to_owned());
         }
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create scoped inventory cache dir failed: {err}"))?;
         let envelope = ScopedInventoryEnvelope {
             payload_digest: None,

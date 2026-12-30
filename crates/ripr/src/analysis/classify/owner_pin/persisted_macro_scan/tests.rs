@@ -6,6 +6,10 @@ use crate::analysis::syntax::take_binding_free_index_count;
 /// declaration and a drop-in assertion import.
 const SOURCE: &str = "#[macro_use]\nmod helpers;\nuse pretty_assertions::assert_eq;\n\n#[test]\nfn t() {\n    assert_eq!(1, 1);\n}\n";
 
+/// Two imports of one drop-in crate, so a single scan of the file asks the
+/// drop-in question twice.
+const TWO_IMPORTS: &str = "use pretty_assertions::assert_eq;\nuse pretty_assertions::assert_ne;\n\n#[test]\nfn t() {\n    assert_eq!(1, 1);\n    assert_ne!(1, 2);\n}\n";
+
 fn names() -> Vec<&'static str> {
     vec!["assert", "assert_eq", "assert_ne"]
 }
@@ -100,7 +104,7 @@ fn an_inconsistent_callback_stores_nothing() -> Result<(), String> {
     };
     let _ = trusted_macro_binding_site_sets_reused(
         Some(&cache),
-        SOURCE,
+        TWO_IMPORTS,
         &BTreeSet::new(),
         &names,
         &names,

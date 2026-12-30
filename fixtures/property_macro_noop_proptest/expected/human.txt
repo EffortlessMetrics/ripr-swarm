@@ -6,29 +6,6 @@ Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
-
-Start here:
-  State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below before adding a test
-  File: ./src/lib.rs:2
-  Static exposure: unknown (severity: note, confidence 0.35)
-  Why unknown: the analysis could not determine a static exposure state
-  Changed behavior: amount >= discount_threshold
-  Analyzer limit: property-macro reach abstains: ripr does not expand the macro or collect its tests
-  Next step: Inspect the property macro's definition and collected tests, then run its existing test suite; this limitation does not establish a missing test
-  Evidence: reach unknown · infection unknown · propagation unknown · observation unknown · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach unknown: Property macro expansion and owner execution are unresolved
-    - infection unknown: Property macro expansion and owner execution are unresolved
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/property_macro_noop_proptest/input --diff <cwd>/fixtures/property_macro_noop_proptest/diff.patch --mode fast probe:src_lib.rs:predicate:c80557eb
-  ripr context --root <cwd>/fixtures/property_macro_noop_proptest/input --diff <cwd>/fixtures/property_macro_noop_proptest/diff.patch --mode fast --at probe:src_lib.rs:predicate:c80557eb
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/property_macro_noop_proptest/input --at src/lib.rs:2 --kind predicate
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -41,6 +18,29 @@ Write a test for it:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: ripr cannot tell from reading the code whether tests would notice this
+  Safe next action: look at the reason below before adding a test
+  File: ./src/lib.rs:2
+  Static exposure: unknown (severity: note, confidence 0.35)
+  Why unknown: the analysis could not determine a static exposure state
+  Changed behavior: amount >= discount_threshold
+  Analyzer limit: property-macro reach abstains: ripr does not expand the macro or collect its tests
+  Next step: Inspect the property macro's definition and collected tests, then run its existing test suite; this limitation does not establish a missing test
+  Evidence: reach unknown · infection unknown · propagation unknown · observation unknown · assertion unknown
+    - reach unknown: Property macro expansion and owner execution are unresolved
+    - infection unknown: Property macro expansion and owner execution are unresolved
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/property_macro_noop_proptest/input --diff <cwd>/fixtures/property_macro_noop_proptest/diff.patch --mode fast probe:src_lib.rs:predicate:c80557eb
+  ripr context --root <cwd>/fixtures/property_macro_noop_proptest/input --diff <cwd>/fixtures/property_macro_noop_proptest/diff.patch --mode fast --at probe:src_lib.rs:predicate:c80557eb
+  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+Write a test for it:
+  Inputs from the changed code: amount = 100, discount_threshold = 100
+  ripr agent stub --root <cwd>/fixtures/property_macro_noop_proptest/input --at src/lib.rs:2 --kind predicate
 
 More:
   Full evidence: rerun with --format human-full
