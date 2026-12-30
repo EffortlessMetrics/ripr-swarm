@@ -46,6 +46,16 @@ fn filename_and_package_both_decide_the_test_role() {
         fact("a_test.go", Some("package unrelated_test"), Some("p")).limitation,
         Some(RoleLimit::PackageMismatch)
     );
+    // A non-test file declaring another package is not production evidence.
+    let stray = fact("a.go", Some("package q\n"), Some("p"));
+    assert_eq!(stray.disposition(), FileDisposition::Skipped);
+    assert_eq!(
+        stray,
+        FileRoleFact {
+            role: Role::Unknown,
+            limitation: Some(RoleLimit::PackageMismatch)
+        }
+    );
 }
 
 #[test]
