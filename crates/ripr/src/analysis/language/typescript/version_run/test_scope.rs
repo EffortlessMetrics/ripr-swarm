@@ -122,11 +122,12 @@ impl<'a> TestFile<'a> {
         version.run.value(&expression.expression, frame?)
     }
 
-    /// Whether the file only reads the arrays and objects a run took from it.
-    pub(super) fn leaves_alone(&self, shared: &BTreeSet<&'a str>) -> Option<()> {
+    /// Whether the file only reads the arrays and objects a run took from it,
+    /// in the frames that start at `from`.
+    pub(super) fn leaves_alone(&self, run: &Run<'a>, from: usize) -> Option<()> {
+        let mut shared = run.shared.iter().filter(|(file, _)| *file >= from);
         shared
-            .iter()
-            .all(|name| self.facts.only_reads(name))
+            .all(|(_, name)| self.facts.only_reads(name))
             .then_some(())
     }
 
