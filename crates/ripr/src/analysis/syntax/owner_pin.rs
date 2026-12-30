@@ -20,6 +20,7 @@ use literal_json::{
     literal_json_tokens, literal_json_tree, literal_json_uses,
 };
 mod macro_exit;
+mod ready_task;
 mod slice_table;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
 pub(crate) use slice_table::{
@@ -8501,8 +8502,9 @@ type HelperRefusals = BTreeMap<AssertionKey, (String, &'static str)>;
 /// - the test binds or imports nothing of that name: no pattern, parameter,
 ///   nested item or `use` item anywhere in its body;
 /// - the helper is a plain function: no attributes other than
-///   `#[track_caller]`, no generics or `where` clause, not `async`, `const`
-///   or `unsafe`, no `self` parameter, and no `return` in its body, so
+///   `#[track_caller]`, no generics or `where` clause, not `const` or
+///   `unsafe`, not `async` unless the test awaits every call of it and
+///   names it nowhere else (#20539), no `self` parameter, and no `return` in its body, so
 ///   the assertion cannot be skipped by an early exit; a `?` is allowed
 ///   only when every eager call is `check(..)?`, so its error fails the
 ///   test (#14116);
@@ -8576,7 +8578,12 @@ fn local_helper_assertions(
         // `check(..)?` evaluates its call before the `?` reads the result,
         // so the call is eager wherever its `?` is.
         let propagated = propagates_to_test(&call);
-        let evaluated = if propagated {
+        // #20539: `check(..).await` runs the helper where the await sits.
+        let awaited = call
+            .syntax()
+            .parent()
+            .is_some_and(|parent| ast::AwaitExpr::can_cast(parent.kind()));
+        let evaluated = if propagated || awaited {
             call.syntax().parent()
         } else {
             Some(call.syntax().clone())
@@ -8620,6 +8627,7 @@ fn local_helper_assertions(
                 empty_macros,
                 json_uses,
                 !unpropagated.contains(&name),
+                super::every_mention_awaited(test.syntax(), &name),
             )
         {
             continue;
@@ -8744,7 +8752,8 @@ fn propagates_to_test(call: &ast::CallExpr) -> bool {
         .is_some_and(|parent| ast::TryExpr::can_cast(parent.kind()))
 }
 
-/// A synchronous helper with no early exit: see [`local_helper_assertions`].
+/// A helper with no early exit, synchronous or awaited wherever the test
+/// names it (`awaited`): see [`local_helper_assertions`].
 /// Its return type does not swallow a panic from the borrowed `assert_eq!`,
 /// even if the caller discards a returned `Result`. Fallible macros remain
 /// refused, and so does a `?` unless `errors_fail_test`: every eager call
@@ -8757,16 +8766,22 @@ fn plain_check_helper(
     empty_macros: &BTreeMap<String, ast::MacroRules>,
     json_uses: &[ast::Use],
     errors_fail_test: bool,
+    awaited: bool,
 ) -> bool {
     let Some(body) = helper.body() else {
         return false;
     };
+    // #20539: an `async fn` helper runs only when polled. The test awaits
+    // every call it makes of it and names it nowhere else, and the helper
+    // defers none of its own code, so its assertion runs as a plain one's.
+    if helper.async_token().is_some() && (!awaited || super::helper_defers_code(helper)) {
+        return false;
+    }
     helper
         .attrs()
         .all(|attr| attr.simple_name().as_deref() == Some("track_caller"))
         && helper.generic_param_list().is_none()
         && helper.where_clause().is_none()
-        && helper.async_token().is_none()
         && helper.const_token().is_none()
         && helper.unsafe_token().is_none()
         && helper
@@ -10769,7 +10784,6 @@ fn has_escape_among(
     operand_try: OperandTry,
     defines_exit: Option<&dyn Fn(&str) -> bool>,
 ) -> Option<AssertionContextRefusal> {
-    let qualified_matches = allowed.matches;
     let mut first_unread: Option<AssertionContextRefusal> = None;
     for node in body.descendants() {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
@@ -10784,6 +10798,7 @@ fn has_escape_among(
                 .unwrap_or_default();
             let json_visible = literal_json_import_visible_among(json_uses, call.syntax());
             if (!is_trusted_macro(&path, trusted)
+                && !(allowed.drop_ins && is_async_value_macro(&path, call.syntax()))
                 && !is_standard_qualified_macro(&path, &call, trusted)
                 && !(allowed.drop_ins && is_qualified_drop_in_macro(&path, &call, trusted)))
                 || path == "json"
@@ -10813,7 +10828,7 @@ fn has_escape_among(
                     &tree,
                     trusted.contains(&"json") && json_visible,
                     plain_nested,
-                    qualified_matches,
+                    allowed,
                     operand_try_at(call.syntax(), body, operand_try),
                 )
             }) {
@@ -10859,14 +10874,24 @@ pub(crate) fn node_has_macro_escape(node: &SyntaxNode) -> bool {
 }
 
 fn opaque_macro_operand(tree: &ast::TokenTree) -> bool {
-    opaque_macro_operand_with_json(tree, false, &[], false, OperandTry::MayLeave)
+    opaque_macro_operand_with_json(
+        tree,
+        false,
+        &[],
+        EscapeAllowances {
+            matches: false,
+            drop_ins: false,
+            skip_closure_exits: false,
+        },
+        OperandTry::MayLeave,
+    )
 }
 
 fn opaque_macro_operand_with_json(
     tree: &ast::TokenTree,
     literal_json: bool,
     plain_nested: &[&str],
-    qualified_matches: bool,
+    allowed: EscapeAllowances,
     operand_try: OperandTry,
 ) -> bool {
     let tokens = operand_tokens(tree);
@@ -10896,7 +10921,11 @@ fn opaque_macro_operand_with_json(
                 && (NESTED_EXPANSIONS.contains(&name)
                     || plain_nested.contains(&name)
                     || name == "json" && literal_json)
-                || qualified_matches
+                || allowed.drop_ins
+                    && name == "assert_ready"
+                    && is_async_value_macro(&nested_path(&tokens, at), tree.syntax())
+                    && ready_task::compares_ready_task(tree)
+                || allowed.matches
                     && name == "matches"
                     && qualified_matches_path(&tokens, at)
                         .is_some_and(|path| std_macro_root_is_unrebound(&path, tree.syntax())))
@@ -10988,6 +11017,16 @@ fn nested_invocation_sites(
 }
 
 fn qualified_matches_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> Option<String> {
+    let path = nested_path(tokens, at);
+    matches!(
+        path.as_str(),
+        "std::matches" | "core::matches" | "::std::matches" | "::core::matches"
+    )
+    .then_some(path)
+}
+
+/// The path of the nested macro whose name is the token at `at`.
+fn nested_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> String {
     let prefix: Vec<_> = tokens[..at]
         .iter()
         .rev()
@@ -10995,9 +11034,12 @@ fn qualified_matches_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> Op
             token.kind() == ra_ap_syntax::SyntaxKind::IDENT || matches!(token.text(), ":" | "::")
         })
         .collect();
-    let prefix: String = prefix.into_iter().rev().map(|token| token.text()).collect();
-    matches!(prefix.as_str(), "std::" | "core::" | "::std::" | "::core::")
-        .then(|| format!("{prefix}matches"))
+    prefix
+        .into_iter()
+        .rev()
+        .chain(tokens.get(at))
+        .map(|token| token.text())
+        .collect()
 }
 
 /// Qualified nested matches! calls need the same workspace root proof as
@@ -11229,6 +11271,82 @@ fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&st
         .next()
         .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
         && std_macro_root_is_unrebound(&path, call.syntax())
+}
+
+/// Macros of the async test crates that yield a value and cannot leave the
+/// test (#20595): `(crate, macro)`. `tokio::join!` and `try_join!` poll their
+/// operands and yield the outputs; an `Err` ends `try_join!` early and not the
+/// test. `tokio_test::assert_ready!` yields the value of a `Poll::Ready` and
+/// panics on `Pending`. Their operands are scanned for exits like an
+/// assertion's.
+const ASYNC_VALUE_MACROS: &[(&str, &str)] = &[
+    ("tokio", "join"),
+    ("tokio", "try_join"),
+    ("tokio_test", "assert_ready"),
+];
+
+/// Whether `path` at `site` names one of [`ASYNC_VALUE_MACROS`]: spelled from
+/// its crate, or, for `assert_ready!`, by a name the file imports from there.
+fn is_async_value_macro(path: &str, site: &SyntaxNode) -> bool {
+    let path: String = path.split_whitespace().collect();
+    let Some(file) = site.ancestors().last() else {
+        return false;
+    };
+    if path == "assert_ready" {
+        return imports_only_from(&file, "tokio_test", &path);
+    }
+    let path = path.strip_prefix("::").unwrap_or(&path);
+    path.split_once("::").is_some_and(|(root, name)| {
+        ASYNC_VALUE_MACROS.contains(&(root, name)) && file_keeps_crate_path(&file, root, None)
+    })
+}
+
+/// Whether every mention of `name` that `file` declares or imports is the
+/// plain import `use root::name;` (or `use root::{name, ..};`), and no glob can
+/// supply another `name` or `root`.
+fn imports_only_from(file: &SyntaxNode, root: &str, name: &str) -> bool {
+    if !file_keeps_crate_path(file, root, None) {
+        return false;
+    }
+    let declared = file
+        .descendants()
+        .filter_map(ast::Name::cast)
+        // A local shadows neither a module nor a macro.
+        .filter(|declared| {
+            !declared
+                .syntax()
+                .parent()
+                .is_some_and(|parent| ast::IdentPat::can_cast(parent.kind()))
+        })
+        .any(|declared| unraw(declared.text()) == name);
+    let mut imports = file
+        .descendants()
+        .filter_map(ast::NameRef::cast)
+        .filter(|name_ref| unraw(name_ref.text()) == name)
+        .filter_map(|name_ref| name_ref.syntax().ancestors().find_map(ast::UseTree::cast))
+        .peekable();
+    !declared
+        && imports.peek().is_some()
+        && imports.all(|tree| {
+            let leaf = tree.rename().is_none()
+                && tree.path().is_some_and(|path| {
+                    let path: String = path.syntax().text().to_string();
+                    path == name || path == format!("{root}::{name}")
+                });
+            let outer = tree
+                .syntax()
+                .ancestors()
+                .skip(1)
+                .filter_map(ast::UseTree::cast)
+                .last();
+            leaf && match (outer, tree.path().and_then(|path| path.qualifier())) {
+                (None, Some(_)) => true,
+                (Some(outer), None) => outer
+                    .path()
+                    .is_some_and(|path| path.syntax().text() == root),
+                _ => false,
+            }
+        })
 }
 
 /// `pretty_assertions::assert_eq!` (or `assert_ne!`) under a root nothing in

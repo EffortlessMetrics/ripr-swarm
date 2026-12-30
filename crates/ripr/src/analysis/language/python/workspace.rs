@@ -75,7 +75,7 @@ pub(super) fn visit_workspace_with_handwritten(
     excluded_file_patterns: &[String],
     sink: &mut dyn FnMut(PathBuf),
 ) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(dir) else {
         return;
     };
     for entry in entries.flatten() {
