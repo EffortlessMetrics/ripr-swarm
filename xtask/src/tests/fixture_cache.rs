@@ -128,6 +128,14 @@ impl Case {
                 count,
             )?;
         }
+        if packed_target().is_some() {
+            // Keep Cargo.lock outside the authored input.
+            fs::write(
+                repo.join(&case.fixture).join("Cargo.toml"),
+                "[workspace]\nmembers = [\"input\"]\nresolver = \"3\"\n",
+            )
+            .map_err(|e| e.to_string())?;
+        }
         Ok(case)
     }
 
@@ -188,9 +196,41 @@ fn snapshot(path: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>, String> {
     Ok(files)
 }
 
-// These tests hold the shared profile's first exclusive lock and need the child's
-// plain `cargo build -p ripr` to block on it, so a Test Analytics-wide
-// RIPR_FIXTURE_BINARY_ISOLATE=1 (#11602) must not reach them: "0" turns it off.
+fn packed_target() -> Option<PathBuf> {
+    std::env::var_os("RIPR_PACKED_PARTITION_TMP").map(|p| PathBuf::from(p).join("fixture-lock"))
+}
+
+fn lock_package() -> &'static str {
+    packed_target().map_or("ripr", |_| "all_no_path_disclosure_fixture")
+}
+
+// Keep the real Cargo waiter between stale-cache removal and analysis. Packed
+// children build their own fixture under the partition's shared profile lock.
+pub(crate) fn build_contention_fixture() -> Result<(), String> {
+    let Some(path) = std::env::var_os(CHILD_PATH) else {
+        return Ok(());
+    };
+    static BUILD: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    BUILD
+        .get_or_init(|| {
+            let target = packed_target().ok_or("missing packed fixture target")?;
+            let target = target.to_str().ok_or("non-UTF-8 fixture target")?;
+            crate::run::run_in_dir_with_envs(
+                Path::new("cargo"),
+                &["build", "-p", lock_package()],
+                Path::new(&path),
+                &[
+                    ("CARGO_TARGET_DIR", target),
+                    ("CARGO_BUILD_BUILD_DIR", target),
+                    ("CARGO_NET_OFFLINE", "true"),
+                ],
+            )
+            .map(|_| ())
+        })
+        .clone()
+}
+
+// Disable Test Analytics isolation (#11602) to observe the first shared lock.
 fn child(case: &Case, timeout: Duration) -> Result<crate::run::TimedOutput, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let path = crate::normalize_path(&case.fixture);
@@ -433,7 +473,7 @@ fn owned_cargo_waiter(key: &str, marker: &Path) -> Result<bool, String> {
         if cargo == Some(b"cargo".as_slice())
             && args.next() == Some(b"build".as_slice())
             && args.next() == Some(b"-p".as_slice())
-            && args.next() == Some(b"ripr".as_slice())
+            && args.next() == Some(lock_package().as_bytes())
             && args.next().is_none()
         {
             return Ok(true);
@@ -500,7 +540,10 @@ fn cargo_contention_lock(binary: &Path) -> Result<CargoContentionLock, String> {
         ));
     }
     let (name, wait_diagnostic) = contention_lock_spec(output.stdout.trim())?;
-    let path = binary.parent().ok_or("binary needs parent")?.join(name);
+    let path = match packed_target() {
+        Some(target) => target.join("debug").join(name),
+        None => binary.parent().ok_or("binary needs parent")?.join(name),
+    };
     Ok(CargoContentionLock {
         path,
         wait_diagnostic,

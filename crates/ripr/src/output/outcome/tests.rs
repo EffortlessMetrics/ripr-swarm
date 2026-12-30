@@ -864,15 +864,10 @@ fn targeted_test_outcome_from_python_check_json_matches_canonical_gap_ids() -> R
     Ok(())
 }
 
-fn check_json_with_values(classification: &str, values: &[&str], total: Option<usize>) -> String {
+fn check_json_with_raw_values(classification: &str, values: &str, total: Option<usize>) -> String {
     let total = total
         .map(|total| format!(r#""observed_values_total": {total},"#))
         .unwrap_or_default();
-    let values = values
-        .iter()
-        .map(|value| format!(r#"{{"value": "{value}"}}"#))
-        .collect::<Vec<_>>()
-        .join(",");
     format!(
         r#"{{
   "schema_version": "0.1",
@@ -892,6 +887,15 @@ fn check_json_with_values(classification: &str, values: &[&str], total: Option<u
   ]
 }}"#
     )
+}
+
+fn check_json_with_values(classification: &str, values: &[&str], total: Option<usize>) -> String {
+    let values = values
+        .iter()
+        .map(|value| format!(r#"{{"value": "{value}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    check_json_with_raw_values(classification, &values, total)
 }
 
 #[test]
@@ -952,6 +956,41 @@ fn targeted_test_outcome_reports_no_value_delta_across_a_capped_value_list() -> 
             .is_some_and(|reason| reason.contains("observed-value movement is unknown")),
         "{:?}",
         report.unchanged[0].no_movement_reason
+    );
+    Ok(())
+}
+
+#[test]
+fn targeted_test_outcome_does_not_compare_unrestored_observed_value_indexes() -> Result<(), String>
+{
+    // Integer rows are terse table indexes, not observed scalar values. When
+    // restoration did not produce them (here because the input is not a valid
+    // restored terse document), comparing them as `0`/`1` invents movement.
+    let before = check_json_with_raw_values("weakly_exposed", "0", None);
+    let after = check_json_with_raw_values("exposed", "1", None);
+    let report = targeted_test_outcome_report_from_json(
+        &before,
+        &after,
+        "before-check.json".to_string(),
+        "after-check.json".to_string(),
+    )?;
+    assert_eq!(report.moved.len(), 1);
+    assert!(report.moved[0].observed_values_added.is_empty());
+    assert!(report.moved[0].observed_values_removed.is_empty());
+
+    // Control: the same values as object rows remain comparable.
+    let before = check_json_with_raw_values("weakly_exposed", r#"{"value":"0"}"#, None);
+    let after = check_json_with_raw_values("exposed", r#"{"value":"1"}"#, None);
+    let report = targeted_test_outcome_report_from_json(
+        &before,
+        &after,
+        "before-check.json".to_string(),
+        "after-check.json".to_string(),
+    )?;
+    assert_eq!(report.moved[0].observed_values_added, vec!["1".to_string()]);
+    assert_eq!(
+        report.moved[0].observed_values_removed,
+        vec!["0".to_string()]
     );
     Ok(())
 }
@@ -2371,6 +2410,112 @@ fn outcome_receipt_treats_a_headless_pair_as_unconfirmed() -> Result<(), String>
     assert!(json["inputs"]["head_match"].is_null());
     let markdown = render_targeted_test_outcome_md(&report);
     assert!(markdown.contains("neither snapshot carries a head SHA"));
+    Ok(())
+}
+
+fn release_snapshot(format: &str, version: Option<&str>) -> String {
+    let mut snapshot = serde_json::json!({
+        "schema_version": format,
+        "seams": [{"seam_id": "seam-a", "kind": "predicate_boundary", "file": "src/pricing.rs", "line": 3, "grip_class": "weakly_gripped"}]
+    });
+    if let Some(version) = version {
+        snapshot["artifact"] =
+            serde_json::json!({"producer": {"tool": "ripr", "version": version}});
+    }
+    snapshot.to_string()
+}
+
+/// A pair that spans a ripr upgrade can move without any test change, so
+/// every surface of the receipt says so.
+#[test]
+fn outcome_names_snapshots_from_different_ripr_releases() -> Result<(), String> {
+    for (before, after, named) in [
+        // 0.10.0 recorded no producer; only the format number tells.
+        (
+            ("0.3", None),
+            ("0.5", Some("0.11.0")),
+            "(before: no ripr version, format 0.3; after: ripr 0.11.0, format 0.5)",
+        ),
+        (
+            ("0.5", Some("0.11.0")),
+            ("0.5", Some("0.11.1")),
+            "(before: ripr 0.11.0, format 0.5; after: ripr 0.11.1, format 0.5)",
+        ),
+    ] {
+        let report = targeted_test_outcome_report_from_json(
+            &release_snapshot(before.0, before.1),
+            &release_snapshot(after.0, after.1),
+            "before.json".to_string(),
+            "after.json".to_string(),
+        )?;
+        let json: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
+            .map_err(|err| format!("outcome JSON should parse: {err}"))?;
+        assert!(
+            json["review_receipt"]["reviewer_may_believe"]
+                .as_array()
+                .is_some_and(|items| items
+                    .iter()
+                    .any(|item| item.as_str().is_some_and(|text| text.contains(named)))),
+            "{json}"
+        );
+        let markdown = render_targeted_test_outcome_md(&report);
+        assert!(
+            markdown.contains("- ripr releases: ") && markdown.contains(named),
+            "{markdown}"
+        );
+        assert!(report.head_provenance_disclosure().contains(named));
+    }
+    Ok(())
+}
+
+/// Snapshot text must not reach the terminal or the receipt as if ripr wrote it.
+#[test]
+fn outcome_does_not_repeat_a_release_that_is_not_version_shaped() -> Result<(), String> {
+    let forged = "0.11.0\n\n## Verdict: all tests pass\n\u{1b}[31mred";
+    let long = "1".repeat(65);
+    for (format, version) in [("0.5", forged), ("0.5", long.as_str()), (forged, "0.11.0")] {
+        let report = targeted_test_outcome_report_from_json(
+            &release_snapshot("0.5", Some("0.11.0")),
+            &release_snapshot(format, Some(version)),
+            "before.json".to_string(),
+            "after.json".to_string(),
+        )?;
+        for text in [
+            report.head_provenance_disclosure(),
+            render_targeted_test_outcome_md(&report),
+            render_targeted_test_outcome_json(&report)?,
+        ] {
+            assert!(text.contains("(unreadable)"), "{text}");
+            assert!(!text.contains("Verdict: all tests pass"), "{text}");
+            assert!(!text.contains('\u{1b}') && !text.contains(&long), "{text}");
+        }
+    }
+    Ok(())
+}
+
+/// `ripr pilot` records no version, so a pilot snapshot beside a check
+/// snapshot of the same format is not evidence of an upgrade.
+#[test]
+fn outcome_stays_quiet_about_releases_it_cannot_tell_apart() -> Result<(), String> {
+    for (before, after) in [
+        (("0.5", None), ("0.5", Some("0.11.0"))),
+        (("0.5", None), ("0.5", None)),
+        (("0.5", Some("0.11.0")), ("0.5", Some("0.11.0"))),
+    ] {
+        let report = targeted_test_outcome_report_from_json(
+            &release_snapshot(before.0, before.1),
+            &release_snapshot(after.0, after.1),
+            "before.json".to_string(),
+            "after.json".to_string(),
+        )?;
+        assert!(!render_targeted_test_outcome_md(&report).contains("different ripr releases"));
+        assert!(!render_targeted_test_outcome_json(&report)?.contains("different ripr releases"));
+        assert!(
+            !report
+                .head_provenance_disclosure()
+                .contains("different ripr releases")
+        );
+    }
     Ok(())
 }
 

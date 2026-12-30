@@ -1,0 +1,16 @@
+# RIPR-SPEC-0028: the only element of a list, read at index 0 or -1 (#20916).
+[[extend]]
+id = "RIPR-SPEC-0028"
+code = [
+  "crates/ripr/src/analysis/language/python/sole_element.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/sole_element/tests.rs::the_index_of_a_one_element_list_reads_the_same_element",
+  "crates/ripr/src/analysis/language/python/sole_element/tests.rs::an_index_that_may_read_another_element_is_left_alone",
+  "crates/ripr/src/analysis/language/python/sole_element/tests.rs::an_edit_of_anything_else_is_left_alone",
+  "crates/ripr/src/analysis/language/python/sole_element/tests.rs::the_edit_earns_no_credit_and_asks_for_no_test",
+]
+fixtures = [
+  "fixtures/python_sole_element_index_reads_same_value",
+  "fixtures/python_two_element_index_reads_other_value_control",
+]

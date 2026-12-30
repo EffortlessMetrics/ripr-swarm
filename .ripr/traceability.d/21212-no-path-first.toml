@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/triage/tests.rs::start_here_leads_with_an_unexplained_no_path_line",
+  "crates/ripr/src/output/human/triage/tests.rs::an_unexplained_no_path_lead_keeps_the_run_state_and_yields_to_unread_tests",
+  "crates/ripr/src/output/json/findings_priority/tests.rs::preview_and_base_side_no_path_findings_do_not_lead",
+  "crates/ripr/tests/check_repair_agree.rs::a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it",
+]

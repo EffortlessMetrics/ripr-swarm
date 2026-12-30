@@ -24,7 +24,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this Python preview finding has no repair card (static evidence names the missing check but not enough to build a card from it), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: this Python preview finding has no repair card (the related tests reach this code only through helper calls, and ripr does not follow those to their assertions), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, and add one only if none does, then rerun `ripr check`
   File: pkg/parser.py:3
   Language: python
   Language status: preview
@@ -35,9 +35,9 @@ Start here:
   Changed behavior: return pos + 2, "\n"
   Missing check: No related Python test calls `parse_escape` directly; the related tests reach it
     only through helper calls (for example `test_loads_newline`), and ripr does not grade assertions
-    through that chain (unsupported shape), so no related test is named as an observer of the
-    changed value; add a direct pytest or unittest call to `parse_escape` with an exact-value
-    assertion
+    through that chain (unsupported shape), so it cannot tell whether they notice this change; check
+    those tests first, and add a direct pytest or unittest call to `parse_escape` with an
+    exact-value assertion only if none does
   No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
   Evidence: reach weak · infection yes · propagation yes · observation weak · assertion weak
     - reach weak: 1 heuristic Python test link(s) found for owner `parse_escape`; relation is uncertain
@@ -48,7 +48,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_helper_called_through_local_alias/input --diff <cwd>/fixtures/python_helper_called_through_local_alias/diff.patch --mode fast probe:pkg_parser.py:python_preview:3c786a99
   ripr context --root <cwd>/fixtures/python_helper_called_through_local_alias/input --diff <cwd>/fixtures/python_helper_called_through_local_alias/diff.patch --mode fast --at probe:pkg_parser.py:python_preview:3c786a99
-  no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this Python finding (the related tests reach this code only through helper calls, and ripr does not follow those to their assertions); follow the Safe next action above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
