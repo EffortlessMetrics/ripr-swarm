@@ -9453,6 +9453,40 @@ impl OwnerReturnPin {
             && probe.uncomputed_field.get()
     }
 
+    fn indexed_owner<'a>(&self, index: &'a RustIndex) -> Option<&'a FunctionSummary> {
+        index.functions().iter().find(|function| {
+            function.name == self.name
+                && function.file == self.owner_file
+                && function.start_line == self.owner_start_line
+        })
+    }
+
+    fn equality_execution_family(&self) -> ProbeFamily {
+        if matches!(self.path, ReturnPathGate::ErrVariant { .. }) {
+            ProbeFamily::ErrorPath
+        } else {
+            ProbeFamily::ReturnValue
+        }
+    }
+
+    /// RIPR-SPEC-0197 / #20467: `assert!(lhs == concrete)` and its guard twin
+    /// read like `assert_eq!` and take the same family execution admission.
+    fn admits_promoted_equality_execution(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        syntax.admits_assertion_family(
+            self.equality_execution_family(),
+            self.indexed_owner(index),
+            test,
+            assertion,
+            index,
+        )
+    }
+
     fn admits_candidate(
         &self,
         test: &TestSummary,
@@ -10320,7 +10354,11 @@ impl OwnerReturnPin {
         if self.const_read_call_is_unconfirmed(call_text, expected) {
             return false;
         }
-        if !syntax.admits(test, assertion, index) {
+        if equality.is_some() {
+            if !self.admits_promoted_equality_execution(test, assertion, index, syntax) {
+                return false;
+            }
+        } else if !syntax.admits(test, assertion, index) {
             return false;
         }
         // The assertion must be the test's own, or an assertion the

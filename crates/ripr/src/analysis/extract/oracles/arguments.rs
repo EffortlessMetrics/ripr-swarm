@@ -104,8 +104,6 @@ pub(super) enum AssertionComparison {
     Condition(String),
 }
 
-/// The outermost (earliest) equality or boolean assertion macro in `line`,
-/// including the `debug_` and `prop_` spellings.
 /// Whether the earliest assertion macro on `line` is `ensure!`, so boolean
 /// `assert!` concrete-equality promotion must not apply to the whole line.
 pub(super) fn outermost_assertion_macro_is_ensure(line: &str) -> bool {
@@ -124,6 +122,8 @@ pub(super) fn outermost_assertion_macro_is_ensure(line: &str) -> bool {
     boolean_before.is_none_or(|offset| ensure_offset < offset)
 }
 
+/// The outermost (earliest) equality or boolean assertion macro in `line`,
+/// including the `debug_` and `prop_` spellings.
 pub(super) fn assertion_comparison(line: &str) -> Option<AssertionComparison> {
     let masked = mask_comments_and_strings(line);
     [

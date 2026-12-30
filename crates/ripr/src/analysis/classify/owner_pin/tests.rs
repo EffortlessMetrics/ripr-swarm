@@ -13392,6 +13392,7 @@ mod claims_import_scope;
 mod conditional_uses;
 mod expect_test_pins;
 mod helper_pins;
+mod concrete_bang_conditional_admission;
 mod path_value_pin;
 #[cfg(test)]
 mod projected_workspace_memo;
