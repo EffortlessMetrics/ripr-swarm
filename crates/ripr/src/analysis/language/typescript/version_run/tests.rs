@@ -899,6 +899,7 @@ fn unseen_beside(helper: &str, test: &str, observed: &str) -> bool {
     let source = "export function f(a: number, b: number) {\n  return a @@ b;\n}\n";
     let test = format!("import {{ f }} from \"./m\";\n{test}");
     versions(
+        None,
         (source, "+", "-"),
         &test,
         &[observed],
@@ -1282,6 +1283,7 @@ fn two_returned_functions_are_not_read_as_a_difference() {
                 new_source: new.to_string(),
                 old_line: 0..old.len() as u32,
                 new_line: 0..new.len() as u32,
+                class: None,
                 load: Box::new(|_, _| None),
             },
             &["11".to_string()],
