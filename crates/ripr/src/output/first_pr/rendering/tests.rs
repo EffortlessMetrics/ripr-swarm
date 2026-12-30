@@ -90,6 +90,31 @@ fn cli_summary_renders_stable_separators() {
     assert!(!summary.contains('\\'));
 }
 
+#[test]
+fn cli_summary_labels_blocked_source_currentness_as_manual_review() {
+    let packet = serde_json::json!({
+        "status": "blocked",
+        "selected": {
+            "state": "blocked_artifact",
+            "output_state": "missing_artifacts",
+            "reason_code": "source_currentness_unavailable",
+            "message": "The check has no finding that comes with a ready repair.",
+            "next_command": "ripr check --root . --base main --format human-full"
+        }
+    });
+    let summary = start_here_cli_summary(
+        "first-pr",
+        &packet,
+        Path::new("target/ripr/reports/start-here.json"),
+        Path::new("target/ripr/reports/start-here.md"),
+    );
+    assert!(
+        summary.contains("State: manual review needed\n"),
+        "{summary}"
+    );
+    assert!(!summary.contains("State: blocked artifact\n"), "{summary}");
+}
+
 fn missing_artifact_packet(command: &str) -> Value {
     serde_json::json!({
         "selected": {

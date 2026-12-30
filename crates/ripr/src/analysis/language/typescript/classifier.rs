@@ -8,6 +8,7 @@ mod changed_constant;
 #[cfg(test)]
 mod field_read_tests;
 mod owner_mentions;
+mod render_run;
 mod unseen_change;
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
@@ -22,6 +23,8 @@ use changed_constant::{
     typescript_changed_operator,
 };
 pub(super) use owner_mentions::CallerText;
+
+mod mocked_call_argument;
 
 mod class_field;
 mod never_reached;
@@ -14304,6 +14307,20 @@ fn classify_resolved_owner_once(
             })
         })
     });
+    // #22525: a changed argument of a mocked call ends at the mock when the
+    // mock gives the same value for any argument.
+    let mocked_member = (strong_oracle_present && !call_argument_field_unobserved)
+        .then(|| {
+            mocked_call_argument::ts_mocked_call_hides_argument(
+                file,
+                line,
+                old_line_text,
+                owner,
+                related_candidates,
+                sources,
+            )
+        })
+        .flatten();
     let unmatched_offset = if strong_oracle_present
         && context.single_line_replacement
         && matches!(probe_shape.family, ProbeFamily::ReturnValue)
@@ -14366,6 +14383,7 @@ fn classify_resolved_owner_once(
         && !projected_read_hides_change
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
+        && mocked_member.is_none()
         && (field_update_witnessed
             || message_witnessed
             || separating_observer.is_some()
@@ -14742,6 +14760,11 @@ fn classify_resolved_owner_once(
                 ts_literal_arm_unpinned_line(&owner.name, change, expected),
                 change.old_text
             )
+        } else if let Some(member) = &mocked_member {
+            format!(
+                "The change to `{}` is part of an argument of `{member}(..)`, and the related tests give `{member}` a value that does not depend on its arguments, so an exact assertion on the result passes on both versions. Assert the argument the mock receives, for example with `toHaveBeenCalledWith`.",
+                owner.name
+            )
         } else if let Some((parameter, field)) = &assigned_field_unreturned {
             format!(
                 "The change writes `{parameter}.{field}`, which `{}` does not return; every related assertion checks only the returned value, so it passes on both versions. Assert `{parameter}.{field}` on the object the test passes in.",
@@ -14886,6 +14909,8 @@ fn classify_resolved_owner_once(
                         .flat_map(|candidate| &candidate.test.assertions)
                         .all(super::oracle::assertion_is_jest_matcher_form),
                     error_payload_callback_mismatch,
+                    matches!(probe_shape.family, ProbeFamily::ErrorPath)
+                        .then(|| super::oracle::throws_advice::may_handle_failure(owner, line)),
                 )
             }],
         )
@@ -15069,11 +15094,12 @@ fn classify_resolved_owner_once(
     // keeps the remedy that names it.
     let is_constant = matches!(owner.owner_kind, OwnerKind::ModuleFunction)
         && super::probe_shape::module_scalar_constant_literal(line_text).is_some();
-    let tested_caller_unknown = static_limit.is_none()
-        && matches!(verdict.class, ExposureClass::WeaklyExposed)
-        && (ladder_exposed || returned_expression_unexercised || literal_already_expected)
+    let callers_are_tested = static_limit.is_none()
         && !is_constant
         && (!context.tested_callers.is_empty() || context.cross_module_fan_in_limited);
+    let mut tested_caller_unknown = callers_are_tested
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && (ladder_exposed || returned_expression_unexercised || literal_already_expected);
     if tested_caller_unknown {
         verdict.class = ExposureClass::StaticUnknown;
         verdict.observe_state = StageState::Unknown;
@@ -15119,6 +15145,28 @@ fn classify_resolved_owner_once(
         verdict.observe_state = StageState::Weak;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![unseen];
+    }
+    if matches!(verdict.class, ExposureClass::Exposed)
+        && let Some(missing) = ts_render_unseen(&post_ladder_context)
+    {
+        if callers_are_tested {
+            // A test of a caller may notice what these tests do not.
+            tested_caller_unknown = true;
+            verdict.class = ExposureClass::StaticUnknown;
+            verdict.observe_state = StageState::Unknown;
+            verdict.discriminate_state = StageState::Unknown;
+            verdict.missing = vec![ts_tested_caller_summary(
+                &owner.name,
+                &context.tested_callers,
+                &missing,
+            )];
+        } else {
+            verdict.class = ExposureClass::WeaklyExposed;
+            verdict.discriminate_state = StageState::Weak;
+            verdict.missing = vec![missing];
+            verdict.next_step = Some(ts_render_unseen_next_step(owner));
+            verdict.input_not_shown = true;
+        }
     }
     // #9874: credit only an exact retry/count witness. All other counted
     // loop shapes continue through the rule 8 abstention below.
@@ -16020,6 +16068,12 @@ fn classify_resolved_owner_once(
     // #19531: set only by the two strong-but-untied readings below whose
     // misses track the `exposed` rate on the Stryker corpus.
     let mut untied_strong_oracle: Option<&'static str> = None;
+    let error_advice_form = super::oracle::throws_advice::throws_advice_form(
+        related_candidates
+            .iter()
+            .filter(|candidate| candidate_observes_owner_call(candidate))
+            .map(|candidate| candidate.test),
+    );
     let discriminate_summary = if let Some(witness) = &loop_count_credit {
         format!(
             "For `{}`, the modeled rejecting path gives {} calls before the edit and {} after it for {} attempts.",
@@ -16152,6 +16206,8 @@ fn classify_resolved_owner_once(
     } else if strongest_strength >= OracleStrength::Strong.rank() && literal_arm_unpinned.is_some()
     {
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
+    } else if mocked_member.is_some() {
+        "TypeScript preview adapter: strong oracle found but the change is part of an argument of a mocked call whose value does not depend on it; no assertion observes that argument.".to_string()
     } else if assigned_field_unreturned.is_some() {
         "TypeScript preview adapter: strong oracle found but the changed field write lands on a parameter the owner does not return; no assertion reads that field.".to_string()
     } else if returned_literal_expected.is_some() {
@@ -16175,18 +16231,16 @@ fn classify_resolved_owner_once(
             "TypeScript preview adapter found no strong discriminator; missing proof: `{}`.",
             discriminator.value
         )
+    } else if matches!(family, ProbeFamily::ErrorPath) {
+        super::oracle::throws_advice::error_path_discriminate_summary(
+            error_advice_form,
+            super::oracle::throws_advice::may_handle_failure(owner, line),
+        )
     } else {
         "TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.".to_string()
     };
     let discriminate =
         StageEvidence::new(discriminate_state, Confidence::Low, &discriminate_summary);
-
-    let error_advice_form = super::oracle::throws_advice::throws_advice_form(
-        related_candidates
-            .iter()
-            .filter(|candidate| candidate_observes_owner_call(candidate))
-            .map(|candidate| candidate.test),
-    );
     let recommended = if let Some(limit) = &static_limit {
         // #17401: the limit's `repair_route` names analyzer work ("add
         // import graph support"), which a user cannot do; the next step is
@@ -16369,6 +16423,10 @@ fn classify_resolved_owner_once(
         // independent of relation credit, so the next step names the proof
         // the related test still lacks. The relation uncertainty stays
         // disclosed in `missing` and the related-test evidence lines.
+        ExposureClass::WeaklyExposed if let Some(member) = &mocked_member => format!(
+            "Check what the mocked `{member}` is called with, for example with `toHaveBeenCalledWith`: an exact check of the argument that `{}` passes fails on the old version.",
+            owner.name
+        ),
         ExposureClass::WeaklyExposed if let Some(gap) = field_gap => gap.step.clone(),
         ExposureClass::WeaklyExposed if assertion_gap.is_some() => format!(
             "Compare what `{}` returns on both versions. Check the result directly at an input where the returns differ.",
@@ -16401,6 +16459,23 @@ fn classify_resolved_owner_once(
                 && let Some(comparison) = &boundary_on_local =>
         {
             comparison.next_step(&owner.name)
+        }
+        // Those two readings ask for an exact value, which a changed error
+        // never gives; the others already name the missing error check.
+        _ if let Some(discriminator) = missing_discriminators.first()
+            && matches!(family, ProbeFamily::ErrorPath)
+            && matches!(strongest_kind, OracleKind::Snapshot | OracleKind::SmokeOnly) =>
+        {
+            format!(
+                "{} The missing check is `{}`.",
+                super::oracle::throws_advice::error_path_recommendation(
+                    owner,
+                    line,
+                    error_advice_form,
+                    false,
+                ),
+                discriminator.value
+            )
         }
         _ if let Some(discriminator) = missing_discriminators.first() => {
             weak_oracle_recommendation(
@@ -16449,7 +16524,8 @@ fn classify_resolved_owner_once(
             super::oracle::throws_advice::error_path_recommendation(
                 owner,
                 line,
-                matches!(strongest_kind, OracleKind::BroadError).then_some(error_advice_form),
+                error_advice_form,
+                matches!(strongest_kind, OracleKind::BroadError),
             )
         }
         _ => {
@@ -18514,6 +18590,53 @@ fn ts_const_literal_binding(callback: &str, masked: &str, name: &str) -> Option<
                 && digits.matches('.').count() <= 1
         };
     (array || primitive).then(|| initializer.to_string())
+}
+
+fn ts_render_unseen_next_step(owner: &TypeScriptOwner) -> String {
+    format!(
+        "Render `{}` in a test with props for which the old and the new code show something different, and assert what differs.",
+        owner.name
+    )
+}
+
+/// RIPR-SPEC-0471 rule 1 (#17571): every related test renders the component
+/// and passes on both versions of the changed line, so none notices the
+/// change. One test that cannot be worked out keeps the verdict.
+fn ts_render_unseen(context: &TsPostLadderContext<'_>) -> Option<String> {
+    if !context.single_line_replacement {
+        return None;
+    }
+    let mut tests: Vec<&TypeScriptTest> = Vec::new();
+    for candidate in context.candidates {
+        if !tests.iter().any(|test| std::ptr::eq(*test, candidate.test)) {
+            tests.push(candidate.test);
+        }
+    }
+    let outcomes = render_run::outcomes(
+        context.workspace_root?,
+        &context.owner.file,
+        (context.line, context.old_line_text?, context.line_text),
+        &tests,
+    )?;
+    let unseen = outcomes
+        .iter()
+        .all(|outcome| outcome.passes_before && outcome.passes_after);
+    unseen.then(|| {
+        let names: Vec<String> = tests
+            .iter()
+            .take(MAX_LISTED_ENTRY_NAMES)
+            .map(|test| format!("`{}`", test.name))
+            .collect();
+        format!(
+            "No related test notices the change to `{}`: with the props that {} use{}, the old and the new code give every assertion the same answer.",
+            context.owner.name,
+            match tests.len().saturating_sub(names.len()) {
+                0 => names.join(", "),
+                more => format!("{} and {more} more", names.join(", ")),
+            },
+            if tests.len() == 1 { "s" } else { "" },
+        )
+    })
 }
 
 /// #18263: `Some` when the changed line edits one arm of a JSX ternary over
