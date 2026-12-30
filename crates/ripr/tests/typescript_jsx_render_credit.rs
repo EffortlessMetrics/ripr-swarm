@@ -75,8 +75,8 @@ fn check(files: &[(&str, &str)], owner: &str, source: &str, hunk: &str) -> Resul
 const OLD: &str = "  return <span>{n > 9 ? \"9+\" : String(n)}</span>;";
 const NEW: &str = "  return <span>{n > 9 ? \"10+\" : String(n)}</span>;";
 
-/// The class of the one finding for `old` becoming `new` in `Badge`.
-fn class_of(old: &str, new: &str, test: &str) -> Result<String, String> {
+/// The one finding for `old` becoming `new` in `Badge`.
+fn finding_of(old: &str, new: &str, test: &str) -> Result<Value, String> {
     let report = check(
         &[("src/Badge.test.tsx", test)],
         "src/Badge.tsx",
@@ -84,12 +84,17 @@ fn class_of(old: &str, new: &str, test: &str) -> Result<String, String> {
         &format!("@@ -2 +2 @@\n-{old}\n+{new}\n"),
     )?;
     match report["findings"].as_array().map(Vec::as_slice) {
-        Some([finding]) => Ok(finding["classification"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string()),
+        Some([finding]) => Ok(finding.clone()),
         _ => Err(format!("expected one finding: {report}")),
     }
+}
+
+fn class_of(old: &str, new: &str, test: &str) -> Result<String, String> {
+    let finding = finding_of(old, new, test)?;
+    Ok(finding["classification"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string())
 }
 
 fn file(setup: &str, body: &str) -> String {
@@ -111,6 +116,34 @@ fn a_test_that_sees_the_change_is_credited() -> Result<(), String> {
     ] {
         assert_eq!(class_of(OLD, NEW, &file("", body))?, "exposed", "{body}");
     }
+    Ok(())
+}
+
+/// A stronger check beside it that says nothing about the change is not shown.
+#[test]
+fn the_check_that_notices_the_change_is_named() -> Result<(), String> {
+    let body = "  render(<Badge n={10} />);\n  expect(1).toBe(1);\n  expect(screen.queryByText(\"9+\")).not.toBeInTheDocument();";
+    let finding = finding_of(OLD, NEW, &file("", body))?;
+    assert_eq!(finding["classification"], "exposed");
+    let row = &finding["related_tests"][0];
+    assert!(
+        row["oracle"].to_string().contains("queryByText"),
+        "{finding}"
+    );
+    let evidence = finding["evidence"].to_string();
+    assert!(
+        evidence.contains("typescript_oracle_observed: screen.queryByText"),
+        "{finding}"
+    );
+    // Two checks on one line are not told apart.
+    let body = "  render(<Badge n={10} />);\n  expect(1).toBe(1); expect(screen.queryByText(\"9+\")).not.toBeInTheDocument();";
+    let finding = finding_of(OLD, NEW, &file("", body))?;
+    assert!(
+        !finding["evidence"]
+            .to_string()
+            .contains("typescript_render_run"),
+        "{finding}"
+    );
     Ok(())
 }
 
@@ -150,6 +183,11 @@ fn a_test_that_can_pass_without_the_change_is_not_credited() -> Result<(), Strin
         "screen.getByText = () => document.body;",
         "test(\"earlier\", () => { document.body.append('9' + '+'); });",
         "vi.mock('react/jsx-dev-runtime', () => ({}));",
+        "const rows = [patch()];",
+        "describe(\"rows\", () => { const rows = [patch()]; });",
+        "describe(\"rows\", () => { test(\"row\", patch()); });",
+        "test.each(patch())(\"row\", () => {});",
+        "const view = render(<Legend />);",
         "vi.mock(\"@testing-library/react\", () => ({ screen: {} }));",
     ] {
         assert_ne!(

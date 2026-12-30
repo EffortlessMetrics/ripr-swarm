@@ -256,6 +256,22 @@ fn anything_outside_the_subset_stops_the_run() {
     ] {
         assert_eq!(run(plain, body), Err(why), "{body}");
     }
+    for (pattern, why) in [
+        ("/a.c/", "regular expression syntax"),
+        ("/a$b/", "regular expression syntax"),
+        ("/(?:)/", "regular expression syntax"),
+        ("/1/g", "regular expression flags"),
+    ] {
+        let body =
+            format!("render(<C n={{1}} />);\nexpect(screen.getByText({pattern})).toBeTruthy();");
+        assert_eq!(run(plain, &body), Err(why), "{pattern}");
+    }
+    for (text, passes) in [("1", true), ("9", false)] {
+        let body = format!(
+            "render(<C n={{1}} />);\nexpect(await screen.findByText('{text}')).toBeTruthy();"
+        );
+        assert_eq!(run(plain, &body), Ok(passes), "{text}");
+    }
 }
 
 #[test]
@@ -269,8 +285,12 @@ fn a_test_file_that_changes_its_environment_is_not_read() {
     for setup in [
         "const unused = 1;",
         "describe('x', () => { const n = 1; it('y', () => {}); });",
+        "const rows = [{ n: 1, pick: vi.fn() }, { n: String(2), pick: () => patch() }];",
+        "const row = (n) => ({ n });\nconst rows = [row(1)];",
+        "describe('x', () => { const pick = vi.fn(); it.each([1, 2])('y %s', () => { patch(); }); });",
     ] {
-        assert_eq!(run_file(component, &test(setup), 5), Ok(true), "{setup}");
+        let line = 5 + setup.matches('\n').count();
+        assert_eq!(run_file(component, &test(setup), line), Ok(true), "{setup}");
     }
     for setup in [
         "vi.mock('./C', () => ({ C: () => null }));",
@@ -280,8 +300,130 @@ fn a_test_file_that_changes_its_environment_is_not_read() {
         "import './patch';",
         "describe('x', () => { patch(); });",
         "describe.skip('x', () => { const made = patch(); });",
+        "describe('x', () => { const rows = [patch()]; it('y', () => {}); });",
+        "describe('x', () => { const rows = { a: [...patch()] }; it('y', () => {}); });",
+        "describe('x', () => { it('y', patch()); });",
+        "describe('x', () => { it.each([patch()])('y', () => {}); });",
+        "describe(patch(), () => {});",
+        "it.each(patch())('y', () => {});",
+        "it.each`${patch()}`('y', () => {});",
+        "it('y', patch());",
+        "patch();",
+        "const rows = [patch()];",
+        "const rows = Array.from([1], patch);",
+        "const rows = { a: n => n, b: `${patch()}` };",
+        "export const { rows } = patch();",
+        "const view = render(<C n={2} />);",
+        "beforeAll(() => { render(<C n={2} />); });",
+        "const hoisted = vi.hoisted(() => patch());",
+        "if (patch) { patch(); }",
+        "class Rows { static all = patch(); }",
     ] {
         assert!(run_file(component, &test(setup), 5).is_err(), "{setup}");
+    }
+}
+
+/// `C` compares with `S.n`, which other code may change before the test runs.
+#[test]
+fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
+    let own =
+        "const S = { n: 9 };\nexport function C({ n }) { return <b>{n > S.n ? '9+' : n}</b>; }";
+    let shared = format!("export {own}");
+    let head = HEAD.replace("{ C }", "{ C, S }");
+    let test = "it('works', () => { render(<C n={10} />); expect(screen.getByText('9+')).toBeTruthy(); });\n";
+    let run = |component: &str, head: &str, before: &str| {
+        let line = 4 + before.matches('\n').count();
+        run_file(component, &format!("{head}{before}{test}"), line)
+    };
+    let unknown = Err("object that other code may change");
+    for before in [
+        "",
+        "import { row } from './rows';\n",
+        "const patch = () => { let n = 1; n += 1; };\n",
+        "const row = { n: 1 };\nit('a', () => { render(<C {...row} />); });\n",
+    ] {
+        assert_eq!(run(own, HEAD, before), Ok(true), "{before}");
+    }
+    // The file shares `S`, and the test file or a helper takes it.
+    assert_eq!(run(&shared, HEAD, ""), Ok(true));
+    assert_eq!(run(&shared, &head, ""), unknown);
+    assert_eq!(
+        run(&shared, HEAD, "import { patch } from './patch';\n"),
+        unknown
+    );
+    let star = HEAD.replace("{ C }", "* as file");
+    assert!(run(&shared, &star, "const C = file.C;\n").is_err());
+    // The component's file writes to it.
+    for write in [
+        "S.n = 50;",
+        "S['n'] = 50;",
+        "S.n++;",
+        "delete S.n;",
+        "Object.assign(S, { n: 50 });",
+        "const same = S; same.n = 50;",
+        "for (const one of [S]) one.n = 50;",
+    ] {
+        let component = format!("{own}\nexport function Other() {{ {write} return null; }}");
+        assert_eq!(run(&component, HEAD, ""), unknown, "{write}");
+    }
+    let given =
+        format!("import {{ patch }} from './patch';\n{own}\nexport const D = () => patch(S);");
+    assert_eq!(run(&given, HEAD, ""), unknown);
+    // Writes to values made on the spot change nothing else.
+    for write in [
+        "const out = []; out.push(1);",
+        "const box = useRef(null); box.current = 1;",
+        "[3, 1].sort();",
+        "document.title = 'x';",
+    ] {
+        let component = format!("{own}\nexport function Other() {{ {write} return null; }}");
+        assert_eq!(run(&component, HEAD, ""), Ok(true), "{write}");
+    }
+    // An object of the test file, changed by an earlier test.
+    let plain = "export function C({ row }) { return <b>{row.n}</b>; }";
+    for (earlier, answer) in [
+        ("", Ok(true)),
+        ("it('a', () => { row.n = 2; });\n", unknown),
+    ] {
+        for suite in [false, true] {
+            let (open, close) = if suite {
+                ("describe('s', () => {\n", "});\n")
+            } else {
+                ("", "")
+            };
+            let before = format!("{HEAD}{open}const row = {{ n: 1 }};\n{earlier}");
+            let line = 1 + before.matches('\n').count();
+            let file = format!(
+                "{before}it('works', () => {{ render(<C row={{row}} />); expect(screen.getByText('1')).toBeTruthy(); }});\n{close}"
+            );
+            assert_eq!(run_file(plain, &file, line), answer, "{earlier} {suite}");
+        }
+    }
+    // The component changes the object it is given.
+    let sorting = "export function C({ row }) { return <b>{row.n}</b>; }\nexport const Other = ({ rows }) => rows.sort();";
+    let file = format!(
+        "{HEAD}const row = {{ n: 1 }};\nit('works', () => {{ render(<C row={{row}} />); expect(screen.getByText('1')).toBeTruthy(); }});\n"
+    );
+    assert_eq!(run_file(sorting, &file, 5), unknown);
+}
+
+#[test]
+fn what_the_component_file_runs_when_it_loads_is_read() {
+    let body = "render(<C n={1} />);\nexpect(screen.getByText('1').textContent).toBe('1');";
+    let file =
+        |more: &str| format!("{more}\nexport function C({{ n }}) {{ return <b>{{n}}</b>; }}");
+    for more in [
+        "import { cva } from 'class-variance-authority';\nconst box = cva('p-2');",
+        "const twice = (n) => n * 2;\nconst four = twice(2);",
+    ] {
+        assert_eq!(run(&file(more), body), Ok(true), "{more}");
+    }
+    for more in [
+        "import { patch } from './patch';\nconst rows = [patch()];",
+        "import { patch } from '@/patch';\nconst rows = patch();",
+        "for (const key of ['a']) { document.title = key; }",
+    ] {
+        assert!(run(&file(more), body).is_err(), "{more}");
     }
 }
 
