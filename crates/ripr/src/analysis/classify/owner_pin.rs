@@ -6142,7 +6142,8 @@ fn resolved_module_edges(index: &RustIndex) -> BTreeSet<(PathBuf, usize, String)
 ///    the recursion limit). A macro whose arguments may hold the test itself
 ///    has no such exception, and neither reading clears it;
 /// 2. the test file is another file, compiled through an ordinary module path
-///    from a library root whose unit tests `cargo test` runs. That copy is
+///    from a library root whose unit tests `cargo test` runs, or from an
+///    integration-test root Cargo discovers (#22563). That copy is
 ///    compiled outside every expansion, so it keeps the standard macro and
 ///    stays a running discriminator, whatever else the site mounts.
 ///
@@ -6164,7 +6165,8 @@ pub(super) fn expansion_site_reaches(
 
 /// #16197: whether `file` is compiled through established module edges from a
 /// library root whose unit tests `cargo test` runs
-/// (`MemberCrates::library_root_runs_unit_tests`), and composition did not
+/// (`MemberCrates::library_root_runs_unit_tests`) or an integration-test root
+/// Cargo discovers and runs (#22563), and composition did not
 /// withhold it as compiled only into skipped targets.
 fn ordinarily_tested(file: &Path, index: &RustIndex) -> bool {
     if index.cargo_test_skipped_files.contains(file) {
@@ -6179,12 +6181,23 @@ fn ordinarily_tested(file: &Path, index: &RustIndex) -> bool {
         roots
             .iter()
             .any(|root| index.member_crates.library_root_runs_unit_tests(root))
-    });
+    }) || compiled_from_a_discovered_test_root(file, index);
     memos
         .ordinarily_tested
         .borrow_mut()
         .insert(file.to_path_buf(), tested);
     tested
+}
+
+/// Whether established module edges compile `file` from an integration-test
+/// root Cargo discovers and runs (#22563). That target is its own crate, so
+/// the file is compiled there outside every expansion.
+fn compiled_from_a_discovered_test_root(file: &Path, index: &RustIndex) -> bool {
+    index.execution_context(file).is_some_and(|context| {
+        context.roots.iter().any(|root| {
+            crate::analysis::facts::discovered_test_root_directory(index, root).is_some()
+        })
+    })
 }
 
 /// Every indexed `<package>/src` directory.
