@@ -1,0 +1,9 @@
+# A test local annotated `krate::Type` types the receiver (#22588).
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/tests/crate_path_annotation_receiver.rs::an_annotation_through_the_crate_types_the_receiver",
+  "crates/ripr/tests/crate_path_annotation_receiver.rs::a_workspace_member_and_another_packages_test_read_the_same",
+  "crates/ripr/tests/crate_path_annotation_receiver.rs::a_path_that_may_name_another_type_is_not_credited",
+]
+code = ["crates/ripr/src/analysis/classify/related_tests.rs"]

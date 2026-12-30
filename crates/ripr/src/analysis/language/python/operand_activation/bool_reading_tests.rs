@@ -17,6 +17,19 @@ fn a_bool_that_is_only_read_or_annotates_is_the_builtin() {
         "KINDS = (bool, int)\nNAMES: dict = {bool: \"b\"}\n",
         "x = 1; y: bool = True\n",
         "msg = f\"cannot convert to bool: {x!r}\"\n",
+        // #22118: `for` / `lambda` in the same module must not cancel a read of `bool`.
+        "def flags(values):\n    return [v for v in values if isinstance(v, bool)]\n",
+        "def any_bool(values):\n    return any(isinstance(v, bool) for v in values)\n",
+        "def predicate():\n    return lambda v: isinstance(v, bool)\n",
+        "def kinds():\n    for kind in (bool, int):\n        pass\n",
+        "def f():\n    return bool\n",
+        "def f(kind):\n    return kind is bool\n",
+        "def f(v):\n    return type(v) == bool\n",
+        "def f(v):\n    return v in (bool,)\n",
+        "def f():\n    match x:\n        case bool():\n            pass\n",
+        "def f():\n    return {\"type\": bool}\n",
+        "def f(xs):\n    return filter(lambda v: isinstance(v, bool), xs)\n",
+        "def f(xs):\n    return {\"k\": lambda v: isinstance(v, bool)}\n",
     ] {
         assert!(bool_is_builtin(source), "{source}");
     }
@@ -54,6 +67,19 @@ fn a_bool_that_may_be_rebound_is_not() {
         "marker: f\"{(bool := str)}\"\n",
         "exec(\"bool = str\")\n",
         "def f(:\n",
+        // #22118: comprehension targets, lambda parameters and case captures still bind.
+        "[x for bool in xs]\n",
+        "lambda bool: 1\n",
+        "match x:\n    case Flag(bool):\n        pass\n",
+        "import a, bool\n",
+        "from m import a, bool\n",
+        "from m import (a, bool)\n",
+        "global a, bool\n",
+        "nonlocal a, bool\n",
+        "del bool\n",
+        "del a, bool\n",
+        "bool += 1\n",
+        "except Exception as bool:\n    pass\n",
     ] {
         assert!(!bool_is_builtin(source), "{source}");
     }

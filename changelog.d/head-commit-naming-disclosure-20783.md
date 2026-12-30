@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check` JSON no longer omits `head.commit` with `analysis_complete: true` and no disclosure when the post-analysis `HEAD` naming probe cannot run (for example under a tight open-file limit). The loader now reuses the `HEAD` commit id it already resolved, and an unanswered naming probe records a typed limitation instead of a silent success. (#20783)
