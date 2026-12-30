@@ -1468,7 +1468,12 @@ fn folded_versions(
     // payload (`Ok(x * 2)` to `Ok(x * 3)`) returns equal values exactly when
     // the payloads are equal, so the equality reading folds the payloads
     // (#15414). Relational assertions keep the unpeeled bodies.
-    let peeled = shared_constructor_payloads(current, baseline);
+    // #20528: the same constructor tail below early-return guards both
+    // versions share is read without the guards; see [`guarded_tail`].
+    let peeled = shared_constructor_payloads(current, baseline).or_else(|| {
+        let (current, baseline) = guarded_tail::without_shared_guards(current, baseline)?;
+        shared_constructor_payloads(&current, &baseline)
+    });
     // #16400: a peeled boolean payload (`Some(x >= 0)` to `Some(x > 0)`) is
     // read like any other payload: equal payloads under the one shared
     // constructor are equal values. An unwrapped bare boolean result stays
@@ -3982,6 +3987,7 @@ mod constructor_receiver;
 mod enum_cast_receiver;
 mod evaluated_std_call;
 mod file_shadow;
+mod guarded_tail;
 #[cfg(test)]
 mod file_shadow_tests;
 mod helper_call;
