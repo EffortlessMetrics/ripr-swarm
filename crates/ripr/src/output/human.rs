@@ -2106,7 +2106,7 @@ fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
             "\nTo enable, append {items} to the existing `languages.enabled` array in {target}.\n"
         );
     }
-    let enabled_line = preview_enablement_toml(output);
+    let enabled_line = preview_enablement_toml(output, config);
     match crate::config::missing_language_list_edit(config) {
         MissingLanguageListEdit::AppendTable => {
             format!("\nTo enable, add to {target}:\n\n[languages]\n{enabled_line}\n")
@@ -2127,7 +2127,7 @@ fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
 /// below it (#7648): a root with `backend/Cargo.toml` has its Rust files
 /// analyzed, and a list without `rust` would switch that off.
 ///
-fn preview_enablement_toml(output: &CheckOutput) -> String {
+fn preview_enablement_toml(output: &CheckOutput, config: &RiprConfig) -> String {
     let keep_rust = crate::domain::enablement_tip_keeps_rust(&output.root);
     // Keep the preview languages this diff shows are already on (their
     // advisories say so), then add every language still off, so one edit
@@ -2150,6 +2150,14 @@ fn preview_enablement_toml(output: &CheckOutput) -> String {
             && !enabled.contains(&id)
         {
             enabled.push(id);
+        }
+    }
+    // An explicit list replaces detection, so a language detection turned on
+    // for this root must be in the list too, also when this diff changes none
+    // of its files (#22768).
+    for id in config.languages().enabled() {
+        if *id != crate::domain::LanguageId::Rust && !enabled.contains(id) {
+            enabled.push(*id);
         }
     }
     let mut to_add = Vec::new();
