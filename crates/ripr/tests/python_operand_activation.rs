@@ -506,10 +506,19 @@ fn a_bool_annotation_leaves_the_wrapped_operand_readable() -> Result<(), String>
             "def other(size: bool) -> bool:\n    return size\n",
             "weakly_exposed",
         ),
-        ("def other(size, bool=str):\n    return size\n", "exposed"),
+        // Another function's parameter hides nothing in `check`, and both
+        // versions give `check(1, 0)` the same `True` (#21137).
+        (
+            "def other(size, bool=str):\n    return size\n",
+            "weakly_exposed",
+        ),
         ("bool: type = str\n", "exposed"),
         (
             "def other(size):\n    \"\"\"Say so.\n\n    Returns:\n        bool: True if set.\n    \"\"\"\n    return size\n",
+            "weakly_exposed",
+        ),
+        (
+            "def flags(values):\n    return [v for v in values if isinstance(v, bool)]\n",
             "weakly_exposed",
         ),
     ] {

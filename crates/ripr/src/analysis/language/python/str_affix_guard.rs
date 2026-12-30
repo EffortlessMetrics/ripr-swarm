@@ -51,8 +51,8 @@ pub(super) fn affix_atom(text: &str) -> Option<AffixAtom<'_>> {
     let mut chars = name.chars();
     if !(chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_'))
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_'))
     {
         return None;
     }

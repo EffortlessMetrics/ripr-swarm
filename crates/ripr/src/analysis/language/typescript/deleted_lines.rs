@@ -146,6 +146,44 @@ pub(super) fn deleted_line_findings(
     out
 }
 
+/// The old-side numbers of the removed lines that [`deleted_line_findings`]
+/// gives a finding. `is_skipped` names new-side lines the caller refuses to
+/// classify.
+pub(super) fn recorded_removed_lines(
+    changed: &ChangedFile,
+    counterparts: &BTreeMap<usize, &ChangedLine>,
+    new_source: Option<&str>,
+    owners: &[TypeScriptOwner],
+    is_skipped: impl Fn(usize) -> bool,
+) -> BTreeSet<usize> {
+    let mut classified: BTreeSet<(usize, String)> = BTreeSet::new();
+    deleted_line_findings(
+        changed,
+        counterparts,
+        new_source,
+        owners,
+        &[],
+        |(line, _), text, owner| {
+            if !is_skipped(line) && (owner.start_line..=owner.end_line).contains(&line) {
+                classified.insert((line, text.trim().to_string()));
+            }
+            None
+        },
+    );
+    changed
+        .removed_lines
+        .iter()
+        .filter(|removed| {
+            let text = removed.text.trim();
+            // A continued condition is classified with its operator in front.
+            ["", "|| ", "&& ", "?? "].iter().any(|operator| {
+                classified.contains(&(removed.new_side_line, format!("{operator}{text}")))
+            })
+        })
+        .map(|removed| removed.line)
+        .collect()
+}
+
 /// The logical operator (`||`, `&&`, `??`) a code line ends with, if any.
 fn trailing_logical_operator(code: &str) -> Option<&'static str> {
     let code = code.trim_end();
@@ -205,6 +243,37 @@ fn removed_runs<'a>(
         }
     }
     runs
+}
+
+/// Removed lines that held no code, read from the old side of the diff the
+/// same way [`added_lines_without_code`] reads added lines on the new side.
+pub(super) fn removed_lines_without_code(
+    changed: &ChangedFile,
+    old_source: Option<&str>,
+) -> BTreeSet<usize> {
+    let Some(comment_open) = old_source.map(comment_open_at_line_start) else {
+        return BTreeSet::new();
+    };
+    let mut by_line: Vec<&ChangedLine> = changed.removed_lines.iter().collect();
+    by_line.sort_by_key(|line| line.line);
+    let mut without_code: BTreeSet<usize> = BTreeSet::new();
+    let mut previous: Option<usize> = None;
+    let mut in_comment = false;
+    for line in by_line {
+        if previous.and_then(|last| last.checked_add(1)) != Some(line.line) {
+            in_comment = line
+                .line
+                .checked_sub(1)
+                .and_then(|index| comment_open.get(index))
+                .copied()
+                .unwrap_or(false);
+        }
+        previous = Some(line.line);
+        if should_ignore_typescript_changed_line(&code_only_from(&line.text, &mut in_comment)) {
+            without_code.insert(line.line);
+        }
+    }
+    without_code
 }
 
 /// New-side added lines that hold no code: blank, a lone bracket, or comment

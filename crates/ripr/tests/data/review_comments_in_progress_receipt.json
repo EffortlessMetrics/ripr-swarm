@@ -2,6 +2,7 @@
   "active_phase": "language_facts",
   "active_step": "owner_attribution",
   "atomic_write_status": "committed",
+  "analyzer_version": "<build>",
   "base_sha": "<base>",
   "completed_artifacts": [],
   "configured_timeout_ms": 30000,

@@ -1,7 +1,7 @@
 //! Run-time rewrites of a method from another module of its class's import
 //! closure (#19982).
 //!
-//! The scan runs over every method owner of the workspace, so its cost is
+//! The scan runs over every method owner of the changed files, so its cost is
 //! bound to files, not to classes (#20335): each closure file is parsed and
 //! read into [`ClosureFileFacts`] once per run, the file list of a closure is
 //! built once per owner file, and each `(owner file, class)` pair is answered
@@ -15,6 +15,7 @@ use super::{
     writes_attribute,
 };
 use crate::domain::OwnerKind;
+use rayon::prelude::*;
 use rustpython_parser::ast::{Expr, Mod, Stmt};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,8 +86,6 @@ fn read_closure_facts<'a>(
     let Mod::Module(module) = parsed.as_ref() else {
         return None;
     };
-    #[cfg(test)]
-    CLOSURE_FACT_READS.with(|count| count.set(count.get() + 1));
     let body = &module.body;
 
     let mut alias_pairs: Vec<(String, String)> = Vec::new();
@@ -195,17 +194,33 @@ fn read_closure_facts<'a>(
     })
 }
 
-fn closure_facts<'a>(
-    file: &Path,
+/// Reads the queued files `memo` does not hold yet, on the workers.
+fn read_ahead<'a>(
+    queued: &[PathBuf],
     memo: &mut FactsMemo,
-    read_source: &impl Fn(&Path) -> Option<&'a str>,
-) -> Option<Rc<ClosureFileFacts>> {
-    if let Some(known) = memo.get(file) {
-        return known.clone();
-    }
-    let facts = read_closure_facts(file, read_source).map(Rc::new);
-    memo.insert(file.to_path_buf(), facts.clone());
-    facts
+    read_source: &(impl Fn(&Path) -> Option<&'a str> + Sync),
+) {
+    let missing: Vec<&PathBuf> = queued
+        .iter()
+        .filter(|file| !memo.contains_key(*file))
+        .collect();
+    let token = crate::analysis::cancellation::current_token();
+    let read: Vec<Option<ClosureFileFacts>> = missing
+        .par_iter()
+        .map(|file| {
+            crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
+                read_closure_facts(file, read_source)
+            })
+        })
+        .collect();
+    #[cfg(test)]
+    CLOSURE_FACT_READS.with(|count| count.set(count.get() + read.iter().flatten().count()));
+    memo.extend(
+        missing
+            .into_iter()
+            .cloned()
+            .zip(read.into_iter().map(|facts| facts.map(Rc::new))),
+    );
 }
 
 /// The import closure of `owner_file`: the file itself, the package
@@ -216,7 +231,7 @@ fn closure_facts<'a>(
 fn closure_files<'a>(
     owner_file: &Path,
     memo: &mut FactsMemo,
-    read_source: &impl Fn(&Path) -> Option<&'a str>,
+    read_source: &(impl Fn(&Path) -> Option<&'a str> + Sync),
 ) -> Vec<Rc<ClosureFileFacts>> {
     let mut queue: Vec<PathBuf> = vec![owner_file.to_path_buf()];
     let mut queued: BTreeSet<PathBuf> = queue.iter().cloned().collect();
@@ -229,11 +244,17 @@ fn closure_files<'a>(
     let mut files: Vec<Rc<ClosureFileFacts>> = Vec::new();
     let mut index = 0;
     while index < MAX_RUNTIME_CLOSURE_FILES {
-        let Some(file) = queue.get(index).cloned() else {
+        let Some(file) = queue.get(index) else {
             break;
         };
+        if !memo.contains_key(file) {
+            // Every one of these is followed, whatever the files before it add.
+            let followed = queue.len().min(MAX_RUNTIME_CLOSURE_FILES);
+            read_ahead(&queue[index..followed], memo, read_source);
+        }
+        let facts = memo.get(file).cloned().flatten();
         index += 1;
-        let Some(facts) = closure_facts(&file, memo, read_source) else {
+        let Some(facts) = facts else {
             continue;
         };
         for candidate in &facts.expansions {
@@ -315,18 +336,21 @@ fn class_rewrites(
     rewrites
 }
 
-/// Fill `repair_blocked_by_runtime_rewrite` for every method owner whose
-/// class can be replaced from another module of its import closure under
+/// Fill `repair_blocked_by_runtime_rewrite` for every method owner `in_scope`
+/// admits whose class can be replaced from another module of its import closure under
 /// a name that module does not spell as the method (#19982): a
 /// `setattr(alias, chr(..), ..)` or table-driven write through a re-export
 /// alias, or a direct method write in a submodule loaded only through
 /// `__all__`. A writer word alone refuses nothing: the file must bind the
 /// class or an alias of it, so a base model that only writes its own
 /// instance attributes keeps the card. Only the repair-placement filter
-/// reads this fact; classification is unchanged.
+/// reads this fact; classification is unchanged. A repair is placed for a
+/// changed line's owner alone, so a run passes its changed files as the scope
+/// and never follows the imports of the other files (#20592).
 pub(in crate::analysis::language::python) fn mark_repair_blocked_by_runtime_rewrite<'a>(
     owners: &mut [PythonOwner],
-    read_source: &impl Fn(&Path) -> Option<&'a str>,
+    in_scope: impl Fn(&Path) -> bool,
+    read_source: &(impl Fn(&Path) -> Option<&'a str> + Sync),
 ) {
     let mut memo: FactsMemo = BTreeMap::new();
     let mut closures: BTreeMap<PathBuf, Vec<Rc<ClosureFileFacts>>> = BTreeMap::new();
@@ -337,6 +361,7 @@ pub(in crate::analysis::language::python) fn mark_repair_blocked_by_runtime_rewr
                 owner.owner_kind,
                 Some(OwnerKind::Method | OwnerKind::ClassMethod)
             )
+            || !in_scope(&owner.file)
         {
             continue;
         }

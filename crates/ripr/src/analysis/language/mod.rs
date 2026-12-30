@@ -76,8 +76,8 @@ pub(crate) use perl::{
 pub(crate) use perl::{PERL_PRODUCER_FAILURE_REASON_PREFIX, PerlAdapter};
 #[cfg(feature = "lang-python")]
 pub(crate) use python::{
-    PythonAdapter, PythonDoctestInputs, PythonFileFactStore, detect_python_test_framework,
-    detect_python_test_frameworks, src_layout_import_unestablished,
+    PythonAdapter, PythonDoctestInputs, PythonFileFactStore, def_line_has_parameter_default,
+    detect_python_test_framework, detect_python_test_frameworks, src_layout_import_unestablished,
 };
 #[cfg(all(test, feature = "lang-python"))]
 pub(crate) use python::{
@@ -105,7 +105,12 @@ pub use rust::{
     PartialDiffScope, PartialDiffStopReason,
 };
 #[cfg(feature = "lang-typescript")]
-pub(crate) use typescript::TypeScriptAdapter;
+pub(crate) use typescript::{TypeScriptAdapter, presence_input};
+/// Only TypeScript readings ask for a file by its name alone.
+#[cfg(not(feature = "lang-typescript"))]
+pub(crate) fn presence_input(_name: &str) -> bool {
+    false
+}
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
     TsPackageConfidence, WorkspaceVitest, detect_framework_for_root, file_has_direct_vitest,
