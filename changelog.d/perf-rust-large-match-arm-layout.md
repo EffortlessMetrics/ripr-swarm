@@ -1,2 +1,2 @@
-<!-- section: Performance -->
-`ripr check` on a generated Rust `match` with thousands of one-line literal arms no longer rescans the owner body for every arm-selection judgment. The match is parsed once per owner and indexed for grip and `ArmSelector` reads; oracle arm-binding collection is linear in match size (#20763).
+<!-- section: Fixed -->
+- `ripr check` on a generated Rust `match` with thousands of one-line literal arms no longer rescans the owner body for every arm-selection judgment. The match is parsed once per owner and indexed for grip and `ArmSelector` reads; oracle arm-binding collection is linear in match size (#20763).

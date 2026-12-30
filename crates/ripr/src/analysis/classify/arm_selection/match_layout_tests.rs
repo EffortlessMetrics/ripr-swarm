@@ -1,4 +1,4 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::classify::arm_selection::match_layout"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::arm_selection"))]
 
 use super::match_layout::{owner_match_layout, read_layout};
 use super::{ArmSelector, enclosing_match};

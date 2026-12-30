@@ -161,10 +161,7 @@ pub(in crate::analysis) fn read_layout(owner: &FunctionSummary) -> Option<OwnerM
 
 fn skip_arm_separators(masked: &str, original: &str, mut at: usize, end: usize) -> Option<usize> {
     let separator = |text: &str| text.starts_with(char::is_whitespace) || text.starts_with(',');
-    while at < end
-        && separator(&masked[at..])
-        && original.get(at..).is_some_and(|tail| separator(tail))
-    {
+    while at < end && separator(&masked[at..]) && original.get(at..).is_some_and(separator) {
         let ch = masked[at..].chars().next()?;
         at += ch.len_utf8();
     }
