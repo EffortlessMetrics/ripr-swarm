@@ -38,7 +38,8 @@ use super::{
 };
 use crate::analysis::classify::call_identity::entry_prelude_macros_are_std;
 use crate::analysis::classify::related_tests::{
-    declared_return_type, may_be_mounted_module_function, test_root_binds_module_function,
+    declared_return_type, may_be_mounted_module_function, test_module_rebinds_free_function,
+    test_root_binds_module_function,
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, inert_attribute::attribute_is_inert_builtin};
@@ -82,7 +83,11 @@ pub(super) fn factory_receiver_type(
     test: &TestSummary,
     index: &RustIndex,
 ) -> Option<ReceiverType> {
-    called_function_type(bare_call_name(initializer)?, test, index, false).map(ReceiverType::Named)
+    let name = bare_call_name(initializer)?;
+    // As careful as the relation: a module that imports the name may hold a
+    // macro that writes it too.
+    let careful = test_module_rebinds_free_function(index, test, name);
+    called_function_type(name, test, index, careful).map(ReceiverType::Named)
 }
 
 /// Whether a bare call `name(..)` in `test` builds a `type_name`. The relation
