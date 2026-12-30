@@ -159,6 +159,7 @@ mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
 mod named_object_calls;
+mod object_methods;
 mod one_value_check;
 mod parameter_stored_field_witness;
 mod passed_closure_guard;
@@ -988,6 +989,7 @@ impl TypeScriptAdapter {
             .map(|changed| normalized_path(&changed.path))
             .collect::<Vec<_>>();
         let mut all_owners: Vec<TypeScriptOwner> = Vec::new();
+        let mut changed_object_methods: Vec<TypeScriptOwner> = Vec::new();
         let mut all_tests: Vec<TypeScriptTest> = Vec::new();
         let mut node_test_lines = std::collections::HashMap::new();
         let workspace_vitest = WorkspaceVitest::discover(&options.root);
@@ -1545,6 +1547,9 @@ impl TypeScriptAdapter {
                 }
                 export_facts_by_file.insert(relative.clone(), facts.export_facts.clone());
                 all_owners.extend(facts.owners.clone());
+                if changed_paths.contains(&normalized_path(relative)) {
+                    changed_object_methods.extend(facts.phase_two.object_methods.clone());
+                }
             }
         }
 
@@ -1616,7 +1621,7 @@ impl TypeScriptAdapter {
             &options.root,
             &workspace_files,
             &source_cache,
-            &all_owners,
+            all_owners.iter().chain(&changed_object_methods),
             &changed_paths,
             &mut all_tests,
         );
@@ -2297,9 +2302,39 @@ impl TypeScriptAdapter {
                         continue;
                     }
                 }
-                let resolved_finding = owner_plan
-                    .owner_index_and_ref_for_line(added.line)
-                    .and_then(|(owner_idx, owner)| {
+                let line_owner = owner_plan.owner_index_and_ref_for_line(added.line);
+                // A method of the owner's object literal is read first, when a
+                // test calls it through the object (#21708).
+                let method = line_owner
+                    .zip(ast_probe_facts.as_ref())
+                    .and_then(|((_, owner), (_, facts))| {
+                        object_methods::method_at(
+                            &facts.phase_two.object_methods,
+                            owner,
+                            added.line,
+                        )
+                    })
+                    .map(|(at, method)| (owner_plan.owners().len() + at, method));
+                let resolved_finding = object_methods::finding_of_line(
+                    line_owner,
+                    method,
+                    &object_methods::Edit {
+                        file: changed,
+                        line: added.line,
+                        new: &added.text,
+                        old: old_line_text,
+                        module: source_by_normalized
+                            .get(&changed_norm)
+                            .map(|source| source.as_str()),
+                        methods: ast_probe_facts
+                            .as_ref()
+                            .map_or(&[], |(_, facts)| &facts.phase_two.object_methods),
+                        tests: &all_tests,
+                        sources: &source_cache,
+                        aliases: alias_map_ref,
+                        root: &options.root,
+                    },
+                    |(owner_idx, owner)| {
                         // Memoize per-owner line context by the owner's plan
                         // index: unique within this changed file, so the key
                         // needs no cloned Strings.
@@ -2366,6 +2401,10 @@ impl TypeScriptAdapter {
                                     })
                                 })
                                 .as_ref()
+                                // It knows no methods of object literals.
+                                .filter(|_| {
+                                    line_owner.is_some_and(|(line_idx, _)| line_idx == owner_idx)
+                                })
                                 .map(|file| {
                                     let elsewhere = known_elsewhere.get_or_insert_with(|| {
                                         old_owner::known_elsewhere(changed_files, &all_owners)
@@ -2378,6 +2417,10 @@ impl TypeScriptAdapter {
                                     &owner.name,
                                     &changed.removed_lines,
                                 );
+                            // One gap keeps one id, whichever tests exist.
+                            context.identity_owner = line_owner
+                                .filter(|(line_idx, _)| *line_idx != owner_idx)
+                                .map(|(_, constant)| constant.symbol_id());
                             context.several_owner_lines_changed = rewritten_owner::rewritten_body(
                                 owner,
                                 changed
@@ -2452,7 +2495,8 @@ impl TypeScriptAdapter {
                                 facts.phase_two.probe_shape_for_line(added.line).cloned()
                             }),
                         )
-                    });
+                    },
+                );
                 if let Some(mut finding) = resolved_finding {
                     test_index_consumed = true;
                     let best_test = crate::domain::typescript_script_preview_related_test(&finding)
@@ -2658,6 +2702,9 @@ impl TypeScriptAdapter {
                             "{}{binding} = {new} ({detail})",
                             crate::domain::TYPESCRIPT_DEFAULT_CONTEXT_PREFIX
                         ));
+                    }
+                    if let Some((_, constant)) = line_owner.filter(|_| method.is_some()) {
+                        minted_owners.insert(findings.len(), constant.symbol_id().0);
                     }
                     findings.push(finding);
                 } else if let Some(identity) = enum_member_lines.get(&added.line) {

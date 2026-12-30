@@ -104,6 +104,32 @@ Owners the adapter must recognise:
   assignments yield no owner; a name that more than one CommonJS export in
   the same file defines (`module.exports = { f }` then
   `module.exports.f = ...`) yields no owner for any of them
+- a method written in a module-level `const` object literal (`const def = {
+  code(a) { ... } }`, #21708), as a `class_method` named after the method: a
+  test calls it as `def.code(...)`, by the constant's export or as the default
+  export. The literal has no spread, computed or repeated key, and the file
+  only reads members of the constant and exports it. A write to a member, also
+  through `this`, or any other use of the constant or of `this` could replace
+  the method. An object exported both by name and as the default relates by
+  name only. A method that no test calls this way keeps the constant as its
+  owner. So does one that is `exposed` where a related test uses the object for
+  anything but calls of the method, or also calls another function of its name,
+  and one that is not `exposed` where the constant reads a higher class or
+  relates to a further test. A method raises the class of the constant to
+  `exposed` only with a proof: the new file, that file with the old line, and
+  the old file, run on the inputs of an exact assertion that always runs
+  (RIPR-SPEC-0243, the reader of small functions), give the new version another
+  simple value than each old one, and the assertion expects one of the two. A
+  line with no old counterpart, an `async` method, an error, an effect, and a
+  run that reads the object itself or any other array or object of the module or
+  the test have no such proof. Neither has an object whose module imports
+  another one or exports from it, nor a test file that uses the object for more
+  than calls of methods written in it, that imports a module other than its
+  runner and the module of the object, or that can load or mock one at run time
+  (`import()`, `require`, `vi.importActual`): another module can replace the
+  method through a name of its own. A setup file of the
+  runner counts only where it writes the method by name (RIPR-SPEC-0243 rule
+  29). The finding keeps the id it has under the constant in every case
 - React-ish component functions when obvious (named PascalCase function
   declarations or PascalCase arrow consts returning JSX)
 - module-scope `const` initializers that participate in changed behavior

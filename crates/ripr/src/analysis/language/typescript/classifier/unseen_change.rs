@@ -117,6 +117,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                             alias_map,
                             workspace_root,
                         ),
+                        in_object: false,
                         observed: vec![observed],
                     });
                     mentions.push(OwnerMentions::default());

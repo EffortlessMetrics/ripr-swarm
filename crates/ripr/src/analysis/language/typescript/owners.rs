@@ -865,13 +865,10 @@ fn assigned_identifiers_in_statement<'a>(stmt: &'a Statement<'a>) -> Vec<&'a str
     out
 }
 
-/// Mark a top-level function owner as the module's default export when a
-/// separate statement exports its binding as `default`: `export default
-/// price;` or a source-less `export { price as default }` (RIPR-SPEC-0243
-/// rule 5). Without this, a default import of such an owner would lose its
-/// declaration anchor. Only class-free owners qualify: a method is never the
-/// module's default export itself.
-fn mark_default_exported_bindings<'a>(body: &'a [Statement<'a>], owners: &mut [TypeScriptOwner]) {
+/// The local names that a separate statement exports as `default`.
+pub(super) fn default_exported_locals<'a>(
+    body: &'a [Statement<'a>],
+) -> std::collections::HashSet<String> {
     let mut default_locals: std::collections::HashSet<String> = std::collections::HashSet::new();
     for stmt in body {
         match stmt {
@@ -899,6 +896,17 @@ fn mark_default_exported_bindings<'a>(body: &'a [Statement<'a>], owners: &mut [T
             _ => {}
         }
     }
+    default_locals
+}
+
+/// Mark a top-level function owner as the module's default export when a
+/// separate statement exports its binding as `default`: `export default
+/// price;` or a source-less `export { price as default }` (RIPR-SPEC-0243
+/// rule 5). Without this, a default import of such an owner would lose its
+/// declaration anchor. Only class-free owners qualify: a method is never the
+/// module's default export itself.
+fn mark_default_exported_bindings<'a>(body: &'a [Statement<'a>], owners: &mut [TypeScriptOwner]) {
+    let default_locals = default_exported_locals(body);
     if default_locals.is_empty() {
         return;
     }
@@ -2962,6 +2970,8 @@ pub(crate) struct PhaseTwoFacts {
     /// each covered line carries exactly one shape. Lines with no fact
     /// keep the classifier's line-text fallback.
     pub(crate) probe_shapes: Vec<ProbeShapeFact>,
+    /// Methods of module-level object literals (#21708).
+    pub(crate) object_methods: Vec<TypeScriptOwner>,
     /// Bindings with a numeric initializer or nullish fallback on a later line.
     pub(crate) default_bindings: std::collections::BTreeMap<usize, String>,
 }

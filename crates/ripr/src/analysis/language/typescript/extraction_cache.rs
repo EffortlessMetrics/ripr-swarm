@@ -206,6 +206,7 @@ impl FileFactsCache {
                 facts
                     .owners
                     .len()
+                    .saturating_add(facts.phase_two.object_methods.len())
                     .saturating_mul(std::mem::size_of::<TypeScriptOwner>()),
             )
             .saturating_add(facts.export_facts.approx_bytes())
@@ -336,6 +337,8 @@ pub(crate) fn compute_file_facts(
         );
         facts.export_facts.outbound_calls = outbound_calls;
         facts.phase_two = phase_two_facts_from_program(&ret.program, source);
+        facts.phase_two.object_methods =
+            super::object_methods::object_method_owners(&ret.program, relative, source);
         facts
     })
 }
