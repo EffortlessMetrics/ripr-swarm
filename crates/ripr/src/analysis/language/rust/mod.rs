@@ -486,6 +486,27 @@ fn drop_unreached_test_files(
             }
         }
     }
+    // A trybuild pass file is loaded by no target, yet its runner builds and
+    // runs it (#23047): the word `test` in it (`let latest`, a comment) is no
+    // reason to drop it. One that spells a test attribute stays dropped,
+    // because trybuild runs its `main` alone. A dropped runner runs nothing.
+    if orphans.iter().any(|path| path.contains("tests/ui/")) {
+        let kept = loaded_files
+            .iter()
+            .filter(|(path, _)| !orphans.contains(&workspace::normalize_path(path)));
+        let candidates = loaded_files.iter().filter(|(path, bytes)| {
+            orphans.contains(&workspace::normalize_path(path))
+                && !spells_test_registration(bytes, &needles)
+        });
+        let files = kept
+            .chain(candidates)
+            .map(|(path, bytes)| (path.as_path(), bytes.as_slice()))
+            .collect::<Vec<_>>();
+        for path in crate::analysis::facts::trybuild_pass::runner_selected_pass_files(root, &files)
+        {
+            orphans.remove(&workspace::normalize_path(&path));
+        }
+    }
     // The mentions above scanned every loaded file.
     workspace::keep_module_tree_scans(root);
     if orphans.is_empty() {
@@ -495,6 +516,24 @@ fn drop_unreached_test_files(
         .into_iter()
         .filter(|(path, _)| !orphans.contains(&workspace::normalize_path(path)))
         .collect()
+}
+
+/// Whether `bytes` has one of `needles` inside an attribute or in front of a
+/// macro's `!`, the two ways to register a test (`#[test]`, `proptest!`). A
+/// commented one counts too: the answer only ever keeps a file dropped.
+fn spells_test_registration(bytes: &[u8], needles: &[&[u8]]) -> bool {
+    let spells = |text: &[u8]| needles.iter().any(|needle| contains_bytes(text, needle));
+    let attribute = bytes
+        .split(|byte| *byte == b'#')
+        .skip(1)
+        .any(|rest| spells(rest.split(|byte| *byte == b']').next().unwrap_or_default()));
+    attribute
+        || bytes.split(|byte| *byte == b'!').any(|before| {
+            let name = before
+                .rsplit(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_')
+                .next();
+            name.is_some_and(spells)
+        })
 }
 
 /// Test-holding files that a declared `[[test]]` target keeps out of
