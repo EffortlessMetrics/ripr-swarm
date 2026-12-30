@@ -5049,8 +5049,9 @@ when:
 - a check that may see the object is not read: one in an `afterEach`, in a local
   function or after the last assertion read, or a call there that may hold one
   (`verify(box)`);
-- a file without tests of its own under a test folder names the member and
-  another test makes the object.
+- another test makes the object, and a file without tests of its own under a test
+  folder names the member, or a test file calls a member whose name it works out
+  (`box[member]()`).
 
 The fixtures are `typescript_object_state_block_not_entered` and
 `typescript_object_state_block_entered_control`.

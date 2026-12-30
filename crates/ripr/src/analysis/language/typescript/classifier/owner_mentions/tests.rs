@@ -537,4 +537,15 @@ fn a_test_that_only_makes_an_object_runs_no_other_member() {
     // The language calls these by itself.
     assert!(runs("toString", made, ""));
     assert!(runs("add", made, "export const fill = (b) => b.add(3);"));
+    // A name that is worked out may be any member.
+    for call in [
+        "box[member](3);",
+        "box[`${a}d`]?.(3);",
+        "make()[names[0]](3);",
+    ] {
+        assert!(runs("add", &format!("{made}\n{call}"), ""), "{call}");
+    }
+    for call in ["box['take'](3);", "calls[0](3);", "it.each([1])('a', f);"] {
+        assert!(!runs("add", &format!("{made}\n{call}"), ""), "{call}");
+    }
 }

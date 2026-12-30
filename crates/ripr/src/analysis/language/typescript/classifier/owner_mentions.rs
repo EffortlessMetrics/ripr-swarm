@@ -286,7 +286,8 @@ pub(super) fn another_test_may_run_owner(
 
 /// Whether a test that runs the owner names it: a test that only makes an
 /// object of the class runs no other member. The language calls a few by
-/// itself, and a helper beside the tests may call it for them.
+/// itself, a helper beside the tests may call it for them, and `box[member]()`
+/// may call any of them.
 pub(super) fn runs_only_by_name(
     owner: &TypeScriptOwner,
     sources: &HashMap<PathBuf, String>,
@@ -304,13 +305,50 @@ pub(super) fn runs_only_by_name(
         super::super::discovery::is_test_file(path)
             && ![".test.", ".spec."].iter().any(|kind| name.contains(kind))
     };
-    owner.class_name.is_some()
-        && !CALLED_BY_THE_LANGUAGE.contains(&owner.name.as_str())
+    let Some(class) = &owner.class_name else {
+        return false;
+    };
+    !CALLED_BY_THE_LANGUAGE.contains(&owner.name.as_str())
         && !sources.iter().any(|(path, text)| {
             text.contains(&owner.name)
                 && is_helper(path)
                 && !identifier_offsets(&code_with_ascii_spaces(text), &owner.name).is_empty()
         })
+        && !sources.iter().any(|(path, text)| {
+            text.contains(class.as_str())
+                && super::super::discovery::is_test_file(path)
+                && calls_a_computed_member(text)
+        })
+}
+
+/// Whether `text` calls a member whose name it works out: `box[member](3)`.
+fn calls_a_computed_member(text: &str) -> bool {
+    ["](", "]?.("].iter().any(|call| {
+        text.match_indices(call).any(|(end, _)| {
+            let mut depth = 0usize;
+            let before = text.get(..end).unwrap_or_default();
+            let start = before.rfind(|c: char| {
+                match c {
+                    ']' => depth += 1,
+                    '[' if depth == 0 => return true,
+                    '[' => depth -= 1,
+                    _ => {}
+                }
+                false
+            });
+            start.is_some_and(|start| {
+                let key = before.get(start + 1..).unwrap_or_default().trim();
+                let is_read = before.get(..start).is_some_and(|object| {
+                    object.ends_with(|c: char| {
+                        c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '.' | '!')
+                    })
+                });
+                let is_written_out = key.parse::<usize>().is_ok()
+                    || (key.starts_with(['"', '\'']) && key.ends_with(['"', '\'']));
+                is_read && !is_written_out
+            })
+        })
+    })
 }
 
 /// Where `code` names a member `name` of an array, a `Map` or a `Set` that a
