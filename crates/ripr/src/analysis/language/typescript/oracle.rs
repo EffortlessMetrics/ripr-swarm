@@ -4775,7 +4775,7 @@ pub(super) fn compares_fixed_literals(assertion: &TypeScriptAssertion, file: &Pa
     .unwrap_or(false)
 }
 
-/// `1 + 1` or `'a' + 'b'`: operators over primitive literals only, so the value
+/// `1 + 1` or `'a' + 'b'`: arithmetic over primitive literals only, so the value
 /// is fixed too (#20694). The depth limit keeps a very long chain off the stack.
 fn literal_sum(value: &Expression<'_>, depth: usize) -> bool {
     match value.without_parentheses() {
@@ -4785,9 +4785,7 @@ fn literal_sum(value: &Expression<'_>, depth: usize) -> bool {
         | Expression::NullLiteral(_) => true,
         Expression::BinaryExpression(binary) => {
             depth < 16
-                && (binary.operator.is_arithmetic()
-                    || binary.operator.is_equality()
-                    || binary.operator.is_compare())
+                && binary.operator.is_arithmetic()
                 && literal_sum(&binary.left, depth + 1)
                 && literal_sum(&binary.right, depth + 1)
         }

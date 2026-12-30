@@ -62,7 +62,6 @@ fn fixed_comparisons_leave_the_effect_unobserved() -> Result<(), Box<dyn Error>>
         "expect(1 + 1).toBe(2);",
         "expect((2 + 1) * 2).toBe(6);",
         "expect('lo' + 'g').toBe('log');",
-        "expect(1 < 2).toBe(true);",
     ] {
         let finding = check(&format!("process(); {assertion}"))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{assertion}");
