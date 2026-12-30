@@ -10,8 +10,13 @@
 ///
 /// RIPR-SPEC-0088 §PR8: the correction happens at render time in the output
 /// layer. The analysis layer stays clean.
-use crate::domain::Finding;
+use crate::domain::{ExposureClass, Finding};
+use crate::output::gap_vocabulary::unresolved_expected_value_site;
 use crate::output::preview_actionability::preview_actionability_for;
+
+/// Opening of the TypeScript producer's generic "add an assertion" step.
+const ADD_ASSERTION_STEP: &str =
+    "TypeScript preview advisory: add or strengthen a focused assertion for the missing check";
 
 /// Return the reconciled next-step string for `finding`.
 ///
@@ -53,6 +58,17 @@ pub(crate) fn reconcile_next_step(finding: &Finding) -> String {
     if !actionable {
         // Blocked or non-preview: surface the raw string unmodified so the
         // real blocked-state disclosure is preserved on all three surfaces.
+        // The one addition: when an existing assertion's expected value could
+        // not be read, that test may already cover the change, so look there
+        // before adding an assertion (#20570).
+        if finding.class == ExposureClass::WeaklyExposed
+            && let Some(site) = unresolved_expected_value_site(finding)
+            && let Some(ask) = step.strip_prefix(ADD_ASSERTION_STEP)
+        {
+            return format!(
+                "TypeScript preview advisory: check by hand whether the test at `{site}` already covers this change; only if it does not, add or strengthen a focused assertion for the missing check{ask}"
+            );
+        }
         return step.to_string();
     }
 
@@ -97,6 +113,16 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
         .any(|line| line.trim().starts_with("proc_macro_expansion:"))
     {
         return None;
+    }
+    // #21363: the producer already names the test file and what it uses there.
+    if step.starts_with("No test is seen calling `") {
+        return Some(match direct_test_route(finding) {
+            // #18998: a test beside that one can call the owner itself.
+            Some(route) => format!(
+                "{step} {route}: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test."
+            ),
+            None => format!("{step} This limitation does not establish a missing test."),
+        });
     }
     let edge = detail(crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX)?;
     let boundary = detail(crate::domain::LIMITATION_HELPER_BOUNDARY_PREFIX)

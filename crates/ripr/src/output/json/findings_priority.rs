@@ -10,6 +10,7 @@
 //! currentness or any other field of a finding.
 
 use crate::domain::{ExposureClass, Finding, SourceCurrentness};
+use crate::output::gap_order::is_unexplained_no_path;
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -17,17 +18,19 @@ use std::path::Path;
 /// Most files named by name in the omitted-set disclosure; the rest are counted.
 const OMITTED_FILES_NAMED: usize = 5;
 
-/// `(non-current, class gap strength, untied strong oracle, no repair route)`: lower renders first.
+/// `(non-current, not an unexplained no path, class gap strength, untied strong oracle, no repair route)`: lower renders first.
 /// Candidate-current findings are edit targets, base-side and unresolved ones
-/// are not. Within a currentness band the gap classes lead (`reachable_unrevealed`
+/// are not. Within a currentness band a stable `no_static_path` finding without
+/// a named limit leads (`output::gap_order`, #21212), then the gap classes (`reachable_unrevealed`
 /// and `weakly_exposed` name a missing discriminator), `exposed` goes last, and a
 /// recommended next step breaks ties. Equal keys keep the sort order. A
 /// strong-but-untied TypeScript weak finding (`domain::is_untied_strong_oracle`,
 /// #19531) ranks behind the other weak findings and still ahead of
-/// `no_static_path` and the unknowns.
-fn priority_key(finding: &Finding) -> (u8, u8, u8, u8) {
+/// the other `no_static_path` findings and the unknowns.
+fn priority_key(finding: &Finding) -> (u8, u8, u8, u8, u8) {
     (
         u8::from(finding.source_currentness != SourceCurrentness::CandidateCurrent),
+        u8::from(!is_unexplained_no_path(finding)),
         class_rank(&finding.class),
         u8::from(crate::domain::is_untied_strong_oracle(finding)),
         u8::from(finding.recommended_next_step.is_none()),

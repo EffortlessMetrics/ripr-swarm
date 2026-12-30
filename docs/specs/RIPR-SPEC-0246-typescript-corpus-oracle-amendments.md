@@ -635,6 +635,32 @@ call back through). `canReach(4)` also runs `canReach(2)` and `canReach(0)`,
 so the tested arguments are not every value the changed comparison sees. A
 cycle through another file is not read.
 
+Amended 2026-12-24 (#17885): either side of the comparison may be a plain
+number or a bare name (`v <= t || "no"`, `18 <= a`, `a >= LIMIT`), with a name
+on at least one side. A name takes its number from the tested call when it is
+an owner parameter. Otherwise it must be an integer `const` declared once at
+the top of the owner's module, not redeclared or written in the owner, in a
+diff that changes nothing else in the file. An omitted argument (a default
+value) or any other name keeps the ladder result. When both sides are names
+and only the operator changes, the missing line says how they must relate
+(`value` equals `threshold`). The comparison may also follow an arrow's `=>`,
+on its line or the line above. A comparison that runs to the end of a line it
+does not open (`return ok && a >= 18` without a semicolon) is read when the
+line below opens with one of the #19444 closers, or the owner ends there.
+Restating one comparison is not such an edit and keeps the ladder result:
+its sides swapped (`age >= 18` to `18 <= age`), or its number replaced by a
+module constant that holds the same number.
+
+The same amendment covers what every rule that closes the test file accepts:
+a `describe` title that is the owner's name, as a string, `owner.name` or
+`owner`, is not a reference to the owner. The observed-call reading fails open
+when another test of the same file names the owner but is not related to it,
+since that test may pass an input through an alias. An inline literal
+`it.each` table gives one call per row. A method is read through `C`,
+`new C(..)`, or a local that is only `const c = new C(..)` and the receiver of
+member reads; any other receiver or a computed member call keeps the ladder
+result. Still not read: a comparison on a callback parameter.
+
 **Rule 12. A closure the owner only hands to another call needs a test in
 which that call runs it.** (Added 2026-12-09, #18457.) When the innermost
 function around the changed line's last character is a closure that opens
@@ -696,6 +722,75 @@ Known limits: a state value handed to another project hook
 (`useInterval(cb, running ? 1000 : null)`) and a callback handed to an unknown
 function (`register(cb)`) still read as before, because the effect may flow
 back into an asserted member.
+
+**Rule 13b. A write to an owner-local Vue ref needs a later read.** (Added
+2026-12-25, #21299.) Naming the member is not enough when the write runs only
+through a returned function: `toggle(); expect(query.value).toBe('true')`
+beside `expect(useSidebar().sidebar.value).toBe(true)` passes with
+`sidebar.value = value` deleted from `toggle`. An `exposed` ladder result reads
+`weakly_exposed` when the changed statement assigns a plain value to
+`name.value` (literals, names, other refs of the owner, and operators on them;
+not a member of anything else, which may throw) and all of this holds:
+
+- `name` is `ref(literal)` or `shallowRef(literal)` in the owner's body, or a
+  `computed({ get, set })` whose setter only assigns such refs;
+- the owner uses the ref, and every closure and `computed` that reads it, only
+  as `.value`, as a call, or as a key of its one returned object;
+- the changed line is one whole statement of a block. A line the edit replaced
+  or deleted meets these conditions in the file before the edit too, where the
+  same members run the write and show the ref;
+- no function that runs the write mentions any of them after it, in a nested
+  function, or in a loop;
+- no function that runs the write runs it a first time before that;
+- every test of every related file, whatever it asserts with, uses the result's
+  members only as `.value` or a call, all at the level of the test
+  body, and after the first call that runs the write uses no member that shows
+  the ref. Before that call it uses no member that may read the ref later: an
+  async function, or one that names the ref in a nested function;
+- those files name the owner only in their imports and in tests ripr lists
+  (`test.skipIf(..)(..)` is not one), import nothing else from the project (not
+  even `import './more'`), load no module while they run, and mock no Vue module;
+- no other test file, story with a `play`, or setup file (`setup` in its name, or
+  under `setupFiles`) loads the owner's module or code that names the
+  owner, through any chain of imports, or loads a computed path.
+  `import.meta.glob` loads the folder its pattern names, `import(row.path)` the
+  relative paths that the file lists under `path:`, and `vue-router/auto-routes`
+  every page. `.vue` and `.svelte` files are read as text. An import that does
+  not resolve (`@/help`, `src/help`, `@app/help`) is followed to every module
+  whose path ends that way. When there is none, or a bundler config names the
+  import, the ladder result stands unless the import is type-only, an asset, a
+  Node built-in, a test library, or a package that a `package.json` above the
+  importer declares and no `package.json` of the workspace names. In a file whose
+  project names `nuxt`, `wxt`, `auto-import` or `vue-components` in its manifest, Nuxt
+  or Vite config, a name counts as an import of each module that exports it; a
+  tag, in any spelling, of each component whose own name it ends with;
+  `NuxtPage` and `RouterView` of every page, `NuxtLayout` of every layout, and
+  `$name` of every plugin. A Pug template there keeps the ladder result.
+  A related file's own use of such a name, but for the owner's, counts too;
+- the owner's file holds no in-source tests (`import.meta.vitest`).
+
+A returned function shows the ref unless all it does with it is `=` to
+`name.value`: a second call of `toggle` counts as a later read, because it may
+start from the written value, and a call of `close` that sets `false` does not.
+A function that only calls such functions shows nothing either.
+A member that reads the ref on one side of the edit alone (`= true` made
+`= !name.value`) shows it too.
+A `computed` shows the ref only when its getter reads it, or its setter to what
+writes the `computed`.
+The owner may be a static method that the tests call as `Class.method(..)`
+(#22351), unless its class has a decorator, a static block or a static field
+that uses `this` or `super`, its file names the class other than to declare or
+export it, the edit gives the class another name, or a module its file loads may
+load that file back. Rule 13 itself
+does not read methods.
+The advice names the ref when it is returned, else a `computed`, else a
+function that returns a value read from the ref and writes none of them; with none of these the ladder
+result stands. The call it names is the function that holds the write when that
+one is returned. The advice asks for a state that the write changes, since a
+write of the value the ref already holds shows nothing. An assertion a runner
+setup file makes is not seen. The rule fails open: a watcher, an alias, a
+`ref(argument)`, a write whose value calls something, a member used inside a
+callback, and a helper all keep the ladder result.
 
 ### Decisions
 
@@ -938,7 +1033,9 @@ and the rejected alternative.
 - `crates/ripr/tests/typescript_operand_comparison_far_input.rs` pins the
   rule 11 operand amendment through the built binary; fixture
   `typescript_field_comparison_far_input` and its honesty-corpus case pin
-  the field form.
+  the field form. `typescript_parameter_comparison_far_input` and
+  `typescript_parameter_comparison_at_boundary`, each with its honesty-corpus
+  case, pin the two-parameter form in a suite titled with the owner's name.
 - `crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs`
   pins rule 12 (example 20): the classifier verdicts, the reader's callee
   naming, the stale-line refusal and the wrapper-owner refusal.
