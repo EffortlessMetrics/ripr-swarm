@@ -102,6 +102,16 @@ and changes with specialized guidance keep their own remedies. Other test
 harnesses may exercise the change. This observation carries no verdict or
 repair authority.
 
+When the analysis root is one package of a larger Cargo workspace, the run did
+not read the other packages, and a test of the change may be in one of them
+(#20826). The first-test guidance is then withheld. The next step says that only
+this package was read and asks for a rerun on the workspace before a new test,
+and the closing note names that root as `--root <workspace>`. This applies when
+the nearest workspace manifest above the root, inside the same repository, lists
+the package in `members` and does not exclude it. A member pattern ripr does not
+read, and a package that belongs only through a path dependency, keep the usual
+guidance.
+
 When the condition holds, the original proposal appended this advisory note
 after the findings loop, before any preview-language advisories
 (RIPR-SPEC-0082):
@@ -193,7 +203,9 @@ finding, the note appends one sentence if the repository also contains Python
 test files (`test_*.py`, `*_test.py`, `tests.py`/`test.py`, or any `.py`
 under `tests/` or `test/`,
 excluding virtualenvs, tool caches and the default ignored directories). It
-names the count (`at least N` when the bounded walk hit its entry cap or could not read a directory), one
+counts only the files whose name says they are tests when there is at least one,
+because `tests/` can hold helpers and corpora (#22546); otherwise it counts every
+matching file. It names the count (`at least N` when the bounded walk hit its entry cap or could not read a directory), one
 example path, and says ripr does not link Python tests to Rust changes. It makes
 no claim about whether those tests would catch the change. The walk runs only for human-rendered output (`human`, `human-full`) and only
 when the note can fire: no finding is exposed, weakly exposed or reachable, every
