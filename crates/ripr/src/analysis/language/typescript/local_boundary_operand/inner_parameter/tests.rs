@@ -24,6 +24,11 @@ fn a_parameter_of_a_function_inside_the_owner_is_found() {
         "export function make(n: number) {\n  return (n: number) => n > 0;\n}",
         // The comparison sits in a callback that reads the inner parameter.
         "export function make() {\n  return (n: number) => run(() => n > 0);\n}",
+        "export function make() {\n  return (first: string, n?: number) => n > 0;\n}",
+        "export function make() {\n  return { up: ({ of: n = 1 }: P) => n > 0 };\n}",
+        "export function make() {\n  return { up: ([, n]: P) => n > 0 };\n}",
+        "export function make() {\n  return { up: (/* count */ n /* kept */: number) => n > 0 };\n}",
+        "export function make() {\n  return { up: async n => n > 0 };\n}",
         // A method is no statement by itself.
         "make(w: number) {\n  return (n: number) => n > 0;\n}",
     ] {

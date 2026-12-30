@@ -21,11 +21,39 @@ const CLASS_HEAD: &str = "class Owner {\n";
 /// straight to a call (`items.filter((n) => n > 3)`), whose argument may well
 /// come from an argument of the owner.
 pub(super) fn reads_inner_parameter(file: &Path, source: &str, name: &str, offset: usize) -> bool {
+    if !may_be_listed_before(source, name, offset) {
+        return false;
+    }
     let wrapped = format!("{CLASS_HEAD}{source}\n}}");
     [(source, offset), (&wrapped, offset + CLASS_HEAD.len())]
         .into_iter()
         .find_map(|(text, offset)| binding_in(file, text, name, offset))
         .unwrap_or(false)
+}
+
+/// Whether the owner's body lists `name` before `offset` the way a parameter
+/// list would. Without that there is nothing to parse for: most compared
+/// names are the owner's own parameters.
+fn may_be_listed_before(source: &str, name: &str, offset: usize) -> bool {
+    let Some(before) = source.get(..offset) else {
+        return false;
+    };
+    let body = [before.find('{'), before.find("=>")]
+        .into_iter()
+        .flatten()
+        .min();
+    body.is_some_and(|start| {
+        let body = &before[start..];
+        body.match_indices(name).any(|(at, _)| {
+            let after = body[at + name.len()..].trim_start();
+            body[..at]
+                .trim_end()
+                .ends_with(['(', ',', '{', '[', ':', '.', '/'])
+                && (after.starts_with([',', ')', ':', '}', ']', '?', '/'])
+                    || after.starts_with('=') && !after.starts_with("=="))
+                || after.starts_with("=>")
+        })
+    })
 }
 
 /// `None` when `text` does not parse.
