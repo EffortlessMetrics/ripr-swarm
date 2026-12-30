@@ -66,6 +66,8 @@ pub(in crate::analysis) use value_contradiction::{
     tuple_branch_reached, versions_agree_at_arguments, versions_differ_somewhere,
 };
 
+pub(in crate::analysis) use value_contradiction::compared_owner_call_arguments;
+
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
 pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
 use whole_value_field_pin::WholeValueFieldPin;
@@ -1299,14 +1301,14 @@ pub(crate) fn evidence_for_seam(seam: &RepoSeam, index: &RustIndex) -> TestGripE
 
 /// Whether a test that pins another function lends this seam no oracle
 /// (#12060 match arms, #12434 predicate boundaries, #12600/#12671 returned
-/// values, #7894 fields of a returned record). Every kind reads a value
+/// values, #7894 fields of a returned record, #20497 error variants). Every kind reads a value
 /// another indexed function also produces, so an assertion on that function
 /// says nothing about the owner's branch.
 ///
 /// A field counts only when the owner's return value is the record that holds
 /// it: a record the owner stores can be read back through another function.
 ///
-/// A predicate boundary, returned value or returned field refuses only when some related test
+/// A predicate boundary, returned value, error variant or returned field refuses only when some related test
 /// is tied to the owner by a relation that establishes reach. With no such
 /// test every
 /// related test is proximity-only, activation stays unknown, and stripping
@@ -1325,7 +1327,9 @@ fn refuses_other_function_oracle(
         .map(|reason| reason.establishes_reach(owner_fn.is_some()));
     match seam.kind() {
         SeamKind::MatchArm => true,
-        SeamKind::PredicateBoundary | SeamKind::ReturnValue => reached.any(|reaches| reaches),
+        SeamKind::PredicateBoundary | SeamKind::ReturnValue | SeamKind::ErrorVariant => {
+            reached.any(|reaches| reaches)
+        }
         SeamKind::FieldConstruction => {
             reached.any(|reaches| reaches)
                 && WholeValueFieldPin::establish(seam, owner_fn, index).is_some()
@@ -3061,79 +3065,6 @@ fn is_simple_call_argument(argument: &str) -> bool {
             && token
                 .chars()
                 .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.' || ch == ':'))
-}
-
-/// The scrutinee and top-level arms (pattern text, 1-based file line) of an
-/// owner whose body is exactly one `match <identifier> { .. }`. Comments,
-/// strings and chars are masked while scanning; any shape it cannot read is
-/// `None`.
-fn whole_body_match_arms(owner: &FunctionSummary) -> Option<(String, Vec<(String, usize)>)> {
-    // The structure is read on masked text, so a quote or bracket inside a
-    // comment or string cannot hide an arm; pattern text is read from the
-    // original at the same offsets (masking keeps the byte layout).
-    let original = owner.body.as_str();
-    let masked = crate::analysis::extract::mask_comments_and_strings(original);
-    let body = masked.as_str();
-    let params_open = body.find('(')?;
-    let body_open = params_open + body[params_open..].find('{')?;
-    let body_close = body.rfind('}')?;
-    if body_close <= body_open {
-        return None;
-    }
-    let inner = &body[body_open + 1..body_close];
-    let lead = inner.len() - inner.trim_start().len();
-    let rest = inner.trim_start().strip_prefix("match ")?;
-    let arms_open_rel = rest.find('{')?;
-    let scrutinee = rest[..arms_open_rel].trim();
-    if scrutinee.is_empty()
-        || !scrutinee
-            .chars()
-            .all(|ch| ch.is_alphanumeric() || ch == '_')
-    {
-        return None;
-    }
-    // Absolute offset of the arms block's `{` in `body`.
-    let arms_open = body_open + 1 + lead + "match ".len() + arms_open_rel;
-    let arms_close = matching_close(body, arms_open)?;
-    if !body[arms_close + 1..body_close].trim().is_empty() {
-        return None;
-    }
-    // Arm offsets only grow, so the line is counted from the previous arm
-    // instead of from the start of the body: recounting made a long match
-    // cost its length squared.
-    let mut line = owner.start_line;
-    let mut counted_to = 0usize;
-    let mut line_of = |offset: usize| {
-        line += body[counted_to..offset].matches('\n').count();
-        counted_to = offset;
-        line
-    };
-    let mut arms = Vec::new();
-    let mut at = arms_open + 1;
-    loop {
-        // Skip separators only where the original has them too: a masked
-        // string pattern is blank in `body` but is the arm's pattern.
-        let separator = |text: &str| text.starts_with(char::is_whitespace) || text.starts_with(',');
-        while at < arms_close && separator(&body[at..]) && separator(original.get(at..)?) {
-            at += body[at..].chars().next()?.len_utf8();
-        }
-        if at >= arms_close {
-            break;
-        }
-        let arrow = find_top_level(body, at, arms_close, "=>")?;
-        arms.push((original.get(at..arrow)?.to_string(), line_of(at)));
-        let mut end = arrow + 2;
-        while let Some(ch) = body[end..].chars().next().filter(|ch| ch.is_whitespace()) {
-            end += ch.len_utf8();
-        }
-        end = if body[end..].starts_with('{') {
-            matching_close(body, end)? + 1
-        } else {
-            find_top_level(body, end, arms_close, ",").unwrap_or(arms_close)
-        };
-        at = end;
-    }
-    Some((scrutinee.to_string(), arms))
 }
 
 /// The offset of the bracket closing the one at `open`, skipping string and
@@ -5580,6 +5511,19 @@ fn guarded_boundary_unheld(
             return None;
         }
         let related_arguments = |at: usize| {
+            let spells_plain = |arguments: &[String]| {
+                arguments.iter().all(|argument| {
+                    argument
+                        .chars()
+                        .all(|ch| ch.is_alphanumeric() || ch == '_' || ch.is_whitespace())
+                })
+            };
+            let is_literal = |text: &str| {
+                let text = text.trim();
+                matches!(text, "true" | "false")
+                    || (text.starts_with(|ch: char| ch.is_ascii_digit())
+                        && text.chars().all(|ch| ch.is_ascii_digit() || ch == '_'))
+            };
             tests
                 .iter()
                 .flat_map(|indexed| indexed.test.calls.iter().map(move |call| (indexed, call)))
@@ -5597,9 +5541,14 @@ fn guarded_boundary_unheld(
                         return None;
                     }
                     let code = crate::analysis::extract::mask_comments_and_strings(&call.text);
-                    call_arguments(owner_call_text(&code, owner_fn)?, &owner_fn.name)?
-                        .get(at)
-                        .cloned()
+                    let arguments =
+                        call_arguments(owner_call_text(&code, owner_fn)?, &owner_fn.name)?;
+                    if !spells_plain(&arguments) {
+                        return arguments.get(at).cloned();
+                    }
+                    let arguments =
+                        with_let_bound_values(indexed.test.body.as_str(), arguments, &is_literal);
+                    arguments.get(at).cloned()
                 })
                 .collect::<Vec<_>>()
         };

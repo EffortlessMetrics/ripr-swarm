@@ -78,6 +78,11 @@ suite('Passive stale status presentation (#5319)', () => {
         assert.ok((status.detail ?? '').includes('not an all-clear'), status.detail);
       }
     }
+    // The payload is only shallowly validated.
+    for (const components of [{}, [null]]) {
+      const status = statusForRunStatus('full', { outcomeKind: 'no_scope', components: components as never });
+      assert.strictEqual(status.kind, 'analysisNothingToCheck', JSON.stringify(components));
+    }
     assert.strictEqual(statusText('analysisNothingToCheck'), '$(dash) ripr: nothing to check');
     assert.strictEqual(statusBarColors('analysisNothingToCheck'), undefined);
     assert.strictEqual(canProjectFirstUsefulAction('analysisNothingToCheck'), false);
@@ -95,6 +100,17 @@ suite('Passive stale status presentation (#5319)', () => {
     assert.strictEqual(
       statusForRunStatus('full', { outcomeKind: 'no_scope', unavailableLanguages: [{ language: 'python' }] }).kind,
       'languageNotEnabled'
+    );
+    // A finished spot inventory can list gaps in a clean checkout, so "nothing
+    // to check" would contradict the Problems panel. A deferred one did not run.
+    const inventory = (state: string) => [{ component: 'seam_inventory', state }];
+    assert.notStrictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', components: inventory('complete') }).kind,
+      'analysisNothingToCheck'
+    );
+    assert.strictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', components: inventory('unavailable') }).kind,
+      'analysisNothingToCheck'
     );
   });
 
@@ -140,7 +156,7 @@ suite('Passive stale status presentation (#5319)', () => {
     // malformed place is ignored.
     for (const [runStatus, input] of [
       ['stale', {}],
-      ['limited_partial_scope', {}],
+      ['limited_incomplete_input', {}],
       ['full', { dirtyRoutedDocuments: ['src/prefix.rs'] }]
     ] as const) {
       assert.deepStrictEqual(
@@ -148,6 +164,17 @@ suite('Passive stale status presentation (#5319)', () => {
         statusForRunStatus(runStatus, input)
       );
     }
+    // A run that covered part of a large change names the first finding of
+    // that part, and keeps the step that covers more.
+    const retryRecovery = 'raise RIPR_PARTIAL_DIFF_LINE_BUDGET to at least 1028';
+    assert.strictEqual(
+      statusForRunStatus('limited_partial_scope', { retryRecovery, startHere }).nextStep,
+      `Look at src/prefix.rs:203 first, of the part ripr analyzed. ${retryRecovery}`
+    );
+    assert.strictEqual(
+      statusForRunStatus('limited_partial_scope', { retryRecovery, dirtyRoutedDocuments: ['src/prefix.rs'], startHere }).kind,
+      'stale'
+    );
     assert.deepStrictEqual(
       statusForRunStatus('full', { startHere: { file: ' ', line: 3 } }),
       statusForRunStatus('full', {})

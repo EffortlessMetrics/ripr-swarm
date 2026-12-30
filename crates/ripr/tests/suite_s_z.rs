@@ -82,6 +82,8 @@ mod tested_private_helper_reach_21668;
 mod text_exit_other_input_20831;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
+#[path = "tokio_select_versions_20595.rs"]
+mod tokio_select_versions_20595;
 #[path = "trait_owner_rival_receiver.rs"]
 mod trait_owner_rival_receiver;
 #[path = "troubleshooting_guide.rs"]
