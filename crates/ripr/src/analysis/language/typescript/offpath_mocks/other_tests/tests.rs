@@ -1,9 +1,10 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 
 use super::{
-    auto_import_module_path, manual_mock_keys, manual_mock_specifiers, page_middleware_names,
-    parse_auto_import_aliases, plugin_component_registrations, preset_index_in_workspace,
-    setup_files_from_bindings, strip_string_literal,
+    auto_import_module_path, manual_mock_keys, manual_mock_specifiers,
+    module_keys_for_workspace_files, page_middleware_names, parse_auto_import_aliases,
+    plugin_component_registrations, preset_index_in_workspace, setup_files_from_bindings,
+    strip_string_literal,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -160,6 +161,33 @@ fn parse_auto_import_aliases_indexes_local_binding_and_later_tuples() {
     );
     assert!(!aliases.contains_key("default"));
     assert!(!aliases.contains_key("bumped"));
+}
+
+#[test]
+fn module_keys_disambiguate_colliding_extensions() {
+    let files = vec![
+        PathBuf::from("src/help.ts"),
+        PathBuf::from("src/help.js"),
+        PathBuf::from("test/a.test.ts"),
+        PathBuf::from("test/a.test.js"),
+    ];
+    let keys = module_keys_for_workspace_files(&files);
+    assert_eq!(
+        keys.get(&files[0]).map(String::as_str),
+        Some("src/help::ts")
+    );
+    assert_eq!(
+        keys.get(&files[1]).map(String::as_str),
+        Some("src/help::js")
+    );
+    assert_eq!(
+        keys.get(&files[2]).map(String::as_str),
+        Some("test/a.test::ts")
+    );
+    assert_eq!(
+        keys.get(&files[3]).map(String::as_str),
+        Some("test/a.test::js")
+    );
 }
 
 #[test]
