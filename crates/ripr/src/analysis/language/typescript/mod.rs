@@ -379,6 +379,7 @@ mod typeof_kind_tests;
 mod unread_components;
 mod unused_default_guard;
 mod version_run;
+mod wait_for;
 mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
