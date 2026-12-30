@@ -2424,6 +2424,8 @@ fn related_test_relation_with(
             .is_some_and(|subcommand| mentions(&subcommand.group))
         && !super::decorator_guidance::model_validator_class(owner)
             .is_some_and(|class| mentions(class_top(class)))
+        // A request names the view's URL, not the view.
+        && !requests_django_view(test, owner)
     {
         debug_assert_eq!(
             related_test_relation_scan(test, owner),

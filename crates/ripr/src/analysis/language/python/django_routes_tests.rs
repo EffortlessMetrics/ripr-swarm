@@ -7,8 +7,8 @@ use super::*;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-const VIEWS: &str = "def price(request, n):\n    return n\n\n\ndef shop(request):\n    return 1\n\n\nclass Order(View):\n    def get(self, request, code):\n        return code\n\n    def post(self, request, code):\n        return code\n";
-const URLS: &str = "from django.urls import path\nfrom shop import views\n\nurlpatterns = [\n    path(\"\", views.shop, name=\"shop\"),\n    path(\"price/new/\", views.shop),\n    path(\"price/<int:n>/\", views.price, name=\"price\"),\n    path(\"order/<uuid:code>/\", views.Order.as_view(), name=\"order\"),\n]\n";
+const VIEWS: &str = "def price(request, n):\n    return n\n\n\ndef index(request):\n    return 1\n\n\nclass Order(View):\n    def get(self, request, code):\n        return code\n\n    def post(self, request, code):\n        return code\n";
+const URLS: &str = "from django.urls import path\nfrom shop import views\n\nurlpatterns = [\n    path(\"\", views.index, name=\"shop\"),\n    path(\"price/new/\", views.index),\n    path(\"price/<int:n>/\", views.price, name=\"price\"),\n    path(\"order/<uuid:code>/\", views.Order.as_view(), name=\"order\"),\n]\n";
 const ROOT: &str = "from django.urls import include, path\n\nurlpatterns = [path(\"shop/\", include(\"shop.urls\"))]\n";
 const SETTINGS: &str = "ROOT_URLCONF = \"proj.urls\"\n";
 
@@ -84,8 +84,8 @@ fn a_literal_path_leads_to_its_view() -> Result<(), String> {
     for (request, view) in [
         ("self.client.get(\"/shop/price/3/\")", "price"),
         ("self.client.get(path=\"/shop/price/3/?tax=1\")", "price"),
-        ("self.client.post(\"/shop/\", {\"n\": 1})", "shop"),
-        ("self.client.get(\"/shop/price/new/\")", "shop"),
+        ("self.client.post(\"/shop/\", {\"n\": 1})", "index"),
+        ("self.client.get(\"/shop/price/new/\")", "index"),
         (
             "self.client.get(\"/shop/order/2ad6b1f0-0000-4000-8000-000000000000/\")",
             "Order.get",
