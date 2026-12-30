@@ -2116,7 +2116,10 @@ fn targeted_test_outcome_discloses_both_sides_of_a_duplicated_id() -> Result<(),
     );
     let markdown = render_targeted_test_outcome_md(&report);
     assert!(
-        markdown.contains(&format!("{duplicate_id} (repeated on before and after)")),
+        markdown.contains(&format!(
+            "{} (repeated on before and after)",
+            crate::output::markdown::code_span(duplicate_id)
+        )),
         "{markdown}"
     );
     Ok(())
