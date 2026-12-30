@@ -1810,9 +1810,8 @@ Options:
                            or malformed policy fails the run. Every other
                            format (json-terse, badge and repo formats)
                            refuses the flag as a usage error. Without the
-                           flag, sarif,
-                           sarif-compact, badge-json, badge-shields and the
-                           badge-plus formats read [suppressions] path from
+                           flag, sarif, sarif-compact, every badge format and
+                           repo-exposure-summary-json read [suppressions] path from
                            ripr.toml (default .ripr/suppressions.toml); the
                            flag replaces that file for sarif.
   --output-dir DIR         With a named --diff file, write native badge.json,

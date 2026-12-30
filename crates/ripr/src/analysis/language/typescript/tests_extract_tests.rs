@@ -944,9 +944,6 @@ it("skip reason", { skip: "flaky" }, (t) => {
 test("fails", { fails: true }, () => {
     expect(isAdult(18)).toBe(true);
 });
-test("dynamic skip", { skip: process.env.CI }, () => {
-    expect(isAdult(18)).toBe(true);
-});
 test("spread options", { ...options }, () => {
     expect(isAdult(18)).toBe(true);
 });
@@ -984,6 +981,22 @@ describe("skipped suite", { skip: "flaky" }, () => {
     assert!(
         detect_partial_test_extraction(file, top_level_only, &[]).is_none(),
         "options-skipped registrations are not dropped registrations"
+    );
+    let dynamic = r#"
+test("dynamic skip", { skip: process.env.CI }, () => {
+    expect(isAdult(18)).toBe(true);
+});
+"#;
+    let dynamic_tests = extract_tests(file, dynamic);
+    assert_eq!(dynamic_tests.len(), 1, "{dynamic_tests:?}");
+    assert!(dynamic_tests[0].assertions.is_empty(), "{dynamic_tests:?}");
+    assert!(
+        dynamic_tests[0].conditional_registration.is_some(),
+        "{dynamic_tests:?}"
+    );
+    assert!(
+        detect_partial_test_extraction(file, dynamic, &dynamic_tests).is_none(),
+        "a conditional options skip stays indexed"
     );
     // A describe skipped through its options object discloses exactly what
     // `describe.skip` discloses for the same body.

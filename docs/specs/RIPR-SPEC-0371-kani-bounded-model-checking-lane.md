@@ -434,9 +434,10 @@ the failure classes above that can be induced at the real command boundary,
 both owning packages, persisted reports and the empty opt-out. An independent
 watchdog reexecutes the test in an owned session, uses file-backed captures and
 retains the primary's wait identity until all live session members are stopped.
-Its clock does not call the probe's deadline implementation. A controlled hung
-probe with an inherited-pipe descendant proves this watchdog fires before the
-probe deadline and confirms both descendant identities are no longer live.
+Its clock does not call the probe's deadline implementation. In the controlled
+hung-probe case it acts once the probe and its inherited-pipe descendant are
+both seen live, while the fixture holds the product's own stop request, and it
+confirms both descendant identities are no longer live.
 The existing isolated-session controls continue to cover normal completion,
 cleanup failures and unrelated-session preservation. These controls do not run
 Kani and make no non-Linux process-tree claim.
