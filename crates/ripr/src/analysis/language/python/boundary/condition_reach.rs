@@ -319,6 +319,11 @@ impl<'a> ConditionReach<'a> {
         self.path_blocker(&row).is_some()
     }
 
+    /// Whether no number gets past the conditions above the line.
+    pub(in crate::analysis::language::python) fn no_number_runs(&self) -> bool {
+        self.way_in().is_some_and(|(_, none)| none)
+    }
+
     /// The conditions an input must meet to run the changed line, as one
     /// condition, and whether no number meets them. None when the way in is
     /// more than plain comparisons of unrebound parameters with literals: an

@@ -1307,23 +1307,55 @@ fn boundary_evidence_from_test_calls(
     // behind a new inclusive guard (#22074). Both run the old code there.
     if let (Some(line), Some(source)) = (inserted_guard.or(wrapped_guard), owner_source)
         && !equality_gate
-        && let Some(verdict) = inserted_guard::evidence(
-            line,
-            wrapped_guard.is_some(),
-            source,
-            owner,
-            &inserted_guard::Calls {
-                rows: &entering_rows,
-                gaps,
-                setup_side: setup_side.as_deref(),
-                constants: &constants,
-                related: related_candidates,
-            },
-            observed_values.clone(),
-            &mut |row| record(&mut observed_calls, row),
-        )
     {
-        return Some(verdict.with_calls(observed_calls));
+        let mut read = |rows: &[&CallRow], calls: &mut ObservedCalls| {
+            inserted_guard::evidence(
+                line,
+                wrapped_guard.is_some(),
+                source,
+                owner,
+                &inserted_guard::Calls {
+                    rows,
+                    gaps,
+                    setup_side: setup_side.as_deref(),
+                    constants: &constants,
+                    related: related_candidates,
+                },
+                observed_values.clone(),
+                &mut |row| record(calls, row),
+            )
+        };
+        // When every call is kept off, the condition still names the input to
+        // add, unless the way to it already excludes every such input.
+        let kept_off = observed_rows
+            .first()
+            .and_then(|(row, unreached)| unreached.map(|why| (*row, why)))
+            .filter(|_| entering_rows.is_empty() && !gaps && setup_side.is_none());
+        if let Some((row, why)) = kept_off {
+            let all: Vec<&CallRow> = observed_rows.iter().map(|(row, _)| *row).collect();
+            if let Some(verdict) = read(&all, &mut ObservedCalls::default()) {
+                let mut evidence = verdict.with_calls(ObservedCalls::default());
+                evidence.activation = BoundaryActivation::Missing;
+                evidence.reason = format!(
+                    "The related test call `{}` at line {} does not reach the added condition `{condition}`: {}",
+                    row.text.trim(),
+                    row.line,
+                    why.describe(&owner.name)
+                );
+                let shut = condition_reach::ConditionReach::read(
+                    owner,
+                    source,
+                    line + 1,
+                    &constants,
+                    related_candidates,
+                )
+                .is_some_and(|reach| reach.no_number_runs());
+                evidence.discriminator = evidence.discriminator.filter(|_| !shut);
+                return Some(evidence);
+            }
+        } else if let Some(verdict) = read(&entering_rows, &mut observed_calls) {
+            return Some(verdict.with_calls(observed_calls));
+        }
     }
     let mut same_result = false;
     let mut kept_off = None;
