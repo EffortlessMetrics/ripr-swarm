@@ -218,9 +218,11 @@ fn low(test: &str, others: &[(&str, &str)]) -> Result<ExposureClass, String> {
     class_of(FIRST, ("0", "1"), "first_is_low", test, others)
 }
 
+/// Two helpers and a loop: no rule but this one reads such a test.
+const TWO: &str = "def run(xs):\n    return first_is_low(xs)\n\n\ndef check(xs, want=False):\n    got = run(xs)\n    assert got == want\n\n\ndef test_low():\n    for xs in ([5], [0]):\n        check(xs)\n";
+
 #[test]
 fn a_check_inside_the_tests_own_helper_is_followed() -> Check {
-    let two = "def run(xs):\n    return first_is_low(xs)\n\n\ndef check(xs, want=False):\n    got = run(xs)\n    assert got == want\n\n\ndef test_low():\n    for xs in ([5], [0]):\n        check(xs)\n";
     for (test, wanted) in [
         (format!("{CHECK}\n\n{CHECKED}"), true),
         (
@@ -231,7 +233,7 @@ fn a_check_inside_the_tests_own_helper_is_followed() -> Check {
             format!("{CHECK}\n\n{}", CHECKED.replace("False", "want=False")),
             true,
         ),
-        (two.to_string(), true),
+        (TWO.to_string(), true),
         (
             format!(
                 "{CHECK}\n\n@pytest.mark.parametrize(\"xs, want\", [([7], False), ([0], False)])\ndef test_low(xs, want):\n    print(xs)\n    check(*(xs, want))\n"
@@ -304,8 +306,13 @@ fn a_helper_that_may_run_as_something_else_is_not_followed() -> Check {
             "app/swap.py",
             "import sys\nimport app.other\n\nsys.modules[\"app.ages\"] = app.other\n",
         ),
+        // Another production file writes into the module.
+        (
+            "app/patch.py",
+            "from app import ages\n\ntype.__setattr__(ages, \"first_is_low\", print)\n",
+        ),
     ] {
-        let class = low(&format!("{CHECK}\n\n{CHECKED}"), &[other])?;
+        let class = low(TWO, &[other])?;
         if class == ExposureClass::Exposed {
             return Err(format!("credited beside {}", other.0));
         }

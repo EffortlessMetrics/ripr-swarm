@@ -2613,6 +2613,7 @@ impl PythonAdapter {
                     &workspace_read.sources,
                     &import_roots,
                 )
+                && !import_identity::another_module_writes(&changed.path, &workspace_read.sources)
             {
                 answered_modules.insert(changed.path.clone());
             }

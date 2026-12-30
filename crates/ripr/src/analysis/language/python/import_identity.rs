@@ -200,12 +200,7 @@ pub(super) fn another_module_answers(
             })
         })
     });
-    let name = if file.file_name().is_some_and(|name| name == "__init__.py") {
-        file.parent().and_then(Path::file_name)
-    } else {
-        file.file_stem()
-    };
-    let Some(name) = name.and_then(|name| name.to_str()) else {
+    let Some(name) = module_name(file) else {
         return true;
     };
     on_disk
@@ -215,6 +210,49 @@ pub(super) fn another_module_answers(
                 && mentions_identifier(source, "modules")
                 && mentions_identifier(source, name)
         })
+}
+
+/// The last part of `file`'s dotted module name.
+fn module_name(file: &Path) -> Option<&str> {
+    if file.file_name()? == "__init__.py" {
+        file.parent()?.file_name()?.to_str()
+    } else {
+        file.file_stem()?.to_str()
+    }
+}
+
+/// Words that write an attribute or a namespace of another module's objects.
+const OUTSIDE_WRITERS: [&str; 9] = [
+    "setattr",
+    "delattr",
+    "__setattr__",
+    "__delattr__",
+    "__globals__",
+    "f_globals",
+    "__dict__",
+    "vars",
+    "exec",
+];
+
+/// Whether a production file that spells the module's name can write into the
+/// module or its classes without an assignment that names the attribute
+/// (`type.__setattr__(Ledger, "_pad", fake)`,
+/// `render.__globals__["_pad"] = fake`). Test files and `conftest.py` are left
+/// to the caller, which reads the ones over its test.
+pub(super) fn another_module_writes(file: &Path, sources: &HashMap<PathBuf, String>) -> bool {
+    let Some(name) = module_name(file) else {
+        return true;
+    };
+    sources.iter().any(|(path, source)| {
+        path != file
+            && !super::is_test_file(path)
+            && path.file_name().is_none_or(|own| own != "conftest.py")
+            && source.contains(name)
+            && OUTSIDE_WRITERS
+                .iter()
+                .any(|word| mentions_identifier(source, word))
+            && mentions_identifier(source, name)
+    })
 }
 
 /// A source, package or compiled module on any admitted import root can replace
