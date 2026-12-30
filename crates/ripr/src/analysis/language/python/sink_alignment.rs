@@ -1169,13 +1169,13 @@ pub(super) struct AlignmentSite<'a> {
     /// carries them (#19495 item 2); empty otherwise. A bound-receiver
     /// assertion observes the store only when it reads one of them.
     pub(super) self_returned_fields: &'a [String],
+    /// The owner's file, where the caller has it.
+    pub(super) owner_source: Option<&'a str>,
     /// The result fields a changed constructor argument leaves alone (#21283).
     pub(super) fields_apart: Option<&'a FieldsApart>,
     /// The changed line stores a value that the owner's result cannot carry
     /// and no test reads another way (#17962, [`super::result_unread_store`]).
     pub(super) unread_store: bool,
-    /// The owner's file, where the caller has it.
-    pub(super) owner_source: Option<&'a str>,
 }
 
 /// Changed-line text and the membership checks that pin its message.
@@ -1630,9 +1630,9 @@ pub(super) fn sink_alignment_and_rows(
         feeds_return,
         unreturned_field_store,
         self_returned_fields,
+        owner_source,
         fields_apart,
         unread_store,
-        owner_source,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
