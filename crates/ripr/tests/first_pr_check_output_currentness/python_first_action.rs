@@ -1172,6 +1172,10 @@ fn mixed_action_requires_complete_receipt_and_declared_root()
         .ok_or("missing receipt")?
         .keys()
     {
+        // Stamped on new guidance (#21666) but not required for `is_completed_receipt`.
+        if required == "analyzer_version" {
+            continue;
+        }
         let mut doc = original.clone();
         doc["run_receipt"]
             .as_object_mut()
