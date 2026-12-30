@@ -6,7 +6,7 @@ mod diff;
 mod expectations;
 mod family;
 mod function_header;
-mod function_tail;
+pub(super) mod function_tail;
 mod identifier_rename;
 mod ids;
 mod lexical;
@@ -45,7 +45,6 @@ pub(crate) use diff::resolve_probe_source_currentness;
 pub(crate) use diff::same_connectives;
 pub(crate) use expectations::{expected_sinks, required_oracles};
 pub(crate) use function_tail::realigned as realign_function_ends;
-pub(crate) use function_tail::realigned_in_tree as realign_function_ends_in_tree;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use ids::normalize_expression;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]

@@ -197,7 +197,6 @@ pub(crate) use language::{
 };
 #[cfg(feature = "lang-typescript")]
 pub(crate) use probes::normalize_expression;
-pub(crate) use probes::realign_function_ends_in_tree;
 pub(crate) use probes::{before_is_whole_line_over_condition, old_condition_of_whole_line};
 pub(crate) use probes::{
     fingerprint_probe_id, legacy_whole_line_diff_probe_id, normalize_rust_expression, sanitize_path,
@@ -215,6 +214,7 @@ pub(crate) fn retention_fixture_finding(
 ) -> crate::domain::Finding {
     classifier::tests::retention_finding(docs, demoted_call, demoted_asserts)
 }
+pub(crate) use probes::function_tail::realigned_in_tree as realign_function_ends_in_tree;
 pub(crate) use rust_index::SecondaryPassGuard;
 pub use seam_cache::cache_layer_names;
 pub(crate) use seam_classification::ClassifiedSeam;
