@@ -54,6 +54,8 @@ mod literal_only_assertion_credit;
 mod literal_range_loop;
 #[path = "literal_row_honesty.rs"]
 mod literal_row_honesty;
+#[path = "local_held_by_arm_21775.rs"]
+mod local_held_by_arm_21775;
 #[path = "local_macro_assertion_expansion.rs"]
 mod local_macro_assertion_expansion;
 #[path = "local_macro_assertion_limit.rs"]
