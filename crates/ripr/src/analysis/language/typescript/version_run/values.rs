@@ -28,6 +28,9 @@ pub(super) enum Value<'a> {
     Arr(Rc<Vec<Value<'a>>>),
     Obj(Rc<Vec<(String, Value<'a>)>>),
     Func(Rc<Func<'a>>),
+    /// An `async` function or a generator: the reader never runs it, but an
+    /// object may hold one beside the function a test calls.
+    Closed,
 }
 
 /// The longest string the reader builds.
@@ -99,7 +102,7 @@ impl<'a> Value<'a> {
             Value::Bool(_) => "boolean",
             Value::Num(_) => "number",
             Value::Str(_) => "string",
-            Value::Func(_) => "function",
+            Value::Func(_) | Value::Closed => "function",
             _ => "object",
         }
     }
@@ -223,7 +226,7 @@ impl<'a> Value<'a> {
     /// functions different, which proves no difference.
     pub(super) fn holds_function(&self) -> bool {
         match self {
-            Value::Func(_) => true,
+            Value::Func(_) | Value::Closed => true,
             Value::Arr(items) => items.iter().any(Value::holds_function),
             Value::Obj(members) => members.iter().any(|(_, member)| member.holds_function()),
             _ => false,

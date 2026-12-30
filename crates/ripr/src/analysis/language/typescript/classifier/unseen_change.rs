@@ -69,7 +69,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     let root = workspace_root?;
     if !matches!(
         owner.owner_kind,
-        OwnerKind::Function | OwnerKind::ArrowFunction
+        OwnerKind::Function | OwnerKind::ArrowFunction | OwnerKind::ModuleFunction
     ) {
         return None;
     }
@@ -196,7 +196,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     };
     Some(format!(
         "Every related assertion calls `{}` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.{example}",
-        owner.name
+        unseen.called.as_deref().unwrap_or(&owner.name)
     ))
 }
 
