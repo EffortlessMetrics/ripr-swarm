@@ -563,7 +563,7 @@ fn enumerate_calls(
                         // A loop over a table is spelled `.. of ..`.
                         let masked = file
                             .contains(" of ")
-                            .then(|| ts_mask_literals_and_comments(&file));
+                            .then(|| super::classifier::ts_mask_keeping_byte_offsets(&file));
                         (file, masked)
                     })
             })

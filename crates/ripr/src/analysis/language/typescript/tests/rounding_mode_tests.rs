@@ -359,6 +359,12 @@ fn loop_rows_resolve_only_a_single_untouched_literal_table() {
         rows.as_ref().map(|r| r.expand(&["a".to_string()])),
         Some(vec![vec!["1".to_string()], vec!["2.5".to_string()]])
     );
+    // Text outside ASCII in front of the loop does not move it (#21281).
+    let wide = format!("const title = \"日本\";\n{table}");
+    assert_eq!(
+        ts_enclosing_loop_rows(&file("for (const [a, b] of rows)", &wide), body),
+        rows
+    );
     for (header, table) in [
         ("for (const [a, b] of rows)", "let rows = [[1, 100]];"),
         ("for (const [a, b] of other)", table),
