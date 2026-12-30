@@ -19,7 +19,7 @@ use super::{
 };
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
-    Load, Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen,
+    BeforeEdit, Load, Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen,
     results_differ, versions_that_return,
 };
 use std::{collections::HashMap, ops::Range};
@@ -54,7 +54,7 @@ pub(super) struct ReplacedLine<'a> {
     pub(super) old_text: Option<&'a str>,
     /// The call `old_text` leaves out, when that text is not the old line.
     pub(super) left_out: Option<(&'a str, &'a str)>,
-    /// The whole file before the edit, where its tested values count too.
+    /// The whole file before the edit, where the tested values count too.
     pub(super) before_edit: Option<&'a str>,
 }
 
@@ -159,7 +159,15 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         root,
         changed_paths,
     )?;
-    versions.before_edit = line.before_edit.map(str::to_string);
+    versions.before_edit = line.before_edit.and_then(|source| {
+        Some(BeforeEdit {
+            source: source.to_string(),
+            line: match line.old_text {
+                Some(old) => Some(sole_line(source, old)?),
+                None => None,
+            },
+        })
+    });
     let mut files: Vec<ObservingFile> = Vec::new();
     let mut mentions: Vec<OwnerMentions<'_>> = Vec::new();
     for candidate in candidates {
@@ -596,6 +604,20 @@ fn analyzed_test_source(root: &Path, file: &Path) -> Option<String> {
         super::super::helper_inline::inlined_source_without_helpers(&parsed.program.body, text)
     });
     Some(inlined.ok().flatten().unwrap_or(source))
+}
+
+/// The byte range of the one line of `source` that reads `text`.
+fn sole_line(source: &str, text: &str) -> Option<Range<u32>> {
+    let mut at = 0;
+    let mut found = None;
+    for line in source.split_inclusive('\n') {
+        if line.trim() == text.trim() && found.replace(at..at + line.len()).is_some() {
+            return None;
+        }
+        at += line.len();
+    }
+    let found = found?;
+    Some(u32::try_from(found.start).ok()?..u32::try_from(found.end).ok()?)
 }
 
 /// The owner's file with the changed line, and with the old line in its

@@ -4997,7 +4997,10 @@ its credit. The fixtures are `typescript_returned_helper_not_needed` and
 **An added line of an edit that also takes lines out (#21242).** The owner
 without that line is then a version nobody ran, so the finding also needs the
 real old file: it reads `weakly_exposed` only when every related assertion gives
-the same result there too. Without a readable old file the credit stays.
+the same result there too. Without a readable old file the credit stays. A
+replaced line of such an edit keeps the credit too when the tested results
+differ from the real old file and no tested call ran the old line there: the
+edit itself led the test to that line.
 
 When the changed line is a whole statement that no tested call runs, the finding
 needs no separating input.
