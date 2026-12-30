@@ -3793,7 +3793,7 @@ pub(crate) fn changed_return_runs_unconditionally(
     clippy::too_many_arguments,
     reason = "structurally distinct finding inputs; bundling them would allocate"
 )]
-pub(crate) fn ts_returned_expression_unexercised(
+fn ts_returned_expression_unexercised(
     line: usize,
     line_text: &str,
     old_line_text: Option<&str>,
@@ -3804,6 +3804,7 @@ pub(crate) fn ts_returned_expression_unexercised(
     workspace_root: Option<&Path>,
     other_credit_present: bool,
     single_line_replacement: bool,
+    unrelated: &unseen_change::Unrelated<'_>,
 ) -> bool {
     if other_credit_present {
         return false;
@@ -3939,6 +3940,11 @@ pub(crate) fn ts_returned_expression_unexercised(
             // nor makes it undecidable. A test that can fail some other way
             // (an assertion count, a `throw`) may rely on it and keeps it.
             if always_passes(candidate.test, assertion, observed) {
+                continue;
+            }
+            // #22766: an assertion that cannot see the owner decides nothing.
+            if state_operands.is_none() && unrelated.passes_over(candidate.test, assertion, &names)
+            {
                 continue;
             }
             // A partial read may hide another call that returns -0.
@@ -14184,6 +14190,7 @@ fn classify_resolved_owner_once(
         )
     })
     .flatten();
+    let unrelated = unseen_change::Unrelated::new(owner, sources, alias_map);
     let returned_expression_unexercised = strong_oracle_present
         && !shape_has_its_own_rule
         && ts_returned_expression_unexercised(
@@ -14197,17 +14204,20 @@ fn classify_resolved_owner_once(
             workspace_root,
             !pin_facts.is_empty() || lookup_change.is_some(),
             context.single_line_replacement,
+            &unrelated,
         )
         // #22003: another test may notice the edit in a way ripr did not
         // judge. Beside a tested caller the reading is unknown (#21048), and
         // this rule has to speak first for that one to be asked.
-        && !(context.tested_callers.is_empty() && !context.cross_module_fan_in_limited)
+        && !(unrelated.passed_over_any()
+            || context.tested_callers.is_empty() && !context.cross_module_fan_in_limited)
             .then_some(sources)
             .flatten()
             .is_some_and(|sources| {
             unseen_change::ts_another_use_may_notice(
                 owner,
                 related_candidates,
+                &unrelated,
                 sources,
                 alias_map,
             )

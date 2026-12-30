@@ -17,6 +17,7 @@ use super::{
 
 mod callers;
 pub(in super::super) use callers::CallerText;
+pub(super) use callers::{Given, HandedOn};
 
 /// Calls that take the owner as a title and run nothing with it.
 const TITLE_CALLS: [&str; 3] = ["describe", "suite", "context"];

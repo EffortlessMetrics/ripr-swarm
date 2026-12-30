@@ -27,13 +27,13 @@ const MOST_READS: usize = 8192;
 const MOST_BYTES_GONE_OVER: usize = 32 * 1024 * 1024;
 
 /// What a text can use of the files that hand the owner on.
-pub(super) enum Given {
+pub(in super::super) enum Given {
     Names(BTreeSet<String>),
     /// It loads a file that uses the owner in a way this reader cannot name.
     Unread,
 }
 
-pub(super) struct HandedOn<'a> {
+pub(in super::super) struct HandedOn<'a> {
     files: Vec<HandedFile>,
     by_stem: HashMap<String, Vec<usize>>,
     places: HashSet<String>,
@@ -310,7 +310,7 @@ fn read_load(stems: BTreeSet<String>, head: Option<&str>) -> Load {
 
 impl<'a> HandedOn<'a> {
     /// `None` when the callers are too many to follow.
-    pub(super) fn read(
+    pub(in super::super) fn read(
         owner: &TypeScriptOwner,
         sources: &HashMap<PathBuf, String>,
         alias_map: Option<&'a TsAliasMap>,
@@ -495,7 +495,7 @@ impl<'a> HandedOn<'a> {
     }
 
     /// Every name in `text` that a file it loads gives it.
-    pub(super) fn given_to(&self, path: &Path, text: &str) -> Given {
+    pub(in super::super) fn given_to(&self, path: &Path, text: &str) -> Given {
         let text = Text::new(path, text, &self.packages, &self.places);
         let loaded: BTreeSet<usize> = text
             .known
