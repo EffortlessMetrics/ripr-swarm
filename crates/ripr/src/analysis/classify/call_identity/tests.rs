@@ -3971,3 +3971,65 @@ fn the_spelled_call_guard_reads_a_test_file_once() {
         "the second call must reuse the first reading"
     );
 }
+
+/// #8629: a pair whose test file defines no free function with the owner's
+/// name is answered before a memo key is built, and every pair gets the
+/// answer the full reading gives.
+#[test]
+fn a_test_file_without_a_rival_is_answered_before_the_key_is_built() {
+    let prod =
+        "pub fn score() -> i32 { 1 }\npub fn r#total() -> i32 { 2 }\npub fn plain() -> i32 { 3 }\n";
+    // `score`: a rival in a module, called through it. `total`: a rival at
+    // the file root under a raw name. `plain`: no rival; a method and an
+    // associated function of that name are not free functions.
+    let rivals = "mod local { pub fn score() -> i32 { 0 } }\nfn total() -> i32 { 0 }\nstruct S;\nimpl S { fn plain(&self) -> i32 { 0 } }\ntrait T { fn plain(); }\n\n#[test]\nfn through_module() { assert_eq!(local::score(), 0); }\n\n#[test]\nfn bare_total() { assert_eq!(total(), 0); }\n\n#[test]\nfn calls_plain() { assert_eq!(modules::plain(), 3); }\n";
+    let none =
+        "#[test]\nfn far() { assert_eq!(modules::score(), 1); assert_eq!(modules::total(), 2); }\n";
+    let index = index(&[
+        ("src/lib.rs", prod),
+        ("tests/rivals.rs", rivals),
+        ("tests/none.rs", none),
+    ]);
+    let owners: Vec<&FunctionSummary> = index
+        .functions()
+        .iter()
+        .filter(|function| function.file == Path::new("src/lib.rs"))
+        .collect();
+    assert_eq!(owners.len(), 3);
+    let tests: Vec<&TestSummary> = index.tests().iter().collect();
+    assert_eq!(tests.len(), 4);
+    let mut withheld = Vec::new();
+    let mut keyed = Vec::new();
+    for owner in &owners {
+        for test in &tests {
+            let before = local_rival_keyed_asks();
+            let answer = test_calls_only_through_local_rival_module(&index, owner, test);
+            assert_eq!(
+                answer,
+                local_rival_module_reading(&index, owner, test),
+                "{} / {}",
+                owner.name,
+                test.name
+            );
+            if local_rival_keyed_asks() > before {
+                keyed.push((owner.name.as_str(), test.name.as_str()));
+            }
+            if answer {
+                withheld.push((owner.name.as_str(), test.name.as_str()));
+            }
+        }
+    }
+    assert_eq!(
+        withheld,
+        [("score", "through_module"), ("r#total", "bare_total")]
+    );
+    // Only the file that defines a rival of that owner builds keys: three
+    // tests for `score`, three for `total`, none for `plain` or `none.rs`.
+    assert_eq!(keyed.len(), 6, "{keyed:?}");
+    assert!(
+        keyed
+            .iter()
+            .all(|(owner, test)| *owner != "plain" && *test != "far"),
+        "{keyed:?}"
+    );
+}
