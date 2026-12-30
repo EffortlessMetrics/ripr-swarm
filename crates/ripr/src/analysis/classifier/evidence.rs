@@ -2625,6 +2625,19 @@ impl ClassifiedProbeEvidence {
                 || returned_value_pinned(test, assertion)
                 || range_input_may_pin(test, assertion) && inline_arm_reached_pin(test, assertion)
         };
+        let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
+            [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|pin| {
+                    pin.agreeing_tuple_rule6_withholds_token(
+                        test,
+                        assertion,
+                        context.index,
+                        pin_syntax,
+                    )
+                })
+        };
         let returned_value_missed = |test: &TestSummary, assertion: &OracleFact| {
             context
                 .owner_fn
@@ -2647,18 +2660,7 @@ impl ClassifiedProbeEvidence {
                 })
         };
         let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
-            returned_value_missed(test, assertion)
-                || [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .any(|pin| {
-                        pin.agreeing_tuple_rule6_withholds_token(
-                            test,
-                            assertion,
-                            context.index,
-                            pin_syntax,
-                        )
-                    })
+            returned_value_missed(test, assertion) || agreeing_tuple_token_withhold(test, assertion)
         };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the
