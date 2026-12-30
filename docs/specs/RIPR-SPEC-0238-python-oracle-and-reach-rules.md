@@ -2943,8 +2943,44 @@ mutant calibrates the rule; ripr reports only the static shape.
     implementation of that hook and keeps every collector returned, so it can
     add items for another file type and cannot stop a test module from being
     collected. A decorated one (a hook wrapper may replace the combined
-    result), an assigned one or one held by a class still withholds credit. The detailed report directs the
-    reader to check collection with `python -m pytest --collect-only -q`.
+    result), an assigned one or one held by a class still withholds credit. An `addopts` `-m` or `-k`
+    expression is evaluated against the marks the test file states (on the
+    function, its classes, their same-file base classes and `pytestmark`)
+    and the names pytest matches keywords against (including attributes
+    assigned onto the test function); a test it rejects is controlled by
+    `pytest.collection(-m)` or `pytest.collection(-k)`. A decorator, a base
+    class from another project file, a computed `pytestmark` element or a
+    parametrize row that is not a plain literal is followed through the
+    project's own files, and only a sign of the name found there leaves the
+    answer unevaluated; a library's decorator or base class
+    (`unittest.skipIf`, `IsolatedAsyncioTestCase`) counts as carrying none.
+    An answer that depends on a mark a conftest adds, or on an expression
+    longer than 256 tokens, is unevaluated, and so is a test inherited from
+    another module (#17852), whose marks two files state. A later `pytestmark` assignment
+    replaces an earlier one. A chain
+    conftest's `pytest_collection_modifyitems` hook that can skip, xfail
+    or remove items, or adds a mark other than a literal ordinary
+    `pytest.mark.<name>` (a hoisted `OFF = pytest.mark.skip(..)`, a
+    `getattr(pytest.mark, ..)`), controls the tests it singles out, or
+    every test below it. It singles out tests only when every action on an
+    item stands in the body of an `if` that compares `item.name`, `nodeid`,
+    `originalname` or `keywords` with string literals by `==` or `in`, or
+    looks a mark up by a literal name (an `or` of those, or an `and` with
+    one), or after an `if` on the opposite whose body is `continue`. A
+    condition on the run (`config.getoption`, `os.environ.get`), around the
+    loop or inside it, can only leave actions out and changes nothing here.
+    The collected list may be replaced by a comprehension or a local list
+    that keeps every other item (the keep and drop split of the pytest
+    documentation). An action on the opposite items, an item method such as
+    `startswith`, any other write to the collected list, a second unguarded
+    action or a redefined hook
+    affects every test (#18887 review); a hook that only reorders or adds ordinary marks
+    changes nothing unless a `-m` expression reads the added mark, a hook
+    whose one statement removes the items of a file or keyword (#18521)
+    withholds only those, and a
+    conftest that names the hook only in a comment has no hook (#17966). The
+    detailed report directs the reader to check collection with
+    `python -m pytest --collect-only -q`.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
     class in `test*.py` or a package's `__init__.py`, unless every base of
