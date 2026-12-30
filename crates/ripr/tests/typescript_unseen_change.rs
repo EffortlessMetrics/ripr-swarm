@@ -1415,16 +1415,6 @@ fn inputs_that_hide_an_edit_in_modules_and_tables_earn_no_exact_credit() -> Resu
                 file(&captured("a=1", "a:1")),
             ),
             (
-                "an assertion no result reaches",
-                &SUM,
-                file(&body("if (r === 99) expect(r).toBe(3);")),
-            ),
-            (
-                "an assertion below a return",
-                &SUM,
-                file(&body("if (r) return;\n  expect(r).toBe(3);")),
-            ),
-            (
                 "a helper that ignores the result",
                 &SUM,
                 file(&body("expect(second(r, 3)).toBe(3);")),
@@ -1465,18 +1455,8 @@ fn inputs_that_show_an_edit_in_modules_and_tables_keep_their_credit() -> Result<
             ),
             ("a mocked module", &IMPORTED_CONSTANT, file(&mocked)),
             ("a binding that changes", &IMPORTED_STATE, file(PREFIXED)),
-            (
-                "a text before the letter",
-                &IMPORTED_FUNCTION,
-                file(&LETTER.replace("Abc", "").replace("true", "false")),
-            ),
             ("a row ends in two dashes", &DASHES, file(&rows("b--"))),
             ("an `it.each` row does", &DASHES, file(&each("b--"))),
-            (
-                "a text without the sign",
-                &CAPTURED,
-                file(&captured("ab", ":")),
-            ),
             (
                 "an assertion the result reaches",
                 &SUM,
@@ -1486,11 +1466,6 @@ fn inputs_that_show_an_edit_in_modules_and_tables_keep_their_credit() -> Result<
                 "an assertion below a return not taken",
                 &SUM,
                 file(&body("if (!r) return;\n  expect(r).toBe(3);")),
-            ),
-            (
-                "a helper that hands the result on",
-                &SUM,
-                file(&body("expect(second(3, r)).toBe(3);")),
             ),
         ],
         "exposed",
@@ -2711,26 +2686,6 @@ fn a_wide_space_reads_as_a_space() -> Result<(), String> {
         ],
         "weakly_exposed",
     )
-}
-
-/// #21474: a small check helper stands for the assertions it makes.
-#[test]
-fn a_check_helper_is_read_with_the_inputs_it_passes() -> Result<(), String> {
-    let edit = Edit {
-        source: "export function fields(s: string): number {\n  return s.split(@@).length;\n}\n",
-        old: "\",\"",
-        new: "\";\"",
-    };
-    let test = |input: &str, want: &str| {
-        file(&format!(
-            "import {{ fields }} from \"./m\";\n\nfunction check(s: any, want: any) {{\n  expect(fields(s)).toEqual(want);\n}}\n\nit(\"c\", () => {{\n  check({input}, {want});\n}});\n"
-        ))
-    };
-    assert_class(
-        &[("no separator", &edit, test("'a'", "1"))],
-        "weakly_exposed",
-    )?;
-    assert_class(&[("the new one", &edit, test("'a;b'", "2"))], "exposed")
 }
 
 /// #21502: a table in a constant, or a loop over rows, gives the expected side

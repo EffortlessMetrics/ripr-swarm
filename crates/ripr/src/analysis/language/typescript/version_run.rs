@@ -50,6 +50,9 @@ pub(super) struct OwnerVersions {
     pub(super) class: Option<String>,
     pub(super) old_source: String,
     pub(super) new_source: String,
+    /// The file before the whole edit, when the edit changed more than this
+    /// line and the tested values have to be the same there too.
+    pub(super) before_edit: Option<String>,
     /// The byte range of the changed line in each source.
     pub(super) old_line: Range<u32>,
     pub(super) new_line: Range<u32>,
@@ -182,6 +185,39 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             allocator,
         )?;
         let (mut old, mut new) = (old, new);
+        if let Some(source) = &owner.before_edit {
+            // Its lines are not matched up: any line of the owner will do.
+            let whole = 0..u32::try_from(source.len()).ok()?;
+            let mut before = Version::read(
+                path,
+                source,
+                (owner.class.as_deref(), &owner.name),
+                &whole,
+                &owner.load,
+                allocator,
+            )?;
+            let named = owner.class.as_ref().unwrap_or(&owner.name);
+            for file in &files {
+                let test = test_scope::TestFile::read(file, named, allocator)?;
+                test.link(&mut before, &owner.load, allocator)?;
+                test.link(&mut new, &owner.load, allocator)?;
+                for observed in &file.observed {
+                    let then = test.values(observed, &mut before, allocator)?;
+                    let now = test.values(observed, &mut new, allocator)?;
+                    if !observed.agree(&then, &now) {
+                        return None;
+                    }
+                }
+            }
+            new = Version::read(
+                path,
+                &owner.new_source,
+                (owner.class.as_deref(), &owner.name),
+                &owner.new_line,
+                &owner.load,
+                allocator,
+            )?;
+        }
         for file in &files {
             let named = owner.class.as_ref().unwrap_or(&owner.name);
             let test = test_scope::TestFile::read(file, named, allocator)?;

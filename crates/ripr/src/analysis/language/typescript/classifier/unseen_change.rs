@@ -57,6 +57,8 @@ pub(super) struct ReplacedLine<'a> {
     pub(super) old_text: Option<&'a str>,
     /// The call `old_text` leaves out, when that text is not the old line.
     pub(super) left_out: Option<(&'a str, &'a str)>,
+    /// The whole file before the edit, where its tested values count too.
+    pub(super) before_edit: Option<&'a str>,
 }
 
 /// Whether the old line could stand in the new owner: every name it reads is
@@ -162,7 +164,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         _ => return None,
     }
     let run_name = run_name(owner);
-    let versions = owner_versions(
+    let mut versions = owner_versions(
         line.number,
         line.text,
         line.old_text.unwrap_or_default(),
@@ -170,6 +172,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         root,
         changed_paths,
     )?;
+    versions.before_edit = line.before_edit.map(str::to_string);
     let mut files: Vec<ObservingFile> = Vec::new();
     let mut mentions: Vec<OwnerMentions<'_>> = Vec::new();
     for candidate in candidates {
@@ -661,6 +664,7 @@ fn owner_versions(
         new_line: span(current.len())?,
         old_source,
         new_source,
+        before_edit: None,
         load: imported_file(root.to_path_buf(), &owner.file, changed_paths),
     })
 }

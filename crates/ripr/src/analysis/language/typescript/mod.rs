@@ -2343,6 +2343,7 @@ impl TypeScriptAdapter {
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
+                            context.edit_removes_lines = !changed.removed_lines.is_empty();
                             context.versions.clone_from(&versions);
                             context.changes = changes.clone();
                             context.single_owner_replacement = replacements_only
