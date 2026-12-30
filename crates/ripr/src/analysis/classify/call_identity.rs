@@ -6104,6 +6104,44 @@ fn read_member_reexports(
     Some(found)
 }
 
+/// The names under which the crate of `test_file` imports a second workspace
+/// library whose root holds one plain `pub use owner_crate::..::name;`, so
+/// `use facade::name;` in the test names the owner crate's type (#22730). Two
+/// types of the name in the workspace give no answer: a longer path through
+/// that library could name the other one.
+pub(super) fn libraries_handing_on_type(
+    index: &RustIndex,
+    owner_root: &Path,
+    test_file: &Path,
+    name: &str,
+) -> Vec<String> {
+    if super::owner_pin::workspace_type_name_count(name, index) != 1 {
+        return Vec::new();
+    }
+    let hands_on = |library: &PathBuf| {
+        let Some(root) = index.files().get(library) else {
+            return false;
+        };
+        let source = &root.data().source;
+        library != owner_root
+            && source.contains(name)
+            && index
+                .member_crates
+                .library_dependency_name(library, owner_root)
+                .and_then(|owner_as| root_reexports(source, &owner_as, name))
+                .is_some_and(|exports| exports.item_module.is_some())
+            && super::owner_pin::library_hands_on_one(index, library, name)
+    };
+    index
+        .member_crates
+        .library_root_files()
+        .unwrap_or_default()
+        .iter()
+        .filter(|library| hands_on(library))
+        .flat_map(|library| index.member_crates.import_names(test_file, library))
+        .collect()
+}
+
 /// What one library root re-exports of the crate it names `owner_as`.
 struct RootReexports {
     /// Names the root binds to the crate itself: `pub use owner_as;` or

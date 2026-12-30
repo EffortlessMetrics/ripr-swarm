@@ -16921,6 +16921,27 @@ pub(super) fn library_may_export_other(index: &RustIndex, owner_root: &Path, nam
         })
 }
 
+/// Whether only one `pub use` in the library whose crate root is `root` may
+/// hand on an outside item named `name`, and no `const`, `static` or unread
+/// code there exports one (#22730). Imports of the library's own modules do
+/// not count.
+pub(super) fn library_hands_on_one(index: &RustIndex, root: &Path, name: &str) -> bool {
+    let summary = index
+        .member_crates
+        .library_export_summary(root, || library_export_summary(index, root));
+    !summary.always_exports
+        && !library_declares_value_named(&summary, name)
+        && summary
+            .public_uses
+            .iter()
+            .filter(|statement| {
+                (contains_as_whole_word(statement, name) || statement.contains('*'))
+                    && !reexports_library_module(statement, &summary.modules)
+            })
+            .count()
+            == 1
+}
+
 /// The part of [`library_may_export_other`] that does not depend on the item
 /// name; see [`LibraryExportSummary`].
 fn library_export_summary(index: &RustIndex, owner_root: &Path) -> LibraryExportSummary {
