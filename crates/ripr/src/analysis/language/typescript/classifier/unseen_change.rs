@@ -373,12 +373,18 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     // left there.
     if let Some(moved) = unseen.moved {
         let advice = if moved {
-            "The change does leave another object behind: check the part that differs."
+            "It does leave another object behind: check the part that differs."
         } else {
-            "Add calls on which the change leaves another result or another object."
+            "Add calls on which it leaves another result or another object."
+        };
+        // The other lines of a larger edit may still change a result.
+        let same = if line.old_text.is_some() {
+            "before and after the change, so they pass on both versions"
+        } else {
+            "with and without the added line, so they pass either way"
         };
         return Some(format!(
-            "The tests run `{run_name}`, but every value their assertions read is the same before and after the change, so they pass on both versions. {advice}"
+            "The tests run `{run_name}`, but every value their assertions read is the same {same}. {advice}"
         ));
     }
     let without;
