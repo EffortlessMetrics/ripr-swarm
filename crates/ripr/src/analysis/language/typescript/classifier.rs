@@ -18768,7 +18768,6 @@ fn ts_another_module_reaches_owner(
     Some(false)
 }
 
-
 fn ts_render_unseen_next_step(owner: &TypeScriptOwner) -> String {
     format!(
         "Render `{}` in a test with props for which the old and the new code show something different, and assert what differs.",
