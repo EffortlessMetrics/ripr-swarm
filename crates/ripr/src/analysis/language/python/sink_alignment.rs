@@ -2921,6 +2921,8 @@ pub(super) fn pattern_binds_name(pattern: &ast::Pattern, name: &str) -> bool {
 }
 
 pub(super) fn parse_test_function_scope(body_text: &str) -> Option<(Vec<String>, Vec<Stmt>)> {
+    #[cfg(test)]
+    UNCACHE_TEST_BODY_PARSES.with(|count| count.set(count.get() + 1));
     let source = dedent_python(body_text);
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<python-test-body>"), &source)
     else {
@@ -3096,6 +3098,22 @@ pub(super) mod equality_blind;
 
 #[cfg(test)]
 mod builtin_token_tests;
+
+#[cfg(test)]
+thread_local! {
+    static UNCACHE_TEST_BODY_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Real [`parse_test_function_scope`] calls on this thread (memo misses).
+#[cfg(test)]
+pub(in crate::analysis::language::python) fn uncached_test_body_parses() -> usize {
+    UNCACHE_TEST_BODY_PARSES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(in crate::analysis::language::python) fn reset_uncached_test_body_parses() {
+    UNCACHE_TEST_BODY_PARSES.with(|count| count.set(0));
+}
 
 #[cfg(test)]
 mod helper_origin_tests;
