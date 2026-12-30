@@ -14,14 +14,15 @@ builds `Spec("1,2")` and compares a field, and never names `Parser`.
 
 ## Then
 
-The finding reads `weakly_exposed` with a reach-only relation to the test:
-the constructor runs `Parser.parse` on every path (#20581).
+The finding has a reach-only relation to the test: the constructor runs
+`Parser.parse` on every path (#20581). It reads `static_unknown` and names the
+caller, because ripr does not grade an assertion through a caller (#21313).
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
 ```expected-classes
-probe:src_spec.py:python_preview:5457963d -> weakly_exposed
+probe:src_spec.py:python_preview:5457963d -> static_unknown
 ```
 
 ## Must Not

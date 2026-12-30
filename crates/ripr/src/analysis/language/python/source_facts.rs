@@ -851,10 +851,10 @@ fn extract_source_facts_with(
     );
     // One list each for the module, shared by every owner of it (#20855).
     let module_objects = std::sync::Arc::new(module_object_bindings(source, &module.body));
-    let module_rebound_names = std::sync::Arc::new(super::module_constants::module_rebound_names(
-        source,
-        &module.body,
-    ));
+    let (module_rebound_names, opaque_module_rebound_names) =
+        super::module_constants::module_rebound_names(source, &module.body);
+    let module_rebound_names = std::sync::Arc::new(module_rebound_names);
+    let opaque_module_rebound_names = std::sync::Arc::new(opaque_module_rebound_names);
     let import_time_called =
         super::related_tests::import_time_calls::import_time_called_functions(&module.body);
     let callbacks = super::module_constants::literal_setattr_callbacks(source, &module.body);
@@ -863,10 +863,24 @@ fn extract_source_facts_with(
     }) {
         owner.class_facts.module_objects = module_objects.clone();
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
+        owner.class_facts.opaque_module_rebound_names = opaque_module_rebound_names.clone();
         owner.class_facts.import_time_called =
             owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
         owner.class_facts.literal_setattr_callback =
             owner.qualified_name == owner.name && callbacks.contains(&owner.name);
+    }
+    let class_ancestors: std::collections::BTreeMap<String, Option<std::sync::Arc<Vec<String>>>> =
+        super::file_class_ancestry::file_class_ancestors(&module.body)
+            .into_iter()
+            .map(|(class, ancestors)| (class, ancestors.map(std::sync::Arc::new)))
+            .collect();
+    for owner in snapshot
+        .owners
+        .iter_mut()
+        .filter(|owner| !owner.class_path.is_empty())
+    {
+        let class = owner.class_path.rsplit('.').next().unwrap_or_default();
+        owner.class_facts.ancestors = class_ancestors.get(class).cloned().flatten();
     }
     // #18358: a name dispatch is read only where `getattr` is the builtin.
     if snapshot

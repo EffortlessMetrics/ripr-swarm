@@ -4972,6 +4972,16 @@ pub(super) fn moved_limit_inputs(
     Some(inputs.iter().map(i128::to_string).collect())
 }
 
+/// What a moved threshold's boundary is read from.
+pub(in crate::analysis) enum MovedThreshold {
+    /// The comparison at an input where the two versions differ.
+    ReadAt(Box<Probe>),
+    /// The branches the comparison picks between return the same value at
+    /// every input it now decides differently (`if n >= 11 { return 10; } n`
+    /// moved from 10), so no input tells the versions apart (#20308).
+    NoInputDiffers,
+}
+
 /// The probe to read a moved threshold's boundary from (#19067): the new
 /// comparison with its threshold replaced by an input the old and the new
 /// line treat differently, so the equality reading asks for a row that
@@ -4996,7 +5006,7 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     related_tests: &[&TestSummary],
     old_line: &str,
     new_line: &str,
-) -> Option<Probe> {
+) -> Option<MovedThreshold> {
     if !matches!(probe.family, ProbeFamily::Predicate) {
         return None;
     }
@@ -5009,19 +5019,29 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
         return None;
     }
     let moved = moved_threshold::ThresholdMove::read(before, &probe.expression)?;
-    let named = moved.separating_input()?;
     if !function_parameters(owner).contains(&moved.left)
         || parameter_may_be_rebound(owner, &moved.left, probe.location.line)
     {
         return None;
     }
+    // #20308: an input where the two branches the comparison picks between
+    // return the same value does not tell the versions apart.
+    let agreement =
+        branch_agreement::BranchAgreement::read(owner, probe.location.line, &moved.left);
+    let differs = |value: i128| !agreement.as_ref().is_some_and(|read| read.agrees_at(value));
+    // An edit whose comparisons agree everywhere keeps the equality reading.
+    moved.separating_input()?;
+    let Some(named) = moved.separating_input_where(differs) else {
+        return Some(MovedThreshold::NoInputDiffers);
+    };
     let value = observed_separating_inputs(&moved, probe, owner, related_tests, false)
         .into_iter()
+        .filter(|value| differs(*value))
         .min()
         .unwrap_or(named);
     let mut stand_in = probe.clone();
     stand_in.expression = moved.comparison_at(value);
-    Some(stand_in)
+    Some(MovedThreshold::ReadAt(Box::new(stand_in)))
 }
 
 #[allow(
@@ -13344,6 +13364,8 @@ pub(in crate::analysis) fn returned_comparison_view(probe: &Probe) -> Option<Pro
         return None;
     }
     let (expression, _) = strip_explicit_return(&probe.expression);
+    // #19481: `10 < input` is read as `input > 10`, before and after alike.
+    let expression = mirrored_comparison::literal_on_the_right(&expression);
     // A genuine returned comparison only: the operator must sit at the top
     // level of both texts, explicit `return` or implicit tail alike. A
     // turbofish `sum::<u64>() + 25 * 2`, a call/index-nested comparison or
@@ -13354,7 +13376,10 @@ pub(in crate::analysis) fn returned_comparison_view(probe: &Probe) -> Option<Pro
     }
     let before = probe.before.as_deref().map(|before| {
         let (before, before_explicit) = strip_explicit_return(before);
-        (before, before_explicit)
+        (
+            mirrored_comparison::literal_on_the_right(&before),
+            before_explicit,
+        )
     });
     if let Some((before, _)) = &before
         && !is_top_level_comparison(before)
@@ -15607,6 +15632,9 @@ mod method_hop_rows;
 mod receiver_boundary;
 
 mod moved_threshold;
+
+mod branch_agreement;
+mod mirrored_comparison;
 
 #[cfg(test)]
 mod moved_threshold_tests;
