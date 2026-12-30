@@ -228,6 +228,17 @@ pub(crate) fn owners_from_program(
         &repeated_names,
     );
     assign_decorated_entries(program, source, &mut owners);
+    super::component_class_entries::assign_component_class_entries(
+        program,
+        &entry_imports,
+        &repeated_names,
+        &mut owners,
+    );
+    outbound.extend(super::component_class_entries::outbound_component_uses(
+        program,
+        file,
+        &entry_imports,
+    ));
     reshare_owner_imports(&mut owners);
     (owners, outbound)
 }
@@ -1762,7 +1773,7 @@ pub(crate) fn owner_from_variable_declarator(
             commonjs_default_export: false,
             commonjs_whole_function: false,
             rebound_export_slots: Vec::new(),
-            constructor_callback: initializer_is_call_with_function_argument(init),
+            constructor_callback: initializer_is_call_with_function_argument(init, imports),
             module_entries: Vec::new(),
             // Non-function initializers carry no resolvable signature facts:
             // no fixed positional signature the boundary witness could
@@ -1809,11 +1820,37 @@ const EAGER_CALLBACK_METHODS: &[&str] = &[
     "parse",
 ];
 
+/// Whether `callee` is Vue's `defineComponent`: under its own name, imported or
+/// provided by the build, imported under another name, or read off an imported
+/// module object (`Vue.defineComponent`).
+fn names_define_component(callee: &Expression<'_>, imports: &[TypeScriptImport]) -> bool {
+    const NAME: &str = "defineComponent";
+    let binding = |local: &str| imports.iter().find(|import| import.local == local);
+    match callee {
+        Expression::Identifier(callee) => match binding(callee.name.as_str()) {
+            Some(import) => import.imported.as_deref() == Some(NAME),
+            None => callee.name == NAME,
+        },
+        Expression::StaticMemberExpression(member) => {
+            member.property.name == NAME
+                && matches!(&member.object, Expression::Identifier(module)
+                if binding(module.name.as_str()).is_some_and(|import| {
+                    import.namespace || import.imported.as_deref() == Some("default")
+                }))
+        }
+        _ => false,
+    }
+}
+
 /// Whether a declarator initializer is directly a call that receives a
 /// function-valued argument (`factory("Name", (inst, def) => { ... })`). Closed
 /// syntactic shape (#13588): wrapped, parenthesized or non-call initializers
-/// stay the plain module-initializer reading.
-fn initializer_is_call_with_function_argument(init: &Expression<'_>) -> bool {
+/// stay the plain module-initializer reading. `defineComponent({...})` counts
+/// too: the functions sit in its options object.
+fn initializer_is_call_with_function_argument(
+    init: &Expression<'_>,
+    imports: &[TypeScriptImport],
+) -> bool {
     let Expression::CallExpression(call) = init else {
         return false;
     };
@@ -1824,6 +1861,11 @@ fn initializer_is_call_with_function_argument(init: &Expression<'_>) -> bool {
         Expression::StaticMemberExpression(member)
             if !EAGER_CALLBACK_METHODS.contains(&member.property.name.as_str()) => {}
         _ => return false,
+    }
+    // A Vue component: its `setup`, `render` and hooks run when the component
+    // is mounted, so no assertion on the constant reaches them (#20701).
+    if names_define_component(&call.callee, imports) {
+        return true;
     }
     call.arguments.iter().any(|arg| {
         matches!(

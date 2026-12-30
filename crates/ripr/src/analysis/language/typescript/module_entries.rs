@@ -25,7 +25,8 @@
 //!
 //! Cross-module reach (#13592): the same bounded graph also records, per
 //! exported entry, the imported bindings its code bare-calls
-//! ([`OutboundImportCall`]). `ReExportIndex::cross_module_entries` resolves
+//! ([`OutboundImportCall`]); rendering one, `<Svg />`, is such a call (#20984).
+//! `ReExportIndex::cross_module_entries` resolves
 //! those bindings through the existing import / re-export identity and adds
 //! the importer's exports as entries of the imported module's owners, under
 //! the same three-hop total bound and the same weaker-than-direct contract.
@@ -42,8 +43,8 @@ use super::module_value_reads::{
 };
 use super::*;
 use oxc_ast::ast::{
-    AssignmentTargetPropertyIdentifier, BindingIdentifier, IdentifierReference,
-    SimpleAssignmentTarget, TSType,
+    AssignmentTargetPropertyIdentifier, BindingIdentifier, IdentifierReference, JSXElementName,
+    JSXOpeningElement, SimpleAssignmentTarget, TSType,
 };
 use oxc_ast_visit::{Visit, walk};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -113,8 +114,8 @@ pub(crate) struct TypeScriptModuleEntry {
     /// relation ignores it.
     #[serde(default)]
     pub(crate) instance_factory: bool,
-    /// How an `instance_factory` entry yields the instance (#15924);
-    /// meaningless on any other entry.
+    /// How an `instance_factory` entry yields the instance (#15924), or that
+    /// the entry is a rendered component; meaningless on any other entry.
     #[serde(default)]
     pub(crate) instance_kind: TypeScriptInstanceKind,
     /// Call edges from this entry's code to the owner (same-module entries),
@@ -228,6 +229,10 @@ pub(crate) enum TypeScriptInstanceKind {
     /// `exported_as_default` its default-export state and `cross_module`
     /// its file with every module on the `extends` chain.
     Subclass,
+    /// Not a factory: the entry is the owner's own React component class, or
+    /// an export built from it (`memo(Greeting)`), which a test renders
+    /// (#20703).
+    Component,
 }
 
 /// Receiver required to reach the calling export. An ordinary export
@@ -237,6 +242,9 @@ pub(crate) enum TypeScriptImportReceiver {
     StaticClass(String),
     /// The entry already holds the full `Namespace.member` name.
     Namespace,
+    /// Not a receiver: the export is built from an imported component. Read
+    /// only for a class component the import binds (#20703).
+    Component,
 }
 
 /// Where a cross-module entry lives and which modules and bindings its reach
@@ -317,6 +325,10 @@ struct ModuleNode<'s> {
     /// References of the functions this declaration returns directly: closure
     /// edges of a value it builds (`const p = f()`), never its own.
     returned_references: Vec<&'s str>,
+    /// The names among `references` that the code renders as an element
+    /// (`<Svg />`). React calls the component whenever this code renders, so
+    /// an imported one is a call across modules (#20984).
+    rendered: Vec<&'s str>,
 }
 
 /// Code whose bare calls count, plus the enclosing function text that decides
@@ -409,6 +421,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
         collect_statement(
             statement,
             source,
+            imports,
             &mut nodes,
             &mut exports,
             &mut module_values,
@@ -553,6 +566,20 @@ pub(crate) fn module_entries_and_outbound<'a>(
             reassigned.contains(name)
         })
     };
+    // A class component renders what its `render` returns (#20984). Its node
+    // joins the graph only now: the class rules above read `nodes` as names
+    // that are no class.
+    for component in component_class_entries::rendering_classes(statements, imports) {
+        if reassigned.contains(component.name) || nodes.contains_key(component.name) {
+            continue;
+        }
+        let node = nodes.entry(component.name).or_default();
+        node.references.extend(&component.rendered);
+        node.rendered.extend(&component.rendered);
+        if let Some(exported) = component.exported_as {
+            record_export(&mut exports, component.name, exported);
+        }
+    }
     // Imported bindings a node may bare-call: named, value, bound once, and
     // not also a top-level declaration of this module.
     let bindings: BTreeMap<&str, &TypeScriptImport> = imports
@@ -620,6 +647,12 @@ pub(crate) fn module_entries_and_outbound<'a>(
             &function_members,
         ));
         callees.insert(*name, top_level);
+        let rendered = node
+            .rendered
+            .iter()
+            .copied()
+            .filter(|local| bindings.contains_key(local) && !reassigned.contains(local));
+        import_callees.entry(*name).or_default().extend(rendered);
         if !imported.is_empty() {
             // A local function declaration can look like a bare call in the
             // text scan, for instance `function* decode()`. Require a free
@@ -634,7 +667,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                     .filter(|local| imported.contains(*local))
                     .collect()
             };
-            import_callees.insert(*name, imported);
+            import_callees.entry(*name).or_default().extend(imported);
         }
     }
     // A built value calls what its building function calls (#15928). A name
@@ -1036,6 +1069,7 @@ fn outbound_value_reads<'a>(
 fn collect_statement<'a>(
     statement: &'a Statement<'a>,
     source: &'a str,
+    imports: &[TypeScriptImport],
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
     exports: &mut BTreeMap<String, BTreeSet<TypeScriptModuleEntry>>,
     values: &mut ModuleValues<'a>,
@@ -1046,7 +1080,7 @@ fn collect_statement<'a>(
             collect_function(func, source, nodes);
         }
         Statement::VariableDeclaration(decl) => {
-            collect_variables(decl, source, nodes, values);
+            collect_variables(decl, source, imports, nodes, values);
         }
         // A module-private class is reached through the exported entries
         // that construct it (#15928); an exported class's own members are
@@ -1065,7 +1099,7 @@ fn collect_statement<'a>(
                     }
                 }
                 Some(Declaration::VariableDeclaration(decl)) => {
-                    for name in collect_variables(decl, source, nodes, values) {
+                    for name in collect_variables(decl, source, imports, nodes, values) {
                         record_export(exports, name, name);
                     }
                     if decl.kind == oxc_ast::ast::VariableDeclarationKind::Const {
@@ -1132,6 +1166,13 @@ fn collect_statement<'a>(
             }
             ExportDefaultDeclarationKind::Identifier(ident) => {
                 record_export(exports, ident.name.as_str(), "default");
+            }
+            // `export default memo(() => <Svg />)`
+            ExportDefaultDeclarationKind::CallExpression(call)
+                if component_class_entries::is_react_wrapper(call, imports) =>
+            {
+                add_call_references(call, "default", nodes);
+                record_export(exports, "default", "default");
             }
             ExportDefaultDeclarationKind::ClassDeclaration(class) => {
                 values
@@ -1482,6 +1523,7 @@ fn is_primitive_literal(init: &Expression<'_>) -> bool {
 fn collect_variables<'a>(
     decl: &'a VariableDeclaration<'a>,
     source: &'a str,
+    imports: &[TypeScriptImport],
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
     values: &mut ModuleValues<'a>,
 ) -> Vec<&'a str> {
@@ -1517,6 +1559,12 @@ fn collect_variables<'a>(
             }
             Expression::CallExpression(call) => {
                 let Expression::Identifier(callee) = unwrap_type_wrappers(&call.callee) else {
+                    // `React.memo(...)` builds a component like `memo(...)`.
+                    if component_class_entries::is_react_wrapper(call, imports) {
+                        add_call_references(call, name, nodes);
+                        names.push(name);
+                        continue;
+                    }
                     add_value(values);
                     if is_const && let Some(value) = built_value(call, name, source) {
                         values.built.insert(name, value);
@@ -1548,13 +1596,7 @@ fn collect_variables<'a>(
                 }
                 // The callee and every argument (callbacks included) are
                 // closure references of the built value (#13592).
-                let mut references = References::default();
-                references.visit_expression(init);
-                let References {
-                    referenced, bound, ..
-                } = references;
-                let node = nodes.entry(name).or_default();
-                push_unbound(&mut node.references, referenced, &bound);
+                add_call_references(call, name, nodes);
                 names.push(name);
             }
             // A non-function `const` value (regex, string, object, array,
@@ -1564,6 +1606,25 @@ fn collect_variables<'a>(
         }
     }
     names
+}
+
+/// The names a call that builds a component or another value uses, callee and
+/// arguments, as closure references of the value `name`.
+fn add_call_references<'a>(
+    call: &oxc_ast::ast::CallExpression<'a>,
+    name: &'a str,
+    nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
+) {
+    let mut references = References::default();
+    references.visit_call_expression(call);
+    let References {
+        referenced,
+        bound,
+        rendered,
+    } = references;
+    let node = nodes.entry(name).or_default();
+    push_unbound(&mut node.rendered, rendered, &bound);
+    push_unbound(&mut node.references, referenced, &bound);
 }
 
 /// An exported `const` object literal whose function-valued properties may be
@@ -1629,12 +1690,42 @@ fn mentions_this(masked: &str, span: oxc_span::Span) -> bool {
 /// Identifier references and bindings of one declaration's code (#13592).
 /// Type positions are skipped: a `typeof f` annotation runs nothing.
 #[derive(Default)]
-struct References<'a> {
+pub(super) struct References<'a> {
     referenced: Vec<&'a str>,
     bound: std::collections::HashSet<&'a str>,
+    /// Names rendered as an element, `<Svg />` (#20984).
+    rendered: Vec<&'a str>,
+}
+
+impl<'a> References<'a> {
+    /// The names the code renders as an element and does not bind itself.
+    pub(super) fn unbound_rendered(&self) -> impl Iterator<Item = &'a str> {
+        self.rendered
+            .iter()
+            .copied()
+            .filter(|name| !self.bound.contains(name))
+    }
+
+    /// The names the code reads and does not bind itself.
+    pub(super) fn unbound(self) -> BTreeSet<&'a str> {
+        let Self {
+            referenced, bound, ..
+        } = self;
+        referenced
+            .into_iter()
+            .filter(|name| !bound.contains(name))
+            .collect()
+    }
 }
 
 impl<'a> Visit<'a> for References<'a> {
+    fn visit_jsx_opening_element(&mut self, it: &JSXOpeningElement<'a>) {
+        if let JSXElementName::IdentifierReference(component) = &it.name {
+            self.rendered.push(component.name.as_str());
+        }
+        walk::walk_jsx_opening_element(self, it);
+    }
+
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         self.referenced.push(it.name.as_str());
     }
@@ -1692,6 +1783,7 @@ fn add_function_references<'a>(
     if returned.is_empty() {
         let node = nodes.entry(name).or_default();
         push_unbound(&mut node.references, all.referenced, &all.bound);
+        push_unbound(&mut node.rendered, all.rendered, &all.bound);
         return;
     }
     // The same statements, minus each top-level `return` of a function the
@@ -1714,6 +1806,7 @@ fn add_function_references<'a>(
         .collect();
     let node = nodes.entry(name).or_default();
     push_unbound(&mut node.references, own.referenced, &all.bound);
+    push_unbound(&mut node.rendered, own.rendered, &all.bound);
     push_unbound(
         &mut node.returned_references,
         returned_references,

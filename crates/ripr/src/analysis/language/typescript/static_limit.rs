@@ -365,13 +365,17 @@ fn relative_import_gap(
     workspace_root: &Path,
     alias_map: Option<&TsAliasMap>,
 ) -> Option<RelativeImportGap> {
+    // A method is imported through its class, never by its own name: the
+    // `render` a test imports from a testing library is not the `render` of a
+    // component class (#20703).
+    let exported_name = owner.class_name.as_ref().unwrap_or(&owner.name);
     for import in &test.imports_in_file {
         if !is_relative_specifier(&import.source) {
             continue;
         }
         let name_matches = match &import.imported {
-            Some(name) if name == "default" => import.local == owner.name,
-            Some(name) => name == &owner.name,
+            Some(name) if name == "default" => &import.local == exported_name,
+            Some(name) => name == exported_name,
             // Namespace imports cannot pin a single owner name — skip.
             None => false,
         };
@@ -609,6 +613,10 @@ pub(crate) fn alias_gap_for_unresolved_import(
     alias_unavailable: Option<&TsAliasMapLoadGap>,
     workspace_root: Option<&Path>,
 ) -> Option<TsAliasGapDisclosure> {
+    // A method is imported through its class, never by its own name: the
+    // `render` a test imports from a testing library is not the `render` of a
+    // component class (#20703).
+    let exported_name = owner.class_name.as_ref().unwrap_or(&owner.name);
     for test in all_tests {
         if owner_was_credited(test) {
             // Already credited — no gap to disclose.
@@ -632,8 +640,8 @@ pub(crate) fn alias_gap_for_unresolved_import(
             // Without the local-binding check, any `import React from 'react'`
             // in an uncredited test would false-fire this limitation.
             let name_matches = match &import.imported {
-                Some(name) if name == "default" => import.local == owner.name,
-                Some(name) => name == &owner.name,
+                Some(name) if name == "default" => &import.local == exported_name,
+                Some(name) => name == exported_name,
                 None if import.namespace => {
                     // Namespace import: name match is always possible; accept.
                     true

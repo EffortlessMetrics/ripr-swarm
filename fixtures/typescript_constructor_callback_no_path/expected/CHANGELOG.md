@@ -103,3 +103,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — typescript_constructor_callback_no_path (10)
+
+Reason:
+RIPR-SPEC-0243: the advice for a constructor callback also covers a component that is mounted (#20701)
+
+Command:
+`cargo xtask goldens bless typescript_constructor_callback_no_path --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

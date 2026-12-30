@@ -1,0 +1,12 @@
+diff --git a/src/Greeting.tsx b/src/Greeting.tsx
+index 6aaae23..f317d5e 100644
+--- a/src/Greeting.tsx
++++ b/src/Greeting.tsx
+@@ -5,6 +5,6 @@ export class Greeting extends Component<{ name?: string }> {
+     if (this.props.name) {
+       return <span>Hello {this.props.name}</span>
+     }
+-    return <span>Hello stranger</span>
++    return <span>Hello there</span>
+   }
+ }
