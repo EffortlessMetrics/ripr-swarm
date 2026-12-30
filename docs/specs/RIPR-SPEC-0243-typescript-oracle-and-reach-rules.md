@@ -565,7 +565,8 @@ loop variable or callback parameter named `test`, `it` or `describe` is not
 descended. The dropped-registration disclosure no longer fires for these shapes.
 
 **Rule 21b. A registration loop reads a literal table through its rows (#18939).**
-A `const` bound to an array or object literal carries the literal's shape:
+A `const`, `let` or `var` bound to an array or object literal carries the
+literal's shape:
 arrays element by element, objects property by property, constants as truthy or
 falsy, and everything else (a call, a name, a spread, a hole, a computed,
 repeated or `__proto__` key, an accessor, an object with an own `length`,
@@ -609,6 +610,13 @@ values: a `var` is one variable for every pass, and a deferred `describe`
 callback reads it after the last pass. A `.forEach` whose callback is a
 generator is not walked, since `forEach` discards the generator without running
 its body.
+
+A `let` or `var` counts like a `const` while the file never writes the name
+again. A `var` also needs to be the only `var` or `function` of that name in
+its function, since those share one variable whatever block they are in, and it
+counts only for the statements after it: before its initializer runs it reads as
+`undefined`, and `for (const key in undefined)` runs no pass. The same three
+conditions decide which name is a known non-empty literal under Rule 21.
 
 The literal says what runs only while the file leaves it as written. One pass
 over the file records how each name is used, and every use is unsafe unless
@@ -3307,7 +3315,8 @@ StaticUnknown families always pass it.
 
   An exact `toBe`, `toEqual` or `toStrictEqual` comparison of two fixed
   literals cannot observe a changed effect (#11244). This applies to
-  scalars and the all-literal containers above (#11255), even when a key
+  scalars, to arithmetic over scalars such as `1 + 1` (#20694),
+  and to the all-literal containers above (#11255), even when a key
   or string names the changed call. Either operand can read a side channel,
   so `expect(1).toBe(log.length)` keeps its existing reading. A separate
   assertion in the same test can still establish observation.
@@ -6876,6 +6885,19 @@ keys); do not take the next number.
   production-path positives and negatives, with the fixtures
   `typescript_early_exit_taken_before_change` and
   `typescript_early_exit_passed_before_change`.
+- #22434: the early-exit condition is read only when the diff replaces one
+  line, because in a wider hunk the exit's own guard may be what changed and
+  a call that leaves early on the new side may have reached the line on the
+  old. A function the diff adds whole has no old side (the old module has no
+  function it could have been, `OldOwner::Absent`), so there every changed
+  line reads the early exits before it, whatever the hunk's width. A
+  function that already existed keeps the one-line limit. The condition
+  reader also no longer refuses a `?` inside a string literal
+  (`s.includes("?")`) as if it were a ternary or optional chain.
+  `crates/ripr/tests/typescript_new_function_early_exit.rs` holds the
+  production-path positives and negatives, with the fixtures
+  `typescript_new_function_early_exit_taken` and
+  `typescript_new_function_early_exit_passed`.
 - #8569: a line inside a lone `case <literal>:` clause of `switch (identifier)`
   reads `identifier === literal` when the clause above ends in `break`,
   `return`, `throw` or `continue`, so only dispatch can enter it. Stacked

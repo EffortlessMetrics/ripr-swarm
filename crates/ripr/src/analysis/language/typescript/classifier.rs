@@ -15017,6 +15017,10 @@ fn classify_resolved_owner_once(
         && related.is_empty()
         && alias_gap.is_none()
         && context.caller_reach.is_some();
+    let called_as_setup = context
+        .caller_reach
+        .as_ref()
+        .is_some_and(|reach| reach.setup);
     // #16962: the unrecognised-runner arm, the last empty-relation unknown.
     let unrecognized_runner_unknown = ladder_unresolved_unknown
         && !private_member_unknown
@@ -15037,6 +15041,7 @@ fn classify_resolved_owner_once(
     let post_ladder_context = TsPostLadderContext {
         versions_separated: separating_observer.is_some(),
         single_line_replacement: context.single_line_replacement,
+        owner_is_new: matches!(context.old_owner, super::old_owner::OldOwner::Absent),
         single_owner_replacement: context.single_owner_replacement,
         all_tests,
         line,
@@ -16199,6 +16204,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: a test loads modules by a computed path and one of the modules it may load imports the changed owner; which modules it loads is not modeled, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if let Some(UntracedReach::Component(_)) = untraced_reach {
         "TypeScript preview adapter: a test loads a component file ripr does not read, and the changed owner is reached from that component, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
+    } else if caller_reach_unknown && called_as_setup {
+        "TypeScript preview adapter: a test file calls the changed owner outside any test, and ripr does not follow which of its tests rely on that; reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if caller_reach_unknown {
         "TypeScript preview adapter: tests reach the changed owner only through other functions ripr does not follow; reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if unrecognized_runner_unknown {
@@ -16440,6 +16447,9 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::StaticUnknown if untraced_reach.is_some() => {
             "TypeScript preview advisory: a test loads modules by a computed path (for example `import(resolve(dir, name))` over a directory listing), and a module it may load imports the changed owner; check by hand whether that test observes the change. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if caller_reach_unknown && called_as_setup => {
+            "TypeScript preview advisory: a test file calls the changed owner outside any test; check by hand whether one of its tests observes the change. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if caller_reach_unknown => {
             "TypeScript preview advisory: a test uses a function whose code leads to the changed owner; check by hand whether that test observes the change. No repair packet is emitted.".to_string()
@@ -17115,6 +17125,10 @@ struct TsPostLadderContext<'a> {
     /// A related test records the literal default the change adds.
     new_default_seen: bool,
     single_line_replacement: bool,
+    /// #22434: the old file has no function this owner could have been, so
+    /// every line of it, its guards included, is new: no old side exists on
+    /// which a test could have run past an earlier exit.
+    owner_is_new: bool,
     /// #21009: an exact assertion can pass on one version only, so a tested
     /// input tells the versions apart.
     versions_separated: bool,
@@ -18287,9 +18301,11 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
     // An early exit is read only when the diff is this one line: in a wider
     // hunk the exit's own condition may be what changed, and a call that
     // returns early on the new side could have reached this line on the old.
+    // A wholly new owner has no old side (#22434).
     let enclosing = enclosing_conditions(source, owner.start_line, context.line, context.line_text)
         .filter(|conditions| {
             context.single_line_replacement
+                || context.owner_is_new
                 || !conditions.iter().any(|condition| condition.early_exit)
         });
     let after_nonzero_return = enclosing.is_none();
@@ -21996,6 +22012,16 @@ fn caller_reach_missing(
     reach: &super::caller_reach::CallerReach,
 ) -> String {
     let test = normalized_path(&reach.test_file);
+    let called = match &owner.class_name {
+        Some(class) if owner.name == "constructor" => format!("new {class}"),
+        Some(class) => format!("{class}.{}", owner.name),
+        None => owner.name.clone(),
+    };
+    if reach.setup {
+        return format!(
+            "`{test}` calls `{called}` for the whole file, outside any test. ripr cannot tell whether one of its tests would notice this change.",
+        );
+    }
     // `utils.toJSONObject(..)` through an object the owner is a member of.
     if reach.caller.rsplit('.').next() == Some(owner.name.as_str()) {
         return format!(
@@ -22008,8 +22034,7 @@ fn caller_reach_missing(
         None => format!("`{}`", reach.caller),
     };
     format!(
-        "No test calls `{}` directly, but `{test}` uses {caller}, whose code leads to it. ripr cannot tell whether that test would notice this change.",
-        owner.name,
+        "No test calls `{called}` directly, but `{test}` uses {caller}, whose code leads to it. ripr cannot tell whether that test would notice this change.",
     )
 }
 
