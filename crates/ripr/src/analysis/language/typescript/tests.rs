@@ -197,6 +197,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
         imports_in_file: Default::default(),
+        masked_file_text: Default::default(),
     }
 }
 
@@ -22970,6 +22971,7 @@ mod function_member_entry_tests;
 mod function_reference_callback_tests;
 mod function_replacement_tests;
 mod gap_reach_config_tests;
+mod generator_yield_forward_issue20485_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
 mod hook_import_tests;
@@ -22997,6 +22999,7 @@ mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
 mod loop_declared_tests;
+mod loop_exit_tests;
 mod loop_scale_tests;
 mod match_object_tests;
 mod method_result_side_channel_tests;
@@ -23036,6 +23039,7 @@ mod push_length_tests;
 mod reexport_chain_tests;
 mod registration_binding_tests;
 mod registration_table_tests;
+mod rejected_then_handler_tests;
 mod renamed_default_runner_tests;
 mod replaced_method_tests;
 mod require_member_import_tests;
