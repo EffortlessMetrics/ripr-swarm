@@ -4994,6 +4994,11 @@ the old line decides, so a test that tells the old line from the new one keeps
 its credit. The fixtures are `typescript_returned_helper_not_needed` and
 `typescript_returned_helper_needed_control`.
 
+**An added line of an edit that also takes lines out (#21242).** The owner
+without that line is then a version nobody ran, so the finding also needs the
+real old file: it reads `weakly_exposed` only when every related assertion gives
+the same result there too. Without a readable old file the credit stays.
+
 When the changed line is a whole statement that no tested call runs, the finding
 needs no separating input.
 
