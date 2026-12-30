@@ -2641,7 +2641,8 @@ fn scip_reference_admits_owner_call(
 ///   definition the test's package can also call through a captured
 ///   callable edge is an equally plausible competing candidate, and an
 ///   unattributable same-named definition cannot be refuted at all; each
-///   defeats the admit.
+///   defeats the admit, the first two unless the test's scopes bind the call
+///   to the dependency (`test_calls_the_dependencys_item`, #22638).
 /// - one direct forward declaration in a callable section only: the
 ///   test's package declares a normal or dev path dependency on the
 ///   owner's package. A bare call binds names the declaring crate's own
@@ -2757,18 +2758,22 @@ fn dependency_edge_admits_owner_call(
     if same_name.unattributed {
         return false;
     }
-    if same_name.manifests.contains(&test_manifest) {
-        // Local shadow: the calling test's own package defines the name.
-        return false;
-    }
-    if same_name.manifests.iter().any(|manifest| {
-        manifest != &owner_manifest
-            && has_callable_forward_dependency(context.adjacency, &test_manifest, manifest)
-    }) {
-        // A second same-named definition the test's package can also call
-        // through a captured callable edge: the bare call is ambiguous
-        // between them.
-        return false;
+    let rival_in_reach = same_name.manifests.contains(&test_manifest)
+        || same_name.manifests.iter().any(|manifest| {
+            manifest != &owner_manifest
+                && has_callable_forward_dependency(context.adjacency, &test_manifest, manifest)
+        });
+    if rival_in_reach {
+        // The calling test's own package, or another one it can call through
+        // a captured callable edge, defines the name too. The name alone is
+        // then ambiguous; what the test's scopes bind it to may not be
+        // (#22638).
+        return super::call_identity::test_calls_the_dependencys_item(
+            context.index,
+            test,
+            owner,
+            &callable_dependency_names,
+        );
     }
     // Call identity is parser-backed (a bare direct call of the owner name
     // among the captured calls) except for one spelling read from the
