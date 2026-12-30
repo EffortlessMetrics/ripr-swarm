@@ -535,7 +535,7 @@ fn separating_owner_input<'a>(
             for moved in near(value, &words, &numbers) {
                 let mut input = given.clone();
                 *input.get_mut(at)? = moved;
-                let mut handed = |version: &mut Version<'a>| {
+                let handed = |version: &mut Version<'a>| {
                     let owner = version.owner.clone();
                     let made = version.run.call(&owner, input.clone())?;
                     version.run.held_in(&made)
