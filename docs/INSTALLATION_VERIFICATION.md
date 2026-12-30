@@ -104,7 +104,15 @@ crate sources (`src/`, `Cargo.toml`, `build.rs`) or the repository-root
 Cargo inputs (`Cargo.toml`, `Cargo.lock`, `.cargo/`) differed from it. A packaged
 crate (crates.io, `cargo install ripr`, an unpacked `.crate`) takes the commit
 from the `.cargo_vcs_info.json` that `cargo package` records; a build from a Git
-checkout takes it from that checkout. A build with neither prints the bare
+checkout takes it from that checkout. A release-profile build always names the
+checkout's current commit. A clean dev or test build names the commit it was built at, and
+is re-stamped only when Cargo rebuilds it, for example because one of those
+inputs changed on disk (#19433). After commits that change none of them it
+still names the earlier commit, whose inputs are the same. After an amend or a
+rebase that commit may no longer be on any branch. `touch crates/ripr/build.rs`
+re-stamps the build at the current commit.
+
+A build that is neither a packaged crate nor a Git checkout prints the bare
 `ripr <package version>`, so a candidate with no commit is visibly
 unidentified rather than guessed. `ripr doctor` reports the same line together
 with the running executable and the first `ripr` on PATH, and warns when that
@@ -216,6 +224,7 @@ assertions as the `init-generator-self-pin` check on the release commit.
 version=0.11.0
 smoke=target/ripr/install-smoke-path/init-pin
 rm -rf "$smoke" && mkdir -p "$smoke" && git init -q "$smoke"
+printf '[package]\nname = "init-self-pin"\nversion = "0.0.0"\nedition = "2024"\n' > "$smoke/Cargo.toml"
 target/ripr/install-smoke-path/bin/ripr init --ci github --dry-run \
   --root "$smoke" > "$smoke/stdout.txt" 2> "$smoke/stderr.txt" &&
   test ! -s "$smoke/stderr.txt" &&
@@ -228,9 +237,11 @@ target/ripr/install-smoke-path/bin/ripr init --ci github --dry-run \
 The step passes only when the dry run exits 0, prints no unreleased-generator
 warning on stderr, and pins `$version` in the rendered workflow. On a binary
 whose constant was not bumped it fails at the stderr check, because the warning
-is non-empty. To disprove the check, build a scratch binary from the release
-commit with `LATEST_RELEASED_VERSION` reverted to the previous release and
-confirm the step fails; do not commit that revert. This step applies to the
+is non-empty. The `Cargo.toml` matters: `init` also warns about a root with
+nothing to analyze, which would fail the same check on a correct binary. To
+disprove the check, build a scratch binary from the release commit with
+`LATEST_RELEASED_VERSION` reverted to the previous release and confirm the step
+fails; do not commit that revert. This step applies to the
 release commit only: a development build is expected to fail it.
 
 Also confirm the generated CI and editor first-run front doors before release:

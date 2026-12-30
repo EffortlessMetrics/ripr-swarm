@@ -7,9 +7,10 @@
 //! cannot find `test/price.test.ts` (it lives under `web/packages/a`). The raw
 //! command stays package-relative next to `cwd`/`verify_cwd`; human text prints
 //! the rooted `(cd -- <dir> && ...)` form. A root-level package is the control:
-//! no cwd, the plain command, unchanged.
+//! no cwd, the plain command, unchanged. Windows carries the same directory
+//! (#20838), so this file runs there as well.
 
-#![cfg(all(feature = "lang-typescript", not(windows)))]
+#![cfg(feature = "lang-typescript")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

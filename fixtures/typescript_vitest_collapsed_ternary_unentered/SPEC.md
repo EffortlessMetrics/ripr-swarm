@@ -35,6 +35,8 @@ reaching the owner was credited `exposed`.
 
 - Read `exposed` because an exact assertion reaches the owner on inputs that
   never select the removed arm.
+- Name `return value == input` as the missing check (#20257): the related test
+  already asserts it.
 
 The expected class is pinned per finding (`expected/check.json`, checked by
 `check-fixture-contracts`):

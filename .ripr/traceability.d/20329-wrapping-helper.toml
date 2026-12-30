@@ -1,0 +1,17 @@
+# An assertion on the shape a test's helper builds (#20329).
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/wrapping_helper_20329.rs::a_helper_that_wraps_the_value_lends_its_shape_no_credit",
+]
+fixtures = [
+  "fixtures/rust_wrapping_helper_shape_read",
+  "fixtures/rust_wrapping_helper_value_read",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_wrapping_helper_shape_read",
+  "fixtures/rust_wrapping_helper_value_read",
+]
