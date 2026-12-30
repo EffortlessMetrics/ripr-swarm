@@ -689,12 +689,11 @@ fn type_angle_delta(code: &str, incoming: isize) -> isize {
     depth - incoming
 }
 
-fn is_type_open_angle(bytes: &[u8], at: usize) -> bool {
+pub(super) fn is_type_open_angle(bytes: &[u8], at: usize) -> bool {
     let Some(prev) = at.checked_sub(1).and_then(|i| bytes.get(i).copied()) else {
         return false;
     };
-    (prev.is_ascii_alphanumeric() || !prev.is_ascii())
-        || matches!(prev, b'_' | b'$' | b')' | b']' | b'>')
+    super::is_js_name_byte_at(bytes, at - 1) || matches!(prev, b')' | b']' | b'>')
 }
 
 /// A `{` that closes `=>` is a callback body, not a destructured parameter

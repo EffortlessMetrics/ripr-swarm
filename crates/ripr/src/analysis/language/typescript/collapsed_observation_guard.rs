@@ -274,7 +274,7 @@ fn sole_return_offset(masked: &str) -> Option<usize> {
 }
 
 fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '$'
+    crate::analysis::is_name_letter(c) || c == '_' || c == '$'
 }
 
 /// The offset of the owner's `return` in its masked source, when the owner

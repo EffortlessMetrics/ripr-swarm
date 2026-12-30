@@ -1024,15 +1024,15 @@ fn same_type(a: &Val, b: &Val) -> bool {
 pub(crate) fn conversion_globals_unshadowed(source: &str) -> bool {
     let masked = ts_mask_literals_and_comments(source);
     let bytes = masked.as_bytes();
-    let word = |ch: u8| (ch.is_ascii_alphanumeric() || !ch.is_ascii()) || matches!(ch, b'_' | b'$');
+    let word = |at: usize| super::is_js_name_byte_at(bytes, at);
     let mut index = 0;
     while index < bytes.len() {
-        if !word(bytes[index]) {
+        if !word(index) {
             index += 1;
             continue;
         }
         let start = index;
-        while index < bytes.len() && word(bytes[index]) {
+        while word(index) {
             index += 1;
         }
         let token = &masked[start..index];

@@ -360,15 +360,12 @@ fn is_empty_block(body: &str) -> bool {
 /// metadata) fail closed, as does any line [`is_signature_opening_line`]
 /// rejects.
 /// Whether `text` holds `name` as a whole JS identifier.
-fn mentions_identifier(text: &str, name: &str) -> bool {
-    let is_ident = |byte: u8| {
-        (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_' || byte == b'$'
-    };
+pub(super) fn mentions_identifier(text: &str, name: &str) -> bool {
+    let is_ident = |at: usize| super::is_js_name_byte_at(text.as_bytes(), at);
     !name.is_empty()
         && text.match_indices(name).any(|(start, _)| {
             let end = start + name.len();
-            (start == 0 || !is_ident(text.as_bytes()[start - 1]))
-                && !text.as_bytes().get(end).is_some_and(|byte| is_ident(*byte))
+            (start == 0 || !is_ident(start - 1)) && !is_ident(end)
         })
 }
 

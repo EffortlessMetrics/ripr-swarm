@@ -352,9 +352,9 @@ fn subject_is_callee_mock(body_text: &str, subject: &str, callee: &str) -> bool 
 /// makes the binding the assertion reads unresolved, so this is `false` and
 /// the call-argument reading stays. The scan is lexical and fail-closed: an
 /// occurrence it cannot place counts as a possible rebinding.
-fn bound_once(body_text: &str, name: &str) -> bool {
+pub(super) fn bound_once(body_text: &str, name: &str) -> bool {
     let bytes = body_text.as_bytes();
-    let is_ident = |b: u8| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_' || b == b'$';
+    let is_ident = |at: usize| super::is_js_name_byte_at(bytes, at);
     let mut values = 0usize;
     let mut declarations = 0usize;
     let mut from = 0usize;
@@ -362,8 +362,7 @@ fn bound_once(body_text: &str, name: &str) -> bool {
         let start = from + offset;
         let end = start + name.len();
         from = end;
-        if (start > 0 && is_ident(bytes[start - 1])) || bytes.get(end).is_some_and(|b| is_ident(*b))
-        {
+        if (start > 0 && is_ident(start - 1)) || is_ident(end) {
             continue;
         }
         let before = body_text[..start].trim_end();
@@ -375,7 +374,7 @@ fn bound_once(body_text: &str, name: &str) -> bool {
         let declared = ["const", "let", "var"].iter().any(|keyword| {
             before
                 .strip_suffix(keyword)
-                .is_some_and(|head| !head.as_bytes().last().is_some_and(|b| is_ident(*b)))
+                .is_some_and(|head| head.is_empty() || !is_ident(head.len() - 1))
         });
         let writes =
             (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>"))

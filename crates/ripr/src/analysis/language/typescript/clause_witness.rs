@@ -306,6 +306,16 @@ fn lex_code(text: &str) -> (String, bool) {
             }
             depth += 1;
         }
+        // A blank outside ASCII (a non-breaking space) is a blank like any other.
+        if let Some(wide) = text
+            .get(at..)
+            .and_then(|rest| rest.chars().next())
+            .filter(|ch| !ch.is_ascii() && ch.is_whitespace())
+        {
+            at += wide.len_utf8();
+            out.resize(at, b' ');
+            continue;
+        }
         let postfix = matches!(
             (before_previous, previous),
             (Some(b'+'), Some(b'+')) | (Some(b'-'), Some(b'-'))
@@ -1016,18 +1026,15 @@ fn name_written(source: &str, name: &str, signature_first: bool) -> bool {
     if name.is_empty() {
         return true;
     }
-    let is_word = |byte: u8| {
-        (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_' || byte == b'$'
-    };
     let bytes = source.as_bytes();
+    let is_word = |at: usize| super::is_js_name_byte_at(bytes, at);
     let mut from = 0usize;
     let mut first = signature_first;
     while let Some(found) = source.get(from..).and_then(|rest| rest.find(name)) {
         let start = from + found;
         let end = start + name.len();
         from = end;
-        let before = start.checked_sub(1).and_then(|at| bytes.get(at)).copied();
-        if before.is_some_and(is_word) || bytes.get(end).copied().is_some_and(is_word) {
+        if start.checked_sub(1).is_some_and(is_word) || is_word(end) {
             continue;
         }
         // The first copy in the owner text is the owner's own signature; a

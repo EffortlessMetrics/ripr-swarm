@@ -1916,8 +1916,7 @@ fn ts_effect_code_derives_from_owner_result(
         return !ts_effect_reads_a_field(tail);
     }
     let root_end = code
-        .bytes()
-        .position(|b| !(b.is_ascii_alphanumeric() || !b.is_ascii() || b == b'_' || b == b'$'))
+        .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
         .unwrap_or(code.len());
     let root = &code[..root_end];
     if !ts_effect_is_bare_identifier(root) {
@@ -2030,9 +2029,8 @@ fn ts_effect_arrow_body(statement: &str) -> Option<&str> {
     let after_params = if let Some(params) = text.strip_prefix('(') {
         &params[ts_effect_matching_close(params)? + 1..]
     } else {
-        let end = text.bytes().position(|b| {
-            !(b.is_ascii_alphanumeric() || !b.is_ascii() || b == b'_' || b == b'$')
-        })?;
+        let end =
+            text.find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))?;
         if !ts_effect_is_bare_identifier(&text[..end]) {
             return None;
         }

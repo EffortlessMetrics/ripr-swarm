@@ -678,7 +678,7 @@ fn package_json_name(text: &str) -> Option<String> {
 /// Literal module specifiers of one file, scanned from text so a file need not
 /// parse. Over-collecting (a specifier inside a comment) only widens the
 /// closure. `None` when the file loads modules in a way a scan cannot follow.
-fn module_specifiers(source: &str) -> Option<Vec<String>> {
+pub(super) fn module_specifiers(source: &str) -> Option<Vec<String>> {
     if OPAQUE_LOADERS.iter().any(|loader| source.contains(loader)) {
         return None;
     }
@@ -687,11 +687,11 @@ fn module_specifiers(source: &str) -> Option<Vec<String>> {
     // `from '...'`, `import '...'`: a quoted literal after the keyword.
     for keyword in ["from", "import"] {
         for (at, _) in source.match_indices(keyword) {
-            if at > 0 && is_ident_byte(bytes[at - 1]) {
+            if at > 0 && is_ident_byte(bytes, at - 1) {
                 continue;
             }
             let after = at + keyword.len();
-            if bytes.get(after).copied().is_some_and(is_ident_byte) {
+            if is_ident_byte(bytes, after) {
                 continue;
             }
             // A static `from` / `import` specifier is never a template
@@ -706,11 +706,11 @@ fn module_specifiers(source: &str) -> Option<Vec<String>> {
     }
     for call in SPECIFIER_CALLS {
         for (at, _) in source.match_indices(call) {
-            if at > 0 && is_call_name_byte(bytes[at - 1]) {
+            if at > 0 && super::is_js_name_byte_at(bytes, at - 1) {
                 continue;
             }
             let after = at + call.len();
-            if bytes.get(after).copied().is_some_and(is_call_name_byte) {
+            if super::is_js_name_byte_at(bytes, after) {
                 continue;
             }
             let rest = skip_trivia(&source[after..]);
@@ -726,10 +726,6 @@ fn module_specifiers(source: &str) -> Option<Vec<String>> {
         }
     }
     Some(specifiers)
-}
-
-fn is_call_name_byte(byte: u8) -> bool {
-    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_' || byte == b'$'
 }
 
 /// `text` without leading whitespace and `/* ... */` or `// ...` comments.
@@ -749,11 +745,8 @@ fn skip_trivia(mut text: &str) -> &str {
     }
 }
 
-fn is_ident_byte(byte: u8) -> bool {
-    (byte.is_ascii_alphanumeric() || !byte.is_ascii())
-        || byte == b'_'
-        || byte == b'$'
-        || byte == b'.'
+fn is_ident_byte(bytes: &[u8], at: usize) -> bool {
+    super::is_js_name_byte_at(bytes, at) || bytes.get(at) == Some(&b'.')
 }
 
 /// The literal that is the whole first argument: its closing quote must be

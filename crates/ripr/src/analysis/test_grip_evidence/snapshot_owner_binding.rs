@@ -1281,9 +1281,7 @@ fn ends_with_type_like_name(statement: &str) -> bool {
         .into_iter()
         .rev()
         .collect();
-    word.chars()
-        .next()
-        .is_some_and(|ch| ch.is_ascii_uppercase())
+    word.chars().next().is_some_and(char::is_uppercase)
 }
 
 /// The statement is inside the pattern of an `if let`, `while let` or `for`

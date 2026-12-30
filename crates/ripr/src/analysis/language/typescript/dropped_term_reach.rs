@@ -251,7 +251,7 @@ pub(crate) fn ts_one_line_returned_expression(line_text: &str) -> Option<String>
         return None;
     }
     let body: String = masked[open + 1..].iter().collect();
-    let start = open + 1 + (body.len() - body.trim_start().len());
+    let start = open + 1 + body.chars().take_while(|c| c.is_whitespace()).count();
     let rest: String = masked[start..].iter().collect();
     let after = rest.strip_prefix("return")?;
     if !after.starts_with(|c: char| c.is_whitespace() || c == '(') {
