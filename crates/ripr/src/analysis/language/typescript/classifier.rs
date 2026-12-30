@@ -171,6 +171,8 @@ pub(crate) struct CreditFacts<'a> {
     /// #17980: the old and new literal of a changed `return <literal>;`, or
     /// (#21734) of the changed fields of a returned object literal.
     pub(crate) changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
+    /// #23101: the old and new values of a changed module constant.
+    pub(crate) constant_values: Option<&'a super::constant_observation::ConstantValues>,
     /// #18007: a key-level edit of a one-line returned literal (a key added,
     /// removed or renamed, or a spread member changed) and the fields it
     /// provably leaves alone.
@@ -301,6 +303,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         changed_fields,
         unchanged_shorthand,
         changed_return,
+        constant_values,
         key_change,
     } = credits;
     let inline_changed_field = (changed_field.is_none() && old_line_text.is_some())
@@ -564,6 +567,20 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     &owner_names,
                     &namespace_receivers,
                 )
+            }) {
+                merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                continue;
+            }
+            // #23101: `KEYS.A.length`, or `KEYS.A` against `KEYS.A`.
+            if constant_values.is_some_and(|change| {
+                let mut names = owner_names.clone();
+                names.extend(import_alias_owner_locals(
+                    candidate.test,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                ));
+                change.rules_out(candidate.test, assertion, &names, &namespace_receivers)
             }) {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
@@ -13564,6 +13581,17 @@ fn classify_resolved_owner_once(
             })
         })
         .flatten();
+    let constant_values = context
+        .single_line_replacement
+        .then(|| {
+            super::constant_observation::constant_values(
+                owner,
+                line.checked_sub(owner.source_start_line()),
+                old_line_text,
+                line_text,
+            )
+        })
+        .flatten();
     let key_change = ts_object_key_change(old_line_text, line_text);
     let changed_field = changed_fields
         .as_ref()
@@ -14444,6 +14472,7 @@ fn classify_resolved_owner_once(
                     changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                     unchanged_shorthand,
                     changed_return: changed_return.as_ref(),
+                    constant_values: constant_values.as_ref(),
                     key_change: key_change.as_ref(),
                 },
             ));
@@ -15057,6 +15086,7 @@ fn classify_resolved_owner_once(
             changed_fields: changed_fields.as_deref().unwrap_or(&[]),
             unchanged_shorthand,
             changed_return: changed_return.as_ref(),
+            constant_values: constant_values.as_ref(),
             key_change: key_change.as_ref(),
         },
         mock_paths: &context.mock_paths,
@@ -15947,6 +15977,7 @@ fn classify_resolved_owner_once(
                 changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                 unchanged_shorthand,
                 changed_return: changed_return.as_ref(),
+                constant_values: constant_values.as_ref(),
                 key_change: key_change.as_ref(),
             },
             discriminator: missing_discriminators.first(),
@@ -21807,6 +21838,7 @@ struct Rule8LadderFacts<'a> {
     changed_fields: &'a [TypeScriptChangedField],
     unchanged_shorthand: Option<&'a str>,
     changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
+    constant_values: Option<&'a super::constant_observation::ConstantValues>,
     key_change: Option<&'a TypeScriptObjectKeyChange>,
 }
 
@@ -21840,6 +21872,7 @@ fn ts_rule8_mocked_changed_callee(
         changed_fields,
         unchanged_shorthand,
         changed_return,
+        constant_values,
         key_change,
     } = ladder;
     let mut files: Vec<&Path> = Vec::new();
@@ -21906,6 +21939,7 @@ fn ts_rule8_mocked_changed_callee(
                     changed_fields,
                     unchanged_shorthand,
                     changed_return,
+                    constant_values,
                     key_change,
                 },
             )
