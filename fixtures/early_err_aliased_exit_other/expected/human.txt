@@ -2,10 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/early_err_aliased_exit_other/input
 
-Summary: 3 changed behaviors checked on 2 candidate lines: 2 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 1 unclear. 3 found, 0 suppressed by your settings
+Summary: 3 changed behaviors checked on 2 candidate lines: 2 appear noticed by tests, 1 unclear
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 3 changed line(s), 2 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
+  Counts: 1 changed file, 3 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -21,7 +21,12 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below before adding a test
+  Next step: Open the related test, check whether it reaches the changed code, and inspect other
+    existing tests. Trace their inputs through the local or computed operand (including default and
+    empty cases) to see which side of the changed condition they exercise, then name an input that
+    would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or
+    tighten a test only if this finds a gap; compare old and new code with the project's configured
+    test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
   File: ./src/lib.rs:9
   Static exposure: unknown (severity: warning, confidence 0.66)
   Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
@@ -29,12 +34,6 @@ Start here:
   Changed behavior: s.starts_with('-')
   Missing check (1 of 2): No detected boundary input for the changed predicate
   Related test: src/lib.rs:23 minus
-  Next step: Open the related test, check whether it reaches the changed code, and inspect other
-    existing tests. Trace their inputs through the local or computed operand (including default and
-    empty cases) to see which side of the changed condition they exercise, then name an input that
-    would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or
-    tighten a test only if this finds a gap; compare old and new code with the project's configured
-    test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
   Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion not established
     - reach yes: Related tests appear to reach parse: minus
     - infection unknown: Related tests pass no literal ripr can compare with the changed boundary ['-'] (inputs are strings, computed values or fixtures); activation/infection is…
@@ -45,13 +44,10 @@ Next: drill into the top finding:
   ripr explain --root <cwd>/fixtures/early_err_aliased_exit_other/input --diff <cwd>/fixtures/early_err_aliased_exit_other/diff.patch --mode fast probe:src_lib.rs:predicate:dfebada6
   ripr context --root <cwd>/fixtures/early_err_aliased_exit_other/input --diff <cwd>/fixtures/early_err_aliased_exit_other/diff.patch --mode fast --at probe:src_lib.rs:predicate:dfebada6
   no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; follow the Next step above, then rerun `ripr check`
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/early_err_aliased_exit_other/input --at src/lib.rs:9 --kind predicate
+If no existing test covers it, start one:
+  ripr agent stub --root <cwd>/fixtures/early_err_aliased_exit_other/input --at src/lib.rs:9 --kind predicate --was false
 
 Hidden:
   2 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:10 (exposed); 2 changed behaviors in `parse`; kinds: error_path, return_value; reason: Strong oracle found: exact error variant assertion
-  Hidden classes:
-    exposed = tests appear to notice the change
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  Not listed: 2 the tests appear to notice
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
