@@ -398,11 +398,8 @@ fn init_two_commit_repo(root: &Path) -> Result<(), String> {
     git(root, &["config", "user.name", "t"])?;
     git(root, &["add", "."])?;
     git(root, &["commit", "-m", "base"])?;
-    fs::write(
-        root.join("src/lib.rs"),
-        "pub fn marker() -> i32 { 1 }\n",
-    )
-    .map_err(|error| error.to_string())?;
+    fs::write(root.join("src/lib.rs"), "pub fn marker() -> i32 { 1 }\n")
+        .map_err(|error| error.to_string())?;
     git(root, &["add", "src/lib.rs"])?;
     git(root, &["commit", "-m", "change predicate"])?;
     Ok(())

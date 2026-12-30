@@ -276,7 +276,7 @@ impl<'a> ProgressRun<'a> {
             .and_then(AnalysisProgressSink::current_progress_stage)
             == Some(AnalysisProgressStage::Analyzing);
         let boundary_ms = elapsed_ms(state.started);
-        if crate::stderr_diagnostics() {
+        if reports_verbose_timing_to_stderr(&state) {
             for line in phase_timing_lines(
                 state.scope,
                 state.phase_mark,
