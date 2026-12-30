@@ -74,6 +74,8 @@ mod base_owner_cfg_gates;
 mod baseline_owner_opt_out;
 #[path = "baseline_update_config_error.rs"]
 mod baseline_update_config_error;
+#[path = "binding_read_on_changed_lines.rs"]
+mod binding_read_on_changed_lines;
 #[path = "bitflags_trait_receiver.rs"]
 mod bitflags_trait_receiver;
 #[path = "bitwise_or_return_pin.rs"]
