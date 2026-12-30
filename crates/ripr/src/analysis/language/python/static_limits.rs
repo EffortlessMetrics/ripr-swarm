@@ -154,10 +154,16 @@ pub(super) fn module_object_rebind_limit(
 
 /// Whether `decorator` hands the owner back and the tests of the owner can be
 /// seen (#21932). A function that a table also hands out (`run("price", 3)`)
-/// may be tested in a way no related test shows, so its limit stays unless a
-/// related test has a strong oracle for the change.
+/// may be tested in a way no related test shows, and so may a Celery task
+/// (`price.delay(3)`, #18099), so its limit stays unless a related test calls
+/// it and has a strong oracle for the change.
+///
+/// A line that is one string of a list handed to a call, such as a field name
+/// in Django's `update_fields=[...]`, keeps the limit too: whether the string
+/// matters is decided inside that call, and no assertion spells it.
 fn runs_as_written(
     decorator: &str,
+    line: &str,
     owner: &PythonOwner,
     focus: &PythonAssertionFocus,
     related_candidates: &[PythonRelatedCandidate<'_>],
@@ -165,9 +171,25 @@ fn runs_as_written(
     owner.returned_by_decorators.iter().any(|returning| {
         returning.name == decorator
             && (!returning.stores
-                || related_candidates
-                    .iter()
-                    .any(|candidate| selected_assertion_is_strong(candidate.test, focus)))
+                || !is_lone_string_item(line)
+                    && related_candidates.iter().any(|candidate| {
+                        candidate.relation.uses_oracle()
+                            && selected_assertion_is_strong(candidate.test, focus)
+                    }))
+    })
+}
+
+/// Whether a line holds one string item of a list or a call and nothing else
+/// (`'user_count',`).
+pub(super) fn is_lone_string_item(line: &str) -> bool {
+    let item = line.trim();
+    let Some(item) = item.strip_suffix(',') else {
+        return false;
+    };
+    ['"', '\''].into_iter().any(|quote| {
+        item.strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+            .is_some_and(|text| !text.contains(quote))
     })
 }
 
@@ -249,7 +271,7 @@ pub(super) fn static_limit_for_focused_change(
     if let Some(decorator) = owner.decorators.iter().find(|decorator| {
         !is_transparent_owner_decorator_for_owner(decorator, owner)
             && !is_forwarding_decorator(decorator, owner, owner_source)
-            && !runs_as_written(decorator, owner, focus, related_candidates)
+            && !runs_as_written(decorator, trimmed, owner, focus, related_candidates)
             && !is_template_registration_decorator(decorator, owner, owner_source)
             && reached_subcommand_decorator.as_ref() != Some(*decorator)
             && (!read_property || decorator.as_str() != "property")
