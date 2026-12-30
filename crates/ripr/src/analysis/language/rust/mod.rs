@@ -24,6 +24,7 @@ mod partial_scope_narrow;
 mod partial_test_tier;
 mod probe_shape;
 pub(crate) mod probes;
+mod program_entry;
 mod program_tests;
 mod proof_harness;
 mod repo;
@@ -5135,6 +5136,7 @@ impl RustAdapter {
                     };
                     finding.recommended_next_step = Some(next_step.to_string());
                 }
+                program_entry::name_the_program_step(&mut finding, &changed.path);
                 findings.push(finding);
             }
         }

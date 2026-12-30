@@ -1767,7 +1767,14 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
                 == Some(crate::domain::BUILD_SCRIPT_NO_STATIC_PATH_NEXT_STEP)
         })
         .count();
-    let repair = if build_script_count == output.findings.len() && build_script_count > 0 {
+    // #23112: a test runs a program, it does not call its `main`.
+    let program_entry_only = !output.findings.is_empty()
+        && output.findings.iter().all(|finding| {
+            finding.recommended_next_step.as_deref() == Some(crate::domain::PROGRAM_ENTRY_NEXT_STEP)
+        });
+    let repair = if program_entry_only {
+        "add a test under `tests/` that runs the program, or move the changed code into a function that a test can call"
+    } else if build_script_count == output.findings.len() && build_script_count > 0 {
         "build the package and inspect the build script's output or effect, or move the logic into a library function that a test can call"
     } else if cross_language_count == output.findings.len() {
         "add or check tests in the bindings' other language that observe the changed behavior"

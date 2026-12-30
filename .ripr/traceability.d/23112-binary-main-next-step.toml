@@ -1,0 +1,12 @@
+# Registers the next step for a change in the main of a binary (#23112) under
+# RIPR-SPEC-0113.
+[[extend]]
+id = "RIPR-SPEC-0113"
+tests = [
+  "crates/ripr/tests/binary_main_next_step.rs::a_change_in_main_asks_for_a_test_that_runs_the_program",
+  "crates/ripr/tests/binary_main_next_step.rs::a_change_in_another_function_of_the_binary_keeps_its_step",
+  "crates/ripr/src/analysis/language/rust/program_entry_tests.rs::only_the_crate_level_main_of_a_binary_is_the_program_entry",
+]
+code = [
+  "crates/ripr/src/analysis/language/rust/program_entry.rs",
+]
