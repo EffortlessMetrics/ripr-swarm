@@ -267,17 +267,17 @@ fn cap_routes_source() -> String {
     let mut source = String::new();
     for index in 0..=30 {
         source.push_str(&format!(
-            "class A{index:02}:\n    def e0(self):\n        return Spec.P.go(0)\n\n    def e1(self):\n        return Spec.P.go(1)\n\n"
+            "class A{index:02}:\n    def e0(self):\n        return Spec.Parent.go(0)\n\n    def e1(self):\n        return Spec.Parent.go(1)\n\n"
         ));
     }
     source.push_str("class Spec:\n");
     for method in 0..=6 {
         source.push_str(&format!(
-            "    def m{method}(self):\n        return self.P.go({method})\n\n"
+            "    def m{method}(self):\n        return self.Parent.go({method})\n\n"
         ));
     }
     source.push_str(
-        "    class P:\n        @classmethod\n        def go(cls, t):\n            return t\n",
+        "    class Parent:\n        @classmethod\n        def go(cls, t):\n            return t\n",
     );
     source
 }
@@ -307,8 +307,8 @@ fn unrelated_tests_are_not_parsed() -> Result<(), String> {
     apply_class_facts(&mut owners);
     let owner = owners
         .iter()
-        .find(|owner| owner.class_path == "Spec.P" && owner.name == "go")
-        .ok_or_else(|| "missing Spec.P.go".to_string())?;
+        .find(|owner| owner.class_path == "Spec.Parent" && owner.name == "go")
+        .ok_or_else(|| "missing Spec.Parent.go".to_string())?;
     let tests = extract_tests(Path::new("tests/test_routes.py"), &unrelated_tests(120));
     reset_uncached_test_body_parses();
     let _ = nested_class_candidates(owner, &owners, &tests, &[]);
@@ -328,8 +328,8 @@ fn a_cached_unparseable_body_is_not_reparsed_per_entry() -> Result<(), String> {
     apply_class_facts(&mut owners);
     let owner = owners
         .iter()
-        .find(|owner| owner.class_path == "Spec.P" && owner.name == "go")
-        .ok_or_else(|| "missing Spec.P.go".to_string())?;
+        .find(|owner| owner.class_path == "Spec.Parent" && owner.name == "go")
+        .ok_or_else(|| "missing Spec.Parent.go".to_string())?;
     if owner.class_facts.nested_class_entries.len() < 4 {
         return Err("fixture should exercise several entries".to_string());
     }
@@ -362,8 +362,8 @@ fn each_test_is_parsed_once_across_many_nested_class_entries() -> Result<(), Str
     apply_class_facts(&mut owners);
     let owner = owners
         .iter()
-        .find(|owner| owner.class_path == "Spec.P" && owner.name == "go")
-        .ok_or_else(|| "missing Spec.P.go".to_string())?;
+        .find(|owner| owner.class_path == "Spec.Parent" && owner.name == "go")
+        .ok_or_else(|| "missing Spec.Parent.go".to_string())?;
     if owner.class_facts.nested_class_entries.len() < 4 {
         return Err(format!(
             "fixture should retain several nested-class entries (got {})",
@@ -392,7 +392,7 @@ fn nested_class_candidate_scan_stays_linear_in_test_count() -> Result<(), String
         apply_class_facts(&mut owners);
         let owner = owners
             .iter()
-            .find(|owner| owner.class_path == "Spec.P" && owner.name == "go");
+            .find(|owner| owner.class_path == "Spec.Parent" && owner.name == "go");
         let tests = extract_tests(
             Path::new("tests/test_routes.py"),
             &mention_only_tests(tests),
