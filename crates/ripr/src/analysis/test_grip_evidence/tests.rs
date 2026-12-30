@@ -13,6 +13,7 @@ mod pool_relation;
 mod predicate_boundary_pairing;
 mod rebound_assertion_macro;
 mod shared_execution_context;
+mod small_stage;
 mod unread_owner_result_field;
 mod unselected_arm;
 mod warm_entrypoint;
