@@ -31,7 +31,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         end_line: 4,
         owner_kind: None,
         decorators: decorators.iter().map(|name| (*name).to_string()).collect(),
-        imports,
+        imports: imports.into(),
         cli_receiver_names: Vec::new(),
         route_paths: Vec::new(),
         route_methods: Vec::new(),
