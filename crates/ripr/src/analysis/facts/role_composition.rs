@@ -30,6 +30,8 @@
 //!   prefers is not built here; the composed single-identity result stays
 //!   conservative in the meantime.
 
+mod module_reach;
+
 use super::FunctionSourceRole;
 use super::invisible_owners::InvisibleOwners;
 use super::model::{
@@ -250,7 +252,7 @@ fn withhold_tests_outside_module_tree(index: &mut RustIndex, outside: &BTreeSet<
 /// less, and a build-script `include!` never enters it. So a skip also needs
 /// [`WorkspaceMountScan`] over every workspace source on disk: no source
 /// outside the file's own skipped ancestry may spell its file name or
-/// declare a `mod` of its stem, no source may build a `mod`/`include!`
+/// declare a `mod` of its stem that could reach it, no source may build a `mod`/`include!`
 /// operand dynamically, and cargo metadata may list the file as no live or
 /// unmodeled target (#14962 review). The scan asks about every ancestry
 /// member except a lib or bin root metadata lists as skipped: an
@@ -797,10 +799,20 @@ const MOUNT_SCAN_FILE_LIMIT: usize = 20_000;
 /// what `HEAD` holds: an uncommitted file is not in the scan, an edited one
 /// contributes its committed text, and a deleted one still counts.
 struct WorkspaceMountScan {
-    /// Workspace-relative path (when the file sits under the root), its
-    /// lowercased text, and the module names it declares.
-    sources: Vec<(Option<PathBuf>, String, BTreeSet<String>)>,
+    sources: Vec<MountSource>,
     forwarding_sources: Vec<Option<PathBuf>>,
+    spelled: module_reach::SpelledFiles,
+}
+
+struct MountSource {
+    /// Workspace-relative path, when the file sits under the root.
+    path: Option<PathBuf>,
+    /// The text in ASCII lowercase.
+    text: String,
+    /// The module names the file declares, in ASCII lowercase.
+    declared: BTreeSet<String>,
+    /// A `path` attribute may move where its modules are looked up.
+    remaps_modules: bool,
 }
 
 impl WorkspaceMountScan {
@@ -890,6 +902,7 @@ impl WorkspaceMountScan {
         }
         let mut lowered = Vec::with_capacity(sources.len());
         let mut forwarding_sources = Vec::new();
+        let mut spelled = module_reach::SpelledFiles::default();
         for (path, text, manifest) in sources {
             if stray_files::spells_a_path_with_escapes(&text) {
                 return None;
@@ -898,6 +911,7 @@ impl WorkspaceMountScan {
                 // A manifest names a file only as a target `path` or a
                 // `build` script, and cargo metadata already lists every
                 // target's `src_path`: `crate_root_may_run` asks it.
+                spelled.read_manifest(&text);
                 continue;
             }
             match mount_operand_doubt(&text) {
@@ -907,11 +921,20 @@ impl WorkspaceMountScan {
             }
             let mut declared = BTreeSet::new();
             stray_files::collect_declared_modules(&text, &mut declared);
-            lowered.push((path, text.to_ascii_lowercase(), declared));
+            let remaps_modules = module_reach::remaps_module_paths(&text);
+            let text = text.to_ascii_lowercase();
+            spelled.read_source(&text);
+            lowered.push(MountSource {
+                path,
+                text,
+                declared,
+                remaps_modules,
+            });
         }
         Some(Self {
             sources: lowered,
             forwarding_sources,
+            spelled,
         })
     }
 
@@ -927,7 +950,9 @@ impl WorkspaceMountScan {
     /// True when a source outside `chain` (the file and its own skipped
     /// ancestry) may compile `file` into another target: it spells the file
     /// name anywhere (a `#[path]`, an `include!`, a manifest `path`, a build
-    /// script that writes a mount) or declares a `mod` of the file's stem. A
+    /// script that writes a mount) or declares a `mod` of the file's stem
+    /// where rustc would look for this file: a plain `mod tests;` reaches only
+    /// below its own module directory (#22076). A
     /// `.../<dir>/mod.rs` is keyed on its directory (#14962 review): its stem
     /// is `<dir>`, and any spelling of `mod.rs` outside the chain counts as
     /// naming it, since a relative operand (`#[path = "../mod.rs"]`,
@@ -947,9 +972,13 @@ impl WorkspaceMountScan {
         };
         let name = name.to_ascii_lowercase();
         let stem = stem.to_ascii_lowercase();
-        self.sources.iter().any(|(path, text, declared)| {
-            !path.as_deref().is_some_and(|path| chain.contains(path))
-                && (text.contains(name.as_str()) || declared.contains(&stem))
+        self.sources.iter().any(|source| {
+            let path = source.path.as_deref();
+            !path.is_some_and(|path| chain.contains(path))
+                && (source.text.contains(name.as_str())
+                    || (source.declared.contains(&stem)
+                        && (source.remaps_modules
+                            || module_reach::plain_module_may_reach(path, file, &self.spelled))))
         })
     }
 }

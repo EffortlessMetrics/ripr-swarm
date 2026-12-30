@@ -1,0 +1,7 @@
+# A same-named module elsewhere does not restore skipped test credit (#22076).
+[[extend]]
+id = "RIPR-SPEC-0356"
+tests = [
+  "crates/ripr/tests/lib_test_false_credit.rs::a_same_named_module_elsewhere_does_not_restore_skipped_credit",
+  "crates/ripr/tests/lib_test_false_credit.rs::a_module_that_can_reach_the_skipped_file_keeps_credit",
+]
