@@ -677,16 +677,22 @@ fn words_in_text_keep_the_whole_export() -> Result<(), String> {
                 "returned",
                 "function kind(v) { return v ? 'arguments' : 'array'; }\n",
             ),
-            (
-                "returned-beside-callee",
-                "function is(v) { return typeof v.callee === 'function'; }\nfunction kind(v) { return is(v) ? 'arguments' : 'array'; }\n",
-            ),
         ] {
             exposed_with_control(
                 &format!("cjs-words-{form}-{name}"),
                 &format!("{head}{tail}"),
             )?;
         }
+    }
+    // `callee` in the file refuses a function's own `arguments` (rule 19), so
+    // these heads read none; the word in the text is still no code.
+    for (form, head) in [("inline", ANONYMOUS), ("declared", DECLARED)] {
+        exposed_with_control(
+            &format!("cjs-words-{form}-returned-beside-callee"),
+            &format!(
+                "{head}function is(v) {{ return typeof v.callee === 'function'; }}\nfunction kind(v) {{ return is(v) ? 'arguments' : 'array'; }}\n"
+            ),
+        )?;
     }
     Ok(())
 }
