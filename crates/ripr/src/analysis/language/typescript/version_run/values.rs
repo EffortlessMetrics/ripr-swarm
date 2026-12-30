@@ -96,7 +96,7 @@ pub(super) enum Value<'a> {
 }
 
 /// The built-ins read by name; anything else unbound is not read.
-const BUILTINS: [&str; 81] = [
+const BUILTINS: [&str; 83] = [
     "Math",
     "Math.min",
     "Math.max",
@@ -113,6 +113,7 @@ const BUILTINS: [&str; 81] = [
     "Number.isFinite",
     "Number.isNaN",
     "Number.parseInt",
+    "Number.parseFloat",
     "Number.isSafeInteger",
     "Number.MAX_SAFE_INTEGER",
     "Number.MIN_SAFE_INTEGER",
@@ -175,6 +176,7 @@ const BUILTINS: [&str; 81] = [
     "isNaN",
     "isFinite",
     "parseInt",
+    "parseFloat",
     "encodeURI",
     "encodeURIComponent",
     "decodeURIComponent",
