@@ -22,8 +22,6 @@ fixtures = [
   "fixtures/typescript_added_alternative_inactive_input",
   "fixtures/typescript_added_alternative_active_control",
   "fixtures/typescript_one_line_boundary_other_clause",
-  "fixtures/typescript_omitted_default_branches_agree",
-  "fixtures/typescript_omitted_default_branches_differ_control",
   "fixtures/typescript_callback_boundary_not_reached",
   "fixtures/typescript_callback_boundary_reached_control",
 ]
@@ -40,8 +38,6 @@ fixtures = [
   "fixtures/typescript_added_alternative_inactive_input",
   "fixtures/typescript_added_alternative_active_control",
   "fixtures/typescript_one_line_boundary_other_clause",
-  "fixtures/typescript_omitted_default_branches_agree",
-  "fixtures/typescript_omitted_default_branches_differ_control",
   "fixtures/typescript_callback_boundary_not_reached",
   "fixtures/typescript_callback_boundary_reached_control",
 ]
