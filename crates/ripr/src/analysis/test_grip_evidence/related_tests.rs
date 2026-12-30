@@ -284,11 +284,18 @@ pub(super) fn related_tests_in<'context, 'index>(
     // same-named module-level rival relates through no signal of its own:
     // the same rule diff-mode related tests apply.
     if let Some(identity) = owner.identity.as_ref() {
+        // #4760 / #21526: `CallTarget::Other` refuses a credited direct owner
+        // call only; proximity rows (same file/module/name token) stay.
         candidates.retain(|test_index, reason| {
-            *reason == RelationReason::HelperOwnerCall
-                || context.tests.get(*test_index).is_none_or(|indexed| {
-                    identity.resolve_test(indexed.test, context.index) != CallTarget::Other
-                })
+            if *reason == RelationReason::HelperOwnerCall {
+                return true;
+            }
+            if *reason != RelationReason::DirectOwnerCall {
+                return true;
+            }
+            context.tests.get(*test_index).is_none_or(|indexed| {
+                identity.resolve_test(indexed.test, context.index) != CallTarget::Other
+            })
         });
     } else if owner.free_function
         && owner.same_name_count > 1

@@ -4816,7 +4816,8 @@ fn scip_relates_cross_package_field_receiver_without_syntax_direct_call() -> Res
     let call_column = call_source_line
         .find("refresh")
         .ok_or("missing refresh call column")? as i32;
-    let call_line = i32::try_from(call_fact.line.saturating_sub(1)).map_err(|_| "call line")?;
+    let call_line =
+        i32::try_from(call_fact.line.saturating_sub(1)).map_err(|error| error.to_string())?;
     let impl_line = alpha_source
         .lines()
         .enumerate()

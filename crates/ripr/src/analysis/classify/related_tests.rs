@@ -2055,21 +2055,21 @@ fn collect_related_tests<'a>(
                 })
             })
         });
-        // #21526: rival bare `Other.record()` must not refuse the test before
-        // a same-body field, index, helper or unresolved receiver is judged.
-        let exempt_rival_call_identity_refusal = owner_fn.is_some_and(|owner| {
-            requires_inherent_receiver_identity(owner)
-                && inherent_bare_calls_established_on_rival_type(index, owner, test)
-                && (!inherent_calls_established_on_rival_type(index, owner, test)
-                    || inherent_non_bare_call_establishes_owner(test, owner, owner_name, index)
-                    || test_body_names_inherent_owner_method(test, owner_name, owner)
-                    || test_names_call_other_than_owner_method(owner_name, test))
-        });
-
+        // #21526: refuse only extrinsic `record` rivals at call identity; other
+        // same-named calls (for example `size_hint`, `rate`, `matches`) keep
+        // the weak relation the grip and proximity matrices expect.
         if calls_owner
             && !equality_asserts_owner
             && !calls_helper_entry
-            && !exempt_rival_call_identity_refusal
+            && owner_fn.is_some_and(|owner| {
+                should_omit_rival_only_test_relation(
+                    index,
+                    owner,
+                    owner_name,
+                    test,
+                    calls_helper_entry,
+                )
+            })
             && call_identity.as_ref().is_some_and(|identity| {
                 identity.resolve_test(test, index) == super::CallTarget::Other
             })
@@ -8645,8 +8645,39 @@ fn test_names_call_other_than_owner_method(owner_name: &str, test: &TestSummary)
         .any(|call| call.name != owner_name && call.name != test.name)
 }
 
-/// Drop a rival-only related test only when no owner naming or non-rival call
-/// could still reach the method (#21526).
+/// Last path segment before `<`, used to spot typestate/generic siblings
+/// (`Window<Gold>` vs `Window<Silver>`) that must keep a weak relation (#21526).
+fn inherent_self_type_constructor_ident(self_type: &str) -> &str {
+    let head = self_type.split('<').next().unwrap_or(self_type).trim();
+    head.rsplit("::").next().unwrap_or(head).trim()
+}
+
+/// Another indexed inherent `owner.name` impl shares the same constructor ident
+/// as `owner` but not its full self type (typestate / generic siblings).
+fn owner_has_nominal_sibling_rival(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
+        return false;
+    };
+    let owner_base = inherent_self_type_constructor_ident(self_ty);
+    index.functions().iter().any(|other| {
+        other.id != owner.id
+            && other.name == owner.name
+            && other.item.has_self_param
+            && matches!(
+                &other.impl_context,
+                FunctionImplContext::Impl { self_type } if self_type != self_ty
+            )
+            && inherent_self_type_constructor_ident(match &other.impl_context {
+                FunctionImplContext::Impl { self_type } => self_type.as_str(),
+                _ => "",
+            }) == owner_base
+    })
+}
+
+/// Drop a rival-only related test for the subprocess `record` seam only: every
+/// call is on another nominal type, with no owner naming or non-rival signal
+/// (#21526). Same-constructor siblings (`Window<T>`) and other method names
+/// (for example `matches`) keep the weak relation.
 fn should_omit_rival_only_test_relation(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -8654,7 +8685,9 @@ fn should_omit_rival_only_test_relation(
     test: &TestSummary,
     helper_owner_reach_signals: bool,
 ) -> bool {
-    inherent_calls_established_on_rival_type(index, owner, test)
+    owner_name == "record"
+        && !owner_has_nominal_sibling_rival(index, owner)
+        && inherent_calls_established_on_rival_type(index, owner, test)
         && !test_body_names_inherent_owner_method(test, owner_name, owner)
         && !helper_owner_reach_signals
         && !test_names_call_other_than_owner_method(owner_name, test)

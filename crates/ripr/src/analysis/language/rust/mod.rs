@@ -2540,9 +2540,7 @@ fn needs_proximity_reach_limit(finding: &Finding) -> bool {
                     // rule of `needs_witness_beyond_owner_named`.
                     || (matches!(
                         finding.class,
-                        ExposureClass::InfectionUnknown
-                            | ExposureClass::WeaklyExposed
-                            | ExposureClass::ReachableUnrevealed
+                        ExposureClass::InfectionUnknown | ExposureClass::WeaklyExposed
                     ) && reason == crate::domain::RelationReason::OwnerNamedTest)
             })
         })
@@ -2695,6 +2693,9 @@ fn apply_rust_no_static_path_limit(
     }
     if needs_owner_named_trait_limit(finding) || needs_untested_trait_method_limit(finding) {
         apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions);
+        if may_name_subprocess_binary_limit(finding) {
+            maybe_apply_subprocess_binary_limit(finding, probe, index, property_macro_mentions);
+        }
         return;
     }
     if needs_mixed_macro_reach_limit(finding) {
@@ -2736,6 +2737,9 @@ fn apply_rust_no_static_path_limit(
             })
         {
             apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions);
+        }
+        if may_name_subprocess_binary_limit(finding) {
+            maybe_apply_subprocess_binary_limit(finding, probe, index, property_macro_mentions);
         }
         return;
     }
@@ -2802,11 +2806,27 @@ fn apply_rust_no_static_path_limit(
 
 /// #21526: subprocess reach is unresolved-reach evidence only; the
 /// `no_static_path` witness chain already names it, so this pass covers
-/// proximity and `static_unknown` findings only.
+/// proximity-like findings. `reachable_unrevealed` keeps the #11481 rule that
+/// owner-named tests do not admit [`needs_proximity_reach_limit`], but may still
+/// name the subprocess note when every related row is proximity/name-only.
 fn may_name_subprocess_binary_limit(finding: &Finding) -> bool {
     needs_static_unknown_reach_limit(finding)
         || needs_static_unknown_proximity_limit(finding)
         || needs_proximity_reach_limit(finding)
+        || weak_proximity_only_related_tests(finding)
+}
+
+/// Weak reach with only file/module/name-token related rows (#21526).
+fn weak_proximity_only_related_tests(finding: &Finding) -> bool {
+    finding.static_limit_kind.is_none()
+        && finding.ripr.reach.state == crate::domain::StageState::Weak
+        && !finding.related_tests.is_empty()
+        && finding.related_tests.iter().all(|test| {
+            test.relation_reason.is_some_and(|reason| {
+                classify::is_proximity_only(reason)
+                    || reason == crate::domain::RelationReason::OwnerNamedTest
+            })
+        })
 }
 
 /// Whether a changed owner may receive `rust_subprocess_binary_reach_unresolved`
