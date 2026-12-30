@@ -5,7 +5,7 @@
   "source_fixture": "fixtures/javascript_dropped_term_dead_store_control",
   "vector": "non_zero_term_added_to_a_dead_store_is_not_discriminated",
   "control": "must_stay_weakly_exposed",
-  "probe_family": "field_construction",
+  "probe_family": "return_value",
   "assertions": [
     {
       "type": "must_not_report_clean"
