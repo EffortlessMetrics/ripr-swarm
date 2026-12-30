@@ -5777,7 +5777,10 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
         "expected assertion argument, got {:?}",
         commands[9].2
     );
-    assert_eq!(commands[10].0, "Write targeted test: open best related test");
+    assert_eq!(
+        commands[10].0,
+        "Write targeted test: open best related test"
+    );
     assert_eq!(
         commands[10].2[0]["uri"],
         "file:///workspace/tests/pricing.rs"
