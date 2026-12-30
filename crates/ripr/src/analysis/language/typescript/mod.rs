@@ -648,14 +648,24 @@ fn changed_owner_line_context<'a>(
         ),
         _ => (owner.name.clone(), false),
     };
+    let owner_module = normalized_module_path(&owner.file);
     context.loaded_by_other_tests = Some(offpath_mocks::lazy_module_loaded_by_other_tests(
-        normalized_module_path(&owner.file),
-        owner_name,
+        owner_module.clone(),
+        owner_name.clone(),
         is_method,
         all_tests,
-        read_files,
+        read_files.clone(),
         module_graph,
     ));
+    context.other_test_names_members_on_path =
+        Some(offpath_mocks::lazy_other_test_names_members_on_path(
+            owner_module,
+            owner_name,
+            is_method,
+            all_tests,
+            read_files,
+            module_graph,
+        ));
     context
 }
 

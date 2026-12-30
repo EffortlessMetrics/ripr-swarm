@@ -1,6 +1,6 @@
 //! #22201 / RIPR-SPEC-0246 rule 13: a test file outside the related set that
 //! reaches the owner through a helper or component keeps credit for an unread
-//! returned member.
+//! returned member only when an intermediary on that path names the member.
 
 use super::*;
 
@@ -89,6 +89,14 @@ test('counts', () => {
 
 const HELPER_TOTAL: &str = r#"import { useCounter } from '../src/m'
 export function total() {
+  const { state, audit, bump } = useCounter()
+  bump()
+  return state.count + audit.length
+}
+"#;
+
+const HELPER_TOTAL_NO_AUDIT: &str = r#"import { useCounter } from '../src/m'
+export function total() {
   const { state, bump } = useCounter()
   bump()
   return state.count
@@ -126,6 +134,24 @@ test('locked', () => {
   expect(lockedCount()).toBe(1)
 })
 "#;
+
+#[test]
+fn a_helper_that_loads_the_owner_without_naming_the_member_still_lowers() -> Result<(), String> {
+    let finding = finding_for_edit(
+        "value-helper-no-audit",
+        COMPOSABLE,
+        6,
+        "audit.push('bump')",
+        "    audit.push('bumped')",
+        MAIN_BUMP_ONLY,
+        &[
+            ("test/help.ts", HELPER_TOTAL_NO_AUDIT),
+            ("test/other.test.ts", OTHER_TEST_TOTAL),
+        ],
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
 
 #[test]
 fn a_returned_value_reached_through_a_helper_keeps_exposed() -> Result<(), String> {
@@ -167,9 +193,9 @@ fn a_returned_closure_reached_through_a_helper_keeps_exposed() -> Result<(), Str
 fn a_returned_value_reached_through_a_mounted_component_keeps_exposed() -> Result<(), String> {
     const PANEL: &str = r#"<script setup lang="ts">
 import { useCounter } from '../src/m'
-const { state, bump } = useCounter()
+const { state, audit, bump } = useCounter()
 bump()
-defineExpose({ value: state.count })
+defineExpose({ value: state.count, auditLen: audit.length })
 </script>
 "#;
     const MAIN: &str = r#"import { mount } from '@vue/test-utils'

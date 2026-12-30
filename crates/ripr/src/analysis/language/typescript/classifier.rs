@@ -11974,6 +11974,10 @@ pub(crate) struct OwnerLineContext<'a> {
     /// owner through a helper or component. The walk is deferred until rule 13
     /// or 13b would lower credit.
     pub(crate) loaded_by_other_tests: Option<std::rc::Rc<dyn Fn() -> bool + 'a>>,
+    /// #22201: rule 13 only — another test reaches the owner and an
+    /// intermediary on the path names the unread returned member.
+    pub(crate) other_test_names_members_on_path:
+        Option<std::rc::Rc<dyn Fn(&std::collections::BTreeSet<String>) -> bool + 'a>>,
 }
 
 /// What a claim about a Vue ref write needs beyond the owner's current source
@@ -12074,6 +12078,7 @@ pub(crate) fn owner_line_context<'a>(
         unrecognized_runner: None,
         ref_write: None,
         loaded_by_other_tests: None,
+        other_test_names_members_on_path: None,
     }
 }
 
@@ -14311,7 +14316,7 @@ fn classify_resolved_owner_once(
         workspace_root,
         body_free_members: body_free_members.as_deref(),
         ref_write: context.ref_write.as_ref(),
-        loaded_by_other_tests: context.loaded_by_other_tests.as_ref(),
+        other_test_names_members_on_path: context.other_test_names_members_on_path.as_ref(),
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
     // #18936: every related assertion already expects the returned literal. A
@@ -16082,7 +16087,8 @@ struct TsPostLadderContext<'a> {
     /// body of the returned `Response` changed and no test reads it.
     body_free_members: Option<&'a str>,
     ref_write: Option<&'a RefWriteFacts<'a>>,
-    loaded_by_other_tests: Option<&'a std::rc::Rc<dyn Fn() -> bool + 'a>>,
+    other_test_names_members_on_path:
+        Option<&'a std::rc::Rc<dyn Fn(&std::collections::BTreeSet<String>) -> bool + 'a>>,
 }
 
 /// Missing-evidence line for an edit the owner's own tests do not notice,
@@ -16956,8 +16962,24 @@ fn ts_unread_returned_member(
             .all(|candidate| unread_by(scope, candidate))
     });
     unread_scope
-        .filter(|_| !context.loaded_by_other_tests.is_some_and(|loaded| loaded()))
+        .filter(|scope| !other_test_preserves_unread_member(scope, context))
         .or_else(|| ts_unread_ref_write(context, place, change))
+}
+
+/// Another test reaches the owner through a helper or component that names the
+/// unread returned member (#22201).
+fn other_test_preserves_unread_member(
+    scope: &super::returned_member_effect::EffectScope,
+    context: &TsPostLadderContext<'_>,
+) -> bool {
+    use super::returned_member_effect::EffectScope;
+    let keys = match scope {
+        EffectScope::ReturnedClosure { keys, .. } | EffectScope::ReturnedValue { keys, .. } => keys,
+        EffectScope::LaterRead { .. } | EffectScope::Teardown { .. } => return false,
+    };
+    context
+        .other_test_names_members_on_path
+        .is_some_and(|check| check(keys))
 }
 
 /// The names `test` may call the owner by; a static method is called as

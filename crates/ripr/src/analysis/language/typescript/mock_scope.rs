@@ -122,6 +122,7 @@ fn with_candidates<'a>(
         unrecognized_runner: context.unrecognized_runner.clone(),
         ref_write: context.ref_write.clone(),
         loaded_by_other_tests: context.loaded_by_other_tests.clone(),
+        other_test_names_members_on_path: context.other_test_names_members_on_path.clone(),
     }
 }
 

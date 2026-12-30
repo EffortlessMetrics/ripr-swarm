@@ -44,6 +44,33 @@ const MAX_ENTRIES: usize = 200_000;
 /// For a static method of the class `owner_name`, `true` also when a module
 /// that the class's file loads may load it back: it could put another function
 /// in the method's place.
+fn source_names_any_member(source: &str, member_keys: &HashSet<&str>) -> bool {
+    member_keys
+        .iter()
+        .any(|key| words(source).any(|word| word == *key))
+}
+
+/// Like [`module_loaded_by_other_tests`], but requires an intermediary file on
+/// the path from another test to the owner to name one of `member_keys`
+/// (#22201). Fail-open edges answer `false`.
+pub(crate) fn module_loaded_by_other_tests_naming_members(
+    (owner_module, owner_name): (&str, &str),
+    is_method: bool,
+    all_tests: &[TypeScriptTest],
+    read_files: &HashSet<&Path>,
+    inputs: &ModuleGraphInputs<'_>,
+    member_keys: &HashSet<&str>,
+) -> bool {
+    module_loaded_by_other_tests_impl(
+        (owner_module, owner_name),
+        is_method,
+        all_tests,
+        read_files,
+        inputs,
+        Some(member_keys),
+    )
+}
+
 pub(crate) fn module_loaded_by_other_tests(
     (owner_module, owner_name): (&str, &str),
     is_method: bool,
@@ -51,9 +78,29 @@ pub(crate) fn module_loaded_by_other_tests(
     read_files: &HashSet<&Path>,
     inputs: &ModuleGraphInputs<'_>,
 ) -> bool {
+    module_loaded_by_other_tests_impl(
+        (owner_module, owner_name),
+        is_method,
+        all_tests,
+        read_files,
+        inputs,
+        None,
+    )
+}
+
+fn module_loaded_by_other_tests_impl(
+    (owner_module, owner_name): (&str, &str),
+    is_method: bool,
+    all_tests: &[TypeScriptTest],
+    read_files: &HashSet<&Path>,
+    inputs: &ModuleGraphInputs<'_>,
+    require_member_names: Option<&HashSet<&str>>,
+) -> bool {
+    let fail_open = || require_member_names.is_none();
     let Some(project) = Project::new(inputs) else {
-        return true;
+        return fail_open();
     };
+    let mut path_names_member = false;
     let mut seen: HashSet<String> = inputs
         .workspace_files
         .iter()
@@ -71,7 +118,7 @@ pub(crate) fn module_loaded_by_other_tests(
         // A mock under `__mocks__` stands in for a module the class loads.
         seen.extend(project.in_folder("__mocks__").map(str::to_string));
         if !seen.insert(owner_module.to_string()) {
-            return true;
+            return fail_open();
         }
     }
     // A related test may still use a wrapper of the owner it does not import.
@@ -79,28 +126,34 @@ pub(crate) fn module_loaded_by_other_tests(
         let text = project.texts.get(&normalized_module_path(file));
         let used = text.and_then(|(file, text)| project.auto_imported(file, text, owner_name));
         let Some(used) = used else {
-            return true;
+            return fail_open();
         };
         seen.extend(used.into_iter().map(str::to_string));
     }
     let mut queue: Vec<String> = seen.iter().cloned().collect();
     while let Some(module) = queue.pop() {
         let Some((file, source)) = project.texts.get(&module) else {
-            return true;
+            return fail_open();
         };
+        if let Some(member_keys) = require_member_names
+            && module != owner_module
+            && source_names_any_member(source, member_keys)
+        {
+            path_names_member = true;
+        }
         let auto_imports = project.manifests.auto_imports(file);
         let (Some(loaded), Some(globbed), Some(auto)) = (
             actual_modules(source),
             project.globbed(source),
             project.auto_imported(file, source, ""),
         ) else {
-            return true;
+            return fail_open();
         };
         if has_computed_import(source) && !imports_listed_paths(source)
             || !(is_method && module == owner_module)
                 && words(source).any(|word| word == owner_name)
         {
-            return true;
+            return fail_open();
         }
         let imported = imported_modules(source);
         let mut next = [globbed, auto].concat();
@@ -116,7 +169,7 @@ pub(crate) fn module_loaded_by_other_tests(
                 // `vue-router/auto-routes` holds every page.
                 let pages: Vec<&str> = project.in_folder("pages").collect();
                 if pages.is_empty() {
-                    return true;
+                    return fail_open();
                 }
                 next.extend(pages);
                 continue;
@@ -137,12 +190,12 @@ pub(crate) fn module_loaded_by_other_tests(
                         && project.manifests.is_configured(file, &specifier))
                 || named.is_empty() && is_import && !is_package()
             {
-                return true;
+                return fail_open();
             }
             next.extend(named);
         }
-        if next.contains(&owner_module) {
-            return true;
+        if next.iter().any(|module| *module == owner_module) {
+            return require_member_names.is_some_and(|_| path_names_member) || fail_open();
         }
         for next in next {
             if seen.insert(next.to_string()) {
