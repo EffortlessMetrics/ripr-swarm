@@ -384,7 +384,15 @@ one changed raise only (#12952); the general class-only table row stays weak.
    matches such a message when it matches inside one literal run, and matches
    neither when no match can cover a literal character (its outcome then
    depends on the values alone, which the edit does not change); a pattern
-   that may straddle a value and the literal text fails open. If EVERY
+   that may straddle a value and the literal text fails open. When a `raise`
+   has several arguments and the edit changes the text of one of them and
+   nothing else of the statement, also over several lines, the other
+   arguments are unknown text around that message in the same way (#22772:
+   `raise ValueError("invalid statement", text)` shows
+   `('invalid statement', 'x')`, and a project class builds a text of its
+   own). A message that `repr` would escape is not read there, and neither
+   is a test that names the caught exception again after the `with` header.
+   If EVERY
    strong `exact_error_variant` assertion of the strong related tests is a
    `pytest.raises(E, match=...)` or `assertRaisesRegex(E, ...)` with a
    literal pattern made of literal characters (`.` is read as the regex
