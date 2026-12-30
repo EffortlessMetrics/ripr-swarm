@@ -278,8 +278,8 @@ fn module_declared_admit_paths(
         else {
             continue;
         };
-        let targets = cargo_targets::declared_targets_from_manifest(&text, manifest_dir);
-        for target in &targets.production_roots {
+        for target in &module_graph::manifest_production_roots(workspace_root, &text, manifest_dir)
+        {
             let modules =
                 module_graph::declared_library_modules(workspace_root, target, None, |_| true);
             admits.extend(
