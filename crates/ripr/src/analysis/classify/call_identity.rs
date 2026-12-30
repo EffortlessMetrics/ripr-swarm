@@ -138,6 +138,11 @@ pub(super) type UnindexedRivalKey = (
 /// asked about it.
 type TestModuleImportKey = (std::path::PathBuf, usize, String, String, TestModuleImport);
 
+/// The index's storage identity, the slots of an owner and a test in it,
+/// whether a formatting dispatch already bound the call, and whether the index
+/// spans the workspace.
+pub(super) type OwnerRelationKey = ((usize, usize, u64), usize, usize, bool, bool);
+
 /// A question about the `use` items of the modules around a test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum TestModuleImport {
@@ -426,7 +431,10 @@ pub(crate) struct CallIdentityMemos {
     /// line, test name, imported name, question). Each answer walks the whole
     /// test file to find the test, and is asked per receiver.
     test_module_imports: Mutex<BTreeMap<TestModuleImportKey, bool>>,
-    /// #8629 test witness: how many of the two answers above were computed.
+    /// #8629: how a test that names an owner relates to it, read once per
+    /// (owner, test) instead of once per changed expression of the owner.
+    owner_relations: Mutex<BTreeMap<OwnerRelationKey, crate::domain::RelationReason>>,
+    /// #8629 test witness: how many of the answers above were computed.
     #[cfg(test)]
     pub(super) repeated_scan_reads: std::sync::atomic::AtomicUsize,
     /// #12886: the cross-file resolver for assertion-forwarding workspace
@@ -615,12 +623,22 @@ impl CallIdentityMemos {
         self.scan_once(&self.test_module_imports, key, compute)
     }
 
-    fn scan_once<K: Ord>(
+    /// The memoized answer of [`Self::owner_relations`] for `key`, computed by
+    /// `compute` on first use (recomputed, not cached, if the lock is poisoned).
+    pub(super) fn owner_relation(
         &self,
-        memo: &Mutex<BTreeMap<K, bool>>,
+        key: OwnerRelationKey,
+        compute: impl FnOnce() -> crate::domain::RelationReason,
+    ) -> crate::domain::RelationReason {
+        self.scan_once(&self.owner_relations, key, compute)
+    }
+
+    fn scan_once<K: Ord, V: Copy>(
+        &self,
+        memo: &Mutex<BTreeMap<K, V>>,
         key: K,
-        compute: impl FnOnce() -> bool,
-    ) -> bool {
+        compute: impl FnOnce() -> V,
+    ) -> V {
         if let Ok(cache) = memo.lock()
             && let Some(found) = cache.get(&key)
         {

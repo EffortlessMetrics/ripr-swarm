@@ -508,6 +508,68 @@ fn candidate_index_bounds_large_unrelated_test_set() {
     assert_eq!(related[0].1, RelationReason::DirectOwnerCall);
 }
 
+/// #8629: how a test relates to an owner it names does not depend on the
+/// changed expression, so the second one asks nothing again. Another owner of
+/// the same test keeps its own answer.
+#[test]
+fn every_changed_expression_of_an_owner_shares_its_test_relations() {
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![
+            function("src/lib.rs", "target_owner"),
+            established_free_function("src/lib.rs", "other_owner"),
+        ],
+        tests: vec![test_with_call(
+            "tests/target.rs",
+            "both_are_named",
+            "target_owner(site.other_owner(1))",
+            "target_owner",
+        )],
+        ..Default::default()
+    });
+    let candidate_index = RelatedTestCandidateIndex::new(&index);
+    let reason = |owner: &str, expression: &str| {
+        let owner = index
+            .functions()
+            .iter()
+            .find(|function| function.name == owner);
+        find_related_tests_with_candidate_index(
+            &probe("src/lib.rs", expression),
+            owner,
+            &index,
+            true,
+            None,
+            None,
+            &candidate_index,
+        )
+        .first()
+        .map(|(_, reason)| *reason)
+    };
+    let reads = || {
+        index
+            .call_identity_memos
+            .repeated_scan_reads
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!(
+        reason("target_owner", "value + 1"),
+        Some(RelationReason::DirectOwnerCall)
+    );
+    let first = reads();
+    assert!(first > 0, "the relation was read");
+    for expression in ["value + 2", "limit > 3"] {
+        assert_eq!(
+            reason("target_owner", expression),
+            Some(RelationReason::DirectOwnerCall)
+        );
+    }
+    assert_eq!(reads(), first);
+    assert_eq!(
+        reason("other_owner", "value + 1"),
+        Some(RelationReason::WeakTokenSubstring)
+    );
+    assert!(reads() > first, "another owner is read for itself");
+}
+
 /// #8387: a test the diff itself adds or changes leads its confidence
 /// tier, ahead of name order, but is never lifted into a higher tier.
 #[test]

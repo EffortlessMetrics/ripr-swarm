@@ -2047,15 +2047,11 @@ fn find_related_tests_with_candidates<'a>(
                             test,
                             workspace_complete,
                             || {
-                                owner_call_relation_reason(
+                                indexed_owner_call_relation_reason(
                                     test,
                                     owner_fn,
                                     owner_name,
                                     &indexed_same_name_ids,
-                                    index
-                                        .files()
-                                        .get(&test.file)
-                                        .map(|facts| facts.data().source.as_ref()),
                                     index,
                                     false,
                                     workspace_complete,
@@ -2413,16 +2409,11 @@ fn find_related_tests_with_candidates<'a>(
             // whether the shadow is inline (#6951) or in an out-of-line
             // parent module (#6950). A single-file rename of the type
             // refuses the same way (#7067).
-            let test_source = index
-                .files()
-                .get(&test.file)
-                .map(|facts| facts.data().source.as_ref());
-            let by_name = owner_call_relation_reason(
+            let by_name = indexed_owner_call_relation_reason(
                 test,
                 owner_fn,
                 owner_name,
                 &indexed_same_name_ids,
-                test_source,
                 index,
                 dispatches_to_fmt,
                 workspace_complete,
@@ -12482,6 +12473,53 @@ fn trait_declaration_owner_shadowed(
             index,
         )
     }) || super::owner_pin::parent_chain_shadows_trait(test, trait_name, owner_scope, index)
+}
+
+/// [`owner_call_relation_reason`] for the related-test search, whose
+/// `same_name_ids` are the index's own functions of the owner's name. The
+/// answer then depends on the index, the owner, the test and the two flags,
+/// never on the probe, so every probe of one owner shares it (#8629). An owner
+/// or test that is not an element of the index is read afresh.
+fn indexed_owner_call_relation_reason(
+    test: &TestSummary,
+    owner_fn: Option<&FunctionSummary>,
+    owner_name: &str,
+    same_name_ids: &[&str],
+    index: &RustIndex,
+    fmt_dispatch_resolved: bool,
+    workspace_complete: bool,
+) -> RelationReason {
+    let read = || {
+        owner_call_relation_reason(
+            test,
+            owner_fn,
+            owner_name,
+            same_name_ids,
+            index
+                .files()
+                .get(&test.file)
+                .map(|facts| facts.data().source.as_ref()),
+            index,
+            fmt_dispatch_resolved,
+            workspace_complete,
+        )
+    };
+    let slots = owner_fn
+        .and_then(|owner| index.function_slot(owner))
+        .zip(index.test_slot(test));
+    let Some((owner_slot, test_slot)) = slots else {
+        return read();
+    };
+    index.call_identity_memos.owner_relation(
+        (
+            index.storage_identity(),
+            owner_slot,
+            test_slot,
+            fmt_dispatch_resolved,
+            workspace_complete,
+        ),
+        read,
+    )
 }
 
 #[allow(
