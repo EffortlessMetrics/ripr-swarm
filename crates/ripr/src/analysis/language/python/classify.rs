@@ -4615,6 +4615,8 @@ fn classify_change_for_owner_inner<'a>(
             "Static limit `{}` prevents a safe Python discriminator claim.",
             limit.kind.as_str()
         )
+    } else if let Some(sentence) = &turned_check {
+        sentence.clone()
     } else if matches!(class, ExposureClass::Exposed) {
         format!(
             // #7752: the article follows the oracle-kind label ("an `exact_value`").
