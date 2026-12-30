@@ -753,6 +753,12 @@ fn owner_from_function(
         !decorators.is_empty() || is_async,
         binding_only,
     )
+    .with_forwards_to(
+        decorators
+            .is_empty()
+            .then(|| super::term_activation::forwarded_call(args, body))
+            .flatten(),
+    )
     .with_calls_own_name(super::module_callees::calls_own_name(
         &text_for_range(context.source, range),
         name,
@@ -762,11 +768,28 @@ fn owner_from_function(
         args,
         &parameters,
     ));
-    let same_class_callees = super::same_class_callees::same_class_callees_from_body(
-        body,
-        super::same_class_callees::method_receiver_name(&parameters, &decorators),
-        super::same_class_callees::receiver_is_instance(&decorators),
-    );
+    let (same_class_callees, mut same_class_dispatch) =
+        super::same_class_callees::same_class_callees_from_body(
+            body,
+            super::same_class_callees::method_receiver_name(&parameters, &decorators),
+            super::same_class_callees::receiver_is_instance(&decorators),
+            &parameters
+                .iter()
+                .map(|parameter| parameter.name.as_str())
+                .collect::<Vec<_>>(),
+        );
+    // #18358: a parameter or local named `getattr` is not the builtin. A module
+    // binding of the name is refused for the whole file after extraction.
+    if !same_class_dispatch.is_empty()
+        && super::module_constants::closure_owner_scope_names(
+            args,
+            body,
+            &text_for_range(context.source, range),
+        )
+        .is_none_or(|names| names.iter().any(|name| name == "getattr"))
+    {
+        same_class_dispatch.clear();
+    }
     // A handler whose every decorator is a static route decorator is called
     // by the framework when its route is requested, so a helper it calls is
     // reached through the handler (#14150), like a click command through its
@@ -866,6 +889,7 @@ fn owner_from_function(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         used_otherwise: false,
+        used_beyond_raises: false,
         module_constants: constants_visible_in_function(
             context.module_constants,
             args,
@@ -873,6 +897,7 @@ fn owner_from_function(
             &text_for_range(context.source, range),
         ),
         same_class_callees,
+        same_class_dispatch,
         module_callees,
         opaque_callees,
         opaque_decorator,
@@ -1043,8 +1068,10 @@ fn owner_from_class(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         used_otherwise: false,
+        used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
+        same_class_dispatch: Vec::new(),
         module_callees: Vec::new(),
         opaque_callees: Vec::new(),
         opaque_decorator: None,
@@ -1104,8 +1131,10 @@ pub(super) fn module_owner(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         used_otherwise: false,
+        used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
+        same_class_dispatch: Vec::new(),
         module_callees: Vec::new(),
         opaque_callees: Vec::new(),
         opaque_decorator: None,
@@ -1903,6 +1932,8 @@ pub(super) fn collect_tests_from_statements(
                     let unresolved_base =
                         !class_is_unittest && has_unresolved_base(statements, class);
                     for test in &mut out[first_class_test..] {
+                        test.constant_rebinding.class_may_replace_methods |=
+                            local_classes.may_replace_methods.contains(class_name);
                         test.activation_controls.extend(
                             local_classes
                                 .class_activation_controls
@@ -2492,6 +2523,8 @@ struct LocalTestClasses<'a> {
     last_definitions: BTreeSet<*const ast::StmtClassDef>,
     /// Marks on known local ancestors can control an overridden test too.
     class_decorators: BTreeMap<&'a str, Vec<String>>,
+    /// The class or a known local base may supply a different test body.
+    may_replace_methods: BTreeSet<&'a str>,
     /// Argnames a class-level (or ancestor) pytest parametrize supplies.
     class_direct_parametrized: BTreeMap<&'a str, Vec<String>>,
     class_unsettled_indirect: BTreeMap<&'a str, Vec<String>>,
@@ -2622,15 +2655,20 @@ impl<'a> LocalTestClasses<'a> {
             found
                 .class_unsettled_indirect
                 .insert(name, unsettled_indirect);
-            let controls = scope
-                .ancestors_or_self(name)
-                .iter()
-                .filter_map(|ancestor| {
-                    scope
-                        .defs
-                        .get(ancestor)
-                        .zip(found.definition_imports.get(ancestor))
-                })
+            let ancestors = scope.ancestors_or_self(name);
+            let declarations = ancestors.iter().filter_map(|ancestor| {
+                scope
+                    .defs
+                    .get(ancestor)
+                    .zip(found.definition_imports.get(ancestor))
+            });
+            if declarations.clone().any(|((_, class), imports)| {
+                !class.keywords.is_empty()
+                    || super::test_activation::decorators_may_wrap(&class.decorator_list, imports)
+            }) {
+                found.may_replace_methods.insert(name);
+            }
+            let controls = declarations
                 .flat_map(|((_, class), imports)| {
                     super::test_activation::activation_controls(
                         &class.decorator_list,

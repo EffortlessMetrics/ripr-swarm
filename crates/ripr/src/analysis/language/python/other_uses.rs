@@ -8,6 +8,7 @@
 //! a test that goes through one of these passes an input no row spells.
 
 use super::admission::mentions_word;
+use super::dead_code::is_dead;
 use super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::module_parse::parse_module_shared;
 use super::owners_tests::import_source_module;
@@ -19,7 +20,7 @@ use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-/// Sets `used_otherwise` on each top-level function of a changed file.
+/// Sets `used_otherwise` and `used_beyond_raises` on each top-level function of a changed file.
 pub(super) fn mark_other_uses<'c>(
     owners: &mut [PythonOwner],
     changed: impl Iterator<Item = &'c Path>,
@@ -33,22 +34,30 @@ pub(super) fn mark_other_uses<'c>(
                 && owner.class_path.is_empty()
                 && owner.owner_kind == Some(OwnerKind::Function)
         }) {
-            owner.used_otherwise = sources.iter().any(|(path, source)| {
-                mentions_word(source, &owner.name)
-                    && used_otherwise(path, source, owner, tests, &modules)
-            });
+            let used = |raises_are_read: bool| {
+                sources.iter().any(|(path, source)| {
+                    mentions_word(source, &owner.name)
+                        && used_otherwise(path, source, owner, tests, &modules, raises_are_read)
+                })
+            };
+            let otherwise = used(false);
+            let beyond_raises = otherwise && used(true);
+            owner.used_otherwise = otherwise;
+            owner.used_beyond_raises = beyond_raises;
         }
     }
 }
 
 /// Whether the file uses the owner in a way no walk follows. A file that does
-/// not parse may.
+/// not parse may. `raises_are_read` when `raises(Error, f, ...)` in a test is
+/// no such use.
 fn used_otherwise(
     file: &Path,
     source: &str,
     owner: &PythonOwner,
     tests: &[PythonTest],
     modules: &Modules<'_>,
+    raises_are_read: bool,
 ) -> bool {
     let name = owner.name.as_str();
     let Ok(parsed) = parse_module_shared(file, source) else {
@@ -97,7 +106,14 @@ fn used_otherwise(
     !collects && !aliases.is_empty()
         || locals.iter().any(|name| {
             let uses = names(&module.body, name);
-            uses.spelled > 0 && (!collects || uses.spelled > uses.called)
+            // Without a direct call the file may be related to no test the
+            // rows read, so its `raises(Error, f, ...)` stays unread.
+            let raised = if raises_are_read && uses.called > 0 {
+                raised_by_name(file, tests, name)
+            } else {
+                0
+            };
+            uses.spelled > 0 && (!collects || uses.spelled > uses.called + raised)
         })
 }
 
@@ -371,6 +387,27 @@ fn dotted_root(expression: &Expr) -> Option<&str> {
         Expr::Attribute(attribute) => dotted_root(&attribute.value),
         _ => None,
     }
+}
+
+/// How many assertions of the file's tests are `pytest.raises(Error, f, ...)`
+/// or a unittest form of it, in code that runs. The rows hold that call, and
+/// `body_calls_enumerated` decides whether a rule may rely on it. One in a
+/// nested function or in dead code relates its test to nothing, so the rows
+/// may not read the file at all.
+fn raised_by_name(file: &Path, tests: &[PythonTest], name: &str) -> usize {
+    tests
+        .iter()
+        .filter(|test| test.file == file)
+        .flat_map(|test| {
+            test.assertions.iter().filter(|assertion| {
+                !assertion
+                    .source_range
+                    .is_some_and(|range| is_dead(&test.dead_ranges, usize::from(range.start())))
+            })
+        })
+        .filter_map(|assertion| assertion.callable_call.as_deref()?.split_once('('))
+        .filter(|(callee, _)| callee.trim() == name)
+        .count()
 }
 
 fn names(body: &[Stmt], name: &str) -> Uses {

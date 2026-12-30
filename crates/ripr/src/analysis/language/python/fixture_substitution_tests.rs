@@ -131,6 +131,7 @@ fn an_attribute_store_the_owner_cannot_reach_keeps_its_credit() -> Result<(), St
     for conftest in [
         "import sqlite3\n\n\ndef pytest_configure(config):\n    real = sqlite3.connect\n\n    def logging(*args, **kwargs):\n        return real(*args, **kwargs)\n\n    sqlite3.connect = logging\n",
         "import sqlite3\n\nsqlite3.connect = None\n",
+        "import sqlite3\n\nsqlite3.connect = None\n\n\ndef close(conn: sqlite3.Connection) -> None:\n    conn.close()\n",
         "def pytest_configure(config):\n    import sqlite3\n\n    real = sqlite3.connect = None\n",
         "import db\n\ndb.LIMIT, x = 1, 2\n",
         "import pytest\nimport smtplib\n\n\n@pytest.fixture(autouse=True)\ndef _no_mail():\n    real = smtplib.SMTP\n    smtplib.SMTP = None\n    yield\n    smtplib.SMTP = real\n",
@@ -272,6 +273,23 @@ fn a_store_that_other_code_can_read_keeps_the_limit() -> Result<(), String> {
         (
             plain,
             "import pytest\nimport sqlite3\n\nsqlite3.connect = None\nconnect = sqlite3.connect\n\n\n@pytest.fixture(autouse=True)\ndef _need():\n    connect(\"x\")\n".to_string(),
+        ),
+        // A lambda default and an `except` type run while the file loads.
+        (
+            plain,
+            format!("{store}def close(conn: sqlite3.connect(\"x\")):\n    pass\n"),
+        ),
+        (
+            plain,
+            format!("{store}def run(code: exec):\n    pass\n"),
+        ),
+        (
+            plain,
+            format!("{store}cached = lambda conn=sqlite3.connect(\"x\"): conn\n"),
+        ),
+        (
+            plain,
+            format!("{store}try:\n    pass\nexcept sqlite3.connect(\"x\"):\n    pass\n"),
         ),
         // Another module may read the store in any way; a helper does.
         (plain, "import db\n\ndb.LIMIT = 1\n".to_string()),
@@ -499,7 +517,14 @@ fn conftest_hooks_and_module_setup_that_patch_keep_the_limit() -> Result<(), Str
     let module_setup = "import calc\n\n\ndef setup_module(module):\n    calc.price = lambda x: x * 2\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
     assert_mocked(&[("tests/test_calc.py", module_setup)], "setup_module")?;
     let top_level = "import calc\nfrom unittest.mock import patch\n\npatch('calc.price', return_value=6).start()\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
-    assert_mocked(&[("tests/test_calc.py", top_level)], "top-level start")
+    assert_mocked(&[("tests/test_calc.py", top_level)], "top-level start")?;
+    // `import calc.rates` binds `calc`, so the write goes through it too
+    // (#21435 review).
+    let dotted = "import calc.rates\n\ncalc.price = lambda x: x * 2\n";
+    assert_mocked(
+        &[("tests/conftest.py", dotted), ("tests/test_calc.py", TEST)],
+        "conftest write through a dotted import",
+    )
 }
 
 #[test]

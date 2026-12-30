@@ -422,6 +422,16 @@ earlier attesting review at the same head. Review text, logins and timestamps
 are folded to one line with `::` split and `%` escaped before they are printed. The details only explain the decision; they never change it
 (#14929).
 
+The gate log identifies the review it used by its native GitHub review ID
+(#14568). An empty thread reply or recognized chatter such as `Thanks, will look.`
+leaves the earlier marker's ID in the notice. Other prose can still supersede
+that marker. When that causes a refusal, the detail names both the later review
+and the earlier marker by ID. A native approval takes priority over a comment.
+If only the PR description attests, the notice names that source instead. A
+review carried across a clean base merge keeps its original head and review ID.
+If an ID cannot be read, the log says it is unavailable. A failed ID comparison
+still refuses.
+
 When GitHub throttles review writes ("was submitted too quickly"; the limit is per
 account), the same attestation can be carried by the pull request description
 instead (#4984). Put exactly one line at column zero, outside code fences and HTML
@@ -945,6 +955,16 @@ and single-platform CI was the root cause enabling both.
   the path with `if-no-files-found: ignore` is not admission.
 - **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`) is the GitHub-hosted route's required test phase (#10507, hash layout #12777): two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs that start alongside the hosted `rust-gates.yml` job (called with `test-shards: 2`, which runs every other gate) on that job's own condition, so the required context fits inside the merge queue's status-check timeout (#4838; a later gate failure still spends the shard minutes), plus `rust-test-shards-verify`, which runs `cargo xtask verify-test-shards` and fails unless every shard has status 0, a current run context (repository, checkout, run, attempt, profile, partition, exit) and a complete JUnit report whose testcases are exactly its partition list, and the partition lists are a disjoint cover of the workspace list. The verifier parses XML before retaining complete suite elements and anchors each receipt’s four ordered input blobs to `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and `.github/workflows/rust-test-shards.yml` at the expected checkout commit; malformed or unsupported namespaced XML, unresolved inputs, shared incorrect hashes, duplicate or reserved run-context keys (`shards` and `verified_attempts` are reserved for the combined receipt) and noncanonical artifact attempt suffixes fail closed. A single matched download may extract directly into the destination rather than an artifact-named child directory; the verifier discovers that shard from its unique canonical attempt and partition receipt, then applies the same checks. Mixed flat and artifact-named layouts fail closed, and a present shard never substitutes for missing partitions. It then retains the combined `junit.xml` and `run-context.txt` under the unsharded artifact name. `Ripr Rust Small Result` fails unless it passed; the self-hosted routes keep the single-command step. In merge-queue runs the shard matrix is fail-fast: a failed shard cancels its sibling, so the routed stop job can cancel the gates and the queue ejects the entry without waiting for the other shard (median 8.3 minutes from the first failed test step to the Result on 2026-12-07/08). PR and manual runs keep both shards for complete diagnostics. The shards restore their own `ripr-swarm-rust-shards` cache, restored opportunistically from compatible existing default-branch entries. A miss rebuilds dependencies and all workspace tests; only an already-selected manual main qualification lets shard 1 save. No recurring cache warmer is retained. The shards set `CARGO_PROFILE_DEV_DEBUG=0` for every Cargo call, so their test binaries carry no debug info: generating and linking it for about 345 test executables pushed a 16 GB runner deep into swap and past its build limit (#11566). A failing test still reports its panic location; only backtrace frames lose file and line. The build step compiles the library test targets first, then the rest of the workspace without `xtask`, then `xtask`: the `ripr` library test is one compiler process that needs most of the runner's memory, and building it beside the integration targets kept it in swap for 21 to 28 minutes against 9 to 10 alone (#20418). Each shard writes its partition list (shard 1 also the workspace list) from the prepared binaries before it runs the tests; listing after the run cost shard 4 four to six minutes on every run (#12915). Shard 1 also uploads the `xtask` binary its workspace test preparation produced (debug sections stripped), and the verify job runs that binary instead of installing a toolchain and compiling xtask again, which took about 2.4 minutes after the last shard finished. The build step's 45 minute limit and the shard job's 90 minute limit are hang guards set from measurement (#19632): on 2026-12-17, 116 green merge-group builds took 16.6 to 27.8 minutes and green shard jobs up to 59.2, so the former 30 and 60 minute limits ejected an entry whenever a hosted runner was slow. Change the two together.
   The verifier limits each uncompressed partition or workspace list to 16 MiB and each shard JUnit report to 32 MiB. In [queue run 46728540485, attempt 1](https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/46728540485), the full list was 3,438,007 bytes and the two JUnit reports totaled 6,816,564 bytes. Both limits allow over four times those whole-workspace observations, including when one shard carries the full suite. Run context has an 8 KiB limit (803 bytes observed), including during singleton discovery. Status allows four bytes for a decimal shell exit code and newline. Native argv retains its 32 KiB limit and the tool configuration allows exactly the canonical content. The verifier refuses oversized receipts before parsing them.
+  Give the verifier a stable download tree and a separate, trusted output
+  directory. Use an absolute or relative `--dir` with no `..` or linked
+  components. The verifier checks the download root and its immediate entries,
+  searches for singleton contexts outside artifact-named directories and walks
+  the selected named attempts. It refuses symlinks, Windows reparse points and
+  special files it encounters, even internal links or linked extras beside an
+  ordinary receipt. Directory listing and entry inspection errors also fail
+  verification. Only the selected first shard can supply the workspace list.
+  These checks assume a static tree. They do not detect hard links, mount
+  boundaries or changes between inspection and open.
   #8194 removes two private workspace builds, preserving complete coverage,
   profile, retries and doctests. Measure total occupancy and the complete critical
   path; fewer workers alone does not prove a shorter qualification.
@@ -1456,12 +1476,15 @@ The normal required workflow does not query runner inventory, read
 `EM_RUNNER_READ_TOKEN`, choose private hosts or retry after scratch tempfails
 (#14200). The historical workflow name stays stable for existing check and
 report consumers. Ordinary H admission allocates neither hosted producer, the
-docs gate, nor extension product jobs. It runs one job, `Repository policy
-preflight for the admitted head`, on the admitted PR preview (#17709).
+docs gate, nor extension product jobs. When relocation inputs change,
+`Admit PR Candidate` checks the [indirect-owner inventory](MERGE_FLOW.md#native-h-admission-and-g-qualification)
+on the preview with the protected scanner before allocating the policy job
+(#19956). The next job is `Repository policy preflight for the admitted head`
+on the admitted PR preview (#17709).
 It checks out the preview at depth two to verify its second parent, then runs
 `cargo fmt --check` followed by `cargo run --locked -p repo-policy -- preflight`.
-It checks workflow and agent-skill policy without restoring a product cache
-or building RIPR or native tests. Product-scoped G requires complete policy
+It checks workflow and agent-skill policy and test-file layout without
+restoring a product cache or building RIPR or native tests. Product-scoped G requires complete policy
 and native file-policy coverage. Docs-only G retains its selected qualification.
 H does not claim either qualification passed. On the Docs route, deletion, rename, unreadable input or invalid UTF-8
 forfeits the unaffected-change-set listing skip. A skipped listing supplies no fresh evidence.
@@ -1617,10 +1640,13 @@ can lose frame names. A profile strip setting or an explicit
 `CARGO_PROFILE_TEST_DEBUG` or `CARGO_PROFILE_TEST_STRIP` takes precedence.
 The option leaves the CLI, library tests and coverage workflow alone.
 
-Hosted gates set `CARGO_PROFILE_DEV_DEBUG=0` before cache restore and Cargo,
-matching the test profile. Dev artifacts lose file/line debug metadata; assertions,
-overflow checks, features, commands and scratch execution remain unchanged.
-The environment-key change can make initial qualification cold.
+Hosted Rust gates set `CARGO_PROFILE_DEV_DEBUG=0` before cache restore and Cargo.
+The Docs Gate and VS Code end-to-end jobs use both `CARGO_PROFILE_DEV_DEBUG=0`
+and `CARGO_PROFILE_DEV_STRIP=symbols` to match the workspace test profile.
+Their dev builds lose debug metadata and backtrace symbol names. Changing these
+settings can cause a cold cache. Cargo can reuse compatible dependencies across
+profiles and still rebuilds crates with different feature sets. The Markdown
+contracts, full precommit, packaged server and genuine editor fixture still run.
 
 Test programs are linked without symbol names (`[profile.test] strip = "symbols"`
 in the workspace `Cargo.toml`). About 380 of them link the whole library, and
