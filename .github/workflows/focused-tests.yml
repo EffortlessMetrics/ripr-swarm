@@ -352,7 +352,7 @@ jobs:
 
       # Admission checks this list on the merge preview, and no other step here
       # reads it: a new `tests.rs` behind `mod tests;` was green everywhere and
-      # then refused (#19956). Takes about a second and needs no build.
+      # then refused (#19956). Takes about ten seconds and needs no build.
       - name: Relocation owner list
         if: ${{ !cancelled() }}
         run: python3 -I .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --check
