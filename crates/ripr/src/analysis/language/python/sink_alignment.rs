@@ -32,8 +32,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
-#[cfg(test)]
-mod kept_word_tests;
 mod list_subscript;
 mod owner_name_reference;
 mod raise_arguments;
@@ -3142,6 +3140,9 @@ pub(in crate::analysis::language::python) fn reset_uncached_test_body_parses() {
 
 #[cfg(test)]
 mod helper_origin_tests;
+
+#[cfg(test)]
+mod kept_word_tests;
 
 #[cfg(test)]
 mod list_subscript_tests;
