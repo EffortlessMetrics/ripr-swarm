@@ -340,6 +340,13 @@ const MISS_CLOSURE_ALLOWLIST: &[(&str, &str)] = &[
         "lsp/resolved_findings.rs",
         "&& test.miss.is_none() && is_new(test)",
     ),
+    // #22250: when the finding asks for a check instead of an input, a row that
+    // lacks the input drops the support line about it. The class, the reach and
+    // the oracle credit are decided before it.
+    (
+        "analysis/language/python/classify.rs",
+        ".filter(|row| row.miss == Some(crate::domain::RelatedTestMiss::MissingInput))",
+    ),
     // Tracked RIPR-SPEC-0224 gap: the exact-oracle next step still excludes
     // `missing_exact_assertion` rows after the role check; eligibility itself
     // is the role.

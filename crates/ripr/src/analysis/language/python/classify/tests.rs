@@ -6184,23 +6184,37 @@ fn truthiness_swap_fails_open_when_the_owner_is_reached_indirectly() -> Result<(
 
 #[test]
 fn truthiness_swap_fails_open_when_the_owner_may_rebind_the_parameter() -> Result<(), String> {
-    for source in [
+    for (source, expected) in [
         // An inline `if` body assigns the parameter before the swap.
-        concat!(
-            "def pick(x, d, flag):\n    if flag: x = 0\n    if not x:",
-            "\n        return d\n    return x\n"
+        (
+            concat!(
+                "def pick(x, d, flag):\n    if flag: x = 0\n    if not x:",
+                "\n        return d\n    return x\n"
+            ),
+            ExposureClass::Exposed,
         ),
-        concat!(
-            "def pick(x, d, flag):\n    if flag:\n        x = 0\n    if not x:",
-            "\n        return d\n    return x\n"
+        (
+            concat!(
+                "def pick(x, d, flag):\n    if flag:\n        x = 0\n    if not x:",
+                "\n        return d\n    return x\n"
+            ),
+            ExposureClass::Exposed,
         ),
-        concat!(
-            "def pick(x, d, flag):\n    if flag: pass\n    else: x = 0\n    if not x:",
-            "\n        return d\n    return x\n"
+        // `x` is `None` in both versions here, so the test passes with either;
+        // ripr runs it to see that (#22250).
+        (
+            concat!(
+                "def pick(x, d, flag):\n    if flag: pass\n    else: x = 0\n    if not x:",
+                "\n        return d\n    return x\n"
+            ),
+            ExposureClass::WeaklyExposed,
         ),
-        concat!(
-            "def pick(x, d, flag):\n    flag = 1; x = 0\n    if not x:",
-            "\n        return d\n    return x\n"
+        (
+            concat!(
+                "def pick(x, d, flag):\n    flag = 1; x = 0\n    if not x:",
+                "\n        return d\n    return x\n"
+            ),
+            ExposureClass::Exposed,
         ),
     ] {
         let line = source
@@ -6215,11 +6229,7 @@ fn truthiness_swap_fails_open_when_the_owner_may_rebind_the_parameter() -> Resul
             SWAP_NEW,
             "from src.lib import pick\n\ndef test_pick():\n    assert pick(None, 3, True) == 3\n",
         )?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{source}: {finding:?}"
-        );
+        assert_eq!(finding.class, expected, "{source}: {finding:?}");
     }
     Ok(())
 }
