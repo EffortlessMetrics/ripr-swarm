@@ -410,7 +410,15 @@ pub(crate) fn function_gates_hold_by_default(
     }) else {
         return false;
     };
-    gate_attributes(function.syntax()).all(|attribute| {
+    let attributes: Vec<String> = gate_attributes(function.syntax()).collect();
+    // Owner-pin nesting treats any `cfg_attr` as gated, but
+    // [`gate_attributes`] drops `cfg_attr` payloads that only apply lint/doc
+    // hints (`inline`, `allow`, ..). Vacuously clearing that gate would admit
+    // a pin the index may not reach (#7724).
+    if attributes.is_empty() {
+        return false;
+    }
+    attributes.into_iter().all(|attribute| {
         possible.is_some_and(|possible| {
             facts::cfg_predicates::attribute_availability_with_features_off(&attribute, possible)
                 == Some(true)

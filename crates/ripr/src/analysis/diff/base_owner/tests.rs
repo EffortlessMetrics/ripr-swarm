@@ -1764,3 +1764,12 @@ fn a_line_extent_holds_exactly_the_offsets_numbered_as_that_line() {
         assert_eq!(line_extent(source, last + 1), None, "{source:?}");
     }
 }
+
+#[test]
+fn cfg_attr_with_only_inline_does_not_clear_owner_pin_gates_by_default() {
+    let source = "impl Gauge {\n    #[cfg_attr(feature = \"inherent\", inline)]\n    pub fn reading() -> u32 {\n        42\n    }\n}\n";
+    assert!(
+        !function_gates_hold_by_default(source, "reading", 3, None, None),
+        "hint-only cfg_attr must not vacuously clear nesting cfg_gated"
+    );
+}
