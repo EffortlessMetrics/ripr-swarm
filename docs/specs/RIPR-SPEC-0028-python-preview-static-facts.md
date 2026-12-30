@@ -185,10 +185,17 @@ any default of the read is a literal, and a removal stands directly in the arm.
 `.setdefault("K", ..)`, `.update({"K": ..})`, `monkeypatch.setitem(os.environ,
 "K", ..)` and `patch.dict(os.environ, {"K": ..})` set only their literal key
 `K`, which a later `os.environ.get("K")`, `os.getenv("K")`, `os.environ["K"]`
-or `"K" in os.environ` reads. A key the write does not name as a literal, or
-`patch.dict` with `clear=True`, sets any key. `expanduser` reads `HOME` and
-`USERPROFILE`. A read whose key the reader cannot name, `expandvars`, or any
-other use of `os` itself but `os.name` counts as set once any key is. An
+or `"K" in os.environ` or `"K" not in os.environ.keys()` reads. A write under
+a key the reader cannot name as a literal does not settle other keys; only
+`patch.dict` with `clear=True` or a mapping/key argument the reader cannot name
+sets any key. `sys.argv = ..` does not set `sys` for `sys.platform`.
+`expanduser` reads `HOME`. `expandvars` and any other use of `os` itself but
+`os.name` do not count as set when only an unrelated environment key was
+written. An exit under an outside condition inside a `for`, `with` or `try` body
+treats following assertions like a top-level exit guard; a fixture call on a
+`with` target does not persist after the block; `monkeypatch.undo()` drops
+earlier writes the scan remembered. A read whose key the reader cannot name
+is not settled by an unrelated literal key (#21368). An
 exiting branch asserts first only when the assertion's block cannot swallow it:
 a `with` body counts under `pytest.raises`-style blocks, `open`, the
 `mock.patch` family, `tempfile` handles, `warnings.catch_warnings`, and calls
