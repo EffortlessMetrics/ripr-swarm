@@ -2729,12 +2729,17 @@ impl PythonAdapter {
             &workspace_read.sources,
             &unshadowed_modules,
             || {
+                // A workspace module (including the edited one) can replace
+                // the helper without replacing the annotated function.
+                let typing = Path::new("typing.py");
                 import_identity::external_module_unshadowed(
                     &options.root,
                     &import_roots,
                     extension_names.as_ref(),
-                    Path::new("typing.py"),
-                )
+                    typing,
+                ) && !foreign_index
+                    .excluding(typing)
+                    .may_rebind("get_type_hints", typing)
             },
         );
         let entry_tests = if options.diff_file.is_some()

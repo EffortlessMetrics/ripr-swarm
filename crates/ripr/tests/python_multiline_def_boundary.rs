@@ -263,6 +263,26 @@ fn replaced_imports_and_annotations_do_not_link_a_reader() -> Result<(), String>
 }
 
 #[test]
+fn replacing_get_type_hints_leaves_only_the_direct_mapping_reader() -> Result<(), String> {
+    let helper = "import typing\nreal = typing.get_type_hints\ndef fake(target):\n    return {'x': int}\ntyping.get_type_hints = fake\ndef restore():\n    typing.get_type_hints = real\n";
+    let test = "import fx.core as m\nimport fx.other\nfrom typing import get_type_hints as hints\nfx.other.restore()\n\ndef test_fake():\n    assert hints(m.f)['x'] is int\n\ndef test_mapping():\n    assert m.f.__annotations__['x'] is int\n";
+    let report = Repo::with_helper(WRAPPED, JOINED, test, Some(helper))?.report()?;
+    assert_eq!(report["analysis_outcome"]["analysis_complete"], true);
+    let findings = report["findings"].as_array().ok_or("missing findings")?;
+    let [finding] = findings.as_slice() else {
+        return Err(format!("expected only the mapping read, got {findings:?}"));
+    };
+    assert_eq!(finding["classification"], "static_unknown");
+    let rows = finding["related_tests"].as_array().ok_or("missing tests")?;
+    let [reader] = rows.as_slice() else {
+        return Err(format!("unexpected related tests {rows:?}"));
+    };
+    assert_eq!(reader["name"], "test_mapping");
+    assert_eq!(reader["oracle_strength"], "unknown");
+    Ok(())
+}
+
+#[test]
 fn multiline_def_boundary_no_test_places_reads_weak() -> Result<(), String> {
     let repo = Repo::create(OWNER_OLD, OFF_BOUNDARY_TEST)?;
     let class = repo.classification()?;

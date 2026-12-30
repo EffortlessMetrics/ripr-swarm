@@ -2038,7 +2038,8 @@ with `is` or `==` in its first statement. The reader follows an absolute import
 of the function or a directly named module (`import fx.core as m`, then
 `m.f`) to a unique, undecorated module function. A replacement binding or
 possible workspace write to the function or its annotations prevents the
-link, even if the write is to a same-named attribute elsewhere. When the same
+link, even if the write is to a same-named attribute elsewhere. A possible
+replacement of `get_type_hints` rules out only the helper read. When the same
 parameter or `return` key has different simple type names on the two sides,
 the new annotation line keeps a finding even across a rewrap. Only tests
 reading a changed key on that line get the `annotation_read` relation.

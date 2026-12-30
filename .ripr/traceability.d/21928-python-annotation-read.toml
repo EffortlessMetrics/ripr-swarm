@@ -8,4 +8,5 @@ tests = [
   "crates/ripr/tests/python_multiline_def_boundary.rs::a_read_annotation_keeps_the_adjacent_body_deletions",
   "crates/ripr/tests/python_multiline_def_boundary.rs::layout_other_keys_and_shadowed_readers_keep_the_quiet_header",
   "crates/ripr/tests/python_multiline_def_boundary.rs::replaced_imports_and_annotations_do_not_link_a_reader",
+  "crates/ripr/tests/python_multiline_def_boundary.rs::replacing_get_type_hints_leaves_only_the_direct_mapping_reader",
 ]
