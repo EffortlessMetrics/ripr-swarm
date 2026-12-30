@@ -1,0 +1,24 @@
+{
+  "id": "python_argparse_error_text_unread_never_exposed",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_argparse_error_text_unread",
+  "vector": "an_exit_status_assertion_beside_a_changed_error_text",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

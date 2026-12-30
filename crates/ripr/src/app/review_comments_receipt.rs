@@ -37,6 +37,10 @@ pub(crate) struct ReviewCommentsReceiptRun {
     /// The commits `--base` and `--head` named when this run started, or
     /// `None` when either did not resolve (#18667).
     pinned_subject: Option<CausalDeltaSubject>,
+    /// Whether the working-tree comparison ran and found the tracked files to
+    /// be the `head_sha` commit. A run that ends without it offers no
+    /// reusable identity (#19107).
+    worktree_matched_head: bool,
 }
 
 impl Deref for ReviewCommentsReceiptRun {
@@ -114,6 +118,7 @@ impl ReviewCommentsReceiptRun {
             phase_open: true,
             recovery_root,
             pinned_subject,
+            worktree_matched_head: false,
             receipt: ReviewCommentsRunReceipt {
                 schema_version: REVIEW_COMMENTS_RECEIPT_SCHEMA_VERSION,
                 status: "in_progress",
@@ -257,6 +262,7 @@ impl ReviewCommentsReceiptRun {
 
     pub fn limited_timeout(&mut self, active_phase: &str) {
         self.close_phase(active_phase, false);
+        self.withdraw_unconfirmed_identity();
         let repair_route = self.timeout_repair_route(active_phase);
         self.receipt.status = "limited_timeout";
         self.receipt.active_phase = Some(active_phase.to_string());
@@ -306,6 +312,23 @@ impl ReviewCommentsReceiptRun {
         )
     }
 
+    /// The working-tree comparison ran and the tracked files are the
+    /// `head_sha` commit, so a later failure or timeout keeps the identity.
+    pub(crate) fn worktree_matches_head(&mut self) {
+        self.worktree_matched_head = true;
+    }
+
+    /// A run that stops before the comparison found a match has not shown
+    /// that the files it read are `head_sha`, so its terminal receipt offers
+    /// no identity to reuse (#19107). Readers take a `null` identity with no
+    /// worktree limitation as not confirmed
+    /// ([`crate::output::review_comments_receipt::HeadUnbound`]).
+    fn withdraw_unconfirmed_identity(&mut self) {
+        if !self.worktree_matched_head {
+            self.receipt.reusable_cache_identity = None;
+        }
+    }
+
     /// The tracked files this run reads are not the `head_sha` commit
     /// (#19023). The run continues, because guidance for a tree with
     /// uncommitted work is still useful, but it no longer offers an identity
@@ -332,6 +355,7 @@ impl ReviewCommentsReceiptRun {
     }
 
     fn unbind_from_head(&mut self, category: &str, repair_route: String, non_claim: &str) {
+        self.worktree_matched_head = false;
         self.receipt.reusable_cache_identity = None;
         if !self
             .receipt
@@ -358,6 +382,7 @@ impl ReviewCommentsReceiptRun {
 
     pub fn failed(&mut self, active_phase: &str, category: &str, error: &str) {
         self.close_phase(active_phase, false);
+        self.withdraw_unconfirmed_identity();
         self.receipt.status = "failed";
         self.receipt.active_phase = Some(active_phase.to_string());
         let repair_route = if error.trim().is_empty() {
@@ -403,6 +428,7 @@ impl ReviewCommentsReceiptRun {
 
     pub fn oversized(&mut self, active_phase: &str, error: &str) {
         self.close_phase(active_phase, false);
+        self.withdraw_unconfirmed_identity();
         self.receipt.status = "failed";
         self.receipt.active_phase = Some(active_phase.to_string());
         let repair_route = if error.trim().is_empty() {
