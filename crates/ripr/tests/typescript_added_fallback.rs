@@ -344,12 +344,12 @@ const PARSE: &str = "export function parse(qs: string): Record<string, string> {
 const PARSE_OLD: (usize, &str) = (5, "    out[kv[0]] = kv[1];");
 
 #[test]
-fn the_issue_shape_reads_weak_for_both_the_populated_and_the_missing_slot_test()
+fn the_issue_shape_reads_weak_for_the_populated_slot_and_credits_the_missing_one()
 -> Result<(), String> {
     // `kv` is a local derived from the argument, so no call is read as
-    // leaving `kv[1]` empty: the populated-pair test (passes on both
-    // versions) and the missing-slot test (a real discriminator the analyzer
-    // cannot trace) both stay below `exposed`.
+    // leaving `kv[1]` empty. The populated-pair test passes on both versions
+    // and stays below `exposed`; the missing-slot test holds on the changed
+    // version alone, which running both shows (#22921).
     assert_rows(
         "parse",
         PARSE,
@@ -364,7 +364,7 @@ fn the_issue_shape_reads_weak_for_both_the_populated_and_the_missing_slot_test()
             (
                 "missing-slot",
                 "expect(parse('a')).toEqual({ a: '' });",
-                "weakly_exposed",
+                "exposed",
             ),
         ],
     )
@@ -411,17 +411,13 @@ fn an_or_fallback_on_a_parameter_needs_a_falsy_or_null_argument() -> Result<(), 
                 "expect(label(who)).toBe('bob');",
                 "weakly_exposed",
             ),
-            // A parameter default would absorb these on both versions, and
-            // the owner's defaults are not recorded.
-            (
-                "or-omitted",
-                "expect(label()).toBe('anon');",
-                "weakly_exposed",
-            ),
+            // A parameter default would absorb these on both versions. This
+            // owner has none, which running it shows (#22921).
+            ("or-omitted", "expect(label()).toBe('anon');", "exposed"),
             (
                 "or-undefined",
                 "expect(label(undefined)).toBe('anon');",
-                "weakly_exposed",
+                "exposed",
             ),
         ],
     )
@@ -523,7 +519,7 @@ fn a_fallback_on_a_field_reads_the_object_literal_argument() -> Result<(), Strin
 }
 
 #[test]
-fn a_fallback_on_a_computed_operand_is_never_read_as_supplied() -> Result<(), String> {
+fn a_fallback_on_a_computed_operand_is_credited_by_running_it() -> Result<(), String> {
     let owner =
         "export function pick(a: string, b: string): string {\n  return a.trim() || b;\n}\n";
     assert_rows(
@@ -534,7 +530,7 @@ fn a_fallback_on_a_computed_operand_is_never_read_as_supplied() -> Result<(), St
         &[(
             "computed-operand",
             "expect(pick('', 'z')).toBe('z');",
-            "weakly_exposed",
+            "exposed",
         )],
     )
 }
@@ -711,7 +707,7 @@ fn a_dynamic_subscript_or_reassigned_operand_is_never_read_as_supplied() -> Resu
         &[(
             "reassigned-empty",
             "expect(label('')).toBe('anon');",
-            "weakly_exposed",
+            "exposed",
         )],
     )
 }
@@ -1014,7 +1010,7 @@ fn template_literals_numeric_key_spellings_and_nan_are_not_read_as_witnesses() -
             ),
         ],
     )?;
-    // A test may shadow the `NaN` global; a literal zero cannot be.
+    // Nothing in this test shadows the `NaN` global.
     assert_rows(
         "value",
         "export function value(opts: { n?: number }): number {\n  return opts.n || 99;\n}\n",
@@ -1024,7 +1020,7 @@ fn template_literals_numeric_key_spellings_and_nan_are_not_read_as_witnesses() -
             (
                 "nan-field",
                 "expect(value({ n: NaN })).toBe(99);",
-                "weakly_exposed",
+                "exposed",
             ),
             ("zero-field", "expect(value({ n: 0 })).toBe(99);", "exposed"),
         ],
@@ -1087,7 +1083,7 @@ fn parenthesized_spaced_and_parameter_default_writes_unbind_the_argument() -> Re
         (
             "arrow-body-default-writes-operand",
             "name: string | null, other = () => { name = 'Bob' }",
-            "weakly_exposed",
+            "exposed",
         ),
         (
             "array-default-writes-operand",
@@ -1104,8 +1100,7 @@ fn parenthesized_spaced_and_parameter_default_writes_unbind_the_argument() -> Re
             "export function label({signature}): string {{\n  return name || 'anon';\n}}\n"
         );
         // A default that runs leaves 'Bob' on both versions; the arrow body
-        // never runs here (only an unseen call to `other` would run it), and
-        // the static scan withholds for it regardless.
+        // never runs here, which running the owner shows (#22921).
         let result = if matches!(
             label,
             "arrow-body-default-writes-operand" | "own-default-only"
@@ -1256,14 +1251,14 @@ fn a_fallback_behind_a_short_circuit_guard_is_not_witnessed_by_the_operand_alone
             (
                 "guard-truthy",
                 "expect(pick(true, '')).toBe('d');",
-                "weakly_exposed",
+                "exposed",
             ),
         ],
     )
 }
 
 #[test]
-fn a_bare_undefined_is_not_a_witness_because_a_test_may_shadow_it() -> Result<(), String> {
+fn a_field_that_holds_undefined_takes_the_fallback() -> Result<(), String> {
     let owner = "export function title(opts: { name?: string }): string {\n  return opts.name || 'untitled';\n}\n";
     assert_rows(
         "title",
@@ -1274,7 +1269,7 @@ fn a_bare_undefined_is_not_a_witness_because_a_test_may_shadow_it() -> Result<()
             (
                 "undefined-field",
                 "expect(title({ name: undefined })).toBe('untitled');",
-                "weakly_exposed",
+                "exposed",
             ),
             (
                 "void-zero-field",

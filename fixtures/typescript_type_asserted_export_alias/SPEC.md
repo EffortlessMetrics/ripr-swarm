@@ -21,12 +21,12 @@ Analyze the committed change in `diff.patch` with the TypeScript adapter.
 The test is related to the owner `persistImpl` through the re-export chain,
 as it is for `export { persistImpl as persist }`. The finding is not
 `no_static_path`: a `const` whose whole initializer is a module binding
-behind type-only wrappers is the same value under a new name.
+behind type-only wrappers is the same value under a new name. It reads `exposed`,
+because `persist(0).migrated` is `true` on the changed code alone (#22921).
 
 ## Must Not
 
 - Report `no_static_path` for an owner that a test calls through a
   type-asserted export alias.
-- Promote the finding to `exposed` without an observation of the changed
-  value.
+- Read `exposed` for an input that gives the same value on both versions.
 - Infer a runtime mutation result from static evidence.

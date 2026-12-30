@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/typescript_computed_local_readable_check/input
 config: <cwd>/fixtures/typescript_computed_local_readable_check/input/ripr.toml
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 1 partly noticed
 
 Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+  Counts: 1 changed file, 2 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -50,10 +50,8 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_computed_local_readable_check/input --diff <cwd>/fixtures/typescript_computed_local_readable_check/diff.patch --mode fast probe:src_join.ts:typescript_preview:c38f50fe
   ripr context --root <cwd>/fixtures/typescript_computed_local_readable_check/input --diff <cwd>/fixtures/typescript_computed_local_readable_check/diff.patch --mode fast --at probe:src_join.ts:typescript_preview:c38f50fe
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (ripr cannot tell whether an existing test covers this change: `side` sets `depth` itself, and ripr does not follow a test's input to that value; the exact check it can read is at `test/join.test.ts:17`); whether a test notices this change is not established, so check it by hand as the Next step above says before adding or strengthening a test, then rerun `ripr check`
+  no repair start offered: see the Safe next action above for why and what to do
 
-More:
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+More: rerun with --format human-full (full evidence) or --format json (machine data)
 
 Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -27,5 +27,6 @@ ready.
 
 - Name only the table test, or ask to rewrite its expected value.
 - Offer a repair that adds the call the second test already makes.
-- Read `exposed`: ripr does not run the loop.
+- Read `exposed`: ripr does not know `normalize`, so it does not run the loop
+  (#22921).
 - Infer a runtime mutation result from static evidence.

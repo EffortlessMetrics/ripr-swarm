@@ -315,6 +315,7 @@ mod relation_index;
 mod repair_export_writes;
 #[cfg(test)]
 mod replaced_block_tests;
+mod replaced_builtins;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
@@ -571,6 +572,7 @@ struct OwnerReachLimits<'r> {
     caller_reach: &'r caller_reach::CallerReachIndex<'r>,
     untied_build_loads: &'r build_output::UntiedBuildLoads,
     math_patched_elsewhere: bool,
+    builtins_patched_elsewhere: bool,
 }
 
 /// The per-owner line context every changed-line pass (added and deleted)
@@ -590,6 +592,7 @@ fn changed_owner_line_context<'a>(
         caller_reach,
         untied_build_loads,
         math_patched_elsewhere,
+        builtins_patched_elsewhere,
     } = reach_limits;
     let mut context = owner_line_context(
         owner,
@@ -600,6 +603,7 @@ fn changed_owner_line_context<'a>(
         module_graph.alias_map,
     );
     context.math_patched_elsewhere = math_patched_elsewhere;
+    context.builtins_patched_elsewhere = builtins_patched_elsewhere;
     context.cross_module_fan_in_limited =
         fan_in_limited.contains(&(owner.file.clone(), owner.name.clone(), owner.start_line));
     // The classifier reads it only when no test relates the owner: the
@@ -1721,12 +1725,19 @@ impl TypeScriptAdapter {
         // #21469: a file no test names (a setup file, a helper, a module the
         // owner calls) may replace `Math.floor` for the whole run. Each file
         // with tests of its own is read where its assertion is.
-        let math_patched_elsewhere = {
+        // #22921: the same holds for every other built-in.
+        let (math_patched_elsewhere, builtins_patched_elsewhere) = {
             let with_tests: std::collections::HashSet<&Path> =
                 all_tests.iter().map(|test| test.file.as_path()).collect();
-            source_cache.iter().any(|(file, source)| {
-                !with_tests.contains(file.as_path()) && literal_eval::may_replace_math(source)
-            })
+            let in_a_file_without_tests = |replaces: fn(&str) -> bool| {
+                source_cache
+                    .iter()
+                    .any(|(file, source)| !with_tests.contains(file.as_path()) && replaces(source))
+            };
+            (
+                in_a_file_without_tests(literal_eval::may_replace_math),
+                in_a_file_without_tests(replaced_builtins::may_replace_a_builtin),
+            )
         };
         let mut cross_module_fan_in_limited = FanInLimitedOwners::new();
         for owner in &mut all_owners {
@@ -2315,6 +2326,7 @@ impl TypeScriptAdapter {
                                     caller_reach: &caller_reach,
                                     untied_build_loads: &untied_build_loads,
                                     math_patched_elsewhere,
+                                    builtins_patched_elsewhere,
                                 },
                                 &module_graph,
                             );
@@ -2712,6 +2724,7 @@ impl TypeScriptAdapter {
                                 caller_reach: &caller_reach,
                                 untied_build_loads: &untied_build_loads,
                                 math_patched_elsewhere,
+                                builtins_patched_elsewhere,
                             },
                             &module_graph,
                         );
