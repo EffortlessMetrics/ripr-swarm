@@ -1122,6 +1122,23 @@ pub(crate) fn stub_route_mcp_projection(
 ) -> (StubRouteSeamChoice, Option<String>) {
     let config = crate::config::load_for_root(root).unwrap_or_default();
     let mut index = None;
+    // One seam on the line: the shape of the changed file alone names the
+    // threshold `--was` states. The whole route classifies the package, so
+    // only an ambiguous line, whose seam it picks, pays for that.
+    if let Some((file, line, kind)) = stub_route_location(finding, root) {
+        let old = OldCondition::of_finding(root, finding, changed);
+        match resolve_at_location(root, &config, &file, line, Some(kind), &mut index, old) {
+            Ok(resolution) => {
+                let was = resolution
+                    .outcome
+                    .ok()
+                    .and_then(|stub| stub.replaced_condition);
+                return (StubRouteSeamChoice::Location, was);
+            }
+            Err(TestStubError::Ambiguous { .. }) => {}
+            Err(_) => return (StubRouteSeamChoice::Location, None),
+        }
+    }
     let route = stub_route_for_finding(root, &config, finding, changed, &mut index);
     let decision = route.as_ref().map(|route| &route.decision);
     let was = decision.and_then(stub_route_decision_was);
