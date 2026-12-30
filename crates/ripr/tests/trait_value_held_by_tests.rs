@@ -393,3 +393,32 @@ fn a_test_that_shows_no_use_of_the_trait_keeps_the_gap() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The first of two holding tests only checks that writing fails. The second
+/// compares the text, so it is the one to read, and the advice does not ask
+/// for a new test before the others are read.
+#[test]
+fn the_test_that_compares_a_value_is_named_before_one_that_checks_an_error() -> Result<(), String> {
+    let writes = "#[test]\nfn fails_to_write() {\n    assert!(write!(Full, \"{}\", subject::price(1)).is_err());\n}\n";
+    let compares = "#[test]\nfn shows_a_price() {\n    let shown = subject::price(3).to_string();\n    assert_eq!(shown, \"low\");\n}\n";
+    let both = step_of(&check(
+        "two_holders",
+        SHOWN,
+        &format!("{writes}{compares}"),
+    )?);
+    assert!(both.contains("`shows_a_price` (tests/values.rs:"), "{both}");
+    assert!(
+        both.contains(
+            "inspect other existing tests: 1 more has a value of type `Price`. Add a test only if none of them would fail"
+        ),
+        "{both}"
+    );
+    let alone = step_of(&check("one_holder", SHOWN, writes)?);
+    assert!(
+        alone.contains("`fails_to_write` (tests/values.rs:"),
+        "{alone}"
+    );
+    assert!(alone.contains("add a test that would"), "{alone}");
+    assert!(!alone.contains("other existing tests"), "{alone}");
+    Ok(())
+}

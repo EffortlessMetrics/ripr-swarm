@@ -12,7 +12,7 @@ use crate::analysis::classify::{contains_as_whole_word, is_ignored};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, TestFact};
 use crate::analysis::rust_index::{self, FunctionSummary, RustIndex};
-use crate::domain::{Finding, RelatedTest, StaticLimitKind};
+use crate::domain::{Finding, OracleKind, RelatedTest, StaticLimitKind};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -32,6 +32,11 @@ pub(super) struct HeldValue {
     holds_it: bool,
     /// Whether the test also calls a method of the changed method's name.
     calls_the_name: bool,
+    /// Whether the test compares a value exactly, so it is likelier than one
+    /// that only checks for an error to notice a wrong line.
+    compares_exactly: bool,
+    /// How many other tests would answer to the same description.
+    others: usize,
 }
 
 impl HeldValue {
@@ -162,6 +167,8 @@ pub(super) fn test_holding_the_value(
                 maker,
                 holds_it: true,
                 calls_the_name: test.calls.iter().any(|call| call.name == owner.name),
+                compares_exactly: compares_exactly(test),
+                others: 0,
             })
         })
         .collect();
@@ -172,9 +179,7 @@ pub(super) fn test_holding_the_value(
     }) {
         return None;
     }
-    let held = holders.into_iter().min_by(|a, b| {
-        (!a.calls_the_name, &a.file, a.line).cmp(&(!b.calls_the_name, &b.file, b.line))
-    });
+    let held = likeliest(holders);
     if held.is_none() && dispatch == Dispatch::Bound {
         return test_calling_the_name(index, owner, owner_file, packages, (trait_name, self_type));
     }
@@ -251,9 +256,8 @@ fn test_calling_the_name(
                 .iter()
                 .any(|call| other_makers.contains(&call.name.as_str()))
     });
-    callers
+    let callers = callers
         .into_iter()
-        .min_by(|a, b| (&a.file, a.start_line).cmp(&(&b.file, b.start_line)))
         .map(|test| HeldValue {
             test: test.name.clone(),
             file: test.file.clone(),
@@ -263,7 +267,33 @@ fn test_calling_the_name(
             maker: None,
             holds_it: false,
             calls_the_name: true,
+            compares_exactly: compares_exactly(test),
+            others: 0,
         })
+        .collect();
+    likeliest(callers)
+}
+
+/// The test of `found` most likely to notice the change: one that calls a
+/// method of the changed name, then one that compares a value exactly, then
+/// file and line order. It keeps the number of the others, so the advice does
+/// not ask for a new test while one of them may already catch the edit.
+fn likeliest(found: Vec<HeldValue>) -> Option<HeldValue> {
+    let others = found.len().checked_sub(1)?;
+    let rank = |held: &HeldValue| (!held.calls_the_name, !held.compares_exactly);
+    found
+        .into_iter()
+        .min_by(|a, b| (rank(a), &a.file, a.line).cmp(&(rank(b), &b.file, b.line)))
+        .map(|held| HeldValue { others, ..held })
+}
+
+fn compares_exactly(test: &TestFact) -> bool {
+    test.assertions.iter().any(|assertion| {
+        matches!(
+            assertion.kind,
+            OracleKind::ExactValue | OracleKind::WholeObjectEquality | OracleKind::Snapshot
+        )
+    })
 }
 
 /// Whether the workspace declares the trait `name` and some code outside the
@@ -437,11 +467,24 @@ pub(super) fn apply_limit(finding: &mut Finding, method: &str, held: &HeldValue)
             "ripr does not follow that value",
         )
     };
+    let what_to_do = if held.others == 0 {
+        "Read it. If it would not fail when this line is wrong, add a test that would.".to_string()
+    } else {
+        let others = match (held.others, held.holds_it) {
+            (1, true) => format!("1 more has a value of type `{self_type}`"),
+            (1, false) => format!("1 more calls a `{method}`"),
+            (count, true) => format!("{count} more have a value of type `{self_type}`"),
+            (count, false) => format!("{count} more call a `{method}`"),
+        };
+        format!(
+            "Open it, check whether it reaches the changed code, and inspect other existing tests: {others}. Add a test only if none of them would fail when this line is wrong."
+        )
+    };
     finding.static_limit_kind = Some(StaticLimitKind::RustTraitDispatchUnresolved);
     super::replace_unresolved_reach_advice(
         finding,
         format!(
-            "{seen}. ripr cannot tell whether that test would notice this change. Read it. If it would not fail when this line is wrong, add a test that would."
+            "{seen}. ripr cannot tell whether that test would notice this change. {what_to_do}"
         ),
     );
     finding.evidence.push(format!("{seen}. {unread}."));

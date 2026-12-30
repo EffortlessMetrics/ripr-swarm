@@ -273,8 +273,10 @@ A test that is only named like the method, such as `mul_size_hints` for a
 the type: then its own assertion is read and the gap stays.
 
 The finding keeps its class, no test is credited or related, and the next step
-names one test to read, first one that calls a method of the same name, and
-asks for a new test when that one would not fail. A `static_unknown` finding
+names one test to read: first one that calls a method of the same name, then one
+that compares a value exactly, then file and line order. When it is the only
+one, the step asks for a new test if that one would not fail. When others fit
+too, the step says how many and asks to inspect them before adding a test. A `static_unknown` finding
 whose related tests are linked by a shared file, module or name only takes the
 same limits as the other classes.
 
