@@ -211,6 +211,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// for whole-record equalities of effect probes.
     pub(in crate::analysis) effect_state_carried:
         &'a dyn Fn(&TestSummary, &OracleFact) -> EffectObservation,
+    /// #5334: the only relation of this test to the change is a helper-built
+    /// value it formats. It is reach evidence: none of its assertions
+    /// confirms observation, pins the owner, or rises above weak.
+    pub(in crate::analysis) reach_only: &'a dyn Fn(&TestSummary) -> bool,
     /// RIPR-SPEC-0040 builder override (#6613): whether the owner type's
     /// method `(type, setter, field)` plainly stores its argument in the
     /// field (`builder_override::setter_plainly_writes`). Only a verified
@@ -360,6 +364,7 @@ fn reveal_evidence_closed_constant(
             equality_may_hold_on_both: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| EffectObservation::Possible,
+            reach_only: &|_| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -431,6 +436,7 @@ fn reveal_evidence_with_exit(
             equality_may_hold_on_both: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| EffectObservation::Possible,
+            reach_only: &|_| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -522,6 +528,7 @@ fn reveal_evidence_proximity_reach_pinning(
             equality_may_hold_on_both: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| EffectObservation::Possible,
+            reach_only: &|_| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -678,12 +685,27 @@ pub(in crate::analysis) fn reveal_outcome(
         &owner_calls,
         &near_owner,
     );
-    let observe = build_observe_evidence(analysis.matched_any, analysis.refused_context);
+    let observe = if analysis.matched_any && analysis.strongest_reach_only {
+        // #5334: the oracle is there, but nothing shows it observes the change.
+        StageEvidence::new(
+            StageState::Unknown,
+            Confidence::Medium,
+            HELPER_VALUE_REACH_ONLY_OBSERVE,
+        )
+    } else {
+        build_observe_evidence(analysis.matched_any, analysis.refused_context)
+    };
     let discriminate = if analysis.refused_context && !analysis.matched_any {
         StageEvidence::new(
             StageState::No,
             Confidence::Medium,
             ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
+        )
+    } else if analysis.strongest_reach_only {
+        StageEvidence::new(
+            StageState::Weak,
+            Confidence::Medium,
+            HELPER_VALUE_REACH_ONLY,
         )
     } else if needs_token_confirmation(&probe.family)
         && analysis.matched_any
@@ -752,6 +774,18 @@ const BUILDER_OVERRIDE_UNOBSERVED_SUMMARY: &str = "Discriminator unconfirmed: th
 
 const PROXIMITY_CONFIRMATION_WITHHELD: &str = "Discriminator unconfirmed: no assertion in a test that calls or otherwise reaches this function names the changed arm; a test that only shares its file or module, and calls nothing that reaches the function, cannot confirm the arm (observation_unverified)";
 
+/// #5334: the wording when the best related assertion is in a test that
+/// reaches the change only by formatting a helper-built value.
+pub(crate) const HELPER_VALUE_REACH_ONLY: &str = "Discriminator unconfirmed: the related test reaches this change only by formatting a helper-built value, which does not show which branches run, so its assertions cannot confirm the change (observation_unverified)";
+
+pub(super) const HELPER_VALUE_REACH_ONLY_OBSERVE: &str = "A related test formats a helper-built value; whether its assertion observes the changed behavior is not established";
+
+/// #5334: the `missing` entry and next step for such a finding, in place of
+/// the weak-assertion advice: the assertion may already be exact.
+pub(super) const HELPER_VALUE_REACH_ONLY_MISSING: &str = "ripr can see the test reach this code only by formatting a value a test helper built, so it cannot tell whether the assertion observes this change";
+
+pub(in crate::analysis) const HELPER_VALUE_REACH_ONLY_NEXT_STEP: &str = "Check whether a test formats a value whose input runs the changed line and asserts the formatted text; if none does, add an input that takes this path.";
+
 /// #14206: the wording when the best related assertion calls the changed
 /// function but its compared value does not carry the call's result.
 const OWNER_VALUE_MASKED: &str = "Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)";
@@ -794,6 +828,9 @@ struct RevealAssertionAnalysis {
     /// #14206: the selected oracle is an assertion that calls the owner and
     /// discards or masks the call's value before comparing.
     strongest_owner_value_masked: bool,
+    /// #5334: the selected oracle is in a test connected to the change only
+    /// through a helper-built value.
+    strongest_reach_only: bool,
     /// True when a matched assertion's only confirming tokens were struct
     /// fields the test overwrote on the owner's result before reading them
     /// (`builder_override`, #6613). Names the downgrade only; the class is
@@ -5191,6 +5228,7 @@ fn analyze_related_assertions(
     let mut strongest_kind = OracleKind::Unknown;
     let mut strongest_proximity_only = false;
     let mut strongest_observation_confirmed = false;
+    let mut strongest_reach_only = false;
     let mut strongest_is_constant_receipt = false;
     let mut matched_any = false;
     let mut owner_pin_credited = false;
@@ -5274,6 +5312,9 @@ fn analyze_related_assertions(
             && !invokes_opaque_macro(&test.body)
             && !(return_admission.proximity_may_reach_owner)(test);
         let credits_oracle = credits(*reason) && !unrelated_proximity;
+        // #5334: one gate for every confirmation route below (token, effect
+        // observer, field or argument read, pin, raised strength).
+        let reach_only = (return_admission.reach_only)(test);
         // #18943: `proximity_may_reach_owner` stays true for any unindexed
         // lowercase call (`units.len()`), so a same-file test calling no
         // indexed function still credits strength above. Its shared token
@@ -6281,10 +6322,13 @@ fn analyze_related_assertions(
             // that matched, from a test that may supply the oracle, with the
             // pin surviving the reveal-side defeats. The missing-field
             // cleanup in `ClassifiedProbeEvidence::gather` reads this.
-            removed_variant_pin_credited |=
-                matched && credits_oracle && assertion_context.removed_variant_selected;
+            removed_variant_pin_credited |= matched
+                && credits_oracle
+                && !reach_only
+                && assertion_context.removed_variant_selected;
             owner_pin_credited |= matched
                 && credits_oracle
+                && !reach_only
                 && !self_computed
                 && owner_return_pin_holds(
                     &match_context,
@@ -6295,6 +6339,7 @@ fn analyze_related_assertions(
                 );
             fixture_receiver_credited |= matched
                 && credits_oracle
+                && !reach_only
                 && !self_computed
                 && owner_return_pin_holds(
                     &match_context,
@@ -6424,6 +6469,7 @@ fn analyze_related_assertions(
                     matches!(probe.family, ProbeFamily::SideEffect)
                         && (return_admission.self_copy_comparison_admitted)(test, assertion);
                 let observation_confirmed = !self_computed
+                    && !reach_only
                     && !agreeing_tuple_rule6_withhold
                     && !constant_receipt
                     // Refusal withholds kind-only credit, not an independently
@@ -6531,17 +6577,25 @@ fn analyze_related_assertions(
                 relative_strength = self_computed_cap(relative_strength, self_computed);
                 // #14206: relative to this probe, an assertion that drops the
                 // owner call's value is no stronger than a smoke check.
-                if owner_value_masked && relative_strength.rank() > OracleStrength::Weak.rank() {
+                if (owner_value_masked || reach_only)
+                    && relative_strength.rank() > OracleStrength::Weak.rank()
+                {
                     relative_strength = OracleStrength::Weak;
                 }
+                // Keep strength, kind, and confirmation on one assertion.
                 // An established constant receipt cannot displace an independently
                 // observing assertion. Among possible observers rank strength
-                // first, then confirmation, and retain both on that same row.
+                // first, then confirmation, then a real relation over a
+                // reach-only one (#5334), and retain all on that same row.
                 let prefer = if matched_any && constant_receipt != strongest_is_constant_receipt {
                     strongest_is_constant_receipt
                 } else {
-                    (relative_strength.rank(), observation_confirmed)
-                        > (strongest.rank(), strongest_observation_confirmed)
+                    (relative_strength.rank(), observation_confirmed, !reach_only)
+                        > (
+                            strongest.rank(),
+                            strongest_observation_confirmed,
+                            !strongest_reach_only,
+                        )
                 };
                 if prefer {
                     strongest_is_constant_receipt = constant_receipt;
@@ -6550,6 +6604,7 @@ fn analyze_related_assertions(
                     strongest_proximity_only = is_proximity_only(*reason);
                     strongest_observation_confirmed = observation_confirmed;
                     strongest_owner_value_masked = owner_value_masked;
+                    strongest_reach_only = reach_only;
                 }
                 matched_any = true;
                 related.push(RelatedTest {
@@ -6563,6 +6618,7 @@ fn analyze_related_assertions(
                     relation_confidence,
                     miss: (constant_receipt
                         || owner_value_masked
+                        || reach_only
                         || ((!effect_kind_confirms || return_admission.owner_return_pin_required)
                             && !observation_confirmed
                             && (return_admission.owner_return_pin_required
@@ -6597,6 +6653,10 @@ fn analyze_related_assertions(
                 relation_confidence,
                 miss: Some(if refused_here {
                     RelatedTestMiss::AssertionNotCredited
+                } else if reach_only {
+                    // #5334: a test connected only by a helper-built value is
+                    // not shown to assert on something else.
+                    RelatedTestMiss::ObservationUnconfirmed
                 } else {
                     RelatedTestMiss::AssertionNotObserving
                 }),
@@ -6627,6 +6687,7 @@ fn analyze_related_assertions(
         proximity_confirmation_withheld,
         proximity_token_withheld: proximity_token_named_expression,
         strongest_owner_value_masked,
+        strongest_reach_only,
         override_defeated,
     }
 }
@@ -7515,8 +7576,11 @@ mod bound_wrapped_operand;
 mod collection_view;
 mod helper_literal_argument;
 mod local_namesake;
+mod opaque_ranges;
 mod twin_resolve;
 mod use_tree;
+
+use opaque_ranges::OpaqueRanges;
 
 mod moved_expectation;
 pub(in crate::analysis) use self::moved_expectation::MovedExpectations;
@@ -7869,14 +7933,11 @@ fn match_arm_pattern_has_guard(expression: &str) -> bool {
 /// and comments. A fat arrow inside literal content or a comment never
 /// separates a match arm from its body.
 pub(super) fn find_fat_arrow(text: &str) -> Option<usize> {
-    let opaque = lex_opaque_ranges(text);
+    let mut opaque = OpaqueRanges::of(text);
     let bytes = text.as_bytes();
     let mut index = 0usize;
     while index + 1 < bytes.len() {
-        if opaque
-            .iter()
-            .any(|(start, end)| index >= *start && index < *end)
-        {
+        if opaque.covers(index) {
             index += 1;
             continue;
         }
@@ -7891,14 +7952,11 @@ pub(super) fn find_fat_arrow(text: &str) -> Option<usize> {
 /// True when a whole-word `if` occurs outside string/character literals and
 /// comments. Raw-string contents (including `r#"if"#`) never count.
 fn contains_guard_if(pattern: &str) -> bool {
-    let opaque = lex_opaque_ranges(pattern);
+    let mut opaque = OpaqueRanges::of(pattern);
     let bytes = pattern.as_bytes();
     let mut index = 0usize;
     while index < bytes.len() {
-        if opaque
-            .iter()
-            .any(|(start, end)| index >= *start && index < *end)
-        {
+        if opaque.covers(index) {
             index += 1;
             continue;
         }
@@ -7974,50 +8032,6 @@ fn match_arm_string_values(text: &str) -> Vec<String> {
     values.sort();
     values.dedup();
     values
-}
-
-/// Byte ranges of every lexically opaque region in `text`: string literals
-/// (cooked and raw), character literals, line comments, and (nesting-aware)
-/// block comments. Structural scans skip these ranges so literal contents
-/// never read as syntax.
-fn lex_opaque_ranges(text: &str) -> Vec<(usize, usize)> {
-    let mut opaque = Vec::new();
-    for (start, end, _) in lex_strings(text) {
-        opaque.push((start, end));
-    }
-    let mut index = 0usize;
-    let bytes = text.as_bytes();
-    while index < bytes.len() {
-        if opaque
-            .iter()
-            .any(|(start, end)| index >= *start && index < *end)
-        {
-            index += 1;
-            continue;
-        }
-        let rest = rest_at(text, index);
-        if rest.starts_with("//") {
-            let end = rest.find('\n').map_or(text.len(), |offset| index + offset);
-            opaque.push((index, end));
-            index = end;
-            continue;
-        }
-        if rest.starts_with("/*") {
-            let end = block_comment_end(text, index);
-            opaque.push((index, end));
-            index = end;
-            continue;
-        }
-        if rest.starts_with('\'')
-            && let Some(end) = char_literal_end(text, index)
-        {
-            opaque.push((index, end));
-            index = end;
-            continue;
-        }
-        index += 1;
-    }
-    opaque
 }
 
 /// End byte index of the nesting-aware block comment opening at `start`.
@@ -8265,16 +8279,13 @@ fn char_literal_end(text: &str, start: usize) -> Option<usize> {
 /// direct string-literal argument. Qualified paths, methods, wrappers,
 /// conditionals, blocks, variables, and transformed/nested inputs fail closed.
 pub(super) fn split_top_level_arguments(text: &str) -> Option<Vec<&str>> {
-    let opaque = lex_opaque_ranges(text);
+    let mut opaque = OpaqueRanges::of(text);
     let mut arguments = Vec::new();
     let mut start = 0usize;
     let mut stack = Vec::new();
 
     for (index, ch) in text.char_indices() {
-        if opaque
-            .iter()
-            .any(|(range_start, range_end)| index >= *range_start && index < *range_end)
-        {
+        if opaque.covers(index) {
             continue;
         }
 
@@ -8312,15 +8323,12 @@ pub(super) fn split_top_level_arguments(text: &str) -> Option<Vec<&str>> {
 }
 
 pub(super) fn matching_parenthesis(text: &str, opening: usize) -> Option<usize> {
-    let opaque = lex_opaque_ranges(text);
+    let mut opaque = OpaqueRanges::of(text);
     let mut depth = 0usize;
 
     for (relative, ch) in text[opening..].char_indices() {
         let index = opening + relative;
-        if opaque
-            .iter()
-            .any(|(range_start, range_end)| index >= *range_start && index < *range_end)
-        {
+        if opaque.covers(index) {
             continue;
         }
 

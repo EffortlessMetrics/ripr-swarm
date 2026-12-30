@@ -104,6 +104,7 @@ test = [
   { name = "collapsed_owner_operand", path = "tests/collapsed_owner_operand.rs", test = false },
   { name = "collection_out_parameter_repair", path = "tests/collection_out_parameter_repair.rs", test = false },
   { name = "collection_read_non_discriminating", path = "tests/collection_read_non_discriminating.rs", test = false },
+  { name = "committed_config_reads", path = "tests/committed_config_reads.rs", test = false },
   { name = "committed_name_only_test_target", path = "tests/committed_name_only_test_target.rs", test = false },
   { name = "compile_error_probe_family", path = "tests/compile_error_probe_family.rs", test = false },
   { name = "completions_command", path = "tests/completions_command.rs", test = false },
@@ -572,6 +573,7 @@ test = [
   { name = "test_file_type_call_identity", path = "tests/test_file_type_call_identity.rs", test = false },
   { name = "tested_private_helper_reach_21668", path = "tests/tested_private_helper_reach_21668.rs", test = false },
   { name = "tier_value_flow_13037", path = "tests/tier_value_flow_13037.rs", test = false },
+  { name = "tokio_select_versions_20595", path = "tests/tokio_select_versions_20595.rs", test = false },
   { name = "trait_owner_rival_receiver", path = "tests/trait_owner_rival_receiver.rs", test = false },
   { name = "troubleshooting_guide", path = "tests/troubleshooting_guide.rs", test = false },
   { name = "try_operand_in_test_assertion", path = "tests/try_operand_in_test_assertion.rs", test = false },
@@ -671,6 +673,7 @@ test = [
   { name = "typescript_vitest_match_object", path = "tests/typescript_vitest_match_object.rs", test = false },
   { name = "typescript_wrapped_callee", path = "tests/typescript_wrapped_callee.rs", test = false },
   { name = "typescript_wrapped_constructor_receiver", path = "tests/typescript_wrapped_constructor_receiver.rs", test = false },
+  { name = "typescript_zone_callbacks", path = "tests/typescript_zone_callbacks.rs", test = false },
   { name = "unary_tail_return_pin", path = "tests/unary_tail_return_pin.rs", test = false },
   { name = "uncertain_delivery_helper", path = "tests/uncertain_delivery_helper.rs", test = false },
   { name = "unchanged_closure_tail", path = "tests/unchanged_closure_tail.rs", test = false },
@@ -936,6 +939,7 @@ lang-rust = ["dep:ra_ap_syntax", "dep:unicode-properties", "ripr-contract/lang-r
 lang-typescript = ["dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_ast_visit", "dep:oxc_parser", "dep:oxc_span", "dep:oxc_syntax", "ripr-contract/lang-typescript"]
 lang-python = ["dep:rustpython-parser", "ripr-contract/lang-python"]
 lang-perl = ["ripr-contract/lang-perl"]
+go-identity-preview = ["ripr-contract/go-identity-preview"]
 
 [dev-dependencies]
 # ADR 0027: facade tests import shared fixtures from the contract crate.
