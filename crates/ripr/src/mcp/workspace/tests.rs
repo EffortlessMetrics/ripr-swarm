@@ -1622,6 +1622,39 @@ fn a_finished_attempt_over_a_deleted_root_is_refused() -> Result<(), String> {
         "{}",
         recreated.detail
     );
+    // A failure over the recreated directory takes the restart route too;
+    // one that already carries it keeps its own detail.
+    let failed = settle_against_root::<u8>(&dir, had, Err(retry())).err();
+    assert_eq!(
+        failed.map(|f| f.recovery),
+        Some(RESTART_ROOT_GONE_RECOVERY.to_string())
+    );
+    let own = AttemptFailure::new(
+        CODE_ANALYSIS_FAILED,
+        "own detail",
+        RESTART_ROOT_GONE_RECOVERY,
+    );
+    let kept = settle_against_root::<u8>(&dir, had, Err(own)).err();
+    assert_eq!(kept.map(|f| f.detail), Some("own detail".to_string()));
+    // A cancelled attempt stays as it is: the caller settles the cancel.
+    {
+        use crate::analysis::cancellation::{
+            AnalysisAbortKind, AnalysisCancellationToken, with_token,
+        };
+        let token = AnalysisCancellationToken::new();
+        token.cancel(AnalysisAbortKind::Cancelled);
+        let (done, failed) = with_token(&token, || {
+            (
+                settle_against_root(&dir, had, Ok(7)).map_err(|f| f.detail),
+                settle_against_root::<u8>(&dir, had, Err(retry())).err(),
+            )
+        });
+        assert_eq!(done, Ok(7));
+        assert_eq!(
+            failed.map(|f| f.recovery),
+            Some("retry ripr_refresh".to_string())
+        );
+    }
     // A root that never had the entry (a directory below the top level) is
     // judged by the directory alone.
     assert_eq!(
