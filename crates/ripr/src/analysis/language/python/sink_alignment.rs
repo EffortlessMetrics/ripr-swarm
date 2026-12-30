@@ -1801,7 +1801,7 @@ pub(super) fn sink_alignment_and_rows(
     // not the behavior delta; an oracle observing only such an operand does not
     // discriminate the change. When the old line is unavailable (a pure addition),
     // every token is part of the delta.
-    let mut fallback_parameter_tokens: Vec<String> = Vec::new();
+    let mut fallback_input_tokens: Vec<String> = Vec::new();
     let mut global_target: Option<String> = None;
     let delta_tokens: Vec<String> = match old_line_text {
         Some(old) => {
@@ -1832,7 +1832,7 @@ pub(super) fn sink_alignment_and_rows(
             // owner stores straight from it (`self.doc = doc`, read as `e.doc`)
             // matches the token without observing which branch ran (#17434), so
             // parameter names are left out of the fallback. They are kept apart
-            // in `fallback_parameter_tokens` for the one reader that does observe
+            // in `fallback_input_tokens` for the one reader that does observe
             // the branch outcome: an exception assertion whose body passes the
             // parameter sees whether the guarded raise fired (#18850's argument
             // gate then checks the message it expects).
@@ -1856,17 +1856,28 @@ pub(super) fn sink_alignment_and_rows(
                     global_target = local_target
                         .filter(|name| module_globals.iter().any(|declared| declared == name))
                         .map(str::to_string);
-                    let (parameters, others): (Vec<String>, Vec<String>) = change_only
+                    // A variable the owner's body binds (a loop index, an
+                    // earlier assignment) is as private as a parameter: the
+                    // same word in the test's data reads nothing (#22963).
+                    let is_local = |token: &str| {
+                        owner
+                            .term_facts
+                            .body_binding_count(token)
+                            .is_some_and(|count| count > 0)
+                            && !module_globals.iter().any(|declared| declared == token)
+                    };
+                    let (inputs, others): (Vec<String>, Vec<String>) = change_only
                         .iter()
                         .filter(|token| local_target != Some(token.as_str()))
                         .cloned()
                         .partition(|token| {
-                            owner
-                                .parameters
-                                .iter()
-                                .any(|parameter| parameter.name == *token)
+                            is_local(token)
+                                || owner
+                                    .parameters
+                                    .iter()
+                                    .any(|parameter| parameter.name == *token)
                         });
-                    fallback_parameter_tokens = parameters;
+                    fallback_input_tokens = inputs;
                     others
                 } else {
                     Vec::new()
@@ -2560,7 +2571,7 @@ pub(super) fn sink_alignment_and_rows(
             &|unit| {
                 (delta_read_alike(unit)
                     || (matches!(unit.kind, OracleKind::ExactErrorVariant)
-                        && observes_body_scoped(unit, &fallback_parameter_tokens))
+                        && observes_body_scoped(unit, &fallback_input_tokens))
                     || global_target_read(unit))
                     && change_only_credit_ok(unit)
                     // A stand-in can return the changed text too (#22176).
@@ -3098,6 +3109,8 @@ pub(super) mod equality_blind;
 
 #[cfg(test)]
 mod builtin_token_tests;
+#[cfg(test)]
+mod owner_local_tests;
 
 #[cfg(test)]
 thread_local! {
