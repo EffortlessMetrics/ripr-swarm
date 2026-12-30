@@ -2705,6 +2705,25 @@ pub(super) fn reached_through_caller_limit(
     })
 }
 
+/// [`reached_through_caller_limit`] for a function that no test relates to and
+/// that other code of a test file uses: a helper of a base class, `setUp`
+/// (#23080).
+pub(super) fn reached_in_test_file_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {
+    let reach = owner.test_file_reach.as_ref()?;
+    let file = reach.file.display().to_string().replace('\\', "/");
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::PythonTransitiveReachUnresolved,
+        evidence: format!(
+            "static_limit python_transitive_reach_unresolved: `{file}` reaches `{}` only through `{}`",
+            owner.name, reach.through
+        ),
+        missing: format!(
+            "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but `{file}` uses `{}`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `{}` directly in a test with an exact-value assertion.",
+            owner.name, reach.through, owner.name
+        ),
+    })
+}
+
 /// The callers the related tests call, at most three by name; `None` when
 /// there is none.
 fn named_callers(helper_callers: &[HelperOwnerCallCandidate<'_>]) -> Option<String> {

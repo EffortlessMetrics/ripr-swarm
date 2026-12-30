@@ -72,8 +72,8 @@ use super::static_limits::{
     contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
     heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
     module_helper_dunder_caller_dispatch_limit, module_object_rebind_limit,
-    opaque_decorated_caller_limit, reached_through_caller_limit, removed_decorator_limit,
-    static_limit_for_focused_change, unpinned_equality_dunder_limit,
+    opaque_decorated_caller_limit, reached_in_test_file_limit, reached_through_caller_limit,
+    removed_decorator_limit, static_limit_for_focused_change, unpinned_equality_dunder_limit,
     unresolved_pytest_fixture_names,
 };
 use super::table_rows::python_unvaried_table_operand;
@@ -3126,9 +3126,24 @@ fn classify_change_for_owner_inner<'a>(
             && module_read.is_none()
             && !imported_literal_gap
             && environment.is_none())
-        .then(|| reached_through_caller_limit(owner, &related_candidates, &helper_callers))
+        .then(|| {
+            reached_through_caller_limit(owner, &related_candidates, &helper_callers).or_else(
+                || {
+                    let unrelated = related_candidates.is_empty();
+                    unrelated
+                        .then(|| reached_in_test_file_limit(owner))
+                        .flatten()
+                },
+            )
+        })
         .flatten()
     });
+
+    // No test relates, and a test file leads here by name (#23080).
+    let reached_by_name = related.is_empty()
+        && static_limit
+            .as_ref()
+            .is_some_and(|limit| limit.kind == StaticLimitKind::PythonTransitiveReachUnresolved);
 
     // When the guard reader can name no input that reaches the line
     // (#20142), keep that refusal even for an inactive operand (#22311).
@@ -3153,7 +3168,7 @@ fn classify_change_for_owner_inner<'a>(
     } else if static_limit.is_some() {
         (
             ExposureClass::StaticUnknown,
-            if module_constant.unresolved_string_read {
+            if module_constant.unresolved_string_read || reached_by_name {
                 StageState::Unknown
             } else if related.is_empty() {
                 StageState::No
@@ -3162,7 +3177,7 @@ fn classify_change_for_owner_inner<'a>(
             } else {
                 StageState::Weak
             },
-            if module_constant.unresolved_string_read {
+            if module_constant.unresolved_string_read || reached_by_name {
                 StageState::Unknown
             } else if related.is_empty() {
                 StageState::No
@@ -3171,7 +3186,7 @@ fn classify_change_for_owner_inner<'a>(
             } else {
                 StageState::Weak
             },
-            if module_constant.unresolved_string_read {
+            if module_constant.unresolved_string_read || reached_by_name {
                 StageState::Unknown
             } else if related.is_empty() {
                 StageState::No

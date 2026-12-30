@@ -7,6 +7,8 @@
 //! `def run(n, fn=f)`, a property that calls `f`, or `from lib import f as go`:
 //! a test that goes through one of these passes an input no row spells.
 
+pub(super) mod test_files;
+
 use super::admission::mentions_word;
 use super::dead_code::is_dead;
 use super::module_constants::{visit_exprs_in_statements, visit_statements};

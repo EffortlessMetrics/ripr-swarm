@@ -49,6 +49,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         rival_definition_modules: Default::default(),
         used_otherwise: false,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
