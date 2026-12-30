@@ -19,7 +19,7 @@ use super::*;
 mod payload_call;
 
 pub(crate) use payload_call::{
-    PayloadCallReach, payload_call_may_reach_owner, payload_call_reach_owner,
+    PayloadCallReach, payload_call_may_reach_owner, payload_call_reach_owner, payload_is_owner_call,
 };
 
 /// One lexical token of a changed line, as far as rule 4 needs it.
@@ -268,17 +268,16 @@ pub(super) fn masked_invocation_may_throw(
     if word.contains('.') {
         return true;
     }
-    let before: String = body_chars[..start].iter().collect();
-    let before = before.trim_end();
+    let constructed = word_before_is(body_chars, start, "new");
     if KEYWORDS.contains(&word.as_str()) {
         return false;
     }
     // `new Error(..)` and other built-in constructions run no user code;
     // `new Custom(..)` can throw from its constructor.
-    if before.ends_with("new") && NON_THROWING_BUILTINS.contains(&word.as_str()) {
+    if constructed && NON_THROWING_BUILTINS.contains(&word.as_str()) {
         return false;
     }
-    if before.ends_with("new") && BUILTIN_ERROR_CLASSES.contains(&word.as_str()) {
+    if constructed && BUILTIN_ERROR_CLASSES.contains(&word.as_str()) {
         return false;
     }
     // A parameter callback may throw its own error. It is exempt only
@@ -335,6 +334,26 @@ pub(crate) fn removed_line_may_throw(line: &str) -> bool {
     calls_unknown_function_except(&format!("{{{masked}"), &[], true)
 }
 
+/// Whether the text before `at`, trailing whitespace aside, ends with `word`.
+/// Reads back from `at` only as far as `word` reaches, because it is asked
+/// for every call in an owner.
+fn word_before_is(chars: &[char], at: usize, word: &str) -> bool {
+    let mut before = chars[..at].iter().rev().skip_while(|ch| ch.is_whitespace());
+    word.chars()
+        .rev()
+        .all(|expected| before.next() == Some(&expected))
+}
+
+/// Built-in error classes of which none inherits from another.
+pub(super) const SIBLING_CLASSES: [&str; 6] = [
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "EvalError",
+    "URIError",
+    "ReferenceError",
+];
+
 const NON_THROWING_BUILTINS: &[&str] = &[
     "Map", "Set", "WeakMap", "WeakSet", "Date", "Array", "Object", "RegExp",
 ];
@@ -346,12 +365,12 @@ fn inside_try_block(chars: &[char], at: usize) -> bool {
     for (index, ch) in chars[..at].iter().enumerate() {
         match ch {
             '{' => {
-                let head: String = chars[..index].iter().collect();
-                let head = head.trim_end();
-                let is_try = head.ends_with("try")
-                    && !head[..head.len() - 3]
-                        .chars()
-                        .next_back()
+                let is_try = word_before_is(chars, index, "try")
+                    && !chars[..index]
+                        .iter()
+                        .rev()
+                        .skip_while(|c| c.is_whitespace())
+                        .nth(3)
                         .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
                 stack.push(is_try);
             }
@@ -540,6 +559,9 @@ pub(crate) struct ErrorChangeFacts {
     /// Both sides throw and the text before the throw site is the same, so
     /// the change lies inside the thrown expression (#17576).
     throw_prefix_unchanged: bool,
+    /// The properties of the thrown error the edit can move; `None` when
+    /// ripr does not follow them (#20319).
+    moved_error_keys: Option<match_object_keys::MovedErrorKeys>,
 }
 
 impl ErrorChangeFacts {
@@ -664,6 +686,7 @@ impl ErrorChangeFacts {
                 calls_unknown_function_except(&format!("{{{masked}"), &[], true)
             }),
             other_throw_sites: None,
+            moved_error_keys: None,
         }
     }
 
@@ -703,28 +726,30 @@ impl ErrorChangeFacts {
         Some(message)
     }
 
+    /// The old and the new class, when the change swaps one built-in error
+    /// class for a sibling of it and nothing else (#22006): naming the new one
+    /// tells the two sides apart.
+    pub(crate) fn swapped_builtin_class(&self) -> Option<(&str, &str)> {
+        self.old_builtin_class
+            .as_deref()
+            .zip(self.new_builtin_class.as_deref())
+            .filter(|(_, new)| self.builtin_class_only && self.builtin_sibling_swap_pinned(new))
+    }
+
     /// The two sides construct different built-in sibling error classes
     /// (neither inherits from the other), and `pinned` names one of them. A
     /// chai class check uses `instanceof`, so only such a swap is certain to
     /// pass on one side and fail on the other; a user class, an alias or a
     /// subclass is not.
     fn builtin_sibling_swap_pinned(&self, pinned: &str) -> bool {
-        const SIBLINGS: [&str; 6] = [
-            "TypeError",
-            "RangeError",
-            "SyntaxError",
-            "EvalError",
-            "URIError",
-            "ReferenceError",
-        ];
         match (
             self.old_builtin_class.as_deref(),
             self.new_builtin_class.as_deref(),
         ) {
             (Some(old), Some(new)) => {
                 old != new
-                    && SIBLINGS.contains(&old)
-                    && SIBLINGS.contains(&new)
+                    && SIBLING_CLASSES.contains(&old)
+                    && SIBLING_CLASSES.contains(&new)
                     && (pinned == old || pinned == new)
             }
             _ => false,
@@ -815,6 +840,27 @@ impl ErrorChangeFacts {
                 owner_source_start_line,
             )
         });
+        self
+    }
+
+    /// Reads which properties of the thrown error the edit can move, from
+    /// the owner's file after the change (#20319). Only a one-for-one line
+    /// replacement whose text before the throw is unchanged is read.
+    pub(crate) fn with_moved_error_keys(
+        mut self,
+        file: &Path,
+        line: usize,
+        old_line: Option<&str>,
+        new_line: &str,
+        read_source: impl FnOnce() -> Option<String>,
+    ) -> Self {
+        if self.throw_prefix_unchanged
+            && let Some(old_line) = old_line
+            && let Some(source) = read_source()
+        {
+            self.moved_error_keys =
+                match_object_keys::moved_error_keys(file, &source, line, old_line, new_line);
+        }
         self
     }
 
@@ -1339,6 +1385,21 @@ pub(crate) fn error_payload_credits(
     }
 }
 
+/// Whether a `rejects.toMatchObject` payload lists no property that the edit
+/// of the thrown error can move (#20319). It says so only for the error at
+/// the throw site: the caller also asks `payload_is_owner_call`, since a
+/// function between the owner and the test may replace that error.
+pub(crate) fn matched_object_misses_edit(
+    payload: &TypeScriptErrorPayload,
+    facts: &ErrorChangeFacts,
+) -> bool {
+    payload.kind == TypeScriptErrorPayloadKind::RejectsMatchObject
+        && facts
+            .moved_error_keys
+            .as_ref()
+            .is_some_and(|keys| !keys.listed_in(&payload.expected))
+}
+
 /// The value of a single string-literal source text.
 fn string_literal_value(text: &str) -> Option<String> {
     match tokenize(text)?.as_slice() {
@@ -1475,6 +1536,7 @@ pub(crate) fn test_error_payload_callback_mismatch_owner(
 }
 
 mod exact_message;
+mod match_object_keys;
 mod other_throw_sites;
 
 #[cfg(test)]

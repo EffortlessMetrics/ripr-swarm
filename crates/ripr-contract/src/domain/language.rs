@@ -73,6 +73,59 @@ pub enum LanguageId {
     Perl,
 }
 
+/// Language identities reserved for preview consumers outside the analyzer registry.
+/// A preview token cannot be used as the language of a finding.
+#[cfg(feature = "go-identity-preview")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PreviewLanguageId {
+    /// Reserved Go identity, serialized as the lowercase token `go`.
+    Go,
+}
+
+#[cfg(feature = "go-identity-preview")]
+impl serde::Serialize for PreviewLanguageId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Go => serializer.serialize_str("go"),
+        }
+    }
+}
+
+#[cfg(feature = "go-identity-preview")]
+impl<'de> serde::Deserialize<'de> for PreviewLanguageId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PreviewToken;
+
+        impl serde::de::Visitor<'_> for PreviewToken {
+            type Value = PreviewLanguageId;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("the string \"go\"")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "go" => Ok(PreviewLanguageId::Go),
+                    other => Err(E::unknown_variant(other, &["go"])),
+                }
+            }
+        }
+
+        deserializer.deserialize_str(PreviewToken)
+    }
+}
+
+#[cfg(feature = "go-identity-preview")]
+impl PreviewLanguageId {
+    /// Human-facing name of the reserved language.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Go => "Go",
+        }
+    }
+}
+
 impl LanguageId {
     /// Every language id, in declaration order.
     pub const ALL: [LanguageId; 5] = [
@@ -242,22 +295,28 @@ pub fn rust_markers_at(root: &Path) -> bool {
     root.join("Cargo.toml").exists() || shallow_has_extension(root, "rs")
 }
 
+/// A `Cargo.toml` one or two directories below `root` (`backend/Cargo.toml`,
+/// `crates/core/Cargo.toml`), not counting hidden, `target`, `node_modules` or
+/// `vendor` trees. Mixed-language repos whose root has no Rust marker still
+/// carry Rust sources `ripr check` analyzes when this holds (#7648, #21849).
+pub fn enablement_tip_nested_cargo(root: &Path) -> bool {
+    searchable_child_dirs(root).iter().any(|child| {
+        child.join("Cargo.toml").is_file()
+            || searchable_child_dirs(child)
+                .iter()
+                .any(|grandchild| grandchild.join("Cargo.toml").is_file())
+    })
+}
+
 /// Whether an enablement tip's `[languages] enabled` list must name `rust`:
 /// the root has Rust markers ([`rust_markers_at`]), or a Cargo manifest sits
-/// one or two directories below it (`backend/Cargo.toml`,
-/// `crates/core/Cargo.toml`). The second form is the mixed-language
-/// repository whose root holds no Rust marker but whose Rust files `ripr
-/// check` analyzes all the same; following a list without `rust` switches
-/// that analysis off. Hidden directories and `target`, `node_modules` and
-/// `vendor` trees are not searched. Presence-only, and not adapter routing.
+/// one or two directories below it ([`enablement_tip_nested_cargo`]). The
+/// second form is the mixed-language repository whose root holds no Rust marker
+/// but whose Rust files `ripr check` analyzes all the same; following a list
+/// without `rust` switches that analysis off. Presence-only, and not adapter
+/// routing.
 pub fn enablement_tip_keeps_rust(root: &Path) -> bool {
-    rust_markers_at(root)
-        || searchable_child_dirs(root).iter().any(|child| {
-            child.join("Cargo.toml").is_file()
-                || searchable_child_dirs(child)
-                    .iter()
-                    .any(|grandchild| grandchild.join("Cargo.toml").is_file())
-        })
+    rust_markers_at(root) || enablement_tip_nested_cargo(root)
 }
 
 fn searchable_child_dirs(dir: &Path) -> Vec<std::path::PathBuf> {
@@ -668,6 +727,50 @@ pub enum StaticLimitKind {
     /// selection, not a coverage claim, and no repair packet is offered.
     /// See RIPR-SPEC-0229 / #15320.
     RustComputedArmInput,
+    /// A constrained Go file has no configured build context, so ripr cannot determine
+    /// whether the file participates.
+    GoBuildContextUnresolved,
+    /// The Go module or workspace graph is incomplete, so ripr cannot establish the
+    /// package identity or dependency edge.
+    GoModuleGraphUnresolved,
+    /// The call uses a Go interface method, and ripr cannot establish which concrete
+    /// implementation it invokes.
+    GoInterfaceDispatch,
+    /// The call uses a Go function or method value, and ripr cannot establish which
+    /// function body it invokes.
+    GoFunctionValue,
+    /// The Go source refers to C through cgo, and ripr cannot trace behavior across
+    /// that boundary.
+    GoCgoBoundary,
+    /// The Go path reaches assembly or `go:linkname`, and ripr cannot trace the linked
+    /// implementation.
+    GoAssemblyOrLinkname,
+    /// The observation depends on a goroutine or channel, and ripr cannot trace the
+    /// changed value to the observer.
+    GoConcurrencyObserver,
+    /// The Go table row or subtest cannot be identified statically, so ripr cannot
+    /// establish which case is selected.
+    GoDynamicTableOrSubtest,
+    /// The package has a non-transparent or unresolved `TestMain` that may skip,
+    /// filter or repeat `m.Run`.
+    GoTestmainGate,
+    /// The configured build context excludes the changed Go file, so ripr cannot
+    /// analyze its behavior in that context.
+    GoExcludedByContext,
+    /// The Go helper or public-API chain exceeds the two-call-edge bound, or traversal
+    /// stops at a cycle or dynamic edge, so ripr cannot establish whether it reaches
+    /// the changed owner.
+    GoTransitiveHelperUnresolved,
+    /// Custom or unresolved go-cmp options, a reachable `Equal` method on a compared
+    /// or nested type, or an unresolved compared type prevent ordinary equality
+    /// semantics.
+    GoCustomCmpOptions,
+    /// Internal and external Go tests in one package directory share the selected
+    /// runtime name, so `-json` events cannot be attributed to either variant.
+    GoTestVariantAmbiguous,
+    /// The selected Go analysis target has no established compatible test runner or
+    /// execution wrapper.
+    GoTestRunnerUnavailable,
 }
 
 impl StaticLimitKind {
@@ -757,6 +860,20 @@ impl StaticLimitKind {
             }
             StaticLimitKind::TestActivationUnresolved => "test_activation_unresolved",
             StaticLimitKind::RustComputedArmInput => "rust_computed_arm_input",
+            StaticLimitKind::GoBuildContextUnresolved => "go_build_context_unresolved",
+            StaticLimitKind::GoModuleGraphUnresolved => "go_module_graph_unresolved",
+            StaticLimitKind::GoInterfaceDispatch => "go_interface_dispatch",
+            StaticLimitKind::GoFunctionValue => "go_function_value",
+            StaticLimitKind::GoCgoBoundary => "go_cgo_boundary",
+            StaticLimitKind::GoAssemblyOrLinkname => "go_assembly_or_linkname",
+            StaticLimitKind::GoConcurrencyObserver => "go_concurrency_observer",
+            StaticLimitKind::GoDynamicTableOrSubtest => "go_dynamic_table_or_subtest",
+            StaticLimitKind::GoTestmainGate => "go_testmain_gate",
+            StaticLimitKind::GoExcludedByContext => "go_excluded_by_context",
+            StaticLimitKind::GoTransitiveHelperUnresolved => "go_transitive_helper_unresolved",
+            StaticLimitKind::GoCustomCmpOptions => "go_custom_cmp_options",
+            StaticLimitKind::GoTestVariantAmbiguous => "go_test_variant_ambiguous",
+            StaticLimitKind::GoTestRunnerUnavailable => "go_test_runner_unavailable",
         }
     }
 
@@ -853,9 +970,9 @@ impl StaticLimitKind {
                  limitation, not a reach, receipt, or coverage claim."
             }
             StaticLimitKind::WrapperErrorBindingUnresolved => {
-                "The changed line converts a callee's error through a boxed wrapper \
-                 (`map_err(Into::into)`), so whether the wrapper faithfully carries the \
-                 callee's error variant is not statically established; ripr cannot credit \
+                "The changed line converts a callee's error into another error (for example \
+                 `map_err(Into::into)` or a `map_err` closure), so which error variant the \
+                 converted error carries is not statically established; ripr cannot credit \
                  a downcast witness to this conversion."
             }
             StaticLimitKind::PythonTransitiveReachUnresolved => {
@@ -917,8 +1034,8 @@ impl StaticLimitKind {
                  this is a named limitation, not a coverage claim."
             }
             StaticLimitKind::RustImplicitCallUnresolved => {
-                "A Rust test names the type of the changed trait-impl method and may run that \
-                 method through an operator, scope exit, loop, index or a method call on a \
+                "A Rust test names the type of the changed trait-impl method, or gets a value of \
+                 that type from a function, and may run that method through an operator, scope exit, loop, index or a method call on a \
                  receiver whose type ripr does not infer (`dyn Trait`, a second impl of the \
                  trait), but ripr does not follow that call to the changed method. ripr does \
                  not claim a gap; this is a named limitation, not a coverage claim."
@@ -1001,6 +1118,64 @@ impl StaticLimitKind {
                  test already asserts an exact value on the owner's result, so the missing piece \
                  is the arm selection, not an assertion. This is a named limitation, not a \
                  coverage claim."
+            }
+            StaticLimitKind::GoBuildContextUnresolved => {
+                "A constrained Go file has no configured build context, so ripr cannot determine \
+                 whether the file participates."
+            }
+            StaticLimitKind::GoModuleGraphUnresolved => {
+                "The Go module or workspace graph is incomplete, so ripr cannot establish the package \
+                 identity or dependency edge."
+            }
+            StaticLimitKind::GoInterfaceDispatch => {
+                "The call uses a Go interface method, and ripr cannot establish which concrete \
+                 implementation it invokes."
+            }
+            StaticLimitKind::GoFunctionValue => {
+                "The call uses a Go function or method value, and ripr cannot establish which \
+                 function body it invokes."
+            }
+            StaticLimitKind::GoCgoBoundary => {
+                "The Go source refers to C through cgo, and ripr cannot trace behavior across that \
+                 boundary."
+            }
+            StaticLimitKind::GoAssemblyOrLinkname => {
+                "The Go path reaches assembly or `go:linkname`, and ripr cannot trace the linked \
+                 implementation."
+            }
+            StaticLimitKind::GoConcurrencyObserver => {
+                "The observation depends on a goroutine or channel, and ripr cannot trace the changed \
+                 value to the observer."
+            }
+            StaticLimitKind::GoDynamicTableOrSubtest => {
+                "The Go table row or subtest cannot be identified statically, so ripr cannot \
+                 establish which case is selected."
+            }
+            StaticLimitKind::GoTestmainGate => {
+                "The package has a non-transparent or unresolved `TestMain` that may skip, filter \
+                 or repeat `m.Run`, so ripr cannot establish how its tests run."
+            }
+            StaticLimitKind::GoExcludedByContext => {
+                "The configured build context excludes the changed Go file, so ripr cannot analyze \
+                 its behavior in that context."
+            }
+            StaticLimitKind::GoTransitiveHelperUnresolved => {
+                "The Go helper or public-API chain exceeds the two-call-edge bound, or traversal \
+                 stops at a cycle or dynamic edge, so ripr cannot establish whether it reaches \
+                 the changed owner."
+            }
+            StaticLimitKind::GoCustomCmpOptions => {
+                "Custom or unresolved go-cmp options, a reachable `Equal` method on a compared or \
+                 nested type, or an unresolved compared type prevent ordinary equality semantics."
+            }
+            StaticLimitKind::GoTestVariantAmbiguous => {
+                "Internal (`package foo`) and external (`package foo_test`) tests in one package \
+                 directory share the selected runtime name, so `-json` events cannot be attributed \
+                 to either variant."
+            }
+            StaticLimitKind::GoTestRunnerUnavailable => {
+                "The selected analysis target has no established compatible test runner or \
+                 execution wrapper, so ripr cannot establish that its tests can run."
             }
         }
     }

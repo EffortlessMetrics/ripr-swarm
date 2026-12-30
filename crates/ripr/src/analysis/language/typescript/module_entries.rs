@@ -30,6 +30,9 @@
 //! the importer's exports as entries of the imported module's owners, under
 //! the same three-hop total bound and the same weaker-than-direct contract.
 
+mod callback_decorator;
+use callback_decorator::{MatcherKey, decorated_keys, decorator, matcher_key};
+
 use super::exported_class_members::{ExportedClass, ExportedClassMember, exported_class_members};
 use super::module_class_nodes::{
     ModuleClass, constructed_method_calls, method_nodes, module_class, this_method_calls,
@@ -66,6 +69,16 @@ pub(crate) const MAX_CLOSURE_ENTRIES_PER_OWNER: usize = 32;
 pub(crate) struct CallbackFactory {
     pub(crate) name: String,
     pub(crate) result: CallbackProductKind,
+    /// A local wrapper proved to return the original callback product.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub(crate) decorator: Option<CallbackDecorator>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CallbackDecorator {
+    pub(crate) name: String,
+    /// Module specifier and exported name when the matcher's key is computed.
+    pub(crate) symbol_import: Option<(String, String)>,
 }
 
 #[derive(
@@ -254,6 +267,10 @@ pub(crate) struct OutboundImportCall {
     /// Exports of the importing module whose code reaches the call, each with
     /// the call edges from the export to the calling function.
     pub(crate) entries: Vec<TypeScriptModuleEntry>,
+    /// The code references the binding without bare-calling it (#12950). It
+    /// relates only to an imported module value, and only as closure reach.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) value_read: bool,
 }
 
 /// The decorated method a pass-through decorator owner reaches, with the
@@ -279,6 +296,12 @@ struct ModuleNode<'s> {
     factory: Option<&'s str>,
     /// Sole bare argument of a call that initializes a constant.
     callback_argument: Option<&'s str>,
+    /// The inner factory and its argument in `outer(inner(callback))`.
+    wrapped_callback: Option<(&'s str, &'s str)>,
+    /// A synchronous decorator returning Object.assign(input, methods).
+    decorated_keys: Option<Vec<&'s str>>,
+    /// Sole property of a matcher object, for checking whether decoration replaces it.
+    matcher_key: Option<MatcherKey<'s>>,
     /// Form of the callback-bearing value returned by this factory.
     callback_result: Option<CallbackProductKind>,
     /// Function texts the declaration returns directly, when it is a factory.
@@ -392,8 +415,9 @@ pub(crate) fn module_entries_and_outbound<'a>(
             &mut exported_values,
         );
     }
-    // CommonJS export writes are entries too (#16369). They never become
-    // outbound edges: cross-module reach stays with ES exports.
+    // CommonJS export writes are entries too (#16369), and their code's calls
+    // of an imported binding are outbound edges like an ES export's (#20609).
+    // A value such code only reads (#12950) stays with ES exports.
     let commonjs_locals = record_commonjs_exports(
         statements,
         source,
@@ -531,13 +555,14 @@ pub(crate) fn module_entries_and_outbound<'a>(
         })
     };
     // Imported bindings a node may bare-call: named, value, bound once, and
-    // not also a top-level declaration of this module.
-    let bindings: BTreeMap<&str, &TypeScriptImport> = imports
+    // not also a top-level declaration of this module. A whole `require()`
+    // value (`imported` is `default` on a namespace binding) is callable when
+    // it is a function; an `import * as x` object never is.
+    let bound_once: BTreeMap<&str, &TypeScriptImport> = imports
         .iter()
         .filter(|import| {
-            !import.namespace
-                && import.imported.is_some()
-                && !nodes.contains_key(import.local.as_str())
+            import.imported.is_some()
+                && (!import.namespace || import.imported.as_deref() == Some("default"))
                 && imports
                     .iter()
                     .filter(|other| other.local == import.local)
@@ -546,11 +571,48 @@ pub(crate) fn module_entries_and_outbound<'a>(
         })
         .map(|import| (import.local.as_str(), import))
         .collect();
+    // `const parse = require('./parse')` and `const f = require('./m').f` are
+    // declarations of this module too: the first is a node built by a call of
+    // `require`, the second a value. Each keeps that role, and its bare calls
+    // are read apart as calls of the import (#20609).
+    let required: BTreeMap<&str, &TypeScriptImport> = bound_once
+        .iter()
+        .filter(|(local, _)| {
+            nodes.get(*local).map_or_else(
+                || decl_starts.contains_key(*local),
+                |node| node.call_texts.is_empty() && node.factory == Some("require"),
+            )
+        })
+        .map(|(local, import)| (*local, *import))
+        .collect();
+    let required_names: std::collections::HashSet<&str> = required.keys().copied().collect();
+    let bindings: BTreeMap<&str, &TypeScriptImport> = bound_once
+        .into_iter()
+        .filter(|(local, _)| !nodes.contains_key(local))
+        .chain(required.iter().map(|(local, import)| (*local, *import)))
+        .collect();
     let names: std::collections::HashSet<&str> = nodes
         .keys()
         .copied()
         .chain(bindings.keys().copied())
         .collect();
+    // The `require()` declarations a node bare-calls.
+    let no_values: BTreeSet<&str> = BTreeSet::new();
+    let required_calls = |node: &ModuleNode<'a>| {
+        if required_names.is_empty() {
+            return BTreeSet::new();
+        }
+        node_callees(
+            node,
+            &nodes,
+            &required_names,
+            &no_values,
+            // As for any import, only a bare call is an edge: a name counted
+            // as reassigned is not followed when passed by reference.
+            &required_names,
+            &no_values,
+        )
+    };
     // A name the module ever reassigns (`reassigned`, above) may hold some
     // other value: a reference to it (`keys.sort(compare)`) is no call edge,
     // and no closure edge targets it.
@@ -586,7 +648,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
     let mut callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut import_callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (name, node) in &nodes {
-        let (top_level, imported): (BTreeSet<&str>, BTreeSet<&str>) =
+        let (top_level, mut imported): (BTreeSet<&str>, BTreeSet<&str>) =
             node_callees(node, &nodes, &names, &values, &reassigned, &built_names)
                 .into_iter()
                 .partition(|callee| nodes.contains_key(callee) || values.contains(callee));
@@ -597,6 +659,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
             &function_members,
         ));
         callees.insert(*name, top_level);
+        imported.extend(required_calls(node));
         if !imported.is_empty() {
             // A local function declaration can look like a bare call in the
             // text scan, for instance `function* decode()`. Require a free
@@ -752,9 +815,41 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .collect();
         callees.insert(key.as_str(), edges);
     }
+    // Imported bindings each function, or member of an exported class,
+    // references without bare-calling them (#12950): a constant another module
+    // exports, read by code here.
+    let mut import_reads: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let node_references = nodes.iter().flat_map(|(name, node)| {
+        // A built value also reads what its factory's returned functions do.
+        let built = node
+            .factory
+            .filter(|factory| !reassigned.contains(factory))
+            .and_then(|factory| nodes.get(factory))
+            .map(|factory| factory.returned_references.as_slice())
+            .unwrap_or_default();
+        node.references
+            .iter()
+            .chain(built)
+            .map(|target| (*name, *target))
+    });
+    let member_references = exported_members.iter().flat_map(|member| {
+        member
+            .references
+            .iter()
+            .map(|target| (member.key.as_str(), *target))
+    });
+    for (reader, target) in node_references.chain(member_references) {
+        let called = import_callees
+            .get(reader)
+            .is_some_and(|called| called.contains(target));
+        if bindings.contains_key(target) && !called {
+            import_reads.entry(reader).or_default().insert(target);
+        }
+    }
     let mut entries: BTreeMap<String, Vec<TypeScriptModuleEntry>> = BTreeMap::new();
     // (import local) -> exports of this module that reach a call of it.
-    let mut outbound: BTreeMap<&str, BTreeMap<String, TypeScriptModuleEntry>> = BTreeMap::new();
+    let mut outbound: BTreeMap<&str, BTreeMap<(String, bool), TypeScriptModuleEntry>> =
+        BTreeMap::new();
     for (local, exported) in &exports {
         for (reached, hops) in reachable_within_hops(local, &callees) {
             if reached != local.as_str() {
@@ -770,7 +865,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 }
             }
             // The import edge itself is one more hop.
-            if hops >= MODULE_ENTRY_MAX_HOPS || commonjs_locals.contains(local.as_str()) {
+            if hops >= MODULE_ENTRY_MAX_HOPS {
                 continue;
             }
             for &binding in import_callees.get(reached).into_iter().flatten() {
@@ -781,7 +876,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                         ..entry.clone()
                     };
                     by_name
-                        .entry(entry.display_name())
+                        .entry((entry.display_name(), entry.commonjs_whole))
                         .and_modify(|seen| {
                             if entry.hops < seen.hops {
                                 *seen = entry.clone();
@@ -795,6 +890,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
     // Owners reached from an export only along a path with a closure edge:
     // an entry of their own, marked so it reads unknown and never chains
     // like a call (#13592).
+    let intrinsic_assign = std::cell::OnceCell::new();
     for (local, exported) in &exports {
         for (reached, hops) in reachable_through_closures(local, &callees, &closure_callees) {
             if reached == local.as_str() {
@@ -805,16 +901,28 @@ pub(crate) fn module_entries_and_outbound<'a>(
             // once, so no entry here duplicates another.
             let owner_entries = entries.entry(reached.to_string()).or_default();
             let callback_factory = nodes.get(local.as_str()).and_then(|node| {
-                let factory = node.factory?;
-                if node.callback_argument != Some(reached)
-                    || reassigned.contains(factory)
-                    || reassigned.contains(local.as_str())
-                {
+                let outer = node.factory?;
+                if reassigned.contains(outer) || reassigned.contains(local.as_str()) {
                     return None;
                 }
+                let (factory, decorator) = if node.callback_argument == Some(reached) {
+                    (outer, None)
+                } else {
+                    let (inner, callback) = node.wrapped_callback?;
+                    if callback != reached
+                        || reassigned.contains(inner)
+                        || !*intrinsic_assign
+                            .get_or_init(|| intrinsic_only_called(source, "Object", "assign"))
+                    {
+                        return None;
+                    }
+                    let wrapper = decorator(outer, nodes.get(outer)?, nodes.get(inner)?, imports)?;
+                    (inner, Some(wrapper))
+                };
                 Some(CallbackFactory {
                     name: factory.to_owned(),
                     result: nodes.get(factory)?.callback_result?,
+                    decorator,
                 })
             });
             owner_entries.extend(exported.iter().map(|entry| TypeScriptModuleEntry {
@@ -867,6 +975,13 @@ pub(crate) fn module_entries_and_outbound<'a>(
             }
         }
     }
+    let outbound_reads = outbound_value_reads(
+        &exports,
+        &callees,
+        &closure_callees,
+        &import_reads,
+        |local| commonjs_locals.contains(local),
+    );
     for owner_entries in entries.values_mut() {
         // A densely connected module (a combinator grammar with many
         // exports) could give an owner a closure entry per export, and every
@@ -895,14 +1010,68 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 receiver: None,
                 import: (*bindings.get(binding)?).clone(),
                 entries: by_name.into_values().collect(),
+                value_read: false,
             })
         })
+        .chain(outbound_reads.into_iter().filter_map(|(binding, by_name)| {
+            Some(OutboundImportCall {
+                receiver: None,
+                import: (*bindings.get(binding)?).clone(),
+                entries: by_name.into_values().collect(),
+                value_read: true,
+            })
+        }))
         .collect();
     (
         entries,
         outbound,
         values.into_iter().map(str::to_string).collect(),
     )
+}
+
+/// The exports of this module that reach a function reading an imported
+/// binding (#12950), per binding. Every entry is a closure entry: what the
+/// code does with the value is not modeled, so the reach reads unknown.
+fn outbound_value_reads<'a>(
+    exports: &BTreeMap<String, BTreeSet<TypeScriptModuleEntry>>,
+    callees: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    closure_callees: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    import_reads: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    is_commonjs: impl Fn(&str) -> bool,
+) -> BTreeMap<&'a str, BTreeMap<String, TypeScriptModuleEntry>> {
+    let mut outbound: BTreeMap<&str, BTreeMap<String, TypeScriptModuleEntry>> = BTreeMap::new();
+    if import_reads.is_empty() {
+        return outbound;
+    }
+    for (local, exported) in exports {
+        if is_commonjs(local) {
+            continue;
+        }
+        let reached = reachable_within_hops(local, callees)
+            .into_iter()
+            .chain(reachable_through_closures(local, callees, closure_callees));
+        for (reached, hops) in reached {
+            for &binding in import_reads.get(reached).into_iter().flatten() {
+                let by_name = outbound.entry(binding).or_default();
+                for entry in exported {
+                    let entry = TypeScriptModuleEntry {
+                        hops: u8::try_from(hops).unwrap_or(u8::MAX),
+                        closure: true,
+                        ..entry.clone()
+                    };
+                    by_name
+                        .entry(entry.display_name())
+                        .and_modify(|seen| {
+                            if entry.hops < seen.hops {
+                                *seen = entry.clone();
+                            }
+                        })
+                        .or_insert(entry);
+                }
+            }
+        }
+    }
+    outbound
 }
 
 fn collect_statement<'a>(
@@ -1161,7 +1330,10 @@ fn collect_function_as<'a>(
     if !func.r#async
         && let Some(node) = nodes.get_mut(name)
     {
-        node.callback_result = callback_result(&func.params, single_return(&body.statements));
+        let result = single_return(&body.statements);
+        node.callback_result = callback_result(&func.params, result);
+        node.decorated_keys = decorated_keys(&func.params, result);
+        node.matcher_key = matcher_key(&func.params, result);
     }
     add_function_references(name, &func.params, body, &returned, &dormant, nodes);
     // A named function expression binds its own name inside its body
@@ -1207,8 +1379,29 @@ fn collect_arrow_as<'a>(
             single_return(&arrow.body.statements)
         };
         node.callback_result = callback_result(&arrow.params, result);
+        node.decorated_keys = decorated_keys(&arrow.params, result);
+        node.matcher_key = matcher_key(&arrow.params, result);
     }
     add_function_references(name, &arrow.params, &arrow.body, &returned, &dormant, nodes);
+}
+
+/// Accept a global intrinsic only while every use in this module is a direct
+/// call to its expected method. Aliasing, shadowing or writing it refuses.
+pub(super) fn intrinsic_only_called(source: &str, builtin: &str, method: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(source);
+    !runs_dynamic_or_escaped_code(&masked)
+        && !masked
+            .split(|ch: char| !is_javascript_identifier_char(ch))
+            .any(|token| matches!(token, "globalThis" | "global" | "window" | "self"))
+        && super::mock_payload_guard::identifier_offsets(&masked, builtin)
+            .into_iter()
+            .all(|at| {
+                masked[at + builtin.len()..]
+                    .trim_start()
+                    .strip_prefix('.')
+                    .and_then(|tail| tail.trim_start().strip_prefix(method))
+                    .is_some_and(|tail| tail.trim_start().starts_with('('))
+            })
 }
 
 fn single_return<'a>(statements: &'a [Statement<'a>]) -> Option<&'a Expression<'a>> {
@@ -1378,11 +1571,21 @@ fn collect_variables<'a>(
                 }
                 let node = nodes.entry(name).or_default();
                 node.factory = Some(callee.name.as_str());
-                if is_const
-                    && !call.optional
-                    && let [Argument::Identifier(id)] = call.arguments.as_slice()
-                {
-                    node.callback_argument = Some(id.name.as_str());
+                if is_const && !call.optional {
+                    match call.arguments.as_slice() {
+                        [Argument::Identifier(id)] => {
+                            node.callback_argument = Some(id.name.as_str())
+                        }
+                        [Argument::CallExpression(inner)] if !inner.optional => {
+                            if let Expression::Identifier(factory) = &inner.callee
+                                && let [Argument::Identifier(callback)] = inner.arguments.as_slice()
+                            {
+                                node.wrapped_callback =
+                                    Some((factory.name.as_str(), callback.name.as_str()));
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 // The callee and every argument (callbacks included) are
                 // closure references of the built value (#13592).
@@ -1557,6 +1760,18 @@ fn add_function_references<'a>(
         returned_references,
         &all.bound,
     );
+}
+
+/// Names a function's parameters and body read and nothing in it binds.
+pub(super) fn function_references<'a>(function: &oxc_ast::ast::Function<'a>) -> Vec<&'a str> {
+    let mut all = References::default();
+    all.visit_formal_parameters(&function.params);
+    if let Some(body) = &function.body {
+        all.visit_function_body(body);
+    }
+    let mut references = Vec::new();
+    push_unbound(&mut references, all.referenced, &all.bound);
+    references
 }
 
 fn push_unbound<'a>(

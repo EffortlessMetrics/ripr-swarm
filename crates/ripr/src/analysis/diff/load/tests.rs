@@ -1,4 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
+mod head_commit_naming_tests;
 use super::*;
 use std::fs;
 use std::process::Command;
@@ -1750,17 +1751,30 @@ fn resolve_analyzed_revisions_prefers_the_loader_ids_over_fresh_probes() -> std:
         None,
         Some(fabricated_base),
         Some(fabricated_merge_base),
+        None,
     );
     assert_eq!(revisions.base_commit.as_deref(), Some(fabricated_base));
     assert_eq!(
         revisions.merge_base_commit.as_deref(),
         Some(fabricated_merge_base)
     );
-    // `HEAD` is never carried by the loader, so it always resolves fresh.
+    // Without a loaded head id, `HEAD` still resolves fresh.
     assert_eq!(revisions.head_commit.as_deref(), Some(real_head.as_str()));
 
+    let loaded_head = "1111111111111111111111111111111111111111";
+    let with_loaded_head = resolve_analyzed_revisions(
+        &dir,
+        "HEAD~1",
+        false,
+        None,
+        Some(fabricated_base),
+        None,
+        Some(loaded_head),
+    );
+    assert_eq!(with_loaded_head.head_commit.as_deref(), Some(loaded_head));
+
     // An empty loaded value is unusable and falls back to the probe.
-    let fallback = resolve_analyzed_revisions(&dir, "HEAD", true, None, Some(""), None);
+    let fallback = resolve_analyzed_revisions(&dir, "HEAD", true, None, Some(""), None, None);
     assert_eq!(fallback.base_commit.as_deref(), Some(real_head.as_str()));
     // And the naming contract survives the fallback path too: on linear
     // history the merge base equals the base tip, so the field stays
@@ -4603,6 +4617,25 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
     run_git_checked(&dir, &["reset", "--hard", &second])?;
     assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
 
+    // #19107: the comparison is bounded by the time the caller has left.
+    // With none left, git is not started and the answer is "not verified",
+    // on the same clean tree that matched just above and matches again with
+    // time in hand.
+    let spawns = crate::git::test_process_spawns();
+    let out_of_time = worktree_tracked_content_matches_commit(&dir, &second, Some(Duration::ZERO));
+    assert!(
+        matches!(
+            &out_of_time,
+            WorktreeCommitMatch::Unverified(reason) if reason.contains("ran out of time")
+        ),
+        "{out_of_time:?}"
+    );
+    assert_eq!(crate::git::test_process_spawns(), spawns);
+    assert_eq!(
+        worktree_tracked_content_matches_commit(&dir, &second, Some(Duration::from_mins(1))),
+        WorktreeCommitMatch::Matches
+    );
+
     for unresolved in ["HEAD", "--output=README", "abc123", ""] {
         assert!(
             matches!(probe(unresolved), WorktreeCommitMatch::Unverified(_)),
@@ -4807,5 +4840,119 @@ fn zero_deadline_base_probes_fail_closed_instead_of_hanging() -> std::io::Result
     );
 
     ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn base_branch_for_head_skips_branch_whose_short_name_is_also_a_tag() -> std::io::Result<()> {
+    let dir = unique_fixture_root("base-branch-tag-collision")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "trunk")?;
+    run_git_checked(&dir, &["commit", "--allow-empty", "-m", "second"])?;
+    run_git_checked(&dir, &["branch", "shadowed", "HEAD~1"])?;
+    run_git_checked(&dir, &["tag", "shadowed", "HEAD~1"])?;
+    run_git_checked(&dir, &["branch", "usable", "HEAD~1"])?;
+    run_git_checked(&dir, &["checkout", "trunk"])?;
+
+    let chosen = base_branch_for_head(&dir, None)
+        .map_err(|error| std::io::Error::other(format!("git must answer: {error:?}")))?;
+    assert_eq!(
+        chosen,
+        Some(("usable".to_string(), 1)),
+        "a branch shadowed by a tag of the same name must be skipped like show-ref did"
+    );
+
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn base_branch_for_head_finds_nearest_branch_among_many_without_main() -> std::io::Result<()> {
+    let dir = unique_fixture_root("base-branch-many-no-main")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "trunk")?;
+    for index in 0..50 {
+        run_git_checked(
+            &dir,
+            &["commit", "--allow-empty", "-m", &format!("layer-{index}")],
+        )?;
+        run_git_checked(&dir, &["branch", &format!("decoy{index:02}")])?;
+        run_git_checked(&dir, &["checkout", "trunk"])?;
+    }
+    run_git_checked(&dir, &["commit", "--allow-empty", "-m", "pre-tip"])?;
+    run_git_checked(&dir, &["branch", "anearest", "HEAD"])?;
+    run_git_checked(&dir, &["commit", "--allow-empty", "-m", "tip"])?;
+
+    let chosen = base_branch_for_head(&dir, None)
+        .map_err(|error| std::io::Error::other(format!("git must answer: {error:?}")))?;
+    assert_eq!(
+        chosen,
+        Some(("anearest".to_string(), 1)),
+        "the one-commit branch must win over dozens of older decoys"
+    );
+
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn no_default_base_step_zero_git_deadline_fails_closed_against_answered_control()
+-> Result<(), String> {
+    let dir =
+        unique_fixture_root("no-default-base-step-deadline").map_err(|error| error.to_string())?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "trunk").map_err(|error| error.to_string())?;
+    for index in 0..4 {
+        run_git_checked(&dir, &["branch", &format!("peer{index}")])
+            .map_err(|error| error.to_string())?;
+    }
+    run_git_checked(&dir, &["checkout", "trunk"]).map_err(|error| error.to_string())?;
+    run_git_checked(&dir, &["commit", "--allow-empty", "-m", "tip"]).map_err(|e| e.to_string())?;
+
+    assert_eq!(
+        no_default_base_step(&dir, Some(Duration::ZERO)),
+        NoDefaultBaseStep::Unknown,
+        "a zero git deadline must not recommend a peer branch"
+    );
+    match no_default_base_step(&dir, None) {
+        NoDefaultBaseStep::OtherBranch { name, commits }
+            if name.starts_with("peer") && commits == 1 => {}
+        other => {
+            return Err(format!(
+                "without a deadline a peer branch one commit behind HEAD must be found, got {other:?}"
+            ));
+        }
+    }
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+/// An expired deadline is no answer: never "no branch" and never "not
+/// shallow". The unexpired calls are the answered controls.
+#[test]
+fn doctor_base_probes_keep_an_unanswered_git_apart_from_no() -> Result<(), String> {
+    let dir = unique_fixture_root("doctor-unanswered").map_err(|error| error.to_string())?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "trunk").map_err(|error| error.to_string())?;
+    let expired = Some(Duration::ZERO);
+    let expired_answers = (
+        shallow_probe(&dir, expired).is_ok(),
+        base_branch_for_head(&dir, expired).is_ok(),
+        base_branches(&dir, expired, REFUSAL_BRANCH_CAP).answered,
+        no_default_base_step(&dir, expired),
+    );
+    let answered = (
+        matches!(shallow_probe(&dir, None), Ok(false)),
+        matches!(base_branch_for_head(&dir, None), Ok(None)),
+        base_branches(&dir, None, REFUSAL_BRANCH_CAP).answered,
+        no_default_base_step(&dir, None),
+    );
+    ignore_remove_dir_all(&dir);
+    if expired_answers != (false, false, false, NoDefaultBaseStep::Unknown) {
+        return Err(format!("expired deadline: {expired_answers:?}"));
+    }
+    if answered != (true, true, true, NoDefaultBaseStep::FirstCommit) {
+        return Err(format!("answered controls: {answered:?}"));
+    }
     Ok(())
 }

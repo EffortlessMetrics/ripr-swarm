@@ -15,7 +15,12 @@ import {
   validatedAgentLoopCommand
 } from '../../src/client';
 import { explicitSetting, getConfig } from '../../src/config';
-import { configurationChangeRequiresRestart, startServerOnActivationIfAnalyzable } from '../../src/extension';
+import {
+  applyConfigurationChange,
+  configurationChangeRequiresRestart,
+  resetLifecycleCoordinatorForTests,
+  startServerOnActivationIfAnalyzable
+} from '../../src/extension';
 import {
   SHOW_WITHHELD_FINDINGS_ACTION_TITLE,
   WITHHELD_FINDINGS_DIAGNOSTIC_CODE,
@@ -461,6 +466,50 @@ suite('Extension Smoke', () => {
       unset.seamDiagnostics = undefined;
       assert.strictEqual(context.controller.initializedSettingWasUnset(), false);
     });
+  });
+
+  test('a restart setting sends the stopping client no configuration notification', async () => {
+    resetLifecycleCoordinatorForTests();
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      // The library's own `ripr` listener races the restart and reports the
+      // failed send as an error popup; the controller sends it instead.
+      const options = context.clientOptions() as { synchronize?: { configurationSection?: unknown } };
+      assert.strictEqual(options.synchronize?.configurationSection, undefined);
+
+      const change = async (changed: string) => {
+        context.client.lifecycle.length = 0;
+        await applyConfigurationChange(
+          (section) => changed === section || changed.startsWith(`${section}.`),
+          context.controller,
+          { appendLine: (line) => context.outputLines.push(line) }
+        );
+        return context.client.lifecycle;
+      };
+      for (const setting of [
+        'ripr.enabled',
+        'ripr.server.path',
+        'ripr.server.args',
+        'ripr.check.mode',
+        'ripr.baseRef'
+      ]) {
+        // One restart, and the notification only to the session it started.
+        assert.deepStrictEqual(
+          await change(setting),
+          ['stop', 'start', 'workspace/didChangeConfiguration'],
+          setting
+        );
+      }
+      // Live settings reach the running server without a restart.
+      for (const setting of ['ripr.diagnosticProfile', 'ripr.trace']) {
+        assert.deepStrictEqual(await change(setting), ['workspace/didChangeConfiguration'], setting);
+      }
+      assert.deepStrictEqual(await change('editor.fontSize'), []);
+    } finally {
+      await context.dispose();
+      resetLifecycleCoordinatorForTests();
+    }
   });
 
   test('restarts for a removed session setting but not for a changed one', () => {
@@ -1304,6 +1353,33 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('copyContext copies TypeScript repair instructions without LSP fallback', async () => {
+    const relativePath = 'src/typescript-repair-instructions.ts';
+    const uri = workspaceFileUri(relativePath);
+    const context = createControllerTestContext({});
+    try {
+      await writeWorkspaceFile(relativePath, 'export const repairTarget = 1;\n');
+      const document = await vscode.workspace.openTextDocument(uri);
+      await vscode.window.showTextDocument(document);
+      await context.controller.start();
+      await context.controller.copyContext({
+        label: 'typescript_repair_packet',
+        finding_id: 'probe:src_price.ts:typescript_preview:580eed06',
+        packet: '# ripr TypeScript repair instructions (preview, advisory)\nVerify: npx vitest run'
+      });
+
+      // The finding id must not send this down the context-packet route.
+      assert.deepStrictEqual(context.client.requests, []);
+      assert.deepStrictEqual(context.clipboardWrites, [
+        '# ripr TypeScript repair instructions (preview, advisory)\nVerify: npx vitest run'
+      ]);
+    } finally {
+      await context.dispose();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await removeWorkspacePath(relativePath);
+    }
+  });
+
   test('copyContext never copies an empty static-limit note and says so', async () => {
     // copyContext refuses with a repair-actions message unless an active
     // workspace file exists, so open one like the neighbouring copy tests do.
@@ -1943,6 +2019,145 @@ suite('Extension Smoke', () => {
   }
 
   for (const { mode, title } of [
+    { mode: 'opens', title: 'opens the fix-site test of the finding and copies its context when the settings offer no guided start (#21633)' },
+    { mode: 'refused', title: 'keeps the settings reason when the related test cannot be opened (#21633)' },
+    { mode: 'deferred', title: 'does not use the settings fallback for a deferred start (#21633)' },
+    { mode: 'far', title: 'does not jump to the test of a finding on another line (#21633)' },
+  ]) {
+    test(`startCurrentRepair ${title}`, async function (this: Mocha.Context) {
+      skipUnlessTrustedTestHost(this);
+      const reason = 'Your ripr settings skip repair spots, so there is no repair start here.';
+      const context = createControllerTestContext({
+        lspResult: [{
+          title: 'Start repair: copy repair command',
+          kind: 'quickfix.ripr.inspect',
+          disabled: { reason },
+          data: {
+            action_name: 'copy_agent_repair_command',
+            disabled_reason: mode === 'deferred' ? 'seam_evidence_deferred' : 'seam_inventory_not_enabled',
+          },
+        }],
+      });
+      const relativePath = `src/start-settings-fallback-${mode}.rs`;
+      const testPath = `tests/start-settings-fallback-${mode}.rs`;
+      const uri = workspaceFileUri(relativePath);
+      const testUri = mode === 'refused'
+        ? vscode.Uri.file(path.join(os.tmpdir(), 'ripr-outside-workspace', 'settings-fallback.rs'))
+        : workspaceFileUri(testPath);
+      const collection = vscode.languages.createDiagnosticCollection('ripr-start-settings-fallback');
+      const disposables: vscode.Disposable[] = [];
+      try {
+        await writeWorkspaceFile(relativePath, 'pub fn near() {}\n\npub fn far() {}\n');
+        await writeWorkspaceFile(testPath, '#[test]\nfn big_order() {}\n');
+        const document = await vscode.workspace.openTextDocument(uri);
+        const editor = await vscode.window.showTextDocument(document);
+        // 'far': the cursor is two lines below the only finding.
+        const cursor = new vscode.Position(mode === 'far' ? 2 : 0, 2);
+        editor.selection = new vscode.Selection(cursor, cursor);
+        const diagnostic = new vscode.Diagnostic(
+          new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 12)),
+          'weakly exposed',
+          vscode.DiagnosticSeverity.Warning
+        );
+        diagnostic.source = 'ripr';
+        diagnostic.code = 'weakly_exposed';
+        (diagnostic as vscode.Diagnostic & { data?: unknown }).data = { finding_id: 'probe:near:1:predicate' };
+        collection.set(uri, [diagnostic]);
+        // The finding names its own fix site; the examined-test row listed
+        // first is not one.
+        diagnostic.relatedInformation = [
+          new vscode.DiagnosticRelatedInformation(
+            new vscode.Location(workspaceFileUri(relativePath), new vscode.Position(0, 0)),
+            'Related test `other` asserts, but no assertion observes the change'
+          ),
+          new vscode.DiagnosticRelatedInformation(
+            new vscode.Location(testUri, new vscode.Position(1, 0)),
+            'Fix site: related test `big_order` has a strong exact value oracle: assert_eq!(near(), 1);'
+          ),
+        ];
+        collection.set(uri, [diagnostic]);
+        const selector = { language: 'rust', scheme: 'file' };
+        // A lens for another finding on the same row must not be followed.
+        disposables.push(vscode.languages.registerCodeLensProvider(selector, {
+          provideCodeLenses: () => [new vscode.CodeLens(new vscode.Range(0, 0, 0, 0), {
+            title: 'ripr: 1 related test',
+            command: 'ripr.openRelatedTest',
+            arguments: [{ uri: uri.toString(), line: 1, test_name: 'other_finding_test' }],
+          })],
+        }));
+        disposables.push(vscode.languages.registerCodeActionsProvider(selector, {
+          provideCodeActions() {
+            const inspect = (findingId: string, packet: string) => {
+              const action = new vscode.CodeAction('Inspect finding: copy context packet', vscode.CodeActionKind.QuickFix);
+              action.command = {
+                title: 'Inspect finding: copy context packet',
+                command: 'ripr.copyContext',
+                arguments: [{ label: 'repair_card', packet, finding_id: findingId }],
+              };
+              return action;
+            };
+            // Another finding's copy action is listed first.
+            return [
+              inspect('probe:other:1:predicate', 'another finding context'),
+              inspect('probe:near:1:predicate', 'settings fallback context'),
+            ];
+          },
+        }));
+
+        await context.controller.start();
+        await writeClipboardText('settings-fallback-sentinel');
+        await waitForCodeAction(uri, diagnostic.range, (action) => action.title === 'Inspect finding: copy context packet');
+        await context.controller.startCurrentRepair();
+
+        const active = vscode.window.activeTextEditor?.document.uri.toString();
+        const refusal = `ripr cannot start this repair yet. ${reason}`;
+        assert.ok(!context.runRiprCalls.some((call) => call.args[0] === 'agent' && call.args[1] === 'repair'));
+        if (mode === 'opens') {
+          assert.strictEqual(active, testUri.toString(), 'the related test opens');
+          assert.strictEqual(
+            vscode.window.activeTextEditor?.selection.active.line,
+            1,
+            'the fix-site line of the related test is selected'
+          );
+          // The finding's own copy action ran after the test opened: the
+          // direct packet it carries is on the clipboard.
+          assert.strictEqual(
+            await waitForClipboardText((text) => text === 'settings fallback context'),
+            'settings fallback context'
+          );
+          assert.ok(
+            context.infoMessages.includes(
+              'ripr opened the related test, big_order, for this finding. '
+                + 'Check what the test asserts, then add the missing check the finding names. '
+                + 'A guided repair start needs ripr.diagnosticProfile "full" and ripr.seamDiagnostics on.'
+            ),
+            context.infoMessages.join(' | ')
+          );
+          assert.ok(!context.infoMessages.includes(refusal), context.infoMessages.join(' | '));
+        } else {
+          assert.strictEqual(active, uri.toString(), 'the source editor stays active');
+          assert.ok(context.infoMessages.includes(refusal), context.infoMessages.join(' | '));
+          assert.ok(
+            !context.infoMessages.some((message) => message.startsWith('ripr opened the related test')),
+            context.infoMessages.join(' | ')
+          );
+          // Nothing is copied unless the test opened.
+          assert.strictEqual(await vscode.env.clipboard.readText(), 'settings-fallback-sentinel');
+        }
+      } finally {
+        for (const disposable of disposables) {
+          disposable.dispose();
+        }
+        collection.dispose();
+        await context.dispose();
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+        await removeWorkspacePath(relativePath);
+        await removeWorkspacePath(testPath);
+      }
+    });
+  }
+
+  for (const { mode, title } of [
     { mode: 'auto', title: 'says why it opened the related test when nothing can be started (#18817)' },
     { mode: 'packet', title: 'adds no related-test note when it runs a repair packet' },
     { mode: 'refused', title: 'adds no related-test note when the open is refused (#18817)' },
@@ -2448,6 +2663,47 @@ suite('Extension Smoke', () => {
         message: 'ripr analysis refresh completed in 1 ms: generation=9, diagnostics=0, files=0, findings=0, seam_diagnostics=0, enabled_languages=1, enabled_language_names=rust, published_files=0, cleared_files=0'
       });
       assert.ok(context.status.text.includes('ripr: failed'));
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('a failed first analysis claims no retained evidence and shows the server next step (#21109)', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      const failed = (failure: Record<string, unknown>) => {
+        context.client.emitNotification('ripr/analysisStatus', {
+          schema_version: '0.1',
+          tool: 'ripr',
+          kind: 'analysis_status',
+          state: 'failed',
+          attempt_id: '1',
+          snapshot_id: null,
+          run_status: 'no_snapshot',
+          failure,
+          retry_command: 'ripr.refresh'
+        });
+        return String(context.status.tooltip);
+      };
+
+      const base = failed({
+        kind: 'base_unresolvable',
+        message: 'could not resolve a default base',
+        next_step: 'Commit once: this repository has no commits yet, so there is nothing to compare with.'
+      });
+      assert.ok(base.includes('no analysis of this workspace has completed yet'), base);
+      assert.ok(!base.includes('retained'), base);
+      assert.ok(base.includes('Commit once: this repository has no commits yet, so there is nothing to compare with. Then run ripr: Refresh Full Analysis.'), base);
+      assert.ok(!base.includes('Set ripr.baseRef'), base);
+
+      // Without a server step the client names no branch, which may not exist here.
+      const unnamed = failed({ kind: 'base_unresolvable', message: 'x', next_step: null });
+      assert.ok(unnamed.includes('Set ripr.baseRef to a ref this repository has'), unnamed);
+      assert.ok(!unnamed.includes('for example main'), unnamed);
+
+      const plain = failed({ kind: 'analysis_error', message: 'x', next_step: null });
+      assert.ok(plain.includes('Run ripr: Refresh Full Analysis to retry'), plain);
     } finally {
       await context.dispose();
     }
@@ -3382,7 +3638,7 @@ suite('Extension Smoke', () => {
       // Interactive saves always defer the spot inventory, so this is the
       // steady state after a save: disclosed by its own icon and text, but
       // not in warning colours (#17414 finding 7).
-      assert.strictEqual(context.status.text, '$(history) ripr: spots deferred');
+      assert.strictEqual(context.status.text, '$(history) ripr: changes checked');
       assert.strictEqual(
         (context.status.backgroundColor as { id?: string } | undefined)?.id,
         undefined,
@@ -3419,7 +3675,7 @@ suite('Extension Smoke', () => {
         withheld_findings: { count: 2, preview_count: 0, gap_count: 2, classes: [], recovery_route: null }
       });
 
-      assert.strictEqual(context.status.text, '$(history) ripr: spots deferred');
+      assert.strictEqual(context.status.text, '$(history) ripr: changes checked');
       assert.strictEqual(
         (context.status.backgroundColor as { id?: string } | undefined)?.id,
         undefined,
@@ -3779,6 +4035,53 @@ suite('Extension Smoke', () => {
     }));
     assert.strictEqual(blocked.state, 'blocked');
 
+    const manualReview = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+      'target/ripr/reports/start-here.json': firstPrPacket(manualReviewPacket())
+    }));
+    assert.strictEqual(manualReview.state, 'manualReview');
+    assert.strictEqual(manualReview.selectedState, 'manual_review');
+    assert.strictEqual(manualReview.nextCommand, 'ripr check --root . --base origin/main --format human-full');
+
+    const mismatchedManualReview = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+      'target/ripr/reports/start-here.json': firstPrPacket({ ...manualReviewPacket(), selected: { state: 'blocked_artifact' }, commands: {} })
+    }));
+    assert.strictEqual(mismatchedManualReview.state, 'malformed');
+
+    // `ripr check` is admitted as the next step of a manual-review packet only.
+    const reviewCommand = 'ripr check --root . --base origin/main --format human-full';
+    const manualSelected = manualReviewPacket().selected as Record<string, unknown>;
+    const misplacedReviewCommands: Record<string, unknown>[] = [
+      {
+        status: 'blocked',
+        selected: { state: 'blocked_artifact', next_command: reviewCommand },
+        commands: { next: reviewCommand }
+      },
+      {
+        ...manualReviewPacket(),
+        selected: { ...manualSelected, verify_command: reviewCommand }
+      },
+      {
+        ...manualReviewPacket(),
+        commands: { next: reviewCommand, regenerate: 'ripr check --root elsewhere' }
+      },
+      {
+        ...manualReviewPacket(),
+        selected: { ...manualSelected, next_command: `${reviewCommand} && rm -rf .` },
+        commands: {}
+      },
+      {
+        ...manualReviewPacket(),
+        selected: { ...manualSelected, next_command: 'ripr checkout' },
+        commands: {}
+      }
+    ];
+    for (const packet of misplacedReviewCommands) {
+      const refused = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+        'target/ripr/reports/start-here.json': firstPrPacket(packet)
+      }));
+      assert.strictEqual(refused.state, 'unsafeCommand', JSON.stringify(packet));
+    }
+
     const malformed = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
       'target/ripr/reports/start-here.json': '{not-json'
     }));
@@ -3845,9 +4148,10 @@ suite('Extension Smoke', () => {
       'npx --no-install mocha test/age.spec.js',
       'bun run jest tests/discount.test.ts',
       'npm test -- tests/math.test.ts',
-      // The one option a producer emits (#17346).
+      // The two options a producer emits (#17346, #20657).
       'npx --no-install jest --coverage=false tests/discount.test.ts',
-      'pnpm exec jest --coverage=false tests/token.test.ts'
+      'pnpm exec jest --coverage=false tests/token.test.ts',
+      "npx --no-install jest --coverage=false --runTestsByPath 'pages/[id]/x.test.ts'"
     ]) {
       assert.strictEqual(await verifyPacketState(verify), 'topRepairableGap', verify);
     }
@@ -3861,6 +4165,8 @@ suite('Extension Smoke', () => {
       'npx --no-install jest --config other.config.js tests/discount.test.ts',
       'npx --no-install jest --coverage=false --config other.config.js tests/discount.test.ts',
       'npx --no-install jest tests/discount.test.ts --coverage=false',
+      'npx --no-install jest --coverage=false --runTestsByPath --config other.config.js tests/discount.test.ts',
+      'npx --no-install jest --coverage=false --runTestsByPath ../outside/discount.test.ts',
       'npx --no-install vitest run --coverage=false tests/discount.test.ts',
       'node --test --import ./setup.mjs tests/math.test.ts',
       'npm test -- --watch tests/math.test.ts',
@@ -3874,6 +4180,37 @@ suite('Extension Smoke', () => {
       // Built at runtime so the local-context policy does not read the
       // fixture as a machine path.
       `npx --no-install jest ${'C'}:/outside/discount.test.ts`
+    ]) {
+      assert.strictEqual(await verifyPacketState(verify), 'unsafeCommand', verify);
+    }
+
+    // The package-local config the package's own script names, once and in the
+    // producer's place (#17346).
+    for (const verify of [
+      'npx --no-install jest --config ./scripts/jest/Jest.config.js --coverage=false tests/a.test.ts',
+      "yarn jest --config 'conf/unit jest.js' --coverage=false tests/a.test.ts",
+      'pnpm exec vitest run --config vite.test.config.ts src/util.test.ts'
+    ]) {
+      assert.strictEqual(await verifyPacketState(verify), 'topRepairableGap', verify);
+    }
+    for (const verify of [
+      'npx --no-install jest --config a.js tests/a.test.ts',
+      'npx --no-install jest --coverage=false --config a.js tests/a.test.ts',
+      'npx --no-install jest --config ../jest.config.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config .. --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config /tmp/jest.config.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config ~/jest.config.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config --watch --coverage=false tests/a.test.ts',
+      "npx --no-install jest --config '$HOME/jest.js' --coverage=false tests/a.test.ts",
+      'npx --no-install jest --config a.js --config b.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config a.js --coverage=false --config b.js tests/a.test.ts',
+      'npx --no-install jest --config=a.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config a.js --coverage=false --watch tests/a.test.ts',
+      'npx --no-install jest --config',
+      'npx jest --config a.js --coverage=false tests/a.test.ts',
+      'npx --no-install mocha --config a.js tests/a.test.ts',
+      'npx --no-install vitest run --config ../vite.config.ts tests/a.test.ts',
+      'npx --no-install vitest run --config a.ts --config b.ts tests/a.test.ts'
     ]) {
       assert.strictEqual(await verifyPacketState(verify), 'unsafeCommand', verify);
     }
@@ -4100,18 +4437,13 @@ suite('Extension Smoke', () => {
       assert.ok(statusOutput.includes('First PR packet: missing (not created yet; optional); target/ripr/reports/start-here.json was not found.'));
       assert.ok(statusOutput.includes('To create one later: after a repair has verify and receipt results, run ripr first-pr --root . for this workspace.'));
       // #17414: with no saved gap report, Show Status leads with the summary
-      // and one plain repair-queue line; the cockpit internals move to a
-      // labelled details section after the user-facing lines.
+      // and one plain repair-queue line. The repair block has nothing to add
+      // without a report, so it is left out (#21100).
       const plainQueueLine = 'Repair queue: no saved gap report yet (target/ripr/reports/actionable-gaps.json).';
-      const detailsHeader = 'Details - editor repair cockpit (no saved gap report yet):';
       assert.ok(statusOutput.includes(plainQueueLine), statusOutput);
-      assert.ok(!statusOutput.includes('Editor repair cockpit:'), statusOutput);
+      assert.ok(!/^Repair:$/m.test(statusOutput), statusOutput);
+      assert.ok(!/fail_closed|not_available|cockpit/.test(statusOutput), statusOutput);
       assert.ok(statusOutput.indexOf(plainQueueLine) < statusOutput.indexOf('Workspace:'), statusOutput);
-      assert.ok(statusOutput.indexOf('First PR packet:') < statusOutput.indexOf(detailsHeader), statusOutput);
-      assert.ok(
-        statusOutput.indexOf(detailsHeader) < statusOutput.indexOf('Workspace actionable state: fail_closed (missing; target/ripr/reports/actionable-gaps.json)'),
-        statusOutput
-      );
       const diagnosis = await diagnoseSetupReport(context);
       assert.ok(diagnosis.includes('First PR packet: missing (not created yet; optional); target/ripr/reports/start-here.json was not found.'));
       assert.strictEqual(context.runRiprCalls.length, 0);
@@ -4158,6 +4490,19 @@ suite('Extension Smoke', () => {
       assert.ok(statusOutput.includes('First PR packet: no actionable gap; target/ripr/reports/start-here.json reports empty_diff.'));
       assert.ok(statusOutput.includes('No local first-pr repair action is projected from this packet.'));
       assert.ok(statusOutput.includes('No-action first-pr state does not prove runtime adequacy'));
+      assert.strictEqual(context.runRiprCalls.length, 0);
+    });
+
+    await withControllerTestContext({
+      files: { 'target/ripr/reports/start-here.json': firstPrPacket(manualReviewPacket()) }
+    }, async (context) => {
+      await context.controller.start();
+      const statusOutput = await showStatusReport(context);
+      assert.ok(statusOutput.includes('First PR packet: manual review needed; the analysis in target/ripr/reports/start-here.json finished.'));
+      assert.ok(statusOutput.includes('Reason: src/pricing.rs:88: no test path for discount. Inspect the changed behavior'));
+      assert.ok(statusOutput.includes('Next: ripr check --root . --base origin/main --format human-full'));
+      assert.ok(!statusOutput.includes('Inspect or regenerate first-pr inputs'));
+      assert.ok(!statusOutput.includes('not supported by this editor'));
       assert.strictEqual(context.runRiprCalls.length, 0);
     });
 
@@ -4275,13 +4620,13 @@ suite('Extension Smoke', () => {
         await context.controller.start();
         const statusOutput = await showStatusReport(context);
         assert.ok(
-          statusOutput.indexOf('Editor repair cockpit:') < statusOutput.indexOf('Workspace:'),
+          statusOutput.search(/^Repair:$/m) < statusOutput.indexOf('Workspace:'),
           statusOutput
         );
         assertReportIncludes(statusOutput, [
-          'Workspace actionable state: repairable (1 actionable; target/ripr/reports/actionable-gaps.json)',
-          'Current-file actionable state: repairable (src/lib.rs)',
-          'Top repair item: add_boundary_assertion',
+          'Saved gap report: 1 gap ready to repair (target/ripr/reports/actionable-gaps.json)',
+          'This file: has the gap to repair first (src/lib.rs)',
+          'Repair first: add_boundary_assertion',
           'Top repair gap: gap:rust:pricing:discount:threshold-boundary',
           'Related test or target: tests/pricing.rs::premium_customer_gets_discount',
           'Verify command: ripr agent verify --root . --json',
@@ -4323,10 +4668,8 @@ suite('Extension Smoke', () => {
       await context.controller.start();
       const statusOutput = await showStatusReport(context);
       assertReportIncludes(statusOutput, [
-        'Workspace actionable state: no_action (target/ripr/reports/actionable-gaps.json)',
-        'Current-file actionable state: fail_closed (no active workspace file)',
-        'Top repair item: not_available',
-        'Verify command: not_available',
+        'Saved gap report: the report lists nothing to repair (target/ripr/reports/actionable-gaps.json)',
+        'This file: no file that ripr reads in this folder is active',
         'Receipt state: missing',
         'Next safe command: ripr actionable gap queue has no actionable gap; no current repair packet is available.'
       ]);
@@ -5434,6 +5777,7 @@ suite('Extension Smoke', () => {
       ready: true,
       analysisRunning: true,
       analysisReady: true,
+      analysisNothingToCheck: true,
       analysisFiltered: true,
       analysisLimited: true,
       analysisDeferred: true,
@@ -5722,6 +6066,47 @@ suite('Extension Smoke', () => {
       assert.ok(!String(context.status.tooltip).includes('Unsaved routed files'));
       await context.controller.showStatus();
       assert.ok(context.outputLines.join('\n').includes('ripr analysis completed'));
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('undoing an edit restores the completed status without a save', async () => {
+    const context = createControllerTestContext({});
+    const succeeded = (attempt: string): void => context.client.emitNotification('ripr/analysisStatus', {
+      schema_version: '0.1', tool: 'ripr', kind: 'analysis_status', state: 'succeeded',
+      run_status: 'seams_deferred', attempt_id: attempt, snapshot_id: `snapshot:${attempt}`
+    });
+    try {
+      await context.controller.start();
+      const document = await vscode.workspace.openTextDocument(workspaceFileUri('src/lib.rs'));
+      const other = await vscode.workspace.openTextDocument(workspaceFileUri('tests/pricing.rs'));
+      succeeded('undo-1');
+      const completed = context.status.text;
+
+      context.controller.markWorkspaceStale(document);
+      assert.ok(context.status.text.includes(UNSAVED_STATUS_FRAGMENT), context.status.text);
+      context.controller.markWorkspaceClean(document);
+      assert.strictEqual(context.status.text, completed);
+      // The document no longer counts as unsaved for later analyses either.
+      succeeded('undo-2');
+      assert.strictEqual(context.status.text, completed);
+
+      // Another unsaved file keeps the unsaved state.
+      context.controller.markWorkspaceStale(document);
+      context.controller.markWorkspaceStale(other);
+      context.controller.markWorkspaceClean(document);
+      assert.ok(context.status.text.includes(UNSAVED_STATUS_FRAGMENT), context.status.text);
+
+      // A save reports the buffer clean first; it still ends queued.
+      context.controller.markWorkspaceClean(other);
+      context.controller.markWorkspaceSaved(other);
+      assert.ok(context.status.text.includes('ripr: queued'), context.status.text);
+      // A save of a file that was never dirty queues nothing.
+      succeeded('undo-3');
+      context.controller.markWorkspaceClean(document);
+      context.controller.markWorkspaceSaved(document);
+      assert.strictEqual(context.status.text, completed);
     } finally {
       await context.dispose();
     }
@@ -7139,7 +7524,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showReceiptStatus shows not_available message when LSP returns not_available fields', async () => {
+  test('showReceiptStatus says it has no receipt to show when LSP returns not_available fields', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7153,7 +7538,10 @@ suite('Extension Smoke', () => {
       await context.controller.showReceiptStatus();
 
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr receipt status: ripr has no receipt to show for the top gap.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showReceiptStatus must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7269,7 +7657,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showRouteQuality shows not_available message when LSP returns not_available', async () => {
+  test('showRouteQuality says it has no report to show when LSP returns not_available', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7281,7 +7669,10 @@ suite('Extension Smoke', () => {
       await context.controller.showRouteQuality();
 
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr route quality: ripr has no route quality report to show.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7303,8 +7694,10 @@ suite('Extension Smoke', () => {
       await context.controller.start();
       await context.controller.showRouteQuality();
 
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
-      assert.ok(!context.infoMessages.at(-1)?.includes('attempted=0'));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr route quality: ripr has no route quality report to show.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7455,7 +7848,7 @@ suite('Extension Smoke', () => {
       {
         name: 'showReceiptStatus',
         run: (controller) => controller.showReceiptStatus(),
-        includes: 'not_available'
+        includes: 'ripr has no receipt to show'
       }
     ];
     for (const command of cases) {
@@ -7607,6 +8000,23 @@ function firstActionReport(overrides: Record<string, unknown>): string {
     }
   }
   return JSON.stringify(report);
+}
+
+// What `ripr first-pr` writes when a finished run names a finding that has no
+// machine repair start (#21854).
+function manualReviewPacket(): Record<string, unknown> {
+  const command = 'ripr check --root . --base origin/main --format human-full';
+  return {
+    status: 'manual_review',
+    selected: {
+      state: 'manual_review',
+      output_state: 'manual_review_needed',
+      reason_code: 'changed_gaps_without_repair_start',
+      message: 'src/pricing.rs:88: no test path for discount. Inspect the changed behavior and its tests before selecting a repair.',
+      next_command: command
+    },
+    commands: { next: command }
+  };
 }
 
 function firstPrPacket(overrides: Record<string, unknown>): string {
@@ -7881,6 +8291,8 @@ class FakeLanguageClient {
   readonly requests: Array<{ method: string; params: unknown }> = [];
   receivedInitializationOptions?: Record<string, unknown>;
   startCalls = 0;
+  /** Stop, start and outbound notification calls, in order. */
+  readonly lifecycle: string[] = [];
   private readonly notificationHandlers = new Map<string, Array<(params: unknown) => void>>();
 
   constructor(private readonly options: ControllerTestOptions) {}
@@ -7909,9 +8321,14 @@ class FakeLanguageClient {
     }
   }
 
+  async sendNotification(method: string): Promise<void> {
+    this.lifecycle.push(method);
+  }
+
   setTrace(): void {}
 
   async start(): Promise<void> {
+    this.lifecycle.push('start');
     this.startCalls += 1;
     if (this.options.startupError) {
       throw this.options.startupError;
@@ -7919,6 +8336,7 @@ class FakeLanguageClient {
   }
 
   async stop(): Promise<void> {
+    this.lifecycle.push('stop');
     if (this.options.beforeClientStop) {
       await this.options.beforeClientStop();
     }

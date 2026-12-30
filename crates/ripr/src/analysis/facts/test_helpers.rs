@@ -149,12 +149,12 @@
 use super::{FunctionFact, FunctionSourceRole, OracleFact, RustIndex, TestFact};
 use crate::analysis::syntax::{
     ForwardedCallbackParam, InvokedCallbackParam, LendableNames, ModuleItemScopes,
-    ModuleStaticsByFn, call_making_closure_positions, cfg_gated_statement_lines,
-    closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
-    invoked_callback_params, invoked_callback_params_many, lendable_names, macro_call_columns,
-    module_item_scopes, module_statics_by_fn, opaque_callable_param_names, param_never_mentioned,
-    parser_oracles_for_function, parser_oracles_for_functions_many, passes_call_making_closure,
-    passes_call_making_closure_many,
+    ModuleStaticsByFn, awaited_wherever_named, call_making_closure_positions,
+    cfg_gated_statement_lines, closure_argument_positions, closure_argument_positions_many,
+    forwarded_callback_params, invoked_callback_params, invoked_callback_params_many,
+    lendable_names, macro_call_columns, module_item_scopes, module_statics_by_fn,
+    opaque_callable_param_names, param_never_mentioned, parser_oracles_for_function,
+    parser_oracles_for_functions_many, passes_call_making_closure, passes_call_making_closure_many,
 };
 use crate::analysis::workspace::{CargoHarnessVerdict, ManifestInventory};
 use rayon::prelude::*;
@@ -308,7 +308,7 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
             let mut forward_target: Option<(&FunctionFact, InvokedCallbackParam)> = None;
             let mut unestablished_callee: Option<String> = None;
             let mut opaque_calls = false;
-            if !helper_body_is_plain(scopes, &helper_key, helper, &[]) {
+            if !helper_runs_plain_in(scopes, &helper_key, helper, test) {
                 let invoked = helper_callbacks
                     .entry((test.file.clone(), helper.start_line, helper.name.clone()))
                     .or_insert_with(|| invoked_callback_params(&helper.body))
@@ -371,7 +371,11 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                 // receive no call-making closure and are ordinary values.
                 // #17761: the forwarding statement may be cfg-gated, so a
                 // helper with any cfg attribute forwards nothing creditable.
-                if scopes.fns_with_cfg.contains(&helper_key) {
+                // #20539: an awaited `async` helper is admitted on the plain
+                // reading alone, so it forwards nothing creditable either.
+                if scopes.fns_with_cfg.contains(&helper_key)
+                    || scopes.fns_with_deferred_code.contains(&helper_key)
+                {
                     continue;
                 }
                 let Some(closure_position) = call_making_closure_positions(&test.body, &call.name)
@@ -561,8 +565,7 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                 continue;
             }
             credited_helpers.push(&helper.name);
-            // Idempotent credit (#8547): a reused index has already been
-            // through this pass once, so a helper fact already on the test
+            // Idempotent credit (#8547): a helper fact already on the test
             // must not be appended again. The helper's calls sit on the
             // helper's lines, outside the test's span, so an exact fact
             // already present can only be this credit.
@@ -738,7 +741,7 @@ fn prefetch_helper_products(
             ) else {
                 continue;
             };
-            if helper_body_is_plain(scopes, &helper_key, helper, &[]) {
+            if helper_runs_plain_in(scopes, &helper_key, helper, test) {
                 plain_calls.insert((test.body.as_str(), call.name.as_str()));
                 plain_helpers.insert((helper.body.as_str(), helper.start_line));
             } else {
@@ -1265,7 +1268,7 @@ fn path_from_nearest_manifest(
         if !dir.starts_with(workspace_root) {
             return None;
         }
-        if dir.join("Cargo.toml").is_file() {
+        if crate::analysis::committed_source::is_file_at(&dir.join("Cargo.toml")) {
             let relative = path_components(full.strip_prefix(&dir).ok()?);
             return Some((dir, relative));
         }
@@ -1406,10 +1409,36 @@ fn helper_body_is_plain(
     // #17761: a gated statement is excused only on the plain route; with a
     // closure parameter the invoking or forwarding statement may be the
     // gated one, so the callback routes keep the whole-helper refusal.
+    !scopes.fns_with_deferred_code.contains(helper_key)
+        && helper_body_is_plain_when_run(scopes, helper_key, helper, callbacks)
+}
+
+/// [`helper_body_is_plain`] for the plain route of one `test`, which also
+/// admits an `async fn` helper the test awaits wherever it names it
+/// (#20539): the helper's future is polled to completion on the spot, so
+/// its assertion runs as a plain helper's does. The callback routes keep
+/// the refusal, since they order a closure invocation this reading does not.
+fn helper_runs_plain_in(
+    scopes: &ModuleItemScopes,
+    helper_key: &(usize, String),
+    helper: &FunctionFact,
+    test: &TestFact,
+) -> bool {
+    helper_body_is_plain_when_run(scopes, helper_key, helper, &[])
+        && (!scopes.fns_with_deferred_code.contains(helper_key)
+            || awaited_wherever_named(&test.body, &helper.body, &helper.name))
+}
+
+/// Every [`helper_body_is_plain`] condition except deferred code.
+fn helper_body_is_plain_when_run(
+    scopes: &ModuleItemScopes,
+    helper_key: &(usize, String),
+    helper: &FunctionFact,
+    callbacks: &[String],
+) -> bool {
     (!scopes.fns_with_cfg.contains(helper_key)
         || (callbacks.is_empty() && cfg_is_statement_only(helper)))
         && !scopes.fns_with_local_use.contains(helper_key)
-        && !scopes.fns_with_deferred_code.contains(helper_key)
         && scopes.bound_names.get(helper_key).is_some_and(|bound| {
             // A nested `fn` is a bound name too; its calls are never lent.
             !helper.calls.iter().any(|call| {

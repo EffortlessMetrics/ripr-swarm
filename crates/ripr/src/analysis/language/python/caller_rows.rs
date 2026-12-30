@@ -23,8 +23,10 @@
 use super::PythonOwner;
 use super::PythonTest;
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
+use super::forwarder_rows::{PythonForwarder, imported_forwarder_candidates};
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, contains_call_name, helper_owner_call_candidates,
+    module_bindings_enumerated,
 };
 use crate::domain::{OracleStrength, OwnerKind};
 
@@ -33,7 +35,7 @@ use crate::domain::{OracleStrength, OwnerKind};
 ///
 /// Only a direct, same-module, runnable caller test counts. A test with a
 /// recognized execution control may never run; a caller in another module is
-/// ungraded reach (#12955); a caller reached through further hops or only by
+/// ungraded reach (#12955) unless `forwarder_rows.rs` reads it; a caller reached through further hops or only by
 /// an import is not a forwarder of the owner. The strong assertion must call
 /// the forwarder itself (`assert parse("x") == 4`): an exact check of some
 /// other function in the same test says nothing about the inputs that reach
@@ -45,28 +47,46 @@ pub(super) fn forwarded_caller_candidates<'a>(
     owner_source: &str,
     focus: &PythonAssertionFocus,
 ) -> Vec<PythonRelatedCandidate<'a>> {
-    if owner.owner_kind != Some(OwnerKind::Function) || !owner.class_path.is_empty() {
+    // A star import or a dynamic writer may bind the owner's or the forwarder's
+    // name again; such a caller lists its tests (#21238) but passes no input.
+    if owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.class_path.is_empty()
+        || !module_bindings_enumerated(owner)
+    {
         return Vec::new();
     }
-    helper_owner_call_candidates(owner, owners, all_tests)
-        .into_iter()
-        .filter(|helper| {
-            helper.candidate.relation == PythonRelationKind::HelperOwnerCall
-                && helper.via.is_empty()
-                && !helper.cross_module
-                && !helper.import_time
-        })
-        .filter_map(|helper| {
-            let forwarder = unique_top_level_function(owners, owner, &helper.caller)?;
-            (pure_forwarder(forwarder, owner, owner_source)
-                && strong_assertion_calls(helper.candidate.test, &forwarder.name, focus))
-            .then_some(PythonRelatedCandidate {
-                test: helper.candidate.test,
-                relation: PythonRelationKind::SyntacticCall,
-                forwarder: Some(forwarder.name.as_str()),
+    let mut found: Vec<PythonRelatedCandidate<'a>> =
+        helper_owner_call_candidates(owner, owners, all_tests)
+            .into_iter()
+            .filter(|helper| {
+                helper.candidate.relation == PythonRelationKind::HelperOwnerCall
+                    && helper.via.is_empty()
+                    && !helper.cross_module
+                    && !helper.import_time
             })
-        })
-        .collect()
+            .filter_map(|helper| {
+                let forwarder = unique_top_level_function(owners, owner, &helper.caller)?;
+                (pure_forwarder(forwarder, owner, owner_source)
+                    && strong_assertion_calls(helper.candidate.test, &forwarder.name, focus))
+                .then_some(PythonRelatedCandidate {
+                    test: helper.candidate.test,
+                    relation: PythonRelationKind::SyntacticCall,
+                    forwarder: Some(PythonForwarder {
+                        owner: forwarder,
+                        by_import: false,
+                    }),
+                })
+            })
+            .collect();
+    for candidate in imported_forwarder_candidates(owner, owners, all_tests, focus) {
+        if !found
+            .iter()
+            .any(|known| std::ptr::eq(known.test, candidate.test))
+        {
+            found.push(candidate);
+        }
+    }
+    found
 }
 
 /// The names a test calls `forwarder` by: the bare name and any

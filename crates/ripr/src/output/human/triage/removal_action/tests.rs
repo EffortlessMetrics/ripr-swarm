@@ -69,6 +69,8 @@ fn removed_rows_name_the_code_and_what_tests_show() {
         &[&guard, &raise, &unclear],
         "--format",
     );
+    let (rows, all_listed) = rows.map_or((None, false), |(rows, all)| (Some(rows), all));
+    assert!(all_listed, "three rows fit the block");
     assert_eq!(
         rows.as_deref(),
         Some(
@@ -118,7 +120,7 @@ fn removed_row_reach_wording_is_independent_of_finding_reach() {
             let rows = removal_only_rows(std::path::Path::new("."), &[&finding], "--format");
             assert!(
                 rows.is_some_and(
-                    |rows| rows.ends_with(&format!("`removed()` (kind: unclear): {gloss}\n"))
+                    |(rows, _)| rows.ends_with(&format!("`removed()` (kind: unclear): {gloss}\n"))
                 ),
                 "{class:?}, {summary}"
             );
@@ -134,7 +136,9 @@ fn removed_rows_are_bounded_and_drop_repeats() {
     let mut refs: Vec<&Finding> = findings.iter().collect();
     // The same line, code and class twice is one row.
     refs.extend(findings.first());
-    let rows = removal_only_rows(std::path::Path::new("."), &refs, "--format").unwrap_or_default();
+    let (rows, all_listed) =
+        removal_only_rows(std::path::Path::new("."), &refs, "--format").unwrap_or_default();
+    assert!(!all_listed, "two lines are named only as a count");
     assert_eq!(
         rows.matches("`total = 0` (kind: unclear): no test path was found")
             .count(),
@@ -157,4 +161,23 @@ fn rows_are_withheld_from_every_mix_that_is_not_removal_only() {
     assert_eq!(removal_only_rows(root, &[&weak, &moved], "--format"), None);
     assert_eq!(removal_only_rows(root, &[&unresolved], "--format"), None);
     assert_eq!(removal_only_rows(root, &[], "--format"), None);
+}
+
+/// #20827: the removal broke a test, so that test is the thing to name.
+#[test]
+fn a_test_that_still_calls_the_removed_function_is_the_next_action() {
+    let mut finding = removed(ExposureClass::NoStaticPath);
+    let call = "`tax` was removed, but the test `taxed` (tests/t.rs:3) still calls it; update or delete that call";
+    finding.missing.insert(0, call.to_string());
+    let plain = removed(ExposureClass::NoStaticPath);
+    assert_eq!(
+        removal_only_safe_action_line(&[&plain, &finding, &finding], "--format"),
+        Some(format!("  Safe next action: {call}\n"))
+    );
+    let rows = removal_only_rows(std::path::Path::new("."), &[&finding], "--format");
+    assert!(
+        rows.as_ref()
+            .is_some_and(|(rows, _)| rows.contains(call) && !rows.contains("no test path")),
+        "{rows:?}"
+    );
 }
