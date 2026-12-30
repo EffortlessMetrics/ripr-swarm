@@ -244,11 +244,7 @@ pub(crate) fn render_review_comments_json_for_subject(
     // judges it exactly as it judges a `summary_only` item. The card stays in
     // `suppressed`: no comment or summary slot is spent on it.
     let mut cap_itemized = 0usize;
-    for selected in actionable
-        .iter()
-        .skip(DEFAULT_REVIEW_MAX_SUMMARY_ITEMS)
-        .chain(&cut)
-    {
+    for selected in &cut {
         let mut item = match cards.card_for(selected) {
             ReviewCard::Suppressed(row) => {
                 suppressed.push(row);
@@ -261,6 +257,15 @@ pub(crate) fn render_review_comments_json_for_subject(
         item["message"] = json!("The PR guidance summary item cap was reached.");
         suppressed.push(item);
         cap_itemized += 1;
+    }
+    // The brief cap already bounds `top_seams` to this limit; a longer list
+    // handed to the renderer is bounded here, as bare rows.
+    for selected in actionable.iter().skip(DEFAULT_REVIEW_MAX_SUMMARY_ITEMS) {
+        suppressed.push(suppressed_json(
+            selected,
+            "summary_cap",
+            "The PR guidance summary item cap was reached.",
+        ));
     }
     // Changed-scope gap seams withheld as static limitations are itemized,
     // not dropped: `ripr check` can still list them, and the gate reads this
