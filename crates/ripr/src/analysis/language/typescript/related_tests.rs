@@ -1385,6 +1385,40 @@ impl ReExportIndex {
         module.to_string()
     }
 
+    /// The locals under which a named import of the test file takes `owner`,
+    /// from its own module or through re-exports (#23101).
+    pub(super) fn named_import_locals(
+        &self,
+        test: &TypeScriptTest,
+        owner: &TypeScriptOwner,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> Vec<String> {
+        let owner_module = normalized_module_path(&owner.file);
+        let imports = test
+            .imports_in_file
+            .iter()
+            .filter(|import| !import.namespace);
+        imports
+            .filter(|import| {
+                let module = normalized_relative_import_module(
+                    &test.file,
+                    &import.source,
+                    alias_map,
+                    workspace_root,
+                );
+                let found = module
+                    .zip(import.imported.as_deref())
+                    .map(|(module, name)| {
+                        self.resolve_export(&module, name, 0, &mut Vec::new(), &|_| false)
+                    });
+                matches!(found, Some(ExportResolution::Found(file, name))
+                    if file == owner_module && name == owner.name)
+            })
+            .map(|import| import.local.clone())
+            .collect()
+    }
+
     /// Resolve `name` as exported by `module` through the bounded re-export
     /// graph. `stack` holds the `(module, name)` pairs being resolved on the
     /// current path (cycle guard).

@@ -1,10 +1,10 @@
 # RIPR-SPEC-0243 addendum: a changed constant is put into the assertion
 
-**Withdraw-on-proof rule (#23101).** When an edit replaces one line of a module
-constant and changes only plain literals (`export const KEYS = { A: 'x' }` to
-`'y'`, or `const LIMIT = 5`), both values are known. An exact assertion that
-names the constant is worked out with the old and with the new value, and earns
-no credit
+**Withdraw-on-proof rule (#23101).** When an edit replaces one line of a `const`
+at the top of a module and changes only plain literals (`export const KEYS =
+{ A: 'x' }` to `'y'`, or `const LIMIT = 5`), both values are known. An exact
+assertion that names the constant is worked out with the old and with the new
+value, and earns no credit
 
 - when both sides can be worked out, and the assertion passes on both versions
   (`expect(KEYS.A.length).toBe(1)`) or on neither (`expect(KEYS.A).toBe('zzz')`);
@@ -28,4 +28,5 @@ The rule only withholds, and the finding keeps the reading it had when
 - the test declares a local with the name of the constant;
 - the expected side does not read the constant and cannot be worked out.
 
-Not read: a condition around the assertion that both values leave false.
+Not read: a condition around the assertion that both values leave false, and a
+local taken out of the constant by a pattern (`const { A } = KEYS`).

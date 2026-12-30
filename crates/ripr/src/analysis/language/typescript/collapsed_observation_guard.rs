@@ -167,7 +167,7 @@ pub(crate) fn ts_changed_return_field(
 /// put back to `old_line`. The owner's source starts at the function itself,
 /// so on its first and last lines the diff line also holds what surrounds it
 /// (`export `, `;`), which both versions of the diff line must share.
-pub(super) fn old_owner_source(
+fn old_owner_source(
     source: &str,
     changed: usize,
     old_line: &str,

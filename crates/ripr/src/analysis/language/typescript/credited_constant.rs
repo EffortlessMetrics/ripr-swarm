@@ -21,14 +21,17 @@
 //! or an object of them, an object with a spread or a computed key, and a test
 //! that declares the name itself.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-use oxc_ast::ast::{Expression, IdentifierReference, ObjectPropertyKind, PropertyKey, Statement};
+use oxc_ast::ast::{
+    Declaration, Expression, IdentifierReference, ObjectPropertyKind, PropertyKey, Statement,
+    VariableDeclarationKind,
+};
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 
 use super::classifier::single_local_initializer;
-use super::collapsed_observation_guard::old_owner_source;
 use super::literal_eval::{Env, Val, evaluate, same_value};
 use super::parse::parse_on_worker;
 use super::{OwnerKind, Parser, SourceType, TypeScriptAssertion, TypeScriptOwner, TypeScriptTest};
@@ -42,6 +45,8 @@ const VALUE: &str = "__ripr_value_";
 #[derive(Clone, Debug)]
 pub(crate) struct ConstantValues {
     leaves: Vec<Leaf>,
+    /// What each test file imports the constant as.
+    locals: HashMap<PathBuf, Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -66,21 +71,25 @@ struct Side {
     values: Option<(Val, Val)>,
 }
 
-/// The constant's values, when the edit replaces one line of its declaration
-/// and only plain literals change. `changed_index` is the offset of that line
-/// in the owner's source.
+/// The constant's values, when the edit replaces line `changed` of its
+/// declaration in `file_source` and only plain literals change.
 pub(crate) fn constant_values(
     owner: &TypeScriptOwner,
-    changed_index: Option<usize>,
+    file_source: &str,
+    changed: usize,
     old_line: Option<&str>,
-    new_line: &str,
 ) -> Option<ConstantValues> {
     if owner.owner_kind != OwnerKind::ModuleFunction || owner.class_name.is_some() {
         return None;
     }
-    let source = owner.source_text.as_deref()?;
-    let old_source = old_owner_source(source, changed_index?, old_line?, new_line)?;
-    let (old, new) = (literals(&old_source)?, literals(source)?);
+    let mut lines: Vec<&str> = file_source
+        .lines()
+        .skip(owner.start_line.checked_sub(1)?)
+        .take((owner.end_line + 1).checked_sub(owner.start_line)?)
+        .collect();
+    let new = literals(&lines.join("\n"))?;
+    *lines.get_mut(changed.checked_sub(owner.start_line)?)? = old_line?;
+    let old = literals(&lines.join("\n"))?;
     if old.len() != new.len() {
         return None;
     }
@@ -96,59 +105,41 @@ pub(crate) fn constant_values(
         };
         leaves.push(Leaf { path, values });
     }
-    leaves
-        .iter()
-        .any(Leaf::moved)
-        .then_some(ConstantValues { leaves })
+    leaves.iter().any(Leaf::moved).then(|| ConstantValues {
+        leaves,
+        locals: HashMap::new(),
+    })
 }
 
 type Literals = Vec<(Vec<String>, Result<Val, String>)>;
 
-/// The values in a declaration `A = { .. }` or in its initializer alone, by
-/// path; the text of one that is no plain literal.
+/// The values in `const A = { .. };`, by path; the text of one that is no
+/// plain literal.
 fn literals(source: &str) -> Option<Literals> {
-    let with = |source: &str, read: fn(&Statement<'_>, &str) -> Option<Literals>| {
-        parse_on_worker(
-            Path::new("constant.ts"),
-            source,
-            move |_, source, allocator| {
-                let parsed = Parser::new(allocator, source, SourceType::ts()).parse();
-                let [statement] = parsed.program.body.as_slice() else {
-                    return None;
-                };
-                (parsed.errors.is_empty() && !parsed.panicked)
-                    .then(|| read(statement, source))
-                    .flatten()
-            },
-        )
-        .ok()
-        .flatten()
-    };
-    with(&format!("(\n{source}\n);"), |statement, source| {
-        let Statement::ExpressionStatement(statement) = statement else {
+    parse_on_worker(Path::new("constant.ts"), source, |_, source, allocator| {
+        let parsed = Parser::new(allocator, source, SourceType::ts()).parse();
+        if !parsed.errors.is_empty() || parsed.panicked {
+            return None;
+        }
+        let [statement] = parsed.program.body.as_slice() else {
             return None;
         };
-        let value = match statement.expression.get_inner_expression() {
-            Expression::AssignmentExpression(it) if it.operator.is_assign() => &it.right,
-            other => other,
+        let declaration = match statement {
+            Statement::ExportNamedDeclaration(export) => export.declaration.as_ref()?,
+            statement => statement.as_declaration()?,
         };
-        values_of(value, source)
+        let Declaration::VariableDeclaration(variable) = declaration else {
+            return None;
+        };
+        let [declarator] = variable.declarations.as_slice() else {
+            return None;
+        };
+        (variable.kind == VariableDeclarationKind::Const)
+            .then(|| values_of(declarator.init.as_ref()?, source))
+            .flatten()
     })
-    .or_else(|| {
-        with(source, |statement, source| {
-            let declaration = match statement {
-                Statement::ExportNamedDeclaration(export) => export.declaration.as_ref()?,
-                statement => statement.as_declaration()?,
-            };
-            let oxc_ast::ast::Declaration::VariableDeclaration(variable) = declaration else {
-                return None;
-            };
-            let [declarator] = variable.declarations.as_slice() else {
-                return None;
-            };
-            values_of(declarator.init.as_ref()?, source)
-        })
-    })
+    .ok()
+    .flatten()
 }
 
 fn values_of(value: &Expression<'_>, source: &str) -> Option<Literals> {
@@ -210,6 +201,14 @@ fn frozen<'b, 'a>(value: &'b Expression<'a>) -> &'b Expression<'a> {
 }
 
 impl ConstantValues {
+    pub(crate) fn with_locals(
+        mut self,
+        locals: impl Iterator<Item = (PathBuf, Vec<String>)>,
+    ) -> Self {
+        self.locals = locals.collect();
+        self
+    }
+
     /// Whether `assertion` passes on both versions, or on neither, as far as
     /// the edit goes. `names` are what the test calls the constant, and
     /// `receivers` the namespaces it is a member of.
@@ -220,6 +219,9 @@ impl ConstantValues {
         names: &[&str],
         receivers: &[String],
     ) -> bool {
+        let mut names = names.to_vec();
+        let locals = self.locals.get(&test.file).into_iter().flatten();
+        names.extend(locals.map(String::as_str));
         // The test's own value under the name of the constant.
         if names
             .iter()
@@ -227,7 +229,7 @@ impl ConstantValues {
         {
             return false;
         }
-        let side = |text: &str| self.side(text, test, names, receivers);
+        let side = |text: &str| self.side(text, test, &names, receivers);
         let expected = assertion
             .expected_value_or_variant
             .as_deref()

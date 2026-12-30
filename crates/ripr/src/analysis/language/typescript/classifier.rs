@@ -573,14 +573,12 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             }
             // #23101: `KEYS.A.length`, or `KEYS.A` against `KEYS.A`.
             if constant_values.is_some_and(|change| {
-                let mut names = owner_names.clone();
-                names.extend(import_alias_owner_locals(
+                change.rules_out(
                     candidate.test,
-                    owner,
-                    alias_map,
-                    workspace_root,
-                ));
-                change.rules_out(candidate.test, assertion, &names, &namespace_receivers)
+                    assertion,
+                    &owner_names,
+                    &namespace_receivers,
+                )
             }) {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
@@ -13581,17 +13579,23 @@ fn classify_resolved_owner_once(
             })
         })
         .flatten();
-    let constant_values = context
-        .single_line_replacement
-        .then(|| {
-            super::credited_constant::constant_values(
-                owner,
-                line.checked_sub(owner.source_start_line()),
-                old_line_text,
-                line_text,
-            )
+    let constant_values = sources
+        .filter(|_| context.single_line_replacement)
+        .and_then(|sources| sources.get(file))
+        .and_then(|source| {
+            super::credited_constant::constant_values(owner, source, line, old_line_text)
         })
-        .flatten();
+        .map(|values| {
+            values.with_locals(related_candidates.iter().map(|candidate| {
+                let locals = reexport_index.named_import_locals(
+                    candidate.test,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                );
+                (candidate.test.file.clone(), locals)
+            }))
+        });
     let key_change = ts_object_key_change(old_line_text, line_text);
     let changed_field = changed_fields
         .as_ref()
