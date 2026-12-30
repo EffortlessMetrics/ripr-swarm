@@ -2,5 +2,6 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
+  "crates/ripr/src/analysis/facts/trybuild_pass/tests.rs::a_package_manifest_is_read_once_for_all_its_integration_tests",
   "crates/ripr/src/analysis/facts/test_helpers/tests/prefetch.rs::a_helper_is_read_once_however_many_tests_call_it",
 ]

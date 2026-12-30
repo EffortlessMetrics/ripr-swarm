@@ -104,9 +104,10 @@ fn prefetch_leaves_the_fold_no_parse_of_its_own() -> Result<(), Box<dyn Error>> 
 }
 
 /// #8629: what decides whether a helper is plain reads the helper, not the
-/// test, so more tests of one helper add no parse of it. The three helpers
-/// are the ones only a parse can admit: a gated statement (#17761), an inert
-/// nested `fn` (#20607) and an awaited `async fn` (#20539).
+/// test, so more tests of one helper add no parse of it. Only a parse can
+/// admit the first three: a gated statement (#17761), an inert nested `fn`
+/// (#20607) and an awaited `async fn` (#20539). The fourth holds a closure,
+/// which refuses it whatever its tests say.
 #[test]
 fn a_helper_is_read_once_however_many_tests_call_it() -> Result<(), Box<dyn Error>> {
     let source = |tests: usize| {
@@ -115,7 +116,8 @@ fn a_helper_is_read_once_however_many_tests_call_it() -> Result<(), Box<dyn Erro
                 format!(
                     "    #[test]\n    fn gated_{at}() {{ gated(10, false); }}\n\n\
     #[test]\n    fn nested_{at}() {{ nested(10, false); }}\n\n\
-    #[tokio::test]\n    async fn waited_{at}() {{ waited(10, false).await; }}\n\n"
+    #[tokio::test]\n    async fn waited_{at}() {{ waited(10, false).await; }}\n\n\
+    #[test]\n    fn mapped_{at}() {{ mapped(10, false); }}\n\n"
                 )
             })
             .collect::<String>();
@@ -123,7 +125,8 @@ fn a_helper_is_read_once_however_many_tests_call_it() -> Result<(), Box<dyn Erro
             "{GATE}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n\
     fn gated(x: u32, want: bool) {{\n        #[cfg(unix)]\n        note();\n        assert_eq!(gate(x), want);\n    }}\n\n\
     fn nested(x: u32, want: bool) {{\n        fn same(x: u32) -> u32 {{ x }}\n        assert_eq!(gate(x), want);\n    }}\n\n\
-    async fn waited(x: u32, want: bool) {{\n        assert_eq!(gate(x), want);\n    }}\n\n{calls}}}\n"
+    async fn waited(x: u32, want: bool) {{\n        assert_eq!(gate(x), want);\n    }}\n\n\
+    fn mapped(x: u32, want: bool) {{\n        let got = Some(x).map(|x| gate(x));\n        assert_eq!(got, Some(want));\n    }}\n\n{calls}}}\n"
         )
     };
     let second_pass_parses = |tests: usize| -> Result<usize, Box<dyn Error>> {
@@ -133,6 +136,8 @@ fn a_helper_is_read_once_however_many_tests_call_it() -> Result<(), Box<dyn Erro
                 let test = test_named(&index, &format!("{name}_{at}"))?;
                 assert_eq!(assertion_texts(test), vec!["assert_eq!(gate(x), want);"]);
             }
+            let mapped = test_named(&index, &format!("mapped_{at}"))?;
+            assert!(mapped.assertions.is_empty(), "premise: refused");
         }
         // One scope, as in a run, which builds several overlapping indexes.
         let _run = crate::analysis::syntax::run_memo::enter();
@@ -144,7 +149,7 @@ fn a_helper_is_read_once_however_many_tests_call_it() -> Result<(), Box<dyn Erro
     assert_eq!(second_pass_parses(1)?, 0, "a later index asks nothing new");
     assert_eq!(second_pass_parses(5)?, 0, "nor does one with more tests");
 
-    // Within one pass, the gated and the nested helper are parsed once each.
+    // Within one pass, no helper is parsed for a second test.
     let first_pass_parses = |tests: usize| -> Result<usize, Box<dyn Error>> {
         let mut index = index_for(&source(tests))?;
         with_fold_alone(|| credit_same_file_assertion_helpers(&mut index));
@@ -152,9 +157,9 @@ fn a_helper_is_read_once_however_many_tests_call_it() -> Result<(), Box<dyn Erro
     };
     let one = first_pass_parses(1)?;
     let five = first_pass_parses(5)?;
-    // Each further test parses its own body for the closure check and, when
-    // it awaits the helper, the pair of bodies. Neither plain helper is
-    // parsed again.
-    assert_eq!(five - one, 4 * (3 + 2), "one test: {one}, five: {five}");
+    // Each further test of a plain helper parses its own body for the closure
+    // check, and the awaiting one also for its mentions of the helper. A test
+    // of the refused helper is not parsed at all.
+    assert_eq!(five - one, 4 * (3 + 1), "one test: {one}, five: {five}");
     Ok(())
 }
