@@ -202,7 +202,7 @@ pub(in crate::analysis) fn namesake_method_delegation(
 /// branch, loop, closure, block or macro, one after a statement that can leave
 /// the body early, and a body holding any attribute answer `None`.
 fn delegation_call(body: &str, name: &str) -> Option<String> {
-    use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
+    use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasArgList, ast::HasName};
     let parse = crate::analysis::syntax::parse_clean_source_file(body)?;
     let function = parse
         .tree()
@@ -250,6 +250,20 @@ fn delegation_call(body: &str, name: &str) -> Option<String> {
             return None;
         }
         value = parent;
+    }
+    // An argument that leaves the method first (`f(self.guard()?)`, a
+    // `return` in an `if` argument, a macro that may panic) means the callee
+    // may never run (#23032).
+    if call.arg_list().is_some_and(|arguments| {
+        arguments.syntax().descendants().any(|node| {
+            ast::ReturnExpr::can_cast(node.kind())
+                || ast::TryExpr::can_cast(node.kind())
+                || ast::BreakExpr::can_cast(node.kind())
+                || ast::ContinueExpr::can_cast(node.kind())
+                || ast::MacroCall::can_cast(node.kind())
+        })
+    }) {
+        return None;
     }
     let returns = matches!(value, ast::Expr::ReturnExpr(_));
     let is_tail = statements
