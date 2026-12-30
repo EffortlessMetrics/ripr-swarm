@@ -70,6 +70,14 @@ impl GuardedArmGap {
     }
 }
 
+/// Bracket-open continuation lines walk guards from the statement line; a
+/// multiline `match` `case` header needs a probe inside the case for pattern
+/// edits (#7587, #15791).
+pub(super) struct GuardedArmProbeLines {
+    pub(super) changed_line: usize,
+    pub(super) match_probe_line: usize,
+}
+
 /// Evidence that a changed line sits inside guarding arm(s) no strong
 /// related call enters. Returns `None` when the line is unguarded, when any
 /// observed input may enter the arm, or when static evidence cannot read the
@@ -85,7 +93,10 @@ pub(super) fn python_guarded_arm_gap(
     arm_gap_beside_raising_calls(
         owner,
         owner_source,
-        changed_line,
+        GuardedArmProbeLines {
+            changed_line,
+            match_probe_line: changed_line,
+        },
         related_candidates,
         focus,
         &|| false,
@@ -99,7 +110,7 @@ pub(super) fn python_guarded_arm_gap(
 pub(super) fn arm_gap_beside_raising_calls(
     owner: &PythonOwner,
     owner_source: &str,
-    changed_line: usize,
+    lines: GuardedArmProbeLines,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
     every_path_is_read: &dyn Fn() -> bool,
@@ -107,7 +118,7 @@ pub(super) fn arm_gap_beside_raising_calls(
     guarded_arm_gap(
         owner,
         owner_source,
-        changed_line,
+        lines,
         related_candidates,
         focus,
         every_path_is_read,
@@ -277,7 +288,10 @@ pub(super) fn python_old_side_guarded_arm_gap(
     guarded_arm_gap(
         owner,
         owner_source,
-        changed_line,
+        GuardedArmProbeLines {
+            changed_line,
+            match_probe_line: changed_line,
+        },
         related_candidates,
         focus,
         every_path_is_read,
@@ -320,12 +334,14 @@ pub(super) fn parameter_only_guard(condition: &str, parameters: &[String]) -> Op
 fn guarded_arm_gap(
     owner: &PythonOwner,
     owner_source: &str,
-    changed_line: usize,
+    lines: GuardedArmProbeLines,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
     every_path_is_read: &dyn Fn() -> bool,
     old_side_parameters: Option<&[String]>,
 ) -> Option<GuardedArmGap> {
+    let changed_line = lines.changed_line;
+    let match_probe_line = lines.match_probe_line;
     let GuardWalk {
         conditions,
         else_chains,
@@ -447,12 +463,12 @@ fn guarded_arm_gap(
     // before the changed line, so the line never runs for it.
     let exits_early = |row: &CallRow| {
         exits.iter().any(|exit| {
-            if exit.match_changed_line_inside_leaving_case(changed_line) {
+            if exit.match_changed_line_inside_leaving_case(match_probe_line) {
                 return false;
             }
             // Pattern/header edits inside the same `match` are not unreachable
             // because an arm body returned first (#7587).
-            if exit.match_encloses_changed_line(changed_line) {
+            if exit.match_encloses_changed_line(match_probe_line) {
                 return false;
             }
             leaves(exit, row) == Some(true)
@@ -468,7 +484,7 @@ fn guarded_arm_gap(
     };
     let match_arm_excludes = |row: &CallRow| {
         exits.iter().any(|exit| {
-            exit.match_arm_excludes_row(changed_line, owner, row, &constants, owner_source)
+            exit.match_arm_excludes_row(match_probe_line, owner, row, &constants, owner_source)
                 == Some(true)
         })
     };
@@ -478,13 +494,19 @@ fn guarded_arm_gap(
     // Not shown to get past a loop or `match` exit (#20142).
     let unproven = |row: &CallRow| {
         exits.iter().any(|exit| {
-            if exit.match_encloses_changed_line(changed_line) {
+            if exit.match_encloses_changed_line(match_probe_line) {
                 return false;
             }
             (exit.needs_proof_of_passage() && leaves(exit, row).is_none())
-                || (exit.match_guarded_arm_covers_changed_line(changed_line)
+                || (exit.match_guarded_arm_covers_changed_line(match_probe_line)
                     && exit
-                        .match_arm_excludes_row(changed_line, owner, row, &constants, owner_source)
+                        .match_arm_excludes_row(
+                            match_probe_line,
+                            owner,
+                            row,
+                            &constants,
+                            owner_source,
+                        )
                         .is_none())
         })
     };

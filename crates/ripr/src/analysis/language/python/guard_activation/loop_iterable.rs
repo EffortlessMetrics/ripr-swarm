@@ -56,12 +56,7 @@ fn iterable_depends_on_unreliable_names(
     names.iter().any(|name| {
         iterable_name_unreliable_before(owner_source, owner.start_line, loop_line, name)
             || parameters.contains(name.as_str())
-                && super::parameter_rebound_before(
-                    owner_source,
-                    owner.start_line,
-                    loop_line,
-                    name,
-                )
+                && super::parameter_rebound_before(owner_source, owner.start_line, loop_line, name)
     })
 }
 

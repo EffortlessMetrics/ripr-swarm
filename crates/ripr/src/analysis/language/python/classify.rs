@@ -2477,11 +2477,13 @@ fn classify_change_for_owner_inner<'a>(
                 // Bracket-open lines sit above the AST span of a multiline
                 // `case (` header; reachability through the owning `match`
                 // must use a line inside that case (#7587, #15791).
-                let reach_line = line.max(statement_line);
                 guard_activation::arm_gap_beside_raising_calls(
                     owner,
                     source,
-                    reach_line,
+                    guard_activation::GuardedArmProbeLines {
+                        changed_line: statement_line,
+                        match_probe_line: line.max(statement_line),
+                    },
                     related_candidates,
                     &focus,
                     &every_path_is_read,
