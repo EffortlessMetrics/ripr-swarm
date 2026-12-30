@@ -522,7 +522,7 @@ fn canonical_path(path: &str, root: &Path, root_segments: Option<&[String]>) -> 
     if names_filesystem_directly {
         if let Some(segments) = std::fs::canonicalize(&unix)
             .ok()
-            .and_then(|resolved| absolute_unix_segments(&resolved.to_string_lossy()))
+            .and_then(|resolved| resolved_unix_segments(&resolved))
         {
             return anchor_under_root(segments, root_segments);
         }
@@ -571,7 +571,7 @@ fn canonical_path(path: &str, root: &Path, root_segments: Option<&[String]>) -> 
     let resolved = (!segments.is_empty())
         .then(|| std::fs::canonicalize(root.join(&unix)).ok())
         .flatten()
-        .and_then(|resolved| absolute_unix_segments(&resolved.to_string_lossy()));
+        .and_then(|resolved| resolved_unix_segments(&resolved));
     if let Some(segments) = resolved {
         return anchor_under_root(segments, root_segments);
     }
@@ -638,9 +638,19 @@ fn edited_files_outside_root(edited_files: &[String], root: &Path) -> Vec<String
 /// a root that does not exist on this host.
 fn resolved_root_segments(root: &Path) -> Option<Vec<String>> {
     if let Ok(resolved) = root.canonicalize() {
-        return absolute_unix_segments(&resolved.to_string_lossy().replace('\\', "/"));
+        return resolved_unix_segments(&resolved);
     }
     absolute_unix_segments(&root.to_string_lossy().replace('\\', "/"))
+}
+
+/// Segments of a path as [`std::fs::canonicalize`] returned it. On Windows
+/// that form carries the verbatim prefix with backslash separators
+/// (`\\?\C:\dir`), which reads as no absolute path until the separators are
+/// folded; reading it unfolded made every filesystem-resolved edited path
+/// fall back to its lexical spelling, so an 8.3 short name, a junction or a
+/// trailing dot in it escaped the root and the forbidden-edit guard (#19665).
+fn resolved_unix_segments(resolved: &Path) -> Option<Vec<String>> {
+    absolute_unix_segments(&resolved.to_string_lossy().replace('\\', "/"))
 }
 
 /// `//server/share`, `/abs`, and drive-letter paths are absolute after

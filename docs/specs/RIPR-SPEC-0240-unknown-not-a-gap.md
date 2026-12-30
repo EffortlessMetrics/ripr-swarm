@@ -328,6 +328,31 @@ preserves an established panic marker and its reason rather than obscuring
 it with a second prefix. This changes no grip class or stage state and grants
 no new observation, panic or snapshot credit.
 
+### Edits of a panic's text alone (#21007)
+
+`v.pop().expect("a")` returns the same value whatever its text is, so an
+assertion on the returned value does not discriminate an edit of that text,
+however exact it is. When a changed line differs from the line it replaces only
+in the string literal of an `.expect("..")` or `.expect_err("..")` call, or in
+the swap between such a call and `unwrap()` / `unwrap_err()`, the discriminate
+stage stays `weak`, the finding stays below `exposed`, the missing check names
+the panic text (`panic_text_unread`), and the next step says that no test is
+needed when the text does not matter.
+
+The reading only withholds credit, and it is off when:
+
+- a related test reads the text: a string literal in the test or its attributes
+  is in one of the two texts and not in the other, or the test calls
+  `catch_unwind`. `#[should_panic(expected = "..")]` holds when the panic
+  contains its text, so an expected text that is in both reads neither. One
+  that can run past the end of either text into the `: ` and the error that
+  `Result` prints there (`expected = "stack: ParseIntError"`) counts as read;
+- the line changes anything else, or its old text is not paired in the diff;
+- the workspace defines a function named like the call (`expect`, `unwrap`),
+  which may use its argument for more than a panic;
+- the argument is not one plain string literal, or the line starts inside a
+  string literal that spans lines.
+
 ### Profile-dependent `debug_assert_eq!`
 
 `debug_assert_eq!` runs under the default `cargo test` profile and is
@@ -1473,8 +1498,8 @@ the partial file set even when the walk stopped before reaching it. Without
 that, a cut-short walk leaves the change with no owner and no finding at all.
 
 This does not make the cut-short run complete: the limitation still marks the
-outcome partial. Reference-tree pruning and walk order by changed paths are
-separate work. Byte-read limits follow the rule below.
+outcome partial. Reference-tree pruning is separate work. Byte-read limits
+follow the rule below.
 
 ### TypeScript workspace sources refused by a byte limit (#11985)
 
@@ -1484,6 +1509,21 @@ when the workspace reader refused discovered sources under
 source may contain the test itself or an import/call path connecting a test
 to the changed owner. The refusal list from the bounded reader, before its
 path samples are capped for display, is the evidence that the index is partial.
+
+The total budget is spent on the files nearest the change (#21307). When it
+cannot cover every discovered source, the TypeScript and Python adapters read
+the changed files first, then the tests named after a changed file, then each
+`conftest.py` above one of those files, then the remaining files by how deep a
+directory they share with a changed one. A test below an unread `conftest.py`
+is unknown, so that file comes before other neighbours. Path order could leave
+the changed file itself unread and report nothing about the change. A workspace
+that fits the budget is read in its discovery order, and its output
+does not change.
+
+A changed file that is still refused, for example because it is larger than the
+per-file cap, is named before any other refused file, and its entry says that
+its changes were not checked. When the changed files outnumber the sample, the
+summary entry counts them.
 
 When at least one workspace source was refused by either byte cap, every
 TypeScript or JavaScript finding classed `no_static_path` with no earlier
