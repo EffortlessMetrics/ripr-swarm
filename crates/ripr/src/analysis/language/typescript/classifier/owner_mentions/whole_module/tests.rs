@@ -13,6 +13,7 @@ fn a_function_run_without_its_name_is_seen() {
     for body in [
         "for (const k of Object.keys(lib)) lib[k](5);",
         "for (const k of Object.keys(lib)) (lib as any)[k](5);",
+        "Object.keys(lib).map((k) => {\n  return (lib as any)[k](5);\n});",
         "for (const k in lib) (lib as Record<string, (n: number) => boolean>)[k](5);",
         "for (const k of Object.keys(lib)) { const fn = lib[k as keyof typeof lib]; fn(5); }",
         "Object.getOwnPropertyNames(lib).map((k) => (lib as unknown as any)[k]?.(5));",
@@ -36,6 +37,7 @@ fn a_function_run_by_its_name_is_no_use_of_the_others() {
     for body in [
         "lib.inc(5);",
         "(lib as any).inc(5);",
+        "for (const k of Object.keys(lib)) expect(names(lib.inc)[k]).toBe(1);",
         "expect(Object.keys(lib)).toHaveLength(2);\nlib.inc(5);",
         "(lib as any)['inc'](5);",
         "expect(Object.keys(lib)).toHaveLength(2);\n(lib as any)['inc'](5);",

@@ -157,12 +157,13 @@ fn without_cast<'a>(before: &'a str, after: &'a str) -> (&'a str, &'a str) {
     {
         after = past_a_type(cast);
     }
-    // `(lib)[key]`: the brackets hold nothing else.
-    if let (Some(head), Some(rest)) = (before.strip_suffix('('), after.strip_prefix(')'))
-        && last_word(head.trim_end()).is_empty()
-        && (head.trim_end().ends_with("=>") || !head.trim_end().ends_with([')', '>', ']']))
-    {
-        return without_cast(head.trim_end(), rest.trim_start());
+    // `(lib)[key]`: the brackets hold nothing else. `run(lib)[key]` is a call.
+    if let (Some(head), Some(rest)) = (before.strip_suffix('('), after.strip_prefix(')')) {
+        let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']');
+        let is_call = head.ends_with(is_word) || head.ends_with('>') && !head.ends_with("=>");
+        if !is_call {
+            return without_cast(head.trim_end(), rest.trim_start());
+        }
     }
     (before, after)
 }
