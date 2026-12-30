@@ -58,12 +58,47 @@ fn start_here_names_code_before_a_declaration_above_it() {
 }
 
 #[test]
+fn a_parameter_line_comes_after_the_code_that_uses_it() {
+    for expression in [
+        "        cert: CertTypes | None = None,",
+        "    func: object, *, legacy_noself: bool = False",
+        "    *names: str,",
+        "    sep: str = \", (\",  # note",
+        "    options: dict[str, int],",
+        // The first and the last line of an annotation that spans lines.
+        "        pre_load: (",
+        "        names: dict[  # note",
+        "        ) = None,",
+        "        ] = {},  # note",
+    ] {
+        let parameter = python(2, "function", expression);
+        assert!(is_python_declaration(&parameter), "{expression}");
+
+        let body = python(9, "method", "            cert=cert,");
+        assert_eq!(selected(vec![parameter, body]), Some(9), "{expression}");
+    }
+}
+
+#[test]
 fn code_inside_a_function_keeps_line_order() {
     for expression in [
         "    default = load(key)",
         "    classes = classify(key)",
         "    return important",
         "    raise ValueError(key)",
+        // Not a parameter: a call argument, an annotated assignment, a header
+        // of a block and an entry of a dictionary.
+        "        cert=cert,",
+        "    total: int = add(1, 2)",
+        "    total: int = add(",
+        "    ) = pair",
+        "    ) = first, second",
+        "    pair: list[int] = [1, 2]",
+        "    else: return a, b",
+        "        lambda: self.value,",
+        "        \"key\": value,",
+        "    note: str = \"a, b\"",
+        "    size: int = 1  # one, two",
         // A body, or a part of the value, on the same line (#21952).
         "def add(x): return x + 1",
         "def add(x, sep=\":\") -> int: return x + 1  # note",
