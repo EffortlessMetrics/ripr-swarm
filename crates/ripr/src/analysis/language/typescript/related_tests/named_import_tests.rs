@@ -77,6 +77,27 @@ fn a_test_that_does_not_name_the_owner_asks_once_per_source() {
     }
 }
 
+/// The same bound for the class a method test constructs (#11738).
+#[test]
+fn a_method_test_asks_once_per_source_for_the_constructed_class() {
+    let source = "export class Cart { total() { return 1; } }\n";
+    let owners = extract_owners(Path::new("src/m0.ts"), source);
+    let owner = owners.iter().find(|owner| owner.name == "total");
+    let tests = extract_tests(
+        Path::new("tests/m0.test.ts"),
+        "import { a, b, c, d, Cart as Basket, e } from '../src/m0';\n\
+         import { f, g } from '../src/other';\n\
+         test('total', () => { expect(new Basket().total()).toBe(1); });\n",
+    );
+    assert_eq!(tests.len(), 1);
+    let _run = DirectoryModuleCacheScope::open();
+    let before = IMPORT_SOURCE_CHECKS.get();
+    let names =
+        owner.map(|owner| own_constructor_names_for_method_owner(&tests[0], owner, None, None));
+    assert_eq!(names, Some(vec!["Basket".to_string()]));
+    assert_eq!(IMPORT_SOURCE_CHECKS.get() - before, 2);
+}
+
 // A source the test never calls can still probe missing sibling files. Keep
 // that input even when the only actual call is through another specifier.
 #[test]

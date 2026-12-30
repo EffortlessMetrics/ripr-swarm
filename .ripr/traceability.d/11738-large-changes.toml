@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::a_long_owner_keeps_only_the_calls_inside_a_control_arm",
   "crates/ripr/src/analysis/language/typescript/related_tests/named_import_tests.rs::a_test_that_does_not_name_the_owner_asks_once_per_source",
+  "crates/ripr/src/analysis/language/typescript/related_tests/named_import_tests.rs::a_method_test_asks_once_per_source_for_the_constructed_class",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs",

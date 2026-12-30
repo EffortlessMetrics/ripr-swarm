@@ -6451,8 +6451,11 @@ fn own_constructor_names_for_method_owner(
     if normalized_module_path(&test.file) == normalized_module_path(&owner.file) {
         push_unique_string(&mut names, class_name.to_string());
     }
+    let mut from_owner = same_source_once(|import| {
+        import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+    });
     for import in &test.imports_in_file {
-        if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root) {
+        if !from_owner(import) {
             continue;
         }
         // Two `var` requires may bind one local to different exports
@@ -8621,17 +8624,11 @@ fn test_references_owner(
     {
         return true;
     }
-    // One answer serves every name imported from the same source in a row: a
-    // change of 800 functions with 80 tests asked five million times (#11738).
-    let mut last_source: Option<(&str, bool)> = None;
+    let mut from_owner = same_source_once(|import| {
+        import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+    });
     test.imports_in_file.iter().any(|import| {
-        let source = import.source.as_str();
-        let from_owner = match last_source {
-            Some((last, answer)) if last == source => answer,
-            _ => import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root),
-        };
-        last_source = Some((source, from_owner));
-        if !from_owner {
+        if !from_owner(import) {
             return false;
         }
         if import.namespace {
@@ -9896,6 +9893,23 @@ pub(crate) fn renamed_default_member_calls(
         }
     }
     default_member_calls
+}
+
+/// `answer`, asked once for the names imported from one source in a row. It
+/// must depend on nothing of the import but its source. A change of 800
+/// functions with 80 tests asked five million times (#11738).
+fn same_source_once<'a>(
+    answer: impl Fn(&TypeScriptImport) -> bool,
+) -> impl FnMut(&'a TypeScriptImport) -> bool {
+    let mut last: Option<(&'a str, bool)> = None;
+    move |import| match last {
+        Some((source, kept)) if source == import.source => kept,
+        _ => {
+            let found = answer(import);
+            last = Some((import.source.as_str(), found));
+            found
+        }
+    }
 }
 
 pub(crate) fn import_source_matches_owner(
