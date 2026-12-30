@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/typescript_returned_helper_not_needed/input
 config: <cwd>/fixtures/typescript_returned_helper_not_needed/input/ripr.toml
 
-Summary: 2 changed behavior(s) checked: 0 exposed, 2 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Summary: 2 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 1 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -16,23 +16,24 @@ Changed file(s) by language: typescript = 1
 Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
 
-NOTE src/m.ts:12
-  id: probe:src_m.ts:typescript_preview:75b46aab
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: 1 related test(s) found for owner `joinLists`
+  E2 [findings 1, 2]: propagation unknown: TypeScript preview adapter does not yet model propagation
+  E3 [findings 1, 2]: related test src/m.test.ts:6 joins two lists uses strong exact value oracle: expect(...).toEqual(...)
 
+Finding 1: WARNING src/m.ts:12
+  id: probe:src_m.ts:typescript_preview:75b46aab
 Changed
   after:    const all = left.concat(right);
-
 Change type
   a returned value changed
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/m.ts::joinLists
-
 Language
   language: typescript
   status: preview
   owner kind: function
-
 Preview actionability
   authority: preview_advisory_only
   gap state: unknown
@@ -43,22 +44,21 @@ Preview actionability
   missing fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
   evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
   raw evidence: src/m.ts:12 (typescript_preview_probe) source=probe:src_m.ts:typescript_preview:75b46aab owner=joinLists
-
 Static exposure
-  weakly_exposed (note, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
-
+  infection_unknown (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether the changed value alters behavior is not established. Preview score, not on the same scale as Rust confidence.
 Evidence
-  - reach yes: 1 related test(s) found for owner `joinLists`
-  - infection unknown: TypeScript preview adapter does not yet model infection
-  - propagation unknown: TypeScript preview adapter does not yet model propagation
-  - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
-  - discriminator weak: TypeScript preview adapter: strong oracle found but the preview adapter does not recognise the shape of the changed line; discriminate unknown
-  - related test src/m.test.ts:6 joins two lists uses strong exact value oracle: expect(...).toEqual(...); unconfirmed: the preview adapter could not confirm that this assertion observes the changed behavior
-
+  shared evidence: E1
+  - infection unknown: Several lines of `joinLists` changed, and ripr cannot tell what this one does to its result. The test `joins two lists` (src/m.test.ts:7) compares the whole result with an exact value, so it may already notice a mistake here
+  shared evidence: E2
+  - observation unknown: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - discriminator unknown: TypeScript preview adapter: infection is `unknown` for this `several_owner_lines_changed` edit, so whether an assertion discriminates the change is not asked (#10704)
+  shared evidence: E3
 Weakness
-  - Related tests reach `joinLists` with a strong oracle, but the TypeScript preview adapter does not recognise the shape of the changed line, so static evidence cannot tie an assertion to it
-
+  - Several lines of `joinLists` changed, and ripr cannot tell what this one does to its result. The test `joins two lists` (src/m.test.ts:7) compares the whole result with an exact value, so it may already notice a mistake here
+Stop reasons:
+  - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
+    Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
   authority: preview_advisory_only (typescript/preview)
@@ -67,7 +67,7 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at src/m.ts:12: `const all = left.concat(right);`
   related test: src/m.test.ts:6 joins two lists
   oracle: exact_value (strong)
-  suggested assertion shape: The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it.
+  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
   verify: npx --no-install vitest run src/m.test.ts
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
@@ -76,62 +76,52 @@ TypeScript preview card (advisory)
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
-
 TypeScript repair packet (advisory)
   status: not actionable
   limitation: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
   next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
-
 Next step
-  TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit
+  - TypeScript preview advisory: break this line on purpose and run the test named above. If it still passes, add a case that this line changes. No repair packet is emitted
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_returned_helper_not_needed/input --diff <cwd>/fixtures/typescript_returned_helper_not_needed/diff.patch --mode fast probe:src_m.ts:typescript_preview:75b46aab
   ripr context --root <cwd>/fixtures/typescript_returned_helper_not_needed/input --diff <cwd>/fixtures/typescript_returned_helper_not_needed/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:75b46aab
 
-WARNING src/m.ts:13
+Finding 2: WARNING src/m.ts:13
   id: probe:src_m.ts:typescript_preview:ba5bf25f
-
 Changed
   after:    return uniqueWith(all, same);
-
 Change type
   a returned value changed
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/m.ts::joinLists
-
 Language
   language: typescript
   status: preview
   owner kind: function
-
 Preview actionability
   authority: preview_advisory_only
   gap state: actionable
   category: complete_repair_packet
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == uniqueWith(all, same)` in the related test, shaped like `expect(joinLists([{ x: 1 }], [{ x: 2 }], sameX)).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == uniqueWith(all, same)` in the related test, shaped like `expect(joinLists([{ x: 1 }], [{ x: 2 }], sameX)).toEqual(expected)`
   raw evidence: src/m.ts:13 (typescript_preview_probe) source=probe:src_m.ts:typescript_preview:ba5bf25f owner=joinLists
-
 Static exposure
   weakly_exposed (warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
-
 Evidence
-  - reach yes: 1 related test(s) found for owner `joinLists`
+  shared evidence: E1
   - infection unknown: TypeScript preview adapter does not yet model infection
-  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  shared evidence: E2
   - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
   - discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: Every related assertion calls `joinLists` with inputs on which the code returns the same value with `all` in place of `uniqueWith(all, same)`, so it passes either way. Add an input that needs the call
   - local flow reaches returned value: return uniqueWith(all, same); (line 13)
-  - related test src/m.test.ts:6 joins two lists uses strong exact value oracle: expect(...).toEqual(...)
-
+  shared evidence: E3
 Weakness
   - Every related assertion calls `joinLists` with inputs on which the code returns the same value with `all` in place of `uniqueWith(all, same)`, so it passes either way. Add an input that needs the call
   - missing discriminator return value == uniqueWith(all, same): changed TypeScript returned-value at line 13 lacks a concrete preview discriminator
-
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
   authority: preview_advisory_only (typescript/preview)
@@ -145,17 +135,16 @@ TypeScript preview card (advisory)
   verify: npx --no-install vitest run src/m.test.ts
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == uniqueWith(all, same)` in the related test, shaped like `expect(joinLists([{ x: 1 }], [{ x: 2 }], sameX)).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == uniqueWith(all, same)` in the related test, shaped like `expect(joinLists([{ x: 1 }], [{ x: 2 }], sameX)).toEqual(expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is an advisory summary; the complete repair packet is projected separately and is also advisory.
-
 TypeScript repair packet (advisory)
   canonical gap: gap:typescript:typescript_preview:ba5bf25f
   source: joinLists at src/m.ts:13
   related test: src/m.test.ts::joins two lists
-  oracle: expect(joinLists([{ x: 1 }], [{ x: 2 }], sameX)).toBe(expected)
+  oracle: expect(joinLists([{ x: 1 }], [{ x: 2 }], sameX)).toEqual(expected)
   edit surface: src/m.test.ts
   verify: npx --no-install vitest run src/m.test.ts
   receipt: ripr receipt write --gap gap:typescript:typescript_preview:ba5bf25f --verify-command 'npx --no-install vitest run src/m.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3Aba5bf25f.json'
@@ -167,12 +156,11 @@ TypeScript repair packet (advisory)
     - Do not treat preview-language evidence as gate authority.
   why actionable: complete-contract TypeScript finding — package root, runner, owner, oracle all resolved; no blocking limitation
   authority: preview_advisory_only
-
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == uniqueWith(all, same)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+  - TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == uniqueWith(all, same)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_returned_helper_not_needed/input --diff <cwd>/fixtures/typescript_returned_helper_not_needed/diff.patch --mode fast probe:src_m.ts:typescript_preview:ba5bf25f
   ripr context --root <cwd>/fixtures/typescript_returned_helper_not_needed/input --diff <cwd>/fixtures/typescript_returned_helper_not_needed/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:ba5bf25f
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

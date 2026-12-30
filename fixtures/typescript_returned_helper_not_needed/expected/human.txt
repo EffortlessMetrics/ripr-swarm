@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/typescript_returned_helper_not_needed/input
 config: <cwd>/fixtures/typescript_returned_helper_not_needed/input/ripr.toml
 
-Summary: 2 changed behaviors checked: 0 appear noticed by tests, 2 partly noticed, 0 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked: 1 partly noticed, 1 unclear
 
 Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+  Counts: 1 changed file, 4 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -24,7 +24,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `src/m.test.ts`, add a focused assertion for the missing check `return value == uniqueWith(all, same)`, shaped like `expect(joinLists([{ x: 1 }], [{ x: 2 }], sameX)).toBe(expected)`; run `npx --no-install vitest run src/m.test.ts`, then rerun `ripr check`
+  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `src/m.test.ts`, add a focused assertion for the missing check `return value == uniqueWith(all, same)`, shaped like `expect(joinLists([{ x: 1 }], [{ x: 2 }], sameX)).toEqual(expected)`; run `npx --no-install vitest run src/m.test.ts`, then rerun `ripr check`
   File: src/m.ts:13
   Language: typescript
   Language status: preview
@@ -52,10 +52,7 @@ Next: drill into the top finding:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output (TypeScript preview: 1).
-    - src/m.ts:12 (weak); kind: return_value; reason: Related tests reach `joinLists` with a strong oracle, but the TypeScript preview adapter does not recognise the shape of the changed line, so static evidence cannot tie an…
-  Hidden classes:
-    weak = linked to a test, with only weak evidence of a check
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  Not listed: 1 ripr could not judge
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
