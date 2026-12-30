@@ -10,13 +10,14 @@ name: Rust Test Shards
 # the shard minutes (#10346 traded for latency), and the caller's result requires
 # both. The self-hosted routes keep the one-command step inside rust-gates.yml.
 #
-# Shard 1 runs the library, program and example unit tests, shard 2 the
-# integration tests. Together they run exactly the tests the single unsharded
-# command selects. `verify` is the check that makes that true rather than
-# assumed: every shard must have exited zero with a fresh JUnit report equal to
-# the list of all tests its programs hold, and the programs both shards built
-# must be exactly the test targets `cargo metadata` names, each one once. A
-# missing or cancelled shard is a failure, never a pass.
+# Shard 1 runs the library, program and example unit tests and the xtask
+# integration tests, shard 2 the other integration tests. Together they run
+# exactly the tests the single unsharded command selects. `verify` is the check
+# that makes that true rather than assumed: every shard must have exited zero
+# with a fresh JUnit report equal to the list of all tests its programs hold,
+# and the programs both shards built must be exactly the test targets `cargo
+# metadata` names, each one once. A missing or cancelled shard is a failure,
+# never a pass.
 # Two workers each retain a private build and source tree, and each compiles only
 # what it runs. Whole-route elapsed time and runner occupancy remain separately
 # measured (#8194).
@@ -215,10 +216,11 @@ jobs:
       - name: Bind source inputs for optional guide help
         run: python3 -I tools/ci/guide-help.py prepare || echo "::notice::optional guide help preparation unavailable"
 
-      # Each shard compiles and runs one kind of test target, so the `ripr`
-      # library test, the unit that needs most of the runner's memory, is built
-      # once per run: shard 1 runs the library, program and example unit tests,
-      # shard 2 the integration tests. `verify` recomputes both selections from
+      # The `ripr` library test, the unit that needs most of the runner's memory,
+      # is built once per run: shard 1 runs the library, program and example unit
+      # tests, shard 2 the integration tests. The xtask integration tests are in
+      # shard 1: with them in shard 2 its test step passed 40 minutes while shard
+      # 1 needed 16 (run 52706898406). `verify` recomputes both selections from
       # the retained metadata and refuses a missing, repeated or unknown target.
       # Integration targets are named because `--test '*'` would also select the
       # `test = false` files that the suites include (#20709).
@@ -228,11 +230,15 @@ jobs:
           cargo metadata --no-deps --locked --format-version 1 > target/nextest/ci/cargo-metadata.json
           for scope in without-xtask workspace; do
             jq -r --arg scope "$scope" --argjson shard ${{ matrix.shard }} '
-              [.packages[] | select($scope == "workspace" or .name != "xtask") | .targets[] | select(.test)] |
+              [.packages[] | .name as $package | select($scope == "workspace" or $package != "xtask") |
+                .targets[] | select(.test) | . + {xtask: ($package == "xtask")}] |
               if $shard == 1 then
-                "--lib", "--bins", (.[] | select(.kind == ["example"]) | "--example", .name)
+                "--lib", "--bins", (.[] |
+                  if .kind == ["example"] then "--example", .name
+                  elif .kind == ["test"] and .xtask then "--test", .name
+                  else empty end)
               else
-                .[] | select(.kind == ["test"]) | "--test", .name
+                .[] | select(.kind == ["test"] and (.xtask | not)) | "--test", .name
               end' target/nextest/ci/cargo-metadata.json > "target/nextest/ci/test-targets-$scope.txt"
           done
 
@@ -303,11 +309,11 @@ jobs:
             # memory: beside other targets it took 21 to 28 minutes in swap,
             # alone 9 to 10 (#20418), so it is compiled first.
             build_phase library-tests cargo test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics
-            # The list wrapper, the covered-by check and `verify` run the normal
-            # xtask program, and xtask unit tests run the normal ripr program.
-            # Cargo builds a program only for an integration target of its package.
-            workspace+=(--test kani_version_probe --test wrapped_owner_pins)
           fi
+          # The list wrapper, covered-by check and `verify` run the normal xtask
+          # program, xtask tests the normal ripr program. Cargo builds a program
+          # only for an integration target of its package: compile one of each.
+          workspace+=(--test kani_version_probe --test wrapped_owner_pins)
           build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask "${without_xtask[@]}" --message-format=json-render-diagnostics
           build_phase workspace cargo test --no-run --locked --workspace "${workspace[@]}" --message-format=json-render-diagnostics
 
@@ -455,7 +461,7 @@ jobs:
           rm -f target/nextest/ci/native-argv-*.bin
           {
             printf 'repository=%s\ncheckout_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$GITHUB_REPOSITORY" "$checkout_sha" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
-            printf 'profile=ci\nshard=%s/2\ncommand=cargo nextest run --workspace --profile ci\ntest_targets=%s\n' "${{ matrix.shard }}" "${{ matrix.shard == 1 && 'unit' || 'integration' }}"
+            printf 'profile=ci\nshard=%s/2\ncommand=cargo nextest run --workspace --profile ci\ntest_targets=%s\n' "${{ matrix.shard }}" "${{ matrix.shard == 1 && 'unit-and-xtask' || 'integration-except-xtask' }}"
             printf 'command_semantics=normalized-test-selection\nnative_list_supervision=native-list-v1\n'
             cargo nextest --version
             rustc --version

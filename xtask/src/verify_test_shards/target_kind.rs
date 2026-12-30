@@ -3,7 +3,8 @@
 //! A hash partition makes both jobs compile the whole workspace, among it the
 //! `ripr` library test that needs most of a runner's memory. By target kind each
 //! job compiles only what it runs: shard 1 the library, program and example unit
-//! tests, shard 2 the integration tests.
+//! tests, shard 2 the integration tests. The integration tests of `xtask` belong
+//! to shard 1, so that both jobs take about the same time.
 //!
 //! No job then builds everything, so none can list every test. Conservation
 //! moves from tests to programs: the retained `cargo metadata` names every test
@@ -57,7 +58,11 @@ pub(super) struct Cover {
 }
 
 pub(super) fn name(shard: u32) -> &'static str {
-    if shard == 1 { "unit" } else { "integration" }
+    if shard == 1 {
+        "unit-and-xtask"
+    } else {
+        "integration-except-xtask"
+    }
 }
 
 /// The selection `rust-test-shards.yml` must have made for this shard.
@@ -83,7 +88,7 @@ pub(super) fn selection(metadata: &str, shard: u32) -> Result<Selection, String>
                     format!("{}::example/{}", package.name, target.name),
                 ),
                 [kind] if kind == "test" => (
-                    2,
+                    if package.name == "xtask" { 1 } else { 2 },
                     Some("--test"),
                     format!("{}::{}", package.name, target.name),
                 ),

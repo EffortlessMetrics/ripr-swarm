@@ -132,8 +132,8 @@ cannot be read as evidence for the new inputs.
 
 Hosted sharded form (#10507, #12777, #20418). On the GitHub-hosted route the same row runs as
 two `cargo nextest run --workspace --profile ci` jobs in `rust-test-shards.yml`,
-shard 1 with the library, program and example unit tests and shard 2 with the
-integration tests. They are started by `routed-rust.yml` in parallel with the hosted
+shard 1 with the library, program and example unit tests and the `xtask`
+integration tests, shard 2 with the other integration tests. They are started by `routed-rust.yml` in parallel with the hosted
 `rust-gates.yml` jobs: `Rust gates` (every other gate and doctests) and
 `PR evidence` (#20606). The gates
 job is called with `test-shards: 2`, so its own `rust-tests` step is skipped, the

@@ -11,11 +11,12 @@ const METADATA: &str = r#"{"packages":[
 {"name":"a","targets":[{"name":"a","kind":["lib"],"test":true},{"name":"a","kind":["bin"],"test":true},
 {"name":"build-script-build","kind":["custom-build"],"test":false}]},
 {"name":"b","targets":[{"name":"shown","kind":["example"],"test":true},{"name":"quiet","kind":["example"],"test":false},
-{"name":"suite","kind":["test"],"test":true},{"name":"included","kind":["test"],"test":false}]}]}"#;
+{"name":"suite","kind":["test"],"test":true},{"name":"included","kind":["test"],"test":false}]},
+{"name":"xtask","targets":[{"name":"gate","kind":["test"],"test":true}]}]}"#;
 
 fn args(shard: u32) -> Vec<String> {
     let args: &[&str] = if shard == 1 {
-        &["--lib", "--bins", "--example", "shown"]
+        &["--lib", "--bins", "--example", "shown", "--test", "gate"]
     } else {
         &["--test", "suite"]
     };
@@ -35,8 +36,8 @@ impl Fixture {
         for (shard, tests, built) in [
             (
                 1,
-                &["a one", "b::example/shown two"][..],
-                &["a", "a::bin/a", "b::example/shown"][..],
+                &["a one", "b::example/shown two", "xtask::gate five"][..],
+                &["a", "a::bin/a", "b::example/shown", "xtask::gate"][..],
             ),
             (2, &["b::suite three"][..], &["b::suite"][..]),
         ] {
@@ -180,7 +181,13 @@ fn every_test_target_belongs_to_exactly_one_shard() -> Result<(), String> {
         unit.programs
             .union(&integration.programs)
             .collect::<Vec<_>>(),
-        ["a", "a::bin/a", "b::example/shown", "b::suite"]
+        [
+            "a",
+            "a::bin/a",
+            "b::example/shown",
+            "b::suite",
+            "xtask::gate"
+        ]
     );
     let bench = METADATA.replace("[\"example\"],\"test\":true", "[\"bench\"],\"test\":true");
     for shard in [1, 2] {
@@ -194,7 +201,7 @@ fn every_test_target_belongs_to_exactly_one_shard() -> Result<(), String> {
 fn two_kinds_of_program_are_a_complete_cover() -> Result<(), String> {
     let outcome = Fixture::new("green")?.verify()?;
     assert_eq!(outcome.problems, Vec::<String>::new());
-    assert!(outcome.summary.contains("test programs built: 4\n"));
+    assert!(outcome.summary.contains("test programs built: 5\n"));
     assert!(
         outcome
             .summary
@@ -252,15 +259,15 @@ fn a_lost_foreign_or_unexplained_program_refuses() -> Result<(), String> {
             "kind",
             2,
             "run-context.txt",
-            "test_targets=integration",
-            "test_targets=unit",
-            "run-context test_targets is `unit`",
+            "test_targets=integration-except-xtask",
+            "test_targets=unit-and-xtask",
+            "run-context test_targets is `unit-and-xtask`",
         ),
         (
             "no-kind",
             2,
             "run-context.txt",
-            "test_targets=integration\n",
+            "test_targets=integration-except-xtask\n",
             "",
             "run-context has no test_targets",
         ),
@@ -396,7 +403,10 @@ fn the_workflow_filter_selects_what_the_verifier_expects() -> Result<(), String>
         let workspace = run("workspace")?;
         assert_eq!(workspace.lines().collect::<Vec<_>>(), expected.arguments);
         let without_xtask = run("without-xtask")?;
-        assert!(without_xtask.lines().count() < expected.arguments.len());
+        assert_eq!(
+            without_xtask.lines().count() < expected.arguments.len(),
+            shard == 1
+        );
         assert!(
             without_xtask
                 .lines()
