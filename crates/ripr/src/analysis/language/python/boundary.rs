@@ -69,9 +69,6 @@ use crate::{
 use std::collections::BTreeMap;
 
 mod after_guards;
-
-#[cfg(test)]
-mod after_guards_tests;
 mod chained_comparison;
 mod guarded_rebinding;
 mod later_rebinding;
@@ -80,6 +77,9 @@ mod observer;
 mod one_sided_raise;
 
 pub(super) mod inserted_guard;
+
+#[cfg(test)]
+mod after_guards_tests;
 
 /// One strong related call to the owner with the literal value each bound
 /// parameter takes (an explicit argument or a literal default).

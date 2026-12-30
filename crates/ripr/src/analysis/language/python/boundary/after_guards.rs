@@ -23,16 +23,12 @@ use crate::analysis::language::python::approx_band::parse_expression;
 use crate::analysis::language::python::connective_swap::compare;
 use crate::analysis::language::python::guard_activation::compare_literal_values;
 use crate::analysis::language::python::math_infinity::every_import_is_stdlib_math;
-use crate::analysis::language::python::module_constants::{
-    PythonModuleConstant, visit_exprs_in_statements,
-};
+use crate::analysis::language::python::module_constants::PythonModuleConstant;
 use crate::analysis::language::python::related_tests::PythonRelatedCandidate;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::SourceText;
 use crate::analysis::language::python::truthiness_swap::strip_trailing_comment;
-use rustpython_parser::ast::{
-    self, BoolOp, CmpOp, Constant, Expr, ExprContext, Mod, Ranged, Stmt, UnaryOp,
-};
+use rustpython_parser::ast::{self, BoolOp, CmpOp, Constant, Expr, Mod, Ranged, Stmt, UnaryOp};
 use std::path::Path;
 
 /// The number-shape functions of `math` a guard may call.
@@ -309,10 +305,11 @@ impl<'a> Place<'a> {
             match stmt {
                 Stmt::Expr(expr) if matches!(expr.value.as_ref(), Expr::Constant(_)) => {}
                 Stmt::Expr(_) => {
+                    use crate::analysis::language::python::module_constants::visit_exprs_in_statements;
                     let mut loads_parameter = false;
                     visit_exprs_in_statements(std::slice::from_ref(stmt), &mut |subexpr| {
                         if let Expr::Name(name) = subexpr
-                            && matches!(name.ctx, ExprContext::Load)
+                            && matches!(name.ctx, ast::ExprContext::Load)
                             && owner
                                 .parameters
                                 .iter()
