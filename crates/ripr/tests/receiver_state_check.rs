@@ -180,8 +180,10 @@ fn a_check_of_something_else_keeps_the_gap() -> Result<(), String> {
             "{check}: {class}"
         );
     }
-    // The check runs before the call, and a call in a branch.
+    // The check runs before the call, a call in a branch, and a method of the
+    // same name on an object of another type.
     for test in [
+        "    #[derive(Debug, PartialEq)]\n    struct Other(u32);\n    impl Other {\n        fn settle(&mut self, limit: u32) {\n            self.0 = limit;\n        }\n    }\n    let mut other = Other(0);\n    other.settle(4);\n    let mut shelf = Shelf::new(vec![1, 7]);\n    shelf.settle(5);\n    assert_eq!(shelf.len(), 1);\n    assert_eq!(other, Other(4));\n",
         "    let mut shelf = Shelf::new(vec![1, 7]);\n    assert_eq!(shelf.first(), 1);\n    shelf.settle(5);\n",
         "    let mut shelf = Shelf::new(vec![1, 7]);\n    if ready() {\n        shelf.settle(5);\n    }\n    assert_eq!(shelf.first(), 1);\n",
     ] {

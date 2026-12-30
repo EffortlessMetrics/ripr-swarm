@@ -9,7 +9,8 @@
 //! credit follows.
 //!
 //! The reading is closed. The method returns nothing and the test calls it
-//! directly, as a statement of its own on a local; a later exact assertion of
+//! directly, as a statement of its own on a local it built as the owner's type;
+//! a later exact assertion of
 //! the test body reads that local, and no other statement in between names it.
 //! A count or a status (`headers.len()`), a field the method does not name and a
 //! getter that reads only such fields are another part of the object, so they
@@ -21,6 +22,7 @@
 //! other fields than the ones the test reads.
 
 use super::gap_admission::{has_count_or_status_projection, is_ignored, names, withhold_gap};
+use super::helper_transfer::receivers_are_entry_type;
 use super::reveal::NO_ASSERTION_NAMES_THE_CHANGE;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionFact, FunctionImplContext, OracleFact, TestFact};
@@ -77,6 +79,7 @@ pub(in crate::analysis) fn withhold_receiver_state_gap(
         .then(|| fields_code(changed, index))
         .flatten()
         .unwrap_or_else(|| owner_body.clone());
+    let mut seen = std::collections::BTreeSet::new();
     let judged: Vec<String> = finding
         .related_tests
         .iter()
@@ -95,6 +98,7 @@ pub(in crate::analysis) fn withhold_receiver_state_gap(
                 assertion.line
             ))
         })
+        .filter(|judged| seen.insert(judged.clone()))
         .take(JUDGED_TEST_LIMIT)
         .collect();
     if judged.is_empty() {
@@ -290,6 +294,10 @@ fn compares_receiver_after<'t>(
         }
         let end = closing(&body, at + call.len() - 1)? + 1;
         if !body[end..].trim_start().starts_with(';') {
+            return None;
+        }
+        // A std map in the same test can have a method of the same name.
+        if !receivers_are_entry_type(index, test, owner, &format!("{receiver}{call})")) {
             return None;
         }
         test.assertions.iter().find(|assertion| {

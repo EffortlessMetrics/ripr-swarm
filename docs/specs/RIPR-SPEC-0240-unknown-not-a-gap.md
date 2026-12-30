@@ -1662,7 +1662,9 @@ holds:
   input the tests do not use keeps its gap;
 - the owner takes `&mut self` and its signature has no return type;
 - a test related by `direct_owner_call`, not `#[ignore]`, calls the owner as a
-  statement of its own block on a plain local;
+  statement of its own block on a plain local that the test built as a value of
+  the owner's type. A method of the same name on another type, such as `insert`
+  of a standard map in the same test, is no call of the owner;
 - a later strong assertion of that block reads the local, and every statement
   between the two that names the local is an assertion;
 - the assertion compares content: no count or status projection
