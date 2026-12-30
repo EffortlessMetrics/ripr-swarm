@@ -228,8 +228,9 @@ fn a_shared_type_name_on_the_owner_value_stays_exposed() -> Result<(), String> {
     let cases = [
         // The owner call is the compared operand.
         "assert_eq!(Size::kb(18446744073709552).0, u64::MAX);",
-        // A dropped call beside an assertion that carries a later call.
-        "let _ = Size::kb(1);\n        assert_eq!(Size::mb(5).0, 5_000_000);\n        assert_eq!(Size::kb(2).0, 2000);",
+        // A dropped call beside an assertion that carries a later call. The
+        // later input overflows: `kb(2)` is 2000 on both versions (#20831).
+        "let _ = Size::kb(1);\n        assert_eq!(Size::mb(5).0, 5_000_000);\n        assert_eq!(Size::kb(18446744073709552).0, 384);",
     ];
     for body in cases {
         let finding = type_name_finding(body)?;

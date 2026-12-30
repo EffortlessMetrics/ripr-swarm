@@ -1,0 +1,46 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/method_calls_own_method_agreeing/input
+
+Summary: 1 changed behavior checked: 1 partly noticed
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file, 2 changed lines
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: a test gap to inspect or repair
+  Next step: Replace broad assertions with exact equality or a property that constrains the changed returned value
+  File: ./src/lib.rs:11
+  Static exposure: weak (severity: warning, confidence 0.92)
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:rust:src/lib.rs:impl Money::total:return_value:return_value:self.twice*n
+  Changed behavior: self.twice() * n
+  Missing check: No strong assertion was detected
+  Related test: tests/money.rs:4 totals (ripr could not confirm that this assertion observes the changed behavior)
+  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change
+  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+    - reach yes: Related tests appear to reach total: totals
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/method_calls_own_method_agreeing/input --diff <cwd>/fixtures/method_calls_own_method_agreeing/diff.patch --mode fast probe:src_lib.rs:return_value:0bc5a1c3
+  ripr context --root <cwd>/fixtures/method_calls_own_method_agreeing/input --diff <cwd>/fixtures/method_calls_own_method_agreeing/diff.patch --mode fast --at probe:src_lib.rs:return_value:0bc5a1c3
+  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from; follow the Next step above
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/method_calls_own_method_agreeing/input --at src/lib.rs:11 --kind return_value
+
+More: rerun with --format human-full (full evidence) or --format json (machine data)
