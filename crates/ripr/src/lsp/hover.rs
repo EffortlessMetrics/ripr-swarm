@@ -67,8 +67,9 @@ pub(super) enum NoEvidenceState {
         kind: crate::analysis_outcome::AnalysisOutcomeKind,
         requested_base: Option<String>,
         /// The whole disclosure when the cause is known and a base retry
-        /// cannot help: the saved diff only deleted files (#16992), or
-        /// untracked routed files are the unread input (#20388).
+        /// cannot help: the saved diff only deleted files (#16992) or changed
+        /// only test evidence (#20489), or untracked routed files are the
+        /// unread input (#20388).
         definite_cause: Option<String>,
     },
     /// A snapshot committed; this position simply has no evidence.
@@ -282,6 +283,11 @@ fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
 
 /// Bound on findings rendered in one line hover; the rest are counted.
 const MAX_LINE_HOVER_FINDINGS: usize = 5;
+
+/// How many related tests a finding hover lists, as the seam hover does. A
+/// changed line in a widely used function can have dozens, and the full list
+/// pushed every other section out of view.
+const HOVER_RELATED_TESTS: usize = 5;
 
 /// Actionable-profile guidance for a line that has snapshot findings but no
 /// published diagnostic. Names routes that exist for every LSP client: the
@@ -901,7 +907,7 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
     if !finding.related_tests.is_empty() {
         lines.push(String::new());
         lines.push("## Related Tests".to_string());
-        for test in &finding.related_tests {
+        for test in finding.related_tests.iter().take(HOVER_RELATED_TESTS) {
             // #5344: a test that misses the change says why instead of
             // listing a `none` oracle grade.
             let why = crate::output::related_test_miss::related_test_miss_reason(
@@ -949,6 +955,16 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
                 code_span(&format!("{}:{}", test.file.display(), test.line)),
                 code_span(&test.name.to_string()),
                 oracle_text
+            ));
+        }
+        let omitted = finding
+            .related_tests
+            .len()
+            .saturating_sub(HOVER_RELATED_TESTS);
+        if omitted > 0 {
+            let tests = if omitted == 1 { "test" } else { "tests" };
+            lines.push(format!(
+                "- {omitted} more related {tests}; `ripr explain` lists them all"
             ));
         }
     }

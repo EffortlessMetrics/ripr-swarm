@@ -287,6 +287,7 @@ place to check when no diagnostics appear.
 - disabled by `ripr.enabled = false` (main status-bar item hidden; `ripr: Show Status` still names it)
 - workspace unresolved (main status-bar item stays visible as `ripr: open workspace`)
 - server unavailable (main status-bar item stays visible as `ripr: server missing`; clicking it runs `ripr: Show Status`)
+- server found but unable to serve (`ripr: server failed`; the tooltip says why)
 - analysis queued
 - analysis running
 - analysis complete (ripr-flagged changes present)
@@ -479,9 +480,17 @@ diagnostics on, a save runs the quick analysis, which skips repair spots
 until a full refresh, so a gap finding has no start yet; the command then
 says to run **ripr: Refresh Full Analysis** instead of reporting that no
 gap is near the selection. Under the default `actionable` profile (or with
-spot diagnostics off) no repair spots are built at all, so the command names
-the setting instead: set `ripr.diagnosticProfile` to `full` (with
-`ripr.seamDiagnostics` on), then run
+spot diagnostics off) no repair spots are built at all. When the cursor is
+on the finding's line and its diagnostic names a fix-site test (its "Fix
+site: related test" row), the command opens that test, then runs that
+finding's copy-context action, and says in one line that a guided repair
+start needs `ripr.diagnosticProfile` `full` with `ripr.seamDiagnostics` on
+(#21633). Both steps are bound to that one finding, not to a code lens or
+another finding on the line. It runs no repair command and edits nothing.
+When the nearest finding is on another line, has no fix-site test, or the
+test cannot be opened, nothing is copied and the command names the setting
+instead: set `ripr.diagnosticProfile` to
+`full` (with `ripr.seamDiagnostics` on), then run
 **ripr: Refresh Full Analysis**. If only refresh/setup actions are available and the
 server names no reason, the command reports that no current bounded repair
 action is available.
@@ -698,6 +707,13 @@ manifest failures: `cargo install ripr` does not repair those. A resolved
 binary that fails to start is a separate `ripr: server failed` status and
 uses Show Output (#8587).
 
+The same status covers a server file that was found but failed its checks
+before launch: it is not executable, could not start, exited, did not respond,
+is not a ripr language server, or is not LSP compatible. When it passed
+`--version` with a different release than the extension expects, the message
+names both versions. `ripr: Show Output` includes the first 2,000 characters
+the server wrote to stderr. `ripr: server missing` means no server was found.
+
 The extension does not auto-install Rust or Cargo. It only downloads verified
 release archives when `ripr.server.autoDownload` is enabled.
 
@@ -874,7 +890,7 @@ Recommended next move: Add an exact-value assertion for the equality boundary.
 - name: `discounted_total_boundary_test`
 - candidate value: `DISCOUNT_THRESHOLD (equality boundary)`
 - assertion shape: assert_eq!(discounted_total(/* boundary input where subtotal >= DISCOUNT_THRESHOLD */), /* expected */)
-  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the changed code produces now)
+  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the change is meant to produce; if the code produces something else, report it instead of asserting it)
 
 ## First useful action
 - status: `actionable`
@@ -885,10 +901,10 @@ Recommended next move: Add an exact-value assertion for the equality boundary.
 - receipt: `ripr agent receipt --root <root> --json`
 
 ## Handoff, verify, and receipt commands
-- packet: `ripr agent packet --root <root> --seam-id <seam-id> --json > <root>/target/ripr/agent/agent-packet.json`
-- brief: `ripr agent brief --root <root> --seam-id <seam-id> --json > <root>/target/ripr/agent/agent-brief.json`
-- after snapshot: `ripr check --root <root> --base <base-ref> --mode <mode> --format repo-exposure-json > <root>/target/ripr/pilot/after.repo-exposure.json`
-- verify: `ripr agent verify --root <root> --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > <root>/target/ripr/agent/agent-verify.json`
+- packet: `ripr agent packet --root <root> --seam-id <seam-id> --json --out target/ripr/agent/agent-packet.json`
+- brief: `ripr agent brief --root <root> --seam-id <seam-id> --json --out target/ripr/agent/agent-brief.json`
+- after snapshot: `ripr check --root <root> --mode <mode> --format repo-exposure-json > <root>/target/ripr/pilot/after.repo-exposure.json`
+- verify: `ripr agent verify --root <root> --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json`
 - receipt: `ripr agent receipt --root <root> --verify-json target/ripr/agent/agent-verify.json --seam-id <seam-id> --json --out target/ripr/agent/agent-receipt.json`
 
 ## Limits

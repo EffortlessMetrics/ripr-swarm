@@ -60,4 +60,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_installed_package_unique_name_exposed/input --diff <cwd>/fixtures/python_installed_package_unique_name_exposed/diff.patch --mode fast probe:svc_a_liba_core.py:python_preview:7f0fc44d
   ripr context --root <cwd>/fixtures/python_installed_package_unique_name_exposed/input --diff <cwd>/fixtures/python_installed_package_unique_name_exposed/diff.patch --mode fast --at probe:svc_a_liba_core.py:python_preview:7f0fc44d
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

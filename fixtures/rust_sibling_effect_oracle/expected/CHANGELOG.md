@@ -463,3 +463,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_sibling_effect_oracle (39)
+
+Reason:
+RIPR-SPEC-0240: the unread json! call beside the aggregation assertion is an analyzer limit, not a gap (#20465)
+
+Command:
+`cargo xtask goldens bless rust_sibling_effect_oracle --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

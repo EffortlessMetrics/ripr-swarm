@@ -13,8 +13,14 @@ use crate::cli::suggest::{unknown_argument, unknown_value};
 use crate::output;
 use std::path::{Path, PathBuf};
 
-use super::{baseline_created_at, non_empty_path_arg, write_text_file};
+use super::{
+    baseline_created_at, non_empty_path_arg, set_single_path, set_single_path_value,
+    write_text_file,
+};
 use crate::cli::parse::{expect_path_value, reconcile_root};
+
+/// Recovery route for a missing `--current` input: either producer (#21852).
+const CURRENT_EVIDENCE_RECOVERY: &str = "Run `ripr check --candidate-tree HEAD --format json > check.json` for a baseline made with `--from-check`, or `ripr gate evaluate --gap-ledger <gap-ledger> --out <gate-decision.json> --out-md <gate-decision.md>` otherwise, or pass the correct path";
 
 /// Recovery route for a missing gate-decision input, in the sibling commands'
 /// vocabulary (#9851): `baseline create --from` / `baseline update --current`
@@ -219,6 +225,13 @@ fn baseline_diff(args: &[String]) -> Result<(), String> {
     let mut reads = super::SuppliedInputReads::default();
     let baseline_json = reads.read_json("--baseline", "baseline", &options.baseline);
     let current_json = reads.read_json("--current", "current gate-decision", &options.current);
+    let current_json = current_json.and_then(|current| {
+        output::baseline_whole_check::prepare_current(
+            current,
+            baseline_json.as_deref().unwrap_or_default(),
+            &options.root,
+        )
+    });
     let report = output::baseline_delta::build_baseline_delta_report(
         output::baseline_delta::BaselineDeltaInput {
             root: options.root.display().to_string(),
@@ -292,8 +305,10 @@ fn baseline_update(args: &[String]) -> Result<(), String> {
     let current_json = crate::bounded_input::read_required_input(
         "read baseline update current gate-decision",
         &options.current,
-        Some(GATE_DECISION_RECOVERY),
+        Some(CURRENT_EVIDENCE_RECOVERY),
     )?;
+    let current_json =
+        output::baseline_whole_check::prepare_current(current_json, &baseline_json, &options.root)?;
     let report = output::baseline_update::build_baseline_update_remove_resolved(
         output::baseline_update::BaselineUpdateInput {
             baseline_path,
@@ -355,7 +370,7 @@ struct BaselineCreateParseState {
     root_explicit: bool,
     from: Option<PathBuf>,
     from_check: bool,
-    out: PathBuf,
+    out: Option<PathBuf>,
     dry_run: bool,
     force: bool,
 }
@@ -367,7 +382,7 @@ impl Default for BaselineCreateParseState {
             root_explicit: false,
             from: None,
             from_check: false,
-            out: PathBuf::from(output::baseline::DEFAULT_BASELINE_OUT),
+            out: None,
             dry_run: false,
             force: false,
         }
@@ -423,8 +438,8 @@ impl BaselineCreateParseState {
 
     fn parse_out(&mut self, args: &[String], i: &mut usize) -> Result<(), String> {
         *i += 1;
-        self.out = non_empty_path_arg(args, *i, "--out", "baseline create")?;
-        Ok(())
+        // #21654: a second, different --out is refused, not last-wins.
+        set_single_path(&mut self.out, args, *i, "--out", "baseline create")
     }
 
     fn into_options(self) -> Result<BaselineCreateOptions, String> {
@@ -439,7 +454,9 @@ impl BaselineCreateParseState {
             root_explicit: self.root_explicit,
             from,
             from_check: self.from_check,
-            out: self.out,
+            out: self
+                .out
+                .unwrap_or_else(|| PathBuf::from(output::baseline::DEFAULT_BASELINE_OUT)),
             dry_run: self.dry_run,
             force: self.force,
         })
@@ -451,8 +468,8 @@ fn parse_baseline_diff_options(args: &[String]) -> Result<BaselineDiffOptions, S
     let mut root_explicit = false;
     let mut baseline = None;
     let mut current = None;
-    let mut out = PathBuf::from(output::baseline_delta::DEFAULT_BASELINE_DELTA_OUT);
-    let mut out_md = PathBuf::from(output::baseline_delta::DEFAULT_BASELINE_DELTA_MD_OUT);
+    let mut out = None;
+    let mut out_md = None;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -467,21 +484,27 @@ fn parse_baseline_diff_options(args: &[String]) -> Result<BaselineDiffOptions, S
                 )?;
                 root_explicit = true;
             }
+            // #21654: each input and output is named once; a repeat with a
+            // different path is refused, not last-wins.
             "--baseline" => {
                 i += 1;
-                baseline = Some(baseline_diff_path_arg(args, i, "--baseline")?);
+                let value = baseline_diff_path_arg(args, i, "--baseline")?;
+                set_single_path_value(&mut baseline, value, "--baseline", "baseline diff")?;
             }
             "--current" => {
                 i += 1;
-                current = Some(baseline_diff_path_arg(args, i, "--current")?);
+                let value = baseline_diff_path_arg(args, i, "--current")?;
+                set_single_path_value(&mut current, value, "--current", "baseline diff")?;
             }
             "--out" => {
                 i += 1;
-                out = baseline_diff_path_arg(args, i, "--out")?;
+                let value = baseline_diff_path_arg(args, i, "--out")?;
+                set_single_path_value(&mut out, value, "--out", "baseline diff")?;
             }
             "--out-md" => {
                 i += 1;
-                out_md = baseline_diff_path_arg(args, i, "--out-md")?;
+                let value = baseline_diff_path_arg(args, i, "--out-md")?;
+                set_single_path_value(&mut out_md, value, "--out-md", "baseline diff")?;
             }
             other => return Err(unknown_argument("baseline diff", other)),
         }
@@ -505,8 +528,11 @@ fn parse_baseline_diff_options(args: &[String]) -> Result<BaselineDiffOptions, S
         root_explicit,
         baseline,
         current,
-        out,
-        out_md,
+        out: out
+            .unwrap_or_else(|| PathBuf::from(output::baseline_delta::DEFAULT_BASELINE_DELTA_OUT)),
+        out_md: out_md.unwrap_or_else(|| {
+            PathBuf::from(output::baseline_delta::DEFAULT_BASELINE_DELTA_MD_OUT)
+        }),
     })
 }
 
@@ -543,20 +569,15 @@ fn parse_baseline_update_options(args: &[String]) -> Result<BaselineUpdateOption
             }
             "--baseline" => {
                 i += 1;
-                baseline = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--baseline",
-                    "baseline update",
-                )?);
+                set_single_path(&mut baseline, args, i, "--baseline", "baseline update")?;
             }
             "--current" => {
                 i += 1;
-                current = Some(non_empty_path_arg(args, i, "--current", "baseline update")?);
+                set_single_path(&mut current, args, i, "--current", "baseline update")?;
             }
             "--out" => {
                 i += 1;
-                out = Some(non_empty_path_arg(args, i, "--out", "baseline update")?);
+                set_single_path(&mut out, args, i, "--out", "baseline update")?;
             }
             "--remove-resolved" => remove_resolved = true,
             "--migrate-legacy-identities" => migrate_legacy_identities = true,

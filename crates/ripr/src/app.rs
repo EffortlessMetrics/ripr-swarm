@@ -47,6 +47,7 @@ pub(crate) mod repair_card_handoff;
 /// real-opportunity accounting that back the versioned decision receipt.
 pub mod repair_card_usability;
 pub(crate) mod review_comments_receipt;
+pub(crate) mod review_config_scope;
 pub(crate) mod ripr_plus;
 mod running_binary;
 pub(crate) mod subcommand;
@@ -133,7 +134,7 @@ pub(crate) use navigation::{
     CheckDiffProvenance, CheckRepairRoute, FindingDrillIn, FindingNavigation, GapRepairRoute,
     PathCommitUnsafe, RepairRoute, RepairRouteRefusal, SeamStartPremise,
     commit_prerequisite_command, commit_step_subject, finding_navigation,
-    finding_navigation_with_worktree, path_commit_unsafe, seam_start_premise,
+    finding_navigation_with_worktree, path_commit_unsafe, seam_start_premise, stub_was_args,
 };
 pub(crate) use progress::{
     AnalysisProgressEvent, AnalysisProgressScope, AnalysisProgressSink, AnalysisProgressStage,
