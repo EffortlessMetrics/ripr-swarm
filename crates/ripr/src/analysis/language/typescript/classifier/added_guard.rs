@@ -259,8 +259,7 @@ fn direct_exports(
             },
             _ => continue,
         };
-        for owner in owners::owners_from_statement(statement, file, &source, &empty_imports)
-        {
+        for owner in owners::owners_from_statement(statement, file, &source, &empty_imports) {
             let Some(text) = owner.source_text else {
                 continue;
             };
