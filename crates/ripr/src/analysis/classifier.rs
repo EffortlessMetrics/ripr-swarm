@@ -677,17 +677,27 @@ fn classify_with_owner(
     // #5334: a test that pins the whole text of a function's error reaches the
     // `Display` line that writes it, though it names neither.
     let display_text_flow = owner_fn.zip(changed_file).and_then(|(owner, changed)| {
-        let (flow, tests) = evaluate_display_text_flow(
+        let reading = evaluate_display_text_flow(
             probe,
             owner,
             changed,
             index,
             candidate_index.owner_pin_syntax(),
             candidate_index.module_declarations(),
-            workspace_complete,
+            workspace_complete && candidate_index.changed_line_counts().is_some(),
         )?;
-        put_first(&mut related_tests, tests, RelationReason::HelperOwnerCall);
-        Some(flow)
+        related_tests.retain(|(test, _)| {
+            !reading
+                .renamed
+                .iter()
+                .any(|renamed| std::ptr::eq(*renamed, *test))
+        });
+        put_first(
+            &mut related_tests,
+            reading.tests,
+            RelationReason::HelperOwnerCall,
+        );
+        reading.flow
     });
     // #5334: a test that parses the text of a changed `from_str` arm notices it,
     // though it may name neither.

@@ -6,6 +6,7 @@
 //! [`super::names`]. What the value holds is not read, only the variant it spells.
 
 use super::Variant;
+use super::before::Before;
 use super::names::{Builds, Declared, Namespace, Target, plain, segments, type_path};
 use super::raised::{DISPLAY, asking_module, called_function, implementing_type, plain_type};
 use crate::analysis::facts::TestSummary;
@@ -93,6 +94,7 @@ impl Built {
         file: &Path,
         index: &'a RustIndex,
         builds: &mut Builds<'a>,
+        before: &mut Before<'a>,
     ) -> Option<Formatted> {
         let names = builds.of_test(index, &test.file)?;
         names.restart();
@@ -100,10 +102,11 @@ impl Built {
         let changed = plain_type(implementing_type(display, file, DISPLAY, &names)?)?;
         let here = asking_module(test, self.path.first()?, &names)?;
         let is_changed = |declared: &Declared| *declared == changed;
+        let mut agrees = |path: &[String]| before.agrees_on_path(path, test, &names, index);
         // Any other declared type may convert the value, as `&str` does by `Deref`.
         if let Some(annotation) = &self.annotation {
             let here = asking_module(test, annotation.first()?, &names)?;
-            if !is_changed(&names.type_named(&here, annotation)?) {
+            if !is_changed(&names.type_named(&here, annotation)?) || !agrees(annotation) {
                 return None;
             }
         }
@@ -119,20 +122,22 @@ impl Built {
             },
         };
         if let Some(own) = own {
-            return is_changed(&own).then_some(Formatted { variant: None });
+            return (is_changed(&own) && agrees(&self.path)).then_some(Formatted { variant: None });
         }
         // A variant wins over an associated item of its name.
         if let Some((name, qualifier)) = self.path.split_last()
             && let Some(owner) = names.type_named(&here, qualifier)
             && let Some(variant) = variant(&owner, name)
         {
-            return is_changed(&owner).then(|| Formatted {
+            return (is_changed(&owner) && agrees(qualifier)).then(|| Formatted {
                 variant: self.settled.then_some(variant),
             });
         }
         let returned = (self.form == Form::Call)
             .then(|| called_function(&self.path, &here, &names, index)?.returned(&names))??;
-        is_changed(&returned).then_some(Formatted { variant: None })
+        (is_changed(&returned)
+            && before.call_returns_same_type(&self.path, test, &names, index, &changed))
+        .then_some(Formatted { variant: None })
     }
 }
 
