@@ -850,8 +850,10 @@ fn boundary_evidence_from_test_calls(
                     ),
                 });
             }
-            below_guards = true;
-            rows = kept;
+            if kept.len() < rows.len() {
+                below_guards = true;
+                rows = kept;
+            }
         }
     }
     let mut observed_values: Vec<ValueFact> = rows

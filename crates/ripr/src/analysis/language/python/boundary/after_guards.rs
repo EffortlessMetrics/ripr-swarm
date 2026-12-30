@@ -407,16 +407,14 @@ struct Reads<'a> {
 }
 
 impl Reads<'_> {
-    /// Whether the call may evaluate the changed condition: no earlier guard
-    /// that holds sends it away; a non-leaving arm only lets later guards
-    /// decide.
+    /// Whether the call may evaluate the changed condition: only an earlier
+    /// guard shown to hold and leave sends it away; unreadable guards are
+    /// ignored (#22370).
     fn reaches_changed_condition(&self, place: &Place<'_>, row: &CallRow) -> bool {
         for (condition, leaves) in &place.earlier {
             match self.holds(condition, row) {
                 Some(true) if *leaves => return false,
-                Some(true) => {}
-                Some(false) => {}
-                None => return false,
+                Some(true) | Some(false) | None => {}
             }
         }
         true

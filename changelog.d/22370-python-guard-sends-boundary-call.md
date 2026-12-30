@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- Python: a boundary input on a parameter is no longer credited as `exposed` when an earlier guard on another parameter sends that test call away before the changed comparison runs, including `None` checks, chained range ends, and a guard added in the same edit; calls that still reach the boundary stay `exposed` (#22370).
+- Python: a boundary input on a parameter is no longer credited as `exposed` when an earlier guard on another parameter is statically shown to send that test call away before the changed comparison runs, including `None` checks, chained range ends, and a guard added in the same edit; unreadable or unevaluated guards no longer demote credit, and calls that still reach the boundary stay `exposed` (#22370).

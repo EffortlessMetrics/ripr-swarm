@@ -212,3 +212,65 @@ fn rows_after_earlier_guards_drop_sent_away_calls() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn unreadable_guard_on_another_parameter_keeps_exposed() -> Result<(), String> {
+    let cases: &[(&str, &str)] = &[
+        (
+            "enabled.startswith(\"x\")",
+            "def test_in():\n    assert f(10, \"ab\") == 'in'\n",
+        ),
+        (
+            "enabled in (\"x\", \"y\")",
+            "def test_in():\n    assert f(10, \"ab\") == 'in'\n",
+        ),
+        (
+            "len(enabled) == 0",
+            "def test_in():\n    assert f(10, \"ab\") == 'in'\n",
+        ),
+        (
+            "enabled.get(\"x\")",
+            "def test_in():\n    assert f(10, {}) == 'in'\n",
+        ),
+        (
+            "n % 7 == 0",
+            "def test_in():\n    assert f(10, False) == 'in'\n",
+        ),
+        (
+            "not isinstance(n, int)",
+            "def test_in():\n    assert f(10, False) == 'in'\n",
+        ),
+    ];
+    for (guard, tests) in cases {
+        let source = format!(
+            "{HASHLIB_PREFIX}    if {guard}:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
+        );
+        let finding = classify(&source, tests, 7, "    if n < 10:", "    if n <= 10:")?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "guard `{guard}` should not demote credit when static analysis cannot show the arm"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn rows_after_unreadable_guard_keeps_every_call_row() -> Result<(), String> {
+    let source = format!(
+        "{HASHLIB_PREFIX}    if enabled.startswith(\"x\"):\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
+    );
+    let owner = extract_owners(Path::new("demo.py"), &source)
+        .into_iter()
+        .find(|o| o.name == "f")
+        .ok_or("f")?;
+    let rows = [
+        row(1, &[("n", "10"), ("enabled", "\"ab\"")]),
+        row(2, &[("n", "5"), ("enabled", "False")]),
+    ];
+    let kept =
+        after_guards::rows_after_earlier_guards("    if n < 10:", &owner, &source, &rows, &[])
+            .ok_or("filter")?;
+    assert_eq!(kept.len(), rows.len());
+    Ok(())
+}
