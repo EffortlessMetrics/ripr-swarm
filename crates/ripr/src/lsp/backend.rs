@@ -8391,9 +8391,9 @@ pub(super) fn compute_delivery_selection(
         .input_identity_id()
         .unwrap_or_else(|| complete_evidence_identity.clone());
     Arc::new(
-        crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
+        crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate_for_findings(
             &snapshot.diagnostics_by_uri,
-            &crate::lsp::diagnostic_budget::DiagnosticBudget::default(),
+            &snapshot.findings,
             &snapshot_profile_identity,
             &complete_evidence_identity,
         ),
