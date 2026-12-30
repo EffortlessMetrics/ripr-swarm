@@ -145,7 +145,7 @@ fn token_spacing(code: &str) -> String {
         "/=", "%=", "^=", "&=", "|=", "<-", "//", "/*", "*/", ".=", "#!",
     ];
     let is_word = |character: char| {
-        crate::analysis::is_name_letter(character)
+        character.is_alphanumeric()
             || matches!(character, '_' | '"' | '\'')
             || !character.is_ascii()
     };

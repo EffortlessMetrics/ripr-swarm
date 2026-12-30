@@ -194,7 +194,7 @@ fn pieces(line: &str) -> Vec<(usize, &str)> {
 }
 
 fn is_word_char(ch: char) -> bool {
-    ch == '_' || crate::analysis::is_name_letter(ch)
+    ch == '_' || ch.is_alphanumeric()
 }
 
 fn is_identifier(word: &str) -> bool {

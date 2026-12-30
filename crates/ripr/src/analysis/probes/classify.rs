@@ -1008,7 +1008,7 @@ fn is_token_run(haystack: &str, masked: &[u8], start: usize, needle: &str) -> bo
     if !starts_in_code {
         return false;
     }
-    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
     let before = haystack[..start].chars().next_back();
     let after = haystack[start + needle.len()..].chars().next();
     let open_start =
@@ -1060,9 +1060,8 @@ fn extends_rightward(next: &str) -> bool {
     if (next.starts_with('|') && !doubled("||")) || (next.starts_with('&') && !doubled("&&")) {
         return true;
     }
-    next.strip_prefix("as").is_some_and(|rest| {
-        !rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
-    })
+    next.strip_prefix("as")
+        .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
 }
 
 /// Whether `previous` (the text before a match, trailing space trimmed)
@@ -1100,9 +1099,9 @@ fn closes_closure_parameters(previous: &str) -> bool {
     };
     let before = head.get(..open).unwrap_or_default().trim_end();
     let ends_with_word = |word: &str| {
-        before.strip_suffix(word).is_some_and(|rest| {
-            !rest.ends_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
-        })
+        before
+            .strip_suffix(word)
+            .is_some_and(|rest| !rest.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
     };
     before.is_empty()
         || before.ends_with(['(', ',', '=', '{', ';', '['])
@@ -1424,10 +1423,8 @@ fn is_plain_extern_crate(text: &str) -> bool {
                 && name
                     .chars()
                     .next()
-                    .is_some_and(|c| c.is_alphabetic() || c == '_')
-                && name
-                    .chars()
-                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         })
 }
 
@@ -1454,10 +1451,7 @@ fn is_visible_module_declaration(text: &str) -> bool {
         .map(str::trim)
         .is_some_and(|name| {
             let name = name.strip_prefix("r#").unwrap_or(name);
-            !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         })
 }
 
@@ -1563,13 +1557,13 @@ pub(crate) fn is_type_item_declaration(text: &str) -> bool {
         return false;
     };
     let name_len = rest
-        .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .unwrap_or(rest.len());
     let name = rest.get(..name_len).unwrap_or_default();
     let starts_like_identifier = name
         .chars()
         .next()
-        .is_some_and(|c| c.is_alphabetic() || c == '_');
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
     let Some(body) = rest.strip_suffix(';') else {
         return false;
     };
