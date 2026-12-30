@@ -116,3 +116,21 @@ fn a_library_decorator_that_may_change_the_call_keeps_the_limit() {
         );
     }
 }
+
+#[test]
+fn a_lone_string_item_is_told_from_other_lines() {
+    use super::static_limits::is_lone_string_item;
+    for line in ["    'user_count',", "\"price\","] {
+        assert!(is_lone_string_item(line), "{line}");
+    }
+    for line in [
+        "'user_count'",
+        "name='user_count',",
+        "'a', 'b',",
+        "return 'user_count'",
+        "'user': count,",
+        "count,",
+    ] {
+        assert!(!is_lone_string_item(line), "{line}");
+    }
+}

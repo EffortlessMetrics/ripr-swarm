@@ -3183,6 +3183,8 @@ can show:
   `**options` and an application with a task class of its own keep the limit.
   The library also runs these functions itself (a queued task, a signal), so
   a test that shows no direct call never makes them read `no_static_path`.
+  A changed line that is one string item of a list or a call
+  (`'user_count',` in `update_fields=[...]`) keeps the limit.
 - a changed line of an `@overload` stub yields no finding
   (`overload_stub.rs`, #21265), like a line under `if TYPE_CHECKING:`
   (#14156). `overload` is imported once from `typing` or
