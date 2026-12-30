@@ -4265,7 +4265,7 @@ fn assertion_admission_separates_no_assertion_from_unresolved_assertion_like_for
         (
             "self helper method",
             "class TestX:\n    def _run(self, value):\n        assert apply_discount(value) == 10\n    def test_x(self):\n        self._run(20)\n",
-            unresolved,
+            recognized,
         ),
         (
             "self helper registered as cleanup",

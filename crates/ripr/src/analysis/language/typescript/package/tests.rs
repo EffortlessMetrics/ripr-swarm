@@ -1675,7 +1675,7 @@ fn a_missing_test_script_cannot_take_a_file() {
 
 #[test]
 fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
-    let cases: [(&str, Option<&str>); 24] = [
+    let cases: [(&str, Option<&str>); 27] = [
         (r#"{"devDependencies":{"qunit":"^2"}}"#, Some("qunit")),
         // The `playwright` script word does not hide component testing.
         (
@@ -1712,6 +1712,16 @@ fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
         (
             r#"{"devDependencies":{"@tapjs/core":"1","qunit":"1"}}"#,
             None,
+        ),
+        (r#"{"devDependencies":{"ubqtest":"2","qunit":"1"}}"#, None),
+        (
+            r#"{"scripts":{"test":"ubq"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
+        // Its tests assert through a plugin's context object (#21703).
+        (
+            r#"{"devDependencies":{"@japa/runner":"5"}}"#,
+            Some("@japa/runner"),
         ),
         // A recognised runner beside it may own the reaching tests.
         (r#"{"devDependencies":{"qunit":"1","jest":"29"}}"#, None),
