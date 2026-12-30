@@ -163,6 +163,7 @@ crates/ripr/src/cli/commands/first_action_tests.rs
 crates/ripr/src/cli/commands/first_pr.rs
 crates/ripr/src/cli/commands/first_pr_tests.rs
 crates/ripr/src/cli/commands/gate.rs
+crates/ripr/src/cli/commands/gate/previous_decision.rs
 crates/ripr/src/cli/commands/gate_tests.rs
 crates/ripr/src/cli/commands/impacted_evidence.rs
 crates/ripr/src/cli/commands/init.rs
