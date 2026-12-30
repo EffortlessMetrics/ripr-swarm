@@ -446,6 +446,7 @@ mod generated_machine;
 mod hypothesis;
 #[cfg(test)]
 mod imported_raise_class_tests;
+mod method_default;
 mod method_result_local;
 mod mixin_run_hooks;
 mod module_constants;

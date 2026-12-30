@@ -1844,9 +1844,23 @@ fn classify_change_for_owner_inner<'a>(
         no_behavior.multi_line_def_header_line,
         owner,
     );
-    let changed_default_override = changed_defaults.as_deref().and_then(|params| {
-        changed_default_overridden_params(params, owner, &related_candidates, &focus)
-    });
+    let changed_default_override = changed_defaults
+        .as_deref()
+        .and_then(|params| {
+            changed_default_overridden_params(params, owner, &related_candidates, &focus)
+        })
+        .or_else(|| {
+            // A method's default, which the free-function gate does not read
+            // (#21821).
+            super::method_default::changed_method_default_overridden_params(
+                old_line_text,
+                line_text,
+                no_behavior.multi_line_def_header_line,
+                owner,
+                &related_candidates,
+                &focus,
+            )
+        });
     let changed_default_not_overridden = changed_default_override.is_none();
     // A call can omit a fallback yet return an item instead (#5573).
     let static_limit = static_limit.or_else(|| {
