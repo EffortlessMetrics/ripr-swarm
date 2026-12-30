@@ -1,0 +1,171 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_argparse_error_text_unread/input",
+  "config_path": "<cwd>/fixtures/python_argparse_error_text_unread/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:f0d602ce6f4dbc407b366154181ba31d132a53e9d6643a4198fa90d5889947ed","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:tool.py:python_preview:v1-fbb1b7dd",
+      "canonical_gap_id": "gap:python:tool.py:main:call_or_output_effect:side_effect:parser.error--ext_needs_a_non-empty_argument",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:tool.py:main:call_or_output_effect:side_effect:parser.error--ext_needs_a_non-empty_argument",
+        "language": "python",
+        "file": "tool.py",
+        "owner": "main",
+        "behavior_kind": "call_or_output_effect",
+        "probe_kind": "side_effect",
+        "normalized_discriminator": "parser.error--ext_needs_a_non-empty_argument"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:tool.py:python_preview:v1-fbb1b7dd",
+        "family": "side_effect",
+        "delta": "effect",
+        "file": "tool.py",
+        "line": 10,
+        "expression": "        parser.error(\"--ext needs a non-empty argument\")",
+        "owner": "python:tool.py::main"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"2 related Python test(s) found for owner `main`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python call or output effect can alter observable side effects: `parser.error(\"--ext needs a non-empty argument\")`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `main`", "infection yes: Changed Python call or output effect can alter observable side effects: `parser.error(\"--ext needs a non-empty argument\")`", "propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches call effect: parser.error(\"--ext needs a non-empty argument\") (line 10)", "related test tests/test_tool.py:5 test_empty uses strong exact value oracle: assert excinfo.value.code == 2", "related test tests/test_tool.py:11 test_match uses strong exact value oracle: assert main([\"--ext\", \".md\", \"a.md\"]) == 1", "missing discriminator standard error containing \"--ext needs a non-empty argument\": the edit only changes the text `parser.error(...)` prints to standard error before it exits with status 2, and no related test reads standard error"],
+      "flow_sinks": [
+        {"kind":"call_effect","text":"parser.error(\"--ext needs a non-empty argument\")","line":10}
+      ],
+      "evidence": ["owner: main", "owner_kind: function", "missing_discriminator: standard error containing \"--ext needs a non-empty argument\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_tool.py", "suggested_test_name: test_empty", "suggested_test_node_id: tests/test_tool.py::test_empty", "suggested_verify_command: python -m pytest tests/test_tool.py::test_empty", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_empty)", "test_verify_command: python -m pytest tests/test_tool.py::test_empty (test_empty)", "related_test_relation: syntactic_call (test_empty)", "test_oracle: exact_value strong (test_empty)", "test_oracle_shape: exception_assertion (test_empty)", "test_framework: pytest (test_match)", "test_verify_command: python -m pytest tests/test_tool.py::test_match (test_match)", "related_test_relation: syntactic_call (test_match)", "test_oracle: exact_value strong (test_match)"],
+      "missing": ["A strong Python oracle reaches `main`, but the edit only changes the text `parser.error(...)` prints to standard error before it exits with status 2, and no related test reads standard error. Assert on the text with `capsys.readouterr().err` in a test that reaches this call."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "standard error containing \"--ext needs a non-empty argument\"",
+            "reason": "the edit only changes the text `parser.error(...)` prints to standard error before it exits with status 2, and no related test reads standard error",
+            "flow_sink": {"kind":"call_effect","text":"parser.error(\"--ext needs a non-empty argument\")","line":10}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "standard error containing \"--ext needs a non-empty argument\"",
+          "reason": "the edit only changes the text `parser.error(...)` prints to standard error before it exits with status 2, and no related test reads standard error",
+          "flow_sink": {"kind":"call_effect","text":"parser.error(\"--ext needs a non-empty argument\")","line":10}
+        }
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "test_empty",
+          "file": "tests/test_tool.py",
+          "line": 5,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert excinfo.value.code == 2"
+        },
+        {
+          "name": "test_match",
+          "file": "tests/test_tool.py",
+          "line": 11,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert main([\"--ext\", \".md\", \"a.md\"]) == 1"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_tool.py",
+        "suggested_test_name": "test_empty",
+        "suggested_test_node_id": "tests/test_tool.py::test_empty",
+        "verify_command": "python -m pytest tests/test_tool.py::test_empty",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:tool.py:main:call_or_output_effect:side_effect:parser.error--ext_needs_a_non-empty_argument",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "main",
+        "changed_behavior": "call_or_output_effect changed at tool.py:10: `parser.error(\"--ext needs a non-empty argument\")`",
+        "current_test_evidence": "tests/test_tool.py:5 test_empty currently has oracle_strength=strong, oracle_kind=exact_value: assert excinfo.value.code == 2",
+        "missing_discriminator": "standard error containing \"--ext needs a non-empty argument\"",
+        "recommended_test_shape": "Strengthen the existing pytest output/log/call-effect assertion for `standard error containing \"--ext needs a non-empty argument\"`.",
+        "suggested_assertion": "Assert the changed output, log text, or call effect for `standard error containing \"--ext needs a non-empty argument\"`.",
+        "suggested_location": {
+          "test_file": "tests/test_tool.py",
+          "test_name": "test_empty",
+          "pytest_node_id": "tests/test_tool.py::test_empty"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_tool.py::test_empty",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `standard error containing \"--ext needs a non-empty argument\"`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `standard error containing \"--ext needs a non-empty argument\"`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "parser, error, ext, needs, non, empty, argument, --ext needs a non-empty argument",
+      "observed_sink": "assert main([\"--ext\", \".md\", \"a.md\"]) == 1",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["tool.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"tests/test_tool.py","digest":"sha256:ff6ff26cbb48ae8d6f44bd45c73965b5135a2a1bfa4fdf651c9f7c40e774e898"},{"path":"tool.py","digest":"sha256:0f13ec859efcd504554937403079ac5bb4be6df2a3435579680be11bd45fe2cd"}]}
+}

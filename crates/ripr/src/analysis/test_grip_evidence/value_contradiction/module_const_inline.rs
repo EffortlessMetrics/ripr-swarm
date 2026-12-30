@@ -320,7 +320,7 @@ fn is_word_char(ch: char) -> bool {
 }
 
 /// Identifiers written in `masked` that are all upper case (const style).
-fn screaming_identifiers(masked: &str) -> Vec<String> {
+pub(super) fn screaming_identifiers(masked: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut word = String::new();
     for ch in masked.chars().chain(std::iter::once(' ')) {
@@ -356,7 +356,7 @@ fn word_offsets(text: &str, name: &str) -> Vec<usize> {
 
 /// `text` with each whole-word `name` replaced by `literal`; `None` when an
 /// occurrence is a field, method, path segment, call or macro name.
-fn replace_words(text: &str, name: &str, literal: &str) -> Option<String> {
+pub(super) fn replace_words(text: &str, name: &str, literal: &str) -> Option<String> {
     let offsets = word_offsets(&mask_comments_and_strings(text), name);
     let mut out = text.to_string();
     for at in offsets.iter().rev() {

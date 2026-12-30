@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check --committed` reads the whole commit, not only its edited sources, so the pre-push hook answers for what is being pushed. Uncommitted edits to Cargo, pytest and TypeScript configuration, uncommitted source files (untracked, git-ignored, linked, or in a worktree inside the repository) and deleted source or configuration files no longer change the verdict on the commit. RIPR-SPEC-0112 lists the cases that still read the disk (#21936).

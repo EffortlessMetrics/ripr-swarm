@@ -1306,7 +1306,7 @@ stages=reach:S,infect:S,propagate:S,observe:S,discriminate:S
 owner=OWNER_NAME
 place=TEST|run=COMMAND|confidence=C
 tK=FILE:LINE TEST_NAME ORACLE_KIND `ORACLE TEXT` miss=MISS
-+M more gaps not shown; `--format json` lists all
++M more gaps not shown: FILE:LINE,LINE-LINE; FILE:LINE
 limits=CLASS:COUNT,...
 next=COMMAND
 verify=complete|outcome=O|findings=N|exposed=N
@@ -1478,7 +1478,13 @@ verify=complete|outcome=O|findings=N|exposed=N
 - 5 gap lines are printed, plus one more per 8 gaps, up to 10 (#13081): top
   triage gap first, then the remaining gaps in finding order; `+M more gaps not
   shown` states the exact remainder. The `open=` form (unconfirmed findings)
-  stays at 5 lines with `+M more open findings not shown`.
+  stays at 5 lines with `+M more open findings not shown`, and limited records
+  with `+M more unconfirmed gaps not shown` (the ones `unconfirmed_gaps=`
+  counts) and `+M more limited findings not shown`. Each of these lines names where the
+  hidden records are (#21275): one `FILE:LINE` group per file, consecutive lines
+  joined as `LINE-LINE`, which `ripr explain FILE:LINE` reads. The list holds
+  about 400 characters; `; K further lines` counts the rest, which
+  `--format human-full` lists.
   Fields are whitespace-collapsed, the changed expression and oracle text are
   clipped to 80 characters, and a literal `|` inside a field is written `\|`.
   `missing=` is the first missing discriminator value, or `-`.
@@ -1644,7 +1650,7 @@ state (`top_gap`, `no_actionable_gap`, `preview_limited`, `static_limited`, or
 count, and pointers to `--format human-full` and `--format json`.
 When every finding is on removed code, the block also prints a
 `Removed code` list of up to three rows (file with `(old line N)` from
-`base_line`, or `(current line N)` when the finding has none, removed code,
+`base_line`, ``(old line N of `old/path`)`` in a renamed file, or `(current line N)` when the finding has none, removed code,
 probe kind and what the class says about the old line), then an
 `N more: rerun with --format human-full` row for the rest.
 Each listed hidden finding includes its probe kind and bounded explanatory
@@ -3413,12 +3419,23 @@ The evidence-first fields are additive in schema `0.2`:
   and stays the current-file position, because editor, SARIF and `--at`
   consumers need a line that exists in the candidate. `probe.file` is the
   candidate path; in a renamed file `base_line` counts lines in the base
-  revision at its old path, which the report does not carry. Example:
+  revision at its old path, which `base_file` (next) carries. Example:
   `"base_line": 15, "source_currentness": "base_deleted"`.
+- `base_file` is an additive optional per-finding string (#18014) that does
+  **not** bump `schema_version`. It is the old path of a renamed file, emitted
+  directly after `base_line` and only beside it, and only when the diff states
+  the rename (`rename from`/`rename to` lines that agree with the section
+  header). It is relative to the analysis root, spelled as the diff spells it
+  with no leading `./`, with the same escapes as `probe.file`. It is absent
+  for a file that kept its path, and for a
+  diff that carries different `---` and `+++` paths without stating a rename,
+  where `base_line` still counts in the old file but the path is not guessed.
+  Example: `"base_line": 15, "base_file": "src/old_name.rs"`.
   The detail surfaces print the same value: the `source:` line of
   `--format human-full`, LSP hover and the agent format's `stop=` reason end
-  with `(old line N)`, and the MCP gap document carries `base_line` beside
-  its `location` ([MCP brief](interop/mcp.md)).
+  with `(old line N)`, or ``(old line N of `old/path`)`` when the finding
+  carries `base_file`, and the MCP gap document carries `base_line` and
+  `base_file` beside its `location` ([MCP brief](interop/mcp.md)).
   For Rust diff findings the disposition is resolved from the diff evidence
   that seeded the probe. A Perl fact-packet finding is `candidate_current`
   only when its source is on disk under the root after resolving symlinks
@@ -3649,7 +3666,9 @@ The evidence-first fields are additive in schema `0.2`:
     Command forms (RIPR-SPEC-0085 PR 3):
     `<launch> jest --coverage=false <file>`, `<launch> vitest run <file>`, `<launch> vp test run <file>`, `bun test <file>`,
     `<launch> ava <file>`, `<launch> mocha <file>`, `node --test <file>`, `npm test -- <file>`,
-    `pnpm test -- <file>`, `yarn test <file>`. `<launch>` is the package
+    `pnpm test -- <file>`, `yarn test <file>`. The Jest and Vitest forms carry
+    `--config <path>` directly after `jest` or `vitest run` when `scripts.test`
+    names a config inside the package (#17346). `<launch>` is the package
     runner's local-binary launcher (`npx --no-install` for npm or an
     unresolved runner, `pnpm exec`, `yarn`, `bun run`), because devDependency
     binaries live in `node_modules/.bin`, which is not on `PATH`. No launcher
@@ -4542,7 +4561,11 @@ Added as an additive optional top-level array of path strings. Emitted only
 when at least one routed source or test file is untracked in the live
 repository, on both committed-history and working-tree reads: committed
 history reads every file as committed, and the working-tree diff covers
-tracked files only, so in both cases the named files were not analyzed.
+tracked files only, so in both cases the named files were not analyzed as
+changed code. On a working-tree read a test in a listed file is still read
+from disk and can be a finding's related test (compare the finding's related
+test paths with this list); the human and GitHub outputs name such a file
+apart (#20437).
 Absent (not emitted) when the list is empty. Does not bump `schema_version`.
 
 This is the machine-readable form of the human and GitHub untracked-files
@@ -5134,6 +5157,7 @@ fixtures/ts_static_limit and fixtures/typescript_mocked_module_limit).
 - `python_transitive_reach_unresolved` -- (RIPR-SPEC-0201, additive) A Python test constructs or calls into the owner's class, and a bounded same-class `self.` / `cls.` path may reach the changed method, but the preview adapter does not fully trace that path. Classification stays `no_static_path`; this is a named limitation, not a related-test or coverage claim. The same kind is attached, with classification `static_unknown`, to a changed top-level function whose chain of bare-name callers goes further than the caller walk follows (twelve calls deep, 64 callers) when no test relates to the function or to a followed caller (#18927).
   It is also attached, with `static_unknown`, to a changed method with no related test that another method of its module calls through an attribute of a typed receiver, since ripr does not follow a method's callers; the evidence names that method (#19633).
   It is also attached, with classification `no_static_path`, to a nested function its enclosing function never calls itself (a closure it returns or passes on as a callback) when a test reaches an enclosing function; the evidence names that function (#17437).
+  It is also attached, with `static_unknown`, when every related test reaches the changed function only through its callers (`helper_owner_call`); the evidence names up to three callers (#21313).
 
 - `rust_assertion_context_unresolved` -- (RIPR-SPEC-0240, additive) Every related `assert_eq!` ripr refused was refused for a limit of its own reading (an unparsed or unplaced file, an unidentified test, a feature `cfg`, a binding that only may rebind the macro). The `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
 - `rust_log_capture_unresolved` -- (#7133, additive) A changed `log::` record is checked by a related test that installs a capturing logger before calling the owner and asserts exactly on the captured store, against a string literal that carries the record's static template text. `tracing::` events and count or status assertions (`lines.len()`) keep their gap. ripr does not resolve the logger or the format template, so the `weakly_exposed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
@@ -6078,7 +6102,9 @@ version stays `1.1`) directly after `source_currentness`: the old-file line of
 a finding on removed code, with the value and the presence rule of the check
 finding's `base_line` (see `ripr check --json` above). It is absent for a
 `candidate_current` finding and whenever the producer did not name exactly
-one removed line. `probe.line` is unchanged and stays the current-file
+one removed line. `base_file` (#18014, additive, optional) follows it with the
+old path of a file the diff states as renamed, equal to the check finding's
+`base_file`. `probe.line` is unchanged and stays the current-file
 position. The agent gap packet is built from the gap decision ledger, which never
 projects a `base_deleted` or `moved_or_renamed` finding into an agent packet:
 the findings path forms no record for one
@@ -15709,6 +15735,16 @@ Field contract:
 - `schema_version` - currently `"0.1"`.
 - `status` - `advisory` for complete reports and `incomplete` when PR identity
   or all evidence sources are missing.
+- `inputs.*` - the input paths as supplied, whether or not they could be read.
+- `unavailable_inputs` - present only when a named input could not be read or
+  parsed; lists its `inputs` keys. Nothing in the record comes from those files,
+  and each has a `warnings` entry. In Markdown, the gate decision, baseline debt
+  delta, RIPR Zero status, gap decision ledger and agent receipt have a
+  `Receipts:` row, marked `(unavailable, not used; see Warnings)`. Coverage is
+  reported on the Coverage/grip frontier lines, history omits the History
+  section, and PR guidance and recommendation calibration appear only under
+  `Warnings:`. A history file whose non-blank lines all fail to parse is
+  unavailable; an empty one is a history with no records.
 - `movement.*` - copied or derived from existing gate, baseline delta, and RIPR
   Zero status artifacts. The ledger must not recompute analyzer semantics.
 - `movement.count_source` - `baseline_delta`, `ripr_zero_status`, or
@@ -15738,7 +15774,9 @@ Field contract:
   gap decision ledger maps that seam to, when exactly one id is mapped;
   otherwise it stays null.
 - `coverage_grip_frontier.status` - `available`, `not_available`, or
-  `unsupported`.
+  `unsupported`. `not_available` means no coverage input was named;
+  `unsupported` means the named one has no supported fields or could not be
+  read or parsed.
 - `coverage_grip_frontier.*` - keeps coverage movement separate from RIPR
   evidence movement. Coverage movement is execution evidence, not test
   adequacy.
@@ -17248,17 +17286,21 @@ Field contract:
   schema `0.1`. `first-pr --check` and `doctor` treat a missing or different
   value as `stale_evidence` and print the refresh command. A packet without
   this field is a pre-0.11 artifact, not a contract-invalid document.
-- `status` is `actionable`, `blocked`, or `no_action`. It is reviewer context
-  only, not gate authority.
+- `status` is `actionable`, `blocked`, `manual_review`, or `no_action`. It is
+  reviewer context only, not gate authority. `manual_review` means analysis and
+  artifact composition finished but a person must inspect a changed-line finding
+  before repair work; it is not missing or malformed evidence.
 - `posture` is always `advisory`.
 - `selected.state` is `top_gap` for a selected repairable gap,
   `missing_artifact`, `malformed_artifact`, `stale_artifact`, `wrong_root`
   (including selected-root preflight failures), `blocked_artifact`, or `timeout`
-  for blocked recovery states, and
+  for blocked recovery states, `manual_review` when composition finished but a
+  changed-line finding has no machine repair start, and
   `empty_diff` or `no_action` for no-action states.
 - `selected.output_state` is the canonical no-output/fail-closed state for
   machine consumers. It distinguishes `actionable_gap`, `clean`,
-  `no_actionable_gap`, `missing_artifacts`, `stale_evidence`, `wrong_root`,
+  `no_actionable_gap`, `manual_review_needed`, `missing_artifacts`,
+  `stale_evidence`, `wrong_root`,
   `language_disabled`, `adapter_unavailable`, `preview_disabled`,
   `preview_limited`, `malformed_artifact`, `timeout_partial`,
   `server_unavailable`, `unsupported_schema`, `unsafe_path`, and
@@ -21391,7 +21433,8 @@ GapRecords accept the local-only launcher forms (`npx --no-install`,
 `bun test`, `node --test`, `npm|pnpm test --` and `yarn test`). After the
 runner, a verify command may name only package-relative test paths and node
 ids: an option token (`--config`, `-p`), an absolute or home path (`/`, `C:`,
-`~`) or a `..` path is refused. Both expose
+`~`) or a `..` path is refused, apart from the options the TypeScript producer
+itself writes (RIPR-SPEC-0085). Both expose
 verify and receipt copy actions when those commands are safe, expose `Agent handoff: copy Python
 packet` to copy the same GapRecord-backed agent packet as `ripr agent packet
 --gap-ledger ... --gap-id ...`, expose `Copy Python repair instructions for an AI agent` to copy a
@@ -23593,9 +23636,10 @@ The source prefix is
 `<version>+unknown+src:<digest>` when no commit is recorded. If a dirty or
 commit-less build has no source digest, `process:<pid>:<nanos>` replaces
 `src:<digest>` so persisted entries are not reused across processes.
-Every form ends with
+Every form includes
 `+languages:rust=<bit>,typescript=<bit>,python=<bit>,perl=<bit>`, in that order,
-where each bit is exactly `0` or `1`. These are the analyzer's compiled Cargo
+where each bit is exactly `0` or `1`. An identity-preview build appends
+`+preview:go` after these bits. The four bits are the analyzer's compiled Cargo
 features; `cfg_features_hash` separately identifies the analyzed workspace's
 feature configuration. Different source or language-feature identities report
 `input_changed:analyzer_version` against each other's receipts, even when the

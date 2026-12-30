@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check` no longer reads a changed boundary as noticed when every test input gives the same answer before and after the change, in four more cases: the function takes a `char` (#21280), it takes several parameters and the boundary is a larger value (#21289), the inputs are the rows of a table (#21302), or it returns something other than a number or `bool`, such as a string or an `Option` (#21311). For `a > 0 && n > 50`, tests of `f(1, 90)` and `f(0, 50)` no longer count as a boundary test; adding `f(1, 50)` does.

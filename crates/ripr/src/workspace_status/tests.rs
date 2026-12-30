@@ -44,6 +44,44 @@ fn git_marker_probe(label: &str, setup: impl Fn(&Path)) -> Result<GitWorkTree, S
     Ok(probed)
 }
 
+/// The answer does not rest on how one Git version words its refusal.
+#[test]
+fn only_a_marker_that_leads_to_a_head_holds_a_repository() -> Result<(), String> {
+    let base = temporary_root("holds-repository");
+    let result = (|| -> std::io::Result<Vec<(&str, bool)>> {
+        let make = |name: &str| -> std::io::Result<PathBuf> {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir)?;
+            Ok(dir)
+        };
+        let plain = make("plain")?;
+        std::fs::create_dir_all(plain.join(".git"))?;
+        std::fs::write(plain.join(".git/HEAD"), "ref: refs/heads/main\n")?;
+        std::fs::create_dir_all(make("empty")?.join(".git"))?;
+        std::fs::write(make("linked")?.join(".git"), "gitdir: ../plain/.git\n")?;
+        std::fs::write(make("dangling")?.join(".git"), "gitdir: ../gone/.git\n")?;
+        std::fs::write(make("text")?.join(".git"), "not a gitfile\n")?;
+        make("none")?;
+        Ok(["plain", "empty", "linked", "dangling", "text", "none"]
+            .map(|name| (name, holds_repository(&base.join(name))))
+            .to_vec())
+    })();
+    let _ = std::fs::remove_dir_all(&base);
+    let found = result.map_err(|error| error.to_string())?;
+    assert_eq!(
+        found,
+        [
+            ("plain", true),
+            ("empty", false),
+            ("linked", true),
+            ("dangling", false),
+            ("text", false),
+            ("none", false),
+        ]
+    );
+    Ok(())
+}
+
 #[test]
 fn git_marker_probe_accepts_directory_and_valid_gitfile_only() -> Result<(), String> {
     let directory = git_marker_probe("git-dir", |root| {
