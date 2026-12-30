@@ -203,9 +203,10 @@ hold:
 - the root has at most one `vitest.config.*` (or, without one, one
   `vite.config.*`), and no `vitest.workspace` or `vitest.projects` file;
 - the member names no test runner in its dependencies or scripts, and has no
-  lockfile and no Vitest, Vite or Jest config of its own;
+  lockfile. It has no Jest config, and a Vitest or Vite config of its own only
+  when the root config names `projects`;
 - the test file imports `vitest`, or loads no runner module while the root
-  config sets `globals: true`.
+  config or the member's own sets `globals: true`.
 
 The command names one file, so a run whose config leaves it out finds no test
 files and exits 1. A root config ripr cannot read (`projects`, a spread, a

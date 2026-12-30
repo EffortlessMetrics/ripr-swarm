@@ -700,6 +700,35 @@ fn a_pnpm_member_uses_the_root_runner_under_a_root_config() -> Result<(), Box<dy
     Ok(())
 }
 
+const PROJECTS_CONFIG: &str = "export default { test: { projects: ['packages/*'] } };";
+
+/// A member of a root with `projects` keeps its own Vitest config (trpc,
+/// xstate).
+#[test]
+fn a_pnpm_project_with_its_own_vitest_config_uses_the_root_runner()
+-> Result<(), Box<dyn std::error::Error>> {
+    let globals = MEMBER_TEST.replace("import { test, expect } from 'vitest';\n", "");
+    for (label, test, config) in [
+        (
+            "shared config",
+            MEMBER_TEST,
+            "export { default } from '../../vitest.shared.ts';",
+        ),
+        (
+            "globals",
+            globals.as_str(),
+            "import { defineProject } from 'vitest/config';\nexport default defineProject({ test: { globals: true } });",
+        ),
+    ] {
+        let subject = pnpm_workspace(test, PROJECTS_CONFIG)?;
+        std::fs::write(subject.0.join("packages/a/vitest.config.ts"), config)?;
+        let output = subject.check_json()?;
+        assert!(output.contains(PNPM_COMMAND), "{label} {output}");
+        assert_eq!(subject.readiness()?["verify_command_count"], 1, "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_pnpm_root_that_may_not_run_the_file_names_no_command() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -740,6 +769,23 @@ fn a_pnpm_root_that_may_not_run_the_file_names_no_command() -> Result<(), Box<dy
         }),
         ("member config", MEMBER_TEST, SPREAD_CONFIG, |root| {
             std::fs::write(root.join("packages/a/vite.config.ts"), "export default {};")
+        }),
+        (
+            "project config that leaves the file out",
+            MEMBER_TEST,
+            PROJECTS_CONFIG,
+            |root| {
+                std::fs::write(
+                    root.join("packages/a/vitest.config.ts"),
+                    "export default { test: { exclude: ['test/**'] } };",
+                )
+            },
+        ),
+        ("project with Jest", MEMBER_TEST, PROJECTS_CONFIG, |root| {
+            std::fs::write(
+                root.join("packages/a/jest.config.js"),
+                "module.exports = {};",
+            )
         }),
         ("task runner", MEMBER_TEST, SPREAD_CONFIG, |root| {
             edit_root_manifest(root, r#""test":"vitest""#, r#""test":"turbo test""#)

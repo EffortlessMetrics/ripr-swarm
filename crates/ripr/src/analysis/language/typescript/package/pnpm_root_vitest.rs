@@ -77,6 +77,8 @@ pub(crate) struct PnpmRootVitest {
     selection: Option<Selection>,
     /// The config turns the Vitest globals on.
     globals: bool,
+    /// The config names `projects`, so a member's own config is read too.
+    projects: bool,
 }
 
 impl PnpmRootVitest {
@@ -100,16 +102,15 @@ impl PnpmRootVitest {
             return None;
         }
         let config = root_config(root)?;
-        let (selection, globals) = match &config {
+        let (selection, globals, projects) = match &config {
             Some((_, text)) if text.contains("passWithNoTests") => return None,
             Some((path, text)) => (
                 config_selection(path, text),
-                text.split_whitespace()
-                    .collect::<String>()
-                    .contains("globals:true"),
+                turns_globals_on(text),
+                text.contains("projects"),
             ),
             None if has_config_above(root) => return None,
-            None => (Some(Selection::default()), false),
+            None => (Some(Selection::default()), false, false),
         };
         let discovery = resolve_package_discovery(Path::new("package.json"), root);
         (discovery.framework_hint == Some(TsFramework::Vitest)
@@ -120,6 +121,7 @@ impl PnpmRootVitest {
             members,
             selection,
             globals,
+            projects,
         })
     }
 
@@ -135,7 +137,6 @@ impl PnpmRootVitest {
         let member = local.package_root.as_deref()?;
         if local.workspace_root.as_deref() != Some(Path::new("."))
             || local.own_manifest_framework.is_some()
-            || local.own_config_framework.is_some()
             || local.own_test_script_runs_file
             || !file.starts_with(member)
         {
@@ -167,13 +168,26 @@ impl PnpmRootVitest {
         if own_tests
             || manifest.contains_key("jest")
             || detect_runner_from_lockfile(&dir, &dir).is_some()
-            || has_config(&dir)
         {
             return None;
         }
+        let mut globals = self.globals;
+        if has_config(&dir) {
+            // Without `projects` the root run ignores the member's config.
+            let in_member = normalized_path(file.strip_prefix(member).ok()?);
+            let (config, text) = root_config(&dir)?.filter(|_| self.projects)?;
+            if has_jest_config(&dir)
+                || text.contains("passWithNoTests")
+                || config_selection(&config, &text)
+                    .is_some_and(|selection| !selects(&selection, &in_member))
+            {
+                return None;
+            }
+            globals |= turns_globals_on(&text);
+        }
         match imports() {
             TestRunnerImport::Vitest => Some(&self.discovery),
-            TestRunnerImport::None if self.globals => Some(&self.discovery),
+            TestRunnerImport::None if globals => Some(&self.discovery),
             _ => None,
         }
     }
@@ -215,7 +229,24 @@ fn selects_another_config(script: &serde_json::Value) -> bool {
     })
 }
 
-/// The one config Vitest reads at the root, with its text. `Some(None)` when
+fn turns_globals_on(config: &str) -> bool {
+    config
+        .split_whitespace()
+        .collect::<String>()
+        .contains("globals:true")
+}
+
+fn has_jest_config(dir: &Path) -> bool {
+    ["js", "ts", "mjs", "cjs", "mts", "cts", "json"]
+        .iter()
+        .any(|extension| {
+            dir.join(format!("jest.config.{extension}"))
+                .try_exists()
+                .unwrap_or(true)
+        })
+}
+
+/// The one config Vitest reads in a directory, with its text. `Some(None)` when
 /// there is none; `None` when several compete or one cannot be read.
 fn root_config(root: &Path) -> Option<Option<(PathBuf, String)>> {
     let present = |stem: &str| -> Vec<PathBuf> {
