@@ -642,8 +642,9 @@ same rule when `list` is a standard collection the function itself made
 comparison. For these calls, and for a local that is nothing but a capacity, no
 test is run. They keep the credit when the function's file or a related test's
 file reads `capacity()`, or declares a type under a collection's name or
-imports one from another crate or module. On any other
-receiver, where `reserve` may book a seat, Part C stands.
+imports one from another crate or module. They also keep it when any file reads
+`capacity()` and a test may run the function through a caller in another file.
+On any other receiver, where `reserve` may book a seat, Part C stands.
 
 A local that also reaches the returned value (`S { a: max }`) keeps the Part C
 reading. The same `let` on one line reads `infection_unknown` (#3294).
@@ -660,7 +661,8 @@ of `BytesMut`, `IndexMap`, `IndexSet` and `SmallVec`, when the function's two
 versions differ in nothing else. The old and the new argument are sums and
 products of names, numbers and methods such as `len` and `max`: `n - 1` panics
 for zero, which a test can notice. Credit stays when the function's file or a
-related test's file reads `capacity()`, or declares a type under one of these
+related test's file reads `capacity()`, or another file does while a test there
+may run the function through a caller, or one of them declares a type under one of these
 names or imports one from elsewhere (`use ring::Vec;`). It also stays when one
 of them imports every name of another module (`use ring::*;`) and some file of
 the workspace declares such a type.
