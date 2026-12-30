@@ -2190,7 +2190,11 @@ Candidates come from the first non-empty tier:
    chains through further importers within the same total. Rendering an
    imported component (`<Svg />`) is such a call (2026-12-25, #20984), also
    inside `memo(...)` or `forwardRef(...)`, unless the function binds that name
-   anywhere; other mentions of the component do not remove it. A test in another
+   anywhere; other mentions of the component do not remove it. `memo` and
+   `forwardRef` count when imported from React or read off its module object
+   (`React.memo(...)`), also as the default export itself. A class component
+   renders what its `render` method, or a member `render` uses through `this`,
+   renders (2026-12-30). A test in another
    workspace package can reach the owner through that resolved caller when its
    own import and call identify the caller. Sharing a package, filename or
    function name alone supplies no such edge (#12955). A test that mocks
@@ -2317,7 +2321,10 @@ Candidates come from the first non-empty tier:
    bind that name itself (`memo(Greeting)`, `connect(...)(Greeting)`, a
    subclass, a component that renders it), directly or through the module's
    other declarations, is a closure entry as well, and so is such an export
-   of a module that imports the class, within the closure bound. None of
+   of a module that imports the class, within the closure bound. That import
+   is matched by declaration, so `export { Greeting as Hello }` counts. A test
+   that replaces the changed method (`spyOn(Greeting.prototype, 'render')`
+   with an implementation) does not reach it. None of
    these is ever `exposed`. A wrapper declared in the test file is not
    followed. A method is never matched to an import of its own bare name, so
    a `render` imported from a testing library names no missing path alias.
@@ -2456,7 +2463,8 @@ Candidates come from the first non-empty tier:
    re-export index, unless the test mocks a module on the chain. A plain
    constant used through a barrel keeps `no_static_path` and the advice to
    assert it.
-   A `defineComponent({...})` owner is never advised to add an owner call or
+   A `defineComponent({...})` owner, also under another local name or as
+   `Vue.defineComponent({...})`, is never advised to add an owner call or
    an assertion on the constant; the advice is to mount the component.
 
    A named exported class can also be the terminal importer (#18519). Calling
