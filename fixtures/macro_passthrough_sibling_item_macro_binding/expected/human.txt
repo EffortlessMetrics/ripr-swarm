@@ -1,7 +1,6 @@
 ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/macro_passthrough_sibling_item_macro_binding/input
-config: <cwd>/ripr.toml
 
 Summary: 2 changed behaviors checked on 1 candidate line: 2 no test path
 
@@ -33,7 +32,6 @@ Start here:
   Changed behavior: input >= 10
   Missing check: No detected boundary input for the changed predicate
   Evidence: reach no · infection unknown · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: No static test path found for the changed owner
     - infection unknown: No tests were found, so activation/infection cannot be estimated
     - 4 more detail line(s) in --format human-full
