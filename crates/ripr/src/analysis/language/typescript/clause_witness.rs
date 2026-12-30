@@ -1087,7 +1087,7 @@ fn name_written(source: &str, name: &str, signature_first: bool) -> bool {
             || starts_with_word(after, "in")
             || head.ends_with("++")
             || head.ends_with("--")
-            || head.ends_with("...")
+            || rest_element_is_bound(head, after)
             || ["const", "let", "var", "function"]
                 .iter()
                 .any(|keyword| ends_with_word(head, keyword))
@@ -1171,6 +1171,30 @@ fn pattern_is_bound(head: &str, after: &str) -> bool {
                     || starts_with_word(rest, "in")
             })
     })
+}
+
+/// Whether a name after `...` is a rest element or a rest parameter, which
+/// binds it, and not a spread, which only reads it. `[a, ...name] = xs`,
+/// `(...name) => ..`, `(...name: T[])` and `({ a, ...name }) {` bind;
+/// `[...name]`, `call(...name)` and `for (const c of [...name]) {` read.
+fn rest_element_is_bound(head: &str, after: &str) -> bool {
+    let Some(head) = head.strip_suffix("...") else {
+        return false;
+    };
+    let head = head.trim_end();
+    if head
+        .strip_suffix('[')
+        .is_some_and(|before| ends_with_word(before.trim_end(), "of"))
+    {
+        return false;
+    }
+    let past_pattern = after.trim_start_matches([']', '}']).trim_start();
+    after.starts_with(':')
+        || pattern_is_bound(head, after)
+        || past_pattern.strip_prefix(')').is_some_and(|rest| {
+            let rest = rest.trim_start();
+            rest.starts_with(['{', ':']) || rest.starts_with("=>")
+        })
 }
 
 /// Whether `text` closes a bracket it did not open: the `]`, `}` or `)` of
