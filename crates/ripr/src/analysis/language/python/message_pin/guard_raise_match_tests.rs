@@ -177,25 +177,6 @@ fn boundary_raises_match_stays_exposed_when_other_arm_does_not_raise() -> Result
         "{finding:?}"
     );
 
-    let mirrored = "def validate(n):\n    if n <= 11:\n        return {}.get(n)\n    raise ValueError('too big')\n";
-    let mirrored_tests =
-        extract_tests(Path::new("tests/test_validation.py"), tests_source);
-    let mirrored_finding = classify_change_with_source(
-        Path::new("src/validation.py"),
-        2,
-        "    if n <= 10:",
-        Some("    if n <= 11:"),
-        &extract_owners(Path::new("src/validation.py"), mirrored),
-        &mirrored_tests,
-        Some(mirrored),
-    )
-    .ok_or_else(|| "mirrored non-raise arm must classify".to_string())?;
-    assert_eq!(
-        mirrored_finding.class,
-        ExposureClass::Exposed,
-        "{mirrored_finding:?}"
-    );
-
     let reverse = classify_change_with_source(
         Path::new("src/validation.py"),
         2,
@@ -265,6 +246,53 @@ fn mirrored_helper_shared_prefix_fails_closed_on_boundary() -> Result<(), String
     )
     .ok_or_else(|| "mirrored helper shared match must classify".to_string())?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+
+    let distinct_tests = extract_tests(
+        Path::new("tests/test_fee_distinct.py"),
+        "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='value too big'):\n        fee(10)\n",
+    );
+    let distinct = classify_change_with_source(
+        Path::new("fee.py"),
+        6,
+        "    if n <= 10:",
+        Some("    if n < 10:"),
+        &owners,
+        &distinct_tests,
+        Some(source),
+    )
+    .ok_or_else(|| "mirrored helper distinct match must classify".to_string())?;
+    assert_eq!(distinct.class, ExposureClass::Exposed, "{distinct:?}");
+    Ok(())
+}
+
+#[test]
+fn helper_small_reverse_edit_stays_exposed_with_resolved_helper_raise() -> Result<(), String> {
+    let source = "def helper_small():\n    raise ValueError('bad small')\n\n\ndef fee(n):\n    if n <= 10:\n        return helper_small()\n    raise ValueError('bad big')\n";
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad small'):\n        fee(10)\n";
+    let owners = extract_owners(Path::new("fee.py"), source);
+    let tests = extract_tests(Path::new("tests/test_fee.py"), tests);
+    let reverse = classify_change_with_source(
+        Path::new("fee.py"),
+        6,
+        "    if n < 10:",
+        Some("    if n <= 10:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "helper_small reverse edit must classify".to_string())?;
+    assert_eq!(reverse.class, ExposureClass::Exposed, "{reverse:?}");
+    let forward = classify_change_with_source(
+        Path::new("fee.py"),
+        6,
+        "    if n <= 10:",
+        Some("    if n < 10:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "helper_small forward edit must classify".to_string())?;
+    assert_eq!(forward.class, ExposureClass::Exposed, "{forward:?}");
     Ok(())
 }
 

@@ -449,21 +449,30 @@ fn read_guard_arm_messages(owner: &PythonOwner, source: &str, line: usize) -> Op
             if let Stmt::If(guard) = stmt
                 && line_for_range_start(&text, guard.range) == line
             {
-                let body_raise = arm_terminal_raise(&guard.body);
                 let false_block = if !guard.orelse.is_empty() {
                     guard.orelse.as_slice()
                 } else {
                     block.get(index + 1..)?
                 };
-                let other_raise = arm_terminal_raise(false_block);
-                let (exception, true_message, false_message) = match (&body_raise, &other_raise) {
-                    (Some((exc1, msg1)), Some((exc2, msg2))) if exc1 == exc2 => {
-                        (exc1.clone(), Some(msg1.clone()), Some(msg2.clone()))
-                    }
-                    (Some((exc, msg)), None) => (exc.clone(), Some(msg.clone()), None),
-                    (None, Some((exc, msg))) => (exc.clone(), None, Some(msg.clone())),
-                    _ => return None,
-                };
+                let body_effective = effective_arm_raise(
+                    &guard.body,
+                    &module.body,
+                    arm_terminal_raise(&guard.body),
+                );
+                let other_effective = effective_arm_raise(
+                    false_block,
+                    &module.body,
+                    arm_terminal_raise(false_block),
+                );
+                let (exception, true_message, false_message) =
+                    match (&body_effective, &other_effective) {
+                        (Some((exc1, msg1)), Some((exc2, msg2))) if exc1 == exc2 => {
+                            (exc1.clone(), Some(msg1.clone()), Some(msg2.clone()))
+                        }
+                        (Some((exc, msg)), None) => (exc.clone(), Some(msg.clone()), None),
+                        (None, Some((exc, msg))) => (exc.clone(), None, Some(msg.clone())),
+                        _ => return None,
+                    };
                 let (
                     body_non_raise_literal_return,
                     body_non_raise_unresolved_helper_return,
@@ -545,6 +554,44 @@ fn block_is_literal_return(block: &[Stmt]) -> bool {
     }
 }
 
+fn effective_arm_raise(
+    block: &[Stmt],
+    module_body: &[Stmt],
+    inline_raise: Option<(String, String)>,
+) -> Option<(String, String)> {
+    inline_raise.or_else(|| block_resolved_helper_raise(block, module_body))
+}
+
+fn block_resolved_helper_raise(block: &[Stmt], module_body: &[Stmt]) -> Option<(String, String)> {
+    let [
+        Stmt::Return(ast::StmtReturn {
+            value: Some(expression),
+            ..
+        }),
+    ] = block
+    else {
+        return None;
+    };
+    let Expr::Call(call) = expression.as_ref() else {
+        return None;
+    };
+    module_helper_terminal_raise(module_body, call)
+}
+
+fn module_helper_terminal_raise(
+    module_body: &[Stmt],
+    call: &ast::ExprCall,
+) -> Option<(String, String)> {
+    let Expr::Name(ast::ExprName { id, .. }) = call.func.as_ref() else {
+        return None;
+    };
+    let helper = module_body.iter().find_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) if function.name.as_str() == id.as_str() => Some(function),
+        _ => None,
+    })?;
+    arm_terminal_raise(&helper.body)
+}
+
 fn block_is_unresolved_module_helper_return(block: &[Stmt], module_body: &[Stmt]) -> bool {
     let [
         Stmt::Return(ast::StmtReturn {
@@ -566,7 +613,7 @@ fn block_is_unresolved_module_helper_return(block: &[Stmt], module_body: &[Stmt]
             stmt,
             Stmt::FunctionDef(function) if function.name.as_str() == id.as_str()
         )
-    })
+    }) && module_helper_terminal_raise(module_body, call).is_none()
 }
 
 fn expr_is_static_literal(expr: &Expr) -> bool {
