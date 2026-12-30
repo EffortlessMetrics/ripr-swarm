@@ -737,8 +737,7 @@ fn collect_receiver_calls(
             Stmt::Try(stmt) => collect_calls_in_try(
                 &stmt.body,
                 &stmt.handlers,
-                &stmt.orelse,
-                &stmt.finalbody,
+                [&stmt.orelse, &stmt.finalbody],
                 receiver,
                 slots,
                 aliases,
@@ -747,8 +746,7 @@ fn collect_receiver_calls(
             Stmt::TryStar(stmt) => collect_calls_in_try(
                 &stmt.body,
                 &stmt.handlers,
-                &stmt.orelse,
-                &stmt.finalbody,
+                [&stmt.orelse, &stmt.finalbody],
                 receiver,
                 slots,
                 aliases,
@@ -810,8 +808,7 @@ fn collect_calls_in_branches(
 fn collect_calls_in_try(
     body: &[Stmt],
     handlers: &[ast::ExceptHandler],
-    orelse: &[Stmt],
-    finalbody: &[Stmt],
+    tails: [&[Stmt]; 2],
     receiver: &str,
     slots: &[NameSlot],
     aliases: &[Alias],
@@ -822,8 +819,9 @@ fn collect_calls_in_try(
         let ast::ExceptHandler::ExceptHandler(handler) = handler;
         collect_receiver_calls(&handler.body, receiver, slots, aliases, callees);
     }
-    collect_receiver_calls(orelse, receiver, slots, aliases, callees);
-    collect_receiver_calls(finalbody, receiver, slots, aliases, callees);
+    for tail in tails {
+        collect_receiver_calls(tail, receiver, slots, aliases, callees);
+    }
 }
 
 fn collect_calls_from_expr(
