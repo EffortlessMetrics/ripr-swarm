@@ -149,7 +149,7 @@ fn type_annotation_then_body(annotated: &str) -> Option<usize> {
     let bytes = annotated.as_bytes();
     let mut angle = 0usize;
     let mut round = 0usize;
-    let mut curly = 0usize;
+    let mut brace_depth = 0usize;
     let mut square = 0usize;
     let mut quote: Option<char> = None;
     let mut escaped = false;
@@ -204,16 +204,16 @@ fn type_annotation_then_body(annotated: &str) -> Option<usize> {
                 if angle == 0
                     && round == 0
                     && square == 0
-                    && curly == 0
+                    && brace_depth == 0
                     && one_line_method_body_starts_here(annotated.get(idx..)?)
                 {
                     return Some(idx);
                 }
-                curly += 1;
+                brace_depth += 1;
                 idx += 1;
             }
             '}' => {
-                curly = curly.checked_sub(1)?;
+                brace_depth = brace_depth.checked_sub(1)?;
                 idx += 1;
             }
             _ => idx += ch.len_utf8(),
