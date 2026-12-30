@@ -153,10 +153,22 @@ fn dereferenced_reference_binding_is_not_credited() -> Result<(), String> {
 
 #[test]
 fn table_row_name_rebound_in_the_loop_body_is_not_credited() -> Result<(), String> {
-    assert_unresolved(
-        "        for (q, e) in [(10, true), (12, true)] {\n            let q = 11;\n            assert_eq!(over(q), e);\n        }\n",
-        "q",
-    )
+    // #21148: the rebound `let q = 11` is read, and `over(11)` is the same on
+    // both versions, so the test cannot notice the change. It is never
+    // `exposed`.
+    let test_body = "        for (q, e) in [(10, true), (12, true)] {\n            let q = 11;\n            assert_eq!(over(q), e);\n        }\n";
+    let (class, infect) = boundary_reading(test_body)?;
+    if class != "weakly_exposed" {
+        return Err(format!(
+            "a rebound `q` read as 11 must read weakly_exposed: class={class} infect={infect}\n{test_body}"
+        ));
+    }
+    if !infect.contains("evaluate to the same value") {
+        return Err(format!(
+            "the summary must say both versions agree at the read input: {infect}"
+        ));
+    }
+    Ok(())
 }
 
 #[test]
