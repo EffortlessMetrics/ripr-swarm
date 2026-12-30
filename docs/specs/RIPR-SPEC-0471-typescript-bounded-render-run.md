@@ -117,10 +117,12 @@ mocks of a runner setup file are read.
 An object or array of a module or a suite exists before the test starts, so
 code that runs earlier may have changed it: another test, a hook, a table, a
 first value such as `const rows = [patch()]`. The run reads such an object as
-written only when no file it read writes to an object it did not just make, the
-name is not given to code of a package, and the test file takes only components
-from the file that holds it. When that file exports the object, the project
-files the test imports are read for writes too. Otherwise the run stops.
+written only when no file that may be handed it writes to an object it did not
+just make. Starting from the test file and the component's file, those are the
+files behind every import, up to an import that is only the tag of an element
+that names no value, such as `<Check size="2" />`. When a file exports the
+object, the files behind such tags count too. A package outside a short list of
+libraries that leave their arguments alone may write. Otherwise the run stops.
 Strings, numbers and booleans in a `const` stay known. A page rendered before
 the tests, in a module, a suite body or `beforeAll`, stops the run too.
 

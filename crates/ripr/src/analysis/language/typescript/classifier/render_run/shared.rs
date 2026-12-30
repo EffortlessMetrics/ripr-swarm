@@ -142,7 +142,6 @@ impl Sharing {
             }
         }
         let mut seen = Writes {
-            program,
             names,
             in_test_file,
             sharing: Self::default(),
@@ -463,14 +462,13 @@ pub(super) fn bound(pattern: &BindingPattern<'_>, names: &mut Vec<String>) {
     }
 }
 
-struct Writes<'p, 'a> {
-    program: &'p Program<'a>,
+struct Writes {
     names: Names,
     in_test_file: bool,
     sharing: Sharing,
 }
 
-impl Writes<'_, '_> {
+impl Writes {
     /// A write to a member of `object`.
     fn write(&mut self, object: &Expression<'_>) {
         let fresh = match unwrapped(object) {
@@ -581,7 +579,7 @@ impl Writes<'_, '_> {
     }
 }
 
-impl<'a> Visit<'a> for Writes<'_, '_> {
+impl<'a> Visit<'a> for Writes {
     fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
         self.write_to(&it.left);
         // `window.rows = rows` lets any code reach it.

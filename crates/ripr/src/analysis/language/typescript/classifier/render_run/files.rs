@@ -211,17 +211,6 @@ impl<'a> Machine<'a> {
         Ok(result)
     }
 
-    /// The project file that file `index` imports as `from`, read if need be.
-    pub(super) fn file_behind(&mut self, index: usize, from: &str) -> Run<Option<usize>> {
-        if self.mock_of(index, from)?.is_some() {
-            return Ok(None);
-        }
-        Ok(match self.target(index, from)? {
-            Target::Module(found) => Some(found),
-            Target::Package => None,
-        })
-    }
-
     /// Whether file `index` imports a mock or a project file as `from`. The file
     /// is one of the run's from here on.
     pub(super) fn is_seen(&mut self, index: usize, from: &str) -> Run<bool> {
