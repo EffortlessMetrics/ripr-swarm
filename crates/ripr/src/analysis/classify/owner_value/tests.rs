@@ -628,20 +628,21 @@ fn literal_guard_input_ignores_single_line_if_before_tail_return() {
 }
 
 #[test]
-fn tail_if_arm_exact_pin_is_not_withheld() {
+fn tail_if_arm_exact_pin_is_not_withheld() -> Result<(), String> {
     use super::ClosedChange;
     let after = "pub fn check(count: u32) -> Result<u32, OrderError> {\n    if count > 3 {\n        Err(OrderError::TooMany(2))\n    } else {\n        Ok(count)\n    }\n}";
     let change = ClosedChange::read(after, "check", 2, "        Err(OrderError::TooMany(1))")
-        .expect("reads");
+        .ok_or("the changed owner is not read")?;
     assert!(!change.err_pin_misses_changed_exit(
         "check",
         "check(4)",
         "Err(OrderError::TooMany(2))",
     ));
+    Ok(())
 }
 
 #[test]
-fn else_if_final_arm_exact_pin_is_not_withheld() {
+fn else_if_final_arm_exact_pin_is_not_withheld() -> Result<(), String> {
     use super::ClosedChange;
     use super::exact_err_pin_skips_changed_return;
     let after = "pub fn check(count: u32) -> Result<u32, OrderError> {\n    if count > 9 {\n        Ok(9)\n    } else if count > 3 {\n        Ok(count)\n    } else {\n        Err(OrderError::TooFew(2))\n    }\n}";
@@ -655,11 +656,12 @@ fn else_if_final_arm_exact_pin_is_not_withheld() {
         Some("count"),
         None,
     ));
-    let change =
-        ClosedChange::read(after, "check", 6, "        Err(OrderError::TooFew(1))").expect("reads");
+    let change = ClosedChange::read(after, "check", 6, "        Err(OrderError::TooFew(1))")
+        .ok_or("the changed owner is not read")?;
     assert!(
         !change.err_pin_misses_changed_exit("check", "check(1)", "Err(OrderError::TooFew(2))",)
     );
+    Ok(())
 }
 
 #[test]
