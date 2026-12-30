@@ -35,26 +35,25 @@ const NUXT_MODULES: &[&str] = &["#app", "#imports", "#components", "#build", "vu
 /// Most directory entries read while looking for component files.
 const MAX_ENTRIES: usize = 200_000;
 
-/// Module keys for files whose stem ends with `.spec` and share a basename.
-fn module_keys_for_workspace_files(files: &[PathBuf]) -> HashMap<PathBuf, String> {
+/// Stable module keys; colliding basenames (for example `help.ts` and `help.js`) become
+/// distinct `base::ext` keys so every file keeps its text.
+pub(super) fn module_keys_for_workspace_files(files: &[PathBuf]) -> HashMap<PathBuf, String> {
     let mut by_base: HashMap<String, usize> = HashMap::new();
     for file in files {
         *by_base.entry(normalized_module_path(file)).or_insert(0) += 1;
     }
-    files
-        .iter()
+    let mut sorted: Vec<&PathBuf> = files.iter().collect();
+    sorted.sort();
+    sorted
+        .into_iter()
         .map(|file| {
             let base = normalized_module_path(file);
             let key = if by_base.get(&base).copied().unwrap_or(0) > 1 {
-                file.extension()
+                let ext = file
+                    .extension()
                     .and_then(|ext| ext.to_str())
-                    .filter(|_| {
-                        file.file_stem()
-                            .and_then(|stem| stem.to_str())
-                            .is_some_and(|stem| stem.contains(".spec"))
-                    })
-                    .map(|ext| format!("{base}::{ext}"))
-                    .unwrap_or(base)
+                    .unwrap_or("noext");
+                format!("{base}::{ext}")
             } else {
                 base
             };
@@ -371,6 +370,7 @@ impl<'a> Project<'a> {
                 root: inputs.workspace_root,
                 members,
                 texts: std::cell::RefCell::new(HashMap::new()),
+                auto_import_aliases: std::cell::RefCell::new(HashMap::new()),
             },
             names: std::cell::OnceCell::new(),
         })
@@ -420,13 +420,8 @@ impl<'a> Project<'a> {
             .keys()
             .map(String::as_str)
             .filter(|module| {
-                [module, bare_module(module)].iter().any(|module| {
-                    ends.iter().any(|end| {
-                        module
-                            .strip_suffix(end.as_str())
-                            .is_some_and(|head| head.is_empty() || head.ends_with('/'))
-                    })
-                })
+                ends.iter()
+                    .any(|end| module_matches_import_end(module, end))
             })
             .collect()
     }
@@ -515,7 +510,8 @@ impl<'a> Project<'a> {
                         super::super::read_source_text(&root.join(&package)).map(Cow::Owned)
                     });
                 if let Some(text) = text {
-                    aliases.extend(parse_auto_import_aliases(&text));
+                    let cache_key = PathBuf::from(&key);
+                    aliases.extend(self.manifests.cached_auto_import_aliases(&cache_key, &text));
                 }
             }
         }
@@ -776,7 +772,10 @@ struct Manifests<'a> {
     /// The names of the workspace's own packages.
     members: HashSet<String>,
     texts: std::cell::RefCell<HashMap<PathBuf, String>>,
+    auto_import_aliases: std::cell::RefCell<HashMap<PathBuf, NamedModules>>,
 }
+
+const MAX_SETUP_BINDING_ARRAY_BYTES: usize = 4096;
 
 impl Manifests<'_> {
     /// Whether `test` holds for the text of `name` in a folder above `file`.
@@ -885,23 +884,35 @@ impl Manifests<'_> {
     fn config_auto_import_modules(&self, file: &Path) -> Option<NamedModules> {
         let mut out = NamedModules::new();
         for config in CONFIGS.split(' ') {
-            if let Some(text) = self.text_above(file, config) {
-                out.extend(parse_auto_import_aliases(&text));
+            if let Some((cache_path, text)) = self.config_text_above(file, config) {
+                out.extend(self.cached_auto_import_aliases(&cache_path, &text));
             }
         }
         Some(out)
     }
 
-    fn text_above(&self, file: &Path, name: &str) -> Option<String> {
+    fn cached_auto_import_aliases(&self, cache_key: &Path, text: &str) -> NamedModules {
+        let mut cache = self.auto_import_aliases.borrow_mut();
+        cache
+            .entry(cache_key.to_path_buf())
+            .or_insert_with(|| parse_auto_import_aliases(text))
+            .clone()
+    }
+
+    fn config_text_above(&self, file: &Path, name: &str) -> Option<(PathBuf, String)> {
         let root = self.root?;
         file.ancestors().skip(1).find_map(|folder| {
             let path = folder.join(name);
             let mut texts = self.texts.borrow_mut();
-            let text = texts.entry(path).or_insert_with_key(|path| {
+            let text = texts.entry(path.clone()).or_insert_with_key(|path| {
                 super::super::read_source_text(&root.join(path)).unwrap_or_default()
             });
-            (!text.is_empty()).then(|| text.clone())
+            (!text.is_empty()).then(|| (path, text.clone()))
         })
+    }
+
+    fn text_above(&self, file: &Path, name: &str) -> Option<String> {
+        self.config_text_above(file, name).map(|(_, text)| text)
     }
 
     fn workspace_preset_packages(&self, file: &Path, root: &Path) -> Vec<PathBuf> {
@@ -983,7 +994,11 @@ fn setup_files_from_bindings(file: &Path, source: &str) -> Vec<String> {
             continue;
         };
         let array_start = line_start + trim_left + bracket_in_line;
-        let array_text = collect_bracket_literal(source, array_start);
+        let array_text = if let Some(close) = raw_line[bracket_in_line..].find(']') {
+            raw_line[bracket_in_line..bracket_in_line + close + 1].to_string()
+        } else {
+            collect_bracket_literal(source, array_start, MAX_SETUP_BINDING_ARRAY_BYTES)
+        };
         let literals = array_text
             .split(['"', '\'', '`'])
             .skip(1)
@@ -1178,13 +1193,18 @@ fn auto_import_tuple_local(pair: &str) -> Option<String> {
     }
 }
 
-fn collect_bracket_literal(source: &str, open_at: usize) -> String {
+fn collect_bracket_literal(source: &str, open_at: usize, max_bytes: usize) -> String {
     if !source.as_bytes().get(open_at).is_some_and(|&b| b == b'[') {
         return String::new();
     }
     let mut depth = 0usize;
     let mut out = String::new();
+    let mut scanned = 0usize;
     for (offset, ch) in source[open_at..].char_indices() {
+        scanned += ch.len_utf8();
+        if scanned > max_bytes {
+            break;
+        }
         if ch == '[' {
             depth += 1;
         } else if ch == ']' {
@@ -1197,6 +1217,16 @@ fn collect_bracket_literal(source: &str, open_at: usize) -> String {
         }
     }
     out
+}
+
+fn module_matches_import_end(module: &str, end: &str) -> bool {
+    [module, bare_module(module)].iter().any(|module| {
+        module
+            .strip_suffix(end)
+            .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+    }) || module
+        .strip_prefix(end)
+        .is_some_and(|tail| tail.starts_with("::"))
 }
 
 fn auto_import_module_path(from: &str) -> String {
