@@ -632,9 +632,17 @@ impl HandedFile {
             found.extend(after.strip_prefix(':').and_then(first_word));
             return;
         }
-        if ["function", "class", "const", "let", "var", "typeof"]
-            .iter()
-            .any(|keyword| before.ends_with(keyword))
+        if [
+            "function",
+            "class",
+            "const",
+            "let",
+            "var",
+            "typeof",
+            "namespace",
+        ]
+        .iter()
+        .any(|keyword| before.ends_with(keyword))
         {
             // `export default async function f() {`
             let head = before
