@@ -157,6 +157,7 @@ pub(super) fn outbound_component_uses(
                 .map(|(name, default)| component_entry(&name, default, true))
                 .collect();
             (!entries.is_empty()).then(|| OutboundImportCall {
+                value_read: false,
                 receiver: Some(TypeScriptImportReceiver::Component),
                 import: import.clone(),
                 entries,
