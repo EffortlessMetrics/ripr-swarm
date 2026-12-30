@@ -123,6 +123,26 @@ fn boundary_wording_needs_the_weak_oracle_on_the_boundary_test() -> Result<(), S
                 ));
             }
         }
+        if name == "same_test_beside_same_line_test_in_another_file" {
+            // The subject: two listed tests on the same line of different files.
+            let rows = &finding.related_tests;
+            let same_line_other_file = matches!(
+                rows.as_slice(),
+                [a, b] if a.line == b.line && a.file != b.file
+            );
+            if !same_line_other_file {
+                wrong.push(format!(
+                    "{name}: rows are not two same-line tests: {rows:?}"
+                ));
+            }
+        }
+        if name == "boundary_test_is_last_listed_row" {
+            let rows = &finding.related_tests;
+            let last = rows.last().map(|test| test.name.as_str());
+            if rows.len() != 8 || last != Some("z_weak_on_boundary") {
+                wrong.push(format!("{name}: {} rows, last {last:?}", rows.len()));
+            }
+        }
         let step = finding.recommended_next_step.as_deref().unwrap_or_default();
         if finding.class.as_str() != "weakly_exposed"
             || step.starts_with(CLAIM) != expected
