@@ -207,6 +207,8 @@ fn an_unread_entry_in_front_leaves_the_request_unlinked() -> Result<(), String> 
         // Behind the route, or under another path.
         ROOT.replace(")]", "), path(\"\", include(\"allauth.urls\"))]"),
         ROOT.replace("[path", "[path(\"admin/\", admin.site.urls), path"),
+        // A view that is not read answers its own route only.
+        ROOT.replace("[path", "[path(\"\", outside.index), path"),
         format!("{ROOT}if DEBUG:\n    urlpatterns += [path(\"\", debug)]\n"),
         // A prefix a deployment may set.
         ROOT.replace("\"shop/\"", "f\"{prefix}shop/\"").replace(

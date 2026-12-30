@@ -279,6 +279,10 @@ impl Reader<'_> {
                     bound = true;
                 }
                 Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
+                // `urlpatterns = [path("shop/", include(shop_urls))]` reads
+                // the list.
+                Stmt::Assign(assign)
+                    if assign.targets.iter().all(|to| matches!(to, Expr::Name(_))) => {}
                 other if mentions_name(other, name) => {
                     if only_appends(std::slice::from_ref(other), name) {
                         self.unread(place.prefix.clone(), true);
@@ -393,10 +397,11 @@ impl Reader<'_> {
             return;
         }
         let read_view = self.view(file, module, view, 0);
-        // `admin.site.urls` answers a whole subtree.
-        let subtree = read_view.is_none() && !matches!(view, Expr::Call(_) | Expr::Name(_));
+        // `admin.site.urls` answers a whole subtree; a view that was not read
+        // answers its own route.
+        let subtree = matches!(view, Expr::Attribute(urls) if urls.attr.as_str() == "urls");
         self.push(Entry {
-            subtree: subtree && prefix.is_some(),
+            subtree: subtree && read_view.is_none(),
             route: prefix,
             name: name.map(|name| format!("{}{name}", place.namespace)),
             view: read_view,
