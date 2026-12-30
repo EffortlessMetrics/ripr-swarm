@@ -513,6 +513,8 @@ pub(in crate::analysis) fn recommended_next_step_with_boundary(
                 // the changed error path plus an assertion pinning this exact
                 // variant (RIPR-SPEC-0106).
                 "Add a test input that reaches the changed error path and assert the exact error variant it returns."
+            } else if let Some(success) = super::owner_pin::unit_success::UnitSuccess::read(probe) {
+                success.next_step()
             } else if matches!(probe.family, ProbeFamily::SideEffect)
                 && collection_contents_check_side_effect
             {

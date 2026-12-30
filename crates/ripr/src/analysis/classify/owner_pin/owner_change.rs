@@ -2,7 +2,10 @@
 //! where the pin is built with both versions of the owner at hand. A pin built
 //! without them has none of it.
 
-use super::{PathBuf, constant_body::ConstantBody, short_circuit::GuardOperandChange};
+use super::{
+    PathBuf, constant_body::ConstantBody, short_circuit::GuardOperandChange,
+    unit_success::UnitSuccess,
+};
 use crate::analysis::test_grip_evidence::NeutralStateOperand;
 use std::collections::BTreeSet;
 
@@ -24,4 +27,7 @@ pub(super) struct OwnerChange {
     pub(super) neutral_operand: Option<NeutralStateOperand>,
     /// The owner's declared return type, read with `constant_body`.
     pub(super) returned_type: Option<String>,
+    /// #22844: the changed line returns success and nothing else, and the old
+    /// owner cannot have succeeded in its place.
+    pub(super) unit_success: Option<UnitSuccess>,
 }

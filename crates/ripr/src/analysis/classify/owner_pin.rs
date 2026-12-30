@@ -81,6 +81,7 @@ mod single_exit_unwrap;
 mod tuple_receiver;
 pub(super) mod type_binding;
 mod type_name_counts;
+pub(super) mod unit_success;
 mod unseen_glob_twin;
 mod unseen_member;
 mod unseen_rebinding;
@@ -7596,6 +7597,48 @@ impl OwnerReturnPin {
         self
     }
 
+    /// #22844: keeps the unit success only where the old owner cannot have
+    /// succeeded: the diff adds the owner, or `sole_change` is the failure this
+    /// line returned.
+    pub(in crate::analysis) fn of_unit_success(
+        mut self,
+        added: bool,
+        sole_change: Option<&str>,
+    ) -> Self {
+        if let Some(change) = self.guard_operands.as_mut() {
+            change.unit_success = change.unit_success.filter(|success| {
+                added || sole_change.is_some_and(|old| success.replaces_the_failure(old))
+            });
+        }
+        self
+    }
+
+    /// #22844: whether `assertion` checks that the owner succeeded, where that
+    /// says as much as comparing with `Ok(())`.
+    pub(in crate::analysis) fn admits_unit_success(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        imports_foreign: ForeignImport<'_>,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        self.unit_success_operand(&assertion.text).is_some()
+            && self.admits(test, assertion, index, imports_foreign, syntax)
+    }
+
+    fn unit_success_has_std_constructors(&self, index: &RustIndex) -> bool {
+        self.guard_operands
+            .as_ref()
+            .and_then(|change| change.unit_success)
+            .is_some_and(|success| success.has_std_constructors(&self.owner_file, index))
+    }
+
+    fn unit_success_operand(&self, assertion: &str) -> Option<(String, &'static str)> {
+        let success = self.guard_operands.as_ref()?.unit_success?;
+        Some((success.operand(assertion)?, success.expected()))
+    }
+
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
     pub(in crate::analysis) fn credits_whole_value_field(&self) -> bool {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
@@ -8449,6 +8492,7 @@ impl OwnerReturnPin {
                     owner_file_changed_lines,
                 ),
                 edited_tests: BTreeSet::new(),
+                unit_success: unit_success::UnitSuccess::read(probe),
                 // #20727: `idx * 64` and `idx / 64` agree at zero, and a local read
                 // from the receiver's state may be zero at a pinned call.
                 neutral_operand: probe
@@ -10534,6 +10578,35 @@ impl OwnerReturnPin {
             // #21084: `assert!(owner(..).is_some())` fails for every input when
             // the whole new body is `None`.
             (call, "true", Some(side_operand.as_str()))
+        } else if !is_guard
+            && spelling == "assert_eq"
+            && let Some((operand, expected)) = self.unit_success_operand(&assertion.text)
+        {
+            side_operand = operand;
+            if !self.unit_success_has_std_constructors(index) {
+                return false;
+            }
+            if let Some(call) = self.awaited_call_shape(poll_context, &side_operand, &self.name) {
+                (call, expected, Some(side_operand.as_str()))
+            } else if (test.start_line..=test.end_line).contains(&assertion.line)
+                && owner_named_outside(test, &assertion.text, &self.name)
+                && let Some(text) = let_bound_owner_call(
+                    test,
+                    assertion,
+                    &side_operand,
+                    "",
+                    &self.name,
+                    // An immutable `Result<(), E>` keeps its variant as a
+                    // scalar keeps its value.
+                    true,
+                    true,
+                )
+                && let Some(call) = self.awaited_call_shape(poll_context, text, &self.name)
+            {
+                (call, expected, Some(text))
+            } else {
+                return false;
+            }
         } else {
             return false;
         };

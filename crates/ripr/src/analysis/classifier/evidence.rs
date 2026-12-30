@@ -1775,7 +1775,10 @@ impl ClassifiedProbeEvidence {
                     &|test| touched.touches_test_or_helper(test, &owner.name),
                 )
             })
-            .map(|pin| pin.of_added_owner(context.owner_is_added))
+            .map(|pin| {
+                pin.of_added_owner(context.owner_is_added)
+                    .of_unit_success(context.owner_is_added, context.owner_sole_change.as_deref())
+            })
             // #19190: a whole-value field pin's old reading takes the owner's
             // earlier statements from the old owner, not the new one.
             .map(|pin| {
@@ -2247,6 +2250,38 @@ impl ClassifiedProbeEvidence {
                 )
             })
         };
+        // #22844: `assert!(check(x).is_ok())` compares the whole of `Ok(())`,
+        // so it is graded as the exact pin it is read as.
+        let unit_success_pins = |test: &TestSummary| -> Vec<OracleFact> {
+            let Some(pin) = owner_return_pin.as_ref() else {
+                return Vec::new();
+            };
+            test.assertions
+                .iter()
+                .filter(|fact| {
+                    pin.admits_unit_success(
+                        test,
+                        fact,
+                        context.index,
+                        &|file, name| {
+                            context.index.files().get(file).is_some_and(|facts| {
+                                context.test_file_imports_foreign_callee_name(
+                                    file,
+                                    &facts.source,
+                                    name,
+                                )
+                            })
+                        },
+                        pin_syntax,
+                    )
+                })
+                .map(|fact| OracleFact {
+                    kind: OracleKind::ExactValue,
+                    strength: OracleStrength::Strong,
+                    ..fact.clone()
+                })
+                .collect()
+        };
         // RIPR-SPEC-0197 (#19534): the same-file tolerance macro calls the
         // pin admits, graded as the exact pin they are read as. Extraction
         // lists no oracle for them, so nothing else sees one.
@@ -2263,6 +2298,7 @@ impl ClassifiedProbeEvidence {
                     strength: OracleStrength::Strong,
                     ..fact
                 })
+                .chain(unit_success_pins(test))
                 .collect()
         };
         let owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {

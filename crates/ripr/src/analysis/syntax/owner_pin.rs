@@ -5640,6 +5640,26 @@ fn owner_pin_assertions_with_matches(
                 .or_default()
                 .push(call.syntax().clone());
         }
+        // #22844: `check("abc").unwrap();` as a whole statement is the check
+        // that the call succeeded. Extraction spells it without its `;`.
+        for call in function
+            .syntax()
+            .descendants()
+            .filter_map(ast::MethodCallExpr::cast)
+            .filter(is_unwrap_statement)
+        {
+            let range = call.syntax().text_range();
+            let assertion = (
+                lines.line(range.start()),
+                slice_text(source, range.start(), range.end())
+                    .trim()
+                    .to_string(),
+            );
+            candidates
+                .entry(assertion)
+                .or_default()
+                .push(call.syntax().clone());
+        }
         // RIPR-SPEC-0197: a terminal Err-return guard is the assertion twin
         // of its negated condition (RIPR-SPEC-0154), keyed by its `if` line
         // and condition as [`err_return_guard_key`] spells it.
@@ -8858,6 +8878,18 @@ fn sole_return_guard(function: &ast::Fn) -> Option<String> {
         .then(|| guard.condition())
         .flatten()
         .map(|condition| condition.syntax().text().to_string())
+}
+
+/// Whether `call` is `<operand>.unwrap()` or `<operand>.expect(..)` and all of
+/// its statement.
+fn is_unwrap_statement(call: &ast::MethodCallExpr) -> bool {
+    call.name_ref()
+        .is_some_and(|name| matches!(name.text().as_ref(), "unwrap" | "expect"))
+        && call
+            .syntax()
+            .parent()
+            .and_then(ast::ExprStmt::cast)
+            .is_some_and(|statement| statement.semicolon_token().is_some())
 }
 
 /// The condition of `if <condition> { return Err(..); .. }` with no `else`:
