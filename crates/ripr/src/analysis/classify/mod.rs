@@ -46,8 +46,6 @@ pub(in crate::analysis) use disjunction_boundary::{
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
 mod element_field_pin;
-mod equal_length_text;
-pub(in crate::analysis) use equal_length_text::compares_an_unmoved_length;
 mod field_reach;
 mod field_read_tail;
 mod flow;
@@ -59,6 +57,8 @@ mod gap_admission;
 mod gated_doctest;
 mod generic_dispatch;
 pub(in crate::analysis) use generic_dispatch::GenericDispatchReach;
+mod equal_length_text;
+pub(in crate::analysis) use equal_length_text::compares_an_unmoved_length;
 mod helper_transfer;
 mod hop_polling;
 mod implicit_effect;
