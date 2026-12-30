@@ -12,6 +12,7 @@ tests = [
   "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::combining_mark_mod_mentions_short_and_full_stems",
   "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::path_mapped_semicolon_filename_matches_reference",
   "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::testmod_prefix_mentions_mod_x_matches_reference",
+  "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::dirty_alias_lib_uses_committed_snapshot_for_invisible_scan",
   "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::near_miss_mod_mentions_count_one_stem_lookup_per_site",
   "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::mod_stem_boundary_matches_reference",
   "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::many_undeclared_src_files_scan_once_with_matching_results",

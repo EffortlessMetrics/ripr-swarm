@@ -337,6 +337,55 @@ fn mod_stem_boundary_matches_reference() -> Result<(), String> {
 }
 
 #[test]
+fn dirty_alias_lib_uses_committed_snapshot_for_invisible_scan() -> Result<(), String> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    use std::sync::Arc;
+
+    let root = temp_dir("dirty-alias-committed")?;
+    write_manifest(&root)?;
+    let head_lib = concat!(
+        "use std::u32 as nums;\n",
+        "mod outer {\n",
+        "    pub fn bulk(quantity: u32) -> u32 {\n",
+        "        if quantity >= 10 { 10 } else { 0 }\n",
+        "    }\n",
+        "    mod orphan;\n",
+        "}\n",
+    );
+    write(
+        &root,
+        "src/lib.rs",
+        "pub fn bulk(quantity: u32) -> u32 {\n    if quantity >= 10 { 10 } else { 0 }\n}\n",
+    )?;
+    write(&root, "src/orphan.rs", "pub fn side() -> char { 'x' }\n")?;
+    write(&root, "src/nums.rs", "pub fn same_name_module() -> u32 { 1 }\n")?;
+    let files = vec![
+        PathBuf::from("src/lib.rs"),
+        PathBuf::from("src/orphan.rs"),
+        PathBuf::from("src/nums.rs"),
+    ];
+    let mut index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    let overlay =
+        CommittedSourceOverlay::from_entries(&root, [("src/lib.rs", Some(head_lib.as_bytes()))]);
+    let candidate = Path::new("src/orphan.rs");
+    with_overlay(Some(Arc::new(overlay)), || {
+        assert_scan_matches_reference(&index, &root, &package_dir(), candidate)?;
+        compose_index_source_roles(&mut index, &root);
+        Ok::<(), String>(())
+    })?;
+    let outside = index
+        .files
+        .get(candidate)
+        .is_some_and(|facts| facts.role_provenance.outside_module_tree);
+    assert!(
+        !outside,
+        "HEAD still mentions `mod orphan` inside `outer` while the worktree lib is flat"
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn near_miss_mod_mentions_count_one_stem_lookup_per_site() -> Result<(), String> {
     const FILE_COUNT: usize = 4_000;
     let root = temp_dir("near-miss-lookups")?;
