@@ -3,6 +3,47 @@
 #[path = "../test_support.rs"]
 mod test_support;
 
+/// The consumer job's guard, on every platform: the shell replay below runs on
+/// Linux only, and this guard is what decides whether a failed build leg
+/// manufactures a second failure.
+mod guard {
+    use super::test_support;
+
+    const WORKFLOW: &str = ".github/workflows/macos-advisory.yml";
+
+    fn consumer_guard() -> Result<String, String> {
+        let source = std::fs::read_to_string(test_support::workspace_root()?.join(WORKFLOW))
+            .map_err(|e| e.to_string())?;
+        let index = source
+            .find("\n  macos-advisory-lib-tests:\n")
+            .ok_or_else(|| format!("missing job macos-advisory-lib-tests in {WORKFLOW}"))?;
+        source[index..]
+            .lines()
+            .find(|line| line.trim_start().starts_with("if:"))
+            .map(str::to_string)
+            .ok_or_else(|| "the consumer job has no `if:` guard".to_string())
+    }
+
+    /// A build leg that fails hands over no executable: its upload step is
+    /// skipped with it. Starting the consumer job anyway fails it on the
+    /// missing artifact, so one build timeout reads as two red jobs and the
+    /// second says nothing about the product (run 52065603306). The guard has
+    /// to require success, which leaves the consumer skipped instead.
+    #[test]
+    fn the_library_test_job_does_not_start_after_a_failed_build_leg() -> Result<(), String> {
+        let guard = consumer_guard()?;
+        assert!(
+            guard.contains("success()"),
+            "the consumer job must run only when its build legs succeeded: {guard}"
+        );
+        assert!(
+            !guard.contains("!cancelled()"),
+            "`!cancelled()` starts the consumer after a failed build leg: {guard}"
+        );
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod shell {
     use super::test_support;

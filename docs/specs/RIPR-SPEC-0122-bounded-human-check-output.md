@@ -307,7 +307,8 @@ RIPR-SPEC-0151) names that old-file line as `./path (old line N)`, the same
 wording as the `Removed code` rows, instead of `./path:N` with the head
 anchor, and it is never folded into a grouped multi-line row; rows for
 different old lines therefore stay separate (#17421). A finding without
-`base_line` keeps `./path:N`.
+`base_line` keeps `./path:N`. When the diff renamed the file, the row reads
+``(old line N of `old/path`)`` from `base_file` (#18014).
 
 From a directory below the analysis root, human `File:`, arm-head, condition-only,
 owner opt-out, suppression and triage rows give the path from the invocation
@@ -736,6 +737,9 @@ line resolves to the same seam with no substitution note; otherwise no route
 is printed. For `--kind return_value` only, a finding line with no
 return-value gap gets a direct stub for that line's return probe or a named
 refusal instead of substituting the nearest return-value gap (#8444 item 2).
+A line that holds only the text of a command-line help setter (clap's `help`,
+`long_help`, `about` and the like) refuses as `help_text` (#22540): the text
+appears in the printed help, not in a value worth comparing.
 A changed constant routed through a consuming function follows the
 same rule for the consumer's seam line (#8444). Side-effect, call-deletion,
 field-construction, and static-unknown families never get the block, because
