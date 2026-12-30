@@ -61,9 +61,8 @@ fn a_test_that_runs_the_function_through_its_file_is_found() -> Result<(), Strin
     for (label, body, expected) in [
         (
             "base class",
-            format!(
-                "class Base(unittest.TestCase):\n    def check(self, n, want):\n        self.assertEqual(price(n), want)\n\n\nclass TestPrice(Base):\n    def test_a(self):\n        self.check(1, 2)\n"
-            ),
+            "class Base(unittest.TestCase):\n    def check(self, n, want):\n        self.assertEqual(price(n), want)\n\n\nclass TestPrice(Base):\n    def test_a(self):\n        self.check(1, 2)\n"
+                .to_string(),
             "check",
         ),
         (
