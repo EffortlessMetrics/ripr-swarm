@@ -107,15 +107,15 @@ pub(super) fn telling_input(
     None
 }
 
-/// The number and text literals of the lines. A line can be a part of a longer
-/// statement: a closing bracket alone is skipped, and the end of a line inside
-/// an open bracket ends it, where the tokenizer returns one error for ever
-/// (#22134).
+/// The number and text literals of the lines.
 fn literals(lines: &[&str]) -> Vec<Value> {
     let mut found: Vec<Value> = Vec::new();
     for (token, _) in lines
         .iter()
         .flat_map(|line| {
+            // A line can be a part of a longer statement. A closing bracket alone
+            // is skipped. Inside an open one the tokenizer returns the same error
+            // for ever at the end, so stop there (#22134).
             lex(line, Mode::Module).take_while(
                 |token| !matches!(token, Err(error) if matches!(error.error, LexicalErrorType::Eof)),
             )
