@@ -101,6 +101,14 @@ fail closed to a name-only relation even when the path is the owner's), and
 neither the file nor the test body declares, imports, renames or globs `krate`.
 A foreign crate, a shadowing module, a renamed crate and a test module child
 keep the refusal above.
+An annotation of exactly two segments is read by the same rule as a
+crate-qualified constructor of RIPR-SPEC-0197 (#22588): `let x: krate::Type`,
+`&krate::Type` and `krate::Type<..>` type the local when `krate` is a workspace
+library's name, its root shows the workspace's one declaration of `Type` to
+everyone, and nothing in the test's body or module may give `krate` to
+something nearer. The initializer is not read, since the annotation states the
+type. `crate::`, `self::` and `super::` annotations and longer paths keep the
+refusal.
 A bare tuple-constructor head (`Wrap(4).doubled()`) is not the owner's type
 when the owner's `impl` is not a root item of the test's file and that file
 declares its own root `struct`, `enum` or `union` of the name (#18930): a

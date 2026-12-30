@@ -1306,7 +1306,7 @@ stages=reach:S,infect:S,propagate:S,observe:S,discriminate:S
 owner=OWNER_NAME
 place=TEST|run=COMMAND|confidence=C
 tK=FILE:LINE TEST_NAME ORACLE_KIND `ORACLE TEXT` miss=MISS
-+M more gaps not shown; `--format json` lists all
++M more gaps not shown: FILE:LINE,LINE-LINE; FILE:LINE
 limits=CLASS:COUNT,...
 next=COMMAND
 verify=complete|outcome=O|findings=N|exposed=N
@@ -1478,7 +1478,13 @@ verify=complete|outcome=O|findings=N|exposed=N
 - 5 gap lines are printed, plus one more per 8 gaps, up to 10 (#13081): top
   triage gap first, then the remaining gaps in finding order; `+M more gaps not
   shown` states the exact remainder. The `open=` form (unconfirmed findings)
-  stays at 5 lines with `+M more open findings not shown`.
+  stays at 5 lines with `+M more open findings not shown`, and limited records
+  with `+M more unconfirmed gaps not shown` (the ones `unconfirmed_gaps=`
+  counts) and `+M more limited findings not shown`. Each of these lines names where the
+  hidden records are (#21275): one `FILE:LINE` group per file, consecutive lines
+  joined as `LINE-LINE`, which `ripr explain FILE:LINE` reads. The list holds
+  about 400 characters; `; K further lines` counts the rest, which
+  `--format human-full` lists.
   Fields are whitespace-collapsed, the changed expression and oracle text are
   clipped to 80 characters, and a literal `|` inside a field is written `\|`.
   `missing=` is the first missing discriminator value, or `-`.
@@ -4544,7 +4550,11 @@ Added as an additive optional top-level array of path strings. Emitted only
 when at least one routed source or test file is untracked in the live
 repository, on both committed-history and working-tree reads: committed
 history reads every file as committed, and the working-tree diff covers
-tracked files only, so in both cases the named files were not analyzed.
+tracked files only, so in both cases the named files were not analyzed as
+changed code. On a working-tree read a test in a listed file is still read
+from disk and can be a finding's related test (compare the finding's related
+test paths with this list); the human and GitHub outputs name such a file
+apart (#20437).
 Absent (not emitted) when the list is empty. Does not bump `schema_version`.
 
 This is the machine-readable form of the human and GitHub untracked-files
@@ -5136,6 +5146,7 @@ fixtures/ts_static_limit and fixtures/typescript_mocked_module_limit).
 - `python_transitive_reach_unresolved` -- (RIPR-SPEC-0201, additive) A Python test constructs or calls into the owner's class, and a bounded same-class `self.` / `cls.` path may reach the changed method, but the preview adapter does not fully trace that path. Classification stays `no_static_path`; this is a named limitation, not a related-test or coverage claim. The same kind is attached, with classification `static_unknown`, to a changed top-level function whose chain of bare-name callers goes further than the caller walk follows (twelve calls deep, 64 callers) when no test relates to the function or to a followed caller (#18927).
   It is also attached, with `static_unknown`, to a changed method with no related test that another method of its module calls through an attribute of a typed receiver, since ripr does not follow a method's callers; the evidence names that method (#19633).
   It is also attached, with classification `no_static_path`, to a nested function its enclosing function never calls itself (a closure it returns or passes on as a callback) when a test reaches an enclosing function; the evidence names that function (#17437).
+  It is also attached, with `static_unknown`, when every related test reaches the changed function only through its callers (`helper_owner_call`); the evidence names up to three callers (#21313).
 
 - `rust_assertion_context_unresolved` -- (RIPR-SPEC-0240, additive) Every related `assert_eq!` ripr refused was refused for a limit of its own reading (an unparsed or unplaced file, an unidentified test, a feature `cfg`, a binding that only may rebind the macro). The `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
 - `rust_log_capture_unresolved` -- (#7133, additive) A changed `log::` record is checked by a related test that installs a capturing logger before calling the owner and asserts exactly on the captured store, against a string literal that carries the record's static template text. `tracing::` events and count or status assertions (`lines.len()`) keep their gap. ripr does not resolve the logger or the format template, so the `weakly_exposed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
@@ -17262,17 +17273,21 @@ Field contract:
   schema `0.1`. `first-pr --check` and `doctor` treat a missing or different
   value as `stale_evidence` and print the refresh command. A packet without
   this field is a pre-0.11 artifact, not a contract-invalid document.
-- `status` is `actionable`, `blocked`, or `no_action`. It is reviewer context
-  only, not gate authority.
+- `status` is `actionable`, `blocked`, `manual_review`, or `no_action`. It is
+  reviewer context only, not gate authority. `manual_review` means analysis and
+  artifact composition finished but a person must inspect a changed-line finding
+  before repair work; it is not missing or malformed evidence.
 - `posture` is always `advisory`.
 - `selected.state` is `top_gap` for a selected repairable gap,
   `missing_artifact`, `malformed_artifact`, `stale_artifact`, `wrong_root`
   (including selected-root preflight failures), `blocked_artifact`, or `timeout`
-  for blocked recovery states, and
+  for blocked recovery states, `manual_review` when composition finished but a
+  changed-line finding has no machine repair start, and
   `empty_diff` or `no_action` for no-action states.
 - `selected.output_state` is the canonical no-output/fail-closed state for
   machine consumers. It distinguishes `actionable_gap`, `clean`,
-  `no_actionable_gap`, `missing_artifacts`, `stale_evidence`, `wrong_root`,
+  `no_actionable_gap`, `manual_review_needed`, `missing_artifacts`,
+  `stale_evidence`, `wrong_root`,
   `language_disabled`, `adapter_unavailable`, `preview_disabled`,
   `preview_limited`, `malformed_artifact`, `timeout_partial`,
   `server_unavailable`, `unsupported_schema`, `unsafe_path`, and
