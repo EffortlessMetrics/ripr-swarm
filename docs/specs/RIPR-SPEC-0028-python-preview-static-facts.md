@@ -3186,7 +3186,9 @@ can show:
   `Task` or `__call__` attribute. A task runs its `run` attribute, so a file
   that names the function and stores a `run` attribute outside `monkeypatch`
   and `patch` keeps the limit as well, and so does a workspace module that
-  stands in for `celery` or `django`.
+  stands in for `celery` or `django`. A file that stores `task` on an object
+  spelled like the application (`shop.celery.app.task = ...`) keeps the limit
+  of that application's tasks.
   The library also runs these functions itself (a queued task, a signal), so
   a test that shows no direct call never makes them read `no_static_path`.
   A changed line that is one string item of a list or a call

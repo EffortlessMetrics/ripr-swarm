@@ -22,10 +22,12 @@
 //! every task ([`LibraryUse`]). A task runs `self.run`, so a file that names the
 //! function and stores a `run` attribute refuses it too.
 //!
-//! What another file writes to `app.task` is not read. A decorator runs when the
-//! owner's module is imported, so a test that replaces `app` later does not
-//! change the task, and `self.app = ...` or a `setattr` next to the common word
-//! `app` stands in most web projects.
+//! A file that stores `task` on an object spelled like the application
+//! (`capp.app.task = ...`) refuses its tasks. A store under another name for the
+//! application, and a whole `app` that another file replaces, are not read: a
+//! decorator runs when the owner's module is imported, so a test that replaces
+//! `app` later does not change the task, and `self.app = ...` stands in most web
+//! projects.
 
 use super::PythonOwner;
 use super::admission::mentions_word;
@@ -72,6 +74,8 @@ pub(super) struct LibraryUse<'a> {
     own_task_class: bool,
     /// The files that may store a `run` attribute.
     run_writers: Vec<&'a str>,
+    /// The files that may store a `task` attribute.
+    task_writers: Vec<&'a str>,
 }
 
 impl<'a> LibraryUse<'a> {
@@ -83,6 +87,13 @@ impl<'a> LibraryUse<'a> {
                     || sources.contains_key(&module.join("__init__.py"))
             })
         };
+        let writers = |name: &str| {
+            sources
+                .values()
+                .map(String::as_str)
+                .filter(|source| may_store_attribute(source, name))
+                .collect()
+        };
         Self {
             django_shadowed: shadowed("django"),
             celery_shadowed: shadowed("celery"),
@@ -91,12 +102,32 @@ impl<'a> LibraryUse<'a> {
                     || may_store_attribute(source, "Task")
                     || may_store_attribute(source, "__call__")
             }),
-            run_writers: sources
-                .values()
-                .map(String::as_str)
-                .filter(|source| may_store_attribute(source, "run"))
-                .collect(),
+            run_writers: writers("run"),
+            task_writers: writers("task"),
         }
+    }
+
+    /// Whether some file may replace `app.task` of the application `app`.
+    fn replaces_task_of(&self, app: &str) -> bool {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        self.task_writers.iter().any(|source| {
+            source.match_indices(app).any(|(at, _)| {
+                let (before, after) = (&source[..at], source[at + app.len()..].trim_start());
+                !before.ends_with(is_word)
+                    && (after.strip_prefix('.').is_some_and(|rest| {
+                        rest.strip_prefix("task").is_some_and(|rest| {
+                            let rest = rest.trim_start();
+                            rest.starts_with([',', ':', ')', ']'])
+                                || rest.starts_with('=') && !rest.starts_with("==")
+                        })
+                    }) || after.strip_prefix(',').is_some_and(|rest| {
+                        let name = rest.trim_start();
+                        name.starts_with("\"task\"") || name.starts_with("'task'")
+                    }) || before.trim_end().ends_with("vars(")
+                        || after.starts_with(".__dict__")
+                        || after.starts_with(".__setattr__"))
+            })
+        })
     }
 
     /// Whether a task made of the function `name` runs it.
@@ -257,6 +288,7 @@ impl OwnerModule<'_> {
         if self.library.celery_shadowed
             || !self.facts.bound_once(name)
             || self.facts.may_assign_attribute(used)
+            || used == "task" && self.library.replaces_task_of(name)
         {
             return false;
         }
@@ -284,6 +316,7 @@ impl OwnerModule<'_> {
             let defined = alias.name.as_str();
             facts.bound_once(defined)
                 && !facts.may_assign_attribute(used)
+                && !(used == "task" && defined != name && self.library.replaces_task_of(defined))
                 && builds_celery_app(&module.body, &facts, defined)
         })
     }

@@ -179,6 +179,23 @@ fn a_file_that_may_change_what_a_task_runs_keeps_the_limit() {
         &[],
         "price.run = other\n"
     ));
+    // `app.task` replaced from another file. That is not `@shared_task`, and a
+    // `task` of another object is not the application's.
+    for source in [
+        "import shop.celery\nshop.celery.app.task = plain\n",
+        "from shop.celery import app\napp.other, app.task = 1, plain\n",
+        "from shop.celery import app\nsetattr(app, \"task\", plain)\n",
+        "from shop.celery import app\nvars(app)[\"task\"] = plain\n",
+    ] {
+        assert!(!read(app, "shop/boot.py", source), "{source}");
+        assert!(read(shared, "shop/boot.py", source), "{source}");
+    }
+    for source in [
+        "from shop.celery import app\nself.task = app.task(run)\n",
+        "from shop.celery import app\nassert app.task == mapp.task\nmapp.task = plain\n",
+    ] {
+        assert!(read(app, "shop/boot.py", source), "{source}");
+    }
     // A module of the workspace that stands for the library.
     assert!(!read(
         shared,
