@@ -21,6 +21,7 @@
 //! - If no candidate transitive path is found the finding is left exactly as-is.
 
 mod isolated_calls;
+mod macro_hop;
 mod reach_kind;
 
 use crate::analysis::classify::call_identity::{
@@ -160,10 +161,10 @@ pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     /// walk the repeated reverse walk was the largest single cost.
     reaching: Mutex<HashMap<String, ReachingSlot<'a>>>,
     /// [`OwnerDispatch`] by owner name.
-    dispatch: Mutex<HashMap<String, DispatchSlot>>,
+    dispatch: Mutex<HashMap<String, DispatchSlot<'a>>>,
 }
 
-type DispatchSlot = Arc<OnceLock<Arc<OwnerDispatch>>>;
+type DispatchSlot<'a> = Arc<OnceLock<Arc<OwnerDispatch<'a>>>>;
 
 /// One owner name's memoized reverse walk: filled once, shared by every seam
 /// of that owner.
@@ -265,6 +266,9 @@ struct ReachGraph<'a> {
     /// would find them. Built in one pass over every source, instead of one
     /// pass per owner and invoked macro name.
     macro_definitions: HashMap<&'a str, Vec<Option<&'a str>>>,
+    /// Built when an owner a macro body may reach is first asked about; see
+    /// [`Self::macro_hops`].
+    macro_index: OnceLock<macro_hop::MacroIndex<'a>>,
     /// Invocations of same-file `macro_rules!` generators whose body emits a
     /// `#[test]`. The generated tests are not in `all_tests`, so without
     /// these a test written through a generator has no witness.
@@ -611,6 +615,7 @@ impl<'a> ReachGraph<'a> {
             name_graph: OnceLock::new(),
             macro_invocations: OnceLock::new(),
             macro_definitions,
+            macro_index: OnceLock::new(),
             generated_tests,
             derive_entries,
             file_derives: Mutex::default(),
@@ -1568,7 +1573,7 @@ impl OwnerCallers<'_> {
 
 /// What an owner's name walk says about paths that leave no call fact, the
 /// same for every probe of one owner.
-struct OwnerDispatch {
+struct OwnerDispatch<'a> {
     /// The owner is, or is reached from, a trait method the language calls
     /// without naming it, so any test may run it.
     implicit_dispatch: bool,
@@ -1586,9 +1591,14 @@ struct OwnerDispatch {
     trait_dispatch_reachable: bool,
     /// The name walk is blind to the path: some `macro_rules!` body names
     /// the owner (a production function may reach it through a macro hop),
-    /// or a chain past `MAX_TRANSITIVE_DEPTH` reaches it. Any test may run it
-    /// (#9167 review).
+    /// or a chain past `MAX_TRANSITIVE_DEPTH` reaches it (#9167 review).
     path_untraced: bool,
+    /// The part of `path_untraced` no test can be told apart by: a chain past
+    /// `MAX_TRANSITIVE_DEPTH`. Any test may run the owner.
+    past_depth_bound: OnceLock<bool>,
+    /// The macro hops to the owner, built when `path_untraced` first leaves a
+    /// test's reach open (#21005).
+    macro_hops: OnceLock<macro_hop::MacroHops<'a>>,
 }
 
 /// The reverse name walk from one owner, for asking whether a test may run
@@ -1598,7 +1608,7 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     graph: &'g ReachGraph<'a>,
     owner_name: String,
     reaching: Arc<HashSet<&'a str>>,
-    dispatch: Arc<OwnerDispatch>,
+    dispatch: Arc<OwnerDispatch<'a>>,
     /// Every name with a name path to the owner at any depth, built on the
     /// first assertion that asks (#11552).
     unbounded_reaching: OnceLock<UnboundedReaching<'a>>,
@@ -2163,10 +2173,22 @@ impl OwnerReach<'_, '_> {
     /// not name an inherent crate function. A call to another test function
     /// (also absent from the production index) keeps the allowance. Only constructors, indexed
     /// functions with no name path to the owner, and unindexed calls when no
-    /// trait method leads to the owner rule it out. Macro bodies are the
-    /// caller's concern.
+    /// trait method leads to the owner rule it out. A workspace macro body
+    /// that names the owner, or a name on the way to it, opens only the tests
+    /// with that macro on their own way to it (#21005). Macros outside the
+    /// workspace are the caller's concern.
     pub(in crate::analysis) fn test_may_reach(&self, test: &TestFact) -> bool {
-        if self.dispatch.path_untraced {
+        if self.dispatch.path_untraced
+            && (*self.dispatch.past_depth_bound.get_or_init(|| {
+                self.graph
+                    .walk_past_bound(&self.owner_name, |_| Some(()))
+                    .is_some()
+            }) || self
+                .dispatch
+                .macro_hops
+                .get_or_init(|| self.graph.macro_hops(&self.owner_name))
+                .may_run_owner(test))
+        {
             return true;
         }
         if self.dispatch.implicit_dispatch && self.fmt_dispatch_may_run(test) {
@@ -2184,7 +2206,9 @@ impl OwnerReach<'_, '_> {
             );
             reach_kind::reach_kind_counts_for_may_reach(
                 kind,
-                self.dispatch.trait_dispatch_reachable,
+                // A macro body may declare the function or trait method an
+                // unindexed name calls, so the name stays open beside one.
+                self.dispatch.trait_dispatch_reachable || self.dispatch.path_untraced,
                 self.graph.is_test_name(name),
             )
         })
@@ -3222,7 +3246,11 @@ impl<'a> TransitiveReachIndex<'a> {
     /// immutable index and graph, and for an owner a `fmt` impl reaches it
     /// reads every indexed source, so the probes of one changed function
     /// share it.
-    fn owner_dispatch(&self, owner_name: &str, reaching: &HashSet<&'a str>) -> Arc<OwnerDispatch> {
+    fn owner_dispatch(
+        &self,
+        owner_name: &str,
+        reaching: &HashSet<&'a str>,
+    ) -> Arc<OwnerDispatch<'a>> {
         let slot = Arc::clone(
             self.dispatch
                 .lock()
@@ -3237,7 +3265,7 @@ impl<'a> TransitiveReachIndex<'a> {
         &self,
         owner_name: &str,
         reaching: &HashSet<&'a str>,
-    ) -> OwnerDispatch {
+    ) -> OwnerDispatch<'a> {
         let graph = self.graph();
         // A trait method the language calls without naming it (`format!`
         // calls `fmt`, `==` calls `eq`, `+` calls `add`, `for` calls `next`)
@@ -3297,6 +3325,8 @@ impl<'a> TransitiveReachIndex<'a> {
             // (`outer -> mac!(helper) -> helper -> owner`), hides a hop from
             // the name walk.
             path_untraced,
+            past_depth_bound: OnceLock::new(),
+            macro_hops: OnceLock::new(),
         }
     }
 
@@ -3394,7 +3424,8 @@ impl<'a> TransitiveReachIndex<'a> {
     /// owner toward `entry_name` (#18010): the callers of the lowest function
     /// it resolved, with the resolver's own reason. `None` when the owner is
     /// not indexed, the chain does reach the entry (a later gate declined, so
-    /// no edge failed here), or no stop is recorded. Display only; the
+    /// no edge failed here), or no stop is recorded. A link that shows reach
+    /// but carries no value counts as not followed. Display only; the
     /// lexical candidate walk is unchanged.
     pub(in crate::analysis) fn first_failing_edge(
         &self,
@@ -3406,7 +3437,8 @@ impl<'a> TransitiveReachIndex<'a> {
             .functions()
             .iter()
             .find(|function| &function.id == owner_id)?;
-        let chain = super::resolve_chain_for(owner, self.index, true, &[]);
+        let chain = super::LinkReading::Settled
+            .within(|| super::resolve_chain_for(owner, self.index, true, &[]));
         if chain.hops.iter().any(|hop| hop.caller.name == entry_name) {
             return None;
         }

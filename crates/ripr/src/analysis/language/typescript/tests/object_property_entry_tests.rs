@@ -96,7 +96,7 @@ fn assert_withheld(label: &str, source: &str, test: &str) -> Result<(), String> 
         "{label}: {:?}",
         finding.related_tests
     );
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    assert!(finds_no_call(&finding), "{label}: {:?}", finding.class);
     Ok(())
 }
 

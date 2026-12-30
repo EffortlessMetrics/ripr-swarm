@@ -39,28 +39,37 @@ use crate::process_owner::OwnedProcess;
 /// bound also keeps a Windows timeout from blocking the LSP worker.
 const POST_KILL_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
-/// Bound pipe draining when a caller deadline is active.
-///
-/// ripr neutralizes repository hooks, filter drivers, lazy-fetch transports,
-/// disables signature verification helpers, and pipes stdout (so a pager does
-/// not run). User-scoped `credential.helper` / `core.askPass` programs and any
-/// child that git exits before reaping can still hold inherited stdout/stderr;
-/// bounding the drain keeps those cases inside the configured budget.
-fn output_drain_deadline(
-    configured_timeout: Option<Duration>,
-    poll_deadline: Option<Instant>,
-    timed_out: bool,
-) -> Option<Instant> {
+/// Deadline for joining a stdout/stderr reader after the direct child wait
+/// ends. A timed-out or terminated child still uses [`POST_KILL_DRAIN_GRACE`]; a
+/// child that exited on its own uses whatever remains of the call's overall
+/// deadline so a pipe-inheriting helper cannot block past `RIPR_GIT_TIMEOUT`
+/// (#22079, #21635). ripr neutralizes repository hooks, filter drivers,
+/// lazy-fetch transports, signature helpers, and pipes stdout (no pager), but
+/// user-scoped `credential.helper` / `core.askPass` programs and any child git
+/// exits before reaping can still hold inherited pipes.
+fn pipe_drain_deadline(timed_out: bool, call_deadline: Option<Instant>) -> Option<Instant> {
     if timed_out {
-        return Some(Instant::now() + POST_KILL_DRAIN_GRACE);
-    }
-    if configured_timeout.is_some() {
-        Some(poll_deadline.unwrap_or_else(|| Instant::now() + POST_KILL_DRAIN_GRACE))
+        Some(Instant::now() + POST_KILL_DRAIN_GRACE)
     } else {
-        None
+        call_deadline
     }
 }
 
+/// A clean child exit whose pipes never drain within the remaining call budget
+/// is still a Git deadline failure for callers that branch on
+/// [`CoreError::GitInvocationTimeout`], not a missing-ref style error string.
+fn map_post_exit_drain_error(
+    child_timed_out: bool,
+    timeout: Option<Duration>,
+    describe: &str,
+    err: String,
+) -> CoreError {
+    if !child_timed_out && err.contains("pipe did not drain") {
+        let timeout_ms = timeout.map_or(0, |limit| limit.as_millis());
+        return CoreError::git_invocation_timeout(describe, timeout_ms, true);
+    }
+    CoreError::message(err)
+}
 /// Public Display / LSP kind token; semantic consumers use CoreError.
 pub(crate) const GIT_INVOCATION_TIMEOUT_PREFIX: &str =
     crate::core_error::GIT_INVOCATION_TIMEOUT_KIND;
@@ -1859,7 +1868,7 @@ fn collect_output_with_optional_deadline_and_limit(
         .take()
         .map(|pipe| spawn_bounded_pipe_reader(pipe, max_output_bytes));
 
-    let poll_deadline = timeout.map(|limit| Instant::now() + limit);
+    let call_deadline = timeout.map(|limit| Instant::now() + limit);
     let wait = poll_child_with_limit(
         &mut child,
         timeout,
@@ -1867,13 +1876,15 @@ fn collect_output_with_optional_deadline_and_limit(
         Some((&stdout_exceeded, max_output_bytes)),
     );
     let timed_out = !matches!(&wait, Ok(ChildWait::Exited(_)));
-    let drain_deadline = output_drain_deadline(timeout, poll_deadline, timed_out);
+    let drain_deadline = pipe_drain_deadline(timed_out, call_deadline);
     let stdout_result =
         drain_bounded_pipe_reader(stdout_reader, timed_out, drain_deadline, "stdout", describe);
     let stderr_result =
         drain_bounded_pipe_reader(stderr_reader, timed_out, drain_deadline, "stderr", describe);
-    let stdout = stdout_result?;
-    let stderr = stderr_result?;
+    let stdout = stdout_result
+        .map_err(|err| map_post_exit_drain_error(timed_out, timeout, describe, err))?;
+    let stderr = stderr_result
+        .map_err(|err| map_post_exit_drain_error(timed_out, timeout, describe, err))?;
 
     match wait? {
         ChildWait::Exited(_) if stdout.exceeded => Err(CoreError::message(format!(
@@ -2244,7 +2255,7 @@ impl CatFileBatch {
         drop(self.stdin);
         let wait = poll_child(&mut self.child, Some(remaining), &self.describe);
         let timed_out = !matches!(&wait, ChildWait::Exited(_));
-        let drain_deadline = output_drain_deadline(Some(remaining), Some(deadline), timed_out);
+        let drain_deadline = pipe_drain_deadline(timed_out, Some(deadline));
         let stderr = drain_bounded_pipe_reader(
             self.stderr.take(),
             timed_out,
@@ -2254,6 +2265,9 @@ impl CatFileBatch {
         );
         match wait {
             ChildWait::Exited(status) if status.success() => {
+                stderr.map_err(|err| {
+                    map_post_exit_drain_error(timed_out, Some(self.budget), &self.describe, err)
+                })?;
                 // A child that exited before the deadline but was reaped
                 // after it has still overrun the budget: accept no success
                 // past the overall deadline. Field accesses only — stdin is
@@ -2496,16 +2510,18 @@ fn collect_output_with_deadline(
     let stdout_reader = child.stdout_pipe().take().map(spawn_pipe_reader);
     let stderr_reader = child.stderr_pipe().take().map(spawn_pipe_reader);
 
-    let poll_deadline = timeout.map(|limit| Instant::now() + limit);
+    let call_deadline = timeout.map(|limit| Instant::now() + limit);
     let wait = poll_child(&mut child, timeout, describe);
     let timed_out = !matches!(&wait, ChildWait::Exited(_));
-    let drain_deadline = output_drain_deadline(timeout, poll_deadline, timed_out);
+    let drain_deadline = pipe_drain_deadline(timed_out, call_deadline);
     let stdout_result =
         drain_pipe_reader(stdout_reader, timed_out, drain_deadline, "stdout", describe);
     let stderr_result =
         drain_pipe_reader(stderr_reader, timed_out, drain_deadline, "stderr", describe);
-    let stdout = stdout_result?;
-    let stderr = stderr_result?;
+    let stdout = stdout_result
+        .map_err(|err| map_post_exit_drain_error(timed_out, timeout, describe, err))?;
+    let stderr = stderr_result
+        .map_err(|err| map_post_exit_drain_error(timed_out, timeout, describe, err))?;
 
     match wait {
         ChildWait::Exited(status) => Ok(Output {

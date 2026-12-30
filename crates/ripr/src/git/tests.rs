@@ -5,6 +5,17 @@ use serial_test::serial;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+#[cfg(unix)]
+fn unix_sh_command<I, S>(args: I) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut command = Command::new("sh");
+    command.args(args);
+    command
+}
+
 #[test]
 fn git_commands_disable_terminal_and_gcm_credential_prompts() {
     let command = git_command(Path::new("."), &["status"]);
@@ -1096,9 +1107,8 @@ fn poll_child_returns_promptly_for_a_fast_exiting_child() -> Result<(), String> 
         if best < bound {
             break;
         }
-        let mut command = Command::new("sh");
+        let mut command = unix_sh_command(["-c", "sleep 0.01"]);
         command
-            .args(["-c", "sleep 0.01"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -1593,10 +1603,8 @@ fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
     }
     let dir = tempfile::tempdir().map_err(|err| format!("create marker dir: {err}"))?;
     let marker = dir.path().join("descendant-ended");
-    let mut command = Command::new("sh");
-    command
-        .args(["-c", "(sleep 3; : > \"$1\") & wait", "sh"])
-        .arg(&marker);
+    let mut command = unix_sh_command(["-c", "(sleep 3; : > \"$1\") & wait", "sh"]);
+    command.arg(&marker);
     let result = collect_output_with_optional_deadline_and_limit(
         command,
         // One second, not a few tens of milliseconds: it gives `sh` room to
@@ -1630,46 +1638,45 @@ fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
     Ok(())
 }
 
-/// #21635: when the direct child exits on time but a descendant still holds
-/// the pipes, a configured deadline must bound output draining and surface
-/// the named refusal instead of waiting for the descendant.
+/// #22079: when the direct child exits on its own but a background helper still
+/// holds stdout, the collector must not wait on `recv()` past the remaining call
+/// deadline.
 #[cfg(unix)]
 #[test]
-fn deadline_bounds_drain_when_parent_exits_with_pipe_holding_descendant() -> Result<(), String> {
+fn clean_exit_with_stdout_holding_descendant_respects_remaining_deadline() -> Result<(), String> {
     if reexec_harness() {
         return Ok(());
     }
-    let dir = tempfile::tempdir().map_err(|err| format!("create marker dir: {err}"))?;
-    let marker = dir.path().join("descendant-ended");
-    let mut command = Command::new("sh");
-    // Parent exits immediately; background sleep keeps stdout/stderr open.
-    command.args(["-c", "(sleep 8; : > \"$1\") & exit 0", "sh"]);
-    command.arg(&marker);
     let started = Instant::now();
     let result = collect_output_with_optional_deadline_and_limit(
-        command,
-        Some(Duration::from_millis(400)),
+        unix_sh_command(["-c", "sleep 60 & exit 0"]),
+        Some(Duration::from_millis(200)),
         64 * 1024,
-        "post-exit-pipe-holder-test",
+        "stdout-pipe-holding-after-exit",
     );
-    if started.elapsed() > Duration::from_secs(3) {
-        return Err(
-            "collector waited for the pipe-holding descendant instead of the deadline".to_string(),
-        );
+    if started.elapsed() > Duration::from_secs(2) {
+        return Err(format!(
+            "collector blocked for {:?} waiting on a pipe-holding descendant",
+            started.elapsed()
+        ));
     }
     let err = match result {
-        Err(err) => err.to_string(),
-        Ok(_) => return Err("a non-draining pipe must fail, not return output".to_string()),
+        Err(err) => err,
+        Ok(_) => {
+            return Err(
+                "a pipe that never drains must fail after the remaining deadline".to_string(),
+            );
+        }
     };
-    if !err.contains("pipe did not drain after post-exit-pipe-holder-test completed") {
-        return Err(format!("expected the post-exit drain refusal, got: {err}"));
-    }
-    if marker.exists() {
-        return Err("collector returned only after the background sleep ended".to_string());
+    if !err.is_git_invocation_timeout() {
+        return Err(format!(
+            "expected the named git invocation timeout, got: {err}"
+        ));
     }
     Ok(())
 }
 
+/// #21635: detached uncapped readers must not keep growing buffers after drain gives up.
 #[test]
 fn pipe_reader_stops_buffering_after_drain_gives_up() -> Result<(), String> {
     struct Flood {
@@ -1710,22 +1717,64 @@ fn pipe_reader_stops_buffering_after_drain_gives_up() -> Result<(), String> {
     Ok(())
 }
 
+/// #22079: same bounded post-exit drain for stderr when the child exited cleanly.
 #[cfg(unix)]
 #[test]
-fn fast_exiting_command_with_output_succeeds_under_deadline() -> Result<(), String> {
+fn clean_exit_with_stderr_holding_descendant_respects_remaining_deadline() -> Result<(), String> {
     if reexec_harness() {
         return Ok(());
     }
-    let mut command = Command::new("sh");
-    command.args(["-c", "printf ok"]);
-    let output = collect_output_with_deadline(
-        command,
-        Some(Duration::from_secs(5)),
-        "fast-exit-output-test",
-    )
-    .map_err(|err| err.to_string())?;
+    let started = Instant::now();
+    let result = collect_output_with_deadline(
+        unix_sh_command(["-c", "sleep 60 1>&2 & exit 0"]),
+        Some(Duration::from_millis(200)),
+        "stderr-pipe-holding-after-exit",
+    );
+    if started.elapsed() > Duration::from_secs(2) {
+        return Err(format!(
+            "collector blocked for {:?} waiting on a stderr-holding descendant",
+            started.elapsed()
+        ));
+    }
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => {
+            return Err(
+                "a stderr pipe that never drains must fail after the remaining deadline"
+                    .to_string(),
+            );
+        }
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!(
+            "expected the named git invocation timeout, got: {err}"
+        ));
+    }
+    Ok(())
+}
+
+/// #22079: a fast clean exit with no pipe-holding descendant is unchanged.
+#[cfg(unix)]
+#[test]
+fn clean_fast_exit_with_deadline_still_collects_output() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let output = collect_output_with_optional_deadline_and_limit(
+        unix_sh_command(["-c", "printf ok"]),
+        Some(Duration::from_millis(300)),
+        64 * 1024,
+        "fast-clean-exit",
+    )?;
+    if started.elapsed() > Duration::from_secs(1) {
+        return Err(format!(
+            "fast clean exit should return promptly, took {:?}",
+            started.elapsed()
+        ));
+    }
     if !output.status.success() {
-        return Err(format!("fast command failed: {}", output.status));
+        return Err(format!("expected success status, got {}", output.status));
     }
     if output.stdout != b"ok" {
         return Err(format!("unexpected stdout: {:?}", output.stdout));

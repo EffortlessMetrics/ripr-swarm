@@ -328,6 +328,31 @@ preserves an established panic marker and its reason rather than obscuring
 it with a second prefix. This changes no grip class or stage state and grants
 no new observation, panic or snapshot credit.
 
+### Edits of a panic's text alone (#21007)
+
+`v.pop().expect("a")` returns the same value whatever its text is, so an
+assertion on the returned value does not discriminate an edit of that text,
+however exact it is. When a changed line differs from the line it replaces only
+in the string literal of an `.expect("..")` or `.expect_err("..")` call, or in
+the swap between such a call and `unwrap()` / `unwrap_err()`, the discriminate
+stage stays `weak`, the finding stays below `exposed`, the missing check names
+the panic text (`panic_text_unread`), and the next step says that no test is
+needed when the text does not matter.
+
+The reading only withholds credit, and it is off when:
+
+- a related test reads the text: a string literal in the test or its attributes
+  is in one of the two texts and not in the other, or the test calls
+  `catch_unwind`. `#[should_panic(expected = "..")]` holds when the panic
+  contains its text, so an expected text that is in both reads neither. One
+  that can run past the end of either text into the `: ` and the error that
+  `Result` prints there (`expected = "stack: ParseIntError"`) counts as read;
+- the line changes anything else, or its old text is not paired in the diff;
+- the workspace defines a function named like the call (`expect`, `unwrap`),
+  which may use its argument for more than a panic;
+- the argument is not one plain string literal, or the line starts inside a
+  string literal that spans lines.
+
 ### Profile-dependent `debug_assert_eq!`
 
 `debug_assert_eq!` runs under the default `cargo test` profile and is
@@ -872,6 +897,86 @@ now reads `abstained` instead of `ideal`; its case accepts `limited`, and ripr
 cannot tell twin impls apart from a dyn call, so the rule trades that one
 advisory for removing three false actionable claims. The finding names at most
 three judged tests.
+
+#### Values a function returns (#22116)
+
+A test rarely names an iterator or guard type. `start.iter_days().rev()` runs
+`Days::next_back`, and `{ let _held = pool.lock(); }` runs `Held::drop`, but
+`Days` and `Held` appear only in the declared return types. For an owner in an
+impl of `Iterator`, `DoubleEndedIterator`, `ExactSizeIterator` or `Drop`,
+`implicit_call::returned_value` therefore accepts a test that never names the
+type when all of these are read from syntax:
+
+- a call in the test runs a workspace function declared to return the impl's
+  type, or an `Option` or `Result` of it that the test unwraps. The function is
+  an inherent or trait method whose receiver is typed from a constructor, a
+  literal or an annotated local; an associated function (`Clock::day()`); a
+  free function; or a method of a trait that extends `Iterator`. Every
+  workspace function the call could mean must return the type;
+- the value, followed through the test's own `let`, the standard lazy adapters
+  and up to two helper calls (fewer when it passes through many `let`s), is
+  used in a way that may run the owner: a draw from the back for `next_back`, a
+  `skip` for `nth`, `.size_hint()` (or `.len()` when the type has no `len` of
+  its own) for `size_hint`. For `drop`, every use must be a plain `let`, a
+  statement, a method call, a field read or a `for`, and none may move the
+  value into a function other than `drop`, into a method that takes `self`, or
+  through `into`;
+- nothing that syntax shows may keep the call or the use from running: a
+  branch, the right side of `&&` or `||`, a `match` arm, a `let .. else` block,
+  the body of a loop whose items are not written out in the test (or stand in a
+  `mut` binding), a closure other than one passed to `catch_unwind`, a macro
+  that is not a standard one, the message of an assertion, an `async` block, a
+  `cfg`, a function inside the test, or an earlier `return`, `break` or
+  `continue`;
+- an exact assertion holds the call or stands below its statement. For `drop`
+  it stands below the end of the value's scope.
+
+The rule withholds and never credits: whether the assertion depends on the
+changed line is what stays unknown. A changed condition stays a gap, because
+running a comparison does not show that a test would notice a moved boundary.
+The gap also stays when the test, its file, the method or its impl stands under
+a `cfg` other than `test`, `not(miri)` or `any(test, ..)`, when the test's
+inline module does and the default features do not turn that on, or when the
+method's body holds a `#[cfg(..)]`; when the test is `#[should_panic]` or some
+builds ignore it (`cfg_attr(windows, ignore)`); when the type name is declared
+twice, imported from another crate or implemented for different type arguments
+(`Cursor<Fwd>` beside `Cursor<Bwd>`); when a method that an iterator extension
+trait adds shares its name with one of the standard collections; when the type
+overrides the method that runs instead (`fold` under `sum`, `collect` or
+`extend`, `rfold` for the same from the back, `nth` under `skip`) or an adapter
+the test calls; and when nothing can be drawn (`take(0)`, the far end of a
+`chain` that is not drawn to its end). A finding that already reads
+`rust_transitive_reach_unresolved`, because ripr could not follow a caller,
+takes this limit instead when a test gets the value this way.
+
+Known limits, where the rule may withhold a real gap: a condition or `cfg!`
+inside the owner that the test's input or build never meets; a length or range
+that is empty only at run time or through an expression (`take(1 - 1)`,
+`0..=LOW`), or because a `skip` passes the last item; the far end of a `chain`
+collected into a `Result` or `Option` that stops before it; a function a macro
+generates under the same name; a feature set on the `mod name;` line of a file,
+on a module around the method, or by a `cfg_attr` in its body; an `async`
+function whose future is never awaited; a test that ends early through a macro
+of its own or `process::exit`; an assertion that stands below the call but
+above the use; a type with its own `nth`, `nth_back` or `fold` under adapters
+that choose between them and `next` (`step_by(2).find(..)`,
+`skip(2).take(5).count()`); a second impl for `&T`; a type that a `use
+other::*` or a `path` dependency brings from outside the repository; a value
+replaced through `std::mem::replace` or whose receiver was given another value;
+and a collection of the workspace that ignores the items it is given.
+
+It may also keep a gap for a line that a test does run: when a `take` or `zip`
+after a `chain` does reach its far end, when a `Vec` is collected from a type
+with its own `fold` or `rfold`, when the type has its own `nth` and an adapter
+that draws items one by one asks for it, and under a `cfg` such as `unix` that
+this host meets.
+
+Measured by editing changed lines of published crates and running their own
+tests. On 12 crates used while writing the rule, it moves 39 lines with a known
+answer: tests notice an edit of 37, and run 2 without noticing it. On 25 other
+crates it moves 27 lines, all in five crates, and 25 have an answer. Tests run
+24: an edit of 17 is noticed and of 1 is not, and for 6 only a panic was tried.
+No test runs the last one.
 
 ### Owners reached without a call ripr can place (#9442, #9443)
 
@@ -1745,6 +1850,12 @@ Tests in `crates/ripr/src/analysis/classify/implicit_call.rs` and
 
 - `method_calls_need_a_dot_receiver_and_a_whole_name`
 - `operator_syntax_is_read_per_trait`
+- `a_returned_iterator_used_from_the_back_is_not_a_gap`,
+  `a_returned_iterator_not_used_that_way_stays_a_gap`,
+  `a_returned_iterator_whose_impl_may_not_run_stays_a_gap`,
+  `a_returned_iterator_in_a_test_that_may_not_run_stays_a_gap`,
+  `an_own_method_that_runs_instead_keeps_the_gap` and
+  `a_returned_guard_is_dropped_unless_the_test_keeps_it` (#22116)
 - `a_scope_end_carrier_credits_the_destructor`,
   `a_destructor_without_a_scope_end_carrier_is_never_credited`,
   `a_vec_handle_carrier_credits_only_the_pushed_value` and
@@ -1938,7 +2049,8 @@ and `crates/ripr-contract/src/domain/probe/tests.rs::stop_reason_glosses_are_cle
   filter and limitation projection; `analysis/repair_route.rs` honors the
   same typed marker for repair admission.
 - `crates/ripr/src/analysis/classify/implicit_call.rs` owns the implicit-call
-  rule (#9441).
+  rule (#9441); `implicit_call/returned_value.rs` follows the values a function
+  returns (#22116).
 - `crates/ripr/src/analysis/classify/indirect_owner.rs` owns the
   indirect-owner decision.
 - `crates/ripr/src/analysis/syntax/generated_owner_macros.rs` owns the bounded

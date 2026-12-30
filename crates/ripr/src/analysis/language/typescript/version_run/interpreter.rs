@@ -49,6 +49,9 @@ pub(super) struct Run<'a> {
     pub(super) owner_calls: Vec<Vec<Value<'a>>>,
     /// Module or test `const`s that hold an array or an object.
     pub(super) shared: BTreeSet<&'a str>,
+    /// One of them holds another array or object, which other code of the file
+    /// can hand out and a test can then write.
+    pub(super) shared_holds_more: bool,
 }
 
 impl<'a> Run<'a> {
@@ -60,6 +63,7 @@ impl<'a> Run<'a> {
             in_owner: false,
             owner_calls: Vec::new(),
             shared: BTreeSet::new(),
+            shared_holds_more: false,
         }
     }
 
@@ -126,6 +130,7 @@ impl<'a> Run<'a> {
         };
         if lasting && matches!(value, Value::Arr(_) | Value::Obj(_)) {
             self.shared.insert(name);
+            self.shared_holds_more |= value.holds_a_reference();
         }
         Some(value)
     }
@@ -465,6 +470,12 @@ impl<'a> Run<'a> {
     ) -> Option<Option<Value<'a>>> {
         let callee = unwrapped(&call.callee);
         let Some(member) = callee.as_member_expression() else {
+            if self.find("Boolean", frame).is_none()
+                && matches!(callee, Expression::Identifier(name) if name.name == "Boolean")
+            {
+                let given = self.arguments(&call.arguments, frame)?;
+                return Some(Some(Value::Bool(given.first().is_some_and(Value::truthy))));
+            }
             let Some(callee) = self.link(callee, frame)? else {
                 return Some(None);
             };
