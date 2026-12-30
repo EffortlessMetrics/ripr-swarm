@@ -13,6 +13,9 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+mod weakened;
+pub(crate) use weakened::WeakenedTest;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DiffTestChanges {
     pub(crate) files: Vec<PathBuf>,
@@ -32,6 +35,9 @@ pub(crate) struct DiffTestChanges {
     /// match alone cannot identify which of them changed, so matching such a
     /// name requires the head start line too (#13893).
     pub(crate) ambiguous_names: BTreeSet<(PathBuf, String)>,
+    /// Tests that lost assertions, when no production Rust code changed
+    /// (#21179). Empty also when that could not be established.
+    pub(crate) weakened_tests: Vec<WeakenedTest>,
 }
 
 #[cfg(test)]
@@ -77,9 +83,13 @@ pub(crate) fn diff_test_changes(
     // so the extra attribution can never turn a resolved source file into an
     // unresolved one.
     let mut test_files = Vec::new();
-    for file in parsed.changed_files {
+    // Whether every changed file could be read. A deleted file is `unresolved`
+    // above, but the diff holds its whole text.
+    let mut read_all = true;
+    for file in parsed.changed_files.iter().cloned() {
         if super::cancellation::checkpoint().is_err() {
             changes.unresolved = true;
+            read_all = false;
             break;
         }
         if file.added_lines.is_empty() && file.removed_lines.is_empty() {
@@ -98,13 +108,17 @@ pub(crate) fn diff_test_changes(
                         .is_some_and(|side| !side.touched.is_empty());
                 if !touched && (added.is_none() || removed.is_none()) {
                     changes.unresolved = true;
+                    read_all = false;
                 }
                 record_functions(&mut changes, &file.path, (added, removed));
                 if touched {
                     changes.files.push(file.path);
                 }
             }
-            None if is_rust_path(&file.path) => changes.unresolved = true,
+            None if is_rust_path(&file.path) => {
+                changes.unresolved = true;
+                read_all = false;
+            }
             None => {}
         }
     }
@@ -120,6 +134,13 @@ pub(crate) fn diff_test_changes(
     }
     changes.files.sort();
     changes.files.dedup();
+    // Every changed Rust file touched a test so far; only then is it worth
+    // asking whether the change is test code alone.
+    let deleted_rust = parsed.deleted_paths.iter().any(|path| is_rust_path(path));
+    if read_all && (deleted_rust || !changes.files.is_empty()) {
+        changes.weakened_tests =
+            weakened::weakened_tests(root, head, diff_text, &parsed, &mut budget);
+    }
     changes
 }
 
