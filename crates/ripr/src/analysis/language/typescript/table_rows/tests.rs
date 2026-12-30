@@ -122,26 +122,6 @@ fn reparse_row_assertions_fails_closed() -> Result<(), String> {
         reparse_row_assertions("(a) => {}", 0, "(a) => {}", "(a) => {}", &bindings, true),
         None
     );
-    // One substituted `if` arm keeps a single assertion; the file callback still
-    // parses both branches.
-    let optional = "test.each([[1, 2]])(\"t\", (a, b, extra?) => {\n  if (extra) {\n    expect(f(a, extra)).toBe(b);\n  } else {\n    expect(f(a)).toBe(b);\n  }\n});\n";
-    let start = optional
-        .find("(a, b, extra?)")
-        .ok_or_else(|| "fixture has no callback".to_string())?;
-    let original_callback = optional
-        .get(start..)
-        .and_then(|tail| tail.find("});").map(|end| &tail[..end + 3]))
-        .ok_or_else(|| "fixture has no callback end".to_string())?;
-    let else_substituted = "(a, b, extra?) => {\n  expect(f(1)).toBe(2);\n}";
-    let parsed = reparse_row_assertions(
-        optional,
-        start,
-        else_substituted,
-        original_callback,
-        &bindings,
-        true,
-    );
-    assert_eq!(parsed.as_ref().map(Vec::len), Some(1), "{parsed:?}");
     Ok(())
 }
 

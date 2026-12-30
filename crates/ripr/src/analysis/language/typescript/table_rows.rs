@@ -1388,12 +1388,9 @@ pub(crate) fn reparse_row_assertions(
         // Optional-parameter tables substitute one `if` / `else` arm at a time,
         // so the rewritten callback can hold fewer assertions than the source.
         for assertion in &mut assertions {
-            let Some(source) = original_assertions
+            let source = original_assertions
                 .iter()
-                .find(|other| other.line == assertion.line)
-            else {
-                return None;
-            };
+                .find(|other| other.line == assertion.line)?;
             carry_row_observed_offsets(assertion, source);
         }
     }
