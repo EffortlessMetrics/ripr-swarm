@@ -506,8 +506,15 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
             relation: candidate.relation,
             forwarder: None,
         };
-        let (built, gaps, unread) =
-            candidate_call_rows(&stand_in, constants, &build_candidate, false, 0, false);
+        let (built, gaps, unread) = candidate_call_rows(
+            &stand_in,
+            constants,
+            &build_candidate,
+            false,
+            0,
+            false,
+            None,
+        );
         let [build] = built.as_slice() else {
             continue;
         };

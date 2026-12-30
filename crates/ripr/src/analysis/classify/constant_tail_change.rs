@@ -346,7 +346,7 @@ fn fold_agreement_value(expr: &ast::Expr) -> Option<Const> {
         };
     }
     let mut uses_vec = false;
-    fold(expr, 0, &mut uses_vec)
+    fold(expr, &mut uses_vec)
 }
 
 /// `vec` plus the standard assertion macros. The binding scan reads the
@@ -518,7 +518,7 @@ fn constant_tail_of(function: &ast::Fn) -> Option<ConstantTail> {
     }
     let tail = list.tail_expr()?;
     let mut uses_vec = false;
-    let value = match fold(&tail, 0, &mut uses_vec) {
+    let value = match fold(&tail, &mut uses_vec) {
         Some(value) => value,
         None => unit_variant_path(&tail)?,
     };
@@ -697,26 +697,41 @@ fn derives_equality(file: &ast::SourceFile, owner: &str) -> bool {
         && has(&["Debug", "std::fmt::Debug", "core::fmt::Debug"])
 }
 
-fn fold(expr: &ast::Expr, depth: usize, uses_vec: &mut bool) -> Option<Const> {
-    if depth > MAX_DEPTH {
+/// The folded value of a whole constant expression. An attribute anywhere in
+/// it, such as `#[cfg(any())]` on a collection element, can remove what the
+/// syntax shows, so the folded value would not be the returned value (#14953
+/// review). One scan of the whole expression answers for every part of it.
+fn fold(expr: &ast::Expr, uses_vec: &mut bool) -> Option<Const> {
+    if holds_attribute(expr.syntax()) {
         return None;
     }
-    // An attribute anywhere in the constant, such as `#[cfg(any())]` on a
-    // collection element, can remove what the syntax shows, so the folded
-    // value would not be the returned value (#14953 review).
-    if expr
-        .syntax()
-        .descendants_with_tokens()
+    fold_part(expr, 0, uses_vec)
+}
+
+fn holds_attribute(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    #[cfg(test)]
+    ATTRIBUTE_SCANS.with(|scans| scans.set(scans.get() + 1));
+    node.descendants_with_tokens()
         .any(|element| element.kind() == SyntaxKind::POUND)
-    {
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test witness: attribute scans run on this thread.
+    static ATTRIBUTE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One part of an expression [`fold`] already cleared of attributes.
+fn fold_part(expr: &ast::Expr, depth: usize, uses_vec: &mut bool) -> Option<Const> {
+    if depth > MAX_DEPTH {
         return None;
     }
     let next = depth + 1;
     match expr {
         ast::Expr::Literal(literal) => fold_literal(literal),
-        ast::Expr::ParenExpr(inner) => fold(&inner.expr()?, next, uses_vec),
+        ast::Expr::ParenExpr(inner) => fold_part(&inner.expr()?, next, uses_vec),
         ast::Expr::PrefixExpr(prefix) => {
-            let operand = fold(&prefix.expr()?, next, uses_vec)?;
+            let operand = fold_part(&prefix.expr()?, next, uses_vec)?;
             match (prefix.op_kind()?, operand) {
                 (ast::UnaryOp::Not, Const::Bool(value)) => Some(Const::Bool(!value)),
                 (ast::UnaryOp::Neg, Const::Int(value)) => Some(Const::Int(value.checked_neg()?)),
@@ -724,8 +739,8 @@ fn fold(expr: &ast::Expr, depth: usize, uses_vec: &mut bool) -> Option<Const> {
             }
         }
         ast::Expr::BinExpr(binary) => {
-            let lhs = fold(&binary.lhs()?, next, uses_vec)?;
-            let rhs = fold(&binary.rhs()?, next, uses_vec)?;
+            let lhs = fold_part(&binary.lhs()?, next, uses_vec)?;
+            let rhs = fold_part(&binary.rhs()?, next, uses_vec)?;
             fold_binary(binary.op_kind()?, &lhs, &rhs)
         }
         ast::Expr::ArrayExpr(array) => fold_array(array, false, next, uses_vec),
@@ -749,6 +764,10 @@ fn fold(expr: &ast::Expr, depth: usize, uses_vec: &mut bool) -> Option<Const> {
             let ast::Expr::ArrayExpr(array) = array else {
                 return None;
             };
+            // The re-parsed elements are nodes the outer scan did not see.
+            if holds_attribute(array.syntax()) {
+                return None;
+            }
             *uses_vec = true;
             fold_array(&array, true, next, uses_vec)
         }
@@ -921,7 +940,7 @@ fn fold_array(
         if elements.len() == MAX_ELEMENTS {
             return None;
         }
-        elements.push(fold(&element, depth, uses_vec)?);
+        elements.push(fold_part(&element, depth, uses_vec)?);
     }
     Some(Const::List { vec, elements })
 }

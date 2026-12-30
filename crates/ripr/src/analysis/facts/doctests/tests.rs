@@ -868,6 +868,28 @@ fn a_test_gate_negating_a_non_host_target_resolves_on_a_native_host_build() {
         ("#[cfg(not(feature = \"absent\"))]", false),
         ("#[cfg(not(target_family = wasm))]", false),
         ("#[cfg_attr(not(target_family = \"wasm\"), ignore)]", false),
+        // #22552: every native host is one of the two families.
+        ("#[cfg(any(unix, windows))]", true),
+        ("#[cfg(any( windows , unix, ))]", true),
+        (
+            "#[cfg(any(target_family = \"unix\", target_family = \"windows\"))]",
+            true,
+        ),
+        ("#[cfg(any(target_os = \"wasi\", unix, windows))]", true),
+        ("#[cfg(all(test, any(unix, windows)))]", true),
+        ("#[cfg(unix)]", false),
+        ("#[cfg(windows)]", false),
+        ("#[cfg(any(unix))]", false),
+        ("#[cfg(any(unix, target_os = \"windows\"))]", false),
+        ("#[cfg(any(unix, not(windows)))]", false),
+        ("#[cfg(all(unix, windows))]", false),
+        ("#[cfg(not(any(unix, windows)))]", false),
+        (
+            "#[cfg(any(unix, all(windows, feature = \"absent\")))]",
+            false,
+        ),
+        ("#[cfg(any(unix, feature = \"windows\"))]", false),
+        ("#[cfg_attr(any(unix, windows), ignore)]", false),
         // The marker is not a feature a gate can name.
         ("#[cfg(feature = \"cfg(native host build)\")]", false),
     ] {
@@ -880,10 +902,10 @@ fn a_test_gate_negating_a_non_host_target_resolves_on_a_native_host_build() {
             expected || !test_gate_is_default_enabled(attribute, Some(&configured)),
             "{attribute}"
         );
-        if attribute.contains("not(") && !attribute.contains("feature") {
+        if !attribute.contains("feature") {
             assert!(
                 !test_gate_is_default_enabled(attribute, Some(&configured)),
-                "a configured target build resolves no negation: {attribute}"
+                "a configured target build resolves no target gate: {attribute}"
             );
         }
     }
@@ -1297,5 +1319,37 @@ fn a_gate_on_a_declaring_file_or_a_chained_declaration_gates_the_example()
         fs::write(dir.0.join("src/outer.rs"), outer)?;
         assert_eq!(doctests(&dir.0, &files)?.len(), expected, "{outer}");
     }
+    Ok(())
+}
+
+/// The files are read on the worker pool; the registered examples must
+/// still come out in file order and then line order, as a serial walk of
+/// the index gives them.
+#[test]
+fn examples_of_many_files_register_in_file_then_line_order() -> Result<(), Box<dyn Error>> {
+    let dir = temp_dir("doctest-many-files")?;
+    let modules: Vec<String> = (0..24).map(|at| format!("m{at:02}")).collect();
+    let lib: String = modules
+        .iter()
+        .map(|name| format!("pub mod {name};\n"))
+        .collect();
+    package(&dir.0, "", &lib)?;
+    let mut files = vec!["src/lib.rs".to_string()];
+    let mut expected: Doctests = Vec::new();
+    for name in &modules {
+        let example = |function: &str| {
+            format!(
+                "/// ```\n/// assert_eq!(wire::{name}::{function}(&[0, 1]), 1);\n/// ```\npub fn {function}(bytes: &[u8]) -> u16 {{\n    u16::from(bytes[1])\n}}\n"
+            )
+        };
+        let source = format!("{}\n{}", example("read_u16"), example("read_low"));
+        let path = format!("src/{name}.rs");
+        fs::write(dir.0.join(&path), source)?;
+        expected.push((format!("{path} - read_u16 (line 1)"), 1, true));
+        expected.push((format!("{path} - read_low (line 8)"), 8, false));
+        files.push(path);
+    }
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    assert_eq!(doctests(&dir.0, &files)?, expected);
     Ok(())
 }

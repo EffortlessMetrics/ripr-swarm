@@ -6749,6 +6749,28 @@ fn non_rust_programming_policy_requires_retention_rule() {
         )
         .is_some_and(|reason| reason.contains("#6545"))
     );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/masterminds-semver-less-equal/input/version.go"
+        )
+        .is_some_and(|reason| reason.contains("#6547"))
+    );
+    assert!(
+        non_rust_programming_retention_reason("fixtures/go-judged-corpus/upstream/x/version.go")
+            .is_none()
+    );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/x/input/nested/version.go"
+        )
+        .is_none()
+    );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/x/nested/input/version.go"
+        )
+        .is_none()
+    );
     assert!(non_rust_programming_retention_reason("fixtures/other/subject.go").is_none());
     assert!(non_rust_programming_retention_reason("tools/go-judged-corpus/input/x.go").is_none());
     assert!(non_rust_programming_retention_reason("tools/activate-rust-extra.sh").is_none());
@@ -8979,6 +9001,10 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
             "needs a non-numeric glibc version that the ${GLIBC_FLOOR} floor cannot bound\"\n            exit 1\n          fi",
             "if grep -v -x -E '[0-9][0-9.]*' glibc-need-names.txt; then",
             "      - name: Verify Linux glibc floor\n        if: runner.os == 'Linux'\n",
+            "      - name: Start the extracted Linux binary at the glibc floor\n        if: runner.os == 'Linux'\n",
+            "test \"${floor_glibc}\" = \"glibc 2.34\"",
+            "test \"${findings}\" -gt 0",
+            "target/ripr/distribution/v*/${{ matrix.target }}/native-closure.json\n",
             "      - name: Start the extracted Windows binary without the Visual C++ runtime\n        if: runner.os == 'Windows'\n",
             "CLEAN_IMAGE: mcr.microsoft.com/windows/servercore:",
             "if exist %SystemRoot%\\System32\\vcruntime140.dll exit 3",
@@ -9070,6 +9096,18 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
                 "cargo xtask release-server-archive",
                 "cargo build --release -p ripr",
             ),
+        ),
+        (
+            "dropped native closure receipt",
+            workflow.replacen(
+                "            target/ripr/distribution/v*/${{ matrix.target }}/native-closure.json\n",
+                "",
+                1,
+            ),
+        ),
+        (
+            "Linux floor start on a newer system",
+            workflow.replacen("\"glibc 2.34\"", "\"glibc 2.41\"", 1),
         ),
         (
             "newer glibc runner",
@@ -51002,7 +51040,7 @@ fn preview_editor_workflow_fixtures_pin_preview_boundaries() -> Result<(), Strin
     assert!(
         python
             .action_titles
-            .contains(&"Inspect finding: copy context packet".to_string())
+            .contains(&"Inspect finding: copy details as JSON".to_string())
     );
     assert!(python.context.refresh_available);
     assert!(!python.context.agent_packet_command_available);
@@ -51019,7 +51057,7 @@ fn preview_editor_workflow_fixtures_pin_preview_boundaries() -> Result<(), Strin
     assert!(
         typescript
             .action_titles
-            .contains(&"Inspect finding: copy context packet".to_string())
+            .contains(&"Inspect finding: copy details as JSON".to_string())
     );
     assert!(typescript.context.refresh_available);
     assert!(!typescript.context.agent_packet_command_available);

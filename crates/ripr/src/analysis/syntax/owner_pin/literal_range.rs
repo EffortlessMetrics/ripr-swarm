@@ -11,6 +11,10 @@
 
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasLoopBody, HasName, RangeItem};
 use ra_ap_syntax::{AstNode, SyntaxNode};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
+use std::rc::Rc;
 
 /// Whether `table` iterates a range written as two integer literals that
 /// holds at least one value: `a..b` with `a < b`, or `a..=b` with `a <= b`.
@@ -24,7 +28,7 @@ pub(super) fn iterates_non_empty_literal_range(table: &ast::ForExpr) -> bool {
 }
 
 /// The values of a [`iterates_non_empty_literal_range`] loop, in order.
-fn literal_range_values(table: &ast::ForExpr) -> Option<std::ops::RangeInclusive<i128>> {
+fn literal_range_values(table: &ast::ForExpr) -> Option<RangeInclusive<i128>> {
     if table.attrs().next().is_some() {
         return None;
     }
@@ -117,7 +121,7 @@ pub(crate) fn names_bound_in_literal_range_loops(body: &str) -> Vec<String> {
 pub(crate) struct LiteralRangeInputs {
     /// Each loop variable the test binds once, with its loop's values, when
     /// every iteration reaches the end of the loop body.
-    pub(crate) variables: Vec<(String, std::ops::RangeInclusive<i128>)>,
+    pub(crate) variables: Vec<(String, RangeInclusive<i128>)>,
     /// Every name whose value may differ between iterations: the loop
     /// variables, what the loop bodies bind from them, and a `mut` local that
     /// outlives an iteration or is written beside one of those names.
@@ -145,19 +149,96 @@ fn names_in(text: &str, name: &str) -> bool {
 /// The [`LiteralRangeInputs`] of the loops over a non-empty literal range
 /// whose lines hold `line` (0-based) of the test text `body`. `None` when no
 /// such loop does.
-pub(crate) fn literal_range_inputs_at(body: &str, line: usize) -> Option<LiteralRangeInputs> {
+pub(crate) fn literal_range_inputs_at(body: &str, line: usize) -> Option<Rc<LiteralRangeInputs>> {
     if !body.contains("for ") || !body.contains("..") {
         return None;
     }
-    let parse = crate::analysis::syntax::parse_clean_source_file_memoized(body)?;
-    let line_of = |offset: ra_ap_syntax::TextSize| {
-        body.get(..usize::from(offset))
-            .map_or(0, |before| before.matches('\n').count())
-    };
-    inputs_of_loops(parse.tree().syntax(), |table| {
-        let range = table.syntax().text_range();
-        (line_of(range.start())..=line_of(range.end())).contains(&line)
+    // Each assertion of a test asks this about the same text.
+    LAST_TEXT.with(|last| {
+        let mut last = last.borrow_mut();
+        if last.as_ref().is_none_or(|(text, _)| text != body) {
+            *last = Some((body.to_string(), TextLoops::read(body)));
+        }
+        let loops = last.as_ref()?.1.as_ref()?;
+        loops.loops.inputs(|at| loops.lines[at].contains(&line))
     })
+}
+
+thread_local! {
+    /// The last test text asked about, with its loops when it parses.
+    static LAST_TEXT: RefCell<Option<(String, Option<TextLoops>)>> = const { RefCell::new(None) };
+    /// The loops of the last test asked about by its syntax.
+    static LAST_TEST: RefCell<Option<LiteralLoops>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often the names a set of loops varies were read.
+    pub(super) static INPUT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct TextLoops {
+    loops: LiteralLoops,
+    /// The 0-based lines each loop spans.
+    lines: Vec<RangeInclusive<usize>>,
+}
+
+impl TextLoops {
+    fn read(body: &str) -> Option<Self> {
+        let parse = crate::analysis::syntax::parse_clean_source_file_memoized(body)?;
+        let line_of = |offset: ra_ap_syntax::TextSize| {
+            body.get(..usize::from(offset))
+                .map_or(0, |before| before.matches('\n').count())
+        };
+        let loops = LiteralLoops::read(parse.tree().syntax());
+        let lines = loops
+            .loops
+            .iter()
+            .map(|(table, _)| {
+                let range = table.syntax().text_range();
+                line_of(range.start())..=line_of(range.end())
+            })
+            .collect();
+        Some(Self { loops, lines })
+    }
+}
+
+/// The loops over a non-empty literal range under `root`, with what the sets
+/// of them asked about so far supply.
+struct LiteralLoops {
+    root: SyntaxNode,
+    loops: Vec<(ast::ForExpr, RangeInclusive<i128>)>,
+    known: RefCell<BTreeMap<Vec<usize>, Rc<LiteralRangeInputs>>>,
+}
+
+impl LiteralLoops {
+    fn read(root: &SyntaxNode) -> Self {
+        Self {
+            root: root.clone(),
+            loops: root
+                .descendants()
+                .filter_map(ast::ForExpr::cast)
+                .filter_map(|table| literal_range_values(&table).map(|values| (table, values)))
+                .collect(),
+            known: RefCell::default(),
+        }
+    }
+
+    /// What the loops whose index `holds` picks supply. `None` when it picks
+    /// none.
+    fn inputs(&self, holds: impl Fn(usize) -> bool) -> Option<Rc<LiteralRangeInputs>> {
+        let picked: Vec<usize> = (0..self.loops.len()).filter(|at| holds(*at)).collect();
+        if picked.is_empty() {
+            return None;
+        }
+        if let Some(known) = self.known.borrow().get(&picked) {
+            return Some(Rc::clone(known));
+        }
+        let loops = picked.iter().map(|at| self.loops[*at].clone()).collect();
+        let inputs = Rc::new(inputs_of_loops(&self.root, loops));
+        self.known.borrow_mut().insert(picked, Rc::clone(&inputs));
+        Some(inputs)
+    }
 }
 
 /// Whether `call` sits in a loop over a non-empty literal range of `test`
@@ -174,28 +255,33 @@ pub(super) fn call_passes_varying_argument(call: &ast::CallExpr, test: &ast::Fn)
         return false;
     }
     let at = call.syntax().text_range();
-    inputs_of_loops(test.syntax(), |table| {
-        table.syntax().text_range().contains_range(at)
-    })
-    .zip(call.arg_list())
-    .is_some_and(|(inputs, arguments)| inputs.varies(&arguments.syntax().text().to_string()))
+    LAST_TEST
+        .with(|last| {
+            let mut last = last.borrow_mut();
+            if last
+                .as_ref()
+                .is_none_or(|loops| loops.root != *test.syntax())
+            {
+                *last = Some(LiteralLoops::read(test.syntax()));
+            }
+            let loops = last.as_ref()?;
+            loops.inputs(|index| {
+                let table = loops.loops[index].0.syntax().text_range();
+                table.contains_range(at)
+            })
+        })
+        .zip(call.arg_list())
+        .is_some_and(|(inputs, arguments)| inputs.varies(&arguments.syntax().text().to_string()))
 }
 
-/// What the loops over a non-empty literal range in `root` that `holds`
-/// picks supply. `None` when it picks none.
+/// What `loops`, the picked loops over a non-empty literal range in `root`,
+/// supply.
 fn inputs_of_loops(
     root: &SyntaxNode,
-    holds: impl Fn(&ast::ForExpr) -> bool,
-) -> Option<LiteralRangeInputs> {
-    let loops: Vec<(ast::ForExpr, std::ops::RangeInclusive<i128>)> = root
-        .descendants()
-        .filter_map(ast::ForExpr::cast)
-        .filter(|table| holds(table))
-        .filter_map(|table| literal_range_values(&table).map(|values| (table, values)))
-        .collect();
-    if loops.is_empty() {
-        return None;
-    }
+    loops: Vec<(ast::ForExpr, RangeInclusive<i128>)>,
+) -> LiteralRangeInputs {
+    #[cfg(test)]
+    INPUT_READS.with(|count| count.set(count.get() + 1));
     let bindings: Vec<ast::IdentPat> = root.descendants().filter_map(ast::IdentPat::cast).collect();
     let mut varying: Vec<String> = Vec::new();
     for pattern in &bindings {
@@ -287,7 +373,7 @@ fn inputs_of_loops(
             (bound_once && pattern.mut_token().is_none()).then_some((name, values))
         })
         .collect();
-    Some(LiteralRangeInputs { variables, varying })
+    LiteralRangeInputs { variables, varying }
 }
 
 #[cfg(test)]

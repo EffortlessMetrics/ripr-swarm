@@ -197,6 +197,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
         imports_in_file: Default::default(),
+        masked_file_text: Default::default(),
     }
 }
 
@@ -7204,6 +7205,36 @@ fn one_line_function_reading_does_not_claim_lookalikes_or_unchanged_guards() {
     let new = "function f(n: number) { if (n > 100) return n - 21; return 0 }";
     assert!(inline_guard_condition(new).is_some());
     assert_eq!(inline_guard_condition(old), inline_guard_condition(new));
+}
+
+#[test]
+fn inline_guarded_throw_classifies_as_predicate_not_error_path() {
+    use super::probe_shape::classify_probe_shape_detail;
+    use crate::domain::ProbeFamily;
+    for line in [
+        "if (w < 0) throw new RangeError(\"bad\");",
+        "if (w <= 0) throw new RangeError(\"bad\");",
+    ] {
+        assert_eq!(
+            classify_probe_shape_detail(line).family,
+            ProbeFamily::Predicate,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn throw_in_the_guard_condition_is_not_the_guarded_throw_operand() {
+    use super::probe_shape::typescript_missing_discriminator_value;
+    use crate::domain::ProbeFamily;
+    assert_eq!(
+        typescript_missing_discriminator_value(
+            &ProbeFamily::ErrorPath,
+            "if (throwCount < 0) throw new RangeError(\"bad\");",
+        )
+        .as_deref(),
+        Some("throws RangeError matching \"bad\"")
+    );
 }
 
 #[test]
@@ -17073,6 +17104,8 @@ fn spec_0027_ambiguous_fallback_is_never_exposed_and_punctuation_is_ignored() ->
         "  return;",
         "  foo();",
         "  x = 1;",
+        "  * height;",
+        "  *items() {",
     ] {
         assert!(
             !should_ignore_typescript_changed_line(kept),
@@ -22932,6 +22965,7 @@ mod collection_member_hint_tests;
 mod committed_snapshot_tests;
 mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;
+mod commonjs_const_whole_export_tests;
 mod commonjs_default_class_tests;
 mod commonjs_default_function_tests;
 mod commonjs_entry_alias_tests;
@@ -22970,6 +23004,7 @@ mod function_member_entry_tests;
 mod function_reference_callback_tests;
 mod function_replacement_tests;
 mod gap_reach_config_tests;
+mod generator_yield_forward_issue20485_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
 mod hook_import_tests;
@@ -22997,6 +23032,7 @@ mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
 mod loop_declared_tests;
+mod loop_exit_tests;
 mod loop_scale_tests;
 mod match_object_tests;
 mod method_result_side_channel_tests;
@@ -23036,6 +23072,7 @@ mod push_length_tests;
 mod reexport_chain_tests;
 mod registration_binding_tests;
 mod registration_table_tests;
+mod rejected_then_handler_tests;
 mod renamed_default_runner_tests;
 mod replaced_method_tests;
 mod require_member_import_tests;
@@ -23059,6 +23096,7 @@ mod string_length_boundary_tests;
 mod string_write_scan_tests;
 mod suite_factory_tests;
 mod table_case_tests;
+mod table_each_conditional_tests;
 mod table_loop_tests;
 mod tape_assertion_options_tests;
 mod throws_payload_form_tests;
@@ -23070,6 +23108,7 @@ mod unemitted_stage_unknown_tests;
 mod unexported_class_import_tests;
 mod unnamed_default_export_tests;
 mod unused_default_tests;
+mod uvu_callback_shadow_tests;
 mod value_hiding_tests;
 mod var_runner_binding_tests;
 mod vitest_for_tests;
