@@ -1115,8 +1115,8 @@ itself and for a private function the walk reaches below it. All of:
   the body itself. A call under a branch, loop, closure, nested block or macro,
   one bound to a `let` or passed as an argument, one after a `return`, `?` or
   macro, and a body holding an attribute all decline. So does a call whose own
-  arguments hold a `return`, `?`, `break`, `continue` or macro
-  (`eval::min_version(self.guard()?)`): the argument can leave the method
+  arguments hold a `return` or `?` (`eval::min_version(self.guard()?)`) outside
+  a closure, nested `fn` or `async` block: the argument can leave the method
   before the function runs (#23032). The method's layout does not matter;
 - the call resolves to the function by the module-qualified hop rules above.
 

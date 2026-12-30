@@ -413,18 +413,23 @@ impl Req {
     for body in [
         "eval::lowest(self.guard()?)",
         "eval::lowest(if self.n > 0 { return None } else { self })",
-        "eval::lowest({\n            assert!(self.n == 0);\n            self\n        })",
+        "eval::lowest(match self.guard() {\n            Some(req) => req,\n            None => return None,\n        })",
     ] {
         let findings = findings_for(&lib(body, guard), &api(REQ, FACTORY, EXACT), &[])?;
         assert_unrelated(&findings, body);
     }
-    // An argument that only computes keeps the relation.
-    let findings = findings_for(
-        &lib("eval::lowest(&*self)", guard),
-        &api(REQ, FACTORY, EXACT),
-        &[],
-    )?;
-    assert_reached(&findings, ExposureClass::PropagationUnknown);
+    // An argument that cannot leave the method keeps the relation: one that
+    // only computes, a `?` or `return` that leaves a closure or nested `fn`,
+    // and a `break` of a loop inside the argument.
+    for body in [
+        "eval::lowest(&*self)",
+        "eval::lowest((|| -> Option<&Req> { Some(self.guard()?) })().unwrap_or(self))",
+        "eval::lowest({\n            fn same(req: &Req) -> &Req {\n                return req;\n            }\n            same(self)\n        })",
+        "eval::lowest(loop {\n            break self;\n        })",
+    ] {
+        let findings = findings_for(&lib(body, guard), &api(REQ, FACTORY, EXACT), &[])?;
+        assert_reached(&findings, ExposureClass::PropagationUnknown);
+    }
     Ok(())
 }
 
