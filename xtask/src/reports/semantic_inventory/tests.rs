@@ -175,6 +175,33 @@ fn regression_modules_require_declared_tests() -> Checked<()> {
     Ok(())
 }
 
+#[test]
+fn promotion_inventory_accepts_a_corpus_without_a_split_cases_directory() -> Checked<()> {
+    use super::fixtures::promotion;
+    use crate::evidence_promotion::EVIDENCE_PROMOTION_HONESTY_CORPUS;
+
+    let scratch = Scratch::create()?;
+    let root = scratch.0.join("promotion-no-split");
+    let corpus_dir = root.join("fixtures/evidence-promotion-honesty-corpus");
+    fs::create_dir_all(&corpus_dir).map_err(|e| e.to_string())?;
+    fs::write(
+        corpus_dir.join("corpus.json"),
+        "{\"cases\":[{\"id\":\"inline\",\"language\":\"rust\",\"tier\":\"honest\",\"vector\":\"repo_exposure\"}]}",
+    )
+    .map_err(|e| e.to_string())?;
+    let mut collector = Collector::new(&root);
+    assert!(
+        !corpus_dir.join("cases").exists(),
+        "split cases/ must stay absent"
+    );
+    promotion(&mut collector)?;
+    assert!(
+        collector.contains_artifact(&format!("{EVIDENCE_PROMOTION_HONESTY_CORPUS}#inline")),
+        "production promotion must load inline corpus rows without split cases/"
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn dangling_components_and_nested_subject_links_are_rejected_before_loading() -> Checked<()> {

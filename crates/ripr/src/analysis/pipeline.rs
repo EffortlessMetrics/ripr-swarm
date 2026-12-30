@@ -1817,7 +1817,15 @@ fn run_pipeline_for_diff_text_with_language_config(
         && own_artifact_files.is_empty()
         && !diff::has_a_rust_binary_patch(diff_text);
     let diff_coverage = DiffCoverage {
-        whole: every_text_edit_is_seen && binary_paths.is_empty() && deleted_file_count == 0,
+        // #22414: a deleted document or non-`.rs` binary does not hide Rust
+        // source; a deleted or binary `.rs` file may have held what the
+        // before-diff readings need.
+        whole: every_text_edit_is_seen
+            && !diff::rust_source_hidden_by_deleted_or_binary(
+                &deleted_paths,
+                &binary_paths,
+                diff_text,
+            ),
         // #21350: a deleted file is on no path in the new sources, and an
         // image holds no name.
         every_source_edit: every_text_edit_is_seen
