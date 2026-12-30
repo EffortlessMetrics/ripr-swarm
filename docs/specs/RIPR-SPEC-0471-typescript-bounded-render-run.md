@@ -147,7 +147,7 @@ already.
   examples 1 and 2 through `ripr check`, and `typescript_render_credit` and
   `typescript_render_other_arm` examples 4 and 5; the honesty corpus holds all
   four.
-- `crates/ripr/tests/typescript_render_credit.rs` holds the shapes that must not
+- `crates/ripr/tests/typescript_jsx_render_credit.rs` holds the shapes that must not
   be credited.
 
 ## Implementation Mapping
