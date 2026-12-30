@@ -1898,7 +1898,7 @@ fn review_comments_canonical_deadline_cancellation_records_timeout() -> Result<(
     {
         return Err(format!("unexpected canonical timeout result: {result:?}"));
     }
-    if receipt["limitations"][0]["repair_route"].as_str() != Some(route.as_str()) {
+    if terminal_limitation(&receipt)["repair_route"].as_str() != Some(route.as_str()) {
         return Err(format!(
             "canonical timeout receipt must carry the same repair route: {receipt}"
         ));
@@ -2045,12 +2045,12 @@ fn review_comments_ordinary_canonical_analysis_failure_records_failed() -> Resul
             "ordinary builder error must follow completed language_facts: {receipt}"
         ));
     }
-    if receipt["limitations"][0]["category"] != "analysis_failed" {
+    if terminal_limitation(&receipt)["category"] != "analysis_failed" {
         return Err(format!(
             "ordinary failure limitation must stay analysis_failed: {receipt}"
         ));
     }
-    let Some(repair_route) = receipt["limitations"][0]["repair_route"].as_str() else {
+    let Some(repair_route) = terminal_limitation(&receipt)["repair_route"].as_str() else {
         return Err(format!(
             "ordinary failure receipt must carry the builder error: {receipt}"
         ));
@@ -2287,6 +2287,16 @@ fn ceiling_diff() -> String {
     "diff --git a/src/unit_1.rs b/src/unit_1.rs\n--- a/src/unit_1.rs\n+++ b/src/unit_1.rs\n@@ -2 +2 @@\n-    if amount >= 10 { amount - 1 } else { amount }\n+    if amount > 10 { amount - 1 } else { amount }\n".to_string()
 }
 
+/// The limitation a failure or timeout recorded. It is the last one: a run
+/// that got as far as the working-tree comparison may have recorded that
+/// first (#19107).
+fn terminal_limitation(receipt: &serde_json::Value) -> &serde_json::Value {
+    receipt["limitations"]
+        .as_array()
+        .and_then(|limitations| limitations.last())
+        .unwrap_or(&serde_json::Value::Null)
+}
+
 fn read_receipt(out: &std::path::Path) -> Result<serde_json::Value, String> {
     let receipt_path = out.with_file_name("run-receipt.json");
     serde_json::from_str(
@@ -2380,7 +2390,7 @@ fn review_comments_admission_precedes_changed_owner_indexing() -> Result<(), Str
             assert_eq!(receipt["active_phase"], "language_facts");
             assert_eq!(receipt["last_completed_phase"], "diff_discovery");
             assert_eq!(
-                receipt["limitations"][0]["category"],
+                terminal_limitation(&receipt)["category"],
                 REVIEW_GUIDANCE_OVERSIZED_PREFIX
             );
             assert!(!out.exists() && !out.with_extension("md").exists());
@@ -2710,11 +2720,11 @@ fn review_comments_refuses_over_ceiling_closure_with_named_receipt() -> Result<(
     assert_eq!(receipt["last_completed_phase"], "diff_discovery");
     assert_eq!(receipt["active_step"], "corpus_admission");
     assert_eq!(
-        receipt["limitations"][0]["category"],
+        terminal_limitation(&receipt)["category"],
         "review_guidance_oversized"
     );
     assert!(
-        receipt["limitations"][0]["repair_route"]
+        terminal_limitation(&receipt)["repair_route"]
             .as_str()
             .is_some_and(|route| route.contains(REVIEW_GUIDANCE_MAX_INDEX_FILES_ENV)),
         "receipt repair route must name the ceiling env: {receipt}"
@@ -2761,7 +2771,7 @@ fn review_comments_refuses_over_ceiling_payload_bytes_with_named_receipt() -> Re
     let receipt = read_receipt(&out)?;
     assert_eq!(receipt["status"], "failed");
     assert_eq!(
-        receipt["limitations"][0]["category"],
+        terminal_limitation(&receipt)["category"],
         "review_guidance_oversized"
     );
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove fixture: {err}"))?;
@@ -3107,6 +3117,188 @@ fn review_comments_binds_the_receipt_to_head_only_when_the_worktree_is_that_comm
     let (_, again) = run("again")?;
     assert_eq!(again["reusable_cache_identity"], identity.as_str());
     assert_eq!(again["limitations"], serde_json::json!([]));
+    remove_fixture_tree(&root)
+}
+
+/// #19107: a comparison with `--head` that gave no answer is recorded as not
+/// verified, never as a match. Two ways to get no answer are pinned here: the
+/// run's `--timeout-ms` budget was already spent when the comparison was due
+/// (the comparison is bounded by what is left, not by a fixed minute), and
+/// `--head` never resolved to a commit id. Control: the same clean checkout,
+/// with time in hand and a resolved head, keeps its identity and records
+/// nothing.
+#[test]
+fn review_comments_reads_an_unanswered_head_comparison_as_not_verified() -> Result<(), String> {
+    use crate::output::review_comments_receipt::{
+        HeadUnbound, WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY,
+        WORKTREE_HEAD_UNVERIFIED_NON_CLAIM, is_completed_receipt,
+    };
+    use crate::testing::fixture_git::{fixture_git_ok, fixture_git_stdout, remove_fixture_tree};
+    let root = unique_command_test_dir("review-worktree-head-unanswered");
+    std::fs::create_dir_all(root.join("src")).map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname=\"head_unanswered\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n",
+    )
+    .map_err(|err| err.to_string())?;
+    std::fs::write(root.join(".gitignore"), "target/\n").map_err(|err| err.to_string())?;
+    fixture_git_ok(&root, &["init", "-q"])?;
+    for (key, value) in [
+        ("user.name", "Review fixture"),
+        ("user.email", "review@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        fixture_git_ok(&root, &["config", "--local", key, value])?;
+    }
+    let lib = root.join("src/lib.rs");
+    let source =
+        |operator: &str| format!("pub fn acceptable(n: u32) -> bool {{ n {operator} 3 }}\n");
+    std::fs::write(&lib, source(">")).map_err(|err| err.to_string())?;
+    fixture_git_ok(&root, &["add", "."])?;
+    fixture_git_ok(&root, &["commit", "-qm", "base"])?;
+    let base = fixture_git_stdout(&root, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_string();
+    std::fs::write(&lib, source(">=")).map_err(|err| err.to_string())?;
+    fixture_git_ok(&root, &["commit", "-qam", "head"])?;
+    let head = fixture_git_stdout(&root, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_string();
+    let diff = fixture_git_stdout(&root, &["diff", &base, &head])?;
+    assert!(diff.contains("src/lib.rs"), "fixture diff: {diff}");
+
+    // `spent_by_diff_discovery` makes the clock read the whole budget as
+    // spent from the moment diff discovery starts, so the comparison is due
+    // with nothing left.
+    let run = |label: &str,
+               head_arg: &str,
+               spent_by_diff_discovery: bool|
+     -> (Result<(), String>, std::path::PathBuf) {
+        let out = root.join(format!("target/{label}/review.json"));
+        let clock_receipt_path = out.with_file_name("run-receipt.json");
+        let start = Instant::now();
+        let diff = diff.clone();
+        let result = review_comments_with_diff_loader_at(
+            &args(&[
+                "--root",
+                &root.display().to_string(),
+                "--base",
+                &base,
+                "--head",
+                head_arg,
+                "--timeout-ms",
+                "600000",
+                "--out",
+                &out.display().to_string(),
+            ]),
+            move |_root, _base, _head| Ok(diff.clone()),
+            move || {
+                let in_diff_discovery = spent_by_diff_discovery
+                    && std::fs::read_to_string(&clock_receipt_path)
+                        .ok()
+                        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                        .is_some_and(|receipt| receipt["active_phase"] == "diff_discovery");
+                if in_diff_discovery {
+                    start + Duration::from_secs(600)
+                } else {
+                    start
+                }
+            },
+        );
+        (result, out)
+    };
+    let unverified = |receipt: &serde_json::Value| -> Vec<String> {
+        receipt["limitations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|limitation| {
+                limitation["category"] == WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY
+            })
+            .filter_map(|limitation| limitation["repair_route"].as_str())
+            .map(str::to_string)
+            .collect()
+    };
+
+    // Control: resolved head, clean checkout, time in hand.
+    let (result, out) = run("clean", &head, false);
+    result?;
+    let clean = read_receipt(&out)?;
+    assert_eq!(clean["status"], "complete");
+    assert_eq!(clean["head_sha"], head.as_str());
+    assert_eq!(clean["limitations"], serde_json::json!([]));
+    assert!(clean["reusable_cache_identity"].is_string(), "{clean}");
+    assert!(is_completed_receipt(&clean));
+    assert_eq!(HeadUnbound::of_receipt(&clean), None);
+
+    // The same checkout with the budget spent before the comparison. The run
+    // times out, and its receipt says the comparison did not answer.
+    let (result, out) = run("out-of-time", &head, true);
+    assert_eq!(
+        result,
+        Err("review-comments timed out during diff_discovery".to_string())
+    );
+    let timed_out = read_receipt(&out)?;
+    assert_eq!(timed_out["status"], "limited_timeout");
+    assert_eq!(timed_out["head_sha"], head.as_str());
+    assert!(
+        timed_out["reusable_cache_identity"].is_null(),
+        "{timed_out}"
+    );
+    let routes = unverified(&timed_out);
+    assert_eq!(routes.len(), 1, "{timed_out}");
+    assert!(routes[0].contains("ran out of time"), "{routes:?}");
+    assert_eq!(
+        terminal_limitation(&timed_out)["category"],
+        "analysis_timeout"
+    );
+    assert_eq!(
+        HeadUnbound::of_receipt(&timed_out),
+        Some(HeadUnbound::Unverified)
+    );
+
+    // A head that never resolved to a commit id. The injected loader still
+    // returns the diff, so the run completes, on files nothing compared.
+    let (result, out) = run("unresolved", "no-such-revision", false);
+    result?;
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out).map_err(|err| err.to_string())?)
+            .map_err(|err| err.to_string())?;
+    let unresolved = read_receipt(&out)?;
+    for (surface, receipt) in [("file", &unresolved), ("embedded", &report["run_receipt"])] {
+        assert_eq!(receipt["status"], "complete", "{surface}");
+        assert_eq!(receipt["head_sha"], "no-such-revision", "{surface}");
+        assert!(
+            receipt["reusable_cache_identity"].is_null(),
+            "{surface}: {receipt}"
+        );
+        let routes = unverified(receipt);
+        assert_eq!(routes.len(), 1, "{surface}: {receipt}");
+        assert!(
+            routes[0].contains("is not a resolved commit id"),
+            "{surface}: {routes:?}"
+        );
+        assert!(
+            receipt["non_claims"].as_array().is_some_and(|claims| claims
+                .iter()
+                .any(|claim| claim == WORKTREE_HEAD_UNVERIFIED_NON_CLAIM)),
+            "{surface}: {receipt}"
+        );
+        assert!(!is_completed_receipt(receipt), "{surface}");
+        assert_eq!(
+            HeadUnbound::of_receipt(receipt),
+            Some(HeadUnbound::Unverified),
+            "{surface}"
+        );
+    }
+    let warnings = report["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|warning| warning["message"].as_str().or(warning.as_str()))
+        .filter(|text| text.contains(WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY))
+        .count();
+    assert_eq!(warnings, 1, "{report}");
     remove_fixture_tree(&root)
 }
 
@@ -3646,7 +3838,7 @@ fn assert_provisional_review_refusal(stale: bool) -> Result<(), String> {
     assert_eq!(receipt["active_phase"], "canonical_analysis");
     assert_eq!(receipt["completed_artifacts"], serde_json::json!([]));
     assert_eq!(receipt["missing_artifacts"], seed["completed_artifacts"]);
-    assert_eq!(receipt["limitations"][0]["repair_route"], error);
+    assert_eq!(terminal_limitation(&receipt)["repair_route"], error);
     Ok(())
 }
 
@@ -3761,6 +3953,152 @@ fn provisional_review_refuses_stale_first_stage_sufficient_publication() -> Resu
     assert_eq!(receipt["active_phase"], "canonical_analysis");
     assert_eq!(receipt["completed_artifacts"], serde_json::json!([]));
     assert_eq!(receipt["missing_artifacts"], seed["completed_artifacts"]);
-    assert_eq!(receipt["limitations"][0]["repair_route"], error);
+    assert_eq!(terminal_limitation(&receipt)["repair_route"], error);
     Ok(())
+}
+
+/// #21941: `.gitattributes` `linguist-generated` must exclude a changed file from
+/// review-comments judgment the same way `ripr check` leaves it out.
+#[test]
+fn linguist_generated_changed_file_is_not_judged_by_review_comments() -> Result<(), String> {
+    use crate::app::{CheckInput, Mode, OutputFormat, check_workspace};
+    use crate::output::review_comments::GITATTRIBUTES_EXCLUDED_FILES;
+    use crate::testing::fixture_git::{fixture_git_ok, remove_fixture_tree};
+
+    let root = unique_command_test_dir("review-comments-linguist-generated");
+    std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
+    fixture_git_ok(&root, &["init", "-q", "--initial-branch=main"])?;
+    for (key, value) in [
+        ("user.name", "Review Comments"),
+        ("user.email", "review-comments@example.com"),
+        ("core.autocrlf", "false"),
+    ] {
+        fixture_git_ok(&root, &["config", "--local", key, value])?;
+    }
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|err| format!("write {path}: {err}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"linguist_review\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        "src/lib.rs",
+        "pub fn is_large(n: u32) -> bool {\n    n > 10\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn large() {\n        assert!(is_large(50));\n    }\n}\n",
+    )?;
+    write(".gitattributes", "src/lib.rs linguist-generated\n")?;
+    fixture_git_ok(&root, &["add", "."])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    write(
+        "src/lib.rs",
+        "pub fn is_large(n: u32) -> bool {\n    n >= 10\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn large() {\n        assert!(is_large(50));\n    }\n}\n",
+    )?;
+    fixture_git_ok(&root, &["commit", "-q", "-am", "weak boundary"])?;
+
+    let check = check_workspace(CheckInput {
+        root: root.clone(),
+        base: Some("HEAD~1".into()),
+        mode: Mode::Draft,
+        format: OutputFormat::Json,
+        ..CheckInput::default()
+    })?;
+    assert!(
+        check.findings.is_empty(),
+        "check must leave linguist-generated files out: {:?}",
+        check.findings
+    );
+
+    let out = root.join("target/ripr/review/comments.json");
+    std::fs::create_dir_all(out.parent().ok_or("comments parent")?)
+        .map_err(|err| err.to_string())?;
+    let root_arg = root.display().to_string();
+    let out_arg = out.display().to_string();
+    review_comments_with_diff_loader(
+        &args(&[
+            "--root", &root_arg, "--base", "HEAD~1", "--head", "HEAD", "--out", &out_arg,
+        ]),
+        load_review_comments_diff,
+    )?;
+
+    let document: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&out).map_err(|err| format!("read comments: {err}"))?,
+    )
+    .map_err(|err| format!("parse comments: {err}"))?;
+    let scope = document
+        .get("analysis_scope")
+        .ok_or("analysis_scope missing")?;
+    assert_eq!(
+        scope[GITATTRIBUTES_EXCLUDED_FILES],
+        serde_json::json!(["src/lib.rs"])
+    );
+    let mentions_lib = document.to_string().contains("src/lib.rs:2");
+    assert!(
+        !mentions_lib,
+        "review-comments must not judge linguist-generated lib.rs: {document}"
+    );
+    remove_fixture_tree(&root)
+}
+
+#[test]
+fn an_ordinary_changed_file_is_still_judged_when_sibling_is_linguist_generated()
+-> Result<(), String> {
+    use crate::testing::fixture_git::{fixture_git_ok, remove_fixture_tree};
+
+    let root = unique_command_test_dir("review-comments-linguist-control");
+    std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
+    fixture_git_ok(&root, &["init", "-q", "--initial-branch=main"])?;
+    for (key, value) in [
+        ("user.name", "Review Comments"),
+        ("user.email", "review-comments@example.com"),
+        ("core.autocrlf", "false"),
+    ] {
+        fixture_git_ok(&root, &["config", "--local", key, value])?;
+    }
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|err| format!("write {path}: {err}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"linguist_review_control\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write("src/extra.rs", "pub fn bump(n: u32) -> u32 { n + 1 }\n")?;
+    write(
+        "src/lib.rs",
+        "pub mod extra;\n\npub fn is_large(n: u32) -> bool {\n    n > 10\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn large() {\n        assert!(is_large(50));\n    }\n}\n",
+    )?;
+    write(".gitattributes", "src/extra.rs linguist-generated\n")?;
+    fixture_git_ok(&root, &["add", "."])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    write(
+        "src/lib.rs",
+        "pub mod extra;\n\npub fn is_large(n: u32) -> bool {\n    n >= 10\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn large() {\n        assert!(is_large(50));\n    }\n}\n",
+    )?;
+    write("src/extra.rs", "pub fn bump(n: u32) -> u32 { n + 2 }\n")?;
+    fixture_git_ok(&root, &["commit", "-q", "-a", "-m", "weak boundary"])?;
+
+    let out = root.join("target/ripr/review/comments.json");
+    std::fs::create_dir_all(out.parent().ok_or("comments parent")?)
+        .map_err(|err| err.to_string())?;
+    review_comments_with_diff_loader(
+        &args(&[
+            "--root",
+            &root.display().to_string(),
+            "--base",
+            "HEAD~1",
+            "--head",
+            "HEAD",
+            "--out",
+            &out.display().to_string(),
+        ]),
+        load_review_comments_diff,
+    )?;
+    let document: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&out).map_err(|err| format!("read comments: {err}"))?,
+    )
+    .map_err(|err| format!("parse comments: {err}"))?;
+    assert!(
+        document.to_string().contains("src/lib.rs"),
+        "ordinary lib.rs must still be judged: {document}"
+    );
+    remove_fixture_tree(&root)
 }

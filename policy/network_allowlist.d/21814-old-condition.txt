@@ -1,0 +1,1 @@
+crates/ripr/src/analysis/test_stub/old_condition.rs|curl|2|analysis/test_stub|#21814: false-positive substring of ra_ap_syntax `StmtList::{l,r}_curly_token`, which bounds the inside of a block when undoing an added `if`; no network.

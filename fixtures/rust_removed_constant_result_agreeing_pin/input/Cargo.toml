@@ -1,0 +1,4 @@
+[package]
+name = "rust_removed_constant_result_agreeing_pin"
+version = "0.1.0"
+edition = "2024"

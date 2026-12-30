@@ -7,8 +7,8 @@
 //!
 //! - every ordinary comment (`// ..`, `/* .. */`);
 //! - an outer doc comment (`/// ..`, `/** .. */`) on an item or field that is
-//!   not plainly `pub`, when no attribute on it (or on the type holding the
-//!   field) could hand the text to a macro.
+//!   not plainly `pub`, when no attribute on it, on any enclosing item, or on
+//!   the type holding the field could hand the text to a macro.
 //!
 //! Module documentation (`//!`), documentation of `pub` items, of enum
 //! variants, of trait items and trait implementations, and anything inside a
@@ -153,7 +153,7 @@ fn is_unpublished_owner(owner: &SyntaxNode) -> bool {
     if !takes_visibility || is_plainly_public(owner) || is_trait_member(owner) {
         return false;
     }
-    if !attributes_are_doc_blind(owner) {
+    if !macro_visibility_attributes_are_doc_blind(owner) {
         return false;
     }
     // A field's documentation is also visible to the derives of its type,
@@ -172,10 +172,38 @@ fn is_unpublished_owner(owner: &SyntaxNode) -> bool {
                 )
             })
             .is_some_and(|holder| {
-                holder.kind() != SyntaxKind::VARIANT && attributes_are_doc_blind(&holder)
+                holder.kind() != SyntaxKind::VARIANT
+                    && macro_visibility_attributes_are_doc_blind(&holder)
             });
     }
     true
+}
+
+/// Item kinds whose outer attributes can receive token trees that include
+/// nested items and their doc comments.
+fn carries_macro_visibility_attributes(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::FN
+            | SyntaxKind::STRUCT
+            | SyntaxKind::ENUM
+            | SyntaxKind::UNION
+            | SyntaxKind::CONST
+            | SyntaxKind::STATIC
+            | SyntaxKind::TYPE_ALIAS
+            | SyntaxKind::MODULE
+            | SyntaxKind::TRAIT
+            | SyntaxKind::IMPL
+    )
+}
+
+/// Every attribute on `owner` and on enclosing items that can pass inner tokens
+/// to a macro must be doc-blind before an inner doc comment may be blanked.
+fn macro_visibility_attributes_are_doc_blind(owner: &SyntaxNode) -> bool {
+    owner
+        .ancestors()
+        .filter(|node| *node == *owner || carries_macro_visibility_attributes(node.kind()))
+        .all(|node| attributes_are_doc_blind(&node))
 }
 
 fn is_plainly_public(owner: &SyntaxNode) -> bool {
@@ -368,6 +396,114 @@ mod tests {
         let nested =
             "/// read two levels down\n#[cfg_attr(a, cfg_attr(b, derive(Schema)))]\nstruct D;\n";
         assert_eq!(blanked(nested)?, nested);
+        Ok(())
+    }
+
+    #[test]
+    fn documentation_on_private_field_with_non_doc_blind_attribute_is_kept() -> Result<(), String> {
+        let source = "struct Plain {\n    /// Macro reads this through cfg_attr.\n    #[cfg_attr(any(), describe)]\n    field: u8,\n}\n";
+        assert_eq!(blanked(source)?, source);
+        Ok(())
+    }
+
+    #[test]
+    fn doc_comments_inside_attribute_macros_on_enclosing_impl_are_kept() -> Result<(), String> {
+        let source = "#[tool_router]\nimpl Server {\n    /// The tool description the macro publishes.\n    #[cold]\n    fn lookup(&self) {}\n}\n";
+        assert_eq!(blanked(source)?, source);
+        Ok(())
+    }
+
+    #[test]
+    fn doc_comments_inside_attribute_macros_on_enclosing_mod_trait_and_fn_are_kept()
+    -> Result<(), String> {
+        let mod_source = "#[route_mod]\nmod routes {\n    /// Endpoint help the macro reads.\n    fn index() {}\n}\n";
+        assert_eq!(blanked(mod_source)?, mod_source);
+
+        let trait_source =
+            "#[describe_api]\ntrait Api {\n    /// Method schema text.\n    fn call(&self);\n}\n";
+        assert_eq!(blanked(trait_source)?, trait_source);
+
+        let nested_fn =
+            "#[instrument]\nfn outer() {\n    /// Span field docs.\n    fn inner() {}\n}\n";
+        assert_eq!(blanked(nested_fn)?, nested_fn);
+        Ok(())
+    }
+
+    #[test]
+    fn doc_blind_enclosing_items_still_blank_unpublished_documentation() -> Result<(), String> {
+        let impl_source = "struct Server;\n\nimpl Server {\n    /// Internal helper note.\n    fn lookup(&self) {}\n}\n";
+        assert_eq!(
+            blanked(impl_source)?,
+            "struct Server;\n\nimpl Server {\n\n    fn lookup(&self) {}\n}\n"
+        );
+
+        let mod_source =
+            "#[cfg(unix)]\nmod inner {\n    /// Platform-only detail.\n    fn f() {}\n}\n";
+        assert_eq!(
+            blanked(mod_source)?,
+            "#[cfg(unix)]\nmod inner {\n\n    fn f() {}\n}\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ripr_src_blanked_doc_comments_have_only_doc_blind_enclosing_attributes() -> Result<(), String>
+    {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/ripr/src");
+        let mut files = Vec::new();
+        collect_rust_sources(&root, &mut files)?;
+        files.sort();
+        for path in files {
+            let source = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+            let parsed = SourceFile::parse(&source, Edition::Edition2024);
+            if let Some(error) = parsed.errors().first() {
+                return Err(format!(
+                    "{} does not parse, so its comments are not blanked: {error}",
+                    path.display()
+                ));
+            }
+            for comment in parsed
+                .tree()
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter_map(ast::Comment::cast)
+            {
+                if comment.kind().doc.is_none() || !is_blanked(&comment) {
+                    continue;
+                }
+                let Some(owner) = comment.syntax().parent() else {
+                    return Err(format!(
+                        "outer doc comment in {} has no owning syntax node",
+                        path.display()
+                    ));
+                };
+                if !macro_visibility_attributes_are_doc_blind(&owner) {
+                    return Err(format!(
+                        "would blank outer doc comment in {} while an enclosing item carries a non-doc-blind attribute",
+                        path.display()
+                    ));
+                }
+            }
+            blank_unpublished_comments(&source)?;
+        }
+        Ok(())
+    }
+
+    fn collect_rust_sources(
+        dir: &std::path::Path,
+        out: &mut Vec<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        let entries = std::fs::read_dir(dir).map_err(|error| error.to_string())?;
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rust_sources(&path, out)?;
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
         Ok(())
     }
 }

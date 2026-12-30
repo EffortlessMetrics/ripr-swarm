@@ -192,6 +192,21 @@ fn a_call_that_takes_the_changed_branch_stays_exposed() -> Result<(), String> {
     Ok(())
 }
 
+/// #20682: an owner named like a field it builds is read as any other owner.
+#[test]
+fn an_owner_named_like_its_field_is_read_the_same() -> Result<(), String> {
+    let named_like_field = OWNER.replace("origin_shift", "y");
+    assert_eq!(
+        classes(&named_like_field, "", &["assert_eq!(y(-1).y, 9);"])?,
+        WEAK
+    );
+    assert_eq!(
+        classes(&named_like_field, "", &["assert_eq!(y(2).y, 1);"])?,
+        EXPOSED
+    );
+    Ok(())
+}
+
 #[test]
 fn an_else_if_chain_and_a_nested_guard_fold_every_condition_on_the_path() -> Result<(), String> {
     let chain = "

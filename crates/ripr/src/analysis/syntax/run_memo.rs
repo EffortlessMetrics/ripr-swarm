@@ -44,6 +44,7 @@ pub(crate) enum Product {
     EmbedFileScan,
     StrippedFileImports,
     ItemSyntax,
+    TypeNameBindings,
     FnCfgGates,
     LocalMacroCalls,
     CfgGatesOfFn,
@@ -59,6 +60,8 @@ pub(crate) enum Product {
     ModuleStaticsByFn,
     /// Keyed by the declaring file's directories beside its source (#20592).
     LibraryModulePaths,
+    /// Whether source text may splice items the scan does not read (#22322).
+    SourceMaySpliceItems,
     /// Not a syntax product: the workspace `cargo metadata` probe, keyed by
     /// the workspace root (#18102).
     CargoMetadataProbe,
@@ -85,6 +88,7 @@ impl Product {
             Self::EmbedFileScan => "embed_file_scan",
             Self::StrippedFileImports => "stripped_file_imports",
             Self::ItemSyntax => "item_syntax",
+            Self::TypeNameBindings => "type_name_bindings",
             Self::FnCfgGates => "fn_cfg_gates",
             Self::LocalMacroCalls => "local_macro_calls",
             Self::CfgGatesOfFn => "cfg_gates_of_fn",
@@ -99,6 +103,7 @@ impl Product {
             Self::ReturnsLeaveTheFunction => "returns_leave_the_function",
             Self::ModuleStaticsByFn => "module_statics_by_fn",
             Self::LibraryModulePaths => "library_module_paths",
+            Self::SourceMaySpliceItems => "source_may_splice_items",
             Self::CargoMetadataProbe => "cargo_metadata_probe",
         }
     }
