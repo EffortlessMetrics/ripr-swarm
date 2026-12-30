@@ -254,6 +254,23 @@ fn a_function_run_from_outside_the_file_keeps_credit() -> Result<(), String> {
             return Err(format!("the function may run: {class} beside {others:?}"));
         }
     }
+    // A helper whose calls the tests hold keeps the reading it had before:
+    // only the function that nothing runs is read again.
+    let helper = "def verify(size, want):\n    assert total(size) == want\n\n\ndef test_total():\n    verify(2, 2)\n";
+    for others in [
+        [(
+            "pytest.ini",
+            "[pytest]\npython_functions = test_* check_*\n",
+        )],
+        [("notes.py", "SEE = 'test_size'\n")],
+    ] {
+        let class = class_beside(helper, &others)?;
+        if class != "weakly_exposed" {
+            return Err(format!(
+                "the helper is read in its test: {class} beside {others:?}"
+            ));
+        }
+    }
     // The same file without any of them is the case the rule reads.
     let class = class_of(&module)?;
     if class != "weakly_exposed" {

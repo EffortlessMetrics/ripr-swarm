@@ -777,25 +777,41 @@ fn extract_source_facts_with(
         }
         super::admission::mark_helper_reach(source, &module.body, &mut rewritten.tests);
         // The body of a helper read whole into its tests spells their calls again.
-        let mut read = super::helper_inline::helpers_read_whole(
+        let called = super::helper_inline::helpers_read_whole(
             (source, &module.body),
             (&inlined, &inlined_module.body),
         );
-        read.extend(super::helper_inline::functions_nothing_runs(
-            &inlined,
-            &inlined_module.body,
-        ));
-        if !read.is_empty() {
-            let names = super::constant_arithmetic::names_outside_tests_and(
+        if !called.is_empty() {
+            let names_outside = |left_out: &std::collections::BTreeSet<String>| {
+                super::constant_arithmetic::names_outside_tests_and(
+                    &inlined,
+                    &inlined_module.body,
+                    left_out,
+                )
+                .map(std::sync::Arc::new)
+            };
+            // A function that nothing runs is left out as well (#22204), and
+            // comes back when something outside the file may run it.
+            let mut read = called.clone();
+            read.extend(super::helper_inline::functions_nothing_runs(
                 &inlined,
                 &inlined_module.body,
-                &read,
-            )
-            .map(std::sync::Arc::new);
+            ));
+            let called_names = names_outside(&called);
+            let names = if read.len() == called.len() {
+                called_names.clone()
+            } else {
+                names_outside(&read)
+            };
+            let others_called = super::admission::module_helpers_but(&inlined_module.body, &called);
             let others = super::admission::module_helpers_but(&inlined_module.body, &read);
             for test in &mut rewritten.tests {
-                test.constant_rebinding.names_outside_read_helpers = names.clone();
-                test.constant_rebinding.helper_reach_inlined |= !others;
+                let bindings = &mut test.constant_rebinding;
+                bindings.names_outside_called_helpers = called_names.clone();
+                bindings.names_outside_read_helpers = names.clone();
+                bindings.helper_reach_inlined |= !others_called;
+                bindings.helper_reach_unrun_only = !bindings.helper_reach_inlined && !others;
+                bindings.helper_reach_inlined |= !others;
             }
         }
         rewritten.assigned_attributes = snapshot.assigned_attributes;

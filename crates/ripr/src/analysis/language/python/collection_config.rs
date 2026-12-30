@@ -156,7 +156,7 @@ pub(super) fn apply_collection_config(
         test.warning_may_fail = chain.iter().any(|(_, rules)| rules.warning_may_fail());
         // A function of the file that nothing calls may be a test under a
         // `python_functions` setting, so its body is read again (#22204).
-        if test.constant_rebinding.names_outside_read_helpers.is_some()
+        if test.constant_rebinding.leaves_unrun_functions_out()
             && chain.iter().any(|(_, rules)| {
                 rules
                     .configs
@@ -164,7 +164,7 @@ pub(super) fn apply_collection_config(
                     .any(IniRules::may_collect_other_functions)
             })
         {
-            test.constant_rebinding.names_outside_read_helpers = None;
+            test.constant_rebinding.read_unrun_functions_again();
         }
         let file_reason = *file_reasons.entry(collected.clone()).or_insert_with(|| {
             chain.iter().find_map(|(dir, rules)| {

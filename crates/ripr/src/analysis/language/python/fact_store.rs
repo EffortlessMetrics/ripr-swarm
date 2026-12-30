@@ -237,6 +237,8 @@ struct RebindingModuleLists {
     #[serde(default)]
     names_outside_read_helpers: Option<Arc<Vec<String>>>,
     #[serde(default)]
+    names_outside_called_helpers: Option<Arc<Vec<String>>>,
+    #[serde(default)]
     import_parts: Arc<Vec<String>>,
     rewritten_names: Arc<Vec<String>>,
 }
@@ -351,6 +353,9 @@ impl StoredFacts {
                 outside_test_names: std::mem::take(&mut rebinding.outside_test_names),
                 names_outside_read_helpers: std::mem::take(
                     &mut rebinding.names_outside_read_helpers,
+                ),
+                names_outside_called_helpers: std::mem::take(
+                    &mut rebinding.names_outside_called_helpers,
                 ),
                 import_parts: std::mem::take(&mut rebinding.import_parts),
                 rewritten_names: std::mem::take(&mut rebinding.rewritten_names),
@@ -480,6 +485,7 @@ impl StoredFacts {
                 helper_names,
                 outside_test_names,
                 names_outside_read_helpers,
+                names_outside_called_helpers,
                 import_parts,
                 rewritten_names,
             } = lists;
@@ -494,6 +500,7 @@ impl StoredFacts {
             rebinding.helper_names = helper_names;
             rebinding.outside_test_names = outside_test_names;
             rebinding.names_outside_read_helpers = names_outside_read_helpers;
+            rebinding.names_outside_called_helpers = names_outside_called_helpers;
             rebinding.import_parts = import_parts;
             rebinding.rewritten_names = rewritten_names;
             test.value_helpers = value_helpers;

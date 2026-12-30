@@ -191,7 +191,7 @@ pub(super) fn read_again_when_named_elsewhere<S: std::hash::BuildHasher>(
 ) {
     let mut stems: std::collections::BTreeMap<&str, Vec<&Path>> = std::collections::BTreeMap::new();
     for test in tests.iter() {
-        if test.constant_rebinding.names_outside_read_helpers.is_some()
+        if test.constant_rebinding.leaves_unrun_functions_out()
             && let Some(stem) = test.file.file_stem().and_then(|stem| stem.to_str())
         {
             let files = stems.entry(stem).or_default();
@@ -218,7 +218,7 @@ pub(super) fn read_again_when_named_elsewhere<S: std::hash::BuildHasher>(
     }
     for test in tests.iter_mut() {
         if named.contains(&test.file) {
-            test.constant_rebinding.names_outside_read_helpers = None;
+            test.constant_rebinding.read_unrun_functions_again();
         }
     }
 }

@@ -3687,8 +3687,8 @@ anywhere in the file, comments and strings included. A file that reads its own
 names at run time (`globals()`, `locals()`, `vars()`, `dir()`, `exec`, `eval`,
 `sys.modules`, `inspect`, `__import__`, `import_module`, `__dict__`,
 `f_globals`, a `.module` attribute, a star import, a module `__getattr__`, a
-`setattr` whose target is not read) has no such function. Its body, and that
-of a helper whose calls were replaced, is read again when a pytest setting in a folder above the file names `python_functions`
+`setattr` whose target is not read) has no such function. Its body is read
+again when a pytest setting in a folder above the file names `python_functions`
 or cannot be evaluated, since the function may be a test there, and when any
 other Python file of the run spells the test file's name, in an import, a
 string or anywhere else, since that file may run it. A method that nothing
