@@ -73,7 +73,6 @@ fn data_names(line: &str) -> Vec<&str> {
 
 /// Whether `line` calls anything but a safe builtin, or reads an attribute.
 fn line_reaches_beyond_names(line: &str) -> bool {
-    let bytes = line.as_bytes();
     for (start, token) in tokens(line) {
         if !is_plain_name(token) {
             continue;
@@ -88,10 +87,9 @@ fn line_reaches_beyond_names(line: &str) -> bool {
         if ch != '.' {
             return false;
         }
-        let Some(before) = index.checked_sub(1).and_then(|prev| bytes.get(prev)) else {
+        let Some(before) = line[..index].chars().next_back() else {
             return false;
         };
-        let before = char::from(*before);
         if matches!(before, ')' | ']') {
             return true;
         }

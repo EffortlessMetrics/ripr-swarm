@@ -115,7 +115,7 @@ pub(super) fn body_replaces_owner(test: &PythonTest, owner: &PythonOwner) -> boo
 }
 
 fn is_identifier_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 /// `<receiver>.<name> = value` (not `==`) outside comments and strings.
