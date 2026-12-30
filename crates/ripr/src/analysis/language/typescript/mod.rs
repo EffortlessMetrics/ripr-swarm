@@ -93,6 +93,7 @@ mod call_removal_guard;
 #[cfg(test)]
 mod call_removal_tests;
 mod callback_argument;
+mod callback_written_local;
 mod caller_reach;
 #[cfg(test)]
 mod capability_disposition_tests;

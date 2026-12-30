@@ -755,6 +755,32 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         // effect observers (mock call expectation, snapshot, whole-object
         // equality capturing persisted state). This decision keys ONLY on
         // `oracle_kind`, which the live extractor always populates.
+        // #20895: a local the test fills only from its own callbacks records
+        // whether, in what order and how often they ran. A statement that
+        // decides none of that is not witnessed by it, by `toEqual` either.
+        if !value_family
+            && !matches!(
+                assertion.oracle_kind,
+                OracleKind::MockExpectation | OracleKind::Snapshot
+            )
+            && assertion
+                .observed_expression
+                .as_deref()
+                .is_some_and(|observed| {
+                    super::callback_written_local::change_cannot_reach_callback_record(
+                        observed,
+                        line_text,
+                        old_line_text,
+                        owner,
+                        candidate.test,
+                        alias_map,
+                        workspace_root,
+                    )
+                })
+        {
+            merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+            continue;
+        }
         if matches!(
             assertion.oracle_kind,
             OracleKind::MockExpectation | OracleKind::Snapshot | OracleKind::WholeObjectEquality

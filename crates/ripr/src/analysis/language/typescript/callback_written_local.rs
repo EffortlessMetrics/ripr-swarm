@@ -1,0 +1,822 @@
+//! A test-local record of callback runs cannot witness an edit to an
+//! unrelated side effect (#20895, follow-up to #18059).
+//!
+//! `const order: string[] = []; h.hook('a', () => { order.push('first') });
+//! h.run(); expect(order).toEqual([..])` reads whether, in what order and how
+//! often the callbacks ran. An edit to `this.names.push('x')`, a
+//! `console.debug(..)` or a `Object.defineProperty(fn, 'name', ..)` inside
+//! `hook` decides none of that.
+//!
+//! This reader only answers for the #18059 reading in
+//! [`super::classifier`], and only WITHDRAWS credit. Both halves must be
+//! shown; anything outside the two allow-lists keeps the earlier reading:
+//!
+//! - the test body is straight line code: literal locals, instances or calls
+//!   of the owner module, inline callbacks that only write literals to those
+//!   locals, and assertions of a local against literals;
+//! - the old and the new changed statement are each one of: a `push` onto an
+//!   array the owner file never reads, a `console` message, or a
+//!   `defineProperty` of a property the file never reads, with arguments that
+//!   cannot throw, and nothing after it can leave the function early.
+
+use std::path::Path;
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{
+    Argument, ArrowFunctionExpression, BindingPattern, BindingProperty, CallExpression, Expression,
+    ExpressionStatement, FormalParameters, Function, ObjectPropertyKind, PropertyKind,
+    SimpleAssignmentTarget, Statement,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_span::{GetSpan, SourceType, Span};
+use oxc_syntax::operator::BinaryOperator;
+use oxc_syntax::scope::ScopeFlags;
+
+use super::parse::parse_on_worker;
+use super::related_tests::import_source_matches_owner;
+use super::source_type_for;
+use super::tsconfig::TsAliasMap;
+use super::types::{TypeScriptOwner, TypeScriptTest};
+
+const RUNNER_MODULES: &[&str] = &[
+    "vitest",
+    "@jest/globals",
+    "node:test",
+    "bun:test",
+    "chai",
+    "assert",
+    "assert/strict",
+    "node:assert",
+    "node:assert/strict",
+];
+
+const CONSOLE_WRITERS: &[&str] = &["log", "info", "debug", "warn", "error"];
+
+/// `true` when `observed` reads a test local declared from a literal and
+/// written only by the test's own callbacks and the changed statement cannot decide
+/// whether, in what order or with what arguments those callbacks run.
+pub(super) fn change_cannot_reach_callback_record(
+    observed: &str,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &TypeScriptOwner,
+    test: &TypeScriptTest,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let observed = observed.trim();
+    let root = observed.strip_suffix(".length").unwrap_or(observed);
+    if root.is_empty() || !root.chars().all(word_char) {
+        return false;
+    }
+    let (Some(old_line), Some(workspace)) = (old_line_text, workspace_root) else {
+        return false;
+    };
+    if !test.body_text.contains("=>") && !test.body_text.contains("function") {
+        return false;
+    }
+    if !test.mocks_in_file.is_empty()
+        || test
+            .masked_file_text
+            .first()
+            .is_none_or(|text| text.contains("prototype"))
+    {
+        return false;
+    }
+    // Every name the test imports comes from the runner or the owner module.
+    let mut owner_imports = Vec::new();
+    for import in test.imports_in_file.iter() {
+        if RUNNER_MODULES.contains(&import.source.as_str()) {
+            continue;
+        }
+        if import.namespace
+            || !import_source_matches_owner(import, &test.file, owner, alias_map, Some(workspace))
+        {
+            return false;
+        }
+        owner_imports.push(import.local.clone());
+    }
+    let Some(source) = super::read_source_text(&workspace.join(&owner.file))
+        .map(super::bounded_read::normalize_crlf)
+    else {
+        return false;
+    };
+    if ![".push(", "console.", "defineProperty"]
+        .iter()
+        .any(|form| source.contains(form))
+    {
+        return false;
+    }
+    let body = test.body_text.clone();
+    let test_type = source_type_for(&test.file);
+    let root = root.to_string();
+    let line = line_text.trim().to_string();
+    let old_line = old_line.trim().to_string();
+    let lines = (owner.start_line, owner.end_line);
+    parse_on_worker(&owner.file, &source, move |file, source, allocator| {
+        test_only_records_callbacks(&body, test_type, &root, &owner_imports, allocator)
+            && change_is_inert(
+                source,
+                source_type_for(file),
+                lines,
+                &line,
+                &old_line,
+                allocator,
+            )
+    })
+    .unwrap_or(false)
+}
+
+// ---------------------------------------------------------------- test side
+
+fn literal(expression: &Expression<'_>) -> bool {
+    match expression {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        Expression::UnaryExpression(unary) => {
+            unary.operator.as_str() == "-" && literal(&unary.argument)
+        }
+        Expression::ArrayExpression(array) => array
+            .elements
+            .iter()
+            .all(|element| element.as_expression().is_some_and(literal)),
+        Expression::ObjectExpression(object) => {
+            object.properties.iter().all(|property| match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    property.kind == PropertyKind::Init
+                        && !property.computed
+                        && !property.shorthand
+                        && !property.method
+                        && literal(&property.value)
+                }
+                ObjectPropertyKind::SpreadProperty(_) => false,
+            })
+        }
+        _ => false,
+    }
+}
+
+struct TestNames<'r> {
+    root: &'r str,
+    imports: &'r [String],
+    records: Vec<String>,
+    instances: Vec<String>,
+    root_written: bool,
+}
+
+fn test_only_records_callbacks(
+    body: &str,
+    source_type: SourceType,
+    root: &str,
+    imports: &[String],
+    allocator: &Allocator,
+) -> bool {
+    let parsed = oxc_parser::Parser::new(allocator, body, source_type).parse();
+    if parsed.panicked || !parsed.errors.is_empty() {
+        return false;
+    }
+    let [Statement::ExpressionStatement(registration)] = parsed.program.body.as_slice() else {
+        return false;
+    };
+    let Expression::CallExpression(registration) = &registration.expression else {
+        return false;
+    };
+    let statements = registration.arguments.iter().find_map(|argument| {
+        let (params, body) = match argument {
+            Argument::ArrowFunctionExpression(arrow) if !arrow.expression => {
+                (&arrow.params, &arrow.body)
+            }
+            Argument::FunctionExpression(function) => (&function.params, function.body.as_ref()?),
+            _ => return None,
+        };
+        (params.items.is_empty() && params.rest.is_none()).then_some(&body.statements)
+    });
+    let Some(statements) = statements else {
+        return false;
+    };
+    let mut names = TestNames {
+        root,
+        imports,
+        records: Vec::new(),
+        instances: Vec::new(),
+        root_written: false,
+    };
+    statements
+        .iter()
+        .all(|statement| names.statement(statement))
+        && names.root_written
+}
+
+impl TestNames<'_> {
+    fn statement(&mut self, statement: &Statement<'_>) -> bool {
+        match statement {
+            Statement::VariableDeclaration(declaration) => {
+                declaration.declarations.iter().all(|declarator| {
+                    let (BindingPattern::BindingIdentifier(id), Some(init)) =
+                        (&declarator.id, &declarator.init)
+                    else {
+                        return false;
+                    };
+                    let name = id.name.to_string();
+                    if self.imports.contains(&name)
+                        || self.records.contains(&name)
+                        || self.instances.contains(&name)
+                    {
+                        return false;
+                    }
+                    if literal(init) {
+                        self.records.push(name);
+                        return true;
+                    }
+                    let built = match init {
+                        Expression::NewExpression(built) => {
+                            self.imported(&built.callee)
+                                && built
+                                    .arguments
+                                    .iter()
+                                    .all(|argument| self.argument(argument))
+                        }
+                        Expression::CallExpression(call) => {
+                            self.imported(&call.callee)
+                                && call
+                                    .arguments
+                                    .iter()
+                                    .all(|argument| self.argument(argument))
+                        }
+                        _ => false,
+                    };
+                    self.instances.push(name);
+                    built
+                })
+            }
+            Statement::ExpressionStatement(statement) => {
+                let expression = match &statement.expression {
+                    Expression::AwaitExpression(awaited) => &awaited.argument,
+                    other => other,
+                };
+                let Expression::CallExpression(call) = expression else {
+                    return false;
+                };
+                self.assertion(call) || self.owner_call(call)
+            }
+            Statement::EmptyStatement(_) => true,
+            _ => false,
+        }
+    }
+
+    fn imported(&self, callee: &Expression<'_>) -> bool {
+        matches!(callee, Expression::Identifier(id)
+            if self.imports.iter().any(|name| name == id.name.as_str()))
+    }
+
+    /// `owner(..)` or `instance.method(..)`, handed literals and callbacks.
+    fn owner_call(&mut self, call: &CallExpression<'_>) -> bool {
+        let callee_ok = self.imported(&call.callee)
+            || matches!(&call.callee, Expression::StaticMemberExpression(member)
+                if !matches!(member.property.name.as_str(), "call" | "apply" | "bind")
+                    && matches!(&member.object, Expression::Identifier(object)
+                        if self.instances.iter().any(|name| name == object.name.as_str())));
+        callee_ok
+            && call
+                .arguments
+                .iter()
+                .all(|argument| self.argument(argument))
+    }
+
+    fn argument(&mut self, argument: &Argument<'_>) -> bool {
+        match argument {
+            Argument::ArrowFunctionExpression(arrow) => {
+                if arrow.expression {
+                    matches!(arrow.body.statements.as_slice(),
+                        [Statement::ExpressionStatement(only)] if self.write(&only.expression))
+                } else {
+                    self.callback_body(&arrow.body.statements)
+                }
+            }
+            Argument::FunctionExpression(function) => function
+                .body
+                .as_ref()
+                .is_some_and(|body| self.callback_body(&body.statements)),
+            other => other.as_expression().is_some_and(literal),
+        }
+    }
+
+    fn callback_body(&mut self, statements: &[Statement<'_>]) -> bool {
+        statements.iter().all(|statement| {
+            matches!(statement, Statement::ExpressionStatement(only)
+                if self.write(&only.expression))
+        })
+    }
+
+    /// `record.push(literal)`, `record++`, `record += literal`.
+    fn write(&mut self, expression: &Expression<'_>) -> bool {
+        let written = match expression {
+            Expression::CallExpression(call) => match &call.callee {
+                Expression::StaticMemberExpression(member)
+                    if matches!(member.property.name.as_str(), "push" | "unshift")
+                        && call
+                            .arguments
+                            .iter()
+                            .all(|argument| argument.as_expression().is_some_and(literal)) =>
+                {
+                    match &member.object {
+                        Expression::Identifier(object) => Some(object.name.as_str()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            Expression::UpdateExpression(update) => match &update.argument {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => Some(id.name.as_str()),
+                _ => None,
+            },
+            Expression::AssignmentExpression(assignment) if literal(&assignment.right) => {
+                assignment
+                    .left
+                    .as_simple_assignment_target()
+                    .and_then(|target| match target {
+                        SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                            Some(id.name.as_str())
+                        }
+                        _ => None,
+                    })
+            }
+            _ => None,
+        };
+        let Some(written) = written else {
+            return false;
+        };
+        self.root_written |= written == self.root;
+        self.records.iter().any(|name| name == written)
+    }
+
+    /// `expect(record).toX(literal)` or `assert.x(record, literal)`.
+    fn assertion(&self, call: &CallExpression<'_>) -> bool {
+        let Expression::StaticMemberExpression(member) = &call.callee else {
+            return false;
+        };
+        let read = |expression: &Expression<'_>| {
+            let object = match expression {
+                Expression::StaticMemberExpression(member) if member.property.name == "length" => {
+                    &member.object
+                }
+                other => other,
+            };
+            matches!(object, Expression::Identifier(id)
+                if self.records.iter().any(|name| name == id.name.as_str()))
+        };
+        let literals = |arguments: &[Argument<'_>]| {
+            arguments
+                .iter()
+                .all(|argument| argument.as_expression().is_some_and(literal))
+        };
+        let mut object = &member.object;
+        if let Expression::StaticMemberExpression(inner) = object
+            && inner.property.name == "not"
+        {
+            object = &inner.object;
+        }
+        match object {
+            Expression::CallExpression(expect) => {
+                matches!(&expect.callee, Expression::Identifier(id) if id.name == "expect")
+                    && matches!(expect.arguments.as_slice(),
+                        [actual] if actual.as_expression().is_some_and(read))
+                    && literals(&call.arguments)
+            }
+            Expression::Identifier(id) if id.name == "assert" => {
+                matches!(call.arguments.as_slice(), [actual, rest @ ..]
+                    if actual.as_expression().is_some_and(read) && literals(rest))
+            }
+            _ => false,
+        }
+    }
+}
+
+// --------------------------------------------------------------- owner side
+
+/// The function around the changed statement.
+#[derive(Clone)]
+struct Enclosing {
+    params: Vec<String>,
+    statements: Vec<Span>,
+    last_is_return: bool,
+    body: Span,
+    expression_body: bool,
+}
+
+struct Finder {
+    target: u32,
+    stack: Vec<Enclosing>,
+    params: Vec<String>,
+    found: Option<(Span, Enclosing)>,
+    destructured: Vec<String>,
+}
+
+fn parameter_names(params: &FormalParameters<'_>) -> Vec<String> {
+    params
+        .items
+        .iter()
+        .filter_map(|item| match &item.pattern {
+            BindingPattern::BindingIdentifier(id) => Some(id.name.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+impl Finder {
+    fn enter(
+        &mut self,
+        params: &FormalParameters<'_>,
+        statements: &[Statement<'_>],
+        body: Span,
+        expression_body: bool,
+    ) {
+        self.stack.push(Enclosing {
+            params: parameter_names(params),
+            statements: statements.iter().map(GetSpan::span).collect(),
+            last_is_return: matches!(statements.last(), Some(Statement::ReturnStatement(_))),
+            body,
+            expression_body,
+        });
+    }
+}
+
+impl<'a> Visit<'a> for Finder {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        let Some(body) = &function.body else {
+            return;
+        };
+        self.enter(&function.params, &body.statements, body.span, false);
+        walk::walk_function(self, function, flags);
+        self.stack.pop();
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.enter(
+            &arrow.params,
+            &arrow.body.statements,
+            arrow.body.span,
+            arrow.expression,
+        );
+        walk::walk_arrow_function_expression(self, arrow);
+        self.stack.pop();
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        if statement.span.start <= self.target
+            && self.target < statement.span.end
+            && let Some(function) = self.stack.last()
+            && !function.expression_body
+        {
+            self.params = self
+                .stack
+                .iter()
+                .flat_map(|function| function.params.iter().cloned())
+                .collect();
+            self.found = Some((statement.span, function.clone()));
+        }
+        walk::walk_expression_statement(self, statement);
+    }
+
+    fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
+        if let Some(name) = property.key.static_name() {
+            self.destructured.push(name.to_string());
+        }
+        walk::walk_binding_property(self, property);
+    }
+}
+
+fn word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_' || ch == '$'
+}
+
+/// Byte offsets of `word` as a whole word in `text`.
+fn words<'t>(text: &'t str, word: &'t str) -> impl Iterator<Item = usize> + 't {
+    text.match_indices(word)
+        .map(|(at, _)| at)
+        .filter(move |&at| {
+            !text[..at].ends_with(word_char) && !text[at + word.len()..].starts_with(word_char)
+        })
+}
+
+/// The owner file with comments blanked: strings stay, so a computed read
+/// (`this['names']`) still names the field.
+struct OwnerFile {
+    code: String,
+    params: Vec<String>,
+    destructured: Vec<String>,
+}
+
+fn change_is_inert(
+    source: &str,
+    source_type: SourceType,
+    owner_lines: (usize, usize),
+    line: &str,
+    old_line: &str,
+    allocator: &Allocator,
+) -> bool {
+    let lines: Vec<&str> = source.split('\n').collect();
+    let mut matches = (owner_lines.0..=owner_lines.1.min(lines.len()))
+        .filter(|number| *number > 0 && lines[number - 1].trim() == line);
+    let (Some(changed), None) = (matches.next(), matches.next()) else {
+        return false;
+    };
+    let line_start =
+        |number: usize| -> usize { lines[..number - 1].iter().map(|line| line.len() + 1).sum() };
+    let parsed = oxc_parser::Parser::new(allocator, source, source_type).parse();
+    if parsed.panicked || !parsed.errors.is_empty() {
+        return false;
+    }
+    let indent = lines[changed - 1].len() - lines[changed - 1].trim_start().len();
+    let Ok(target) = u32::try_from(line_start(changed) + indent) else {
+        return false;
+    };
+    let mut finder = Finder {
+        target,
+        stack: Vec::new(),
+        params: Vec::new(),
+        found: None,
+        destructured: Vec::new(),
+    };
+    finder.visit_program(&parsed.program);
+    let Some((span, function)) = finder.found else {
+        return false;
+    };
+    let (start, end) = (span.start as usize, span.end as usize);
+    // The statement owns its lines.
+    let first = source[..start].matches('\n').count() + 1;
+    let last = source[..end].matches('\n').count() + 1;
+    let before = &source[line_start(first)..start];
+    let after = source[end..].split('\n').next().unwrap_or("").trim();
+    if !before.trim().is_empty() || !(after.is_empty() || after.starts_with("//")) {
+        return false;
+    }
+    let mut code = source.as_bytes().to_vec();
+    for comment in &parsed.program.comments {
+        for byte in &mut code[comment.span.start as usize..comment.span.end as usize] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    }
+    let Ok(code) = String::from_utf8(code) else {
+        return false;
+    };
+    // Nothing after the statement can leave the function early: only a final
+    // `return` may follow it.
+    let mut tail_end = function.body.end as usize;
+    if function.last_is_return
+        && let Some(last_statement) = function.statements.last()
+        && last_statement.start as usize >= end
+    {
+        tail_end = last_statement.start as usize;
+    }
+    let Some(tail) = code.get(end..tail_end) else {
+        return false;
+    };
+    if ["return", "throw"]
+        .iter()
+        .any(|word| words(tail, word).next().is_some())
+    {
+        return false;
+    }
+    let file = OwnerFile {
+        code,
+        params: finder.params,
+        destructured: finder.destructured,
+    };
+    let new_statement = lines[first - 1..last].join("\n");
+    let old_statement = lines[first - 1..last]
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            if first + index == changed {
+                old_line
+            } else {
+                text
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    [new_statement, old_statement].iter().all(|text| {
+        let wrapped = format!("async function __ripr() {{\n{text}\n}}");
+        let parsed = oxc_parser::Parser::new(allocator, &wrapped, source_type).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return false;
+        }
+        let [Statement::FunctionDeclaration(function)] = parsed.program.body.as_slice() else {
+            return false;
+        };
+        matches!(
+            function.body.as_ref().map(|body| body.statements.as_slice()),
+            Some([Statement::ExpressionStatement(only)]) if file.inert(&only.expression)
+        )
+    })
+}
+
+impl OwnerFile {
+    /// A value whose evaluation cannot throw, call or write.
+    fn pure(&self, expression: &Expression<'_>) -> bool {
+        match expression {
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_) => true,
+            Expression::Identifier(id) => self.params.iter().any(|param| param == id.name.as_str()),
+            Expression::StaticMemberExpression(member) => {
+                member.property.name == "length"
+                    && matches!(&member.object, Expression::Identifier(_))
+                    && self.pure(&member.object)
+            }
+            Expression::TemplateLiteral(template) => {
+                template.expressions.iter().all(|part| self.pure(part))
+            }
+            Expression::BinaryExpression(binary) => {
+                binary.operator == BinaryOperator::Addition
+                    && self.pure(&binary.left)
+                    && self.pure(&binary.right)
+            }
+            _ => false,
+        }
+    }
+
+    fn inert(&self, expression: &Expression<'_>) -> bool {
+        let Expression::CallExpression(call) = expression else {
+            return false;
+        };
+        let Expression::StaticMemberExpression(member) = &call.callee else {
+            return false;
+        };
+        if call.optional || member.optional {
+            return false;
+        }
+        let method = member.property.name.as_str();
+        let pure_arguments = || {
+            call.arguments.iter().all(|argument| {
+                argument
+                    .as_expression()
+                    .is_some_and(|value| self.pure(value))
+            })
+        };
+        match &member.object {
+            Expression::Identifier(object) if object.name == "console" => {
+                CONSOLE_WRITERS.contains(&method) && pure_arguments() && self.console_is_plain()
+            }
+            Expression::Identifier(object) if object.name == "Object" => {
+                method == "defineProperty" && self.unread_definition(call)
+            }
+            Expression::Identifier(array) => {
+                method == "push"
+                    && pure_arguments()
+                    && !self.params.iter().any(|param| param == array.name.as_str())
+                    && self.array_is_only_pushed(array.name.as_str(), false)
+            }
+            Expression::StaticMemberExpression(field) => {
+                method == "push"
+                    && matches!(field.object, Expression::ThisExpression(_))
+                    && pure_arguments()
+                    && self.array_is_only_pushed(field.property.name.as_str(), true)
+            }
+            _ => false,
+        }
+    }
+
+    /// Every `console` in the file is a call of a plain writer.
+    fn console_is_plain(&self) -> bool {
+        words(&self.code, "console").all(|at| {
+            self.code[at + "console".len()..]
+                .strip_prefix('.')
+                .is_some_and(|tail| {
+                    CONSOLE_WRITERS.iter().any(|writer| {
+                        tail.strip_prefix(writer)
+                            .is_some_and(|rest| rest.starts_with('('))
+                    })
+                })
+        })
+    }
+
+    /// `name` is declared once as `[]` and the file does nothing else with it
+    /// but `push`, so no line reads what was pushed.
+    fn array_is_only_pushed(&self, name: &str, field: bool) -> bool {
+        let code = self.code.as_str();
+        if words(code, "extends").next().is_some() {
+            return false;
+        }
+        // `this` only as a member base or a `.bind` argument: no whole-object
+        // read (`Object.values(this)`, `this[key]`) can reach the field.
+        if field
+            && !words(code, "this")
+                .all(|at| code[at + 4..].starts_with('.') || code[..at].ends_with(".bind("))
+        {
+            return false;
+        }
+        let mut declarations = 0usize;
+        let uses = words(code, name).all(|at| {
+            let before = &code[..at];
+            let after = &code[at + name.len()..];
+            let receiver_ok = if field {
+                before.ends_with("this.") || !before.ends_with('.')
+            } else {
+                !before.ends_with('.')
+            };
+            if receiver_ok && after.starts_with(".push(") {
+                return !field || before.ends_with("this.");
+            }
+            let mut rest = after.trim_start_matches(['!', '?']).trim_start();
+            if rest.starts_with(':') {
+                let line = rest.split('\n').next().unwrap_or("");
+                rest = line.find(" = ").map_or("", |found| &rest[found + 1..]);
+            }
+            let empty = rest
+                .strip_prefix('=')
+                .map(str::trim_start)
+                .and_then(|value| value.strip_prefix("[]"))
+                .is_some_and(|tail| {
+                    let tail = tail.trim_start_matches([' ', '\t']);
+                    tail.is_empty() || tail.starts_with(['\n', ';', '}', ',', '/'])
+                });
+            declarations += 1;
+            let declared_here = if field {
+                before.ends_with("this.") || !before.ends_with('.')
+            } else {
+                before.trim_end().ends_with("const")
+            };
+            empty && declared_here
+        });
+        uses && declarations == 1
+    }
+
+    /// `Object.defineProperty(param, 'key', {..})` where no line of the file
+    /// reads `key` back, apart from a `!param.key` guard.
+    fn unread_definition(&self, call: &CallExpression<'_>) -> bool {
+        let [
+            Argument::Identifier(target),
+            Argument::StringLiteral(key),
+            Argument::ObjectExpression(descriptor),
+        ] = call.arguments.as_slice()
+        else {
+            return false;
+        };
+        let key = key.value.as_str();
+        if !self
+            .params
+            .iter()
+            .any(|param| param == target.name.as_str())
+            || key == "prototype"
+            || !key.chars().all(word_char)
+        {
+            return false;
+        }
+        let mut getter = false;
+        let mut data = false;
+        let well_formed = descriptor.properties.iter().all(|property| {
+            let ObjectPropertyKind::ObjectProperty(property) = property else {
+                return false;
+            };
+            if property.kind != PropertyKind::Init || property.computed || property.method {
+                return false;
+            }
+            match property.key.static_name().as_deref() {
+                Some("get") => {
+                    getter = true;
+                    // Runs only when the property is read, which nothing does.
+                    matches!(&property.value, Expression::ArrowFunctionExpression(arrow)
+                        if arrow.expression && !arrow.r#async && arrow.params.items.is_empty())
+                }
+                Some("value") => {
+                    data = true;
+                    self.pure(&property.value)
+                }
+                Some("writable") => {
+                    data = true;
+                    matches!(property.value, Expression::BooleanLiteral(_))
+                }
+                Some("configurable" | "enumerable") => {
+                    matches!(property.value, Expression::BooleanLiteral(_))
+                }
+                _ => false,
+            }
+        });
+        let code = self.code.as_str();
+        let target = target.name.as_str();
+        let guard = format!("if (!{target}.{key})");
+        well_formed
+            && !(getter && data)
+            && words(code, "defineProperty").count() == 1
+            && ["getOwnPropertyDescriptor", "getOwnPropertyNames", "Reflect"]
+                .iter()
+                .all(|word| words(code, word).next().is_none())
+            && !self.destructured.iter().any(|name| name == key)
+            && !code.contains(&format!("['{key}']"))
+            && !code.contains(&format!("[\"{key}\"]"))
+            && (key.is_empty()
+                || code.match_indices(&format!(".{key}")).all(|(at, found)| {
+                    code[at + found.len()..].starts_with(word_char)
+                        || (code[..at + found.len()].ends_with(&guard[..guard.len() - 1])
+                            && code[at + found.len()..].starts_with(')'))
+                }))
+    }
+}
