@@ -373,7 +373,7 @@ fn an_old_line_that_reads_only_known_names_decides() -> Result<(), String> {
             &owner(&format!(
                 "  if (xs.length > 1) return 8;\n{all}\n  return all.filter((v: any) => v > 1);"
             )),
-            &owner(&format!("{all}\n  return uniq(all);")),
+            &owner(&format!("  // Once.\n{all}\n  return uniq(all);")),
             "  expect(f([5])).toEqual([5, 1, 0]);",
         )?,
         "exposed"
