@@ -102,6 +102,16 @@ and changes with specialized guidance keep their own remedies. Other test
 harnesses may exercise the change. This observation carries no verdict or
 repair authority.
 
+When the analysis root is one package of a larger Cargo workspace, the run did
+not read the other packages, and a test of the change may be in one of them
+(#20826). The first-test guidance is then withheld. The next step says that only
+this package was read and asks for a rerun on the workspace before a new test,
+and the closing note names that root as `--root <workspace>`. This applies when
+the nearest workspace manifest above the root, inside the same repository, lists
+the package in `members` and does not exclude it. A member pattern ripr does not
+read, and a package that belongs only through a path dependency, keep the usual
+guidance.
+
 When the condition holds, the original proposal appended this advisory note
 after the findings loop, before any preview-language advisories
 (RIPR-SPEC-0082):

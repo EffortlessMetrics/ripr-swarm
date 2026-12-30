@@ -455,7 +455,15 @@ authority, then commits the completed snapshot into the session. Like
 `ripr check`, an omitted `source` reads saved staged and unstaged tracked
 edits when any exist and committed input otherwise; untracked files are
 outside either way. The initialize/discover instructions, refresh tool
-description, and MCP help disclose this before invocation.
+description, and MCP help disclose this before invocation. One case is named
+apart: a working-tree refresh reads test files from disk, so a test in an
+untracked file can close a gap. `scope.untracked_edits.remedy` on the refresh
+and a `limitations` line on `ripr_list_gaps` then name the file, say its tests
+may count although Git does not hold them, and say to `git add` it before
+committing, because a committed refresh will not see it. When a finding
+matched more related tests than it keeps, the answers say that a test in an
+untracked file may count, and name the files. A committed refresh never
+carries these sentences.
 `ripr check --committed` and `source: "committed"` select committed input;
 `ripr check --worktree --format json` and `source: "worktree"` select staged
 and unstaged tracked edits (RIPR-SPEC-0211, #7357, #13096: repair cards and readiness only with an
@@ -862,7 +870,8 @@ related-test array nor its count says `test: ?`. An absent value is `?`, an
 explicit `null` (`static_limitation`, a test's `miss`) is `none`, and an absent
 `next` step is left out rather than written. For a finding on removed code
 whose document carries `base_line`, the old-file line of that code, `source`
-reads `<currentness> (old line N)`; `location.line` stays the current-file
+reads `<currentness> (old line N)`, or `<currentness> (old line N of <old path>)`
+when it also carries `base_file`, the old path of a file the diff renamed; `location.line` stays the current-file
 position. Identities (`canonical_id`,
 `snapshot_id`, file paths) are escaped but never clipped, so they can be passed
 back to a tool. Other strings are clipped at 200 characters like the digest.
