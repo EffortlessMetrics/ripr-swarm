@@ -55,6 +55,52 @@ fn reused(cache: &RepoMacroSiteScanCache, module: bool, drop_in: bool) -> (Sites
 }
 
 #[test]
+fn a_repeat_check_reads_only_the_edited_file_for_matches_bindings() -> Result<(), String> {
+    // #11613: every check parsed each file that may rebind `matches!`. Each
+    // check has its own index, so only the stored scans can spare them.
+    let root = scratch("matches-reuse")?;
+    let one_worker = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .map_err(|error| error.to_string())?;
+    let check = |files: &[&str]| {
+        let mut index = crate::analysis::rust_index::RustIndex::default();
+        index.drop_in_manifests = crate::analysis::facts::drop_in::DropInManifests::new(&root);
+        for (number, source) in files.iter().enumerate() {
+            let path = PathBuf::from(format!("src/file{number}.rs"));
+            index.insert_file_only(
+                path.clone(),
+                crate::analysis::facts::FileFacts {
+                    path,
+                    source: (*source).into(),
+                    ..Default::default()
+                },
+            );
+        }
+        // The scan may fan out and the count is per thread, so one worker
+        // runs all of it.
+        one_worker.install(|| {
+            let _ = take_binding_free_index_count();
+            let sites = super::super::OwnerPinSyntax::matches_binding_sites(&index).to_vec();
+            (sites, take_binding_free_index_count())
+        })
+    };
+    let wrapper = "macro_rules! check { ($e:expr) => { assert!($e) }; }\n#[test]\nfn t() { check!(1 == 1); }\n";
+    let edited = "macro_rules! check { ($e:expr) => { assert!($e) }; }\n#[test]\nfn t() { check!(2 == 2); }\n";
+    let rebinds = "macro_rules! matches { ($e:expr) => {}; }\n";
+    let first = check(&[wrapper, rebinds]);
+    let repeat = check(&[wrapper, rebinds]);
+    let after_edit = check(&[edited, rebinds]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(first.0.len(), 1, "the redefinition is found");
+    assert_eq!(first.0[0].0, PathBuf::from("src/file1.rs"));
+    assert_eq!(first.1, 2, "the first check parses both files");
+    assert_eq!((&repeat.0, repeat.1), (&first.0, 0));
+    assert_eq!((&after_edit.0, after_edit.1), (&first.0, 1));
+    Ok(())
+}
+
+#[test]
 fn the_fixture_asks_both_callbacks_and_their_answers_matter() {
     // Without this, a replay check that ignored the answers would pass too.
     assert_ne!(fresh(true, true), fresh(false, true));
@@ -178,51 +224,5 @@ fn a_package_the_file_names_rescans_when_its_answer_changes() -> Result<(), Stri
     assert_ne!((&first.0, &first.1), (&expected.0, &expected.1));
     assert!(changed.2 > 0, "a changed package answer rescans");
     assert_eq!((changed.0, changed.1), (expected.0, expected.1));
-    Ok(())
-}
-
-#[test]
-fn a_repeat_check_reads_only_the_edited_file_for_matches_bindings() -> Result<(), String> {
-    // #11613: every check parsed each file that may rebind `matches!`. Each
-    // check has its own index, so only the stored scans can spare them.
-    let root = scratch("matches-reuse")?;
-    let one_worker = rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
-        .build()
-        .map_err(|error| error.to_string())?;
-    let check = |files: &[&str]| {
-        let mut index = crate::analysis::rust_index::RustIndex::default();
-        index.drop_in_manifests = crate::analysis::facts::drop_in::DropInManifests::new(&root);
-        for (number, source) in files.iter().enumerate() {
-            let path = PathBuf::from(format!("src/file{number}.rs"));
-            index.insert_file_only(
-                path.clone(),
-                crate::analysis::facts::FileFacts {
-                    path,
-                    source: (*source).into(),
-                    ..Default::default()
-                },
-            );
-        }
-        // The scan may fan out and the count is per thread, so one worker
-        // runs all of it.
-        one_worker.install(|| {
-            let _ = take_binding_free_index_count();
-            let sites = super::super::OwnerPinSyntax::matches_binding_sites(&index).to_vec();
-            (sites, take_binding_free_index_count())
-        })
-    };
-    let wrapper = "macro_rules! check { ($e:expr) => { assert!($e) }; }\n#[test]\nfn t() { check!(1 == 1); }\n";
-    let edited = "macro_rules! check { ($e:expr) => { assert!($e) }; }\n#[test]\nfn t() { check!(2 == 2); }\n";
-    let rebinds = "macro_rules! matches { ($e:expr) => {}; }\n";
-    let first = check(&[wrapper, rebinds]);
-    let repeat = check(&[wrapper, rebinds]);
-    let after_edit = check(&[edited, rebinds]);
-    let _ = std::fs::remove_dir_all(&root);
-    assert_eq!(first.0.len(), 1, "the redefinition is found");
-    assert_eq!(first.0[0].0, PathBuf::from("src/file1.rs"));
-    assert_eq!(first.1, 2, "the first check parses both files");
-    assert_eq!((&repeat.0, repeat.1), (&first.0, 0));
-    assert_eq!((&after_edit.0, after_edit.1), (&first.0, 1));
     Ok(())
 }
