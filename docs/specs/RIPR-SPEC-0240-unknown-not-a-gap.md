@@ -1669,6 +1669,17 @@ holds:
   (`map.len()`, `map.is_empty()`), no field the owner does not name, and no
   getter of the same type whose body reads only fields the owner does not name.
 
+Two shapes keep the gap because ripr follows them already:
+
+- the changed line only appends to a field (`self.log.push(x);`, `insert`,
+  `extend` and the like). The collection readings decide those, and a pre-seeded
+  or unread collection is a real gap;
+- the changed line is the last statement of the owner and a call whose reach
+  into the object is known: `&mut self.low` arguments, or a callee whose body
+  reads and writes fields only. The test must then read one of those fields.
+  Code after the changed line can carry the change to another field, so the
+  bound holds for the last statement only.
+
 The next step names the test and the assertion and asks the reader to undo the
 line and run it. A changed match arm keeps its gap: a test of a sibling arm
 does not run it (#5432). Nothing is credited.
@@ -2030,8 +2041,8 @@ The never-polled future rule (#13702) is exercised by
 `rust_async_future_block_on_control`.
 
 The changed-object rule (#22603) is pinned by
-`crates/ripr/tests/receiver_state_check.rs`: three forms that lose the gap, and
-ten that keep it.
+`crates/ripr/tests/receiver_state_check.rs`: the forms that lose the gap, and
+the forms that keep it.
 
 Wire strings are pinned by
 `crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_wire_strings_are_stable`

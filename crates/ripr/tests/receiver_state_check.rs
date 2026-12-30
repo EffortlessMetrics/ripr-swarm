@@ -44,6 +44,10 @@ struct TempRepo {
 
 impl TempRepo {
     fn create(source: &str, test: &str) -> Result<Self, String> {
+        Self::create_at(source, CHANGED, test)
+    }
+
+    fn create_at(source: &str, changed: &str, test: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let this = Self {
             root: std::env::temp_dir().join(format!(
@@ -54,7 +58,7 @@ impl TempRepo {
         };
         let line = source
             .lines()
-            .position(|line| line == CHANGED)
+            .position(|line| line == changed)
             .ok_or("premise: the changed line is in the source")?
             + 1;
         this.write(
@@ -69,7 +73,7 @@ impl TempRepo {
         this.write(
             "diff.patch",
             &format!(
-                "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},0 +{line},1 @@\n+{CHANGED}\n",
+                "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},0 +{line},1 @@\n+{changed}\n",
             )
             .replace(&format!("-{line},0"), &format!("-{},0", line - 1)),
         )?;
@@ -201,5 +205,71 @@ fn a_method_that_returns_a_value_keeps_the_gap() -> Result<(), String> {
         "settle<F: Fn(u32) -> u32>(&mut self, limit: u32, keep: F) where F: Copy {",
     );
     assert_eq!(read(&generic, &test)?, unknown());
+    Ok(())
+}
+
+#[test]
+fn a_change_ripr_does_follow_keeps_its_gap() -> Result<(), String> {
+    // The last statement can only write `index`; the test reads `rows`.
+    let last = |statement: &str, rest: &str| {
+        SOURCE
+            .replace("        self.index.clone_from(&self.rows);\n", "")
+            .replace(
+                CHANGED,
+                &format!("        self.rows.truncate(1);\n{CHANGED}"),
+            )
+            .replace(CHANGED, statement)
+            + rest
+    };
+    let test = format!("{MADE}    assert_eq!(shelf.first(), 1);\n");
+    let read_at = |statement: &str, rest: &str| {
+        let source = last(statement, rest);
+        let findings = TempRepo::create_at(&source, statement, &test)?.findings()?;
+        findings
+            .iter()
+            .find(|finding| finding.probe.family.as_str() == "call_deletion")
+            .map(|finding| {
+                finding
+                    .static_limit_kind
+                    .as_ref()
+                    .map(|kind| kind.as_str().to_string())
+            })
+            .ok_or(format!("premise: a call finding, got {findings:?}"))
+    };
+    let writes = |field: &str| {
+        format!("\nfn refresh(shelf: &mut Shelf) {{\n    shelf.{field}.clear();\n}}\n")
+    };
+    for (statement, rest) in [
+        ("        refresh(self);", writes("index")),
+        ("        refresh(&mut *self);", writes("index")),
+        (
+            "        fill(&mut self.index, limit);",
+            "\nfn fill(index: &mut Vec<u32>, limit: u32) {\n    index.resize(1, limit);\n}\n"
+                .to_string(),
+        ),
+        ("        self.rows.push(limit);", String::new()),
+    ] {
+        assert_ne!(read_at(statement, &rest)?, unknown().1, "{statement}");
+    }
+    // The callee writes the field the test reads, or hands the object on.
+    let hands_on = format!(
+        "{}\nfn all(shelf: &mut Shelf) {{\n    refresh(shelf);\n}}\n",
+        writes("rows")
+    );
+    for (statement, rest) in [
+        ("        refresh(self);", writes("rows")),
+        ("        all(self);", hands_on),
+    ] {
+        assert_eq!(read_at(statement, &rest)?, unknown().1, "{statement}");
+    }
+    Ok(())
+}
+
+#[test]
+fn names_outside_ascii_are_read_whole() -> Result<(), String> {
+    let test = format!(
+        "{MADE}    let \u{e9}shelf = 1;\n    assert_eq!((\u{e9}shelf, shelf.first()), (1, 1));\n"
+    );
+    assert_eq!(read(SOURCE, &test)?, unknown());
     Ok(())
 }

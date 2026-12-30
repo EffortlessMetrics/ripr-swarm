@@ -15,6 +15,10 @@
 //! getter that reads only such fields are another part of the object, so they
 //! keep the gap. So does a finding that already names what is missing, and a
 //! changed match arm, which a test of a sibling arm does not run (#5432).
+//!
+//! Two shapes ripr does follow, so their gap stands: a change that only
+//! appends to a field of the object, and a last statement whose callee names
+//! other fields than the ones the test reads.
 
 use super::gap_admission::{has_count_or_status_projection, is_ignored, names, withhold_gap};
 use super::reveal::NO_ASSERTION_NAMES_THE_CHANGE;
@@ -56,6 +60,23 @@ pub(in crate::analysis) fn withhold_receiver_state_gap(
     if !changes_only_its_receiver(&owner_body) {
         return false;
     }
+    let Some(at) = line_offset(&owner_body, line, owner.start_line) else {
+        return false;
+    };
+    let changed = owner_body[at..].lines().next().unwrap_or_default().trim();
+    // The probe keeps its own text; a multi-line call starts on its first line.
+    if appends_to_a_field(changed) || appends_to_a_field(finding.probe.expression.trim()) {
+        return false;
+    }
+    let after =
+        &owner_body[(at + owner_body[at..].find('\n').unwrap_or(0)).min(owner_body.len())..];
+    // Code after the changed statement can carry the change to another field.
+    let touched = after
+        .chars()
+        .all(|c| c.is_whitespace() || c == '}')
+        .then(|| fields_code(changed, index))
+        .flatten()
+        .unwrap_or_else(|| owner_body.clone());
     let judged: Vec<String> = finding
         .related_tests
         .iter()
@@ -65,7 +86,7 @@ pub(in crate::analysis) fn withhold_receiver_state_gap(
                 test.name == row.name && test.file == row.file && test.start_line == row.line
             })?;
             let assertion = (!is_ignored(test))
-                .then(|| compares_receiver_after(test, owner, &owner_body, index))
+                .then(|| compares_receiver_after(test, owner, &touched, index))
                 .flatten()?;
             Some(format!(
                 "`{}` ({}:{})",
@@ -110,6 +131,113 @@ fn changes_only_its_receiver(owner_body: &str) -> bool {
             .is_some_and(|(result, _)| !result.contains("->"))
 }
 
+/// Whether the changed line is `self.field.push(..);` or another append. The
+/// collection readings of RIPR-SPEC-0228 already follow those to the test, so a
+/// gap they leave standing is a gap.
+fn appends_to_a_field(changed: &str) -> bool {
+    let Some(rest) = changed.strip_prefix("self.") else {
+        return false;
+    };
+    let Some((place, _)) = rest.split_once('(') else {
+        return false;
+    };
+    place.split_once('.').is_some_and(|(field, method)| {
+        !field.contains(['[', ' '])
+            && matches!(
+                method,
+                "push"
+                    | "push_back"
+                    | "push_front"
+                    | "push_str"
+                    | "insert"
+                    | "extend"
+                    | "extend_from_slice"
+                    | "append"
+            )
+    })
+}
+
+/// The code that names every field the call `changed` can write, or `None` when
+/// ripr cannot tell. `set_low(&mut self.low, self.stock);` can write `low`;
+/// `refresh(self);` can write what the bodies of `refresh` name.
+fn fields_code(changed: &str, index: &RustIndex) -> Option<String> {
+    let call = changed.strip_suffix(");")?;
+    let (path, arguments) = call.split_once('(')?;
+    if arguments.contains(['(', '|', '{']) {
+        return None;
+    }
+    let is_path = path
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '.'));
+    let name = path.rsplit([':', '.']).next()?;
+    let on_self = path
+        .strip_prefix("self.")
+        .is_some_and(|method| method == name);
+    if !is_path || (path.contains('.') && !on_self) {
+        return None;
+    }
+    let mut whole = on_self;
+    let mut fields = String::new();
+    for argument in arguments.split(',').map(str::trim) {
+        if matches!(argument, "self" | "&mut *self" | "&mut self") {
+            whole = true;
+        } else if let Some(place) = argument.strip_prefix("&mut ") {
+            fields.push_str(place.strip_prefix("self.")?);
+            fields.push(' ');
+        }
+    }
+    if !whole {
+        return (!fields.is_empty()).then_some(fields);
+    }
+    let mut callees = index
+        .functions()
+        .iter()
+        .filter(|function| function.name == name)
+        .peekable();
+    callees.peek()?;
+    for callee in callees {
+        let body = mask_comments_and_strings(&callee.body);
+        let (signature, code) = body.split_once('{')?;
+        let mut parameters: Vec<&str> = signature
+            .match_indices(':')
+            .filter(|(at, _)| signature[at + 1..].trim_start().starts_with("&mut"))
+            .filter_map(|(at, _)| {
+                signature[..at]
+                    .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .next()
+            })
+            .collect();
+        if names(signature, "self") {
+            parameters.push("self");
+        }
+        if parameters.is_empty() || parameters.iter().any(|name| hands_on(code, name)) {
+            return None;
+        }
+        fields.push_str(code);
+        fields.push(' ');
+    }
+    Some(fields)
+}
+
+/// Whether `code` uses `name` other than to read or write one of its fields.
+fn hands_on(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let after = &code[at + name.len()..];
+        if code[..at].chars().next_back().is_some_and(word)
+            || after.chars().next().is_some_and(word)
+        {
+            return false;
+        }
+        after.strip_prefix('.').is_none_or(|field| {
+            field
+                .trim_start_matches(word)
+                .trim_start()
+                .starts_with(['(', ':'])
+        })
+    })
+}
+
 /// The offset of the bracket that closes the one at `open`.
 fn closing(text: &str, open: usize) -> Option<usize> {
     let mut depth = 0_usize;
@@ -133,7 +261,7 @@ fn closing(text: &str, open: usize) -> Option<usize> {
 fn compares_receiver_after<'t>(
     test: &'t TestFact,
     owner: &FunctionFact,
-    owner_body: &str,
+    touched: &str,
     index: &RustIndex,
 ) -> Option<&'t OracleFact> {
     let body = mask_comments_and_strings(&test.body);
@@ -142,8 +270,9 @@ fn compares_receiver_after<'t>(
     body.match_indices(&call).find_map(|(at, _)| {
         let before = body[..at].trim_end();
         let start = before
-            .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .map_or(0, |at| at + 1);
+            .char_indices()
+            .rfind(|(_, c)| !(c.is_alphanumeric() || *c == '_'))
+            .map_or(0, |(at, c)| at + c.len_utf8());
         let receiver = &before[start..];
         // A statement of the test's own block, not of a branch or a closure.
         if receiver.is_empty()
@@ -163,7 +292,7 @@ fn compares_receiver_after<'t>(
                         && depth(&body[block..line]) == 1
                         && only_checks_name(&body[end..line], receiver)
                 })
-                && reads_content(assertion, receiver, owner, owner_body, index)
+                && reads_content(assertion, receiver, owner, touched, index)
         })
     })
 }
@@ -191,13 +320,13 @@ fn only_checks_name(between: &str, receiver: &str) -> bool {
     })
 }
 
-/// Whether the assertion compares content of `receiver` that `owner` may have
-/// changed.
+/// Whether the assertion compares content of `receiver` that the changed code
+/// may have changed: the whole object, or a field that `touched` names.
 fn reads_content(
     assertion: &OracleFact,
     receiver: &str,
     owner: &FunctionFact,
-    owner_body: &str,
+    touched: &str,
     index: &RustIndex,
 ) -> bool {
     let text = mask_comments_and_strings(&assertion.text);
@@ -206,7 +335,10 @@ fn reads_content(
     }
     let mut reads = text
         .match_indices(receiver)
-        .filter(|(at, _)| names(&text[at.saturating_sub(1)..], receiver))
+        .filter(|(at, _)| {
+            let previous = text[..*at].chars().next_back();
+            previous.is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+        })
         .map(|(at, _)| text[at + receiver.len()..].trim_start())
         .filter(|after| !after.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
         .peekable();
@@ -221,19 +353,19 @@ fn reads_content(
                 .unwrap_or(member.len());
             let (name, rest) = member.split_at(end);
             if rest.trim_start().starts_with(['(', ':']) {
-                !reads_only_other_fields(name, owner, owner_body, index)
+                !reads_only_other_fields(name, owner, touched, index)
             } else {
-                names(owner_body, name)
+                names(touched, name)
             }
         })
 }
 
 /// Whether the method `name` of the owner's type reads fields only, and none
-/// the owner names.
+/// that `touched` names.
 fn reads_only_other_fields(
     name: &str,
     owner: &FunctionFact,
-    owner_body: &str,
+    touched: &str,
     index: &RustIndex,
 ) -> bool {
     let Some(owner_type) = self_type(owner) else {
@@ -260,7 +392,7 @@ fn reads_only_other_fields(
             .find(|c: char| !(c.is_alphanumeric() || c == '_'))
             .unwrap_or(field.len());
         let (field, rest) = field.split_at(end);
-        if rest.starts_with(['(', ':']) || names(owner_body, field) {
+        if rest.starts_with(['(', ':']) || names(touched, field) {
             return false;
         }
         read = true;
