@@ -158,8 +158,9 @@ impl StaticLimitKind {
                  its return value."
             }
             StaticLimitKind::RustSubprocessBinaryReachUnresolved => {
-                "Add a unit or library-level test that calls the changed owner directly; ripr \
-                 cannot map the spawned binary back to it."
+                "Check whether a test that runs the program checks the changed behavior. ripr \
+                 cannot map the spawned binary back to the changed owner; it can read a test \
+                 that calls the owner directly."
             }
             StaticLimitKind::WrapperErrorBindingUnresolved => {
                 "Assert the specific error variant the callee returns (`matches!` or a `match` \

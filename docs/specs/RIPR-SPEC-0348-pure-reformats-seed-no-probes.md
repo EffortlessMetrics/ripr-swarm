@@ -24,6 +24,8 @@ Linked issues:
 - #14760 (Start here picks a line that only uses a table renamed in the diff)
 - #15931 (writing `Self` for the implementing type is reported as changed behavior)
 - #20250 (one call added to a method chain reported every line of the chain)
+- #20251 (a private name renamed throughout its file is reported as changed
+  behavior in Rust, Python and TypeScript)
 
 Linked PRs:
 
@@ -31,7 +33,8 @@ Linked PRs:
 
 Support-tier impact:
 
-- None. Probe seeding for Rust diffs narrows; no exposure state, language
+- None. Probe seeding narrows (Rust diffs; Python and TypeScript diffs for
+  Rule 4 only); no exposure state, language
   support tier, or output schema changes. Claim boundaries remain governed by
   [support tiers](../status/SUPPORT_TIERS.md).
 
@@ -157,9 +160,13 @@ decision. The rename is established only when all of these hold:
   green;
 - every attribute directly above the declaration, across blank lines, is
   name-blind (`inline`, `cfg`, `allow`, doc, ...);
-- neither name is spelled after `.` or `::`, as a field, inside any macro
+- neither name is spelled after `::`, as a field, inside any macro
   invocation or `macro_rules!` body, or inside a `struct`/`enum`/`union`
   body, where the same spelling may name something else or be printed;
+- neither name is spelled after `.`, unless the item is declared at file level
+  or directly in a `mod` block. `.name` never means such an item, so
+  `chars.skip_while(..)` beside a free `fn skip_while` does not stop its
+  rename; a line that respells a `.name` is itself never neutral;
 - neither file names an identifier starting with `stringify`,
   `concat_idents`, `type_name`, `paste` or `function_name`.
 
@@ -167,6 +174,56 @@ A use-site pair is neutral only when every differing identifier is an
 established rename and the rest of the raw line is byte-identical. A
 rename whose declaration and use sites sit in different files stays
 probed.
+
+Python and TypeScript files follow the same rule for names no other module
+can use. The renamed lines seed no probe when every differing identifier is an
+established rename and every other byte is identical;
+`crates/ripr/src/analysis/language/private_rename.rs` owns that comparison and
+each adapter proves the rename from its own parser. In both languages the
+declaration's line changes only the name, the file declares the name once at
+top level, the old name is gone from the new file, and the new name was not in
+the old one, comments and strings included. The file also uses the name outside
+its declaration: an unused private name is reached some other way, such as a
+registry that collects a prefix or a configured `jsxFactory`. A function's call to
+itself counts as a use.
+
+- Python (`language/python/private_rename.rs`): a top-level undecorated `def`
+  or `NAME = value` (annotated or not) whose old and new names both start with
+  exactly one underscore.
+  - The name is never an attribute, a parameter, a keyword argument, part of
+    an import, or in a string's text (`f"{_x=}"`, or `'_' 'x'` once joined; an
+    ordinary `f"{_x}"` is a read). Under `from __future__ import annotations`
+    it is in no annotation either: Python keeps that text.
+  - No other Python file ripr reads spells either name: one that spells the
+    new name may patch it (`mod._new = stub`). No `.pyi` beside the file and
+    no `pyproject.toml` or `setup.cfg` above it spells the old name. A file
+    ripr tried and failed to read keeps the lines, and so does a symlink in
+    place of one of these.
+  - The file has no star import, and nothing that reads names at run time:
+    `globals`, `locals`, `vars`, `dir`, `eval`, `exec`, `inspect`,
+    `__dict__`, `sys.modules`, frame access, `.__name__`, or a `getattr`
+    whose name is not a plain string. It has no non-ASCII identifier, which
+    Python may normalize to another spelling (one inside an f-string in a
+    lambda default, a `case` or an `except` header is not seen).
+- TypeScript and JavaScript (`language/typescript/private_rename.rs`): an
+  unexported top-level `const`, `let` or `function` of a file that imports or
+  exports something.
+  - The name is never a JSX tag or attribute, a property, a shorthand
+    property, a label, an export specifier, or in a string, template text,
+    JSX text or regular expression.
+  - No function or class is assigned to it later, it does not hold a class,
+    it is not a name compiled JSX refers to (`React`, `h`), and the file does
+    not call `eval` or write a variable's name with an escape (`N\u0045W`).
+- In both, a renamed function is only ever called. Passed as a value it
+  carries its own `__name__` or `.name`.
+
+A file whose diff renames more than 32 such names keeps all their lines. Not
+covered, and so not reported: a stack trace or log format that prints the
+function's name; and a user of the private name that ripr does not read, such
+as a notebook, a script in a skipped directory (`build/`, `env/`), a test that
+looks a TypeScript name up by its text (`rewire`), another file that builds a
+Python name from parts or collects names by prefix, or a configured
+`jsxFactory` that the file also uses itself.
 
 ### Rule 5: `Self` written for the implementing type's own name is neutral
 
@@ -344,6 +401,12 @@ block, therefore keeps its finding.
 11. A call removed from a chain while it is split or joined, alone or beside
     a second edit, and a call added while the chain is joined: the statement
     keeps every probe it had without this rule.
+12. A private name renamed at its declaration and every use, in Rust, Python
+    or TypeScript, reports nothing when no other file spells either name (Rust
+    and Python), and an edit elsewhere in the commit is still reported.
+13. The same rename where the spelling is visible (`#[unsafe(no_mangle)]`, a
+    Python function stored in a table, a `{ RE }` shorthand property) is still
+    reported.
 
 ## Test Mapping
 
@@ -372,7 +435,18 @@ block, therefore keeps its finding.
   `a_use_site_that_changes_more_than_the_name_stays_probed`,
   `the_same_use_site_edit_without_a_proven_rename_is_probed` and
   `a_rename_that_may_not_mean_the_same_item_stays_probed` (example 7),
-  `renaming_an_entry_point_is_never_proven`.
+  `renaming_an_entry_point_is_never_proven`,
+  `a_method_with_the_free_functions_name_does_not_stop_its_rename`,
+  `a_renamed_method_stays_probed_beside_a_member_of_its_name`,
+  `a_method_of_an_array_or_const_argument_impl_stays_probed`.
+- `crates/ripr/tests/private_rename.rs` (Rule 4 in all three languages, real
+  Git fixtures): `a_private_rename_reports_only_the_real_edit_beside_it`
+  (example 12) and `a_rename_whose_spelling_is_visible_is_still_reported`
+  (example 13).
+- `crates/ripr/src/analysis/language/private_rename/tests.rs`,
+  `crates/ripr/src/analysis/language/python/private_rename/tests.rs` and
+  `crates/ripr/src/analysis/language/typescript/private_rename/tests.rs`
+  (Rule 4, the proven and the refused renames).
 - `crates/ripr/tests/rust_rename_used_in_other_file.rs` (Rule 4, #20288):
   `a_constant_the_child_still_matches_on_keeps_its_probe`,
   `a_function_the_child_still_calls_keeps_its_probe` and the control
@@ -415,6 +489,11 @@ block, therefore keeps its finding.
 - `crates/ripr/src/analysis/probes/identifier_rename.rs`:
   `rename_only_lines` (Rule 4), applied in `probes_for_file_with_relations`
   beside the respelling and whitespace replacement-pair filters.
+- `crates/ripr/src/analysis/language/private_rename.rs`,
+  `crates/ripr/src/analysis/language/python/private_rename.rs` and
+  `crates/ripr/src/analysis/language/typescript/private_rename.rs`:
+  `private_rename_lines` (Rule 4), applied before each adapter's added-line
+  loop.
 - `crates/ripr/src/analysis/probes/self_type_respelling.rs`:
   `self_type_respelled_lines` (Rule 5), applied in
   `probes_for_file_with_relations` after the rename filter.

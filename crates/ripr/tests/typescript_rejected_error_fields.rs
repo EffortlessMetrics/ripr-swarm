@@ -505,3 +505,541 @@ fn a_comment_after_the_moved_field_keeps_its_credit() -> Result<(), String> {
         "exposed",
     )
 }
+
+/// The owner's file around one edited throw for a missing user.
+fn guarded(old: &'static str, new: &'static str) -> Edit {
+    Edit {
+        source: r#"export class HttpError extends Error {
+  code = "E_BAD";
+  constructor(message: string, public detail?: unknown) {
+    super(message);
+  }
+}
+export async function load(user: any): Promise<number> {
+  if (!user || !user.ok) {
+    throw @@;
+  }
+  return 1;
+}
+"#,
+        old,
+        new,
+    }
+}
+
+const REJECTS_NULL: &str = r#"it("c", async () => {
+  await expect(load(null)).rejects.toMatchObject({ code: "E_BAD" });
+});
+"#;
+
+/// #22004: without its guard the read of a missing user throws a `TypeError`,
+/// which has no `code`.
+#[test]
+fn a_message_that_loses_its_null_guard_keeps_its_credit() -> Result<(), String> {
+    let choice = guarded(
+        r#"new HttpError("no " + (user ? user.name : "?"))"#,
+        r#"new HttpError("no " + user.name)"#,
+    );
+    let and = guarded(
+        r#"new HttpError("no " + (user && user.name))"#,
+        r#"new HttpError("no " + user.name)"#,
+    );
+    let other_guard = guarded(
+        r#"new HttpError("no " + (user ? user.name : "?"))"#,
+        r#"new HttpError("no " + (user === null ? user.name : "?"))"#,
+    );
+    assert_class(
+        &[
+            ("conditional", &choice, file(REJECTS_NULL)),
+            ("logical", &and, file(REJECTS_NULL)),
+            ("another guard", &other_guard, file(REJECTS_NULL)),
+        ],
+        "exposed",
+    )
+}
+
+/// Controls: the read is as safe as it was.
+#[test]
+fn a_message_that_keeps_its_null_guard_earns_no_exact_credit() -> Result<(), String> {
+    let choice = guarded(
+        r#"new HttpError("no " + (user ? user.name : "?"))"#,
+        r#"new HttpError("none " + (user ? user.name : "?"))"#,
+    );
+    let chain = guarded(
+        r#"new HttpError("no " + user?.name)"#,
+        r#"new HttpError("none " + user?.name)"#,
+    );
+    let fallback = guarded(
+        r#"new HttpError(user ? user.name : "none")"#,
+        r#"new HttpError(user ? user.name : "nobody")"#,
+    );
+    let beside = guarded(
+        r#"new HttpError(`no ${user && user.name + "!"}`)"#,
+        r#"new HttpError(`no ${user && user.name + "?"}`)"#,
+    );
+    assert_class(
+        &[
+            ("conditional", &choice, file(REJECTS_NULL)),
+            ("optional chain", &chain, file(REJECTS_NULL)),
+            ("the other arm", &fallback, file(REJECTS_NULL)),
+            ("text beside the read", &beside, file(REJECTS_NULL)),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// Controls: the guard is written another way or says more, so the read is
+/// still safe.
+#[test]
+fn a_message_that_rewrites_its_null_guard_earns_no_exact_credit() -> Result<(), String> {
+    let edits: Vec<Edit> = [
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(user && user.ok === false ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(!user ? "?" : user.name)"#,
+        ),
+        (
+            r#"new HttpError(user != null ? user.name : "?")"#,
+            r#"new HttpError(user ? user.name : "none")"#,
+        ),
+        (
+            r#"new HttpError(user && user.tag && user.name)"#,
+            r#"new HttpError(user && (user.tag && user.name) + "!")"#,
+        ),
+        (
+            r#"new HttpError(user && user.n > 1 ? user.name : "one")"#,
+            r#"new HttpError(user && 2 < user.n ? user.name : "single")"#,
+        ),
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(user?.ok ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(user?.n > 1 ? user.name : "?")"#,
+            r#"new HttpError(user?.n > 5 ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(!user || !user.ok ? "?" : user.name)"#,
+            r#"new HttpError(user && user.ok ? user.name : "none")"#,
+        ),
+        // Without the guard on `ok` the read is as safe.
+        (
+            r#"new HttpError(user && user.ok ? user.name : "?")"#,
+            r#"new HttpError(user ? user.name : "?")"#,
+        ),
+        // The old argument read the member inside an `await` or a `new`.
+        (
+            r#"new HttpError("no " + (await user.name))"#,
+            r#"new HttpError("no " + user.name)"#,
+        ),
+        (
+            r#"new HttpError("no " + new Set(user.tags).size)"#,
+            r#"new HttpError("no " + user.tags)"#,
+        ),
+    ]
+    .into_iter()
+    .map(|(old, new)| guarded(old, new))
+    .collect();
+    let cases: Vec<_> = edits
+        .iter()
+        .map(|edit| (edit.new, edit, file(REJECTS_NULL)))
+        .collect();
+    assert_class(&cases, "weakly_exposed")
+}
+
+/// Controls: the old argument never asked whether the value it reads is there.
+#[test]
+fn a_message_that_drops_a_guard_about_something_else_earns_no_exact_credit() -> Result<(), String> {
+    let edits: Vec<Edit> = [
+        // The old argument always reads `user.nick`, so `user` is there.
+        (
+            r#"new HttpError(user.nick || user.name)"#,
+            r#"new HttpError(user.name || user.nick)"#,
+        ),
+        (
+            r#"new HttpError(user.nick ? user.nick + user.name : "?")"#,
+            r#"new HttpError("by " + user.name + user.tag)"#,
+        ),
+        (
+            r#"new HttpError(user instanceof TypeError ? user.name : String(user))"#,
+            r#"new HttpError(user instanceof Error ? user.name : String(user))"#,
+        ),
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(user instanceof Error ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(typeof user === "string" ? user : user.name)"#,
+            r#"new HttpError(user instanceof Error ? user.name : String(user))"#,
+        ),
+        (
+            r#"new HttpError(LEVEL < 5 ? LIMITS.low : LIMITS.high)"#,
+            r#"new HttpError(LEVEL < 5 ? LIMITS.high : LIMITS.low)"#,
+        ),
+        (
+            r#"new HttpError(DEBUG ? "bad " + user.name : "bad")"#,
+            r#"new HttpError("bad " + user.name)"#,
+        ),
+        (
+            r#"new HttpError("bad")"#,
+            r#"new HttpError("bad " + this.name)"#,
+        ),
+        (
+            r#"new HttpError(user !== null ? user.name : "?")"#,
+            r#"new HttpError(user ? user.name : "none")"#,
+        ),
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(user && "name" in user ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError("?")"#,
+            r#"new HttpError(typeof user === "object" && user !== null && "name" in user ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError("?")"#,
+            r#"new HttpError(user instanceof Error && "code" in user ? user.name : "?")"#,
+        ),
+        // The new guard still asks for `user`.
+        (
+            r#"new HttpError(user?.role === "admin" ? user.name : "?")"#,
+            r#"new HttpError(user?.role === ADMIN ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(user?.ok ? user.name : "?")"#,
+            r#"new HttpError((user?.ok ?? false) ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(user?.n > 0 ? user.name : "?")"#,
+            r#"new HttpError((user?.n ?? 0) > 0 ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(user?.role === "admin" ? user.name : "?")"#,
+            r#"new HttpError(user?.role === `admin` ? user.name : "?")"#,
+        ),
+        // One of the two had to be there before the edit, too.
+        (
+            r#"new HttpError(user ? user.name : TEAM.name)"#,
+            r#"new HttpError(TEAM ? TEAM.name : user.name)"#,
+        ),
+        (
+            r#"new HttpError(user && user.name || TEAM.name)"#,
+            r#"new HttpError(TEAM && TEAM.name || user.name)"#,
+        ),
+        // The value was read under a longer name before.
+        (
+            r#"new HttpError("no " + REQUEST.user.id)"#,
+            r#"new HttpError("no " + user.id)"#,
+        ),
+        // Another argument always reads `user`.
+        (
+            r#"new HttpError(user ? user.name : "?", user.id)"#,
+            r#"new HttpError(user.name, user.id)"#,
+        ),
+        // Many alternatives before the same guard.
+        (
+            r#"new HttpError(K === 1 && M === 1 ? "a" : K === 2 && M === 2 ? "b" : K === 3 && M === 3 ? "c" : K === 4 && M === 4 ? "d" : K === 5 && M === 5 ? "e" : user && "no " + user.name)"#,
+            r#"new HttpError(K === 1 && M === 1 ? "a" : K === 2 && M === 2 ? "b" : K === 3 && M === 3 ? "c" : K === 4 && M === 4 ? "d" : K === 5 && M === 5 ? "e" : user && "none " + user.name)"#,
+        ),
+    ]
+    .into_iter()
+    .map(|(old, new)| guarded(old, new))
+    .collect();
+    let cases: Vec<_> = edits
+        .iter()
+        .map(|edit| (edit.new, edit, file(REJECTS_NULL)))
+        .collect();
+    assert_class(&cases, "weakly_exposed")
+}
+
+/// Weaker guards let the read of a missing user through.
+#[test]
+fn a_message_that_weakens_its_null_guard_keeps_its_credit() -> Result<(), String> {
+    let edits: Vec<Edit> = [
+        (
+            r#"new HttpError(user && user.name)"#,
+            r#"new HttpError(user || user.name)"#,
+        ),
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(user || !user ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(user ? "?" : user.name)"#,
+        ),
+        (
+            r#"new HttpError(user != null ? user.name : "?")"#,
+            r#"new HttpError(user == null ? user.name : "?")"#,
+        ),
+        // `in` throws by itself for a missing value or a text.
+        (
+            r#"new HttpError("no user")"#,
+            r#"new HttpError("name" in user ? "no " + user.name : "no user")"#,
+        ),
+        (
+            r#"new HttpError("no user")"#,
+            r#"new HttpError(user && "name" in user ? "no " + user.name : "no user")"#,
+        ),
+        (
+            r#"new HttpError("no user")"#,
+            r#"new HttpError(typeof user === "object" && "name" in user ? "no " + user.name : "no user")"#,
+        ),
+        (
+            r#"new HttpError("no " + LIMITS.low)"#,
+            r#"new HttpError("no " + ("code" in user ? LIMITS.low + LIMITS.high : LIMITS.low))"#,
+        ),
+        (
+            r#"new HttpError("no user")"#,
+            r#"new HttpError(user !== null && (user?.age ?? 0) < 18 ? user.name : "no user")"#,
+        ),
+        // `null !== undefined` holds, and so does `undefined !== null`.
+        (
+            r#"new HttpError("no user")"#,
+            r#"new HttpError(user !== undefined ? "no " + user.name : "no user")"#,
+        ),
+        (
+            r#"new HttpError("no user")"#,
+            r#"new HttpError(user?.name !== null ? "no " + user.name : "no user")"#,
+        ),
+        (
+            r#"new HttpError(user !== null ? user.name : "?")"#,
+            r#"new HttpError(user !== undefined ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError("no " + user?.address.city)"#,
+            r#"new HttpError("no " + user.address.city)"#,
+        ),
+    ]
+    .into_iter()
+    .map(|(old, new)| guarded(old, new))
+    .collect();
+    let cases: Vec<_> = edits
+        .iter()
+        .map(|edit| (edit.new, edit, file(REJECTS_NULL)))
+        .collect();
+    assert_class(&cases, "exposed")
+}
+
+/// #22004: an imported class can store its first argument anywhere, also when
+/// it is named like a built-in error.
+#[test]
+fn an_imported_class_named_like_a_built_in_error_keeps_its_credit() -> Result<(), String> {
+    let edit = Edit {
+        source: r#"import { SyntaxError } from "./errors";
+export async function load(n: number): Promise<number> {
+  if (n < 0) {
+    throw @@;
+  }
+  return n;
+}
+"#,
+        old: r#"new SyntaxError("bad", 1)"#,
+        new: r#"new SyntaxError("bad", 2)"#,
+    };
+    let message = Edit {
+        source: edit.source,
+        old: r#"new SyntaxError("bad")"#,
+        new: r#"new SyntaxError("worse")"#,
+    };
+    let test = file(
+        r#"it("c", async () => {
+  await expect(load(-1)).rejects.toMatchObject({ line: 1 });
+});
+"#,
+    );
+    assert_class(
+        &[
+            ("second argument", &edit, test.clone()),
+            ("first argument", &message, test),
+        ],
+        "exposed",
+    )
+}
+
+/// Controls: the name means the built-in class where the error is thrown.
+#[test]
+fn a_built_in_error_named_elsewhere_earns_no_exact_credit() -> Result<(), String> {
+    let elsewhere = wrapped(
+        r#"import type { Error } from "./errors";
+export function text<Error>(value: Error): Error {
+  return value;
+}
+export function echo(Error: string): string {
+  try {
+    return Error;
+  } catch (Error) {
+    return "";
+  }
+}
+let callback: ((Error: unknown) => void) | undefined;
+export class Runner {
+  static {
+    const Error = 1;
+    callback = () => void Error;
+  }
+  on!: (Error: unknown) => void;
+}
+export const Named = class Error {};
+namespace Codes {
+  export const Error = "E";
+}
+for (const Error of [1]) {
+  callback?.(Error);
+}
+export async function load(n: number): Promise<number> {
+  if (n < 0) {
+    throw @@;
+  }
+  return n;
+}
+"#,
+    );
+    assert_class(
+        &[("other scopes", &elsewhere, file(REJECTS_CODE))],
+        "weakly_exposed",
+    )
+}
+
+/// A `var` leaves its block, so the name means that class at the throw.
+#[test]
+fn a_class_bound_by_a_var_in_a_block_keeps_its_credit() -> Result<(), String> {
+    let edit = Edit {
+        source: r#"export class HttpError extends Error {
+  code = "E_BAD";
+}
+export async function load(n: number): Promise<number> {
+  {
+    var HttpError: any = class extends Error {
+      code: string;
+      constructor(message: string) {
+        super(message);
+        this.code = message;
+      }
+    };
+  }
+  if (n < 0) {
+    throw @@;
+  }
+  return n;
+}
+"#,
+        old: r#"new HttpError("E_BAD")"#,
+        new: r#"new HttpError("E_WORSE")"#,
+    };
+    assert_class(&[("var", &edit, file(REJECTS_CODE))], "exposed")
+}
+
+/// The test of the `if` around the throw shows whether `user` can be missing.
+#[test]
+fn the_test_around_the_throw_can_make_a_null_guard_needless() -> Result<(), String> {
+    let under = |test: &str, old: &'static str, new: &'static str| Edit {
+        source: String::leak(guarded(old, new).source.replace("!user || !user.ok", test)),
+        old,
+        new,
+    };
+    let (guard, bare) = (
+        r#"new HttpError("no " + (user ? user.name : "?"))"#,
+        r#"new HttpError("no " + user.name)"#,
+    );
+    let plain = r#"new HttpError("no user")"#;
+    let (two, two_more) = (
+        r#"new HttpError(user ? user.name : "?", this.low)"#,
+        r#"new HttpError(user.name, this.high)"#,
+    );
+    let more = r#"new HttpError("no " + user.name + user?.id)"#;
+    let needless = [
+        under("!user.ok", guard, bare),
+        under("user && !user.ok", guard, bare),
+        under("user.ok === false", guard, bare),
+        under("user instanceof Error", guard, bare),
+        under("\"name\" in user", guard, bare),
+        under("LEVEL > 4 && \"name\" in user", guard, bare),
+        under("LEVEL > 4 && !(\"name\" in user)", guard, bare),
+        under("LEVEL > 4 && !user.ok", guard, bare),
+        under("LEVEL > 4 && user.ok === false", guard, bare),
+        under("LEVEL > 4 && !allowed(user.id)", guard, bare),
+        under("\"name\" in user?.data", guard, bare),
+        under("\"ok\" in (user ?? {})", guard, bare),
+        under(
+            "LEVEL < 4 || user.ok) {\n    return 0;\n  } else if (true",
+            guard,
+            bare,
+        ),
+        under(
+            "LEVEL < 4 || !(\"name\" in user)) {\n    return 0;\n  } else if (true",
+            guard,
+            bare,
+        ),
+        under(
+            "!user) {\n    return 0;\n  } else if (!user.ok",
+            guard,
+            bare,
+        ),
+        under("!user) {\n    return 0;\n  } else if (true", guard, bare),
+    ];
+    let needed = [
+        under("user == null || !user.ok", guard, bare),
+        under("!user?.ok", guard, bare),
+        under("LEVEL > 4 || \"name\" in user", guard, bare),
+        under("LEVEL > 4 || user.ok", guard, bare),
+        under("!(LEVEL > 4 && user.ok)", guard, bare),
+        // A default says nothing about `user`, and the edit reads more.
+        under("!(\"id\" in (user ?? {}))", guard, more),
+        under("(user?.age ?? 0) < 18", guard, more),
+        under("(user?.age ?? 0) < 18", two, two_more),
+        under("!user", plain, bare),
+        under("user) {\n    return 0;\n  } else if (true", guard, bare),
+        // The value the test read is gone at the throw.
+        Edit {
+            source: r#"export class HttpError extends Error {
+  code = "E_BAD";
+}
+export async function load(user: any): Promise<number> {
+  if (user === null || user.ok === false) {
+    user = null;
+    throw @@;
+  }
+  return 1;
+}
+"#,
+            old: plain,
+            new: bare,
+        },
+        Edit {
+            source: r#"export class HttpError extends Error {
+  code = "E_BAD";
+}
+let session: any = { expired: true, id: 1 };
+export async function load(user: any): Promise<number> {
+  if (session.expired) {
+    session = user;
+    throw @@;
+  }
+  return 1;
+}
+"#,
+            old: plain,
+            new: r#"new HttpError("expired " + session.id)"#,
+        },
+    ];
+    let test = file(
+        r#"it("c", async () => {
+  await expect(load({ ok: false })).rejects.toMatchObject({ code: "E_BAD" });
+});
+"#,
+    );
+    let cases: Vec<_> = needless
+        .iter()
+        .map(|edit| (edit.source, edit, test.clone()))
+        .collect();
+    assert_class(&cases, "weakly_exposed")?;
+    let cases: Vec<_> = needed
+        .iter()
+        .map(|edit| (edit.source, edit, file(REJECTS_NULL)))
+        .collect();
+    assert_class(&cases, "exposed")
+}

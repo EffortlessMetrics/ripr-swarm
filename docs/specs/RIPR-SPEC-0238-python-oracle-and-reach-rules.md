@@ -327,7 +327,31 @@ one changed raise only (#12952); the general class-only table row stays weak.
    hash(Ver("1.0"))` with `v = Ver("1.0")` relates `__hash__` to itself and
    is weak, while `hash(Ver("1.0")) == hash(("1", "0"))` and
    `len(cache) == len(expected)` over a plain list keep their credit
-   (#17849). Known limits, all keeping credit rather
+   (#17849). A method call on an instance resolves the same way when
+   the receiver is a workspace class constructed inline (`K().size()`) or a
+   name whose every binding is one whole construction of it (`k = K()` then
+   `k.size()`), and that class is the only workspace definition of a
+   callable of that name: `expected = k.size()` then
+   `assert k.size() == expected` is weak. The class name must reach the
+   test through one import of the owner's own module (`from ver import K`,
+   `import ver` then `ver.K()`) and be bound or defined by nothing else in
+   the test file nor be a test parameter; the method must directly follow the construction; and the
+   receiver name must be no test parameter, share no line of the file with
+   a walrus, `global`, `nonlocal`, `case`, `as`, `for`, `import` or `del`,
+   and be used by the test for nothing but its construction and calls of
+   that method. Such a proven call relates only to another proven call of
+   the same method, never to a call resolved by name alone. So a reference
+   of the same name (`statistics.mean(..)`, `REF.mean()`, a class the test
+   file defines, a same-named class of another module), a method of an
+   attribute (`K().log.count(1)`), a before-and-after comparison around a
+   mutation the test writes through the receiver (`before = s.count();
+   s.push(1)`), and a
+   receiver the test did not build from the class keep their credit
+   (#21738). A method that mutates its own receiver, or a mutation through an
+   object handed to the constructor, is still read as relational, as the
+   same function comparison is. Residual credit kept by these guards: inherited methods, a
+   receiver from a fixture, a method name several classes define, and a
+   forwarder to the method. Known limits, all keeping credit rather
    than demoting: bindings and forwarder bodies are followed to a fixed depth
    of four; a test file that does not parse contributes no bindings; owner
    matching is by name, so same-named methods of different classes reached
@@ -1530,7 +1554,8 @@ This order is the existing behavior and is normative:
      whose only substitutions are `Imported.attr = value` stores does not
      keep the limit when the owner cannot reach any of them (#20401). The
      owner must be a function that runs only code of its own file, builtins
-     and methods of builtin values, called with literals. Every store must be
+     and methods of builtin values, before and after the edit, called with
+     literals. Every store must be
      on `sqlite3`, `socket`, `smtplib`, `ftplib` or `webbrowser`. Because a
      stored attribute can also decide whether the test runs (a fixture that
      skips when a connection fails), nothing else may read it: the test file,
@@ -1544,7 +1569,10 @@ This order is the existing behavior and is normative:
    - A store counts alone, in a tuple, in a chain or annotated, as the target
      of a `for` or a `with`, also when the code imports the name itself
      (#21099). Where the store is in a form this limit did not read before
-     #21099, it keeps the limit only when it may meet the owner: it stores on
+     #21099, it keeps the limit only when it may meet the owner before or after
+     the edit (any name, when the old file cannot be rebuilt; only the
+     new names, when the edit adds or renames the owner and the old file neither
+     imports its name nor looks names up at run time): it stores on
      the owner's module a name that the owner, or a definition of its file the
      owner names, mentions; on a module the owner uses (for a standard library
      module, an attribute the owner names); on the test's module a name the
@@ -1830,7 +1858,17 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `class Cls` or `def Cls`, a `global` write, a star import,
    `mod.Cls = Other`, or a `globals()`/`setattr` write that spells the
    name) binds no receiver, so the assertion is not credited `direct`
-   through this branch, #19072), through `changed_sink_token` as today, or
+   through this branch, #19072; any string of the module, other than one
+   that is a whole statement (a docstring), spells it for such a write, except that when every writer the module names spells its
+   target as a plain literal (`setattr(x, "name", v)`,
+   `setattr("path", v)`, the same `delattr` forms, `patch("path")`,
+   `patch(target="path")`, `patch.object(x, "name")`; a `patch=`
+   keyword label and a compared `.patch` field are no writers) or only reads `sys.modules[key].attribute`, a
+   string that merely mentions the name does not: the name, or a dotted
+   path holding it, is called (`"Cls(total=1)"`), follows `<` without closing it
+   (`"<Cls []>"`, not `"<Cls>"`), is hyphenated to another word, or stands beside an
+   all-lower-case word on its line (`"Cls is frozen"`), #22161), through
+   `changed_sink_token` as today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
@@ -1909,8 +1947,93 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    most 16), is parsed like the test body, and every definition of a twice
    defined name counts. The method-result credit
    (`strong_oracle_observes_owner_method_result`) uses the same reading
-   (#19495). A helper imported from another module is not followed, and a
-   fixture's own replacement is decided by the fixture rules. A test body that cannot
+   (#19495). A helper imported from another module that the test body calls is
+   not followed. A `patch(...)` or `mock.patch(...)` whose target, or a
+   `patch.object(...)` whose name, is not spelled out may write the method;
+   `client.patch(url)` is no such call. A write under `__class__`, `__code__` or `__getattribute__`
+   counts as a write of every method.
+   Code of the test's own file outside its tests is read by the same rules, for
+   both credits, for the operator and built-in calls that run a dunder
+   method, and for an assertion that repeats a word of the changed line, which
+   a stand-in can return too (#22176). Whether a given hook, helper or context manager runs before
+   the test is not decided: a write anywhere outside the tests (module level,
+   class bodies, hooks, helpers, autouse fixtures) counts for every test of the
+   file. Three things do not count: a write in a method on its own first
+   parameter (`self.record = 3`, `self.__dict__.update(kw)`), unless the method
+   binds that name again; a fixture that runs on request or a module-level
+   helper (`teardown_module` and `teardown_function` included), when neither
+   the test nor code outside the tests spells its name; and a function that is
+   named like a test (`test...`) and is no fixture. A function of another test
+   file is not read; handing it the owner's class withholds: bare, under an alias, in a literal container,
+   through a parameter of a helper in the file or, in a call that is a whole
+   statement, `with` item or decorator, named in a string
+   (`install(Stats, record=fake)`, `with swapped(Stats):`). A call whose name
+   starts with `assert` does not count, nor one inside an expression whose name
+   starts with a capital (`CLIENT = Client(Stats)`). A module counts as another
+   test file when it is imported relative to the test or a word of its dotted
+   path, the imported name included, starts like test support (`test`,
+   `helper`, `fixture`, `support`, `stub`, `fake`, `mock`, `double`, or a
+   top-level `util...`) and it is not a known library (`unittest`, `pytest`,
+   `django`, ...); so does a function a fixture or helper receives as a
+   parameter. When a helper of the file hands its own parameter on like this,
+   every call that may run a function of the file counts as doing so (a bare
+   name it does not import, or a method it defines or an attribute it sets
+   with a plain assignment). Not read: a helper of the file that another function runs
+   (`pool.submit(helper, Stats)`, `self.addCleanup(helper, Stats)`), a parameter
+   default of a fixture or helper that nothing names
+   (`def _x(v=install(Stats))`) or a decorator argument of such a fixture, a method
+   the test class inherits from another file (`self.swap(Stats)`), what a file
+   replaces for a test it inherits from a class of another file, a fixture
+   or helper of the file that only another file names (a `conftest.py` fixture
+   that asks for the fixture this file overrides, `usefixtures` in
+   `pytest.ini`), a helper called under a computed name (`globals()[name]()`),
+   what a helper called by the test body itself hands to another file, a
+   function of another file that is not handed the class (`install("src.stats", record=fake)` names only the
+   module), a test support module without such a name, an object of another
+   file kept in a variable (`kit = Kit(); kit.install(Stats)`), a class that
+   reaches the call through a helper object or an expression
+   (`install(type(Stats(1)))`), a fixture of a `conftest.py` that replaces the method through a local alias, and what
+   another test's body or decorators leave behind. The credit for a field the
+   changed line stores (`stats.record(3); assert stats.total == 4`) uses this
+   reading too, with one difference: a write under a computed name counts only
+   when its object may be the class or is not a dotted name, since factories
+   fill the same fields (`setattr(user, key, value)`) (#22236).
+   A module function, or a whole class, is replaced on its module, and
+   `price` is an attribute of many objects, so for it a write outside the tests
+   counts only when the object may be the owner's module or one that exports it
+   again (#22236): a name bound to the module (`target = prices`, `for each in
+   [prices]:`, `self.prices = prices`), or a parameter of a function of the file
+   when a call hands the module to a function of the file (`def swap(module):
+   module.price = fake`, `swap(prices)`; a computed name counts as every name). Only
+   what the called function, and the functions, methods and constructors it names,
+   write counts, on whichever argument, or what any function of the file writes when
+   the call cannot be followed to one. Handing the module to a function of another
+   test file (`install(prices)`) withholds for everything in it, and so does
+   handing it to any function of the file once one of them hands its own parameter
+   on to such a function; a string
+   (`load("prices.json")`) does not. A write on the imported name itself
+   (`prices.price = fake`) or its dotted path in a string, or in a name bound to one
+   (`patch("src.prices.price")`, `patch(TARGET)`), counts in a helper, one named
+   `setup_prices` too, and in a class body; at module level, in a setup hook of
+   pytest or unittest and in a fixture it is left to the fixture rules, which know
+   the tests it runs for, unless the file imports the module under a second name
+   (`import src.prices as other`). Writes in a teardown hook, and in a helper only
+   such a hook calls, do not count. Credit is withheld also when the test calls a
+   name it imported from the module before the write. Not read: a module reached as
+   `importlib.import_module(...)`, through a call or a subscript (`current().price =
+   fake`), a fixture's value, or an object built from it
+   (`Swapper(prices).start()`); a write of `vars(prices)` at module level or in a
+   hook, or through `monkeypatch.setitem`; `functools.partial(swap, prices)()`; a string handed to another function
+   (`install("src.prices")`); a path put together from parts
+   (`patch(f"{MODULE}.price")`); a teardown hook that a setup hook calls; a method
+   inherited from a class of another file (`self.swap(prices)`); a module one helper
+   keeps on an object or in a `global` name and another writes on;
+   `prices.__setattr__("price", fake)` at module level or in a hook; a class under a
+   computed name when it comes from a call or `Stats.__mro__`; `f = prices.price;
+   f.__code__ = ...`; a helper that is named like an assertion; a helper the test
+   body itself hands the module to; and a module name bound to a stand-in (`prices =
+   Fake()`). Other fixture replacements are decided
+   by the fixture rules. A test body that cannot
    be parsed withholds; an owner that cannot be parsed withholds when the
    changed line's own text is a field store (credit removed only). A store
    line with several targets keeps its credit when any of their fields
@@ -2186,6 +2309,24 @@ mutant calibrates the rule; ripr reports only the static shape.
     unconditional `return`, `raise`, `break`, `continue` or test-framework
     skip or fail. Any other condition is not evaluated, so a branch that
     may run keeps its call (#19737, `python_dead_branch_boundary_row`).
+    When one end of a range check moves between its inclusive and exclusive
+    form (`0 <= n < 10` -> `0 <= n <= 10`, or the same comparisons joined by
+    `and`, under any number of `not`), a call is on the boundary when that
+    comparison's operands are equal and every other comparison holds: the two
+    versions then answer differently. Operands are bare names and numbers, and
+    the two equal values must be numbers, bools or strings: `None < None` raises
+    on both versions. A trailing comment is not part of the condition,
+    and the changed line must hold the whole condition, up to a `not` above it.
+    A parameter rebound only by `n = int(n)` or `n = float(n)` keeps the
+    integer a call passes, up to 2^53, unless the file binds that `int` or
+    `float` itself or star-imports a module that has no standard library name. A float end is read below 2^53. This reading only adds credit to a changed `if`
+    or `while` condition or to the test of an `a if test else b`
+    that is a whole returned or assigned value. Whether the result of the branch
+    survives to the assertion (`return min(x, 3)`) is not read, as for a lone
+    comparison (#22189), nor whether an earlier guard sends the call away (#22370). With no such call the line keeps the answer it had,
+    and so does an `elif`, which an earlier branch may have decided, and any
+    other edit of the condition (`or`, a moved number, two changed
+    operators) (#21999).
 17. **An assertion on the written channel observes a changed effect.**
     When the changed line is a statement whose effect is a write rather
     than a value, a strong assertion in a related test that calls the
@@ -2625,6 +2766,18 @@ mutant calibrates the rule; ripr reports only the static shape.
     with `related_test_never_runs` evidence and a missing check that says to
     remove the control or add an active test), the way an `#[ignore]`d Rust
     test is.
+    An `async def` test method, or one that contains a `yield` of its own,
+    is the same when its class leads only to `unittest.TestCase` (#21844):
+    `TestCase` drops the coroutine or generator it gets back, so the body
+    never starts and the test passes. The check then names
+    `unittest.IsolatedAsyncioTestCase`, and the `yield` to remove. Every
+    class of the chain must be read and bound once, in blocks too, and must
+    not replace a member that runs tests or pass `self` to other code. Only
+    marks, skips and `patch` may decorate the method, and nothing else may
+    mention the class or the method. The files of the chain and the
+    `conftest.py` files above them must not look a method up by a computed
+    name, and no file may name a step a project replaces to await its tests.
+    Otherwise the test keeps its credit.
     The parameter table reader also applies this rule when each
     `pytest.param` row carries an unconditional skip (#17845). An inline
     list or tuple in `marks=` can name a module-level call to
@@ -2752,7 +2905,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     collected and credited; an existing binding that cannot be resolved, such
     as a computed, destructured, `match`-arm or conditional one, withholds
     credit because collection is uncertain), a `conftest.py` `collect_ignore` or
-    `collect_ignore_glob` entry that covers the file, and the pytest options
+    `collect_ignore_glob` entry that covers the file (the list may carry an
+    annotation, #21505), and the pytest options
     `python_files`, `python_classes` (pytest-style classes),
     `python_functions` (pytest-style tests), `testpaths`, `norecursedirs`
     and `--ignore` / `--ignore-glob` in `addopts`, read from `pytest.ini`,
@@ -3620,6 +3774,34 @@ mutant calibrates the rule; ripr reports only the static shape.
     owner names and non-discriminating absent-key pins keep
     the imported-name limitation.
 
+37. **An edit that every tested call answers alike is not credited**
+    (#21137). When a one-line edit of a module-level, undecorated function
+    would be `exposed`, ripr runs every call the related tests make on both
+    versions. When it has read every call and each returns the same value both
+    times, no assertion on a result can notice the edit. The finding is then
+    `weakly_exposed`, provided some other input does tell the versions apart. So `max(n, 0)` made `max(n, 1)` is not credited by
+    `assert f(5) == 5` alone, and is by `assert f(-1) == 0` beside it, in the
+    same test or another. The same holds for a comparison of a computed value
+    (`x + 1 > 1000` made `x + 1 >= 1000`), a condition with `and` or `or`, and a
+    changed default. The message names one call with its value, and asks for a
+    nearby input that returned two different values. When ripr finds no such
+    input, as for `a * b` made `b * a` or `sum(n)` made `sum(n, 0)`, the credit
+    stays: the edit may change no result, and then no test could notice it.
+
+    The function's assignments, `if` statements and expressions over numbers,
+    ASCII text, lists, tuples and dicts are run, with calls of plain functions of
+    its module. The credit stays when any call, argument or statement is not read
+    (a loop of the function, a list or dict of its module, a method, an imported
+    call), when the function may be reached another way (a
+    helper, a fixture, a module-level call, another function of its module), when
+    a test or another module may replace a name the function reads
+    (`demo.LIMIT = 3`), and when a test could tell
+    equal values apart: `2` and `2.0` are one value only to `==`, and a list and
+    its copy only where the test does nothing but compare. A rewrite that keeps
+    a comparison on every integer (`x >= 3` made `x > 2`) follows the pinned-bound
+    rule of RIPR-SPEC-0028 instead. The tests are
+    `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
+
 ### Verdict ladder
 
 No finding is produced for docstring, comment or blank changes, header-only
@@ -3665,6 +3847,19 @@ bare `}`) carries the missing check `result["key"] == <literal>` (or
 `response.json()["key"]` for a route owner; a non-literal value names
 `<expected value>`). Any other shape keeps the generic missing check. This
 names a check only; it never changes the class (#15357).
+
+A `weakly_exposed` finding on a raise whose message is not on the `raise`
+line names `raises E matching "<text>"` (#20586). The shapes are a wrapped
+`raise E(<message>)`, and `name = <message>` directly followed by
+`raise E(name)`. The text is one plain run of the message: it stops at an
+interpolated value and at any character a regular expression reads specially
+except `.`, has at least 8 bytes, and as a pattern (`.` matches any character)
+finds no match in the message the raise had before the edit. When that old
+message cannot be read, the text must come from the changed line, or that line
+must only open the raise. Text over 50 bytes is cut at word ends to a part the
+old message still does not match. Any other shape keeps its wording. A local that only a raise reads is
+an `error_path` finding with one gap name, open or closed, so the repair its
+check starts can be verified. This never changes the class.
 
 ### Decisions
 
