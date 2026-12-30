@@ -2593,8 +2593,14 @@ Guards above such a condition are followed call by call (#20517). The changed
 line is then the whole one-line header of an `if` in the owner body or of an
 `elif` (or an `if` that is all of an `else` arm) in its chain, the edit changes one comparison of it, and any other
 operand joined to that comparison by `and` is unchanged. Above it the owner may
-hold a docstring, plain imports that bind no parameter name, and `if`
-statements without `else` or `elif`. A call gets to the comparison when each
+hold a docstring, plain imports that bind no parameter name, `if`
+statements without `else` or `elif`, and statements that change nothing the
+conditions read (#22392): an expression, or an assignment to one local that is
+no parameter and that no condition up to the changed one names. Its value may
+call only `print`, builtins that refuse a value only for its type (`len`,
+`str`, `list`, not `int`), and the methods of a logger (`logger.info`,
+`self.log.debug`), and may add, subtract and multiply, but not divide, look up a
+key, `await` or bind a name. A call gets to the comparison when each
 condition above and each unchanged operand has a known result from the call's
 literal arguments that lets it through: a comparison with one operator, `is None`, `is not None`, the truth
 of a number, a boolean or `None`, `not`, `and`, `or`, or `math.isfinite`,
