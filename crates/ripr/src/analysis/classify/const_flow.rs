@@ -18,12 +18,16 @@
 mod admission;
 mod assoc;
 pub(super) mod expr;
+mod module_scopes;
 mod old_build;
 
 pub(in crate::analysis) use self::admission::{
     const_items_are_plain, readers_are_unedited, test_calls_the_readers, test_declares_its_own,
 };
 pub(in crate::analysis) use self::assoc::associated_const_binding;
+#[cfg(test)]
+pub(in crate::analysis) use self::module_scopes::MODULE_SCOPE_BUILDS;
+pub(in crate::analysis) use self::module_scopes::module_scopes;
 use std::collections::BTreeMap;
 
 use self::expr::{
@@ -217,137 +221,6 @@ pub(in crate::analysis) fn shares_module_scope(
     function_lines: &[usize],
 ) -> bool {
     module_scopes(source).shares(declaration_line, function_lines)
-}
-
-/// The module-nesting stack in force at the start of every line of a source
-/// (#13577). A pure function of the source text, so a run builds it once per
-/// distinct text and every probe's [`shares_module_scope`] question reads it:
-/// a diff that touches a large file used to re-mask and re-scan that whole
-/// file once per candidate helper per probe.
-#[derive(Clone)]
-pub(in crate::analysis) struct ModuleScopes(std::rc::Rc<BTreeMap<usize, Vec<Option<String>>>>);
-
-#[cfg(test)]
-thread_local! {
-    /// Test witness: module-scope tables built (not served from the run memo)
-    /// on this thread.
-    pub(in crate::analysis) static MODULE_SCOPE_BUILDS: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
-}
-
-/// The scopes of `source`, built once per run scope (see
-/// [`crate::analysis::syntax::run_memo`]) and rebuilt on every call outside
-/// one.
-pub(in crate::analysis) fn module_scopes(source: &str) -> ModuleScopes {
-    crate::analysis::syntax::run_memo::memoize(
-        crate::analysis::syntax::run_memo::Product::ModuleScopes,
-        0,
-        source,
-        || build_module_scopes(source),
-    )
-}
-
-fn build_module_scopes(source: &str) -> ModuleScopes {
-    #[cfg(test)]
-    MODULE_SCOPE_BUILDS.with(|builds| builds.set(builds.get() + 1));
-    let masked = crate::analysis::extract::mask_comments_and_strings(source);
-    let mut stack: Vec<Option<String>> = Vec::new();
-    let mut scopes: BTreeMap<usize, Vec<Option<String>>> = BTreeMap::new();
-    for (at, line) in masked.lines().enumerate() {
-        let number = at + 1;
-        scopes.insert(number, stack.clone());
-        let mut words = line.split_whitespace().peekable();
-        let mut module: Option<String> = None;
-        while let Some(word) = words.next() {
-            if word == "mod"
-                && let Some(name) = words.peek()
-            {
-                module = Some(name.trim_end_matches('{').to_string());
-            }
-        }
-        for ch in line.chars() {
-            match ch {
-                '{' => stack.push(module.take()),
-                '}' => {
-                    stack.pop();
-                }
-                _ => {}
-            }
-        }
-    }
-    ModuleScopes(std::rc::Rc::new(scopes))
-}
-
-impl ModuleScopes {
-    /// The named modules that enclose a line, outermost first. `None` when
-    /// the line is unknown or sits inside any brace that is not a module's.
-    pub(in crate::analysis) fn modules_at(&self, line: usize) -> Option<Vec<&str>> {
-        self.0.get(&line)?.iter().map(Option::as_deref).collect()
-    }
-
-    /// [`shares_module_scope`] over the stored scopes.
-    pub(in crate::analysis) fn shares(
-        &self,
-        declaration_line: usize,
-        function_lines: &[usize],
-    ) -> bool {
-        let Some(declared) = self.0.get(&declaration_line) else {
-            return false;
-        };
-        if declared.iter().any(Option::is_none) {
-            return false;
-        }
-        function_lines
-            .iter()
-            .all(|line| self.0.get(line) == Some(declared))
-    }
-
-    /// The chain of inline `mod` names in force at `line`, outermost first,
-    /// ignoring non-module blocks. `None` when the line is outside the
-    /// scanned source (#14508 review).
-    pub(in crate::analysis) fn module_chain_at(&self, line: usize) -> Option<Vec<&str>> {
-        let chain = self.0.get(&line)?;
-        Some(chain.iter().filter_map(|name| name.as_deref()).collect())
-    }
-
-    /// Whether the chain of `mod` items in force at `declaration_line` is at
-    /// least as deep as `use_module_depth` and is a prefix of the chain at
-    /// `call_line`. That is a declaration in the import's module or a nested
-    /// module, and in the call's module or an enclosing one. A declaration in
-    /// an enclosing module than the import is shadowed by the import, so it
-    /// does not withhold the call (#14508 review).
-    pub(in crate::analysis) fn declaration_shadows_import(
-        &self,
-        declaration_line: usize,
-        use_module_depth: usize,
-        call_line: usize,
-    ) -> bool {
-        let (Some(declared), Some(used)) = (self.0.get(&declaration_line), self.0.get(&call_line))
-        else {
-            return false;
-        };
-        // A non-module block (`impl`, `fn`, or a bare block) around the
-        // declaration is not a module scope. Dropping that marker would make
-        // an associated or block-local function look like a root declaration
-        // and falsely shadow a genuine import (#14508 review).
-        if declared.iter().any(Option::is_none) {
-            return false;
-        }
-        let declared = declared
-            .iter()
-            .filter_map(|name| name.as_deref())
-            .collect::<Vec<_>>();
-        let used = used
-            .iter()
-            .filter_map(|name| name.as_deref())
-            .collect::<Vec<_>>();
-        declared.len() >= use_module_depth
-            && declared.len() <= used.len()
-            && declared
-                .iter()
-                .zip(used.iter())
-                .all(|(declared, used)| declared == used)
-    }
 }
 
 /// What evaluating the related tests under the old and new value showed.

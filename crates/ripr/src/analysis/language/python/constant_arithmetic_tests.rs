@@ -103,6 +103,83 @@ fn one_input_the_divisors_round_differently_keeps_the_change_exposed() -> Result
 }
 
 #[test]
+fn a_helper_read_into_its_tests_hides_no_input() -> Result<(), String> {
+    // `months(31)` is 1 with both divisors, `months(137)` is not.
+    let parts = [
+        "{verify} => def verify(days, want):\n    assert months(days) == want\n\n\n",
+        "{outer} => def outer(days, want):\n    verify(days, want)\n\n\n",
+        "{alike} => def test_months():\n    verify(31, 1)\n",
+        "{method} => class TestMonths:\n    def verify(self):\n        assert months(31) == 1\n\n",
+    ];
+    let weak = [
+        "{verify}{alike}",
+        "{verify}{outer}def test_months():\n    outer(31, 1)\n",
+        "{method}    def test_months(self):\n        self.verify()\n",
+        // A decorated test, or one with a parameter, names no other helper.
+        "{verify}@pytest.mark.slow\n{alike}",
+        "{verify}def test_path(tmp_path):\n    assert tmp_path\n\n\n{alike}",
+        "{method}    @pytest.mark.slow\n    def test_months(self):\n        self.verify()\n",
+    ];
+    let exposed = [
+        "{verify}def test_months():\n    verify(137, 5)\n",
+        // Calls that stay, and code outside the tests, may pass any input.
+        "{verify}{alike}\n\ndef test_loop():\n    for days in DAYS:\n        verify(*days)\n",
+        "{verify}{alike}\n\nverify(137, 5)\n",
+        "{verify}{alike}\n\nBIG = months(137)\n",
+        // Nothing here calls it, but a framework or another file may.
+        "{verify}def test_months():\n    assert months(31) == 1\n",
+    ];
+    let weak = weak.map(|tests| (tests, ExposureClass::WeaklyExposed));
+    let exposed = exposed.map(|tests| (tests, ExposureClass::Exposed));
+    for (tests, want) in weak.into_iter().chain(exposed) {
+        let mut tests = format!("from src.lib import months\n\n\n{tests}");
+        for (name, text) in parts.iter().filter_map(|part| part.split_once(" => ")) {
+            tests = tests.replace(name, text);
+        }
+        let finding = classify_edit(MONTHS, 2, "    return round(days / 30.4)", &tests)?;
+        assert_eq!(finding.class, want, "{tests}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_helper_another_test_file_may_call_keeps_the_credit() -> Result<(), String> {
+    let first = "from src.lib import months\n\n\ndef verify(days, want):\n    assert months(days) == want\n\n\ndef test_months():\n    verify(31, 1)\n";
+    let new_source = MONTHS.replace("30.5", "30.4");
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let reach = [
+        "from tests.test_lib import verify",
+        "from .test_lib import verify",
+        "from tests import test_lib",
+        "import tests.test_lib as lib",
+        "from test_lib import verify",
+        "from tests.util import verify",
+        "try:\n    from .test_lib import verify\nexcept ImportError:\n    pass",
+        "def run():\n    from tests.test_lib import verify\n    verify(137, 5)",
+    ];
+    let apart = ["from shared.checks import verify", "import json"];
+    let reach = reach.map(|import| (import, ExposureClass::Exposed));
+    let apart = apart.map(|import| (import, ExposureClass::WeaklyExposed));
+    for (import, want) in reach.into_iter().chain(apart) {
+        let second = format!("{import}\n\n\ndef test_other():\n    verify(137, 5)\n");
+        let mut tests = extract_tests(Path::new("tests/test_lib.py"), first);
+        tests.extend(extract_tests(Path::new("tests/test_more.py"), &second));
+        let finding = classify_change_with_source(
+            Path::new("src/lib.py"),
+            2,
+            "    return round(days / 30.4)",
+            Some("    return round(days / 30.5)"),
+            &owners,
+            &tests,
+            Some(&new_source),
+        )
+        .ok_or("the change should classify")?;
+        assert_eq!(finding.class, want, "{import}");
+    }
+    Ok(())
+}
+
+#[test]
 fn an_assigned_value_both_versions_compute_alike_is_not_exposed() -> Result<(), String> {
     let finding = classify_edit(
         "def months(days):\n    n = round(days / 30.5)\n    return n\n",

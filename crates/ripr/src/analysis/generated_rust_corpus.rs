@@ -132,8 +132,13 @@ fn corpus_payload_size_for_paths(
     let mut file_count = 0usize;
     for (path, discovered) in &files {
         super::cancellation::checkpoint()?;
-        let metadata = match std::fs::metadata(root.join(path)) {
-            Ok(metadata) => metadata,
+        let full = root.join(path);
+        let size = match crate::analysis::committed_source::committed_bytes_at(&full) {
+            Some(bytes) => bytes.map(|bytes| bytes.len() as u64),
+            None => std::fs::metadata(&full).map(|metadata| metadata.len()),
+        };
+        let size = match size {
+            Ok(size) => size,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound && !discovered => {
                 continue;
             }
@@ -145,7 +150,7 @@ fn corpus_payload_size_for_paths(
             }
         };
         file_count += 1;
-        total_bytes = total_bytes.saturating_add(metadata.len());
+        total_bytes = total_bytes.saturating_add(size);
     }
     Ok(CorpusPayloadSize {
         file_count,

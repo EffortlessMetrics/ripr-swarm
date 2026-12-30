@@ -92,11 +92,14 @@ fn is_credited(row: &Value) -> Result<bool, String> {
     // that the head opens.
     let owner = |imports: &str, head: &str, call: &str| {
         let made = head.split_inclusive('\n').partition::<String, _>(|line| {
-            !line.contains("addEventListener") && !line.starts_with("  useEffect")
+            !line.contains("addEventListener")
+                && !line.starts_with("  useEffect")
+                && !line.starts_with("  useLayoutEffect")
         });
         let (head, callback) = (made.0.trim_end(), made.1);
         format!(
-            "{imports}\n\n{head}\n  const devtools = new Devtools();\n{callback}\n  {call}\n  {}\n}}\n",
+            "{imports}\n\n{head}\n  {}\n{callback}\n  {call}\n  {}\n}}\n",
+            text("made", "const devtools = new Devtools();"),
             text("then", "")
         )
     };
