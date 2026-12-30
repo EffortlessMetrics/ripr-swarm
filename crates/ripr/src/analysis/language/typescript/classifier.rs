@@ -17158,7 +17158,7 @@ fn ts_apply_post_ladder_rules(
         verdict.discriminate_state = StageState::Weak;
         let Some(callee) = passed.callee else {
             verdict.missing = vec![format!(
-                "The change to `{}` sits inside {}, which nothing in `{}` uses, so no call of `{}` runs the changed line. Use it or delete it, then assert on what it produces.",
+                "The change to `{}` sits inside {}, which no running code of `{}` uses, so no call of `{}` runs the changed line. Use it or delete it, then assert on what it produces.",
                 context.owner.name, passed.closure, context.owner.name, context.owner.name
             )];
             return;

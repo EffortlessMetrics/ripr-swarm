@@ -8,9 +8,8 @@
 //! `selector`: Stryker NoCoverage, read `exposed`). Such a line keeps no
 //! `exposed` reading; [`changed_line_in_passed_closure`] names the closure.
 //!
-//! The same holds for a closure or an inner `function` whose name nothing in
-//! its declaring function mentions outside its own body (#22908): no call of
-//! the owner can run it.
+//! The same holds for a closure or an inner `function` that no running code of
+//! the owner uses (#22908, [`unreached`]): no call of the owner can run it.
 //!
 //! Kept as before (no answer): a line whose innermost enclosing function is
 //! the owner itself, an immediately invoked or locally called closure, a
@@ -32,7 +31,7 @@ use std::path::Path;
 
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, BindingPattern, CallExpression, Expression, Function,
-    FunctionType, IdentifierReference, NewExpression, VariableDeclarator,
+    IdentifierReference, NewExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
@@ -40,6 +39,8 @@ use oxc_syntax::scope::ScopeFlags;
 
 use super::parse::parse_on_worker;
 use super::source_type_for;
+
+mod unreached;
 
 /// Member callees that run a function argument they receive when the call
 /// itself runs (array iteration on a non-empty receiver, `Array.from`'s map
@@ -84,8 +85,8 @@ pub(crate) struct PassedClosure {
 /// `Some` when the innermost function enclosing the last non-blank character
 /// of `changed_line` (1-based) in `source` is a closure nested inside the
 /// owner span (`owner_lines`, 1-based inclusive) that the owner only passes
-/// as an argument to calls outside [`INVOKING_MEMBER_CALLEES`], or that
-/// nothing in the owner uses.
+/// as an argument to calls outside [`INVOKING_MEMBER_CALLEES`], or the line
+/// belongs to an inner function that no running code of the owner uses.
 pub(crate) fn changed_line_in_passed_closure(
     file: &Path,
     source: &str,
@@ -123,6 +124,19 @@ pub(crate) fn changed_line_in_passed_closure(
         if ret.panicked || !ret.errors.is_empty() {
             return None;
         }
+        let start = line_start + (line.len() - line.trim_start().len());
+        // A comment after the declaration is no code.
+        let code = trimmed.find("; //").map_or(trimmed.len(), |at| at + 1);
+        let on_line = oxc_span::Span::new(
+            u32::try_from(start).ok()?,
+            u32::try_from(line_start + code).ok()?,
+        );
+        if let Some(closure) = unreached::unreached_function(&ret.program, owner_start, on_line) {
+            return Some(PassedClosure {
+                closure,
+                callee: None,
+            });
+        }
         let mut finder = Finder {
             source,
             target,
@@ -156,17 +170,14 @@ pub(crate) fn changed_line_in_passed_closure(
             }),
             Position::Local(name) => {
                 let uses = LocalUses::collect(&ret.program, &name, span, source);
-                (!uses.other && uses.called.is_none()).then(|| PassedClosure {
+                let callee = uses
+                    .passed_to
+                    .filter(|_| !uses.other && uses.called.is_none())?;
+                Some(PassedClosure {
                     closure: format!("the closure `{name}`"),
-                    callee: uses.passed_to,
+                    callee: Some(callee),
                 })
             }
-            Position::Declared(name) => LocalUses::collect(&ret.program, &name, span, source)
-                .none()
-                .then(|| PassedClosure {
-                    closure: format!("the inner function `{name}`"),
-                    callee: None,
-                }),
             Position::Other => None,
         }
     })
@@ -186,8 +197,6 @@ enum Position {
     Argument(String),
     /// The initializer of a `const`/`let` local of this name.
     Local(String),
-    /// A function declaration of this name.
-    Declared(String),
     /// Anything else: the owner itself, an object property, a returned or
     /// directly invoked function, or an argument of an invoking callee.
     Other,
@@ -327,13 +336,6 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_function(&mut self, func: &Function<'a>, flags: ScopeFlags) {
-        if func.r#type == FunctionType::FunctionDeclaration
-            && let Some(id) = &func.id
-            && self.contains(func.span)
-        {
-            self.locals
-                .push((func.span, Position::Declared(id.name.as_str().to_string())));
-        }
         self.record(func.span);
         walk::walk_function(self, func, flags);
     }
@@ -352,10 +354,6 @@ struct LocalUses {
 }
 
 impl LocalUses {
-    fn none(&self) -> bool {
-        !self.other && self.called.is_none() && self.passed_to.is_none()
-    }
-
     /// Uses of `name` inside the function that declares the closure (the
     /// narrowest function span around `closure`; the whole file when there is
     /// none), outside the closure itself. A same-named binding elsewhere in

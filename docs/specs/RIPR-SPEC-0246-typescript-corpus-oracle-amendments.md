@@ -686,10 +686,13 @@ the position it runs (first argument of `map`, `forEach`, `filter`,
 `findLastIndex`, `flatMap`, `sort`, `toSorted`, `catch` and `finally`;
 either argument of `then`; second argument of `from`, `replace` and
 `replaceAll`) or to `new Promise`, and any file the reader cannot parse or whose analyzed line
-text differs from disk, keep the ladder result. A closure or an inner
-`function` declaration that nothing in its declaring function names outside
-its own body reads `weakly_exposed` as well (#22908): no call of the owner runs
-it, and the missing line says so. Rule 12 runs after rule 6
+text differs from disk, keep the ladder result. A line of a closure or an inner
+`function` declaration that no running code of the owner uses reads
+`weakly_exposed` as well (#22908): no call of the owner runs it, and the missing
+line says so. That is one nothing names, one only its own body names, and one
+that only other such functions name. A parameter or variable of the same name in
+another function is no use of it, and a file that calls `eval` keeps the ladder
+result. Rule 12 runs after rule 6
 (and its #17777 `JSON.parse` catch-arm reading) and before the value-seam
 and dropped-term demotions, and removes credit only.
 

@@ -307,17 +307,37 @@ fn an_inner_function_nothing_uses_is_no_exposed_credit() -> Result<(), String> {
         (
             "closure",
             "  const add = (x: number) => {\n    sum = sum + x;\n  };\n  sum = 3;\n",
-            "the closure `add`, which nothing in `total` uses",
+            "the closure `add`, which no running code of `total` uses",
         ),
         (
             "declaration",
             "  function add(x: number) {\n    sum = sum + x;\n  }\n  sum = 3;\n",
-            "the inner function `add`, which nothing in `total` uses",
+            "the inner function `add`, which no running code of `total` uses",
         ),
         (
             "recursion only",
             "  function add(x: number) {\n    sum = sum + x;\n    if (x > 0) add(x - 1);\n  }\n  sum = 3;\n",
-            "the inner function `add`, which nothing in `total` uses",
+            "the inner function `add`, which no running code of `total` uses",
+        ),
+        (
+            "one line",
+            "  const add = (x: number) => { sum = sum + x; };\n  sum = 3;\n",
+            "the closure `add`, which no running code of `total` uses",
+        ),
+        (
+            "each other",
+            "  const add = (x: number) => {\n    sum = sum + x;\n    if (x > 0) again(x - 1);\n  };\n  const again = (x: number) => add(x);\n  sum = 3;\n",
+            "the closure `add`, which no running code of `total` uses",
+        ),
+        (
+            "from an unused one",
+            "  function add(x: number) {\n    sum = sum + x;\n  }\n  const all = () => xs.forEach((x) => add(x));\n  sum = 3;\n",
+            "the inner function `add`, which no running code of `total` uses",
+        ),
+        (
+            "a parameter of the same name",
+            "  const add = (x: number) => {\n    sum = sum + x;\n  };\n  sum = 3;\n  xs.forEach((add) => { sum = sum + add * 0; });\n",
+            "the closure `add`, which no running code of `total` uses",
         ),
     ] {
         let finding = finding(&format!("unused-{label}"), &source(body))?;
@@ -344,6 +364,14 @@ fn an_inner_function_something_uses_keeps_exposed() -> Result<(), String> {
         (
             "passed on",
             "  function add(x: number) {\n    sum = sum + x;\n  }\n  each(xs, add);\n",
+        ),
+        (
+            "one line",
+            "  const add = (x: number) => { sum = sum + x; };\n  xs.forEach((x) => add(x));\n",
+        ),
+        (
+            "through another one",
+            "  function add(x: number) {\n    sum = sum + x;\n  }\n  const all = () => xs.forEach((x) => add(x));\n  all();\n",
         ),
         (
             "stored",
