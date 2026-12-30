@@ -3,8 +3,8 @@
 
 use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert, NodeTestContext};
 use super::{
-    RelatedCheck, is_rejection_assertion, respell, respell_awaited, respell_beside,
-    respell_rejection, style_of_assertion,
+    RelatedCheck, is_rejection_assertion, oracle_text_reads_structure, respell, respell_awaited,
+    respell_beside, respell_rejection, style_of_assertion,
 };
 
 #[test]
@@ -588,4 +588,20 @@ fn a_structure_is_compared_as_one() {
         reads_a_structure: true,
     };
     assert_eq!(respell_beside(throws, Matcher, Some(check)), throws);
+}
+
+#[test]
+fn oracle_text_reads_structure_recognizes_structural_matchers() {
+    for text in [
+        "expect(...).toContain(...)",
+        "expect(...).toMatchObject(...)",
+        "expect(...).toHaveProperty(...)",
+        "expect(...).toStrictEqual(...)",
+        "assert.deepStrictEqual(...)",
+        "t.deepEqual(...)",
+        "expect(...).to.deep.equal(...)",
+    ] {
+        assert!(oracle_text_reads_structure(text), "{text}");
+    }
+    assert!(!oracle_text_reads_structure("expect(...).toBe(...)"));
 }

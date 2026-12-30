@@ -17,6 +17,10 @@ use rustpython_parser::ast::{Expr, Ranged, Stmt};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+pub(super) mod rival_definition_modules;
+pub(super) use rival_definition_modules::{RivalDefinitionModules, RivalDefinitionsForName};
 
 #[cfg(test)]
 mod bound_receiver_tests;
@@ -30,6 +34,8 @@ mod import_time_caller_tests;
 mod method_result_local_tests;
 #[cfg(test)]
 mod repair_receiver_tests;
+#[cfg(test)]
+mod rival_definition_modules_tests;
 #[cfg(test)]
 mod verify_command_tests;
 
@@ -2788,6 +2794,13 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
     {
         return false;
     }
+    if !test
+        .imports
+        .iter()
+        .any(|import| import.imported == owner.name)
+    {
+        return false;
+    }
     let rivals = rivals_that_count(test, owner);
     if rivals.is_empty() {
         return false;
@@ -2848,14 +2861,14 @@ fn rivals_that_count<'o>(test: &PythonTest, owner: &'o PythonOwner) -> Vec<&'o s
     let mut no_workspace_object = None;
     owner
         .rival_definition_modules
-        .iter()
-        .filter(|rival| {
-            !rival.named_like_test
+        .iter_with_kind()
+        .filter(|(_, named_like_test)| {
+            !named_like_test
                 || *no_workspace_object.get_or_insert_with(|| {
                     own_definitions::reads_no_workspace_object(test, &owner.name)
                 })
         })
-        .map(|rival| rival.path.as_str())
+        .map(|(path, _)| path)
         .collect()
 }
 
@@ -2900,26 +2913,43 @@ pub(super) fn apply_rival_definition_modules(
     index.apply(owners);
 }
 
-/// A dotted module path of another file that defines a function of the owner's
-/// name.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(super) struct RivalModule {
-    path: String,
-    /// The file is named like a test (`tests/helpers.py`), see
-    /// [`rivals_that_count`].
-    named_like_test: bool,
-}
-
 /// Free-function definitions by name with their files' module paths, the
 /// cross-file input of [`apply_rival_definition_modules`]. Repo mode reads one
 /// production file at a time, so it builds this once from the files its tests
 /// import names from (#13880 follow-up).
-#[derive(Default)]
+type RivalDefinitionFilePaths = (PathBuf, Arc<[String]>);
+type RivalDefinitionsByName = BTreeMap<String, Arc<RivalDefinitionsForName>>;
+
 pub(super) struct RivalDefinitionIndex {
-    modules_by_name: BTreeMap<String, Vec<(PathBuf, Vec<String>)>>,
+    modules_by_name: BTreeMap<String, Vec<RivalDefinitionFilePaths>>,
+    paths_by_file: BTreeMap<PathBuf, Arc<[String]>>,
+    frozen_by_name: Mutex<Option<Arc<RivalDefinitionsByName>>>,
+}
+
+impl Default for RivalDefinitionIndex {
+    fn default() -> Self {
+        Self {
+            modules_by_name: BTreeMap::new(),
+            paths_by_file: BTreeMap::new(),
+            frozen_by_name: Mutex::new(None),
+        }
+    }
 }
 
 impl RivalDefinitionIndex {
+    #[cfg(test)]
+    pub(super) fn rival_paths_for_file(
+        &self,
+        name: &str,
+        file: &Path,
+    ) -> Option<std::sync::Arc<[String]>> {
+        self.modules_by_name.get(name).and_then(|defs| {
+            defs.iter()
+                .find(|(path, _)| path.as_path() == file)
+                .map(|(_, paths)| std::sync::Arc::clone(paths))
+        })
+    }
+
     pub(super) fn from_owners<'a>(owners: impl Iterator<Item = &'a PythonOwner>) -> Self {
         let mut index = Self::default();
         index.extend(owners);
@@ -2934,33 +2964,78 @@ impl RivalDefinitionIndex {
             }
             let defs = self.modules_by_name.entry(owner.name.clone()).or_default();
             if !defs.iter().any(|(file, _)| *file == owner.file) {
-                defs.push((owner.file.clone(), owner_module_paths(&owner.file)));
+                let paths = self
+                    .paths_by_file
+                    .entry(owner.file.clone())
+                    .or_insert_with(|| {
+                        rival_definition_modules::rival_module_paths_for_file(&owner.file)
+                    })
+                    .clone();
+                defs.push((owner.file.clone(), paths));
             }
         }
+        *self
+            .frozen_by_name
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    fn frozen_by_name(&self) -> Arc<RivalDefinitionsByName> {
+        let mut guard = self
+            .frozen_by_name
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .get_or_insert_with(|| {
+                Arc::new(
+                    self.modules_by_name
+                        .iter()
+                        .map(|(name, defs)| {
+                            let entries: Arc<[(PathBuf, Arc<[String]>)]> = defs
+                                .iter()
+                                .map(|(file, paths)| (file.clone(), Arc::clone(paths)))
+                                .collect::<Vec<_>>()
+                                .into();
+                            let named_like_test = defs
+                                .iter()
+                                .map(|(file, _)| {
+                                    super::is_test_file(file)
+                                        || file
+                                            .file_name()
+                                            .is_some_and(|name| name == "conftest.py")
+                                })
+                                .collect::<Vec<_>>()
+                                .into();
+                            (
+                                name.clone(),
+                                Arc::new(rival_definition_modules::RivalDefinitionsForName {
+                                    entries,
+                                    named_like_test,
+                                }),
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .clone()
     }
 
     /// Records on each free-function owner the module paths of the other
     /// indexed files defining a free function of its name.
     pub(super) fn apply(&self, owners: &mut [PythonOwner]) {
+        let shared_by_name = self.frozen_by_name();
         for owner in owners.iter_mut() {
-            let Some(defs) = self.modules_by_name.get(&owner.name) else {
-                continue;
-            };
             if !is_free_function(owner) {
+                owner.rival_definition_modules.clear();
                 continue;
             }
-            owner.rival_definition_modules = defs
-                .iter()
-                .filter(|(file, _)| *file != owner.file)
-                .flat_map(|(file, paths)| {
-                    let named_like_test = super::is_test_file(file)
-                        || file.file_name().is_some_and(|name| name == "conftest.py");
-                    paths.iter().map(move |path| RivalModule {
-                        path: path.clone(),
-                        named_like_test,
-                    })
-                })
-                .collect();
+            let Some(shared) = shared_by_name.get(&owner.name) else {
+                owner.rival_definition_modules.clear();
+                continue;
+            };
+            owner
+                .rival_definition_modules
+                .attach(owner.file.clone(), Arc::clone(shared));
         }
     }
 }
@@ -7029,6 +7104,10 @@ struct TripleScan {
     span_end: usize,
     /// That span is an f-string literal, whose replacement fields are code.
     span_formatted: bool,
+    /// For a formatted single-line span, whether each byte of that span sits
+    /// in a live replacement field. Filled once when the span is measured
+    /// so later offsets do not re-walk the literal (#20753).
+    span_code_mask: Vec<bool>,
     /// The step at `cursor` is a single-line f-string whose quote pairing
     /// cannot be followed: every later offset is hidden.
     hides_rest: bool,
@@ -7087,8 +7166,14 @@ impl TripleScan {
                 // field of a single-line f-string is code, not string text,
                 // so a call there stays visible (#14754 review).
                 if idx < self.span_end {
-                    return !(self.span_formatted
-                        && single_line_fstring_offset_is_code(rest, idx - cursor));
+                    if self.span_formatted {
+                        let offset = idx - cursor;
+                        if let Some(is_code) = self.span_code_mask.get(offset) {
+                            return !*is_code;
+                        }
+                        return !single_line_fstring_offset_is_code(rest, offset);
+                    }
+                    return true;
                 }
                 self.cursor = self.span_end;
                 continue;
@@ -7114,6 +7199,11 @@ impl TripleScan {
                 };
                 self.span_formatted = formatted;
                 self.span_end = cursor + len;
+                if formatted {
+                    self.span_code_mask = single_line_fstring_code_mask(rest, len);
+                } else {
+                    self.span_code_mask.clear();
+                }
             } else {
                 self.cursor += rest.chars().next().map_or(1, char::len_utf8);
             }
@@ -7137,7 +7227,7 @@ fn string_prefix_is_f_string(text: &str, quote: usize) -> bool {
 /// Find the true end of the literal, including multiline field expressions.
 /// A `}` in a nested string or comment can fool simple brace counting into
 /// exposing the following literal text as a bare call (#9230).
-fn single_line_fstring_len(literal: &str) -> Option<usize> {
+pub(super) fn single_line_fstring_len(literal: &str) -> Option<usize> {
     nested_fstring_scan(literal, literal.get(..1)?, usize::MAX, 0).map(|span| span.len)
 }
 
@@ -7154,6 +7244,221 @@ pub(super) fn single_line_fstring_offset_is_code(literal: &str, offset: usize) -
     };
     nested_fstring_scan(literal, quote, offset, 0)
         .is_some_and(|span| offset < span.len && !span.target_hidden)
+}
+
+/// Live-field bytes of a well-formed single-line f-string (`len` from
+/// [`single_line_fstring_len`]). One walk of the literal: the same answers as
+/// [`single_line_fstring_offset_is_code`] at every offset, without restarting
+/// the field parser for each question (#20753).
+pub(super) fn single_line_fstring_code_mask(literal: &str, len: usize) -> Vec<bool> {
+    let cap = len.min(literal.len());
+    let mut code = vec![false; cap];
+    let Some(quote @ ("'" | "\"")) = literal.get(..1) else {
+        return code;
+    };
+    let _ = fill_fstring_code_mask(&mut code, literal, 0, quote, 0);
+    code
+}
+
+/// Mark live-field bytes of the f-string at `start`. `Some(len)` through the
+/// closing delimiter; `None` when the pairing cannot be followed.
+fn fill_fstring_code_mask(
+    mask: &mut [bool],
+    text: &str,
+    start: usize,
+    delimiter: &str,
+    depth: usize,
+) -> Option<usize> {
+    if depth > MAX_NESTED_FSTRING_DEPTH {
+        return None;
+    }
+    let rest = text.get(start..)?;
+    let bytes = rest.as_bytes();
+    let mut index = delimiter.len();
+    while index < bytes.len() {
+        if start + index >= mask.len() {
+            return None;
+        }
+        if bytes[index] == b'\\' {
+            let step = if matches!(bytes.get(index + 1), Some(b'{' | b'}')) {
+                1
+            } else if bytes
+                .get(index..)
+                .is_some_and(|tail| tail.starts_with(b"\\\r\n"))
+            {
+                3
+            } else {
+                2
+            };
+            index += step;
+            continue;
+        }
+        if delimiter.len() == 1 && matches!(bytes[index], b'\n' | b'\r') {
+            return None;
+        }
+        if rest
+            .get(index..)
+            .is_some_and(|tail| tail.starts_with(delimiter))
+        {
+            return Some(index + delimiter.len());
+        }
+        if rest.get(index..).is_some_and(|tail| tail.starts_with("{{")) {
+            index += 2;
+            continue;
+        }
+        if bytes[index] == b'{' {
+            let field_len = mark_fstring_field_code(mask, text, start + index, delimiter, depth)?;
+            index += field_len;
+            continue;
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Mark live-field bytes of the replacement field at `start` (`{`). `Some` is
+/// the field length through its matching `}`; `None` when the field cannot be
+/// followed. Matches [`fstring_field_scan`] with no target.
+fn mark_fstring_field_code(
+    mask: &mut [bool],
+    text: &str,
+    start: usize,
+    delimiter: &str,
+    depth: usize,
+) -> Option<usize> {
+    if depth > MAX_NESTED_FSTRING_DEPTH {
+        return None;
+    }
+    let rest = text.get(start..)?;
+    let bytes = rest.as_bytes();
+    let mut stack: Vec<FieldMode> = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let abs = start + index;
+        let Some(mode) = stack.last_mut() else {
+            if byte != b'{' {
+                return None;
+            }
+            if let Some(slot) = mask.get_mut(abs) {
+                *slot = true;
+            }
+            stack.push(FieldMode::Code(0));
+            index += 1;
+            continue;
+        };
+        match mode {
+            FieldMode::Spec => match byte {
+                b'{' => {
+                    if let Some(slot) = mask.get_mut(abs) {
+                        *slot = true;
+                    }
+                    stack.push(FieldMode::Code(0));
+                    index += 1;
+                }
+                b'}' => {
+                    if let Some(slot) = mask.get_mut(abs) {
+                        *slot = true;
+                    }
+                    stack.pop();
+                    index += 1;
+                    if stack.is_empty() {
+                        return Some(index);
+                    }
+                }
+                b'"' | b'\''
+                    if rest
+                        .get(index..)
+                        .is_some_and(|tail| tail.starts_with(delimiter)) =>
+                {
+                    return None;
+                }
+                _ => index += 1,
+            },
+            FieldMode::Code(nest) => match byte {
+                b'{' | b'(' | b'[' => {
+                    *nest += 1;
+                    if let Some(slot) = mask.get_mut(abs) {
+                        *slot = true;
+                    }
+                    index += 1;
+                }
+                b')' | b']' => {
+                    *nest = nest.saturating_sub(1);
+                    if let Some(slot) = mask.get_mut(abs) {
+                        *slot = true;
+                    }
+                    index += 1;
+                }
+                b'}' => {
+                    if let Some(slot) = mask.get_mut(abs) {
+                        *slot = true;
+                    }
+                    index += 1;
+                    if *nest == 0 {
+                        stack.pop();
+                        if stack.is_empty() {
+                            return Some(index);
+                        }
+                    } else {
+                        *nest -= 1;
+                    }
+                }
+                b'#' => {
+                    let newline = rest.get(index..).and_then(|tail| tail.find('\n'))?;
+                    let end = index + newline;
+                    if let Some(slot) = mask.get_mut(start + end) {
+                        *slot = true;
+                    }
+                    index = end + 1;
+                }
+                b':' if *nest == 0 => {
+                    if let Some(slot) = mask.get_mut(abs) {
+                        *slot = true;
+                    }
+                    *mode = FieldMode::Spec;
+                    index += 1;
+                }
+                b'"' | b'\'' => {
+                    let literal = rest.get(index..)?;
+                    let quote = match ["\"\"\"", "'''"]
+                        .into_iter()
+                        .find(|triple| literal.starts_with(triple))
+                    {
+                        Some(triple) => triple,
+                        None => literal.get(..1)?,
+                    };
+                    if delimiter.len() == 1 && literal.starts_with(delimiter) {
+                        return None;
+                    }
+                    if string_prefix_is_f_string(rest, index) {
+                        let nested_len = fill_fstring_code_mask(mask, text, abs, quote, depth + 1)?;
+                        index += nested_len;
+                    } else {
+                        let len = if quote.len() == 3 {
+                            triple_literal_len(literal, quote)?
+                        } else {
+                            let len = single_line_string_len(literal);
+                            if len < 2
+                                || !literal.get(..len).is_some_and(|span| span.ends_with(quote))
+                            {
+                                return None;
+                            }
+                            len
+                        };
+                        index += len;
+                    }
+                }
+                _ => {
+                    if let Some(slot) = mask.get_mut(abs) {
+                        *slot = true;
+                    }
+                    index += 1;
+                }
+            },
+        }
+    }
+    None
 }
 
 /// The extent of one f-string replacement field.
