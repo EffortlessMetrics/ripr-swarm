@@ -22424,10 +22424,10 @@ tests = [
   "crates/ripr/src/analysis/classify/decision/tests.rs::bool_owner_step_needs_the_asserted_call_to_be_the_owner",
   "crates/ripr/tests/bool_owner_next_step.rs::the_owners_own_boolean_assertions_get_the_deciding_input_step",
   "crates/ripr/tests/bool_owner_next_step.rs::a_rivals_assertion_beside_an_owner_call_keeps_the_template",
-  "crates/ripr/tests/asserted_error_message.rs::a_test_that_expects_the_variants_message_is_named_at_its_line",
-  "crates/ripr/tests/asserted_error_message.rs::a_test_that_expects_the_literal_of_the_returned_error_is_named",
-  "crates/ripr/tests/asserted_error_message.rs::another_message_or_no_expectation_keeps_the_advice",
-  "crates/ripr/tests/asserted_error_message.rs::a_literal_that_the_function_returns_twice_names_nothing",
+  "crates/ripr/tests/printed_error_message.rs::a_test_that_expects_the_variants_message_is_named_at_its_line",
+  "crates/ripr/tests/printed_error_message.rs::a_test_that_expects_the_literal_of_the_returned_error_is_named",
+  "crates/ripr/tests/printed_error_message.rs::another_message_or_no_expectation_keeps_the_advice",
+  "crates/ripr/tests/printed_error_message.rs::a_literal_that_the_function_returns_twice_names_nothing",
 ]
 code = [
   "crates/ripr/src/analysis/classify/decision.rs",

@@ -268,7 +268,7 @@ fact, and it does not cover probe families outside `error_path`,
 
 - `analysis::classify::decision::tests::an_asserted_error_value_is_not_asked_for_again`
 - `tests/asserted_error_next_step.rs::the_step_names_an_assertion_on_the_owner_only`
-- `tests/asserted_error_message.rs` covers the messages of changed errors
+- `tests/printed_error_message.rs` covers the messages of changed errors
   (#22620) and their controls.
 - `analysis::classify::decision::tests::exact_related_oracle_names_the_missing_input_for_error_path`
   covers the error-path step with a missing discriminator.

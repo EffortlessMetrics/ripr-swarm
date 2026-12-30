@@ -56,7 +56,7 @@ pub fn check(line: &str) -> Result<(), Error> {
 /// The findings on the line of `library` that holds `changed`, new in the diff.
 fn check(name: &str, library: &str, changed: &str, test: &str) -> Result<Vec<Finding>, String> {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("asserted_error_message")
+        .join("printed_error_message")
         .join(name);
     let at = library
         .lines()
@@ -159,6 +159,41 @@ fn a_test_that_expects_the_literal_of_the_returned_error_is_named() -> Result<()
         ),
         "{steps}"
     );
+    Ok(())
+}
+
+/// The plainest test of a text error. Its advice asked for an input that runs
+/// the changed line, which the expected text shows it has.
+#[test]
+fn a_test_that_compares_the_whole_text_error_is_named() -> Result<(), String> {
+    let library = "pub fn load(path: &str) -> Result<usize, String> {\n    if path.is_empty() {\n        return Err(\"path is empty\".to_string());\n    }\n    Ok(path.len())\n}\n";
+    let test = |text: &str| {
+        format!(
+            "use subject::load;\n\n#[test]\nfn empty_path() {{\n    assert_eq!(load(\"\").unwrap_err(), \"{text}\");\n}}\n"
+        )
+    };
+    let findings = check(
+        "whole_text",
+        library,
+        "path is empty",
+        &test("path is empty"),
+    )?;
+    let (count, steps) = named(&findings);
+    assert!(count > 0, "{findings:?}");
+    assert!(
+        steps.contains(
+            "`empty_path` (tests/errors.rs:5) expects the error message \"path is empty\""
+        ),
+        "{steps}"
+    );
+    let findings = check(
+        "other_text",
+        library,
+        "path is empty",
+        &test("no such path"),
+    )?;
+    let (count, steps) = named(&findings);
+    assert_eq!(count, 0, "{steps}");
     Ok(())
 }
 
