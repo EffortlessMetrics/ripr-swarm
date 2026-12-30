@@ -38,6 +38,27 @@ pub(super) fn macros_defined_with_an_exit(root: &SyntaxNode) -> BTreeSet<String>
         .collect()
 }
 
+thread_local! {
+    /// The last file asked about and its macros with an exit. Holding the root
+    /// keeps that one tree alive until the thread reads another file.
+    static EXITING_MACROS: std::cell::RefCell<Option<(SyntaxNode, BTreeSet<String>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Whether the file around `node` defines the macro `name` with an exit in its
+/// text. The file is read once, however many of its functions ask.
+pub(super) fn file_defines_with_an_exit(node: &SyntaxNode, name: &str) -> bool {
+    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    EXITING_MACROS.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if memo.as_ref().is_none_or(|(read, _)| *read != root) {
+            *memo = Some((root.clone(), macros_defined_with_an_exit(&root)));
+        }
+        memo.as_ref()
+            .is_some_and(|(_, macros)| macros.contains(name))
+    })
+}
+
 pub(super) fn last_segment(path: &str) -> &str {
     path.rsplit("::").next().map_or(path, str::trim)
 }

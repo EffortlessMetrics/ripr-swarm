@@ -10765,10 +10765,6 @@ fn has_escape_among(
     operand_try: OperandTry,
 ) -> Option<AssertionContextRefusal> {
     let qualified_matches = allowed.matches;
-    let macros_with_exit = body.ancestors().last().map_or_else(
-        || macro_exit::macros_defined_with_an_exit(body),
-        |root| macro_exit::macros_defined_with_an_exit(&root),
-    );
     let mut first_unread: Option<AssertionContextRefusal> = None;
     for node in body.descendants() {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
@@ -10792,7 +10788,7 @@ fn has_escape_among(
                             .is_some_and(|tree| literal_json_tree(&tree)))
             {
                 if macro_exit::call_shows_an_exit(&call)
-                    || macros_with_exit.contains(macro_exit::last_segment(&path))
+                    || macro_exit::file_defines_with_an_exit(body, macro_exit::last_segment(&path))
                 {
                     return Some(AssertionContextRefusal::OpaqueMacro(path));
                 }
