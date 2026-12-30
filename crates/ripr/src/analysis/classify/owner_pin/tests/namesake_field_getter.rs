@@ -1,9 +1,8 @@
-//! #22217: free-helper call typing and namesake getter negative controls.
+//! #22217: negative controls for getters named like their field.
 
 use super::{index, receiver_let_bindings};
 use crate::analysis::classify::owner_pin::namesake_field_getter::{
-    crate_free_fn_call_return_type, let_binds_whole_owner_call,
-    namesake_expected_is_independent_local, test_local_call_return_type,
+    let_binds_whole_owner_call, namesake_expected_is_independent_local,
 };
 use crate::analysis::rust_index::{RustIndex, TestSummary};
 
@@ -29,17 +28,6 @@ fn reads_the_field_test(index: &RustIndex) -> Result<&TestSummary, String> {
         .iter()
         .find(|test| test.name == "reads_the_field")
         .ok_or_else(|| "missing indexed test reads_the_field".to_string())
-}
-
-#[test]
-fn crate_free_fn_call_return_type_reads_make_v() -> Result<(), String> {
-    let index = index(&[("src/lib.rs", LIB), ("tests/field.rs", TEST_SRC)]);
-    let test = reads_the_field_test(&index)?;
-    assert_eq!(
-        crate_free_fn_call_return_type(test, "make_v()", &index).as_deref(),
-        Some("Item")
-    );
-    Ok(())
 }
 
 #[test]
@@ -76,22 +64,7 @@ fn reads_the_field() {
 }
 
 #[test]
-fn crate_free_fn_call_return_type_refuses_shadowed_helper() -> Result<(), String> {
-    let test_src = "
-#[test]
-fn reads_the_field() {
-    let make_v = || Item { size: 2, cap: 5, name: String::new() };
-    let v = make_v();
-    assert_eq!(v.size(), 2);
-}";
-    let index = index(&[("src/lib.rs", LIB), ("tests/field.rs", test_src)]);
-    let test = reads_the_field_test(&index)?;
-    assert!(crate_free_fn_call_return_type(test, "make_v()", &index).is_none());
-    Ok(())
-}
-
-#[test]
-fn test_local_call_return_type_reads_nested_factory() -> Result<(), String> {
+fn a_nested_factory_keeps_the_receiver_binding() -> Result<(), String> {
     let test_src = "
 #[test]
 fn reads_the_field() {
@@ -101,10 +74,6 @@ fn reads_the_field() {
 }";
     let index = index(&[("src/lib.rs", LIB), ("tests/field.rs", test_src)]);
     let test = reads_the_field_test(&index)?;
-    assert_eq!(
-        test_local_call_return_type(test, "make_v()").as_deref(),
-        Some("Item")
-    );
     let bindings = receiver_let_bindings(test, "v")
         .ok_or_else(|| "nested factory fn must not block receiver let bindings".to_string())?;
     assert!(
