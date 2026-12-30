@@ -120,12 +120,17 @@ pub(crate) fn braced_guard_throw(
 ///
 /// The guard-entry rule only withdraws credit it can disprove, so the braced
 /// view may read `exposed` only with this proof.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the view, the changed line and the three import-resolution inputs are independent"
+)]
 pub(crate) fn entry_is_witnessed(
     view: &BracedGuardThrow,
     original: &TypeScriptOwner,
     line: usize,
     line_text: &str,
     candidates: &[TypeScriptRelatedCandidate<'_>],
+    reexport_index: &ReExportIndex,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
@@ -194,11 +199,18 @@ pub(crate) fn entry_is_witnessed(
             TypeScriptRelationKind::DirectOwnerCall
                 | TypeScriptRelationKind::ImportAliasOwnerCall
                 | TypeScriptRelationKind::ImportedOwnerCall
+                | TypeScriptRelationKind::ReExportChainFollowed
         ) {
             return false;
         }
         let test = candidate.test;
-        let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+        // Through an index file only the locals whose chain ends at the owner
+        // name it (#22153); the same name can come from another module.
+        let names = if candidate.relation == TypeScriptRelationKind::ReExportChainFollowed {
+            reexport_owner_call_locals(test, owner, reexport_index, alias_map, workspace_root)
+        } else {
+            ts_owner_call_names(candidate, owner, alias_map, workspace_root)
+        };
         let receivers =
             unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
         test.assertions

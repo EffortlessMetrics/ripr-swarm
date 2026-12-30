@@ -679,6 +679,42 @@ fn declared_test_bench_and_example_paths_are_macro_boundaries() -> Result<(), St
 }
 
 #[test]
+fn discovered_main_rs_test_targets_are_macro_boundaries() -> Result<(), String> {
+    // #22636: Cargo discovers `tests/<name>/main.rs` as a target of its own.
+    const PACKAGE: &str = "[package]\nname='demo'\nversion='0.0.0'\nedition='2021'\n";
+    for (extra, file, expected) in [
+        ("", "tests/it/main.rs", true),
+        ("", "benches/it/main.rs", true),
+        ("", "examples/it/main.rs", true),
+        ("", "tests/it/other.rs", false),
+        ("", "tests/deep/it/main.rs", false),
+        ("", "src/it/main.rs", false),
+        ("autotests=false\n", "tests/it/main.rs", false),
+        (
+            "[[test]]\nname='other'\npath='suite/other.rs'\n",
+            "tests/it/main.rs",
+            true,
+        ),
+        // Each of these roots could load the file as one of its modules.
+        ("[lib]\npath='lib.rs'\n", "tests/it/main.rs", false),
+        ("[lib]\npath='tests/lib.rs'\n", "tests/it/main.rs", false),
+        ("[lib]\npath='tests/it/lib.rs'\n", "tests/it/main.rs", false),
+        (
+            "[lib]\npath='tests/it/main.rs'\n",
+            "tests/it/main.rs",
+            false,
+        ),
+    ] {
+        let manifest = format!("{PACKAGE}{extra}");
+        let root = temp_workspace("main-rs-test-root", &[("Cargo.toml", &manifest)])?;
+        let observed = MemberCrates::new(&root).is_non_importable_target_root(Path::new(file));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(observed, expected, "{file}: {manifest}");
+    }
+    Ok(())
+}
+
+#[test]
 fn binary_macro_boundaries_refuse_library_targets_in_build_output() -> Result<(), String> {
     let root = temp_workspace(
         "binary-library-under-target",
