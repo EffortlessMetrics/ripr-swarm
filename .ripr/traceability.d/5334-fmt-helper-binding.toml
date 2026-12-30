@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0297"
+tests = [
+  "crates/ripr/tests/fmt_helper_binding_reach.rs",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/fmt_dispatch/helper_value.rs",
+]
