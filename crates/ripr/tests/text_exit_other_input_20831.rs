@@ -251,6 +251,9 @@ fn a_rewrite_and_a_change_another_test_notices_keep_their_credit() -> Result<(),
     let mut tests = String::from(
         "//- tests/rows.rs\nuse app::*;\nuse app::owner_4 as renamed;\n\nfn pins(n: u64) {\n    assert_eq!(owner_3(n), \"0sec\");\n}\n",
     );
+    // #20277 reads a call with a plain literal as one that leaves before the
+    // changed line and counts only assertions on the function beside it, so the
+    // last five hand over a computed number, which that reading leaves alone.
     for (index, body) in [
         "assert_eq!(owner_0(4), \"8\");",
         "assert_eq!(owner_1(4), \"many\");",
@@ -260,15 +263,15 @@ fn a_rewrite_and_a_change_another_test_notices_keep_their_credit() -> Result<(),
         "pins(0);",
         "assert_eq!(owner_4(3), \"0sec\");",
         "assert_eq!(renamed(0), \"0sec\");",
-        "assert_eq!(owner_5(3), \"0sec\");",
+        "assert_eq!(owner_5(1 + 2), \"0sec\");",
         "assert_eq!(padded(0), \" 0sec\");",
-        "assert_eq!(owner_6(3), \"0sec\");",
+        "assert_eq!(owner_6(1 + 2), \"0sec\");",
         "if owner_6(0) != \"0sec\" {\n        panic!(\"no\");\n    }",
-        "assert_eq!(owner_7(3), \"0sec\");",
+        "assert_eq!(owner_7(1 + 2), \"0sec\");",
         "let got = owner_7(0);\n    if got != \"0sec\" {\n        panic!(\"no\");\n    }",
-        "assert_eq!(owner_8(3), \"0sec\");",
+        "assert_eq!(owner_8(1 + 2), \"0sec\");",
         "assert!(owner_8(0).len() > 2);",
-        "assert_eq!(owner_9(3), \"0sec\");",
+        "assert_eq!(owner_9(1 + 2), \"0sec\");",
         "match owner_9(0) {\n        \"0sec\" => {}\n        other => panic!(\"{other}\"),\n    }",
     ]
     .iter()

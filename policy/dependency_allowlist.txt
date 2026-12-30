@@ -56,11 +56,13 @@ editors/vscode/test-fixtures/**/Cargo.toml|fixture_input|lsp/editor|VS Code exte
 editors/zed/Cargo.lock|editor_extension_lockfile|lsp/editor|Pinned Cargo dependency graph for the Zed extension (#4460).
 editors/zed/Cargo.toml|editor_extension_manifest|lsp/editor|Zed extension crate manifest; depends only on zed_extension_api (#4460).
 fixtures/**/Cargo.toml|fixture_input|analysis-fixtures|Fixture workspaces may contain Cargo manifests as analyzed inputs.
+fixtures/go_*/input/go.mod|fixture_input|analysis-fixtures|Go owner fixture module markers (#6373) are analyzed inputs; no require lines and no go.sum, never built by repository checks.
 benchmarks/stub_quality/cases/**/Cargo.toml|fixture_input|analysis-fixtures|Stub quality corpus crates are analyzed inputs for judging suggested tests (#8361).
 fixtures/**/package-lock.json|fixture_input|analysis-fixtures|TypeScript adapter runner-detection fixtures: npm lockfile is intentional discovery input.
 fixtures/**/package.json|fixture_input|analysis-fixtures|TypeScript adapter package-discovery fixtures: package.json is intentional discovery input.
 fixtures/**/pnpm-lock.yaml|fixture_input|analysis-fixtures|TypeScript adapter runner-detection fixtures: pnpm lockfile is intentional discovery input.
 fixtures/go-judged-corpus/input/*/go.mod|fixture_input|analysis-fixtures|Go judged-corpus case module markers (#6545) are analyzed inputs; never built, no go.sum, and their require lines exist only as test-framework detection input.
+fixtures/go-judged-corpus/upstream/masterminds-semver-less-equal/input/go.mod|fixture_input|analysis-fixtures|Verbatim upstream Masterminds/semver module file (#6547) retained as a content-pinned input; never built by repository checks.
 fixtures/blind_journey_installed_python/**/pyproject.toml|fixture_input|analysis-fixtures|Installed-Python blind journey fixture needs a project marker as analyzed input (#4518).
 fixtures/first_successful_pr/python-preview-gap/pyproject.toml|fixture_input|analysis-fixtures|First successful PR Python preview fixture needs a project marker as analyzed input.
 fixtures/python/basic/pyproject.toml|fixture_input|analysis-fixtures|Python project detection fixture needs a project marker as analyzed input.

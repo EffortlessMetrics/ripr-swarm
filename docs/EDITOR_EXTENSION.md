@@ -269,7 +269,11 @@ serves those five plus `ripr.gitTimeoutMs` and `ripr.refreshDeadlineMs` through
 user, workspace or folder setting sets them to a value other than `inherit`,
 so `ripr.toml` `[analysis]` and `[lsp]` values apply otherwise. Changing
 `ripr.enabled`, `ripr.server.*`, `ripr.check.mode`, or `ripr.baseRef` restarts
-the client so the next diagnostic refresh uses the new configuration.
+the client so the next diagnostic refresh uses the new configuration. A change
+made while such a restart is still starting the server is followed by one more
+restart, so the last value saved is the one in use. A window that is idle
+because it holds no project stays idle when one of these settings changes, or
+when a folder without a project is added to it.
 `ripr.trace.server` applies live. The server re-reads the other keys without a
 restart.
 
@@ -447,7 +451,7 @@ the Command Palette, each takes what the cursor line's Quick Fix offers (Open
 Best Related Test also accepts the line's CodeLens), asks which one when there
 are several, and says so when there is none.
 
-The code action `Inspect finding: copy context packet` includes `finding_id` and
+The code action `Inspect finding: copy details as JSON` includes `finding_id` and
 `probe_id` from the diagnostic data so the server can resolve the finding
 without re-running workspace analysis.
 

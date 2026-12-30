@@ -405,6 +405,7 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
     // cannot ride the scope destructor through an early error return.
     let probe_base = loaded.effective_base.clone();
     let loaded_base_commit = loaded.resolved_base_commit.clone();
+    let loaded_head_commit = loaded.resolved_head_commit.clone();
     let probe_token = cancellation::current_token();
     std::thread::scope(|scope| {
         let probes = probe_base.as_deref().map(|base| {
@@ -423,6 +424,7 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
                         options.git_timeout,
                         loaded_base_commit.as_deref(),
                         None,
+                        loaded_head_commit.as_deref(),
                     )
                 })
             })
@@ -453,6 +455,7 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
             drop_never_analyzed_untracked_paths(&mut result, language_config);
         }
         result.analyzed_revisions = analyzed_revisions;
+        diff::merge_head_commit_naming_limitation(&mut result)?;
         bind_effective_base(&mut result, loaded.effective_base)?;
         Ok(result)
     })
@@ -566,6 +569,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
     // through an early error return.
     let probe_base = loaded.effective_base.clone();
     let loaded_base_commit = loaded.resolved_base_commit.clone();
+    let loaded_head_commit = loaded.resolved_head_commit.clone();
     let loaded_merge_base = loaded.merge_base_origin.clone();
     let probe_token = cancellation::current_token();
     // #7716 review: capture THIS invocation's test observer on the invoking
@@ -603,6 +607,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
                         options.git_timeout,
                         loaded_base_commit.as_deref(),
                         loaded_merge_base.as_deref(),
+                        loaded_head_commit.as_deref(),
                     )
                 });
                 (excluded, analyzed)
@@ -637,6 +642,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
         result.ignored_source_paths = ignored;
         drop_never_analyzed_untracked_paths(&mut result, language_config);
         result.analyzed_revisions = analyzed;
+        diff::merge_head_commit_naming_limitation(&mut result)?;
         bind_effective_base(&mut result, loaded.effective_base)?;
         Ok(result)
     })
@@ -1783,6 +1789,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     let pure_rename_file_count = parsed_diff.pure_rename_file_count;
     let pure_rename_paths = parsed_diff.pure_rename_paths;
     let renames = parsed_diff.renames;
+    let renamed_from = diff::stated_old_paths(&renames);
     // #4959: raw line-1 BOM evidence, for the eol-only churn discrimination.
     let raw_line1_bom_paths = parsed_diff.raw_line1_bom_paths;
     // Truncated-stream evidence (#4375): file sections that parsed a textual
@@ -2753,6 +2760,7 @@ fn run_pipeline_for_diff_text_with_language_config(
         &[deleted_paths.as_slice(), binary_paths.as_slice()].concat(),
         some_files_unread,
     );
+    name_old_paths(&mut findings, &renamed_from, &options.root);
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_changed_files, &findings);
@@ -2970,6 +2978,27 @@ fn run_pipeline_for_diff_text_with_language_config(
         changed_lines: Some(changed_line_index),
         preview_fact_caches,
     })
+}
+
+/// #18014: a finding that names an old-file line in a file the diff renamed
+/// also names the old path that line counts in. Every adapter's findings pass
+/// here, and a finding with no old line or no stated rename is left alone.
+fn name_old_paths(
+    findings: &mut [Finding],
+    renamed_from: &std::collections::BTreeMap<PathBuf, PathBuf>,
+    root: &std::path::Path,
+) {
+    if renamed_from.is_empty() {
+        return;
+    }
+    for finding in findings {
+        if finding.base_line.is_none() {
+            continue;
+        }
+        let file = &finding.probe.location.file;
+        let relative = file.strip_prefix(root).unwrap_or(file);
+        finding.base_file = renamed_from.get(relative).cloned();
+    }
 }
 
 /// Distinct finding lines on the candidate side. A base-side record (a

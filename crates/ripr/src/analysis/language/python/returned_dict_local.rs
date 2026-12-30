@@ -140,7 +140,7 @@ fn plain_assignment(line: &str) -> Option<(&str, &str)> {
     let plain = !target.is_empty()
         && target
             .chars()
-            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+            .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
         && !target.starts_with(|ch: char| ch.is_ascii_digit());
     // `==`, and a second `=` (chained target or keyword), are not this shape.
     (plain
@@ -154,13 +154,13 @@ fn effect_free(expr: &str) -> bool {
     let expr = blank_quoted_strings(expr);
     !expr.contains(['(', ':'])
         && !expr
-            .split(|ch: char| !(ch == '_' || ch.is_alphanumeric()))
+            .split(|ch: char| !(ch == '_' || crate::analysis::is_name_letter(ch)))
             .any(|word| matches!(word, "await" | "yield" | "lambda"))
 }
 
 /// The identifier-shaped words of already string-blanked code.
 fn names(code: &str) -> impl Iterator<Item = &str> {
-    code.split(|ch: char| !(ch == '_' || ch.is_alphanumeric()))
+    code.split(|ch: char| !(ch == '_' || crate::analysis::is_name_letter(ch)))
         .filter(|word| !word.is_empty())
 }
 
@@ -206,7 +206,7 @@ fn replace_name(value: &str, name: &str, expr: &str) -> String {
     while let Some(found) = blanked.get(search..).and_then(|rest| rest.find(name)) {
         let start = search + found;
         let end = start + name.len();
-        let word_char = |ch: char| ch == '_' || ch.is_alphanumeric();
+        let word_char = |ch: char| ch == '_' || crate::analysis::is_name_letter(ch);
         let bounded = !blanked[..start].chars().next_back().is_some_and(word_char)
             && !blanked[end..].chars().next().is_some_and(word_char);
         if bounded {

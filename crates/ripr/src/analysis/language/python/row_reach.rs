@@ -194,12 +194,15 @@ fn closed_body_scan(
     let mut idx = 0usize;
     while idx < bytes.len() {
         let byte = bytes[idx];
-        if !(byte == b'_' || byte.is_ascii_alphabetic()) {
+        if !(byte == b'_' || (byte.is_ascii_alphabetic() || !byte.is_ascii())) {
             idx += 1;
             continue;
         }
         let start = idx;
-        while idx < bytes.len() && (bytes[idx] == b'_' || bytes[idx].is_ascii_alphanumeric()) {
+        while idx < bytes.len()
+            && (bytes[idx] == b'_'
+                || (bytes[idx].is_ascii_alphanumeric() || !bytes[idx].is_ascii()))
+        {
             idx += 1;
         }
         let ident = &code[start..idx];
@@ -409,7 +412,7 @@ fn blank_inert_owner_references(
 }
 
 fn is_word_char(ch: char) -> bool {
-    ch == '_' || ch.is_alphanumeric()
+    ch == '_' || crate::analysis::is_name_letter(ch)
 }
 
 fn count_word(text: &str, word: &str) -> usize {
@@ -495,18 +498,23 @@ fn arguments_are_closed(args: &str, test: &PythonTest, plain_locals: &[String]) 
         if byte.is_ascii_digit() {
             // A numeric literal, including exponents and separators.
             while idx < bytes.len()
-                && (bytes[idx] == b'_' || bytes[idx] == b'.' || bytes[idx].is_ascii_alphanumeric())
+                && (bytes[idx] == b'_'
+                    || bytes[idx] == b'.'
+                    || (bytes[idx].is_ascii_alphanumeric() || !bytes[idx].is_ascii()))
             {
                 idx += 1;
             }
             continue;
         }
-        if !(byte == b'_' || byte.is_ascii_alphabetic()) {
+        if !(byte == b'_' || (byte.is_ascii_alphabetic() || !byte.is_ascii())) {
             idx += 1;
             continue;
         }
         let start = idx;
-        while idx < bytes.len() && (bytes[idx] == b'_' || bytes[idx].is_ascii_alphanumeric()) {
+        while idx < bytes.len()
+            && (bytes[idx] == b'_'
+                || (bytes[idx].is_ascii_alphanumeric() || !bytes[idx].is_ascii()))
+        {
             idx += 1;
         }
         let ident = &args[start..idx];
@@ -562,7 +570,7 @@ fn plain_locals(code: &str, test: &PythonTest) -> Vec<String> {
             continue;
         }
         let name_len = line
-            .find(|ch: char| !(ch == '_' || ch.is_ascii_alphanumeric()))
+            .find(|ch: char| !(ch == '_' || crate::analysis::is_name_letter(ch)))
             .unwrap_or(line.len());
         let name = &line[..name_len];
         if name.is_empty()
@@ -612,7 +620,7 @@ fn brackets_balanced(text: &str) -> bool {
 /// Every occurrence of `name` other than its one assignment (at `assign_at`)
 /// is a bare operand or argument.
 fn other_occurrences_are_plain(code: &str, name: &str, assign_at: usize) -> bool {
-    let word = |ch: char| ch == '_' || ch.is_ascii_alphanumeric();
+    let word = |ch: char| ch == '_' || crate::analysis::is_name_letter(ch);
     for (at, _) in code.match_indices(name) {
         let end = at + name.len();
         if code[..at].chars().next_back().is_some_and(word)
@@ -686,7 +694,7 @@ fn other_occurrences_are_plain(code: &str, name: &str, assign_at: usize) -> bool
 /// identifier merely ending in those letters (`undef`, `subclass`, `my_class`)
 /// is an ordinary word, so the next call is vetted instead of skipped.
 fn starts_definition_header(head: &str) -> bool {
-    let word = |ch: char| ch == '_' || ch.is_alphanumeric();
+    let word = |ch: char| ch == '_' || crate::analysis::is_name_letter(ch);
     for keyword in ["def", "class"] {
         let Some(before) = head.strip_suffix(keyword) else {
             continue;
@@ -793,7 +801,7 @@ fn receiver_is_owner_class(code: &str, name_start: usize, class_name: &str) -> b
     !class_name.is_empty() && receiver_before(code, name_start).ends_with(class_name) && {
         let receiver = receiver_before(code, name_start);
         let head = &receiver[..receiver.len() - class_name.len()];
-        !head.ends_with(|ch: char| ch == '_' || ch == '.' || ch.is_ascii_alphanumeric())
+        !head.ends_with(|ch: char| ch == '_' || ch == '.' || crate::analysis::is_name_letter(ch))
     }
 }
 
@@ -821,7 +829,7 @@ fn contains_word(text: &str, word: &str) -> bool {
         let end = start + word.len();
         let before = text[..start].chars().next_back();
         let after = text[end..].chars().next();
-        let word_char = |c: char| c == '_' || c.is_alphanumeric();
+        let word_char = |c: char| c == '_' || crate::analysis::is_name_letter(c);
         if !before.is_some_and(word_char) && !after.is_some_and(word_char) {
             return true;
         }
