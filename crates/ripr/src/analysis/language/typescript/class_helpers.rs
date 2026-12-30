@@ -29,7 +29,9 @@
 //! caller's check, as for a testing module.
 
 use super::*;
-use oxc_ast::ast::{Function, FunctionBody, ObjectExpression, ObjectPropertyKind, PropertyKind};
+use oxc_ast::ast::{
+    Function, FunctionBody, ObjectExpression, ObjectPropertyKind, Program, PropertyKind,
+};
 use oxc_ast_visit::Visit;
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::{HashMap, HashSet};
