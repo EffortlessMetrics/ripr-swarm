@@ -3663,11 +3663,11 @@ fn test_file_names_owner_outside_test_bodies(
     let bodies: Vec<&str> = sibling_tests
         .iter()
         .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
-        .map(|sibling| sibling.body_text.as_str())
+        .map(TypeScriptTest::file_body)
         .collect();
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding a call there; refuse instead.
-    if file_text.matches(test.body_text.as_str()).count() != 1 {
+    if file_text.matches(test.file_body()).count() != 1 {
         return None;
     }
     // #20787: blanked once per file and body set, not once per test.
@@ -7375,9 +7375,10 @@ fn test_file_names_owner_only_outside(
     let bodies: Vec<&str> = sibling_tests
         .iter()
         .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
-        .map(|sibling| sibling.body_text.as_str())
+        .map(TypeScriptTest::file_body)
         .collect();
-    let mut test = std::borrow::Cow::Borrowed(test);
+    // Only the file spelling of the body is read below.
+    let mut test_body = test.file_body();
     let mut bodies = bodies;
     let (inert_text, literal_constants) = match setup {
         TestFileSetup::None => (&[][..], false),
@@ -7386,8 +7387,8 @@ fn test_file_names_owner_only_outside(
             for index in 0..bodies.len() {
                 let body = bodies[index];
                 if let Some((registration, function)) = named_callback_parts(body, &file_text) {
-                    if body == test.body_text {
-                        test.to_mut().body_text.truncate(registration.len());
+                    if body == test_body {
+                        test_body = registration;
                     }
                     bodies[index] = registration;
                     bodies.push(function);
@@ -7398,7 +7399,7 @@ fn test_file_names_owner_only_outside(
     };
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding an owner reference there; refuse instead.
-    if file_text.matches(test.body_text.as_str()).count() != 1 {
+    if file_text.matches(test_body).count() != 1 {
         return false;
     }
     // #20787: blanked once per file and body set, not once per test.
