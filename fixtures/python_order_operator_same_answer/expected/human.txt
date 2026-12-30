@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/python_order_operator_same_answer/input
 config: <cwd>/fixtures/python_order_operator_same_answer/input/ripr.toml
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 1 partly noticed
 
 Changed file(s) by language: python = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+  Counts: 1 changed file, 2 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -34,8 +34,9 @@ Start here:
   Gap ID (for scripts): gap:python:src/lib.py:size:predicate_boundary:predicate:n==1
   Changed behavior: if n == 1:
   Missing check: A strong Python oracle reaches `size`, but static evidence does not place a related
-    test input at the changed predicate boundary `n < 1`. Every related call gives `n <= 1` and `n
-    == 1` the same answer, so no observed input tells the two apart
+    test input at the changed predicate boundary `n < 1`. Every strong related call gets the same
+    result from `n <= 1` and `n == 1`; `size(0)` returns `'one'` with the old line and `'many'` with
+    the new one
   Related test: tests/test_lib.py:4 test_size
   Suggested test file: tests/test_lib.py
   Suggested test: test_size
@@ -54,8 +55,6 @@ Next: drill into the top finding:
   ripr context --root <cwd>/fixtures/python_order_operator_same_answer/input --diff <cwd>/fixtures/python_order_operator_same_answer/diff.patch --mode fast --at probe:src_lib.py:python_preview:3fd45dc7
   no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this Python finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints
 
-More:
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+More: rerun with --format human-full (full evidence) or --format json (machine data)
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
