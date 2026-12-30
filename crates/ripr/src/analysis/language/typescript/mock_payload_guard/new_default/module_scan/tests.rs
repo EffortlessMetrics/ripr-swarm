@@ -76,3 +76,26 @@ fn standalone_mock_clear_stays_checkable() {
             .any(|how| *how == Use::Other)
     );
 }
+
+#[test]
+fn object_property_mock_clear_return_marks_mock_used_as_other() {
+    let source = "const shared = { record: setPositionMock.mockClear() };\nshared.record(x);";
+    let scan = ModuleScan::read(Path::new("mock.test.ts"), source, "setPosition").expect("parse");
+    assert!(
+        scan.uses_of("setPositionMock")
+            .any(|how| *how == Use::Other)
+    );
+}
+
+#[test]
+fn inner_mock_clear_alias_does_not_mark_outer_mock() {
+    let source = "const setPositionMock = vi.fn();\nconst otherMock = vi.fn();\n\
+function drainOther() {\n  const record = otherMock.mockClear();\n  record('left');\n}\n\
+drainOther();\nconst record = setPositionMock.mockClear();\nrecord('bottom');";
+    let scan = ModuleScan::read(Path::new("mock.test.ts"), source, "setPosition").expect("parse");
+    assert!(
+        scan.uses_of("setPositionMock")
+            .any(|how| *how == Use::Other)
+    );
+    assert!(scan.uses_of("otherMock").any(|how| *how == Use::Other));
+}
