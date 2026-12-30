@@ -111,8 +111,7 @@ pub(super) fn arm_gap_beside_raising_calls(
         related_candidates,
         focus,
         every_path_is_read,
-        None,
-        None,
+        ArmReading::Current,
     )
 }
 
@@ -136,8 +135,7 @@ pub(super) fn python_inserted_arm_gap(
         related_candidates,
         focus,
         &|| false,
-        None,
-        Some(header),
+        ArmReading::InsertedHeader(header),
     )
 }
 
@@ -307,8 +305,7 @@ pub(super) fn python_old_side_guarded_arm_gap(
         related_candidates,
         focus,
         every_path_is_read,
-        Some(parameters),
-        None,
+        ArmReading::OldSide(parameters),
     )
 }
 
@@ -344,6 +341,18 @@ pub(super) fn parameter_only_guard(condition: &str, parameters: &[String]) -> Op
     (!kept.is_empty()).then(|| kept.join(" and "))
 }
 
+/// Which version of the owner, and which part of it, an arm is read for.
+#[derive(Clone, Copy)]
+enum ArmReading<'a> {
+    /// The changed line in the new version.
+    Current,
+    /// A line of the old version, whose conditions count only when they name
+    /// nothing but these parameters.
+    OldSide(&'a [String]),
+    /// The body under an `if` or `while` line the change adds.
+    InsertedHeader(usize),
+}
+
 fn guarded_arm_gap(
     owner: &PythonOwner,
     owner_source: &str,
@@ -351,9 +360,13 @@ fn guarded_arm_gap(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
     every_path_is_read: &dyn Fn() -> bool,
-    old_side_parameters: Option<&[String]>,
-    inserted_header: Option<usize>,
+    reading: ArmReading<'_>,
 ) -> Option<GuardedArmGap> {
+    let (old_side_parameters, inserted_header) = match reading {
+        ArmReading::Current => (None, None),
+        ArmReading::OldSide(parameters) => (Some(parameters), None),
+        ArmReading::InsertedHeader(header) => (None, Some(header)),
+    };
     let GuardWalk {
         conditions,
         else_chains,
