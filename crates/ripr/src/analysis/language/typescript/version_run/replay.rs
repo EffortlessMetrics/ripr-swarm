@@ -8,6 +8,7 @@
 //! assigned it.
 
 use super::*;
+use interpreter::Thrown;
 use oxc_ast_visit::{Visit, walk};
 use test_scope::{TestFile, holds, unread};
 use witness::registers;
@@ -21,6 +22,47 @@ const OTHER_HOOKS: [&str; 7] = [
     "after",
     "suiteSetup",
     "suiteTeardown",
+];
+
+/// One version's run of a whole test.
+pub(super) struct Through<'a> {
+    read: ReadThrough,
+    given: Vec<Given<'a>>,
+}
+
+/// What one statement of a test hands its assertion, both sides of it.
+#[derive(Default)]
+struct Given<'a> {
+    values: Vec<Value<'a>>,
+    /// What the callback it was given threw, if anything.
+    called: Option<Option<Thrown<'a>>>,
+    by_content: bool,
+}
+
+impl<'a> Given<'a> {
+    fn alike(&self, other: &Given<'a>) -> bool {
+        let threw_alike = match (&self.called, &other.called) {
+            (None, None) | (Some(None), Some(None)) => true,
+            (Some(Some(a)), Some(Some(b))) => {
+                a.class == b.class && a.message.is_some() && a.message == b.message
+            }
+            _ => false,
+        };
+        threw_alike
+            && self.values.len() == other.values.len()
+            && self.values.iter().zip(&other.values).all(|(a, b)| {
+                a.same(b) && (self.by_content || !a.has_identity()) && !a.holds_function()
+            })
+    }
+}
+
+/// Matchers that look at what an array or object holds.
+const CONTENT_MATCHERS: [&str; 5] = [
+    "toEqual",
+    "toStrictEqual",
+    "toMatchObject",
+    "toHaveLength",
+    "toContainEqual",
 ];
 
 /// A test whose hooks have run, right before its first statement.
@@ -54,12 +96,18 @@ impl ReadThrough {
         self.ran.iter().any(|span| span.contains(&(at as usize)))
     }
 
-    /// `None` when two versions did not both run through.
-    pub(super) fn add(&mut self, both: Option<(Self, Self)>) {
-        if let Some((old, _)) = both {
-            self.spans.extend(old.spans);
-            self.ran.extend(old.ran);
-            self.shared.extend(old.shared);
+    /// Adds a test that ran through on both versions with every `expect` given
+    /// the same.
+    pub(super) fn add<'a>(&mut self, old: Option<Through<'a>>, new: Option<Through<'a>>) {
+        let (Some(old), Some(new)) = (old, new) else {
+            return;
+        };
+        let alike = old.given.len() == new.given.len()
+            && old.given.iter().zip(&new.given).all(|(a, b)| a.alike(b));
+        if alike {
+            self.spans.extend(old.read.spans);
+            self.ran.extend(old.read.ran);
+            self.shared.extend(old.read.shared);
         }
     }
 }
@@ -82,26 +130,14 @@ impl<'a> TestFile<'a> {
         None
     }
 
-    /// Runs the test around `at` to its end. Every `expect` in it must be one
-    /// of `judged`, against a value that is written down.
-    pub(super) fn read_through(
-        &self,
-        at: u32,
-        judged: &[Observed],
-        version: &mut Version<'a>,
-    ) -> Option<ReadThrough> {
+    /// Runs the test around `at` to its end and keeps what each `expect` in it
+    /// is given.
+    pub(super) fn read_through(&self, at: u32, version: &mut Version<'a>) -> Option<Through<'a>> {
         version.run.made = 0;
         let entered = self.entered(at, version)?;
+        let mut given = Vec::new();
         for statement in entered.body {
-            if is_expect(statement) {
-                let mut named = NamedInMatcher::default();
-                named.visit_statement(statement);
-                let mut starts = judged.iter().filter_map(|observed| observed.start);
-                if named.found || !starts.any(|start| holds(statement.span(), start)) {
-                    return None;
-                }
-            }
-            run_before(statement, entered.inside, version)?;
+            given.push(run_before(statement, entered.inside, version)?);
         }
         let mut through = ReadThrough {
             ran: entered.spans.clone(),
@@ -133,7 +169,42 @@ impl<'a> TestFile<'a> {
         let mut types = Types::default();
         types.visit_program(self.program());
         through.spans.extend(types.0);
-        Some(through)
+        Some(Through {
+            read: through,
+            given,
+        })
+    }
+
+    /// Where the tests of the file stand that name one of `names`.
+    pub(super) fn tests_naming(&self, names: &BTreeSet<String>) -> Vec<u32> {
+        let mut found = Vec::new();
+        let mut inside = vec![self.statements()];
+        while let Some(statements) = inside.pop() {
+            for call in statements.iter().filter_map(called) {
+                if !registers(&call.callee, true) {
+                    continue;
+                }
+                let body = call.arguments.iter().find_map(|argument| match argument {
+                    Argument::ArrowFunctionExpression(arrow) => Some(&*arrow.body),
+                    Argument::FunctionExpression(function) => function.body.as_deref(),
+                    _ => None,
+                });
+                let Some(body) = body else {
+                    continue;
+                };
+                if is_suite(&call.callee) {
+                    inside.push(&body.statements);
+                } else {
+                    let mut named = Named {
+                        names,
+                        found: false,
+                    };
+                    named.visit_function_body(body);
+                    found.extend(named.found.then_some(body.span.start));
+                }
+            }
+        }
+        found
     }
 
     /// Runs what comes before the first statement of the test around `at`.
@@ -327,6 +398,18 @@ impl<'a> Visit<'a> for HiddenHook {
     }
 }
 
+/// Whether code uses one of `names`.
+struct Named<'n> {
+    names: &'n BTreeSet<String>,
+    found: bool,
+}
+
+impl<'a> Visit<'a> for Named<'_> {
+    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+        self.found |= self.names.contains(name.name.as_str());
+    }
+}
+
 /// The types of a file, which name a class and do nothing with it.
 #[derive(Default)]
 struct Types(Vec<Range<usize>>);
@@ -337,58 +420,32 @@ impl<'a> Visit<'a> for Types {
     }
 }
 
-/// Whether an assertion's matcher is given anything but written values.
-#[derive(Default)]
-struct NamedInMatcher {
-    found: bool,
-}
-
-impl<'a> Visit<'a> for NamedInMatcher {
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if matches!(&call.callee, Expression::Identifier(name) if name.name == "expect") {
-            return;
-        }
-        walk::walk_call_expression(self, call);
-    }
-
-    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
-        self.found |= !matches!(name.name.as_str(), "undefined" | "NaN" | "Infinity");
-    }
-}
-
-fn is_expect(statement: &Statement<'_>) -> bool {
-    let Statement::ExpressionStatement(only) = statement else {
-        return false;
-    };
-    let expression = match &only.expression {
-        Expression::AwaitExpression(awaited) => &awaited.argument,
-        other => other,
-    };
-    matches!(expression, Expression::CallExpression(call) if root_name(&call.callee) == Some("expect"))
-}
-
 /// One statement of the test before the assertion. Of an earlier assertion
 /// only what it evaluates counts: if it fails, so does the test.
 fn run_before<'a>(
     statement: &'a Statement<'a>,
     frame: usize,
     version: &mut Version<'a>,
-) -> Option<()> {
+) -> Option<Given<'a>> {
     let run = &mut version.run;
     let expression = match statement {
         Statement::ExpressionStatement(only) => match &only.expression {
             Expression::AwaitExpression(awaited) => &awaited.argument,
             other => other,
         },
-        statement => return run.run_in(statement, frame),
+        statement => return run.run_in(statement, frame).map(|()| Given::default()),
     };
-    let Expression::CallExpression(assertion) = expression else {
-        return run.run_in(statement, frame);
+    let assertion = match expression {
+        Expression::CallExpression(call) if root_name(&call.callee) == Some("expect") => call,
+        _ => return run.run_in(statement, frame).map(|()| Given::default()),
     };
-    if root_name(&assertion.callee) != Some("expect") {
-        return run.run_in(statement, frame);
-    }
     let matcher = assertion.callee.as_member_expression()?;
+    let mut given = Given {
+        by_content: matcher
+            .static_property_name()
+            .is_some_and(|name| CONTENT_MATCHERS.contains(&name)),
+        ..Given::default()
+    };
     if let Expression::CallExpression(expect) = matcher.object() {
         for observed in run.arguments(&expect.arguments, frame)? {
             // `expect(() => c.take(5)).toThrow()` calls it.
@@ -396,9 +453,12 @@ fn run_before<'a>(
                 if !matches!(matcher.static_property_name()?, "toThrow" | "toThrowError") {
                     return None;
                 }
-                if run.call(&observed, Vec::new()).is_none() && run.thrown.take().is_none() {
-                    return None;
-                }
+                given.called = Some(match run.call(&observed, Vec::new()) {
+                    Some(_) => None,
+                    None => Some(run.thrown.take()?),
+                });
+            } else {
+                given.values.push(observed);
             }
         }
     } else if !matches!(matcher.object(), Expression::Identifier(_)) {
@@ -411,6 +471,10 @@ fn run_before<'a>(
         if observed.iter().any(|value| matches!(value, Value::Func(_))) {
             return None;
         }
+        given.values.extend(observed);
     }
-    run.arguments(&assertion.arguments, frame).map(|_| ())
+    given
+        .values
+        .extend(run.arguments(&assertion.arguments, frame)?);
+    Some(given)
 }

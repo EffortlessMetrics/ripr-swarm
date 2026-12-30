@@ -512,7 +512,12 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
                 let Value::Num(next) = argument else {
                     return None;
                 };
-                if next.is_nan() || *next == 0.0 && best == Some(0.0) {
+                // `Math.max(0, -0)` looks at the signs.
+                if next.is_nan()
+                    || best.is_some_and(|best| {
+                        best == *next && best.is_sign_negative() != next.is_sign_negative()
+                    })
+                {
                     return None;
                 }
                 best = Some(match best {

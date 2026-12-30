@@ -146,8 +146,10 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
                     if let Some(at) = observed.start
                         && !through.covers(at)
                     {
-                        let runs = |version| test.read_through(at, &file.observed, version);
-                        through.add(runs(&mut old).zip(runs(&mut new)));
+                        through.add(
+                            test.read_through(at, &mut old),
+                            test.read_through(at, &mut new),
+                        );
                     }
                     on_an_object = on_an_object.or_else(|| {
                         separating_input(observed, &test, &mut old, &mut new, allocator)
@@ -155,6 +157,19 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
                 }
             }
             test.leaves_alone(&new.run.shared_in_test)?;
+            // `a` of a `beforeEach` in a test that calls another method of it.
+            if is_class {
+                let mut names = through.shared.clone();
+                names.insert(owner.name.clone());
+                for at in test.tests_naming(&names) {
+                    if !through.covers(at) {
+                        through.add(
+                            test.read_through(at, &mut old),
+                            test.read_through(at, &mut new),
+                        );
+                    }
+                }
+            }
             if is_class && on_an_object.is_none() {
                 on_an_object = file.observed.iter().find_map(|observed| {
                     separating_setup(observed, &test, &through, &mut old, &mut new, allocator)
