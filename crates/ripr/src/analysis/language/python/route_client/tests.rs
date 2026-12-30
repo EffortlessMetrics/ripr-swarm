@@ -319,3 +319,7 @@ fn a_fixture_over_a_factory_call_reads_the_factory_and_disagreeing_exits_do_not(
         None
     );
 }
+
+#[cfg(test)]
+#[path = "hands_over_tests.rs"]
+mod hands_over_tests;
