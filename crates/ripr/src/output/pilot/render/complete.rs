@@ -31,7 +31,7 @@ use crate::output::pilot::{
     PilotLanguageRoutes, PilotPythonFirstUse, PilotSummaryContext, RUST_EXCLUDED_GUIDANCE,
     RustNotAnalyzed,
 };
-use crate::output::python_repair_card::PythonRepairCard;
+use crate::output::python_repair_card::{NO_VERIFIED_COMMAND, PythonRepairCard};
 
 /// The actual ranking order, stated once and shared by both constants
 /// through the macro so the header and the note cannot drift at compile
@@ -1172,7 +1172,7 @@ fn render_pilot_summary_md_unescaped(
     let routes = next_language_routes(context, top.is_empty(), withheld);
     let python_card = python_top_repair_card(context.python_first_use).filter(|_| top.is_empty());
     let python_first_pr = python_card_first_pr_command(context.root);
-    let python_verify = python_card.map(PythonRepairCard::verify_display);
+    let python_verify = python_card.and_then(PythonRepairCard::one_line_verify_display);
     let markdown_commit = match prerequisite.start_step {
         Some(StartStep::Commit(commit, subject)) => Some((commit.clone(), *subject)),
         _ => None,
@@ -1223,27 +1223,31 @@ fn render_pilot_summary_md_unescaped(
                     card.suggested_test_name,
                     card.line_break_names.spell_in(&card.suggested_test_file)
                 );
+                let (run_check, its) = if python_verify.is_some() {
+                    ("run the card's verify command".to_string(), "its")
+                } else {
+                    (
+                        format!("run a project test ({NO_VERIFIED_COMMAND})"),
+                        "the card's",
+                    )
+                };
                 match card.receipt_command.as_ref() {
                     Some(receipt) => {
                         out.push_str(&format!(
-                            "{edit}, then run the card's verify command and its receipt command:\n\n"
+                            "{edit}, then {run_check} and {its} receipt command:\n\n"
                         ));
-                        vec![
-                            python_verify.as_ref().unwrap_or(&card.verify_command),
-                            receipt,
-                        ]
+                        python_verify.iter().chain([receipt]).collect()
                     }
                     None => {
                         out.push_str(&format!(
-                            "Run `ripr first-pr` before the test edit: it names this gap's receipt command (run any regeneration command it prints first). Then {} `{}` in `{}` (test files only), run the card's verify command, and run that receipt command:\n\n",
+                            "Run `ripr first-pr` before the test edit: it names this gap's receipt command (run any regeneration command it prints first). Then {} `{}` in `{}` (test files only), {run_check}, and run that receipt command:\n\n",
                             repair_action_label(&card.repair_action),
                             card.suggested_test_name,
                             card.line_break_names.spell_in(&card.suggested_test_file)
                         ));
-                        vec![
-                            &python_first_pr,
-                            python_verify.as_ref().unwrap_or(&card.verify_command),
-                        ]
+                        std::iter::once(&python_first_pr)
+                            .chain(python_verify.as_ref())
+                            .collect()
                     }
                 }
             }
@@ -1848,10 +1852,13 @@ fn render_pilot_terminal_unescaped(
             card.line_break_names.spell_in(&card.suggested_test_file),
             card.suggested_assertion
         );
+        let verify = card
+            .one_line_verify_display()
+            .unwrap_or_else(|| format!("run a project test ({NO_VERIFIED_COMMAND})"));
         out.push_str("Next, in order:\n");
         if let Some(receipt) = card.receipt_command.as_deref() {
             out.push_str(&format!("  1. {edit}\n"));
-            out.push_str(&format!("  2. {}\n", card.verify_display()));
+            out.push_str(&format!("  2. {verify}\n"));
             out.push_str(&format!("  3. {receipt}\n"));
         } else {
             out.push_str(&format!(
@@ -1859,7 +1866,7 @@ fn render_pilot_terminal_unescaped(
                 python_card_first_pr_command(context.root)
             ));
             out.push_str(&format!("  2. {edit}\n"));
-            out.push_str(&format!("  3. {}\n", card.verify_display()));
+            out.push_str(&format!("  3. {verify}\n"));
             out.push_str("  4. run the receipt command step 1 printed\n");
         }
         return out;
@@ -3940,7 +3947,10 @@ fn push_python_repair_card_md(out: &mut String, card: &PythonRepairCard) {
         card.suggested_test_name,
         one_line(&card.suggested_test_file)
     ));
-    out.push_str(&format!("  - Verify: `{}`\n", card.verify_display()));
+    match card.one_line_verify_display() {
+        Some(verify) => out.push_str(&format!("  - Verify: `{verify}`\n")),
+        None => out.push_str(&format!("  - Verify: {NO_VERIFIED_COMMAND}\n")),
+    }
     if let Some(command) = card.receipt_command.as_deref() {
         out.push_str(&format!("  - Receipt: `{command}`\n"));
     } else {
@@ -4003,7 +4013,12 @@ fn push_python_repair_card_terminal(out: &mut String, card: &PythonRepairCard) {
         one_line(&card.recommended_test_shape)
     ));
     out.push_str(&format!("  assertion: {}\n", card.suggested_assertion));
-    out.push_str(&format!("  verify: {}\n", card.verify_display()));
+    out.push_str(&format!(
+        "  verify: {}\n",
+        card.one_line_verify_display()
+            .as_deref()
+            .unwrap_or(NO_VERIFIED_COMMAND)
+    ));
     if let Some(command) = card.receipt_command.as_deref() {
         out.push_str(&format!("  receipt: {command}\n"));
     } else {

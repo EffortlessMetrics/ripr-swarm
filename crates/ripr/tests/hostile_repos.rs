@@ -5072,30 +5072,113 @@ mod line_break_names {
             .ok_or_else(|| format!("no finding\n{}", ran.stdout))
     }
 
-    /// `pilot` has no TypeScript repair card; its summaries stay free of
-    /// split rows for a TypeScript project too.
     #[test]
-    fn path_line_breaks_stay_inside_typescript_pilot_report() -> Result<(), String> {
-        let scratch = Scratch::new("linebreak-tspilot")?;
-        let root = scratch.path.join("nested");
+    fn path_line_breaks_stay_inside_typescript_preview_rows() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-tsrows")?;
+        // The test imports the module by a specifier ripr cannot resolve, so
+        // the report names the test file and the specifier.
+        let unresolved = scratch.path.join("unresolved");
+        typescript_repo(&unresolved, "a\nZZMARK", "./a\nZZMARK/pricing")?;
+        run(&unresolved, &["check"])?;
+        let id = first_finding(&unresolved)?;
+        for args in [&["check", "--format", "human-full"][..], &["explain", &id]] {
+            let ran = run(&unresolved, args)?;
+            for row in [
+                "changed behavior: predicate changed at a\\nZZMARK/pricing.ts:2",
+                "typescript_limitation_sample: typescript_relative_import_unresolved at a\\nZZMARK/tests/cap.test.ts:3",
+                "via relative specifier `./a\\nZZMARK/pricing`",
+            ] {
+                assert!(ran.stdout.contains(row), "{row:?}\n{}", ran.stdout);
+            }
+        }
+
+        // A related test under a directory with nothing before its break: no
+        // command is shown, since it would have to quote that path.
+        let related = scratch.path.join("related");
+        typescript_repo(&related, "\nZZMARK", "../pricing")?;
+        let id = first_finding(&related)?;
+        for args in [&["check", "--format", "human-full"][..], &["explain", &id]] {
+            let ran = run(&related, args)?;
+            for row in [
+                "changed behavior: predicate changed at \\nZZMARK/pricing.ts:2",
+                "verify: no verified command",
+            ] {
+                assert!(ran.stdout.contains(row), "{row:?}\n{}", ran.stdout);
+            }
+        }
+        Ok(())
+    }
+
+    /// A TypeScript project in `directory` whose test imports `specifier`.
+    fn typescript_repo(root: &Path, directory: &str, specifier: &str) -> Result<(), String> {
+        let test = format!(
+            "import {{ test, expect }} from \"vitest\";\nimport {{ cap }} from {specifier:?};\ntest(\"t\", () => {{ expect(cap(9)).toBe(3); }});\n"
+        );
+        let module = format!("{directory}/pricing.ts");
         preview_repo(
-            &root,
+            root,
             "typescript",
             &[
                 (
-                    "a\nZZMARK/package.json",
+                    "package.json",
                     "{\"name\":\"x\",\"devDependencies\":{\"vitest\":\"1\"}}\n",
                 ),
-                ("a\nZZMARK/pricing.ts", TS_CAP),
-                (
-                    "a\nZZMARK/tests/cap.test.ts",
-                    "import { test, expect } from \"vitest\";\nimport { cap } from \"../pricing\";\ntest(\"t\", () => { expect(cap(9)).toBeTruthy(); });\n",
-                ),
+                (&module, TS_CAP),
+                (&format!("{directory}/tests/cap.test.ts"), &test),
             ],
-            &[("a\nZZMARK/pricing.ts", &TS_CAP.replace("> 3", ">= 3"))],
-        )?;
-        let (terminal, _) = pilot_reports(&root)?;
-        assert!(terminal.contains("typescript"), "{terminal}");
+            &[(&module, &TS_CAP.replace("> 3", ">= 3"))],
+        )
+    }
+
+    /// A test file path with a line break, run from the selected root: the
+    /// command would have to hold the break, so `pilot` shows none, as `check`
+    /// does.
+    #[test]
+    fn path_line_breaks_stay_inside_python_pilot_verify_command() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-pyverify")?;
+        for (dir, test_file) in [
+            ("directory", "a\nZZMARK/test_cap.py"),
+            ("file", "tests/test_a\nZZMARK.py"),
+            ("crlf", "a\r\nZZMARK/test_cap.py"),
+            ("cr", "a\rZZMARK/test_cap.py"),
+        ] {
+            let root = scratch.path.join(dir);
+            preview_repo(
+                &root,
+                "python",
+                &[
+                    (
+                        "pyproject.toml",
+                        "[project]\nname = \"x\"\nversion = \"1\"\n",
+                    ),
+                    ("pricing.py", PY_CAP),
+                    (
+                        test_file,
+                        "from pricing import cap\n\ndef test_cap():\n    assert cap(9)\n",
+                    ),
+                ],
+                &[("pricing.py", &PY_CAP.replace('>', ">="))],
+            )?;
+            let (terminal, summary) = pilot_reports(&root)?;
+            let none = "no verified command; select and run a project test";
+            assert!(
+                terminal.contains(&format!("verify: {none}")),
+                "{dir}\n{terminal}"
+            );
+            assert!(
+                summary.contains(&format!("Verify: {none}")),
+                "{dir}\n{summary}"
+            );
+            for report in [&terminal, &summary] {
+                assert!(!report.contains("-m pytest"), "{dir}\n{report}");
+            }
+            let full = run(&root, &["check", "--format", "human-full"])?;
+            assert!(
+                full.stdout.contains(&format!("verify: {none}")),
+                "{dir}\n{}",
+                full.stdout
+            );
+        }
         Ok(())
     }
 

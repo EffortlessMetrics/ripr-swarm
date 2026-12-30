@@ -181,10 +181,17 @@ finding's location, owner, related test, test title or source-value row spells
 it there, so a title changes no row but its own. An evidence entry that quotes
 multi-line source keeps its lines. A Python preview repair card spells the
 file names its fields quote, on the `check`, `explain` and `pilot` reports and
-in the written pilot summary, and the TypeScript preview card does so for its
-owner, changed-behavior and related-test rows, also when nothing precedes a
-name's first line break; the Python reason for a module-level change and the
-`pilot` lists of Rust files that do not parse or were declined do the same. JSON
+in the written pilot summary. The TypeScript preview card does so for its
+owner, changed-behavior and related-test rows, and the TypeScript raw-evidence
+and limitation rows and the safe next action that quotes a limitation spell
+the file name or import specifier they quote. These rows are covered also when
+nothing precedes a name's first line break, as are the Python reason for a
+module-level change and the `pilot` lists of Rust files that do not parse or
+were declined. Where a Python preview verify command in `pilot`, or a
+TypeScript preview card's verify command, would hold a line break or other
+control character, no command is printed and the report says there is no
+verified command; a command that spells such a character as a shell escape is
+printed. JSON
 documents keep the raw value. The `check` notices on standard
 error do the same for each name they list: the `--verbose` verdict and file
 listing, the deleted-file sentence and the changed-elsewhere sentence. A control

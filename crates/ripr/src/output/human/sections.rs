@@ -19,7 +19,8 @@ use crate::output::preview_card_projection::{
     PREVIEW_RECEIPT_STATUS, PREVIEW_VERIFY_STATUS, PreviewCardProjection, PreviewCardRawEvidenceRef,
 };
 use crate::output::python_repair_card::{
-    PythonRepairCard, manual_python_raw, python_repair_card, rooted_pytest_action,
+    NO_VERIFIED_COMMAND, PythonRepairCard, manual_python_raw, one_line_command, python_repair_card,
+    rooted_pytest_action,
 };
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use crate::output::typescript_preview_card::{
@@ -1527,6 +1528,7 @@ fn push_raw_ref(out: &mut String, raw_ref: &PreviewRawEvidenceRef) {
         if let Some(leg) = &raw_ref.leg {
             out.push_str(&format!("{leg} "));
         }
+        let file = crate::output::path::prose_path_text(file);
         out.push_str(&format!("{file}:{line}"));
         if let Some(kind) = &raw_ref.kind {
             out.push_str(&format!(" ({kind})"));
@@ -1625,9 +1627,7 @@ fn push_python_repair_card(
             raw
         ));
     } else {
-        out.push_str(
-            "  verify: no verified command; select and run a project test from the selected root\n",
-        );
+        out.push_str(&format!("  verify: {NO_VERIFIED_COMMAND}\n"));
     }
     if let Some(command) = &card.receipt_command {
         out.push_str(&format!("  receipt command: {command}\n"));
@@ -1805,13 +1805,14 @@ fn push_typescript_preview_card(
         ));
     }
     if let Some(command) = &card.verify_command {
+        let verify = one_line_command(crate::output::python_repair_card::human_verify_display(
+            root,
+            card.verify_cwd.as_deref(),
+            command,
+        ));
         out.push_str(&format!(
             "  verify: {}\n",
-            crate::output::python_repair_card::human_verify_display(
-                root,
-                card.verify_cwd.as_deref(),
-                command
-            )
+            verify.as_deref().unwrap_or(NO_VERIFIED_COMMAND)
         ));
     }
     // #18348: in `explain`, the Preview actionability block above already

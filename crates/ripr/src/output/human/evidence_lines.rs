@@ -717,7 +717,7 @@ fn evidence_path<T>(
                 .evidence
                 .iter()
                 .filter(|line| !is_preview_actionability_evidence_line(line))
-                .map(|line| project(line.clone(), EvidenceSource::Literal(line))),
+                .map(|line| project(limitation_row(line), EvidenceSource::Literal(line))),
         );
     } else if let Some(line) = finding
         .evidence
@@ -735,6 +735,19 @@ fn evidence_path<T>(
     }
 
     lines
+}
+
+/// An evidence entry as its row. A TypeScript limitation entry is one sentence
+/// of ripr's own that quotes a file name or import specifier, so a line break
+/// there is spelled (#17514). Other entries can quote multi-line source.
+fn limitation_row(line: &str) -> String {
+    if line.starts_with("typescript_limitation_sample: ")
+        || line.starts_with("typescript_limitation_why: ")
+    {
+        crate::output::path::prose_path_text(line)
+    } else {
+        line.to_string()
+    }
 }
 
 /// Whether a missing-discriminator reason already lists this function-argument

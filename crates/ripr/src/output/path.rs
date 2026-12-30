@@ -566,16 +566,38 @@ impl LineBreakNames {
         })
     }
 
+    /// The Python adapter's reason for a module-level change quotes the file
+    /// name whole, also when nothing precedes its first break. One pass over
+    /// the report: each occurrence of the phrase looks its name up.
+    fn spell_module_reasons(&self, report: String) -> String {
+        const PHRASE: &str = "module-level behavior in `";
+        // A name can hold backticks, so try the next few closing positions.
+        const CLOSINGS: usize = 8;
+        let mut pieces = report.split(PHRASE);
+        let mut out = pieces.next().unwrap_or_default().to_string();
+        for piece in pieces {
+            out.push_str(PHRASE);
+            let end = piece
+                .match_indices('`')
+                .take(CLOSINGS)
+                .map(|(end, _)| end)
+                .find(|end| self.0.contains(&piece[..*end]));
+            match end {
+                Some(end) => {
+                    out.push_str(&prose_path_text(&piece[..end]));
+                    out.push_str(&piece[end..]);
+                }
+                None => out.push_str(piece),
+            }
+        }
+        out
+    }
+
     pub(crate) fn keep_on_one_line(&self, mut report: String) -> String {
         if self.0.is_empty() {
             return report;
         }
-        // The Python adapter's reason for a module-level change quotes the
-        // file name whole, also when nothing precedes its first break.
-        for name in &self.0 {
-            let quoted = |name: &str| format!("module-level behavior in `{name}`");
-            report = report.replace(&quoted(name), &quoted(&prose_path_text(name)));
-        }
+        report = self.spell_module_reasons(report);
         let mut sites = NameSites::in_text(&report);
         for name in &self.0 {
             sites.note_path(name);

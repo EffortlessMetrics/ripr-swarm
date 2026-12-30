@@ -3011,7 +3011,8 @@ fn typescript_named_limitation_why(finding: &Finding) -> Option<String> {
         .evidence
         .iter()
         .find_map(|line| line.strip_prefix("typescript_limitation_why: "))
-        .map(str::to_string)
+        // It quotes an import specifier, so keep it on the one row (#17514).
+        .map(crate::output::path::prose_path_text)
 }
 
 /// Shared reason a Python preview finding has no complete repair packet

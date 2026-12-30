@@ -685,6 +685,17 @@ fn raises_first_repair(kind: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// What a human report prints where it has no verify command it can show.
+pub(crate) const NO_VERIFIED_COMMAND: &str =
+    "no verified command; select and run a project test from the selected root";
+
+/// `command` when a human report can print it as it is: `None` when it holds a
+/// line break or another control character, which would end its row or be
+/// respelled into a different argument (#17514).
+pub(crate) fn one_line_command(command: String) -> Option<String> {
+    (!command.chars().any(char::is_control)).then_some(command)
+}
+
 /// The verify command as a person or agent runs it from the selected root: a
 /// nested project's command (#15302) is wrapped in `(cd -- <dir> && ...)`;
 /// a root-level command is returned unchanged.
@@ -822,6 +833,12 @@ impl PythonRepairCard {
     /// [`rooted_verify_display`] for this card.
     pub(crate) fn verify_display(&self) -> String {
         rooted_verify_display(self.verify_cwd.as_deref(), &self.verify_command)
+    }
+
+    /// [`Self::verify_display`] as a human report prints it; see
+    /// [`one_line_command`].
+    pub(crate) fn one_line_verify_display(&self) -> Option<String> {
+        one_line_command(self.verify_display())
     }
 }
 
