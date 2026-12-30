@@ -27,7 +27,7 @@ use super::related_tests::{
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
 use super::template_registration::is_template_registration_decorator;
-use super::unrelated_patch::unrelated_literal_patch;
+use super::unrelated_patch::{StoreReach, unrelated_literal_patch};
 use super::{
     PythonImport, PythonOracleShape, PythonOwner, PythonTest, expr_full_name,
     split_python_assignment,
@@ -151,6 +151,25 @@ pub(super) fn module_object_rebind_limit(
         })
 }
 
+/// Whether `decorator` hands the owner back and the tests of the owner can be
+/// seen (#21932). A function that a table also hands out (`run("price", 3)`)
+/// may be tested in a way no related test shows, so its limit stays unless a
+/// related test has a strong oracle for the change.
+fn runs_as_written(
+    decorator: &str,
+    owner: &PythonOwner,
+    focus: &PythonAssertionFocus,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    owner.returned_by_decorators.iter().any(|returning| {
+        returning.name == decorator
+            && (!returning.stores
+                || related_candidates
+                    .iter()
+                    .any(|candidate| selected_assertion_is_strong(candidate.test, focus)))
+    })
+}
+
 /// `focus` is the one the finding's rows are selected with (#5572): only the
 /// assertion a row selects can suppress a test-side limit, so a strong
 /// sibling-field or other-family assertion never hides one.
@@ -229,7 +248,7 @@ pub(super) fn static_limit_for_focused_change(
     if let Some(decorator) = owner.decorators.iter().find(|decorator| {
         !is_transparent_owner_decorator_for_owner(decorator, owner)
             && !is_forwarding_decorator(decorator, owner, owner_source)
-            && !owner.returned_by_decorators.contains(*decorator)
+            && !runs_as_written(decorator, owner, focus, related_candidates)
             && !is_template_registration_decorator(decorator, owner, owner_source)
             && reached_subcommand_decorator.as_ref() != Some(*decorator)
             && (!read_property || decorator.as_str() != "property")
@@ -388,18 +407,47 @@ pub(super) fn static_limit_for_focused_change(
     // zero-argument stand-ins the edit cannot hide behind (`literal_patch`).
     let mut substituted_calls: Vec<String> = Vec::new();
     let mut mocked = false;
+    let mut stored = None;
+    // Read from the owner's file once, for every test and store (#21166).
+    let store_reach = std::cell::OnceCell::new();
+    let store_reach =
+        || store_reach.get_or_init(|| StoreReach::of(owner, owner_source, source.old_text));
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
         .filter(|candidate| {
             test_has_mocked_module(candidate.test)
                 || candidate.test.constant_rebinding.fixture_substitution
+                || !candidate
+                    .test
+                    .constant_rebinding
+                    .around_stores
+                    .indirect
+                    .is_empty()
         })
     {
         // The readings below cover the test's own body. A fixture that
         // substitutes is not in it, so the test keeps the limit (#20841).
-        if candidate.test.constant_rebinding.fixture_substitution {
+        let rebinding = &candidate.test.constant_rebinding;
+        let around = &rebinding.around_stores;
+        if rebinding.fixture_substitution {
+            if !store_reach().clears(candidate.test) {
+                mocked = true;
+                stored = stored.or(around.plain.first());
+                continue;
+            }
+        } else if let Some(store) = around
+            .indirect
+            .iter()
+            .find(|(_, store)| store_reach().may_meet(store, candidate.test))
+        {
             mocked = true;
+            stored = stored.or(Some(store));
+            continue;
+        }
+        if (rebinding.fixture_substitution || !around.indirect.is_empty())
+            && !test_has_mocked_module(candidate.test)
+        {
             continue;
         }
         match literal_patch_calls(
@@ -421,7 +469,12 @@ pub(super) fn static_limit_for_focused_change(
             ) => {}
             // A patch of a name the owner cannot reach substitutes
             // nothing the test pins for this owner (#9098).
-            None if unrelated_literal_patch(candidate.test, owner, owner_source) => {}
+            None if unrelated_literal_patch(
+                candidate.test,
+                owner,
+                owner_source,
+                source.old_text,
+            ) => {}
             None => mocked = true,
         }
     }
@@ -430,7 +483,14 @@ pub(super) fn static_limit_for_focused_change(
             kind: StaticLimitKind::MockedModule,
             evidence: "static_limit mocked_module: related test uses patch/mock/monkeypatch module syntax"
                 .to_string(),
-            missing: "Static limit `mocked_module`: a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics.".to_string(),
+            missing: match stored {
+                Some((file, store)) => format!(
+                    "Static limit `mocked_module`: `{}` replaces `{}` around a related Python test; the preview adapter does not establish that the changed code never reaches it.",
+                    store.site(file),
+                    store.target
+                ),
+                None => "Static limit `mocked_module`: a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics.".to_string(),
+            },
         });
     }
     if related_candidates_have_property_based_test_limit(related_candidates, focus) {

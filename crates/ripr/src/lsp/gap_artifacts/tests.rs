@@ -15,7 +15,7 @@ fn non_regular_workspace_gap_artifacts_are_refused_without_reading() -> Result<(
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?
         .as_nanos();
-    let root = std::env::temp_dir().join(format!(
+    let root = crate::testing::fixture_temp_dir().join(format!(
         "ripr-gap-artifact-nonregular-{}-{nanos}",
         std::process::id()
     ));
@@ -93,7 +93,7 @@ fn backslash_report_root_does_not_alias_slash_root_on_unix() {
 /// space is quoted once, and binding twice changes nothing.
 #[test]
 fn bind_portable_command_binds_only_the_top_level_root() -> Result<(), String> {
-    let root = std::env::temp_dir().join("ripr bind root");
+    let root = crate::testing::fixture_temp_dir().join("ripr bind root");
     let bound = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
         &root.to_string_lossy(),
     ));
@@ -133,7 +133,7 @@ fn bind_portable_command_binds_only_the_top_level_root() -> Result<(), String> {
 
     // A workspace path's `&` is inert inside the bound root's quotes, so
     // the route is bound rather than left portable (Devin review).
-    let amp_root = std::env::temp_dir().join("ripr a & b");
+    let amp_root = crate::testing::fixture_temp_dir().join("ripr a & b");
     let amp_bound = crate::agent::loop_commands::bound_root(&amp_root.to_string_lossy());
     let amp_arg = crate::agent::loop_commands::shell_arg(&amp_bound);
     assert_binds(
@@ -160,7 +160,7 @@ fn bind_portable_command_binds_only_the_top_level_root() -> Result<(), String> {
 /// workspace path's `&`; anything appended to it is not.
 #[test]
 fn editor_command_is_safe_accepts_only_the_binders_rendering() -> Result<(), String> {
-    let root = std::env::temp_dir().join("ripr a & b");
+    let root = crate::testing::fixture_temp_dir().join("ripr a & b");
     let portable = "ripr agent verify --root . --json";
     let bound = bind_portable_command(&root, portable)
         .ok_or_else(|| "an `&` root must bind".to_string())?;
@@ -174,7 +174,7 @@ fn editor_command_is_safe_accepts_only_the_binders_rendering() -> Result<(), Str
         &root,
         &format!("{bound} & touch pwned")
     ));
-    let other = std::env::temp_dir().join("ripr c & d");
+    let other = crate::testing::fixture_temp_dir().join("ripr c & d");
     assert!(!editor_command_is_safe(&other, &bound));
     // The bound spelling placed inside quoted data puts its `&` at top
     // level, while the swapped text is a safe payload. Only the equality
@@ -191,14 +191,14 @@ fn editor_command_is_safe_accepts_only_the_binders_rendering() -> Result<(), Str
 /// never shown portable.
 #[test]
 fn bind_portable_command_withholds_a_route_it_cannot_bind() {
-    let control_root = std::env::temp_dir().join("ripr\u{202e}root");
+    let control_root = crate::testing::fixture_temp_dir().join("ripr\u{202e}root");
     assert_eq!(
         bind_portable_command(&control_root, "ripr agent verify --root . --json"),
         None
     );
     // A `'\''` escape reopens a quote the token scan cannot follow, so a
     // route next to one is withheld rather than bound in the wrong place.
-    let root = std::env::temp_dir().join("ripr-escape-root");
+    let root = crate::testing::fixture_temp_dir().join("ripr-escape-root");
     assert_eq!(
         bind_portable_command(
             &root,
@@ -214,7 +214,7 @@ fn bind_portable_command_withholds_a_route_it_cannot_bind() {
         uncopyable.push("back\\slash");
     }
     for name in uncopyable {
-        let uncopyable_root = std::env::temp_dir().join(name);
+        let uncopyable_root = crate::testing::fixture_temp_dir().join(name);
         assert_eq!(
             bind_portable_command(&uncopyable_root, "ripr agent verify --root . --json"),
             None,
@@ -249,7 +249,7 @@ fn bind_portable_command_withholds_a_route_it_cannot_bind() {
 /// re-read bound command), `.`/`./` and a rootless command are kept.
 #[test]
 fn bind_portable_command_decides_every_root_spelling() -> Result<(), String> {
-    let root = std::env::temp_dir().join("ripr-root-spellings");
+    let root = crate::testing::fixture_temp_dir().join("ripr-root-spellings");
     let inside = root.join("sub");
     let bound = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
         &root.to_string_lossy(),
@@ -309,7 +309,7 @@ fn bind_portable_command_decides_every_root_spelling() -> Result<(), String> {
 /// route through. A plain `--root .` still binds.
 #[test]
 fn bind_portable_command_withholds_mixed_quote_root_spellings() -> Result<(), String> {
-    let root = std::env::temp_dir().join("ripr-mixed-quote-root");
+    let root = crate::testing::fixture_temp_dir().join("ripr-mixed-quote-root");
     let bound = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
         &root.to_string_lossy(),
     ));
@@ -361,7 +361,7 @@ fn assert_binds(root: &Path, command: &str, expected: &str) -> Result<(), String
 }
 
 fn root() -> PathBuf {
-    std::env::temp_dir().join(format!(
+    crate::testing::fixture_temp_dir().join(format!(
         "ripr-lsp-gap-validation-unit-{}",
         std::process::id()
     ))
@@ -552,7 +552,7 @@ fn temp_root(label: &str) -> Result<PathBuf, String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|err| format!("system time before epoch: {err}"))?;
-    Ok(std::env::temp_dir().join(format!(
+    Ok(crate::testing::fixture_temp_dir().join(format!(
         "ripr-lsp-gap-artifacts-{label}-{}-{}",
         std::process::id(),
         now.as_nanos()
@@ -2149,6 +2149,7 @@ fn command_payload_accepts_typescript_local_runner_verify_commands() {
         "npx --no-install ava tests/math.test.ts",
         "pnpm exec jest tests/token.test.ts",
         "pnpm exec vitest run src/util.test.ts",
+        "pnpm exec vp test run src/util.test.ts",
         "yarn jest tests/math.test.ts",
         "yarn ava tests/math.test.ts",
         "npx --no-install mocha test/age.spec.js",
@@ -2896,7 +2897,7 @@ fn command_payload_is_safe_for_windows_console_len_identity() {
 /// bash core keeps single quotes. Both directions run on any host.
 #[test]
 fn bind_portable_command_for_is_host_aware() -> Result<(), String> {
-    let root = std::env::temp_dir().join("ripr bind win space");
+    let root = crate::testing::fixture_temp_dir().join("ripr bind win space");
     let bound = crate::agent::loop_commands::bound_root(&root.to_string_lossy());
     let portable = "ripr agent verify --root . --json";
     for windows in [false, true] {
@@ -2971,7 +2972,7 @@ fn bind_portable_command_for_windows_preserves_quoted_comparison_and_redirect() 
 /// it), while a plain separator backslash still binds on Windows (#8153).
 #[test]
 fn bind_portable_command_for_withholds_apostrophe_escape_on_both_hosts() {
-    let root = std::env::temp_dir().join("ripr-escape-root");
+    let root = crate::testing::fixture_temp_dir().join("ripr-escape-root");
     let escaped = "ripr receipt write --verify-command 'ripr check --note it'\\''s --root . --json' --root . --json";
     for windows in [false, true] {
         assert_eq!(

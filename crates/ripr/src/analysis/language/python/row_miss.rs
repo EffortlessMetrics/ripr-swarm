@@ -106,6 +106,8 @@ pub(super) struct RowMissChange<'a> {
     pub(super) unreturned_field_store: bool,
     /// The fields only a returned `self` carries (#19495 item 2).
     pub(super) self_returned_fields: &'a [String],
+    /// The result fields the change leaves alone (#21283).
+    pub(super) fields_apart: Option<&'a super::sink_alignment::field_apart::FieldsApart>,
     /// The changed store reaches no result and no test reads it (#17962).
     pub(super) unread_store: bool,
     pub(super) focus: &'a PythonAssertionFocus,
@@ -165,6 +167,22 @@ pub(super) fn annotate_row_misses(
             _ => None,
         };
     }
+}
+
+/// The first row whose own strong assertion ripr could not confirm or rule out.
+/// An assertion recovered from a helper the test calls is left out: its row
+/// shows the helper call, and the finding keeps its plain request (#22151).
+pub(super) fn unconfirmed_strong_row<'a>(
+    rows: &'a [RelatedTest],
+    candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<&'a RelatedTest> {
+    rows.iter().zip(candidates).find_map(|(row, candidate)| {
+        (row.oracle_strength == OracleStrength::Strong
+            && row.miss == Some(RelatedTestMiss::ObservationUnconfirmed)
+            && selected_assertion(row, candidate)
+                .is_some_and(|assertion| !assertion.helper_origin.is_helper()))
+        .then_some(row)
+    })
 }
 
 /// For a row with no oracle whose test does assert, show that assertion
@@ -307,6 +325,7 @@ fn strong_row_miss(
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
             self_returned_fields: change.self_returned_fields,
+            fields_apart: change.fields_apart,
             unread_store: change.unread_store,
         },
         SinkAlignmentChange {
@@ -348,6 +367,7 @@ fn strong_row_miss(
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
             self_returned_fields: change.self_returned_fields,
+            fields_apart: change.fields_apart,
             unread_store: change.unread_store,
         },
     );

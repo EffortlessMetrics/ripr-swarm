@@ -2258,6 +2258,20 @@ fn module_helper_heuristics(statements: &[Stmt]) -> bool {
     defines_assertion_like_helper(statements) || has_non_test_class_method(statements)
 }
 
+/// The same, without the functions and methods named in `read`: helpers whose
+/// calls the tests now hold as statements.
+pub(super) fn module_helpers_but(statements: &[Stmt], read: &BTreeSet<String>) -> bool {
+    let stays = |statement: &Stmt| !matches!(statement, Stmt::FunctionDef(function) if read.contains(function.name.as_str()));
+    let mut left = statements.to_vec();
+    left.retain(stays);
+    for statement in &mut left {
+        if let Stmt::ClassDef(class) = statement {
+            class.body.retain(stays);
+        }
+    }
+    module_helper_heuristics(&left)
+}
+
 /// The narrower half of the broad `implicit_reach` fact (#19567): code in this
 /// module that the runner executes around a test without the test body naming
 /// it. Everything `implicit_reach` counts except its two helper

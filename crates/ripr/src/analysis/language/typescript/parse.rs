@@ -390,7 +390,8 @@ where
             #[cfg(test)]
             injected_worker_panic::fire(injection_owner, file);
             let allocator = Allocator::default();
-            analyze(file, source, &allocator)
+            let source = super::vitest_reexport::with_vitest_imports(file, source);
+            analyze(file, &source, &allocator)
         }));
         leave_inline_parse(depth);
         return result.map_err(|_panic| PARSE_WORKER_FAILED.to_string());
@@ -405,7 +406,8 @@ where
             #[cfg(test)]
             injected_worker_panic::fire(injection_owner, &owned_file);
             let allocator = Allocator::default();
-            analyze(&owned_file, &owned_source, &allocator)
+            let source = super::vitest_reexport::with_vitest_imports(&owned_file, &owned_source);
+            analyze(&owned_file, &source, &allocator)
         }));
         if result.is_err() {
             // Retire before replying: the caller's next parse must see this

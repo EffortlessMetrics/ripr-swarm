@@ -89,7 +89,9 @@ use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
 
 pub(super) mod argument_raise;
+pub(super) mod local_read;
 pub(super) mod membership;
+pub(super) mod other_raise;
 pub(super) mod owner_run;
 
 /// Why a message-only change to a `raise` is not discriminated.
@@ -257,16 +259,9 @@ pub(super) fn python_message_pin_gap(
                 })
             {
                 let reaches = *candidate_reaches_raise.get_or_insert_with(|| {
-                    !owner_bound_to_local(owner, &candidate.test.body_text)
-                        && owner_source.is_some_and(|source| {
-                            super::guard_activation::python_line_entered_by_every_call(
-                                owner,
-                                source,
-                                raise_line,
-                                std::slice::from_ref(candidate),
-                                focus,
-                            )
-                        })
+                    owner_source.is_some_and(|source| {
+                        every_call_reaches(owner, source, raise_line, candidate, focus)
+                    })
                 });
                 if reaches {
                     return None;
@@ -603,6 +598,25 @@ fn owner_body<'a>(
         }
     }
     None
+}
+
+/// Whether every owner call of the candidate's strong assertions is established
+/// to reach the `raise` that starts at `raise_line` (#17016).
+fn every_call_reaches(
+    owner: &PythonOwner,
+    source: &str,
+    raise_line: usize,
+    candidate: &PythonRelatedCandidate<'_>,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    !owner_bound_to_local(owner, &candidate.test.body_text)
+        && super::guard_activation::python_line_entered_by_every_call(
+            owner,
+            source,
+            raise_line,
+            std::slice::from_ref(candidate),
+            focus,
+        )
 }
 
 /// Whether the test text binds the owner function object to a local name.
@@ -1189,6 +1203,35 @@ impl Message {
             holes: Vec::new(),
         })
     }
+}
+
+/// The literal text of the message `expr` builds, split where a value is
+/// formatted in or a character has a meaning of its own in a regular
+/// expression, so `pytest.raises(match=...)` finds each run as it is written.
+/// `.` stays: it matches itself.
+///
+/// The values are only gaps between runs, so an f-string whose values
+/// [`message_expr`] cannot name (`{type(value)}`) is read as well.
+pub(super) fn plain_message_runs(expr: &Expr) -> Option<Vec<String>> {
+    let text = match (message_expr(expr), expr) {
+        (Some(message), _) => message.text,
+        (None, Expr::JoinedStr(joined)) => {
+            let mut text = String::new();
+            for part in &joined.values {
+                match part {
+                    Expr::Constant(_) => text.push_str(&message_expr(part)?.text),
+                    _ => text.push(HOLE),
+                }
+            }
+            text
+        }
+        _ => return None,
+    };
+    Some(
+        text.split(|ch: char| ch == HOLE || ch.is_control() || r#"\^$*+?{}[]|()""#.contains(ch))
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 /// The message an expression builds: a `str` literal, an f-string whose
