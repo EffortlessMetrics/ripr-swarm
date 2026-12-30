@@ -5018,7 +5018,8 @@ it is no evidence for the change; so is a call of a plain object method
 (`codes.toString()`). A longer expression (`codes.B + limit`) or an expected
 value that is no literal (`toBe(codes.A - 500)`) can hold the changed key and
 keeps its credit. The other key must be written in the literal and its
-value must hold no function, class or `this` and must not name the constant,
+value must hold no function, class, `this` or counter (`next++`) and must not
+name the constant,
 because such a value can answer with the changed one. A read of the changed
 key, of an object around it, of the whole constant or through a computed key
 keeps its credit. A constant built by any other call (`make({ ... })`) is not

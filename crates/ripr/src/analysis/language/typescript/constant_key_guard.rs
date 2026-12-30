@@ -8,9 +8,9 @@
 use super::related_tests::is_javascript_identifier_char;
 use super::{OwnerKind, TypeScriptOwner, source_type_for};
 use oxc_ast::ast::{
-    Class, Declaration, Expression, Function, IdentifierReference, ObjectExpression,
-    ObjectPropertyKind, PropertyKey, Statement, ThisExpression, VariableDeclaration,
-    VariableDeclarationKind,
+    AssignmentExpression, Class, Declaration, Expression, Function, IdentifierReference,
+    ObjectExpression, ObjectPropertyKind, PropertyKey, Statement, ThisExpression, UpdateExpression,
+    VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::Visit;
 use oxc_span::GetSpan;
@@ -269,8 +269,9 @@ fn static_key(key: &PropertyKey<'_>) -> Option<String> {
     }
 }
 
-/// Whether the value runs no function of its own and does not name the
-/// constant, so it cannot answer with the changed key's value.
+/// Whether the value runs no function of its own, counts nothing up (`next++`)
+/// and does not name the constant, so it cannot answer with the changed key's
+/// value.
 fn is_independent(value: &Expression<'_>, constant: &str) -> bool {
     struct Finder<'n> {
         constant: &'n str,
@@ -290,6 +291,12 @@ fn is_independent(value: &Expression<'_>, constant: &str) -> bool {
             self.found = true;
         }
         fn visit_this_expression(&mut self, _: &ThisExpression) {
+            self.found = true;
+        }
+        fn visit_update_expression(&mut self, _: &UpdateExpression<'a>) {
+            self.found = true;
+        }
+        fn visit_assignment_expression(&mut self, _: &AssignmentExpression<'a>) {
             self.found = true;
         }
         fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {

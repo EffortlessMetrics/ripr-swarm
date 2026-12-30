@@ -495,6 +495,9 @@ fn literal_value(token: &LineToken) -> Option<&str> {
 /// The facts rule 4 reads from one changed line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ErrorChangeFacts {
+    /// Functions around the changed line that the owner only hands out. An
+    /// error in one is seen only by a test that names it (#22675).
+    pub(crate) handed_out: Vec<String>,
     /// Every token that differs between the old and new line lies inside the
     /// message argument of the thrown or rejected error (or the thrown
     /// operand itself), and the argument changed: a literal's value, or a
@@ -562,9 +565,6 @@ pub(crate) struct ErrorChangeFacts {
     /// The properties of the thrown error the edit can move; `None` when
     /// ripr does not follow them (#20319).
     moved_error_keys: Option<match_object_keys::MovedErrorKeys>,
-    /// Functions around the changed line that the owner only hands out. An
-    /// error in one is seen only by a test that names it (#22675).
-    pub(crate) handed_out: Vec<String>,
 }
 
 impl ErrorChangeFacts {
@@ -659,6 +659,7 @@ impl ErrorChangeFacts {
                 _ => false,
             };
         Self {
+            handed_out: Vec::new(),
             message_only,
             builtin_class_only,
             old_message,
@@ -690,7 +691,6 @@ impl ErrorChangeFacts {
             }),
             other_throw_sites: None,
             moved_error_keys: None,
-            handed_out: Vec::new(),
         }
     }
 
