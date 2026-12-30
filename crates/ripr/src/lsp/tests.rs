@@ -39318,3 +39318,114 @@ fn typescript_repair_instructions_follow_the_producer_packet_readiness() -> Resu
     }
     Ok(())
 }
+
+/// #21064: the Python instructions action follows `ripr check`'s own start
+/// decision. The control finding carries a repair card in check JSON, but the
+/// shared validator refuses its record, so the editor offers nothing.
+#[test]
+#[cfg(feature = "lang-python")]
+fn python_repair_instructions_follow_the_shared_validator() -> Result<(), String> {
+    for (fixture_name, startable) in [
+        ("python_boundary_gap", true),
+        ("python_adversarial_dict_field_sibling_key", false),
+    ] {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(fixture_name);
+        let root = unique_lsp_test_root(fixture_name)?;
+        copy_fixture_tree(&fixture.join("input"), root.path())?;
+        let patch = fixture.join("diff.patch");
+        let patch = patch.to_str().ok_or("fixture patch path is not UTF-8")?;
+        run_lsp_scope_git(root.path(), &["init", "-q"])?;
+        run_lsp_scope_git(root.path(), &["apply", "-R", patch])?;
+        run_lsp_scope_git(root.path(), &["add", "-A"])?;
+        run_lsp_scope_git(
+            root.path(),
+            &[
+                "-c",
+                "user.email=ripr-test@example.com",
+                "-c",
+                "user.name=ripr-test",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-qm",
+                "fixture baseline",
+            ],
+        )?;
+        run_lsp_scope_git(root.path(), &["apply", patch])?;
+
+        let config = boundary_gap_lsp_config(crate::config::load_for_root(root.path())?);
+        let diagnostics = workspace_diagnostics_with_config(root.path(), &config, true)?;
+        let (batch, diagnostic) = diagnostics
+            .batches
+            .iter()
+            .flat_map(|batch| batch.diagnostics.iter().map(move |d| (batch, d)))
+            .find(|(_, diagnostic)| {
+                diagnostic.data.as_ref().is_some_and(|data| {
+                    data["language"] == "python" && data["classification"] == "weakly_exposed"
+                })
+            })
+            .ok_or_else(|| format!("{fixture_name}: no Python finding diagnostic"))?;
+        let data = diagnostic.data.as_ref().ok_or("diagnostic data missing")?;
+        let finding = diagnostics
+            .snapshot
+            .findings
+            .iter()
+            .find(|finding| data["finding_id"] == finding.id.as_str())
+            .ok_or_else(|| format!("{fixture_name}: finding not in the snapshot"))?;
+        assert!(
+            crate::output::python_repair_card::python_repair_card(finding).is_some(),
+            "{fixture_name}: control: the finding has a card either way"
+        );
+        assert_eq!(
+            data.get("python_repair_card").is_some(),
+            startable,
+            "{fixture_name}: the card is published exactly when a repair may start"
+        );
+
+        // The echoed diagnostic claims nothing about the card.
+        let mut echoed = diagnostic.clone();
+        if let Some(data) = echoed.data.as_mut().and_then(|data| data.as_object_mut()) {
+            data.remove("python_repair_card");
+        }
+        let actions = code_action_response(
+            &code_action_params_for(batch.uri.clone(), diagnostic.range.start.line, vec![echoed])?,
+            Some(&diagnostics.snapshot),
+            &vscode_client_features()?,
+        );
+        let commands = code_action_commands(&actions)?;
+        let instructions = commands.iter().find(|(title, _, _)| {
+            title == "Copy Python repair instructions for an AI agent (advisory)"
+        });
+        if !startable {
+            assert!(instructions.is_none(), "{fixture_name}: {commands:?}");
+            continue;
+        }
+        let (_, command, arguments) =
+            instructions.ok_or_else(|| format!("{fixture_name}: action missing: {commands:?}"))?;
+        assert_eq!(command, COPY_CONTEXT_COMMAND);
+        assert_eq!(arguments[0]["label"], "python_repair_instructions");
+        let text = arguments[0]["packet"]
+            .as_str()
+            .ok_or("instructions text missing")?;
+        let card = &data["python_repair_card"];
+        for pointer in [
+            "/verify/command",
+            "/missing_discriminator",
+            "/suggested_assertion",
+            "/stop_conditions/0",
+        ] {
+            let value = card
+                .pointer(pointer)
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("{fixture_name}: card lacks {pointer}"))?;
+            assert!(text.contains(value), "{fixture_name}: {pointer} in {text}");
+        }
+        assert!(
+            text.contains("Edit only: tests/"),
+            "{fixture_name}: edit surface in {text}"
+        );
+    }
+    Ok(())
+}

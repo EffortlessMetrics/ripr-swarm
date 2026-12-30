@@ -470,7 +470,9 @@ authority.
 When a current repair is available, the command offers the same actions exposed
 on the diagnostic: copy the first repair packet, copy the gap repair packet,
 open the best related test, copy the verify command, copy the receipt command,
-or copy a static-limit note. For an enabled repair start it runs the before
+or copy a static-limit note. On a TypeScript/JavaScript or Python finding that
+is ready for repair, it copies the repair instructions for an AI agent instead.
+For an enabled repair start it runs the before
 phase instead of only copying the command. When the server lists the start (or the repair
 packet) disabled, the command shows the server's reason instead. For example,
 while the production change is uncommitted it names the commit step to run

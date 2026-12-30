@@ -735,7 +735,8 @@ function startRepairActionPriority(title: string, command: vscode.Command): numb
   }
   if (
     command.command === 'ripr.copyContext' &&
-    firstArgumentLabelIs(command, 'typescript_repair_packet')
+    (firstArgumentLabelIs(command, 'typescript_repair_packet') ||
+      firstArgumentLabelIs(command, 'python_repair_instructions'))
   ) {
     return 2;
   }
@@ -916,7 +917,7 @@ export class AgentHandoffController {
         ? 'gap repair packet'
         : target?.label === 'repair_card'
           ? 'repair card'
-          : target?.label === 'typescript_repair_packet'
+          : target?.label === 'typescript_repair_packet' || target?.label === 'python_repair_instructions'
             ? 'repair instructions'
             : undefined;
     if (directPacketLabel && target && typeof target.packet === 'string') {
@@ -1233,7 +1234,7 @@ export class AgentHandoffController {
   }
 
   /**
-   * Run the TypeScript repair-instructions action the server offers on the
+   * Run the TypeScript or Python repair-instructions action the server offers on the
    * finding at `range`. `false` when it offers none or cannot be asked, so
    * the caller goes on to say why there is no repair to start.
    */
@@ -1251,7 +1252,8 @@ export class AgentHandoffController {
       return false;
     }
     const instructions = startRepairActions(actions ?? []).find((candidate) =>
-      firstArgumentLabelIs(candidate.command, 'typescript_repair_packet')
+      firstArgumentLabelIs(candidate.command, 'typescript_repair_packet') ||
+      firstArgumentLabelIs(candidate.command, 'python_repair_instructions')
     );
     if (!instructions) {
       return false;
