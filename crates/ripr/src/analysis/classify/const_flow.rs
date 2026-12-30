@@ -129,7 +129,11 @@ impl ChangedConsts {
             .filter(|change| const_value_changes(change))
             .filter_map(|change| Some(parse_const_decl(change.new_declaration.trim())?.name))
             .collect();
-        self.before.prime(&constants, index);
+        if !constants.is_empty() {
+            self.before.prime(&constants, index);
+        } else if self.before.should_prime_layout_redirect(index) {
+            self.before.prime(&[], index);
+        }
     }
 
     /// Whether the diff moved a test's import or module path (#22119).

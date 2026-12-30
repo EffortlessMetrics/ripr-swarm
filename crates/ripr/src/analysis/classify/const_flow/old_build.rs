@@ -78,6 +78,15 @@ impl OldBuild {
             .is_some_and(|primed| !primed.changed.names.is_empty())
     }
 
+    /// Whether a diff may have rerouted imports though no constant value changed.
+    pub(super) fn should_prime_layout_redirect(&self, index: &RustIndex) -> bool {
+        let Some(files) = self.files.as_deref() else {
+            return false;
+        };
+        old_sources(files, index)
+            .is_some_and(|sources| sources.values().any(|before| !before.trim().is_empty()))
+    }
+
     /// Read the old files, and index the old project when a function that
     /// mentions one of `constants` may have been reached otherwise. Building an
     /// index is parallel work, so it cannot wait for the first probe that asks:
@@ -186,10 +195,12 @@ impl OldBuild {
             if bare.is_empty() {
                 continue;
             }
-            let reaches_reader = bare.iter().all(|prefix| {
+            if bare.iter().all(|prefix| {
                 targeted_free_call_reaches_owner(test, reader, prefix.as_deref(), old, syntax)
-            });
-            if !reaches_reader {
+            }) {
+                continue;
+            }
+            if bare_call_proved_other_named_target(test, reader, old, syntax) {
                 return true;
             }
         }
@@ -417,6 +428,10 @@ fn changed_names(
     }
     layout_deleted_modules(&mut changed, deleted_paths);
     for (path, before) in &sources {
+        if before.trim().is_empty() {
+            // A candidate-tree insertion is not an import redirect (#22119).
+            continue;
+        }
         let source = &index.files().get(path)?.source;
         // The assertion that holds today may have been another one.
         if !std_macros_of(before).is_subset(&std_macros_of(source))
@@ -497,6 +512,24 @@ fn resolved_lib_target_path(manifest: &str) -> Option<String> {
         .filter(|path| !path.is_empty())
         .unwrap_or("src/lib.rs");
     Some(path.replace('\\', "/"))
+}
+
+/// Whether a bare `reader.name(` call in `test` reaches another definition on
+/// `index`, not the `reader` under test (#22119).
+fn bare_call_proved_other_named_target(
+    test: &TestSummary,
+    reader: &FunctionSummary,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    if targeted_free_call_reaches_owner(test, reader, None, index, syntax) {
+        return false;
+    }
+    index.functions().iter().any(|candidate| {
+        (candidate.file != reader.file || candidate.start_line != reader.start_line)
+            && candidate.name == reader.name
+            && targeted_free_call_reaches_owner(test, candidate, None, index, syntax)
+    })
 }
 
 fn bare_reader_calls_in_test(test: &TestSummary, reader_name: &str) -> bool {
