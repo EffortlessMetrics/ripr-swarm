@@ -401,7 +401,9 @@ pub(super) fn unresolved_property_receiver_label(
         if property_reads(test, owner).is_some() {
             continue;
         }
-        let receiver = opaque_property_receiver(test, owner)?;
+        let Some(receiver) = opaque_property_receiver(test, owner) else {
+            continue;
+        };
         if !receiver.is_empty() {
             return Some(receiver);
         }
