@@ -4,7 +4,6 @@
 use super::module_value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 fn write_file(path: &Path, contents: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
@@ -192,10 +191,8 @@ fn eighty_nested_packages_finish_with_linear_directory_probes() -> Result<(), St
     let source_refs: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
     let roots = import_roots(&source_refs);
 
-    let started = Instant::now();
     let (shadowed, mut probe) =
         module_value::compiled_package_shadow_for_test(&root, &roots, module.as_path());
-    let elapsed = started.elapsed();
 
     assert!(
         !shadowed,
@@ -211,10 +208,13 @@ fn eighty_nested_packages_finish_with_linear_directory_probes() -> Result<(), St
         "probe count {} should stay near O(depth); cap was {linear_cap}",
         probe.io_probe_count()
     );
+    let metadata_cap = depth
+        .saturating_mul(32)
+        .saturating_add(roots.len().saturating_mul(8));
     assert!(
-        elapsed < Duration::from_secs(2),
-        "deep nested shadow probe took {:?}, expected well under 2s",
-        elapsed
+        probe.metadata_probe_count() <= metadata_cap,
+        "metadata probe count {} should stay near O(depth); cap was {metadata_cap}",
+        probe.metadata_probe_count()
     );
 
     let probes_after_first = probe.io_probe_count();
