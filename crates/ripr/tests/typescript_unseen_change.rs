@@ -1057,7 +1057,7 @@ macro_rules! looping {
             source: concat!(
                 "export function f(x: number, on = true): any {\n  ",
                 $body,
-                "\n  return x @@ 1000 && on;\n}\n"
+                "\n  return x + 1 @@ 1000 && on;\n}\n"
             ),
             old: ">",
             new: ">=",
@@ -1076,8 +1076,10 @@ fn a_loop_the_reader_cannot_finish_keeps_the_class() -> Result<(), String> {
     let splits = looping!("for (let i = 0; i < x * 1e6; i++) 'abcdefghi'.repeat(200).split('');");
     let nests = looping!("let a: any = []; for (let i = 0; i < x * 1e6; i++) a = [a, a];");
     let calls = looping!("const g = (n: number): number => g(n + x); g(0);");
+    let short = looping!("let s = 0; for (let i = 0; i < x; i++) s += i;");
     let test =
         || file("import { f } from \"./m\";\nit(\"t\", () => { expect(f(3)).toBe(false) });\n");
+    assert_class(&[("a short loop", &short, test())], "weakly_exposed")?;
     assert_class(
         &[
             ("a list that doubles", &doubles, test()),
