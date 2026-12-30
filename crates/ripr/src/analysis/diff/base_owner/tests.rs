@@ -1770,6 +1770,17 @@ fn cfg_attr_with_only_inline_does_not_clear_owner_pin_gates_by_default() {
     let source = "impl Gauge {\n    #[cfg_attr(feature = \"inherent\", inline)]\n    pub fn reading() -> u32 {\n        42\n    }\n}\n";
     assert!(
         !function_gates_hold_by_default(source, "reading", 3, None, None),
-        "hint-only cfg_attr must not vacuously clear nesting cfg_gated"
+        "off-by-default feature hints must not clear nesting cfg_gated"
+    );
+}
+
+#[test]
+fn cfg_attr_test_hint_clears_owner_pin_gates_when_predicate_holds() {
+    use crate::analysis::facts::NATIVE_HOST_TEST_BUILD;
+    let defaults = std::collections::BTreeSet::from([NATIVE_HOST_TEST_BUILD.to_string()]);
+    let source = "#[cfg_attr(test, inline(never))]\npub fn ready() -> i32 {\n    2\n}\n";
+    assert!(
+        function_gates_hold_by_default(source, "ready", 3, None, Some(&defaults)),
+        "cfg_attr(test, ..) hints should clear when the test predicate holds"
     );
 }

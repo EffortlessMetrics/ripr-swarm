@@ -470,6 +470,37 @@ pub(crate) fn test_gate_is_default_enabled(
         .is_some_and(|args| gate_is_provably_true_in(args, defaults, "test"))
 }
 
+/// Whether a hint-only `cfg_attr` predicate is provably on in a plain `cargo
+/// test` build (#15274, #7724). Used when owner-pin nesting sees a `cfg_attr`
+/// that cannot remove the item but may still name a feature or `test`.
+pub(crate) fn cfg_attr_hint_only_holds_by_default(
+    attribute: &str,
+    defaults: Option<&BTreeSet<String>>,
+) -> bool {
+    let Some(defaults) = defaults else {
+        return false;
+    };
+    if !crate::analysis::facts::cfg_predicates::cfg_attr_cannot_gate_item(attribute) {
+        return false;
+    }
+    let Some((path, args)) = attribute_path_and_optional_args(attribute.trim()) else {
+        return false;
+    };
+    if path != "cfg_attr" {
+        return false;
+    };
+    let Some(args) = args else {
+        return false;
+    };
+    let Some(operands) = split_top_level_operands(args) else {
+        return false;
+    };
+    let Some(predicate) = operands.first() else {
+        return false;
+    };
+    gate_is_provably_true_in(predicate, defaults, "test")
+}
+
 /// Marker in a test target's default set (never a Cargo feature name, which
 /// cannot hold a space or parenthesis): the plain `cargo test` builds for
 /// the host, as no in-checkout Cargo configuration selects another target
