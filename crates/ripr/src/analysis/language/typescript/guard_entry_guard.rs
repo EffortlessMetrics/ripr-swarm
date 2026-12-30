@@ -816,11 +816,13 @@ impl PriorExits {
         let Some(block) = stack.last_mut() else {
             return;
         };
-        // #21149: the block's last statements may end at their line breaks.
-        // An own-level `return` or `throw` among them leaves the block, so
-        // text after it (`return` then `null`, #21961) is never reached. A
-        // conditional one (`if (c)` then `return`) stays one piece that
-        // starts with its head.
+        // #21149: statements may end at their line breaks. Only `span`, the
+        // text since the block's last `;`, `{` or `}`, is read here: the arm
+        // exits when any of its pieces starts with `return` or `throw`, so
+        // `return` then `null` on the next line exits (#21961), while
+        // `return; x` does not. A conditional one (`if (c)` then `return`)
+        // stays one piece that starts with its head. JSX text is blank in
+        // `masked`, so a `return` written there is no piece.
         let tail = &masked[span];
         let pieces: Vec<String> = line_statements(tail)
             .into_iter()

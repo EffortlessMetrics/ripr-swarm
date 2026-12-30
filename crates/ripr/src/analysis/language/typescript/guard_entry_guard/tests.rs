@@ -875,6 +875,8 @@ fn a_bare_return_ends_its_statement_at_the_line_break() {
         "if (a)\n      return\n    log(a)",
         "if (a) log(a)\n    else\n      return\n    log(a)",
         "xs.map(() => {\n      return\n    })\n    log(a)",
+        // The word on its own line of JSX text is not a statement.
+        "a = <p>Items you may\n      return\n      within 30 days</p>",
     ] {
         let guard = format!("if (!opts) {{\n    {arm}\n  }}");
         assert_eq!(
