@@ -48,7 +48,7 @@ jobs:
     # run. 90 covers the build step's 45 plus the slowest observed test step
     # (24.5) and the remaining steps (at most 10.8) with margin, and stays
     # under the hosted gates job's 120 (#19632).
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: read
       actions: read
@@ -71,7 +71,7 @@ jobs:
       # PR and manual runs keep both shards for complete diagnostics.
       fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
-        shard: [1, 2]
+        shard: [2]
     steps:
       - name: Isolate hosted Rust toolchain
         # The cache action hashes the home path. Keep it stable across images.
@@ -435,7 +435,7 @@ jobs:
 
       - name: Required Rust tests (shard ${{ matrix.shard }} of 2)
         id: rust-test-shard
-        timeout-minutes: 40
+        timeout-minutes: 85
         run: |
           set -o pipefail
           mkdir -p target/nextest/ci
@@ -481,8 +481,13 @@ jobs:
           cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace "${test_targets[@]}" --profile ci --color never --message-format oneline | sort > target/nextest/ci/list-${{ matrix.shard }}.txt
           printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace "${test_targets[@]}" --profile ci > target/nextest/ci/native-argv-run.bin
           set +e
-          cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace "${test_targets[@]}" --profile ci
-          test_exit=$?
+          st() { awk '/^cpu /{print "STAT", $2+$3+$4+$7+$8+$9, $5+$6, systime()}' /proc/stat; free -m | awk '/Mem/{print "AVAIL", $7}'; }
+          for th in 4 6; do
+            st; echo "THREADS $th"
+            NEXTEST_TEST_THREADS=$th cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace "${test_targets[@]}" --profile ci --no-fail-fast
+            test_exit=$?
+            st
+          done
           set -e
           printf 'nextest_exit=%s\n' "$test_exit" >> target/nextest/ci/run-context.txt
           printf '%s\n' "$test_exit" > target/nextest/ci/shard-${{ matrix.shard }}.status

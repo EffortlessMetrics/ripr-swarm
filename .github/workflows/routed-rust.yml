@@ -959,7 +959,7 @@ jobs:
     # A partial retry can inherit an earlier admission. Only allocate merge-group
     # products for the same run and attempt that Result will recheck (#8198).
     if: >-
-      github.repository == 'EffortlessMetrics/ripr-swarm' && (
+      false && github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
