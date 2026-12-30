@@ -65,6 +65,7 @@ fn base_site_finding(id: &str, family: ProbeFamily) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 

@@ -15,6 +15,9 @@ pub struct ContextPacket {
     /// `probe.line` stays the current-file position. `None` when the
     /// producer did not name exactly one removed line.
     pub base_line: Option<usize>,
+    /// The old path `base_line` counts in when the diff renamed the file
+    /// (#18014), the same text as the check finding's `base_file`.
+    pub base_file: Option<String>,
     /// The finding's exposure classification, the same `ExposureClass::as_str`
     /// value `ripr check --json` findings carry (#8743). The five `ripr`
     /// stage states below are documented as underdetermined — a `yes`
@@ -141,6 +144,10 @@ impl ContextPacket {
             },
             source_currentness: finding.source_currentness.as_str(),
             base_line: finding.base_line,
+            base_file: finding
+                .base_file
+                .as_deref()
+                .map(crate::analysis::stable_source_path_text),
             classification: finding.class.as_str(),
             severity: finding.class.severity(),
             confidence: finding.confidence,

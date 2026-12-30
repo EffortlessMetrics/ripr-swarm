@@ -643,6 +643,60 @@ fn a_workspace_module_named_like_the_standard_library_is_not_exempt() -> Result<
     Ok(())
 }
 
+/// The same inline parent in a file that is no crate root (`src/feature.rs`):
+/// its `mod outer { mod tests; }` mounts `src/feature/outer/tests.rs`, below the
+/// file's own stem directory, not `src/outer/tests.rs`.
+fn stem_file_inline_parent_classes(import: &str, expected: u32) -> Result<Vec<String>, String> {
+    let lib = "pub mod consts;\npub mod feature;\n";
+    let consts = "use crate::feature::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let owner = |value: u32| {
+        format!(
+            "pub mod outer {{\n    {import}\n    pub enum Kind {{\n        Alpha,\n        Beta,\n    }}\n    pub fn pick(k: Kind) -> u32 {{\n        match k {{\n            Kind::Alpha => 1,\n            Kind::Beta => {value},\n        }}\n    }}\n    #[cfg(test)]\n    mod tests;\n}}\n"
+        )
+    };
+    let feature = owner(7);
+    let changed = "            Kind::Beta => 7,";
+    let line = feature
+        .lines()
+        .position(|text| text == changed)
+        .ok_or("the changed arm is not in the source")? as u64
+        + 1;
+    let diff = format!(
+        "diff --git a/src/feature.rs b/src/feature.rs\n--- a/src/feature.rs\n+++ b/src/feature.rs\n@@ -{line},1 +{line},1 @@\n-            Kind::Beta => 6,\n+{changed}\n"
+    );
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    changed_arm_classes_with(
+        lib,
+        &diff,
+        line,
+        "",
+        &[
+            ("src/consts.rs", consts),
+            ("src/feature.rs", &feature),
+            ("src/feature/outer/tests.rs", &tests),
+        ],
+    )
+}
+
+#[test]
+fn a_constant_imported_by_an_inline_parent_of_a_stem_file_is_not_read_as_the_variant()
+-> Result<(), String> {
+    assert_not_exposed(
+        "inline parent in a stem file",
+        &stem_file_inline_parent_classes("use crate::consts::Beta;", 1)?,
+    )
+}
+
+#[test]
+fn a_variant_imported_by_an_inline_parent_of_a_stem_file_keeps_its_reading() -> Result<(), String> {
+    assert_exposed(
+        "inline parent variant in a stem file",
+        &stem_file_inline_parent_classes("use self::Kind::*;", 7)?,
+    )
+}
+
 /// Blocker on #20055: the parent module is inline in the owner's file
 /// (`pub mod outer { ... }` in `src/lib.rs`), so the file root does not hold
 /// its `use crate::consts::Beta;`. The mounted test file's `super::*` names
