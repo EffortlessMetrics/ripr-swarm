@@ -109,24 +109,28 @@ import { expect, it } from 'vitest'
 
 #[test]
 fn a_hook_call_that_omits_the_field_is_not_reported_as_absent() -> Result<(), String> {
-    let test = format!(
-        "{HEAD}import {{ useLabel }} from '../src/hook'
+    // ripr may match the assertion to the first call. It does not match it to
+    // the second, so the advice names the call.
+    for (callback, named) in [("useLabel('a')", false), ("{ return useLabel('a') }", true)] {
+        let test = format!(
+            "{HEAD}import {{ useLabel }} from '../src/hook'
 
 it('uppercases by default', () => {{
-  const {{ result }} = renderHook(() => useLabel('a'))
+  const {{ result }} = renderHook(() => {callback})
   expect(result.current).toBe('A')
 }})
 "
-    );
-    let text = advice(LABEL, &test, "upper = true", "upper = false")?;
-    assert!(
-        !text.contains("no related test calls") && !text.contains("Add a call that omits"),
-        "{text}"
-    );
-    assert!(
-        text.contains("A related test calls `useLabel` without `upper`"),
-        "{text}"
-    );
+        );
+        let text = advice(LABEL, &test, "upper = true", "upper = false")?;
+        assert!(
+            !text.contains("no related test calls") && !text.contains("Add a call that omits"),
+            "{callback}: {text}"
+        );
+        assert!(
+            !named || text.contains("A related test calls `useLabel` without `upper`"),
+            "{callback}: {text}"
+        );
+    }
     Ok(())
 }
 
@@ -138,7 +142,7 @@ fn label_advice(source: &str, before: &str, call: &str) -> Result<String, String
 
 it('uppercases', () => {{
   {before}
-  const {{ result }} = renderHook(() => {call})
+  const {{ result }} = renderHook(() => {{ return {call} }})
   expect(result.current).toBe('A')
 }})
 "
