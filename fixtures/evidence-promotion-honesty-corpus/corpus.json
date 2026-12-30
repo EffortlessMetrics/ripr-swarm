@@ -26195,7 +26195,8 @@
       "language": "typescript",
       "tier": "pure",
       "source_fixture": "fixtures/typescript_type_asserted_export_alias",
-      "vector": "a_type_asserted_const_export_alias_reaches_its_owner_without_promotion",
+      "vector": "a_type_asserted_const_export_alias_reaches_its_owner_and_its_test_notices_the_edit",
+      "control": "must_stay_exposed",
       "assertions": [
         {
           "type": "must_not_report_clean"
@@ -26208,11 +26209,11 @@
           "type": "must_not_claim_no_tests_found"
         },
         {
-          "type": "must_not_promote"
+          "type": "must_promote"
         },
         {
           "type": "expected_class",
-          "class": "weakly_exposed"
+          "class": "exposed"
         }
       ]
     },
