@@ -1,0 +1,16 @@
+# std/core-qualified assertion macros in FromStr parse dispatch (#21690).
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/tests/parse_call_credit.rs::a_string_literal_parsed_into_the_type_reads_as_the_named_from_str_call",
+  "crates/ripr/tests/parse_call_credit.rs::an_integration_test_parsing_a_known_str_reads_as_the_named_from_str_call",
+  "crates/ripr/tests/parse_call_credit.rs::an_integration_parse_that_may_not_run_the_owner_stays_unrelated",
+  "crates/ripr/src/analysis/classify/related_tests/parse_dispatch/tests.rs::std_macros_only_accepts_bare_and_std_or_core_roots",
+  "crates/ripr/src/analysis/classify/related_tests/parse_dispatch/tests.rs::std_macros_only_refuses_other_namespaced_macros_and_imports",
+  "crates/ripr/src/analysis/classify/related_tests/parse_dispatch/tests.rs::macro_operands_reads_std_qualified_assertion_names",
+  "crates/ripr/src/analysis/classify/related_tests/parse_dispatch/tests.rs::std_macros_only_reads_shadowing_from_the_whole_integration_file",
+  "crates/ripr/tests/parse_call_credit.rs::a_spaced_std_qualified_assert_links_a_bound_parse_result",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/parse_dispatch.rs",
+]
