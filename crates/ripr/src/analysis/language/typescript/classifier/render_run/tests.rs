@@ -608,6 +608,10 @@ fn a_component_is_followed_through_files_and_mocked_modules() {
     assert_eq!(orders(ORDERS, SETUP, MOCKED, failing), Ok(true));
     let changed = ORDERS.replace("orders.error", "orders.failed");
     assert_eq!(orders(&changed, SETUP, MOCKED, failing), Ok(false));
+    // The component's name is part of the name the test destructures.
+    let named = MOCKED.replace("useOrders", "useC");
+    let body = "useC.mockReturnValue({ error: 1 });\nrender(<C />);\nexpect(screen.getByText('orders.error')).toBeInTheDocument();";
+    assert_eq!(orders(ORDERS, SETUP, &named, body), Ok(true));
     // Without the mock the component reads the project's own file.
     let empty = "const { container } = render(<C />);\nexpect(container.querySelectorAll('li')).toHaveLength(0);";
     assert_eq!(orders(ORDERS, SETUP, "", empty), Ok(true));

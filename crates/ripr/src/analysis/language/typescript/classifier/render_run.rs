@@ -708,7 +708,16 @@ impl<'a> Machine<'a> {
             let bound = match &declarator.id {
                 BindingPattern::BindingIdentifier(id) if id.name == name => id.name.as_str(),
                 BindingPattern::BindingIdentifier(_) => continue,
-                _ if written.contains(name) => written,
+                // `Cart` is not bound by `{ useCart }`: evaluating the pattern
+                // for it would run `vi.hoisted` a second time.
+                pattern
+                    if pattern
+                        .get_binding_identifiers()
+                        .iter()
+                        .any(|id| id.name == name) =>
+                {
+                    written
+                }
                 _ => continue,
             };
             // `let` may be written by any function of the module.

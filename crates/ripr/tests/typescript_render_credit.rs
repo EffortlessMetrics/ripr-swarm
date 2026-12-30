@@ -232,7 +232,7 @@ describe("Cart", () => {{
             ),
             (
                 "src/api/cart.ts",
-                "export default function useCart() { return fetch('/cart'); }\n",
+                "export default function useCart() { return globalThis.cart; }\n",
             ),
             (
                 "src/test/unit.ts",
