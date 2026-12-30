@@ -1,0 +1,13 @@
+# A require that loads another file than the changed module earns no credit (#22594).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/javascript_require_other_file.rs::a_require_that_loads_another_file_earns_no_credit",
+  "crates/ripr/tests/javascript_require_other_file.rs::a_require_that_loads_the_changed_file_keeps_its_credit",
+  "crates/ripr/src/analysis/language/typescript/function_replacement/loader_hooks/tests.rs::a_replaced_loader_may_answer_any_module",
+  "crates/ripr/src/analysis/language/typescript/function_replacement/loader_hooks/tests.rs::a_loader_that_hands_modules_on_replaces_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/function_replacement/loader_hooks.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]
