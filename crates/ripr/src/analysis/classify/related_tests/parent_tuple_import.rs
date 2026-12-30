@@ -164,6 +164,17 @@ pub(super) fn test_module_imports_parent_tuple_struct(
         })
 }
 
+/// [`super::test_module_rebinds_free_function`], asked once per test and name
+/// (#8629): every receiver in a test asks it again, for each changed line.
+pub(super) fn rebinds_free_function(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
+    let question = crate::analysis::classify::call_identity::TestModuleImport::RebindsFreeFunction;
+    index
+        .call_identity_memos
+        .test_module_import(test, name, question, || {
+            super::test_module_rebinds_free_function(index, test, name)
+        })
+}
+
 /// The test's own `fn` node in its indexed file: `Err` when the file's source
 /// or syntax tree is missing, `Ok(None)` when no single `fn` of the test's
 /// name starts on its start line.

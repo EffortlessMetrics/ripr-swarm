@@ -9511,6 +9511,9 @@ fn test_module_rebinds_free_function_matches_start_line_issue_8917() -> Result<(
     // #8629: the answers are kept, so asking for every receiver of a test
     // does not walk its file again.
     let imports_tuple = parent_tuple_import::test_module_imports_parent_tuple_struct;
+    let rebinds = parent_tuple_import::rebinds_free_function;
+    assert!(rebinds(&index, &first, "fixture"));
+    assert!(!rebinds(&index, &second, "fixture"));
     assert!(!imports_tuple(&index, &first, "fixture"));
     let reads = || {
         index
@@ -9520,10 +9523,8 @@ fn test_module_rebinds_free_function_matches_start_line_issue_8917() -> Result<(
     };
     assert_eq!(reads(), 3);
     for _ in 0..3 {
-        assert!(test_module_rebinds_free_function(&index, &first, "fixture"));
-        assert!(!test_module_rebinds_free_function(
-            &index, &second, "fixture"
-        ));
+        assert!(rebinds(&index, &first, "fixture"));
+        assert!(!rebinds(&index, &second, "fixture"));
         assert!(!imports_tuple(&index, &first, "fixture"));
     }
     assert_eq!(reads(), 3);

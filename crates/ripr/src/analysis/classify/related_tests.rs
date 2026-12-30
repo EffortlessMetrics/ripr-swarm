@@ -8607,6 +8607,8 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
     method_return_types: bool,
     method_return_proof: Option<&std::cell::RefCell<Option<MethodReturnReceiverProof>>>,
 ) -> bool {
+    // The kept answer: every receiver of a test asks again (#8629).
+    use parent_tuple_import::rebinds_free_function as test_module_rebinds_free_function;
     let method_return = if method_return_types {
         index
             .zip(method_return_proof)
@@ -9529,7 +9531,7 @@ fn deref_wrapper_call_resolves(
         ty.is_empty()
             && name == wrapper
             && !free_function_declared(index, &test.file, wrapper)
-            && !test_module_rebinds_free_function(index, test, wrapper)
+            && !parent_tuple_import::rebinds_free_function(index, test, wrapper)
     };
     let refuse = |_: &str| false;
     ast::MethodCallExpr::can_cast(node.kind())
@@ -11628,20 +11630,15 @@ fn enclosing_fn_rebinds_type_name(call: &SyntaxNode, ty: &str) -> bool {
 /// Whether the test's enclosing module (in the indexed file) imports `name`
 /// or a glob that may rebind a crate-root free function of the same name.
 fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
-    let question = super::call_identity::TestModuleImport::RebindsFreeFunction;
-    index
-        .call_identity_memos
-        .test_module_import(test, name, question, || {
-            // #17874: the file root's own imports, which no inline `mod` holds.
-            if root_rebinding::file_root_rebinds_free_function(index, &test.file, name) {
-                return true;
-            }
-            match parent_tuple_import::test_function_node(index, test) {
-                Err(()) => true,
-                Ok(None) => false,
-                Ok(Some(function)) => enclosing_module_binds(function.syntax(), name),
-            }
-        })
+    // #17874: the file root's own imports, which no inline `mod` holds.
+    if root_rebinding::file_root_rebinds_free_function(index, &test.file, name) {
+        return true;
+    }
+    match parent_tuple_import::test_function_node(index, test) {
+        Err(()) => true,
+        Ok(None) => false,
+        Ok(Some(function)) => enclosing_module_binds(function.syntax(), name),
+    }
 }
 
 /// Whether a parent module item list imports or globs `name` before the call
