@@ -1491,8 +1491,8 @@ fn inventory_entry_facts_evaluates_only_the_selected_seam() -> Result<(), String
     assert_eq!(entry.seam.id().as_str(), target_id);
     assert_eq!(entry.class, target.class);
     assert_eq!(
-        super::super::task_first::weak_oracle_guidance(&entry),
-        super::super::task_first::weak_oracle_guidance(target)
+        super::super::task_first::weak_oracle_guidance(&entry, None),
+        super::super::task_first::weak_oracle_guidance(target, None)
     );
     Ok(())
 }
@@ -1999,6 +1999,7 @@ fn next_repair_names_the_start_and_the_agreeing_surface() -> Result<(), String> 
         &entry,
         FREE_FN_SOURCE.to_string(),
         OldCondition::Unstated,
+        None,
     );
     // #8727 review: filename agreement is the projection's own rule, but
     // the before phase's edit cage is the authority that must admit the
@@ -2057,6 +2058,7 @@ fn next_repair_warns_when_the_stub_lands_outside_the_packet_surface() -> Result<
         &entry,
         IMPL_METHOD_SOURCE.to_string(),
         OldCondition::Unstated,
+        None,
     );
     let stub = resolution
         .outcome
@@ -2095,6 +2097,7 @@ fn next_repair_stays_silent_when_the_repair_route_is_not_eligible() -> Result<()
         &entry,
         FREE_FN_SOURCE.to_string(),
         OldCondition::Unstated,
+        None,
     );
     let outcome_ok = resolution.outcome.is_ok();
     let next_repair = resolution.next_repair;
@@ -2124,6 +2127,7 @@ fn next_repair_stays_silent_when_the_class_is_configured_off() -> Result<(), Str
         &entry,
         FREE_FN_SOURCE.to_string(),
         OldCondition::Unstated,
+        None,
     );
     let outcome_ok = resolution.outcome.is_ok();
     let next_repair = resolution.next_repair;

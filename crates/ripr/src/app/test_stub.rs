@@ -275,7 +275,7 @@ pub(crate) fn resolve_test_stub_replacing(
                 .find(|entry| entry.seam.id().as_str() == id)
                 .ok_or_else(not_found)?;
             let source = read_owner_source(root, &entry.seam)?;
-            let mut resolution = resolution_for(root, config, entry, source, old);
+            let mut resolution = resolution_for(root, config, entry, source, old, None);
             // `ripr agent repair --phase before` still reads the capped
             // workspace inventory, so a repair start for a seam past the cap
             // would be refused: the route cannot be established, so it is
@@ -296,8 +296,15 @@ pub(crate) fn resolve_test_stub_replacing(
                 &mut seam_index,
                 old,
             )?;
-            resolution =
-                reuse_classified_at_entry(root, config, file, kind.as_deref(), resolution, old);
+            resolution = reuse_classified_at_entry(
+                root,
+                config,
+                file,
+                kind.as_deref(),
+                resolution,
+                old,
+                None,
+            );
             // #14377: the same capped before phase reads an `--at` stub's
             // seam, so its repair start is kept only when the seam is inside
             // the workspace seam cap. A seam the uncapped walk cannot place,
@@ -326,6 +333,7 @@ fn reuse_classified_at_entry(
     kind: Option<&str>,
     mut resolution: TestStubResolution,
     old: OldCondition<'_>,
+    changed: Option<&ChangedLineIndex>,
 ) -> TestStubResolution {
     let Some(entry) = inventory_entry_facts(root, config, file, &resolution.seam_id) else {
         return resolution;
@@ -336,7 +344,7 @@ fn reuse_classified_at_entry(
     // (#13383). A refused shape must not become a ready stub.
     if kind.is_some() && resolution.outcome.is_ok() && entry.class.is_headline_eligible() {
         let at_note = resolution.at_note.take();
-        resolution = resolution_for(root, config, &entry, resolution.source, old);
+        resolution = resolution_for(root, config, &entry, resolution.source, old, changed);
         resolution.at_note = at_note;
     } else {
         if kind.is_some() && resolution.outcome.is_ok() {
@@ -355,7 +363,7 @@ fn reuse_classified_at_entry(
         resolution.weak_oracle_guidance = resolution
             .weak_oracle_guidance
             .take()
-            .or_else(|| super::task_first::weak_oracle_guidance(&entry));
+            .or_else(|| super::task_first::weak_oracle_guidance(&entry, changed));
     }
     resolution
 }
@@ -513,7 +521,7 @@ impl<'a> AtCandidate<'a> {
                     was_scope,
                 }
             }
-            Self::Classified(entry) => resolution_for(root, config, entry, source, old),
+            Self::Classified(entry) => resolution_for(root, config, entry, source, old, None),
         }
     }
 }
@@ -670,7 +678,7 @@ fn seam_stub_outcome(
         Ok(source) => source,
         Err(error) => return SeamStubOutcome::Refused(format!("{error:?}")),
     };
-    let resolution = resolution_for(root, config, entry, source, old);
+    let resolution = resolution_for(root, config, entry, source, old, None);
     // The weak-oracle guidance wins, as it does in `agent stub` itself.
     match (resolution.weak_oracle_guidance, resolution.outcome) {
         (Some(guidance), _) => SeamStubOutcome::WeakOracle(guidance),
@@ -1084,7 +1092,7 @@ fn plan_stub_decision<'a>(
         analysis::seam_kind_for_probe_family(kind)?;
         scoped_file(root, &file)?;
     } else if let Some(name) = finding.probe.changed_const_name() {
-        return const_consumer_route(root, config, &file, line, name, seam_index, old)
+        return const_consumer_route(root, config, &file, line, name, seam_index, old, changed)
             .map(PendingStubDecision::Known);
     }
     let resolution =
@@ -1107,7 +1115,7 @@ fn plan_stub_decision<'a>(
             _ => return None,
         };
     let mut resolution =
-        reuse_classified_at_entry(root, config, &file, Some(kind), resolution, old);
+        reuse_classified_at_entry(root, config, &file, Some(kind), resolution, old, changed);
     // #10683: the classified reuse above retains weak-oracle guidance and
     // refreshes it from a complete file inventory, including a second,
     // stronger observer. Never advertise a stub command it will refuse.
@@ -1227,6 +1235,7 @@ fn const_consumer_route(
     name: &str,
     seam_index: &mut Option<analysis::FileSeamIndex>,
     old: OldCondition<'_>,
+    changed: Option<&ChangedLineIndex>,
 ) -> Option<StubRouteDecision> {
     let source = std::fs::read_to_string(root.join(file)).ok()?;
     let lines = source.lines().collect::<Vec<_>>();
@@ -1286,7 +1295,7 @@ fn const_consumer_route(
                 continue;
             };
             let mut resolution =
-                reuse_classified_at_entry(root, config, file, Some(kind), resolution, old);
+                reuse_classified_at_entry(root, config, file, Some(kind), resolution, old, changed);
             if let Some(guidance) = resolution.weak_oracle_guidance.take() {
                 return Some(StubRouteDecision::WeakOracle { guidance });
             }
@@ -2268,6 +2277,7 @@ fn resolution_for(
     entry: &ClassifiedSeam,
     source: String,
     old: OldCondition<'_>,
+    changed: Option<&ChangedLineIndex>,
 ) -> TestStubResolution {
     let side = old.side(&entry.seam, &source);
     let outcome = rust_test_stub_for_classified_seam(root, entry, &source, was_of(&side));
@@ -2286,7 +2296,7 @@ fn resolution_for(
         next_repair,
         seam_line: entry.seam.display_line(),
         seam_expression: entry.seam.expression().to_string(),
-        weak_oracle_guidance: super::task_first::weak_oracle_guidance(entry),
+        weak_oracle_guidance: super::task_first::weak_oracle_guidance(entry, changed),
         old_condition_unknown: side == OldSide::Unknown,
         was_scope,
     }

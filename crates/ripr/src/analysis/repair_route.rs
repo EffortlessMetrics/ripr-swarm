@@ -11,12 +11,15 @@
 //! actionability flip is fail-closed and every ineligible state carries a
 //! typed reason.
 
-use super::classify::threshold_move_separating_input;
+use super::classify::{
+    old_named_const_integer_from_removed_lines, threshold_move_separating_input,
+};
 pub(crate) use super::new_test_target::NewTestTargetAdmission;
 use super::seam_classification::ClassifiedSeam;
 use super::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind};
 use super::test_grip_evidence::{RelatedTestGrip, TestGripEvidence, TestTargetEvidence};
 use crate::analysis::canonical_gap::canonical_gap_identity;
+use crate::analysis_outcome::ChangedLineIndex;
 use crate::domain::{OracleKind, OracleStrength, RelationReason, StageState};
 use std::sync::Arc;
 
@@ -687,6 +690,7 @@ pub(crate) fn substitute_named_constant_limit(expression: &str, name: &str, limi
 /// when the only missing discriminator is that constant's equality boundary.
 pub(crate) fn named_constant_limit_weak_oracle_input(
     entry: &ClassifiedSeam,
+    changed: Option<&ChangedLineIndex>,
 ) -> Option<(String, i128)> {
     if boundary_weak_oracle_related_test(entry, true).is_none() {
         return None;
@@ -695,17 +699,12 @@ pub(crate) fn named_constant_limit_weak_oracle_input(
     let name = named_constant_boundary_token(&fact.value)?;
     let new = new_limit_from_missing_reason(&fact.reason)?;
     let expression = entry.seam.expression().trim();
-    for old in [new.saturating_sub(1), new.saturating_add(1)] {
-        if old == new {
-            continue;
-        }
-        let before = substitute_named_constant_limit(expression, name, old);
-        let after = substitute_named_constant_limit(expression, name, new);
-        if let Some((param, input)) = threshold_move_separating_input(&before, &after) {
-            return Some((param, input));
-        }
-    }
-    None
+    let file = crate::analysis::stable_path_text(entry.seam.file());
+    let old = changed
+        .and_then(|changed| old_named_const_integer_from_removed_lines(changed, &file, name))?;
+    let before = substitute_named_constant_limit(expression, name, old);
+    let after = substitute_named_constant_limit(expression, name, new);
+    threshold_move_separating_input(&before, &after)
 }
 
 /// Whether the weak discriminate stage is the owner-value-masked reading

@@ -33,6 +33,7 @@ use self::expr::{
 use super::related_tests::normalize_path;
 use crate::analysis::diff::ChangedFile;
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, TestSummary};
+use crate::analysis_outcome::ChangedLineIndex;
 
 /// Related tests evaluated per constant. Past it the flow is unread rather
 /// than sampled.
@@ -175,6 +176,32 @@ impl ChangedConsts {
         };
         (before != after).then_some((i128::from(before), i128::from(after)))
     }
+}
+
+/// The old integer value of `name` from removed const-declaration lines in
+/// `changed`, when exactly one removed line declares it (#22282).
+pub(crate) fn old_named_const_integer_from_removed_lines(
+    changed: &ChangedLineIndex,
+    file: &str,
+    name: &str,
+) -> Option<i128> {
+    let mut value = None;
+    for (_, text) in changed.removed_lines_of(file) {
+        let Some(decl) = parse_const_decl(text.trim()) else {
+            continue;
+        };
+        if decl.name != name {
+            continue;
+        }
+        let Value::Int(v) = expr::evaluate_initializer(&decl.init, decl.ty)? else {
+            continue;
+        };
+        let v = i128::from(v);
+        if value.replace(v).is_some() {
+            return None;
+        }
+    }
+    value
 }
 
 /// #11400: whether the paired declarations name one constant of one type

@@ -528,9 +528,13 @@ fn rust_test_stub_for_target(
     let compared = was.and_then(|was| {
         separating::compare(seam, &signature, source, was).map(|compared| (was, compared))
     });
+    let boundary_literals = separating_boundary_literals(compared.as_ref(), seam, source);
     let mut replaced_condition = None;
     let mut body = match compared.as_ref() {
-        None => body_for(SeamInputs::Boundary { replaces: false })?,
+        None => body_for(SeamInputs::Boundary {
+            replaces: false,
+            literals: &boundary_literals,
+        })?,
         Some((_, separating::Comparison::Same)) => return Err(TestStubRefusal::SameCondition),
         Some((was, separating::Comparison::Differ(choices))) => {
             // The first input whose result differs, or is not known. A choice
@@ -564,7 +568,10 @@ fn rust_test_stub_for_target(
                     }
                     Siblings::Leave => match choice {
                         Some(separation) => SeamInputs::Separate(separation),
-                        None => SeamInputs::Boundary { replaces: true },
+                        None => SeamInputs::Boundary {
+                            replaces: true,
+                            literals: &boundary_literals,
+                        },
                     },
                 };
                 let needs_was = matches!(inputs, SeamInputs::Separate(_));
@@ -982,7 +989,12 @@ fn pick_test_module<'m>(
 enum SeamInputs<'a> {
     /// The changed comparison's own boundary. `replaces` says that it tells
     /// the change from a known old condition, so the results are compared.
-    Boundary { replaces: bool },
+    /// `literals` override identifier boundaries with verified separating
+    /// values (#22282).
+    Boundary {
+        replaces: bool,
+        literals: &'a [(String, String)],
+    },
     /// #21814: values off the boundary where the old condition differs.
     Separate(&'a Separation),
 }
@@ -1135,6 +1147,15 @@ fn stub_body(
     if boundary.is_empty() && separation.is_none() {
         boundary = length_inputs::length_inputs(seam, signature, source);
     }
+    if let SeamInputs::Boundary { literals, .. } = inputs {
+        for (binding, literal) in literals {
+            if let Some(entry) = boundary.iter_mut().find(|(name, _)| name == binding) {
+                entry.1 = literal.clone();
+            } else {
+                boundary.push((binding.clone(), literal.clone()));
+            }
+        }
+    }
 
     // #8361: a match-arm stub writes the value the changed arm's own pattern
     // names (`Event::Fail`, `2`) for each parameter it decides.
@@ -1185,7 +1206,7 @@ fn stub_body(
     let reused = (seam.kind() == SeamKind::PredicateBoundary
         && !boundary.is_empty()
         // A copied argument can make both versions return the same.
-        && matches!(inputs, SeamInputs::Boundary { replaces: false })
+        && matches!(inputs, SeamInputs::Boundary { replaces: false, .. })
         && matches!(path_scope, PathScope::ChildModule))
     .then(|| {
         let open: Vec<String> = bindings
@@ -1232,8 +1253,13 @@ fn stub_body(
             // existing test already calls with literals) builds the
             // receiver; only the inline test module sees private items.
             // Its state may decide another part of a compared condition.
-            let decides = !matches!(inputs, SeamInputs::Boundary { replaces: false })
-                && logical_extent(seam, source).is_some_and(|(is_part, _)| is_part);
+            let decides = !matches!(
+                inputs,
+                SeamInputs::Boundary {
+                    replaces: false,
+                    ..
+                }
+            ) && logical_extent(seam, source).is_some_and(|(is_part, _)| is_part);
             let construction = (matches!(path_scope, PathScope::ChildModule) && !decides)
                 .then(|| {
                     receiver::receiver_construction(
@@ -1512,8 +1538,10 @@ fn stub_body(
                         &written_inputs,
                         matches!(path_scope, PathScope::ChildModule),
                         match inputs {
-                            SeamInputs::Boundary { replaces: false } => Replaced::Unknown,
-                            SeamInputs::Boundary { replaces: true } => Replaced::AtBoundary,
+                            SeamInputs::Boundary {
+                                replaces: false, ..
+                            } => Replaced::Unknown,
+                            SeamInputs::Boundary { replaces: true, .. } => Replaced::AtBoundary,
                             SeamInputs::Separate(separation) => Replaced::By(&separation.old),
                         },
                     )
@@ -1762,14 +1790,13 @@ fn inputs_text(inputs: &[(String, String)]) -> String {
 /// When `--was` established a separating input but the stub body took the new
 /// boundary (`v = LIMIT` instead of a literal that tells the versions apart),
 /// keep the separating hint in `derived_inputs` (#22282).
-fn prefer_separating_derived_inputs(
-    body: &mut StubBody,
+fn separating_boundary_literals(
     compared: Option<&(&str, separating::Comparison)>,
     seam: &RepoSeam,
     source: &str,
-) {
+) -> Vec<(String, String)> {
     let Some((was, separating::Comparison::Differ(choices))) = compared else {
-        return;
+        return Vec::new();
     };
     let mut hints = choices
         .iter()
@@ -1786,6 +1813,19 @@ fn prefer_separating_derived_inputs(
         {
             hints.push((binding, value.to_string()));
         }
+    }
+    hints
+}
+
+fn prefer_separating_derived_inputs(
+    body: &mut StubBody,
+    compared: Option<&(&str, separating::Comparison)>,
+    seam: &RepoSeam,
+    source: &str,
+) {
+    let hints = separating_boundary_literals(compared, seam, source);
+    if hints.is_empty() {
+        return;
     }
     for (binding, value) in &hints {
         let hint = format!("{binding} = {value}");

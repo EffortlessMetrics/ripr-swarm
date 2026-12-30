@@ -185,9 +185,45 @@ fn const_max_predicate_stub_emits_literal_separating_input_with_was() -> Result<
         vec!["v = 10".to_string()],
         "the generated stub must name the old literal limit, not MAX - 1 evaluated per revision"
     );
+    assert!(
+        stub.text.contains("v: i64 = 10"),
+        "assignment must use the separating literal, not MAX: {}",
+        stub.text
+    );
     assert_ne!(holds_ge(10, 10), holds_ge(10, 11));
     assert_eq!(holds_ge(9, 10), holds_ge(10, 11));
     Ok(())
+}
+
+#[test]
+fn weak_oracle_names_separating_input_from_actual_old_limit_not_neighbor() -> Result<(), String> {
+    let source = "const LIMIT: u32 = 11;\npub fn discount(price: u32, qty: u32) -> u32 {\n    if qty > LIMIT { price * 10 / 100 } else { 0 }\n}\n";
+    let root = scratch_stub_crate("weakactualold", source)?;
+    std::fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("tests/weak.rs"),
+        "#[test]\nfn weak_at_boundary() {\n    assert!(weakactualold::discount(10, 10) > 0);\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let decision = selected_route(
+        &root,
+        &const_diff("const LIMIT: u32 = 12;", "const LIMIT: u32 = 11;"),
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    match decision {
+        StubRouteDecision::WeakOracle { guidance } => {
+            assert!(
+                guidance.contains("`qty = 12`"),
+                "12→11 strict > must use old limit 12 from the diff, not neighbor 10: {guidance}"
+            );
+            assert!(
+                !guidance.contains("`qty = 10`"),
+                "must not guess new-1 when the old limit was 12: {guidance}"
+            );
+            Ok(())
+        }
+        other => Err(format!("expected weak-oracle route, got {other:?}")),
+    }
 }
 
 #[test]
@@ -249,6 +285,11 @@ fn descending_limit_ge_routes_to_predicate_with_separating_input() -> Result<(),
         stub.derived_inputs,
         vec!["v = 10".to_string()],
         "a lowered inclusive limit must suggest the old threshold literal, not the new one that matches both versions"
+    );
+    assert!(
+        stub.text.contains("v: i64 = 10"),
+        "stub body must assign the separating literal, not MAX: {}",
+        stub.text
     );
     assert_ne!(holds_ge(10, 11), holds_ge(10, 10));
     Ok(())
@@ -343,6 +384,36 @@ fn weak_off_boundary_input_still_routes_to_predicate_stub() -> Result<(), String
     )?;
     let _ = std::fs::remove_dir_all(&root);
     expect_predicate_with_was(&decision, "v >= 10")
+}
+
+#[test]
+fn strict_gt_stub_assigns_literal_not_max_plus_one() -> Result<(), String> {
+    let source =
+        "const MAX: i64 = 11;\npub fn f(v: i64) -> i64 {\n    if v > MAX { 1 } else { 2 }\n}\n";
+    let root = scratch_stub_crate("strict-gt", source)?;
+    let config = RiprConfig::default();
+    let resolution = resolve_at_location(
+        &root,
+        &config,
+        "src/lib.rs",
+        3,
+        Some("predicate"),
+        &mut None,
+        OldCondition::Stated("v > 10"),
+    )
+    .map_err(|error| format!("{error:?}"))?;
+    let stub = resolution
+        .outcome
+        .map_err(|refusal| refusal.reason().to_string())?;
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(stub.derived_inputs, vec!["v = 11".to_string()]);
+    assert!(
+        stub.text.contains("v: i64 = 11"),
+        "strict > must write the separating literal 11, not MAX or MAX + 1: {}",
+        stub.text
+    );
+    assert!(!stub.text.contains("MAX + 1"));
+    Ok(())
 }
 
 #[test]

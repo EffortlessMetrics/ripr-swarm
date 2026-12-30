@@ -313,7 +313,7 @@ fn repair_refusal(
                 // at that test: no internal evidence jargon, no new test.
                 if let [only] = eligibility.readiness.missing_evidence.as_slice()
                     && is_boundary_value_discriminator(only)
-                    && let Some(guidance) = weak_oracle_guidance(entry)
+                    && let Some(guidance) = weak_oracle_guidance(entry, None)
                 {
                     return (RefusalKind::RouteNotReady, format!("{label}: {guidance}"));
                 }
@@ -869,7 +869,10 @@ const NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP: &str = "A related test alr
 /// `check`'s boundary-observed weak-oracle wording (the one domain constant)
 /// followed by the existing related test, when the seam is in that case
 /// (#10683). Shared by the repair refusal and `agent stub`.
-pub(crate) fn weak_oracle_guidance(entry: &crate::analysis::ClassifiedSeam) -> Option<String> {
+pub(crate) fn weak_oracle_guidance(
+    entry: &crate::analysis::ClassifiedSeam,
+    changed: Option<&crate::analysis_outcome::ChangedLineIndex>,
+) -> Option<String> {
     let test = crate::analysis::repair_route::boundary_weak_oracle_related_test_for_routing(entry)?;
     // #15071: when the discriminate stage is weak because the owner's value
     // is replaced, aliased or reduced before the comparison, the generic
@@ -881,7 +884,7 @@ pub(crate) fn weak_oracle_guidance(entry: &crate::analysis::ClassifiedSeam) -> O
         .is_some()
     {
         if let Some((param, value)) =
-            crate::analysis::repair_route::named_constant_limit_weak_oracle_input(entry)
+            crate::analysis::repair_route::named_constant_limit_weak_oracle_input(entry, changed)
         {
             return Some(format!(
                 "{NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP} For this change, ripr expects an input such as `{param} = {value}` to separate the two versions. Related test: {}:{} {}",
@@ -2418,7 +2421,7 @@ pub(crate) fn no_test_route_refusal(
         ),
     };
     if entry.seam.kind() == crate::analysis::seams::SeamKind::PredicateBoundary
-        && weak_oracle_guidance(entry).is_none()
+        && weak_oracle_guidance(entry, None).is_none()
         && source.is_some_and(|text| {
             matches!(
                 rust_test_stub_for_selected_classified_seam(root, entry, text, None),
