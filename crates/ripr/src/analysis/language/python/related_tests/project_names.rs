@@ -538,6 +538,6 @@ pub(super) fn project_name_binds_rival_definition(
         owner
             .rival_definition_modules
             .iter()
-            .any(|rival| *rival == flat || *rival == src)
+            .any(|rival| rival == flat || rival == src)
     })
 }

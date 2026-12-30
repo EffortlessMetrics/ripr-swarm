@@ -6,6 +6,10 @@
 
 #![cfg(feature = "lang-python")]
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,7 +27,7 @@ impl Drop for Fixture {
 impl Fixture {
     fn create() -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let top = std::env::temp_dir().join(format!(
+        let top = fixture_temp_dir().join(format!(
             "ripr-py-nested-hint-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)

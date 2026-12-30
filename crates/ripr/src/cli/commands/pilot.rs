@@ -813,7 +813,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     // exist: a stray file outside `src/` is discovered but not analyzed.
     let rust_not_analyzed = output::pilot::RustNotAnalyzed::from_inventory(
         &input.root,
-        rust_enabled,
+        &config,
         analyzed_production_files.len(),
         classified.len(),
         rust_files.len(),
@@ -1464,18 +1464,12 @@ fn withhold_check_routes_without_work_tree(
     routes: output::pilot::PilotLanguageRoutes,
     root: &std::path::Path,
 ) -> output::pilot::PilotLanguageRoutes {
-    use output::doctor::WorkTreeProbe;
-    use output::pilot::CheckBlocker;
     if !routes.routes.iter().any(|route| route.command.is_some()) {
         return routes;
     }
-    match output::doctor::work_tree_probe(root) {
-        Some(WorkTreeProbe::Outside) => routes.with_check_blocker(root, CheckBlocker::NotWorkTree),
-        Some(WorkTreeProbe::Bare) => routes.with_check_blocker(root, CheckBlocker::BareRepository),
-        Some(WorkTreeProbe::GitMissing) => {
-            routes.with_check_blocker(root, CheckBlocker::GitMissing)
-        }
-        _ => routes,
+    match output::pilot::CheckBlocker::probe(root) {
+        Some(blocker) => routes.with_check_blocker(root, blocker),
+        None => routes,
     }
 }
 

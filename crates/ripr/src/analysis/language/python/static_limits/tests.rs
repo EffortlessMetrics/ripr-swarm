@@ -46,7 +46,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
-        rival_definition_modules: Vec::new(),
+        rival_definition_modules: Default::default(),
         used_otherwise: false,
         used_beyond_raises: false,
         module_constants: Vec::new(),
