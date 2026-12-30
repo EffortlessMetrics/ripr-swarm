@@ -1100,13 +1100,6 @@ fn ready_next(snapshot: &super::workspace::Snapshot, item: &GapItem) -> Value {
 /// the item's gap, not by preparing again (which only opens a new attempt).
 const SUPERSEDED_RECOVERY: &str = "if you refreshed after editing tests, read the item with ripr_get_gap on its canonical_id (data.next.close_out when present) to see whether the edit moved the gap; prepare a fresh transaction only to start another repair";
 
-/// True when `token` can be pasted into a shell command unquoted.
-fn shell_safe_token(token: &str) -> bool {
-    !token
-        .chars()
-        .any(|c| c.is_whitespace() || "'\"`$\\;&|<>()*?[]{}!#~".contains(c))
-}
-
 /// The one machine-readable next step for a refused `ripr_prepare_repair`,
 /// derived from the same typed reason the shared gate produced. It adds no
 /// verdict: a terminal refusal never becomes a route the gate refused.
@@ -1116,6 +1109,7 @@ fn refusal_next(
     canonical_id: &str,
     stub_route: Option<&(String, usize, &'static str)>,
     stub_seam_id: Option<&str>,
+    stub_route_was: Option<&str>,
     terminal_static_limit: Option<&Value>,
 ) -> Value {
     let gap_route = json!({
@@ -1198,15 +1192,13 @@ fn refusal_next(
     // that would need shell quoting names no command rather than a wrong one.
     // An unquotable seam id names no command either, never the `--at` form
     // that the id replaced because it refuses as ambiguous.
-    let command = match (stub_route, stub_seam_id) {
-        (Some(_), Some(id)) => {
-            shell_safe_token(id).then(|| format!("ripr agent stub --seam-id {id}"))
-        }
-        (Some((file, line, family)), None) => shell_safe_token(file)
-            .then(|| format!("ripr agent stub --at {file}:{line} --kind {family}")),
-        (None, _) => None,
-    };
-    if matches!(reason, "seam_not_found" | "seam_ambiguous")
+    let command = crate::app::FindingNavigation::legacy().agent_stub_refusal_command(
+        stub_route,
+        stub_seam_id,
+        stub_route_was,
+    );
+    if (matches!(reason, "seam_not_found" | "seam_ambiguous")
+        || reason == super::repair_admission::SEAM_GATE_REFUSED && stub_route_was.is_some())
         && let Some(command) = command
     {
         next["stub_route"] = json!({
@@ -1952,6 +1944,7 @@ impl WorkspaceSession {
                     item.address(),
                     item.stub_route.as_ref(),
                     item.stub_seam_id.as_deref(),
+                    item.stub_route_was.as_deref(),
                     item.terminal_static_limit().as_ref(),
                 )
             };
