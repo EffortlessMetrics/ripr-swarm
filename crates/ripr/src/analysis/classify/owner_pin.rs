@@ -3439,6 +3439,33 @@ impl OwnerPinSyntax {
         })
     }
 
+    /// Builds the per-file readings that [`Self::function_may_withhold_repo_grip`]
+    /// needs for `tests`, one per file not read yet, through [`map_scans`]. The
+    /// memo builds outside its lock and holds what the first asker would have
+    /// computed, so no answer changes (#8629). A single file, or a pool of one
+    /// worker, is left to the first asker, whose thread may hold its parse.
+    pub(in crate::analysis) fn prime_file_admissions<'a>(
+        &self,
+        tests: impl Iterator<Item = &'a TestSummary>,
+        index: &RustIndex,
+    ) {
+        let mut seen = BTreeSet::new();
+        let unread: Vec<&TestSummary> = tests
+            .filter(|test| {
+                index.proptest_source(test).is_none()
+                    && index.doctest_source(test).is_none()
+                    && !self.by_file.borrow().contains_key(&test.file)
+                    && seen.insert(test.file.as_path())
+            })
+            .collect();
+        if unread.len() < 2 || rayon::current_num_threads() < 2 {
+            return;
+        }
+        map_scans(&unread, |test| {
+            self.function_may_withhold_repo_grip(test, index)
+        });
+    }
+
     /// Whether the per-file reading refuses `test` as a whole for a reason
     /// the repo grip withholds ([`AssertionRefusal::withholds_repo_grip`]).
     /// A cheap pre-check for the repo-seam reading (#19208, #19756): it
