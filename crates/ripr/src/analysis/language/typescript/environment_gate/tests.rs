@@ -40,3 +40,33 @@ fn environment_reads_are_recognized_by_identifier_root() {
         assert!(!reads_environment(condition), "{condition}");
     }
 }
+
+/// Whether an `if` without an `else` leaves is no at once. Each level used to
+/// ask by walking the rest of the nest.
+#[test]
+fn nested_ifs_without_an_else_are_not_walked_again_per_level() {
+    let depth = 200;
+    let read = |innermost: &str| {
+        let source = format!(
+            "{}{innermost}{}",
+            "if (a > 1) { ".repeat(depth),
+            " }".repeat(depth)
+        );
+        let allocator = oxc_allocator::Allocator::default();
+        let parsed =
+            oxc_parser::Parser::new(&allocator, &source, oxc_span::SourceType::ts()).parse();
+        assert_eq!(parsed.program.body.len(), 1, "the source parses");
+        super::super::oracle::COMPLETION_READS.with(|reads| reads.set(0));
+        let exits = parsed
+            .program
+            .body
+            .iter()
+            .any(|stmt| super::environment_exit(stmt, &source).is_some());
+        let reads = super::super::oracle::COMPLETION_READS.with(std::cell::Cell::get);
+        (exits, reads)
+    };
+    // Per level: the block, the one statement in it, and that statement again
+    // on its own.
+    assert_eq!(read("return;"), (false, 3 * depth));
+    assert_eq!(read("if (process.env.CI) return;"), (true, 0));
+}
