@@ -235,7 +235,7 @@ fn rebinds_guarded_name(text: &str) -> bool {
             let rest = rest.trim_start();
             return GUARDED.iter().any(|name| {
                 rest.strip_prefix(name).is_some_and(|after| {
-                    !after.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+                    !after.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
                 })
             });
         }
@@ -251,7 +251,7 @@ fn rebinds_guarded_name(text: &str) -> bool {
                 let before_ok = line[..at]
                     .chars()
                     .next_back()
-                    .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+                    .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
                 let after = line[at + name.len()..].trim_start();
                 before_ok
                     && (after.starts_with(':')
@@ -340,7 +340,7 @@ impl<'m> Scope<'m> {
         let mut hidden = PythonHiddenCode::new(text);
         let mentioned = text.match_indices(name).any(|(at, _)| {
             let end = at + name.len();
-            let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+            let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
             if text[..at].chars().next_back().is_some_and(is_word)
                 || text[end..].chars().next().is_some_and(is_word)
                 || hidden.hides(at)
@@ -372,7 +372,7 @@ impl<'m> Scope<'m> {
     fn reaches_class_without_name(&self) -> bool {
         let text = self.text;
         let mut hidden = PythonHiddenCode::new(text);
-        let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
         let mut spots: Vec<usize> = Vec::new();
         for (at, _) in text.match_indices("__class__") {
             spots.push(at);
