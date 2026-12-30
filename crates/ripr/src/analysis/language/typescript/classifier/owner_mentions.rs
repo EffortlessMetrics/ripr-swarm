@@ -148,7 +148,12 @@ fn without_skipped_tests(source: &str) -> Cow<'_, str> {
 /// not judge. Not such a check: an import, a mention inside one of `reads`,
 /// and a value the test holds (`const r = f(1)`, `const run = () => f(1)`)
 /// when every use of the name that holds it is inside one of `reads`.
-pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read<'_>]) -> bool {
+pub(super) fn owner_call_left_unread(
+    source: &str,
+    owner_name: &str,
+    names: &[&str],
+    reads: &[Read<'_>],
+) -> bool {
     let source = &*without_skipped_tests(source);
     let code = code_with_ascii_spaces(source);
     if code.len() != source.len() {
@@ -159,12 +164,15 @@ pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read
     // One file repeats the owner's name once for each of its assertions.
     distinct(names).into_iter().any(|name| {
         identifier_offsets(&code, name).into_iter().any(|at| {
+            let end = at.saturating_add(name.len());
             !imports
                 .iter()
                 .any(|(start, end)| (*start..*end).contains(&at))
                 && !within_a_span(&read, at)
-                && match held(&code, at, at + name.len()) {
-                    Held::Nowhere => true,
+                && match held(&code, at, end) {
+                    Held::Nowhere => {
+                        !(is_dropped_statement_call(&code, at, end) && name != owner_name)
+                    }
                     Held::Dropped => false,
                     Held::By {
                         names,
@@ -253,7 +261,7 @@ pub(super) fn another_test_may_run_owner(
                 }
                 Some((_, reads)) => {
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    owner_call_left_unread(text, &names, reads)
+                    owner_call_left_unread(text, &owner.name, &names, reads)
                 }
             },
         }
@@ -528,7 +536,8 @@ pub(crate) fn has_dropped_calls_to_names(body: &str, names: &[&str]) -> bool {
     names.iter().any(|name| {
         identifier_offsets(&code, name).into_iter().any(|at| {
             let end = at.saturating_add(name.len());
-            matches!(held(&code, at, end), Held::Dropped)
+            is_dropped_statement_call(&code, at, end)
+                || matches!(held(&code, at, end), Held::Dropped)
         })
     })
 }
@@ -789,9 +798,6 @@ fn held(code: &str, start: usize, end: usize) -> Held {
     }
     if before.ends_with("return") {
         return held_by_function(code, before);
-    }
-    if call_starts_expression_statement(before) {
-        return Held::Dropped;
     }
     if !(before.ends_with(['?', ':']) || before.ends_with("=>")) {
         return Held::Nowhere;
@@ -1106,6 +1112,18 @@ fn used_outside(
 fn call_starts_expression_statement(before: &str) -> bool {
     let before = before.trim_end();
     before.is_empty() || before.ends_with(['{', ';', '}'])
+}
+
+/// Bare `g(5);` or `await g(5);` in a block (#21353), without changing
+/// [`held`] for hook/setup paths that [`owner_call_left_unread`] still reads.
+fn is_dropped_statement_call(code: &str, start: usize, end: usize) -> bool {
+    let (Some(before), Some(after)) = (code.get(..start), code.get(end..)) else {
+        return false;
+    };
+    let mut before = before.trim_end();
+    before = before.strip_suffix("await").unwrap_or(before).trim_end();
+    let after = after.trim_start();
+    is_called(after) && ends_its_expression(after) && call_starts_expression_statement(before)
 }
 
 /// Whether the text after a name calls it: `(..)` or `<T>(..)`.
