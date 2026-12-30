@@ -290,11 +290,7 @@ fn honest_display_twin(imports: &str, body: &str, label: &str) -> Result<(), Str
         include_unchanged_tests: true,
         ..CheckInput::default()
     })?
-    .findings
-    .into_iter()
-    // A function the diff adds to `src/lib.rs` has a finding of its own.
-    .filter(|finding| finding.probe.location.file.ends_with("src/v2.rs"))
-    .collect::<Vec<_>>();
+    .findings;
     if findings.is_empty() {
         return Err(format!("{label}: no findings"));
     }
