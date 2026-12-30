@@ -6,15 +6,18 @@
 //! object that outlives a render, and no other code is given it.
 
 use oxc_ast::ast::{
-    Argument, AssignmentExpression, AssignmentTarget, BindingPattern, CallExpression, Declaration,
-    Expression, ForInStatement, ForOfStatement, ForStatementLeft, FormalParameter, Function,
-    ImportDeclaration, ImportDeclarationSpecifier, Program, SimpleAssignmentTarget, Statement,
+    Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BindingPattern,
+    CallExpression, Declaration, ExportDefaultDeclarationKind, Expression, ForInStatement,
+    ForOfStatement, ForStatementLeft, FormalParameter, Function, IdentifierName,
+    IdentifierReference, ImportDeclaration, ImportExpression, JSXElement, JSXElementName, Program,
+    ReturnStatement, SimpleAssignmentTarget, Statement, TSInterfaceDeclaration, TSType,
     TaggedTemplateExpression, UnaryExpression, UpdateExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
+use oxc_span::Span;
 use oxc_syntax::{operator::UnaryOperator, scope::ScopeFlags};
 
-use super::quiet::{MAKERS, from_project};
+use super::quiet::MAKERS;
 use super::value::unwrapped;
 
 /// Methods that change their receiver.
@@ -37,6 +40,10 @@ const WRITERS: &[&str] = &[
     "splice",
     "unshift",
 ];
+
+/// Objects of the page and the process, which hold none of these files until
+/// one is put there.
+const GLOBALS: &[&str] = &["document", "location", "process", "window"];
 
 /// Array and text methods that only read their receiver and arguments.
 const LOOKUPS: &[&str] = &[
@@ -74,20 +81,45 @@ const LOOKUPS: &[&str] = &[
 
 /// Libraries that leave the objects they are given as they are.
 const READERS: &[&str] = &[
-    "react",
-    "vitest",
     "@jest/globals",
+    "@tanstack/react-query",
     "@testing-library/react",
     "@testing-library/user-event",
+    "class-variance-authority",
+    "classnames",
+    "clsx",
+    "date-fns",
+    "i18next",
+    "lucide-react",
+    "next-i18next",
+    "react",
+    "react-dom",
+    "react-i18next",
+    "react-router",
+    "react-router-dom",
+    "swr",
+    "tailwind-merge",
+    "vitest",
 ];
 
 /// What one file does to objects that outlive a render.
 #[derive(Clone, Default)]
 pub(super) struct Sharing {
     /// It writes to an object it did not just make.
-    writes: bool,
-    /// Names it hands to code of another file.
-    given_away: Vec<String>,
+    pub(super) writes: bool,
+    /// Names it hands to code that no import names.
+    pub(super) given_away: Vec<String>,
+    /// The imports it uses.
+    pub(super) uses: Vec<Use>,
+}
+
+/// An import: loading its file runs code, and using it may hand it an object.
+#[derive(Clone)]
+pub(super) struct Use {
+    pub(super) from: String,
+    /// It is given nothing: at most the tag of elements that name no value, as
+    /// in `<Check className="icon" />`.
+    pub(super) given_nothing: bool,
 }
 
 impl Sharing {
@@ -116,65 +148,115 @@ impl Sharing {
             sharing: Self::default(),
         };
         seen.visit_program(program);
+        let mut imports = Imports::default();
+        imports.visit_program(program);
+        seen.sharing.writes |= imports.loads_more;
+        seen.sharing.uses = imports.uses(program);
         seen.sharing
     }
 }
 
-/// Whether the object `name` of file `index` still is what the file says when
-/// the judged test starts. File 0 is the test file; `taken` lists what it
-/// imports from the other files.
-pub(super) fn holds(
-    files: &[(&Program<'_>, &Sharing)],
-    taken: &[(usize, &ImportDeclaration<'_>)],
-    index: usize,
-    name: &str,
-) -> bool {
-    let Some((program, _)) = files.get(index) else {
-        return false;
-    };
-    let takes_component = |one: &ImportDeclarationSpecifier<'_>| match one {
-        ImportDeclarationSpecifier::ImportSpecifier(one) => {
-            one.import_kind.is_type() || !is_plain_value(program, &one.imported.name())
-        }
-        ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => true,
-        ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => false,
-    };
-    files.iter().enumerate().all(|(other, (reader, sharing))| {
-        !sharing.writes
-            && !sharing.given_away.iter().any(|given| {
-                (other == index && given == name)
-                    || (other != index && imports_as(reader, name, given))
-            })
-    }) && taken
-        .iter()
-        .filter(|(from, _)| *from == index)
-        .all(|(_, import)| import.specifiers.iter().flatten().all(takes_component))
+/// How the names of a file are used, to tell what its imports are given.
+#[derive(Default)]
+struct Imports {
+    /// Names used in any way but as a bare tag.
+    used: Vec<String>,
+    tags: Vec<String>,
+    /// `cloneElement(element, { rows })` gives a tag what it does not show.
+    clones: bool,
+    /// `require` or `import()` names more code.
+    loads_more: bool,
 }
 
-/// Whether `reader` imports something called `name` as `local`.
-fn imports_as(reader: &Program<'_>, name: &str, local: &str) -> bool {
-    project_imports(reader).any(|(_, import)| {
-        import.specifiers.iter().flatten().any(|one| {
-            one.local().name == local
-                && match one {
-                    ImportDeclarationSpecifier::ImportSpecifier(one) => one.imported.name() == name,
-                    _ => true,
+impl Imports {
+    fn uses(&self, program: &Program<'_>) -> Vec<Use> {
+        let has = |names: &[String], name: &str| names.iter().any(|one| one == name);
+        let mut uses = Vec::new();
+        for statement in &program.body {
+            let (from, used, tag) = match statement {
+                Statement::ImportDeclaration(import) if !import.import_kind.is_type() => {
+                    let locals = || {
+                        let specifiers = import.specifiers.iter().flatten();
+                        specifiers.map(|one| one.local().name.as_str())
+                    };
+                    (
+                        &import.source,
+                        import.specifiers.is_none() || locals().any(|one| has(&self.used, one)),
+                        locals().any(|one| has(&self.tags, one)),
+                    )
                 }
-        })
-    })
+                Statement::ExportNamedDeclaration(export) => match &export.source {
+                    Some(source) if !export.export_kind.is_type() => (source, true, false),
+                    _ => continue,
+                },
+                Statement::ExportAllDeclaration(export) => (&export.source, true, false),
+                _ => continue,
+            };
+            let from = from.value.as_str();
+            let style = [".css", ".scss", ".sass", ".less"];
+            if !from_library(from) && !style.iter().any(|end| from.ends_with(end)) {
+                uses.push(Use {
+                    from: from.to_string(),
+                    given_nothing: !used && !(tag && self.clones),
+                });
+            }
+        }
+        uses
+    }
 }
 
-/// The imports of values from other files of the project, by path.
-pub(super) fn project_imports<'p, 'a>(
-    program: &'p Program<'a>,
-) -> impl Iterator<Item = (&'p str, &'p ImportDeclaration<'a>)> {
-    program.body.iter().filter_map(|statement| {
-        let Statement::ImportDeclaration(import) = statement else {
-            return None;
+impl<'a> Visit<'a> for Imports {
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        self.loads_more |= it.name == "require";
+        self.used.push(it.name.to_string());
+    }
+
+    fn visit_jsx_element(&mut self, it: &JSXElement<'a>) {
+        let root = match &it.opening_element.name {
+            JSXElementName::IdentifierReference(id) => Some(id.name.as_str()),
+            JSXElementName::MemberExpression(member) => {
+                member.get_identifier().map(|id| id.name.as_str())
+            }
+            _ => None,
         };
-        let from = import.source.value.as_str();
-        (from_project(from) && !import.import_kind.is_type()).then_some((from, &**import))
-    })
+        let mut given = Given::default();
+        for one in &it.opening_element.attributes {
+            given.visit_jsx_attribute_item(one);
+        }
+        given.visit_jsx_children(&it.children);
+        match root {
+            Some(root) if given.names.is_empty() => self.tags.push(root.to_string()),
+            _ => walk::walk_jsx_element(self, it),
+        }
+    }
+
+    fn visit_identifier_name(&mut self, it: &IdentifierName<'a>) {
+        self.clones |= it.name == "cloneElement";
+    }
+
+    fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
+        self.loads_more = true;
+    }
+
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+
+    fn visit_ts_interface_declaration(&mut self, _: &TSInterfaceDeclaration<'a>) {}
+}
+
+/// Whether an import path names a library and no file of the project.
+fn from_library(from: &str) -> bool {
+    READERS.contains(&from)
+        || [
+            "@testing-library/",
+            "next/",
+            "next-i18next/",
+            "node:",
+            "react-dom/",
+            "react-icons/",
+            "react/",
+        ]
+        .iter()
+        .any(|library| from.starts_with(library))
 }
 
 /// Whether the file exports `name`, or a value that may hold it.
@@ -187,37 +269,9 @@ pub(super) fn exports(program: &Program<'_>, name: &str) -> bool {
         }
         Statement::ExportDefaultDeclaration(export) => !matches!(
             &export.declaration,
-            oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(_)
+            ExportDefaultDeclarationKind::FunctionDeclaration(_)
         ),
         _ => false,
-    })
-}
-
-/// Whether `component` exports `name` as something other than a component.
-fn is_plain_value(component: &Program<'_>, name: &str) -> bool {
-    if !name.starts_with(|first: char| first.is_ascii_uppercase()) {
-        return true;
-    }
-    component.body.iter().any(|statement| {
-        let declared = match statement {
-            Statement::VariableDeclaration(declared) => declared,
-            Statement::ExportNamedDeclaration(export) => match &export.declaration {
-                Some(Declaration::VariableDeclaration(declared)) => declared,
-                _ => return false,
-            },
-            _ => return false,
-        };
-        declared.declarations.iter().any(|one| {
-            binds(&one.id, name)
-                && !matches!(
-                    one.init.as_ref().map(unwrapped),
-                    Some(
-                        Expression::ArrowFunctionExpression(_)
-                            | Expression::FunctionExpression(_)
-                            | Expression::CallExpression(_)
-                    )
-                )
-        })
     })
 }
 
@@ -236,6 +290,19 @@ struct Names {
     functions: Vec<String>,
     of_module: Vec<String>,
     others: Vec<String>,
+    imported: Vec<String>,
+    /// Where the accumulators in `made` are bound.
+    accumulators: Vec<Span>,
+}
+
+impl Names {
+    /// Whether the name always holds a value the file just made.
+    fn is_made(&self, name: &str) -> bool {
+        self.made.iter().any(|one| one == name)
+            && ![&self.others, &self.of_module, &self.imported]
+                .iter()
+                .any(|names| names.iter().any(|one| one == name))
+    }
 }
 
 impl<'a> Visit<'a> for Names {
@@ -270,6 +337,20 @@ impl<'a> Visit<'a> for Names {
         walk::walk_variable_declarator(self, it);
     }
 
+    /// `let rows = []; rows = ROWS;`: the name holds another object now.
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = it {
+            self.others.push(id.name.to_string());
+        }
+        walk::walk_simple_assignment_target(self, it);
+    }
+
+    fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
+        let specifiers = it.specifiers.iter().flatten();
+        self.imported
+            .extend(specifiers.map(|one| one.local().name.to_string()));
+    }
+
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
         if let Some(id) = &it.id {
             self.functions.push(id.name.to_string());
@@ -277,10 +358,86 @@ impl<'a> Visit<'a> for Names {
         walk::walk_function(self, it, flags);
     }
 
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if let Some((at, name)) = accumulator(it) {
+            self.accumulators.push(at);
+            self.made.push(name);
+        }
+        walk::walk_call_expression(self, it);
+    }
+
     fn visit_formal_parameter(&mut self, it: &FormalParameter<'a>) {
-        bound(&it.pattern, &mut self.others);
+        if !self.accumulators.contains(&it.span) {
+            bound(&it.pattern, &mut self.others);
+        }
         walk::walk_formal_parameter(self, it);
     }
+}
+
+/// The `out` of `rows.reduce((out, row) => { ..; return out; }, {})`: always
+/// the object the call makes, or one the callback just made.
+fn accumulator(call: &CallExpression<'_>) -> Option<(Span, String)> {
+    let Expression::StaticMemberExpression(member) = unwrapped(&call.callee) else {
+        return None;
+    };
+    let [callback, start] = call.arguments.as_slice() else {
+        return None;
+    };
+    if member.property.name != "reduce" || !is_literal(start.as_expression()?) {
+        return None;
+    }
+    let (params, body) = match unwrapped(callback.as_expression()?) {
+        Expression::ArrowFunctionExpression(arrow) => (&arrow.params, &arrow.body),
+        Expression::FunctionExpression(function) => (&function.params, function.body.as_ref()?),
+        _ => return None,
+    };
+    let first = params.items.first()?;
+    let BindingPattern::BindingIdentifier(id) = &first.pattern else {
+        return None;
+    };
+    let mut returned = Returned {
+        name: id.name.as_str(),
+        only_it: true,
+    };
+    match body.statements.as_slice() {
+        [Statement::ExpressionStatement(one)] => returned.check(&one.expression),
+        statements => {
+            for statement in statements {
+                returned.visit_statement(statement);
+            }
+        }
+    }
+    returned.only_it.then(|| (first.span, id.name.to_string()))
+}
+
+fn is_literal(value: &Expression<'_>) -> bool {
+    matches!(
+        unwrapped(value),
+        Expression::ArrayExpression(_) | Expression::ObjectExpression(_)
+    )
+}
+
+/// Whether a function returns only its value `name` or a literal.
+struct Returned<'n> {
+    name: &'n str,
+    only_it: bool,
+}
+
+impl Returned<'_> {
+    fn check(&mut self, value: &Expression<'_>) {
+        let it = matches!(unwrapped(value), Expression::Identifier(id) if id.name == self.name);
+        self.only_it &= it || is_literal(value);
+    }
+}
+
+impl<'a> Visit<'a> for Returned<'_> {
+    fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
+        if let Some(value) = &it.argument {
+            self.check(value);
+        }
+    }
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
 }
 
 pub(super) fn bound(pattern: &BindingPattern<'_>, names: &mut Vec<String>) {
@@ -319,20 +476,16 @@ impl Writes<'_, '_> {
         let fresh = match unwrapped(object) {
             Expression::Identifier(name) => {
                 let name = name.name.as_str();
-                // The page and the window hold no object of these files, and a
-                // component's `displayName` is no such object.
-                matches!(name, "document" | "window" | "location")
+                // A component's `displayName` is no object of these files.
+                GLOBALS.contains(&name)
                     || (self.names.functions.iter().any(|one| one == name)
                         && !self.names.others.iter().any(|other| other == name))
-                    || (!self.in_test_file
-                        && self.names.made.iter().any(|made| made == name)
-                        && !self.names.others.iter().any(|other| other == name)
-                        && !self.names.of_module.iter().any(|other| other == name))
+                    || (!self.in_test_file && self.names.is_made(name))
             }
             Expression::ArrayExpression(_) | Expression::ObjectExpression(_) => true,
             Expression::StaticMemberExpression(member) => {
                 matches!(&member.object, Expression::Identifier(name)
-                    if matches!(name.name.as_str(), "document" | "window"))
+                    if GLOBALS.contains(&name.name.as_str()))
             }
             // `rows.slice().sort()`: the copy is new.
             Expression::CallExpression(call) => {
@@ -381,9 +534,9 @@ impl Writes<'_, '_> {
         {
             return false;
         }
-        let from = name.and_then(|name| self.imported_from(name));
-        if let Some(from) = from {
-            return READERS.contains(&from);
+        // What an import does with it is seen in its own file.
+        if name.is_some_and(|name| self.names.imported.iter().any(|one| one == name)) {
+            return true;
         }
         if members.first().is_some_and(|last| LOOKUPS.contains(last)) {
             return true;
@@ -412,20 +565,6 @@ impl Writes<'_, '_> {
         }
     }
 
-    fn imported_from(&self, name: &str) -> Option<&str> {
-        self.program.body.iter().find_map(|statement| {
-            let Statement::ImportDeclaration(import) = statement else {
-                return None;
-            };
-            import
-                .specifiers
-                .iter()
-                .flatten()
-                .any(|one| one.local().name == name)
-                .then_some(import.source.value.as_str())
-        })
-    }
-
     fn give(&mut self, arguments: &[Argument<'_>]) {
         let mut given = Given::default();
         for argument in arguments {
@@ -445,6 +584,14 @@ impl Writes<'_, '_> {
 impl<'a> Visit<'a> for Writes<'_, '_> {
     fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
         self.write_to(&it.left);
+        // `window.rows = rows` lets any code reach it.
+        if it.left.as_simple_assignment_target().is_some_and(|left| {
+            !matches!(left, SimpleAssignmentTarget::AssignmentTargetIdentifier(_))
+        }) {
+            let mut given = Given::default();
+            given.visit_expression(&it.right);
+            self.sharing.given_away.extend(given.names);
+        }
         walk::walk_assignment_expression(self, it);
     }
 
@@ -531,7 +678,7 @@ struct Given {
 }
 
 impl<'a> Visit<'a> for Given {
-    fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         self.names.push(it.name.to_string());
     }
 }

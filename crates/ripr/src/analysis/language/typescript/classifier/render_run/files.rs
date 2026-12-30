@@ -222,6 +222,13 @@ impl<'a> Machine<'a> {
         })
     }
 
+    /// Whether file `index` imports a mock or a project file as `from`. The file
+    /// is one of the run's from here on.
+    pub(super) fn is_seen(&mut self, index: usize, from: &str) -> Run<bool> {
+        Ok(self.mock_of(index, from)?.is_some()
+            || matches!(self.target(index, from)?, Target::Module(_)))
+    }
+
     fn target(&mut self, index: usize, from: &str) -> Run<Target> {
         let Some(importer) = self.modules.get(index).map(|module| module.file.clone()) else {
             return unknown("module");

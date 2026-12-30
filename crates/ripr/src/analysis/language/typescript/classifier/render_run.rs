@@ -756,9 +756,9 @@ impl<'a> Machine<'a> {
             if let Some(module) = self.modules.get_mut(index) {
                 module.pending.pop();
             }
-            self.outlives_tests(&value, index, name);
             self.bind(&declarator.id, value, scope)?;
             if let Some(value) = scope.read(name) {
+                self.outlives_tests(&value, index, name);
                 return Ok(Some(value));
             }
         }
@@ -778,39 +778,34 @@ impl<'a> Machine<'a> {
         if self.shared.is_empty() {
             return Ok(());
         }
-        let Some(test) = self.modules.first().map(|module| module.program) else {
-            return unknown("test file");
-        };
+        let changed = unknown("object that other code may change");
         let shared = std::mem::take(&mut self.shared);
-        // A helper of the test file can change what a file exports.
+        // Another file may import it, also one that is given nothing.
         let exported = shared.iter().any(|(index, name)| {
-            *index > 0
-                && self
-                    .modules
-                    .get(*index)
-                    .is_some_and(|module| shared::exports(module.program, name))
+            self.modules
+                .get(*index)
+                .is_some_and(|module| shared::exports(module.program, name))
         });
-        let mut taken = Vec::new();
-        if exported {
-            for (from, import) in shared::project_imports(test) {
-                if let Some(index) = self.file_behind(0, from)? {
-                    taken.push((index, import));
+        let mut reader = 0;
+        while let Some(module) = self.modules.get(reader) {
+            let sharing = module.sharing.clone();
+            if sharing.writes
+                || shared.iter().any(|(index, name)| {
+                    *index == reader && sharing.given_away.iter().any(|given| given == name)
+                })
+            {
+                return changed;
+            }
+            // Each file that may be handed or import the object is read in turn.
+            for one in &sharing.uses {
+                let is_file = !one.given_nothing || exported;
+                if is_file && !self.is_seen(reader, &one.from)? && !one.given_nothing {
+                    return changed;
                 }
             }
+            reader += 1;
         }
-        let files: Vec<_> = self
-            .modules
-            .iter()
-            .map(|module| (module.program, &module.sharing))
-            .collect();
-        if shared
-            .iter()
-            .all(|(index, name)| shared::holds(&files, &taken, *index, name))
-        {
-            Ok(())
-        } else {
-            unknown("object that other code may change")
-        }
+        Ok(())
     }
 
     fn exported(&mut self, index: usize, name: &str) -> Run<Val<'a>> {

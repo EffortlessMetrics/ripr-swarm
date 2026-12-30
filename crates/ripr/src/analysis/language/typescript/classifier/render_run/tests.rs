@@ -331,19 +331,16 @@ fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
     let unknown = Err("object that other code may change");
     for before in [
         "",
-        "import { row } from './rows';\n",
         "const patch = () => { let n = 1; n += 1; };\n",
         "const row = { n: 1 };\nit('a', () => { render(<C {...row} />); });\n",
     ] {
         assert_eq!(run(own, HEAD, before), Ok(true), "{before}");
     }
-    // The file shares `S`, and the test file or a helper takes it.
+    // The file shares `S`, and the test file takes it.
     assert_eq!(run(&shared, HEAD, ""), Ok(true));
-    assert_eq!(run(&shared, &head, ""), unknown);
-    assert!(
-        run(&shared, HEAD, "import { patch } from './patch';\n").is_err(),
-        "helper"
-    );
+    assert_eq!(run(&shared, &head, ""), Ok(true));
+    let write = "it('a', () => { S.n = 50; });\n";
+    assert_eq!(run(&shared, &head, write), unknown);
     let star = HEAD.replace("{ C }", "* as file");
     assert_eq!(
         run(&shared, &star, "const C = file.C;\n"),
@@ -357,7 +354,13 @@ fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
         "delete S.n;",
         "Object.assign(S, { n: 50 });",
         "const same = S; same.n = 50;",
+        "window.s = S; window.s.n = 50;",
+        "[S].reduce((out, one) => { out.n = 50; return one; }, {});",
         "for (const one of [S]) one.n = 50;",
+        "let one = {}; one = S; one.n = 50;",
+        "let one = {}; if (S) one = S; one.n = 50;",
+        "let one = {}; for (one of [S]) one.n = 50;",
+        "try { throw S; } catch (one) { one.n = 50; }",
         "for (S.n of [50]) {}",
         "for ([S.n] of [[50]]) {}",
         "for ({ n: S.n } of [{ n: 50 }]) {}",
@@ -372,9 +375,36 @@ fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
         let component = format!("{own}\nexport function Other() {{ {write} return null; }}");
         assert_eq!(run(&component, HEAD, ""), unknown, "{write}");
     }
-    let given =
-        format!("import {{ patch }} from './patch';\n{own}\nexport const D = () => patch(S);");
-    assert_eq!(run(&given, HEAD, ""), unknown);
+    // Each file that it can reach is read, whatever name it goes by there.
+    let quiet = "export const Kid = ({ o }) => <i>{o.n}</i>;\nexport const useKid = (o) => o.n;";
+    let writes = "export const Kid = ({ o }) => { o.n = 50; return null; };\nexport const useKid = (o) => { o.n = 50; };";
+    let next = "import { put } from './put';\nexport const Kid = put;\nexport const useKid = put;";
+    for use_it in [
+        "const D = () => <Kid o={S} />;",
+        "const D = ({ o = S }) => <Kid {...o} />;",
+        "const D = () => { const o = S; useKid(o); return null; };",
+        "const Same = Kid; const D = () => <Same o={S} />;",
+        "import { cloneElement } from 'react'; const D = () => cloneElement(<Kid />, { o: S });",
+    ] {
+        let component = format!("import {{ Kid, useKid }} from './kid';\n{own}\n{use_it}");
+        let file = format!("{HEAD}{test}");
+        let run = |kid: &str| {
+            let files = [
+                ("src/C.tsx", component.as_str()),
+                ("src/C.test.tsx", file.as_str()),
+                ("src/kid.tsx", kid),
+                ("src/put.ts", "export const put = (o) => { o.n = 50; };"),
+            ];
+            let links = [
+                ("src/C.tsx", "./kid", "src/kid.tsx"),
+                ("src/kid.tsx", "./put", "src/put.ts"),
+            ];
+            run_project(&files, &[], &links, 4)
+        };
+        assert_eq!(run(quiet), Ok(true), "{use_it}");
+        assert_eq!(run(writes), unknown, "{use_it}");
+        assert_eq!(run(next), unknown, "{use_it}");
+    }
     // Writes to values made on the spot change nothing else.
     for write in [
         "const out = []; out.push(1);",
@@ -382,6 +412,8 @@ fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
         "[3, 1].sort();",
         "const less = (n) => n - S.n; [3, 1].map((n) => less(n) + S.n).join(', '); less(S);",
         "document.title = 'x';",
+        "process.env.MODE = 'x';",
+        "[1].reduce((out, n) => { out[n] = n; return out; }, {});",
     ] {
         let component = format!("{own}\nexport function Other() {{ {write} return null; }}");
         assert_eq!(run(&component, HEAD, ""), Ok(true), "{write}");
