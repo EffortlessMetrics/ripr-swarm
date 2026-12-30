@@ -1672,8 +1672,8 @@ holds:
 Two shapes keep the gap because ripr follows them already:
 
 - the changed line only appends to a field (`self.log.push(x);`, `insert`,
-  `extend` and the like). The collection readings decide those, and a pre-seeded
-  or unread collection is a real gap;
+  `extend` and the like) or assigns one (`self.balance += amount;`). The field
+  readings decide those, and a pre-seeded or restated field is a real gap;
 - the changed line is the last statement of the owner and a call whose reach
   into the object is known: `&mut self.low` arguments, or a callee whose body
   reads and writes fields only. The test must then read one of those fields.

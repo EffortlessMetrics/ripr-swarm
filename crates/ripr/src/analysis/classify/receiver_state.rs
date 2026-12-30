@@ -17,7 +17,7 @@
 //! changed match arm, which a test of a sibling arm does not run (#5432).
 //!
 //! Two shapes ripr does follow, so their gap stands: a change that only
-//! appends to a field of the object, and a last statement whose callee names
+//! appends to a field of the object or assigns one, and a last statement whose callee names
 //! other fields than the ones the test reads.
 
 use super::gap_admission::{has_count_or_status_projection, is_ignored, names, withhold_gap};
@@ -65,7 +65,7 @@ pub(in crate::analysis) fn withhold_receiver_state_gap(
     };
     let changed = owner_body[at..].lines().next().unwrap_or_default().trim();
     // The probe keeps its own text; a multi-line call starts on its first line.
-    if appends_to_a_field(changed) || appends_to_a_field(finding.probe.expression.trim()) {
+    if writes_one_field(changed) || writes_one_field(finding.probe.expression.trim()) {
         return false;
     }
     let after =
@@ -131,13 +131,20 @@ fn changes_only_its_receiver(owner_body: &str) -> bool {
             .is_some_and(|(result, _)| !result.contains("->"))
 }
 
-/// Whether the changed line is `self.field.push(..);` or another append. The
-/// collection readings of RIPR-SPEC-0228 already follow those to the test, so a
-/// gap they leave standing is a gap.
-fn appends_to_a_field(changed: &str) -> bool {
+/// Whether the changed line only appends to a field (`self.log.push(..);`) or
+/// assigns one (`self.total += ..;`). The field readings already follow those
+/// to the test, so a gap they leave standing is a gap.
+fn writes_one_field(changed: &str) -> bool {
     let Some(rest) = changed.strip_prefix("self.") else {
         return false;
     };
+    let value = rest.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+    let assigned = value
+        .trim_start()
+        .trim_start_matches(['+', '-', '*', '/', '%', '&', '|', '^', '<', '>']);
+    if assigned.starts_with('=') && !assigned.starts_with("==") {
+        return true;
+    }
     let Some((place, _)) = rest.split_once('(') else {
         return false;
     };
