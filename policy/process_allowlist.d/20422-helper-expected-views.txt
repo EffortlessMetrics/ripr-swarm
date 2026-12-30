@@ -1,0 +1,2 @@
+crates/ripr/tests/helper_expected_view_20422.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --diff --format json`) against an isolated temp package to prove a helper-built expected value is not credited through a collection view. No shell, network, or user-repository mutation.
+crates/ripr/tests/helper_expected_view_20422.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.
