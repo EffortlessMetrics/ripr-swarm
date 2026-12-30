@@ -922,17 +922,18 @@ fn classify_stub_choices(
 }
 
 /// One finding's route through the same batched completion `ripr check`
-/// uses; `stub_route_seam_choice` is the production caller.
+/// uses; `stub_route_mcp_projection` is the production caller.
 fn stub_route_for_finding(
     root: &Path,
     config: &RiprConfig,
     finding: &Finding,
+    changed: Option<&ChangedLineIndex>,
     seam_index: &mut Option<analysis::FileSeamIndex>,
 ) -> Option<StubRoute> {
     let plan = PendingStubRoute {
         finding_id: finding.id.clone(),
         hidden: false,
-        decision: plan_stub_decision(root, config, finding, None, false, seam_index)?,
+        decision: plan_stub_decision(root, config, finding, changed, false, seam_index)?,
     };
     finish_stub_routes(root, config, vec![plan], |file, ids| {
         classify_stub_choices(root, config, file, ids)
@@ -1045,16 +1046,26 @@ pub(crate) enum StubRouteSeamChoice {
     Unrunnable,
 }
 
-/// The selector a finding's stub route must use, from the same route
-/// decision `ripr check` renders under the loaded configuration. Only an
-/// ambiguous `--at` line changes the location form: `SeamStub` names the
-/// validated seam, and every other outcome on an ambiguous line is
-/// unrunnable rather than a command that refuses.
-pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRouteSeamChoice {
-    let config = crate::config::load_for_root(root).unwrap_or_default();
-    let mut index = None;
-    match stub_route_for_finding(root, &config, finding, &mut index).map(|route| route.decision) {
-        Some(StubRouteDecision::SeamStub { seam_id, .. }) => StubRouteSeamChoice::SeamId(seam_id),
+fn stub_route_decision_was(decision: &StubRouteDecision) -> Option<String> {
+    match decision {
+        StubRouteDecision::Stub { was, .. } | StubRouteDecision::SeamStub { was, .. } => {
+            was.clone()
+        }
+        _ => None,
+    }
+}
+
+fn stub_route_seam_choice_from_decision(
+    root: &Path,
+    config: &RiprConfig,
+    finding: &Finding,
+    decision: Option<&StubRouteDecision>,
+    seam_index: &mut Option<analysis::FileSeamIndex>,
+) -> StubRouteSeamChoice {
+    match decision {
+        Some(StubRouteDecision::SeamStub { seam_id, .. }) => {
+            StubRouteSeamChoice::SeamId(seam_id.clone())
+        }
         Some(StubRouteDecision::Ambiguous { .. } | StubRouteDecision::Withheld { .. }) => {
             StubRouteSeamChoice::Unrunnable
         }
@@ -1071,11 +1082,11 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
                 matches!(
                     resolve_at_location(
                         root,
-                        &config,
+                        config,
                         &file,
                         line,
                         Some(kind),
-                        &mut index,
+                        seam_index,
                         OldCondition::Unstated,
                     ),
                     Err(TestStubError::Ambiguous { .. })
@@ -1088,6 +1099,34 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
             }
         }
     }
+}
+
+/// The route decision `ripr check` would print for one finding (#22115).
+#[cfg(test)]
+pub(crate) fn stub_route_decision_for_finding(
+    root: &Path,
+    finding: &Finding,
+    changed: Option<&ChangedLineIndex>,
+) -> Option<StubRouteDecision> {
+    let config = crate::config::load_for_root(root).unwrap_or_default();
+    let mut index = None;
+    stub_route_for_finding(root, &config, finding, changed, &mut index).map(|route| route.decision)
+}
+
+/// The selector and `--was` value MCP reads from the same route
+/// `ripr check` renders (#22115).
+pub(crate) fn stub_route_mcp_projection(
+    root: &Path,
+    finding: &Finding,
+    changed: Option<&ChangedLineIndex>,
+) -> (StubRouteSeamChoice, Option<String>) {
+    let config = crate::config::load_for_root(root).unwrap_or_default();
+    let mut index = None;
+    let route = stub_route_for_finding(root, &config, finding, changed, &mut index);
+    let decision = route.as_ref().map(|route| &route.decision);
+    let was = decision.and_then(stub_route_decision_was);
+    let choice = stub_route_seam_choice_from_decision(root, &config, finding, decision, &mut index);
+    (choice, was)
 }
 
 /// The route decision for one finding, from the resolver
