@@ -21,3 +21,8 @@ code = [
   "crates/ripr/src/analysis/language/python/later_raise.rs",
   "crates/ripr/src/analysis/language/python/line_index.rs",
 ]
+
+[[extend]]
+id = "RIPR-SPEC-0156"
+tests = ["crates/ripr/src/analysis/language/python/deleted_lines_tests.rs::changed_lines_outside_a_string_do_not_scan_the_file_again"]
+code = ["crates/ripr/src/analysis/language/python.rs"]
