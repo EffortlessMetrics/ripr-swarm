@@ -3815,6 +3815,29 @@ impl ClassifiedProbeEvidence {
         } else {
             discriminate
         };
+        // #22907: a line that writes several fields is noticed only in part
+        // while no test reads one of the changed ones.
+        let discriminate = if discriminate.state == StageState::Yes
+            && context.workspace_complete
+            && let Some(owner) = context.owner_fn
+            && let Some(old_line) = context.owner_sole_change.as_deref()
+            && let Some(field) = crate::analysis::classify::unread_changed_field(
+                context.probe,
+                owner,
+                old_line,
+                &context.related_tests,
+                context.index,
+            ) {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                format!(
+                    "Discriminator unconfirmed: no related test reads the changed field `{field}`"
+                ),
+            )
+        } else {
+            discriminate
+        };
         // #21007: an assertion on the returned value passes with any panic
         // text, so it does not discriminate an edit of that text alone.
         let discriminate = if context.unread_panic_text

@@ -4785,6 +4785,29 @@ single-assertion fallback to a weak observer of the owner's result (#20176): a
 assertion. An observer of anything else, a stronger assertion and a test that
 drops the owner's result gain nothing from it.
 
+### A changed field that no test reads (#22907)
+
+`Err(Er { code: n, m: "bad" })` became `Err(Er { code: n + n, m: "too long" })`.
+A test that compares only `run("long").unwrap_err().m` notices the line and
+passes with any `code`. The error-path, return-value and field findings of the
+line are then at most `weakly_exposed`, and the reason names the field.
+
+The rule applies when all of these are read:
+
+- the owner's only changed line writes a struct literal that the owner returns,
+  as it is or in `Ok`, `Some` or `Err`, and nothing outside the literal changed;
+- the old and the new text of the unread field can show only in the value they
+  give: literals, names, fields, `+`, `*`, comparisons and a closed list of
+  standard methods. An index, a division, a subtraction, a macro or a call of
+  workspace code may panic or act, so a test may notice it another way;
+- every use of the owner's result in the related tests picks a field, asks only
+  for the variant (`is_err()`), takes or compares the other side of the
+  `Result`, is dropped, or goes to an immutable local used that way;
+- nothing but those tests names the owner.
+
+Any other use keeps the earlier reading: a comparison of the whole value, a
+pattern, a getter, a helper and a format string may read every field.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
