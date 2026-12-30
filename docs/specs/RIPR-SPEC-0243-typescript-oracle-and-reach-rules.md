@@ -1339,6 +1339,8 @@ way, or the test of an `if` around the throw read a member of the value or
 asked for it. ripr does not follow `switch`, loops and statements before the
 throw (`if (!user) return`), so a guard they made needless still counts
 (amended 2026-12-28, #22004).
+When a caller of the owner is tested, a payload that lists no moved field
+reads `static_unknown` instead ("Tested callers").
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
