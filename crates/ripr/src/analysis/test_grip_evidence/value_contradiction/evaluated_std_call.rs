@@ -642,6 +642,13 @@ fn evaluate(expr: &ast::Expr, names: &Names<'_>, depth: usize) -> Option<StdValu
             methods::compare(op, &read(binary.lhs())?, &read(binary.rhs())?).map(StdValue::Bool)
         }
         ast::Expr::BlockExpr(block) => block_value(block, names, depth + 1),
+        ast::Expr::FieldExpr(field) => {
+            let StdValue::Tuple(values) = read(field.expr())? else {
+                return None;
+            };
+            let at: usize = field.name_ref()?.text().parse().ok()?;
+            values.get(at).cloned()
+        }
         ast::Expr::TupleExpr(tuple) => all(&mut tuple.fields()).map(StdValue::Tuple),
         ast::Expr::ArrayExpr(array) => array_value(array, names, depth),
         ast::Expr::MacroExpr(call) => {

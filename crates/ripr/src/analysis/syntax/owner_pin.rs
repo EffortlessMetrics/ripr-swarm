@@ -21,9 +21,12 @@ use literal_json::{
 };
 mod macro_exit;
 mod ready_task;
+mod row_path;
 mod slice_table;
 mod table_rows;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
+pub(crate) use row_path::is_row_access;
+use row_path::{early_stop, field_text, row_part, split_access};
 pub(crate) use slice_table::{
     EmptyVec, constant_table_call_column, direct_literal_call_column, empty_vec_reference,
     may_rebind_empty_vec, owner_reference_count, owner_reference_count_with_vec_argument,
@@ -12599,12 +12602,17 @@ fn table_column_with(
 ) -> Option<TableColumn> {
     // Most tests hold no `for` at all; skip the parse for them.
     // A closure bound with `let` and called with literal rows holds a `|`.
-    if !(fn_text.contains("for") || fn_text.contains('|')) || !fn_text.contains(name) {
+    let (bound_name, _) = split_access(name)?;
+    if !(fn_text.contains("for") || fn_text.contains('|')) || !fn_text.contains(bound_name) {
         return None;
     }
     // Asked for every argument name of a test: settle an unbound or rebound
-    // name from the shared reading before walking the test again.
-    if super::fn_name_binding_count(fn_text, name) != Some(1) {
+    // name from the shared reading before walking the test again. A second
+    // binding may repeat the column (`let a = *a;`).
+    if !matches!(
+        super::fn_name_binding_count(fn_text, bound_name),
+        Some(1 | 2)
+    ) {
         return None;
     }
     let parse = parse_clean_source_file(fn_text)?;
@@ -12613,57 +12621,16 @@ fn table_column_with(
         .syntax()
         .descendants()
         .find_map(ast::Fn::cast)?;
-    let mut bindings = function
-        .syntax()
-        .descendants()
-        .filter(|node| node != function.syntax())
-        .filter_map(|node| ast::AnyHasName::cast(node).and_then(|named| named.name()))
-        .filter(|bound| bound.text() == name);
-    let bound = bindings.next()?;
-    if bindings.next().is_some() {
-        return None;
-    }
-    let pattern = ast::IdentPat::cast(bound.syntax().parent()?)?;
-    if pattern.mut_token().is_some()
-        || pattern.ref_token().is_some()
-        || pattern.at_token().is_some()
-    {
-        return None;
-    }
-    let parent = pattern.syntax().parent()?;
-    let mut row_keys: Vec<(String, Option<usize>)> = Vec::new();
-    let (table, position) = if let Some(table) = RowTable::of(&parent) {
-        row_keys.push((name.to_string(), None));
-        (table, None)
-    } else {
-        let tuple = ast::TuplePat::cast(parent)?;
-        let fields: Vec<_> = tuple.fields().collect();
-        for (index, field) in fields.iter().enumerate() {
-            if let ast::Pat::IdentPat(ident) = field
-                && let Some(bound) = ident.name()
-            {
-                row_keys.push((bound.text().to_string(), Some(index)));
-            }
-        }
-        if fields
-            .iter()
-            .any(|field| !matches!(field, ast::Pat::IdentPat(_) | ast::Pat::WildcardPat(_)))
-        {
-            return None;
-        }
-        let position = fields
-            .iter()
-            .position(|field| field.syntax() == pattern.syntax())?;
-        let table = RowTable::of(&tuple.syntax().parent()?)?;
-        (table, Some((position, fields.len())))
-    };
-    if !table.binds(pattern.syntax()) || table.labeled() {
+    let part = row_part(&function, name)?;
+    let table = &part.table;
+    if !table.binds(&part.pattern) || table.labeled() {
         return None;
     }
     // A called closure's parameters are columns only as plain identifiers.
-    if matches!(table, RowTable::Called(_)) && position.is_some() {
+    if matches!(table, RowTable::Called(_)) && !part.is_whole() {
         return None;
     }
+    let row_keys = table.row_keys();
     // Every row reaches the call only when nothing in the body leaves an
     // iteration early or runs code for some rows alone:
     // `{ assert_eq!(gate(cents), 99); break; }` runs the first row alone,
@@ -12677,6 +12644,9 @@ fn table_column_with(
         _ => None,
     };
     let guard_range = guard.as_ref().map(|found| found.range);
+    // A last statement that leaves the loop ends the rows there.
+    let stop = early_stop(&function, table);
+    let stop_range = stop.as_ref().map(|found| found.range);
     let repeat_headers = if repeats {
         repeat_loop_headers(&body)
     } else {
@@ -12686,7 +12656,12 @@ fn table_column_with(
         .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| !guard_range.is_some_and(|range| range.contains_range(token.text_range())))
+        .filter(|token| {
+            ![guard_range, stop_range]
+                .iter()
+                .flatten()
+                .any(|range| range.contains_range(token.text_range()))
+        })
         .filter(|token| {
             !repeat_headers
                 .iter()
@@ -12727,23 +12702,24 @@ fn table_column_with(
                 .filter_map(|element| element.into_token())
                 .map(|token| token.text().to_string())
                 .collect();
-            tokens
-                .iter()
-                .any(|token| token.trim_start_matches("r#") == name)
-                && tokens
+            tokens.iter().any(|token| {
+                part.names
                     .iter()
-                    .any(|token| matches!(token.as_str(), "|" | "let" | "for" | "fn" | "=>"))
+                    .any(|name| token.trim_start_matches("r#") == name)
+            }) && tokens
+                .iter()
+                .any(|token| matches!(token.as_str(), "|" | "let" | "for" | "fn" | "=>"))
         })
     {
         return None;
     }
     let range = body.syntax().text_range();
-    if reads_only_block_imports(&function, name, pattern.syntax(), range) {
+    if reads_only_block_imports(&function, bound_name, &part.pattern, range) {
         return None;
     }
     let body_range = usize::from(range.start())..usize::from(range.end());
-    if let RowTable::Called(closure) = &table {
-        let column = column_of_call_rows(closure, &function, pattern.syntax())?;
+    if let RowTable::Called(closure) = table {
+        let column = column_of_call_rows(closure, &function, &part.pattern)?;
         return Some(TableColumn {
             cells: column.into_iter().map(Some).collect(),
             body: body_range,
@@ -12751,32 +12727,19 @@ fn table_column_with(
         });
     }
     let rows = table.rows(&function, rows_hold)?;
-    let arity = table.arity()?;
-    let cell = |row: &ast::Expr, at: Option<usize>| -> Option<String> {
-        match at {
-            None => Some(row.syntax().text().to_string()),
-            Some(index) => {
-                let ast::Expr::TupleExpr(tuple) = row else {
-                    return None;
-                };
-                let cells: Vec<_> = tuple.fields().collect();
-                if cells.len() != arity {
-                    return None;
-                }
-                cells
-                    .get(index)
-                    .map(|cell| cell.syntax().text().to_string())
-            }
-        }
+    let rows: Vec<ast::Expr> = rows.exprs().collect();
+    let run = match &stop {
+        Some(stop) => stop.rows_run(&rows)?,
+        None => rows.len(),
     };
     let mut column = Vec::new();
-    for row in rows.exprs() {
+    for row in rows.iter().take(run) {
         let skipped = match &guard {
-            Some(found) => found.skips(&cell(&row, found.position)?)?,
+            Some(found) => found.skips(&field_text(row, found.position)?)?,
             None => false,
         };
         if !skipped {
-            column.push(cell(&row, position.map(|(index, _)| index)));
+            column.push(part.cell(row));
         }
     }
     Some(TableColumn {
@@ -12944,12 +12907,21 @@ impl RowTable {
         }
     }
 
-    /// The arity of the tuple pattern the table binds, 0 for a plain
-    /// identifier.
-    fn arity(&self) -> Option<usize> {
-        match self.pat()? {
-            ast::Pat::TuplePat(tuple) => Some(tuple.fields().count()),
-            _ => Some(0),
+    /// The names of a flat row pattern and the field each one binds, `None`
+    /// for a name of the whole row.
+    fn row_keys(&self) -> Vec<(String, Option<usize>)> {
+        let key = |field: &ast::Pat, at| match field {
+            ast::Pat::IdentPat(bound) => bound.name().map(|name| (name.text().to_string(), at)),
+            _ => None,
+        };
+        match self.pat() {
+            Some(ast::Pat::TuplePat(tuple)) => tuple
+                .fields()
+                .enumerate()
+                .filter_map(|(at, field)| key(&field, Some(at)))
+                .collect(),
+            Some(whole) => key(&whole, None).into_iter().collect(),
+            None => Vec::new(),
         }
     }
 }
