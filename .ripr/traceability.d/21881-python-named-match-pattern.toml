@@ -1,0 +1,21 @@
+# RIPR-SPEC-0238 rule 2: match= patterns behind a name (#21881).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/message_pin/named_pattern.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/message_pin/named_pattern/tests.rs::a_named_pattern_that_fits_both_messages_is_a_gap",
+  "crates/ripr/src/analysis/language/python/message_pin/named_pattern/tests.rs::a_named_pattern_that_may_tell_the_messages_apart_is_no_gap",
+  "crates/ripr/src/analysis/language/python/message_pin/named_pattern/tests.rs::a_row_that_reaches_the_changed_raise_keeps_the_table",
+]
+fixtures = [
+  "fixtures/python_match_column_fits_both_messages",
+  "fixtures/python_match_column_tells_messages_apart",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_match_column_fits_both_messages",
+]

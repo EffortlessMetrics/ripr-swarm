@@ -274,6 +274,25 @@ pub(super) fn body_never_binds(test: &PythonTest, name: &str) -> bool {
     module_fold(&mut uses, &module.body).is_ok()
 }
 
+/// Whether the statements of `test` leave its own parameter `name` alone.
+/// `body_text` holds the `def`, whose signature binds every parameter.
+pub(super) fn body_keeps_parameter(test: &PythonTest, name: &str) -> bool {
+    let Ok(ast::Mod::Module(module)) = parse_module_result(&test.file, &test.body_text) else {
+        return false;
+    };
+    let body = match module.body.as_slice() {
+        [Stmt::FunctionDef(function)] => &function.body,
+        [Stmt::AsyncFunctionDef(function)] => &function.body,
+        _ => return false,
+    };
+    let mut uses = LocalUses {
+        name,
+        binding_start: usize::MAX,
+        binding_seen: false,
+    };
+    module_fold(&mut uses, body).is_ok()
+}
+
 /// The most values a loop-driven input expands to; a longer sequence stays
 /// unread rather than growing the call-row set.
 const LOOP_VALUE_LIMIT: usize = 64;
