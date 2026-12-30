@@ -87,12 +87,6 @@ fn a_flush_that_can_write_the_asserted_state_stays_exposed() -> Result<(), Strin
     let write = "this.size = this.items.length;";
     for (label, member, flush, assertion) in [
         (
-            "other-field",
-            "size = 0;",
-            "this.items = [];",
-            "expect(box.items).toEqual([1])",
-        ),
-        (
             "other-field-length",
             "size = 0;",
             "this.items = [];",
@@ -165,5 +159,20 @@ fn a_flush_that_can_write_the_asserted_state_stays_exposed() -> Result<(), Strin
         )?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
     }
+    Ok(())
+}
+
+/// `flush` could write `items`, but one item is below the bound of five: the
+/// call never runs, and the test passes on both versions (#21640).
+#[test]
+fn a_flush_the_test_does_not_reach_is_not_seen_in_the_field_it_writes() -> Result<(), String> {
+    let finding = flush_finding(
+        "measure-kept-other-field",
+        "size = 0;",
+        "this.size = this.items.length;",
+        "this.items = [];",
+        "expect(box.items).toEqual([1])",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
