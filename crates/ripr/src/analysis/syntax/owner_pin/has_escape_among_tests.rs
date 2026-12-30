@@ -1,5 +1,8 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
-use super::{AssertionContextRefusal, TRUSTED_MACRO_NAMES, has_escape};
+use super::{
+    AssertionContextRefusal, EscapeAllowances, OperandTry, TRUSTED_MACRO_NAMES, has_escape_among,
+    macro_exit,
+};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::ast::{self, AstNode};
 
@@ -15,12 +18,20 @@ fn test_body_refusal(body: &str) -> Option<AssertionContextRefusal> {
         .find_map(ast::Fn::cast)
         .and_then(|function| function.body())
         .map(|block| block.syntax().clone())?;
-    has_escape(
+    let exits = macro_exit::macros_defined_with_an_exit(parse.tree().syntax());
+    has_escape_among(
         &body_node,
         TRUSTED_MACRO_NAMES,
         &std::collections::BTreeMap::new(),
         &[],
-        false,
+        &[],
+        EscapeAllowances {
+            matches: false,
+            drop_ins: false,
+            skip_closure_exits: false,
+        },
+        OperandTry::MayLeave,
+        Some(&|name| exits.contains(name)),
     )
 }
 

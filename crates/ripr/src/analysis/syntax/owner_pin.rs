@@ -5301,7 +5301,13 @@ fn owner_pin_assertions_with_matches(
     result.file_binds_test = file_binds_test_name(parse.tree().syntax());
     let lines = LineIndex::new(source);
     let empty_macros = local_empty_macros(parse.tree().syntax());
+    // Read once for the file, and only if a test calls an unread macro.
     let exiting_macros = std::cell::OnceCell::new();
+    let defines_exit = |name: &str| {
+        exiting_macros
+            .get_or_init(|| macro_exit::macros_defined_with_an_exit(parse.tree().syntax()))
+            .contains(name)
+    };
     let json_uses = literal_json_uses(&parse.tree());
     // A guard twin's discrimination assumes its `return Err(..)` is the
     // prelude variant: only then does a changed owner fail the test. A file
@@ -5421,20 +5427,8 @@ fn owner_pin_assertions_with_matches(
                     skip_closure_exits,
                 },
                 operand_try,
+                Some(&defines_exit),
             ) {
-                // #20465: a macro this file defines with an exit in its text.
-                let refusal = match refusal {
-                    AssertionContextRefusal::UnreadMacro(path)
-                        if exiting_macros
-                            .get_or_init(|| {
-                                macro_exit::macros_defined_with_an_exit(parse.tree().syntax())
-                            })
-                            .contains(macro_exit::last_segment(&path)) =>
-                    {
-                        AssertionContextRefusal::OpaqueMacro(path)
-                    }
-                    refusal => refusal,
-                };
                 if let AssertionContextRefusal::OpaqueMacro(ref path)
                 | AssertionContextRefusal::UnreadMacro(ref path) = refusal
                 {
@@ -5504,6 +5498,7 @@ fn owner_pin_assertions_with_matches(
                         skip_closure_exits: false,
                     },
                     operand_try,
+                    None,
                 )
                 .is_none()
                 && function.attrs().all(|attr| {
@@ -10703,6 +10698,7 @@ fn has_escape(
             skip_closure_exits: false,
         },
         OperandTry::MayLeave,
+        None,
     )
 }
 
@@ -10754,7 +10750,15 @@ fn operand_try_at(call: &SyntaxNode, body: &SyntaxNode, operand_try: OperandTry)
 }
 
 /// [`has_escape`] with `plain_nested` names also read as plain nested
-/// expansions in a macro operand.
+/// expansions in a macro operand. `defines_exit` says whether this file
+/// defines a macro of that name with an exit in its text (#20465); with it, a
+/// later such macro is named before an earlier unread one (#21552). A caller
+/// that only asks whether there is an escape passes `None` and stops at the
+/// first.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "eight independent scan inputs; the struct for the allowances already groups what belongs together"
+)]
 fn has_escape_among(
     body: &SyntaxNode,
     trusted: &[&str],
@@ -10763,12 +10767,9 @@ fn has_escape_among(
     plain_nested: &[&str],
     allowed: EscapeAllowances,
     operand_try: OperandTry,
+    defines_exit: Option<&dyn Fn(&str) -> bool>,
 ) -> Option<AssertionContextRefusal> {
     let qualified_matches = allowed.matches;
-    let macros_with_exit = body.ancestors().last().map_or_else(
-        || macro_exit::macros_defined_with_an_exit(body),
-        |root| macro_exit::macros_defined_with_an_exit(&root),
-    );
     let mut first_unread: Option<AssertionContextRefusal> = None;
     for node in body.descendants() {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
@@ -10792,9 +10793,13 @@ fn has_escape_among(
                             .is_some_and(|tree| literal_json_tree(&tree)))
             {
                 if macro_exit::call_shows_an_exit(&call)
-                    || macros_with_exit.contains(macro_exit::last_segment(&path))
+                    || defines_exit
+                        .is_some_and(|defines_exit| defines_exit(macro_exit::last_segment(&path)))
                 {
                     return Some(AssertionContextRefusal::OpaqueMacro(path));
+                }
+                if defines_exit.is_none() {
+                    return Some(AssertionContextRefusal::UnreadMacro(path));
                 }
                 if first_unread.is_none() {
                     first_unread = Some(AssertionContextRefusal::UnreadMacro(path));
