@@ -4,18 +4,13 @@ use std::path::Path;
 
 const THROW: &str = "@@THROW@@";
 
-fn throw_line(source: &str) -> usize {
-    source
-        .lines()
-        .position(|line| line.contains("throw"))
-        .map(|index| index + 1)
-        .expect("throw line")
-}
-
 fn keys(source: &str, old: &str, new: &str) -> Option<MovedErrorKeys> {
     let file = Path::new("src/m.ts");
     let source = source.replace(THROW, new);
-    let line = throw_line(&source);
+    let line = source
+        .lines()
+        .position(|line| line.contains("throw"))
+        .map(|index| index + 1)?;
     let prefix = source
         .lines()
         .nth(line - 1)
