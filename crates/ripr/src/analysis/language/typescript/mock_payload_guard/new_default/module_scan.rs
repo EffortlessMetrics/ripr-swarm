@@ -388,10 +388,10 @@ impl Scanner<'_> {
             let Some(key) = property.key.static_name() else {
                 continue;
             };
-            if let Some(mock) = mock_method_returning_self(&property.value) {
-                if let Some(scope) = self.mock_return_member_scopes.last_mut() {
-                    scope.push((name.to_string(), key.to_string(), mock.to_string()));
-                }
+            if let Some(mock) = mock_method_returning_self(&property.value)
+                && let Some(scope) = self.mock_return_member_scopes.last_mut()
+            {
+                scope.push((name.to_string(), key.to_string(), mock.to_string()));
             }
         }
     }
@@ -1216,18 +1216,17 @@ impl<'a> Visit<'a> for Scanner<'_> {
         // `mock.mockClear()('x')` calls the mock, `mock.mock.calls.push(..)`
         // adds a call it did not get.
         let callee = call.callee.get_inner_expression();
-        if let Expression::Identifier(id) = callee {
-            if let Some(mock) = self.mock_return_alias_for(id.name.as_str()) {
-                self.used(&mock, Use::Other);
-            }
+        if let Expression::Identifier(id) = callee
+            && let Some(mock) = self.mock_return_alias_for(id.name.as_str())
+        {
+            self.used(&mock, Use::Other);
         }
-        if let Expression::StaticMemberExpression(member) = callee {
-            if let Expression::Identifier(object) = member.object.get_inner_expression() {
-                let property = member.property.name.as_str();
-                if let Some(mock) = self.mock_return_member_for(object.name.as_str(), property) {
-                    self.used(&mock, Use::Other);
-                }
-            }
+        if let Expression::StaticMemberExpression(member) = callee
+            && let Expression::Identifier(object) = member.object.get_inner_expression()
+            && let Some(mock) =
+                self.mock_return_member_for(object.name.as_str(), member.property.name.as_str())
+        {
+            self.used(&mock, Use::Other);
         }
         let adds_a_call = match callee {
             Expression::CallExpression(_) => true,
