@@ -61,10 +61,15 @@ fn without_a_test_script_only_a_plain_runner_script_counts() {
         read(json!({ "test:lib": "vitest --run", "test:types": "tsc", "dev": "jest" })),
         Some((TsFramework::Vitest, "vitest --run".to_string()))
     );
+    assert_eq!(
+        read(json!({ "test:lib": "vitest --retry=3" })),
+        Some((TsFramework::Vitest, "vitest --retry=3".to_string()))
+    );
     for scripts in [
         json!({ "dev": "vitest" }),
         json!({ "test:lib": "vitest --config a.ts" }),
         json!({ "test:lib": "vitest watch" }),
+        json!({ "test:lib": "vitest --globals" }),
         json!({ "test:lib": "TZ=UTC vitest" }),
         json!({ "test:lib": "vitest && tsc" }),
         json!({ "test:lib": "vitest", "test:old": "jest" }),

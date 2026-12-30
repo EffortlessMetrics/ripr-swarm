@@ -108,6 +108,7 @@ fn plain_runner(script: &str) -> Option<(TsFramework, bool)> {
             "--run" | "--no-watch" | "--watch=false" | "--watchAll=false" | "--passWithNoTests"
             | "--coverage" | "--silent" | "--verbose" | "--ci" => {}
             _ if word.starts_with("--config=") => config = true,
+            _ if word.starts_with("--retry=") || word.starts_with("--reporter=") => {}
             _ => return None,
         }
         first = false;
