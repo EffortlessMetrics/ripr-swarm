@@ -83,6 +83,8 @@ pub(super) enum Declared {
     Collection,
     /// A struct whose fields are read, or an enum.
     Record(Rc<Shape>),
+    /// `&dyn Clock` or `impl Clock`: one of the file's types with that trait.
+    Object(Vec<Rc<Shape>>),
     /// A type parameter that keeps the value the call spells.
     Any,
     Other,
@@ -342,7 +344,7 @@ impl Body {
         {
             return None;
         }
-        let parameters_of_type = type_parameters(&function);
+        let parameters_of_type = type_parameters(&function, types);
         let named = |name: &str| {
             parameters_of_type
                 .get(name)
@@ -442,6 +444,7 @@ impl Declared {
             | Self::Text
             | Self::Char
             | Self::Record(_)
+            | Self::Object(_)
             | Self::Any => true,
             Self::List(element) | Self::Array(element, _) | Self::Maybe(element) => {
                 !matches!(**element, Self::Outcome(_)) && element.is_typed()
@@ -509,7 +512,10 @@ impl Declared {
             ast::Type::ParenType(inner) => inner
                 .ty()
                 .map_or(Self::Other, |inner| Self::read(&inner, named)),
-            ast::Type::ImplTraitType(bounds) => bounded(bounds.type_bound_list().into_iter()),
+            ast::Type::ImplTraitType(bounds) => {
+                bounded(bounds.type_bound_list().into_iter(), named)
+            }
+            ast::Type::DynTraitType(bounds) => bounded(bounds.type_bound_list().into_iter(), named),
             ast::Type::PathType(path) => {
                 let Some(segment) = path.path().and_then(|path| path.segment()) else {
                     return Self::Other;
@@ -572,6 +578,9 @@ impl Declared {
             }
             (Self::Float(width), Operand::Float(value)) => Operand::Float(value.held(*width)?),
             (Self::Record(shape), value) => shape.hold(value, whole)?,
+            (Self::Object(shapes), value) => shapes
+                .iter()
+                .find_map(|shape| shape.hold(value.clone(), whole))?,
             (Self::Any, value) => return value.is_read().then_some(value),
             (Self::Scalar(_) | Self::Float(_) | Self::Text | Self::Char | Self::Collection, _) => {
                 return None;
@@ -666,6 +675,10 @@ impl Declared {
                 combinations(&choices).map(Operand::List).collect()
             }
             Self::Record(shape) => shape.samples(seeds),
+            Self::Object(shapes) => shapes
+                .iter()
+                .flat_map(|shape| shape.samples(seeds))
+                .collect(),
             Self::Any => Self::Scalar(Scalar::Int("i32")).samples(seeds),
             Self::Maybe(payload) => {
                 let held = payload.samples(seeds).into_iter();
@@ -704,6 +717,7 @@ impl Declared {
             | Self::Outcome(_)
             | Self::Char
             | Self::Collection
+            | Self::Object(_)
             | Self::Any
             | Self::Other => None,
         }
@@ -1015,7 +1029,7 @@ fn imports_std(import: &ast::Use) -> bool {
 }
 
 /// What each type parameter of `function` holds.
-fn type_parameters(function: &ast::Fn) -> BTreeMap<String, Declared> {
+fn type_parameters(function: &ast::Fn, types: &Types) -> BTreeMap<String, Declared> {
     let Some(list) = function.generic_param_list() else {
         return BTreeMap::new();
     };
@@ -1037,7 +1051,9 @@ fn type_parameters(function: &ast::Fn) -> BTreeMap<String, Declared> {
                         .is_some_and(|ty| ty.syntax().text() == name.as_str())
                 })
                 .filter_map(HasTypeBounds::type_bound_list);
-            let declared = bounded(param.type_bound_list().into_iter().chain(wheres));
+            let declared = bounded(param.type_bound_list().into_iter().chain(wheres), &|name| {
+                types.named(name)
+            });
             Some((name, declared))
         })
         .collect()

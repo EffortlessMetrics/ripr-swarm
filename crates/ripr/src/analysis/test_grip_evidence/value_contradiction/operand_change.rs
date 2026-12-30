@@ -887,13 +887,16 @@ impl Reading<'_> {
                 match scope {
                     Scope::Test => match self.initializer(&name) {
                         Some(initializer) => eval(parse_operand(&initializer)),
-                        None => self.constant(&name, version, depth),
+                        None => self
+                            .constant(&name, version, depth)
+                            .or_else(|| self.types.unit(&name)),
                     },
                     Scope::Wrapper(_, names) => names.get(&name).cloned(),
                     Scope::Owner(names) => names
                         .get(&name)
                         .cloned()
-                        .or_else(|| self.constant(&name, version, depth)),
+                        .or_else(|| self.constant(&name, version, depth))
+                        .or_else(|| self.types.unit(&name)),
                 }
             }
             ast::Expr::PrefixExpr(prefix) => negate(prefix.op_kind()?, eval(prefix.expr())?),
@@ -925,6 +928,19 @@ impl Reading<'_> {
                     std_values::as_ordering(&right),
                 ) {
                     return Some(Operand::Bool(compare(op, &left, &right)));
+                }
+                // `price + tax` runs the type's own `add`.
+                if let (BinaryOp::ArithOp(op), Operand::Path(_) | Operand::Record(..)) = (op, &left)
+                {
+                    let name = match op {
+                        ArithOp::Add => "add",
+                        ArithOp::Sub => "sub",
+                        ArithOp::Mul => "mul",
+                        ArithOp::Div => "div",
+                        ArithOp::Rem => "rem",
+                        _ => return None,
+                    };
+                    return self.of_method(&left, name, version, &[right])?;
                 }
                 if let BinaryOp::CmpOp(CmpOp::Eq { negated }) = op
                     && let Operand::Path(of) | Operand::Record(of, _) = &left
@@ -1098,6 +1114,11 @@ impl Reading<'_> {
                             arguments,
                         )
                         .filter(|value| !value.is_rough());
+                }
+                if !matches!(scope, Scope::Wrapper(..))
+                    && let Some(value) = self.of_method(&receiver, name.text(), version, &arguments)
+                {
+                    return value;
                 }
                 if let Some(value) = converted(name.text(), chosen.as_ref(), &receiver) {
                     return value;

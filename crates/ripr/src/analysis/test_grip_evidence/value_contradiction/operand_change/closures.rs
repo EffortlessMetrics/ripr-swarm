@@ -42,7 +42,9 @@ impl Applied {
                 let is_function = matches!(text.as_str(), "Some" | "Ok" | "Err")
                     || text.rsplit_once("::").is_some_and(|(scope, name)| {
                         name.starts_with(|first: char| first.is_ascii_lowercase())
-                            && is_standard(scope)
+                            // `Item::total` of a type of the file.
+                            && (is_standard(scope)
+                                || scope.starts_with(|first: char| first.is_ascii_uppercase()))
                     });
                 is_function.then_some(Self::Named(text))
             }
@@ -88,6 +90,12 @@ impl Applied {
                 }
                 let (receiver, rest) = given.split_first()?;
                 let (scope, name) = path.rsplit_once("::")?;
+                if let Some(value) = reading.of_method(receiver, name, version, rest) {
+                    return value;
+                }
+                if !is_standard(scope) {
+                    return None;
+                }
                 // `fold(0.0, f64::max)` starts from an `f64`.
                 if let (Operand::Float(value), Some(width)) = (receiver, Width::named(scope)) {
                     return value.held(width)?.method(name, rest);

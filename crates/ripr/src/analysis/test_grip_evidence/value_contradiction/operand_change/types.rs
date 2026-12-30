@@ -82,8 +82,68 @@ impl Types {
     }
 
     /// The type `name` as a parameter, a field or a result declares it.
+    ///
+    /// `dyn Clock` is one of the types the file gives that trait of its own to.
     pub(super) fn named(&self, name: &str) -> Option<Declared> {
-        self.shape(name).map(Declared::Record)
+        match name.strip_prefix("dyn ") {
+            Some(of) => Some(self.with_trait(of))
+                .filter(|types| !types.is_empty())
+                .map(Declared::Object),
+            None => self.shape(name).map(Declared::Record),
+        }
+    }
+
+    /// The types the file implements its trait `name` for. None when one of
+    /// them is not read.
+    fn with_trait(&self, name: &str) -> Vec<Rc<Shape>> {
+        let Some(parse) = parse_clean_source_file_memoized(&self.source) else {
+            return Vec::new();
+        };
+        let file = parse.tree();
+        let declared = file
+            .items()
+            .filter(|item| {
+                matches!(item, ast::Item::Trait(of)
+                    if of.name().is_some_and(|of| of.text() == name))
+            })
+            .count();
+        if declared != 1 {
+            return Vec::new();
+        }
+        file.syntax()
+            .descendants()
+            .filter_map(ast::Impl::cast)
+            .filter(|given| given.trait_().and_then(|of| bare_name(&of)).as_deref() == Some(name))
+            .map(|given| self.shape(&bare_name(&given.self_ty()?)?))
+            .collect::<Option<_>>()
+            .unwrap_or_default()
+    }
+
+    /// The type of a value that names it by `path`: a struct, or an enum by
+    /// one of its variants.
+    pub(super) fn of_value(&self, path: &str) -> Option<Rc<Shape>> {
+        if let Some((of, name)) = variant_path(path)
+            && let Some(shape) = self.shape(of)
+            && shape.variant(name).is_some()
+        {
+            return Some(shape);
+        }
+        self.shape(last_name(path))
+            .filter(|shape| matches!(shape.form, Form::Struct(_)))
+    }
+
+    /// Whether `item` of another file has the name of a type of this one and is
+    /// not that type, which stands here when the owner's file imports it.
+    pub(super) fn declares_otherwise(&self, item: &ast::Adt) -> bool {
+        item.name()
+            .is_some_and(|name| self.shape(name.text()).is_some())
+            && !self.source.contains(&item.syntax().text().to_string())
+    }
+
+    /// The value `name` spells when it is a struct without fields.
+    pub(super) fn unit(&self, name: &str) -> Option<Operand> {
+        matches!(&self.shape(name)?.form, Form::Struct(fields) if fields.is_empty())
+            .then(|| Operand::Record(name.to_string(), BTreeMap::new()))
     }
 
     pub(super) fn shape(&self, name: &str) -> Option<Rc<Shape>> {
@@ -279,7 +339,7 @@ impl Shape {
         };
         let variants = match &self.form {
             Form::Struct(fields) => {
-                return (last_name(&path) == self.name && !given.is_empty())
+                return (last_name(&path) == self.name && (fields.is_empty() || !given.is_empty()))
                     .then(|| held(fields, given, whole))?
                     .map(|fields| Operand::Record(path, fields));
             }
@@ -413,8 +473,13 @@ pub(super) fn declared_types(file: &ast::SourceFile) -> Vec<String> {
 /// What a type parameter, or an `impl Trait`, with these bounds holds. A value
 /// that the function can only clone, compare or print keeps what the call
 /// spells, and one it reads as a text is one.
-pub(super) fn bounded(bounds: impl Iterator<Item = ast::TypeBoundList>) -> Declared {
+/// `named` gives what a trait of the file stands for.
+pub(super) fn bounded(
+    bounds: impl Iterator<Item = ast::TypeBoundList>,
+    named: &Named<'_>,
+) -> Declared {
     let mut is_text = false;
+    let mut object = None;
     for bound in bounds.flat_map(|list| list.bounds()) {
         let text: String = bound
             .syntax()
@@ -428,10 +493,15 @@ pub(super) fn bounded(bounds: impl Iterator<Item = ast::TypeBoundList>) -> Decla
             | "ToString" | "Hash" | "Send" | "Sync" | "std::fmt::Debug" | "std::fmt::Display"
             | "fmt::Debug" | "fmt::Display" | "std::hash::Hash" => {}
             lifetime if lifetime.starts_with('\'') => {}
-            _ => return Declared::Other,
+            of => match named(&format!("dyn {of}")) {
+                Some(declared) if object.is_none() => object = Some(declared),
+                _ => return Declared::Other,
+            },
         }
     }
-    if is_text {
+    if let Some(object) = object {
+        if is_text { Declared::Other } else { object }
+    } else if is_text {
         Declared::Text
     } else {
         Declared::Any

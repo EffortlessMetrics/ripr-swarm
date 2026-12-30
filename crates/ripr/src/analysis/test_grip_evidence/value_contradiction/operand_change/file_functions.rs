@@ -30,7 +30,12 @@ pub(super) struct FileFunctions {
     source: String,
     changed: Vec<usize>,
     read: RefCell<BTreeMap<String, Option<Rc<Body>>>>,
+    /// By type and name. The outer `None` where the type has no such method.
+    methods: RefCell<BTreeMap<(String, String), Option<Method>>>,
 }
+
+/// A method of a type, `None` when its body is not read.
+type Method = Option<Rc<Body>>;
 
 thread_local! {
     /// The file last asked about. Each test of an owner asks about one file.
@@ -51,6 +56,7 @@ impl FileFunctions {
                 source: source.to_string(),
                 changed: changed.to_vec(),
                 read: RefCell::default(),
+                methods: RefCell::default(),
             });
             *last.borrow_mut() = Some(Rc::clone(&functions));
             functions
@@ -77,6 +83,18 @@ impl FileFunctions {
             .descendants()
             .filter_map(ast::Fn::cast)
             .find(|function| function.name().is_some_and(|of| of.text() == name))?;
+        (path_of(function.syntax(), name, file).as_deref() == Some(path)
+            && has_one_meaning(file, name))
+        .then(|| {
+            // `Self { cents }` of `Money::of` is a `Money`.
+            let of = path.rsplit_once("::").map_or(path, |(of, _)| of);
+            self.body(&function, of)
+        })?
+    }
+
+    /// The body of a function that no attribute, type parameter or line of the
+    /// diff makes another one, with `of` in place of `Self`.
+    fn body(&self, function: &ast::Fn, of: &str) -> Option<Body> {
         // One of these leaves what a call returns alone.
         let plain = function.attrs().all(|attribute| {
             attribute.simple_name().is_some_and(|name| {
@@ -88,17 +106,91 @@ impl FileFunctions {
         });
         (plain
             && function.generic_param_list().is_none()
-            && path_of(function.syntax(), name, file).as_deref() == Some(path)
-            && has_one_meaning(file, name)
             && !touches(&self.source, function.syntax(), &self.changed))
         .then(|| {
-            // `Self { cents }` of `Money::of` is a `Money`.
-            let of = path.rsplit_once("::").map_or(path, |(of, _)| of);
             Body::read(
                 &spelled_out(function.syntax(), of),
                 &Types::of(&self.source, Some(&self.changed)),
             )
         })?
+    }
+
+    /// The method `name` that the file gives its type `of`, itself or through
+    /// a trait.
+    fn method(&self, of: &str, name: &str) -> Option<Method> {
+        let key = (of.to_string(), name.to_string());
+        if let Some(known) = self.methods.borrow().get(&key) {
+            return known.clone();
+        }
+        let method = self
+            .find_method(of, name)
+            .map(|function| Some(Rc::new(self.body(&function?, of)?)));
+        self.methods.borrow_mut().insert(key, method.clone());
+        method
+    }
+
+    /// The outer `None` when no `impl` of the file gives `of` such a method,
+    /// `Some(None)` when several may.
+    fn find_method(&self, of: &str, name: &str) -> Option<Option<ast::Fn>> {
+        let parse = parse_clean_source_file_memoized(&self.source)?;
+        let tree = parse.tree();
+        let file = tree.syntax();
+        let named = |list: Option<ast::AssocItemList>| {
+            list?.assoc_items().find_map(|item| match item {
+                ast::AssocItem::Fn(function) => function
+                    .name()
+                    .is_some_and(|of| of.text() == name)
+                    .then_some(function),
+                _ => None,
+            })
+        };
+        let last = |ty: Option<ast::Type>| match ty? {
+            ast::Type::PathType(path) => {
+                Some(path.path()?.segment()?.name_ref()?.text().to_string())
+            }
+            _ => None,
+        };
+        // An item macro may write another one.
+        if file
+            .children()
+            .any(|item| ast::MacroCall::can_cast(item.kind()))
+        {
+            return Some(None);
+        }
+        let mut own = Vec::new();
+        let mut traits = Vec::new();
+        for given in file.descendants().filter_map(ast::Impl::cast) {
+            let is_generic = given.generic_param_list().is_some_and(|list| {
+                list.generic_params()
+                    .any(|param| !matches!(param, ast::GenericParam::LifetimeParam(_)))
+            });
+            let is_of = last(given.self_ty()).as_deref() == Some(of);
+            let function = named(given.assoc_item_list());
+            // `impl<T: Rate> Priced for T` may be for this type too.
+            if !is_of && !is_generic {
+                continue;
+            }
+            match function {
+                Some(_) if is_generic || given.attrs().next().is_some() => return Some(None),
+                Some(function) => own.push(function),
+                None => traits.extend(last(given.trait_())),
+            }
+        }
+        if own.is_empty() {
+            // The body a trait gives when the `impl` has none.
+            own = file
+                .descendants()
+                .filter_map(ast::Trait::cast)
+                .filter(|item| {
+                    item.name()
+                        .is_some_and(|of| traits.contains(&of.text().into()))
+                })
+                .filter_map(|item| named(item.assoc_item_list()))
+                .collect();
+        }
+        let mut own = own.into_iter();
+        let first = own.next()?;
+        Some(own.next().is_none().then_some(first))
     }
 }
 
@@ -174,14 +266,46 @@ impl Reading<'_> {
             Some(inner) => inner,
             None => self.calls.file.as_ref()?.named(&path)?,
         };
+        Some(self.nested_run(&body, version, None, arguments))
+    }
+
+    /// What the method `name` returns for `receiver`, where the owner's file
+    /// gives the receiver's type one. The outer `None` when it does not.
+    pub(super) fn of_method(
+        &self,
+        receiver: &Operand,
+        name: &str,
+        version: Version,
+        arguments: &[Operand],
+    ) -> Option<Option<Operand>> {
+        self.body_owner.as_ref()?;
+        let (Operand::Record(path, _) | Operand::Path(path)) = receiver else {
+            return None;
+        };
+        let shape = self.types().of_value(path)?;
+        let body = self.calls.file.as_ref()?.method(shape.name(), name)?;
+        let run = || {
+            let held = shape.hold(receiver.clone(), false)?;
+            self.nested_run(body.as_deref()?, version, Some(held), arguments)
+        };
+        Some(run())
+    }
+
+    fn nested_run(
+        &self,
+        body: &Body,
+        version: Version,
+        receiver: Option<Operand>,
+        arguments: &[Operand],
+    ) -> Option<Operand> {
         let (nested, made) = (self.calls.nested.get(), self.calls.made.get());
         if nested >= MAX_NESTED || made >= MAX_CALLS {
-            return Some(None);
+            return None;
         }
         self.calls.nested.set(nested + 1);
         self.calls.made.set(made + 1);
-        let value = body.at(self, version, None, arguments.to_vec());
+        let value = body.at(self, version, receiver, arguments.to_vec());
         self.calls.nested.set(nested);
-        Some(value)
+        value
     }
 }

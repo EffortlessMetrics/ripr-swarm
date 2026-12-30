@@ -1,7 +1,8 @@
-//! #21660, #21662, #21671, #21788, #21789, #21819, #21900: an exact check kept `exposed` where both
-//! versions return one value as soon as the changed function took an enum, an
-//! array, a `Box` or a type parameter, looped, asserted, or declared a constant
-//! or a function of its own.
+//! #21660, #21662, #21671, #21686, #21788, #21789, #21819, #21900, #22839: an
+//! exact check kept `exposed` where both versions return one value as soon as
+//! the changed function took an enum, an array, a `Box`, a trait object or a
+//! type parameter, looped, asserted, called a method of its type, or declared a
+//! constant or a function of its own.
 //!
 //! Each row is one changed line (`«old|new»`) with two tests. `cargo test` ran
 //! both on both versions when the table was written: the first test passes on
@@ -666,6 +667,160 @@ impl std::str::FromStr for Count {
         "let r = F(50); assert_eq!(r * r, 9);",
         "let r = F(50); assert_eq!(r * 3, 9);",
     ),
+    // Methods of the file's own types and traits.
+    (
+        PAIR,
+        "impl Pair {
+    pub fn sum(&self) -> i32 {
+        self.a + self.b
+    }
+    pub fn F(&self, n: i32) -> i32 {
+        self.sum() «*|+» n
+    }
+}",
+        "assert_eq!(Pair { a: 1, b: 1 }.F(2), 4);",
+        "assert_eq!(Pair { a: 1, b: 2 }.F(2), 5);",
+    ),
+    (
+        PAIR,
+        "impl Pair {
+    pub fn sum(&self) -> i32 {
+        self.a + self.b
+    }
+}
+pub fn F(all: &[Pair]) -> i32 {
+    let sum: i32 = all.iter().map(Pair::sum).sum();
+    sum «*|+» 2
+}",
+        "assert_eq!(F(&[Pair { a: 1, b: 1 }]), 4);",
+        "assert_eq!(F(&[Pair { a: 1, b: 2 }]), 5);",
+    ),
+    (
+        PAIR,
+        "impl Pair {
+    pub fn new(a: i32, b: i32) -> Self {
+        Self { a, b }
+    }
+    pub fn high(&self) -> i32 {
+        self.a.max(self.b)
+    }
+}
+pub fn F(pair: &Pair, n: i32) -> Pair {
+    Pair::new(pair.high() «*|+» n, 0)
+}",
+        "assert_eq!(F(&Pair::new(1, 2), 2).high(), 4);",
+        "assert_eq!(F(&Pair::new(1, 3), 2).high(), 5);",
+    ),
+    (
+        KIND,
+        "impl Kind {
+    fn weight(self) -> i32 {
+        match self {
+            Kind::Set(by) => by,
+            _ => 1,
+        }
+    }
+}
+pub fn F(kind: Kind) -> i32 {
+    let by = kind.weight();
+    by «*|+» 2
+}",
+        "assert_eq!(F(Kind::Set(2)), 4);",
+        "assert_eq!(F(Kind::Low), 3);",
+    ),
+    (
+        "pub trait Rate {
+    fn rate(&self) -> i32;
+    fn twice(&self) -> i32 {
+        self.rate() * 2
+    }
+}
+pub struct Flat(pub i32);
+impl Rate for Flat {
+    fn rate(&self) -> i32 {
+        self.0
+    }
+}
+pub struct One;
+impl Rate for One {
+    fn rate(&self) -> i32 {
+        1
+    }
+}
+",
+        "pub fn F(rate: &dyn Rate) -> i32 {
+    rate.twice() «*|+» 2
+}",
+        "assert_eq!(F(&One), 4);",
+        "assert_eq!(F(&Flat(2)), 6);",
+    ),
+    (
+        "pub trait Rate {
+    fn rate(&self) -> i32;
+    fn twice(&self) -> i32 {
+        self.rate() * 2
+    }
+}
+pub struct Flat(pub i32);
+impl Rate for Flat {
+    fn rate(&self) -> i32 {
+        self.0
+    }
+}
+pub struct One;
+impl Rate for One {
+    fn rate(&self) -> i32 {
+        1
+    }
+}
+",
+        "pub fn F(rate: impl Rate) -> i32 {
+    rate.rate() «*|+» 2
+}",
+        "assert_eq!(F(Flat(2)), 4);",
+        "assert_eq!(F(One), 3);",
+    ),
+    (
+        "pub trait Rate {
+    fn rate(&self) -> i32;
+    fn twice(&self) -> i32 {
+        self.rate() * 2
+    }
+}
+pub struct Flat(pub i32);
+impl Rate for Flat {
+    fn rate(&self) -> i32 {
+        self.0
+    }
+}
+pub struct One;
+impl Rate for One {
+    fn rate(&self) -> i32 {
+        1
+    }
+}
+",
+        "pub fn F<R: Rate>(rate: &R, n: i32) -> i32 {
+    rate.rate() «*|+» n
+}",
+        "assert_eq!(F(&Flat(2), 2), 4);",
+        "assert_eq!(F(&Flat(3), 2), 5);",
+    ),
+    (
+        PAIR,
+        "impl std::ops::Add for Pair {
+    type Output = Pair;
+    fn add(self, other: Pair) -> Pair {
+        Pair { a: self.a + other.a, b: self.b + other.b }
+    }
+}
+pub fn F(left: Pair, right: Pair) -> i32 {
+    let sum = left + right;
+    sum.a «*|+» sum.b
+}",
+        "assert_eq!(F(Pair { a: 1, b: 1 }, Pair { a: 1, b: 1 }), 4);",
+        "assert_eq!(F(Pair { a: 1, b: 1 }, Pair { a: 2, b: 1 }), 5);",
+    ),
 ];
 
 /// `text` with one side of its `«old|new»`.
@@ -736,16 +891,15 @@ fn patch(path: &str, before: &str, after: &str) -> String {
         .collect()
 }
 
-#[test]
-fn a_changed_function_of_these_forms_is_run_on_both_versions() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!("ripr-function-forms-{}", std::process::id()));
-    let (before, after) = files(0).zip(files(1)).ok_or("each row marks one change")?;
+/// The findings for the files' second state against their first one.
+fn findings(name: &str, files: &[(String, String, String)]) -> Result<Vec<Value>, String> {
+    let root = std::env::temp_dir().join(format!("ripr-{name}-{}", std::process::id()));
     write(
         &root.join("Cargo.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )?;
     let mut change = String::new();
-    for ((path, old), (_, new)) in before.iter().zip(&after) {
+    for (path, old, new) in files {
         write(&root.join(path), new)?;
         change.push_str(&patch(path, old, new));
     }
@@ -767,10 +921,26 @@ fn a_changed_function_of_these_forms_is_run_on_both_versions() -> Result<(), Str
             String::from_utf8_lossy(&output.stderr)
         )
     })?;
-    let findings = report
+    report
         .get("findings")
         .and_then(Value::as_array)
-        .ok_or("report has no findings")?;
+        .cloned()
+        .ok_or_else(|| "report has no findings".to_string())
+}
+
+fn class(finding: &Value) -> Option<&str> {
+    finding.get("classification").and_then(Value::as_str)
+}
+
+#[test]
+fn a_changed_function_of_these_forms_is_run_on_both_versions() -> Result<(), String> {
+    let (before, after) = files(0).zip(files(1)).ok_or("each row marks one change")?;
+    let files: Vec<_> = before
+        .into_iter()
+        .zip(after)
+        .map(|((path, old), (_, new))| (path, old, new))
+        .collect();
+    let findings = findings("function-forms", &files)?;
     let mut wrong = Vec::new();
     for (index, (_, owner, alike, apart)) in ROWS.iter().enumerate() {
         for (name, test, is_credited) in [("alike", alike, false), ("apart", apart, true)] {
@@ -783,7 +953,7 @@ fn a_changed_function_of_these_forms_is_run_on_both_versions() -> Result<(), Str
                         .and_then(Value::as_str)
                         .is_some_and(|path| path.ends_with(&file))
                 })
-                .filter_map(|finding| finding.get("classification").and_then(Value::as_str))
+                .filter_map(class)
                 .collect();
             if classes.is_empty() || classes.contains(&"exposed") != is_credited {
                 wrong.push(format!("{file} {owner}\n{test}: {classes:?}"));
@@ -791,5 +961,62 @@ fn a_changed_function_of_these_forms_is_run_on_both_versions() -> Result<(), Str
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    Ok(())
+}
+
+/// #22839: the test's own `Fixed` gives 3 for `Fixed(2)` where the file's gives
+/// 2, so the test that names no type of its own passes on both versions and
+/// this one fails on the old one.
+#[test]
+fn a_type_the_test_declares_under_a_name_of_the_file_keeps_the_credit() -> Result<(), String> {
+    let library = "pub trait Rate {
+    fn of(&self) -> i32;
+}
+
+pub struct Fixed(pub i32);
+
+impl Rate for Fixed {
+    fn of(&self) -> i32 {
+        self.0
+    }
+}
+
+pub fn twice(rate: &dyn Rate) -> i32 {
+    rate.of() + 2
+}
+";
+    let own = "struct Fixed(i32);
+
+impl Rate for Fixed {
+    fn of(&self) -> i32 {
+        self.0 + 1
+    }
+}
+";
+    for (name, uses, declared, value, is_credited) in [
+        (
+            "types-of-the-file",
+            "use app::{Fixed, Rate, twice};",
+            "",
+            4,
+            false,
+        ),
+        ("types-of-the-test", "use app::{Rate, twice};", own, 5, true),
+    ] {
+        let test = format!(
+            "{uses}\n\n{declared}\n#[test]\nfn doubles() {{\n    let _: &dyn Rate = &Fixed(1);\n    assert_eq!(twice(&Fixed(2)), {value});\n}}\n"
+        );
+        let old = library.replace("+ 2", "* 2");
+        let files = [
+            ("src/lib.rs".to_string(), old, library.to_string()),
+            ("tests/rates.rs".to_string(), test.clone(), test),
+        ];
+        let findings = findings(name, &files)?;
+        let classes: Vec<&str> = findings.iter().filter_map(class).collect();
+        assert!(
+            !classes.is_empty() && classes.contains(&"exposed") == is_credited,
+            "{name}: {classes:?}"
+        );
+    }
     Ok(())
 }

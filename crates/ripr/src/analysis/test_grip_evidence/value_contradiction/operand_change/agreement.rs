@@ -44,6 +44,7 @@ pub(in crate::analysis) struct RelatedTests<'a> {
     pub(in crate::analysis) checks: &'a [(&'a str, &'a str)],
     /// The owner's file and the files of the tests.
     pub(in crate::analysis) sources: &'a [&'a str],
+    pub(in crate::analysis) owner_file: &'a str,
     pub(in crate::analysis) files: OperandFiles<'a>,
 }
 
@@ -234,6 +235,7 @@ pub(in crate::analysis) fn tests_agree_on_the_change(
         .iter()
         .any(|test| calls_two_paths(&test.body, &owner.name))
         || !related.dropped_calls_return(&baseline, &both)
+        || related.a_test_renews_a_type()
     {
         return false;
     }
@@ -269,6 +271,28 @@ pub(in crate::analysis) fn tests_agree_on_the_change(
         let seeds = Seeds::read([current, baseline.as_str()].into_iter().chain(texts));
         body.separates(&reading, &seeds)
     })
+}
+
+impl RelatedTests<'_> {
+    /// Whether a test's file declares a type under the name of one that the
+    /// owner's file declares, so that `Fake(2)` in the test is not the `Fake`
+    /// whose methods are run (#22839).
+    fn a_test_renews_a_type(&self) -> bool {
+        let types = self.files.types();
+        self.sources
+            .iter()
+            .filter(|source| **source != self.owner_file)
+            .any(|source| {
+                parse_clean_source_file_memoized(source).is_none_or(|parse| {
+                    parse
+                        .tree()
+                        .syntax()
+                        .descendants()
+                        .filter_map(ast::Adt::cast)
+                        .any(|item| types.declares_otherwise(&item))
+                })
+            })
+    }
 }
 
 /// The names of `body` that may hold a result of one of the functions in

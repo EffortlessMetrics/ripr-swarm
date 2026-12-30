@@ -237,12 +237,14 @@ fn ask_the_related_tests(
         .into_iter()
         .filter_map(|file| Some(context.index.files().get(file)?.data().source.as_ref()))
         .collect();
+    let owner_file = context.index.files().get(&owner.file);
     ask(&crate::analysis::test_grip_evidence::RelatedTests {
         owner,
         forwarders: &forwarders,
         tests: &tests,
         checks: &checks,
         sources: &sources,
+        owner_file: owner_file.map_or("", |file| file.data().source.as_ref()),
         files: crate::analysis::test_grip_evidence::OperandFiles {
             helper_ignores_argument: &|_| false,
             rebind_a_read_name: &|_| false,

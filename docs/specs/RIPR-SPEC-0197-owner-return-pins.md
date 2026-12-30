@@ -7785,6 +7785,20 @@ The run on both versions computes these too:
 type argument or the declared type says. A set, a map or a queue holds other values
 than it was given, so it is not read.
 
+### Methods of the file's own types (#22839, #21686)
+
+The run on both versions also runs a method that the changed function, or the test,
+calls on a struct or an enum of the owner's file: one the type declares, one a trait
+of the file gives it, or the `add`, `sub`, `mul`, `div` or `rem` behind an operator.
+A parameter `&dyn Rate`, `impl Rate` or `R: Rate` holds a value of the types the file
+implements its trait `Rate` for, and all of them are tried for an input that tells the
+versions apart.
+
+The method is not run when several `impl` blocks may answer the call, when an `impl`
+for a type parameter declares the name, when an item macro stands in the file, when
+the diff touches the method, or when it takes `&mut self`. A type that the test's
+file declares is not read, whether or not the owner's file has one of that name.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call
