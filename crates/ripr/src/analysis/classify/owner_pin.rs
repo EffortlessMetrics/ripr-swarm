@@ -11317,7 +11317,11 @@ impl OwnerReturnPin {
                     })
                     && test_source.is_some_and(|source| {
                         !file_renames_to(source, &self.name)
-                            && self.bare_call_reaches_owner(test, source, index, syntax)
+                            && (self.bare_call_reaches_owner(test, source, index, syntax)
+                                || (helper.is_none()
+                                    && substituted.is_none()
+                                    && doctest.is_none()
+                                    && self.absolute_library_comparison(test, assertion, index, syntax)))
                     })
             }
             // As for the clone receiver: a helper's parameters are not the
