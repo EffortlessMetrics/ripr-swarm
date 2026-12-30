@@ -2741,6 +2741,8 @@ impl TypeScriptAdapter {
                     let for_test_file = |discovery: PackageDiscovery| {
                         if is_ubq_test {
                             discovery.without_runner()
+                        } else if best_test.is_some() && names_node_test {
+                            discovery.for_node_test_file()
                         } else {
                             discovery.for_test_file(names_node_test)
                         }
