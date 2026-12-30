@@ -219,9 +219,10 @@ fn is_call_of(operand: &str, owner: &str, arguments: &[String]) -> bool {
     let Some(calls) = owner_calls(operand, owner) else {
         return false;
     };
-    let [(call, passed)] = calls.as_slice() else {
+    let [call] = calls.as_slice() else {
         return false;
     };
+    let (call, passed) = (&call.text, &call.arguments);
     let before = operand
         .split_once(&format!("{owner}("))
         .map(|(before, _)| before);

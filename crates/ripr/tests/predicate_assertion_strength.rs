@@ -10,3 +10,5 @@ mod lone_equality_twin;
 mod matches_bool_equality_strength;
 #[path = "predicate_assertion_strength/matches_or_pattern_strength.rs"]
 mod matches_or_pattern_strength;
+#[path = "predicate_assertion_strength/whole_struct_equality_match.rs"]
+mod whole_struct_equality_match;

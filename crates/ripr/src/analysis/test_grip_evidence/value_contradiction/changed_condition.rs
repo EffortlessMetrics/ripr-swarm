@@ -27,6 +27,7 @@ use self::expected_value::{
 };
 use self::operands::{FIELD_PREFIX, Operand, ReadOperands, read_operands};
 use super::module_const_inline::{replace_words, screaming_identifiers};
+use super::operand_change::{an_asserted_operand_shows_change, rebinds_a_read_name};
 use super::owner_fold::{Folded, OwnerFold};
 use super::{
     INTEGER_SUFFIXES, Value, bool_payload_operand_range, case_row_bindings, char_literal,
@@ -35,12 +36,15 @@ use super::{
 };
 use crate::analysis::classify::custom_eq::compares_by_hand;
 use crate::analysis::classify::disjunction_boundary::calls_may_be_unseen;
+use crate::analysis::classify::qualified_owner_calls_resolve;
 use crate::analysis::extract::mask_comments_and_strings;
-use crate::analysis::facts::{FunctionImplContext, FunctionSummary, TestFact as TestSummary};
+use crate::analysis::facts::{
+    FunctionContainer, FunctionImplContext, FunctionSummary, TestFact as TestSummary,
+};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
-    AstNode, SyntaxNode, TextRange, ast,
+    AstNode, SyntaxKind, SyntaxNode, TextRange, TextSize, ast,
     ast::{HasGenericParams, HasName},
 };
 use std::ops::Range;
@@ -84,16 +88,16 @@ pub(in crate::analysis) fn condition_agrees_at_every_call(
             return None;
         }
         let calls = owner_calls(test.body.as_str(), &owner.name)?;
-        for (call, arguments) in calls {
-            if change.agrees_at(test, &arguments)? {
-                example.get_or_insert(UnseenCondition::SameAnswer(call));
+        for call in calls {
+            if change.agrees_at(test, &call.arguments)? {
+                example.get_or_insert(UnseenCondition::SameAnswer(call.text));
                 continue;
             }
             let versions = (owner.body.as_str(), baseline);
-            if call_shows_the_edit(owner, versions, test, &arguments, index, constant)? {
+            if call_shows_the_edit(owner, versions, test, &call.arguments, index, constant)? {
                 return None;
             }
-            example = Some(UnseenCondition::SameResult(call));
+            example = Some(UnseenCondition::SameResult(call.text));
         }
     }
     // #20206: a guard on a `bool` parameter keeps its credit when another call
@@ -133,7 +137,9 @@ pub(in crate::analysis) fn condition_edit_separates_at(
     if after.is_empty() || current.matches(after).count() != 1 {
         return None;
     }
-    if index.is_some_and(|index| another_type_defines(owner, index)) {
+    if index.is_some_and(|index| another_type_defines(owner, index))
+        && !paths_name_the_owner(owner, test, arguments, index)
+    {
         return None;
     }
     let baseline = current.replacen(after, before, 1);
@@ -147,8 +153,37 @@ pub(in crate::analysis) fn condition_edit_separates_at(
     )
 }
 
-/// [`condition_edit_separates_at`] for the two texts of the owner.
+/// [`condition_edit_separates_at`] for the two texts of the owner. Where the
+/// literals of the branches do not tell, the compared operand is evaluated on
+/// both versions: `f(1, 50).1` is 1 in `(4, 1)` and 2 in `(4, 2)`.
 fn call_shows_the_edit(
+    owner: &FunctionSummary,
+    versions: (&str, &str),
+    test: &TestSummary,
+    arguments: &[String],
+    index: Option<&RustIndex>,
+    constant: &dyn Fn(&str) -> Option<String>,
+) -> Option<bool> {
+    let by_branches = branches_show_the_edit(owner, versions, test, arguments, index, constant);
+    if by_branches.is_some() {
+        return by_branches;
+    }
+    let index = index?;
+    let rebinds = |returned_values: bool| {
+        [&test.file, &owner.file].into_iter().any(|file| {
+            index.files().get(file).is_none_or(|facts| {
+                rebinds_a_read_name(facts.data().source.as_ref(), returned_values)
+            })
+        })
+    };
+    let by_path = paths_name_the_owner(owner, test, arguments, Some(index));
+    an_asserted_operand_shows_change(owner, versions.1, test, (arguments, by_path), &rebinds)
+        .then_some(true)
+}
+
+/// What the results of the branches say of the call, where each is a literal
+/// or folds.
+fn branches_show_the_edit(
     owner: &FunctionSummary,
     (current, baseline): (&str, &str),
     test: &TestSummary,
@@ -313,21 +348,23 @@ fn conditional_exit(statement: &ast::Stmt) -> Option<String> {
         .then(|| Some(branch.condition()?.syntax().text().to_string()))?
 }
 
+/// The macros that end no function unless their arguments do.
+const STAYS: [&str; 10] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprintln",
+    "format",
+    "println",
+    "vec",
+];
+
 /// Whether `statement` may end the function: a `return`, a `?`, a `break`, or
 /// a macro that is not known to hold none (`bail!`).
 fn may_leave(statement: &ast::Stmt) -> bool {
-    const STAYS: [&str; 10] = [
-        "assert",
-        "assert_eq",
-        "assert_ne",
-        "debug_assert",
-        "debug_assert_eq",
-        "debug_assert_ne",
-        "eprintln",
-        "format",
-        "println",
-        "vec",
-    ];
     statement.syntax().descendants().any(|node| {
         ast::ReturnExpr::can_cast(node.kind())
             || ast::TryExpr::can_cast(node.kind())
@@ -335,8 +372,35 @@ fn may_leave(statement: &ast::Stmt) -> bool {
             || ast::MacroCall::cast(node).is_some_and(|call| {
                 call.path()
                     .is_none_or(|path| !STAYS.contains(&path.syntax().text().to_string().as_str()))
+                    || call
+                        .token_tree()
+                        .is_some_and(|held| arguments_may_leave(&held))
             })
     })
+}
+
+/// Whether the arguments of a macro hold a `return`, a `?`, a `break`, or
+/// another macro that is not known to hold none. The parser leaves them as
+/// tokens, so no expression node shows it.
+fn arguments_may_leave(arguments: &ast::TokenTree) -> bool {
+    let mut before = [String::new(), String::new()];
+    arguments
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .any(|token| {
+            let [name, bang] = &before;
+            let leaves = matches!(
+                token.kind(),
+                SyntaxKind::RETURN_KW | SyntaxKind::BREAK_KW | SyntaxKind::QUESTION
+            ) || (bang == "!"
+                && matches!(token.text(), "(" | "[" | "{")
+                && name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+                && !STAYS.contains(&name.as_str()));
+            before = [std::mem::take(&mut before[1]), token.text().to_string()];
+            leaves
+        })
 }
 
 /// Whether the whole owner gives one result for `arguments` on both versions,
@@ -440,13 +504,26 @@ pub(in crate::analysis) fn call_that_separates_the_edit(
         .iter()
         .filter(|test| !owner_name_rebinds_in_test(test, owner, index))
         .find_map(|test| {
-            owner_calls(test.body.as_str(), &owner.name)?
-                .into_iter()
-                .find(|(_, arguments)| {
-                    condition_edit_separates_at(owner, edit, test, arguments, index, constant)
-                        == Some(true)
+            let calls = owner_calls(test.body.as_str(), &owner.name)?;
+            // `other::f(f(1, 50), 1)`: what the test checks is the answer of
+            // another function of the name.
+            let inside_a_namesake = |call: &OwnerCall| {
+                calls.iter().any(|outer| {
+                    outer.start < call.start
+                        && call.start < outer.end
+                        && !names_the_owner(outer, owner, test, index)
                 })
-                .map(|(call, arguments)| (test, call, arguments))
+            };
+            calls
+                .iter()
+                .find(|call| {
+                    condition_edit_separates_at(owner, edit, test, &call.arguments, index, constant)
+                        == Some(true)
+                        && names_the_owner(call, owner, test, index)
+                        && !inside_a_namesake(call)
+                        && runs_in_the_test(test.body.as_str(), call.start) == Some(true)
+                })
+                .map(|call| (test, call.text.clone(), call.arguments.clone()))
         })?;
     let (before, after) = edit;
     let current = owner.body.as_str();
@@ -460,12 +537,12 @@ pub(in crate::analysis) fn call_that_separates_the_edit(
             if code_name_tokens(test.body.as_str(), &owner.name) == 0 {
                 continue;
             }
-            for (_, arguments) in owner_calls(test.body.as_str(), &owner.name)? {
-                let answers = change.answers_at(test, &arguments)?;
+            for call in owner_calls(test.body.as_str(), &owner.name)? {
+                let answers = change.answers_at(test, &call.arguments)?;
                 expected.extend(expected_of_runs(
                     test,
                     &owner.name,
-                    &arguments,
+                    &call.arguments,
                     answers.len(),
                 )?);
                 taken.extend(answers.into_iter().map(|answer| answer.new));
@@ -487,6 +564,145 @@ impl Answer {
     fn agrees(&self) -> bool {
         self.new == self.old
     }
+}
+
+/// Whether every call in `test` with `arguments` stands behind a path to
+/// `owner` (`S::f(1, 5)`), so no other function of its name can be meant.
+fn paths_name_the_owner(
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    arguments: &[String],
+    index: Option<&RustIndex>,
+) -> bool {
+    let Some(calls) = owner_calls(test.body.as_str(), &owner.name) else {
+        return false;
+    };
+    let mut same = calls.iter().filter(|call| call.arguments == arguments);
+    same.clone().next().is_some()
+        && same.all(|call| !call.path.is_empty() && names_the_owner(call, owner, test, index))
+}
+
+/// Whether `call` can name `owner` rather than another function of its name:
+/// `other::f(1, 50)` and `x.f(1, 50)` say nothing about a free `f`. A method
+/// on a receiver is left to the receiver's own reading.
+fn names_the_owner(
+    call: &OwnerCall,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    index: Option<&RustIndex>,
+) -> bool {
+    let is_free = match &owner.item.container {
+        FunctionContainer::Free => true,
+        FunctionContainer::Unknown => call.path.is_empty(),
+        _ => false,
+    };
+    if call.on_a_receiver {
+        return !is_free && takes_self(owner.body.as_str());
+    }
+    let Some(qualifier) = call.path.last() else {
+        return is_free;
+    };
+    match &owner.item.container {
+        FunctionContainer::Inherent { self_ty } | FunctionContainer::TraitImpl { self_ty, .. } => {
+            let ty = self_ty.split('<').next().unwrap_or_default();
+            ty.rsplit("::").next().map(str::trim) == Some(qualifier.as_str())
+        }
+        FunctionContainer::Free => {
+            let above = test.body.get(..call.start).unwrap_or_default();
+            let line = test.start_line + above.matches('\n').count();
+            let spelled = format!("{}::{}", call.path.join("::"), call.text);
+            !qualifier.starts_with(|ch: char| ch.is_ascii_uppercase())
+                && index.is_some_and(|index| {
+                    qualified_owner_calls_resolve(index, owner, test, &spelled, line)
+                })
+        }
+        _ => false,
+    }
+}
+
+fn takes_self(function: &str) -> bool {
+    parse_clean_source_file_memoized(function)
+        .and_then(|parse| parse.tree().syntax().descendants().find_map(ast::Fn::cast))
+        .and_then(|function| function.param_list()?.self_param())
+        .is_some()
+}
+
+/// Whether `test` calls `name` or hands it to a call: `name()`, `retry(name)`
+/// and `assert!(name())` do, `let _ = &name;` and `drop(name)` do not.
+fn is_called_or_passed(test: &ast::Fn, name: &str) -> bool {
+    test.syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.text() == name)
+        .any(|token| {
+            token
+                .parent_ancestors()
+                .take_while(|node| {
+                    node != test.syntax()
+                        && !ast::LetStmt::can_cast(node.kind())
+                        && !ast::ExprStmt::can_cast(node.kind())
+                })
+                .any(|node| match ast::CallExpr::cast(node.clone()) {
+                    Some(call) => call.expr().is_none_or(
+                        |callee| !matches!(callee.syntax().text(), text if text == "drop"),
+                    ),
+                    None => {
+                        ast::MethodCallExpr::can_cast(node.kind())
+                            || ast::MacroCall::can_cast(node.kind())
+                    }
+                })
+        })
+}
+
+/// Whether the code at `at` in a test's `body` runs with the test. A closure,
+/// an `async` block or a function in the body runs only when something calls it
+/// or passes it on: `let unused = || f(5);` calls nothing. `None` when the body is not read.
+fn runs_in_the_test(body: &str, at: usize) -> Option<bool> {
+    let parse = parse_clean_source_file_memoized(body)?;
+    let tree = parse.tree();
+    let test = tree.syntax().descendants().find_map(ast::Fn::cast)?;
+    let token = tree
+        .syntax()
+        .token_at_offset(TextSize::try_from(at).ok()?)
+        .right_biased()?;
+    let used = |name: ast::Name| is_called_or_passed(&test, name.text());
+    let held = token
+        .parent_ancestors()
+        .take_while(|node| node != test.syntax());
+    for node in held {
+        if ast::MacroRules::can_cast(node.kind()) {
+            return Some(false);
+        }
+        if let Some(function) = ast::Fn::cast(node.clone()) {
+            if !used(function.name()?) {
+                return Some(false);
+            }
+            continue;
+        }
+        let deferred = ast::ClosureExpr::can_cast(node.kind())
+            || ast::BlockExpr::cast(node.clone())
+                .is_some_and(|block| block.async_token().is_some());
+        if !deferred {
+            continue;
+        }
+        let around = node
+            .ancestors()
+            .skip(1)
+            .find(|around| !ast::ParenExpr::can_cast(around.kind()))?;
+        if ast::ExprStmt::can_cast(around.kind()) {
+            return Some(false);
+        }
+        if let Some(binding) = ast::LetStmt::cast(around) {
+            let called = match binding.pat()? {
+                ast::Pat::IdentPat(pattern) => used(pattern.name()?),
+                _ => false,
+            };
+            if !called {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
 }
 
 struct ChangedCondition {
@@ -536,6 +752,15 @@ impl ChangedCondition {
             .filter_map(ast::Name::cast)
             .map(|name| name.text().to_string())
             .collect::<Vec<_>>();
+        // An import anywhere in the body may shadow a parameter without binding
+        // a name here, and two spellings of one accented name are one name.
+        let imports = function
+            .syntax()
+            .descendants()
+            .any(|node| ast::Use::can_cast(node.kind()));
+        if imports || !bindings.iter().all(|name| name.is_ascii()) {
+            return None;
+        }
         let constant = |name: &str| {
             let bound_here = bindings.iter().any(|bound| bound == name);
             (!bound_here).then(|| constant(name)).flatten()
@@ -553,7 +778,8 @@ impl ChangedCondition {
             if code_name_tokens(&new, &name) + code_name_tokens(&old, &name) == 0 {
                 continue;
             }
-            if pattern.mut_token().is_some() || pattern.ref_token().is_some() {
+            // A value called `char` would be read as the type.
+            if name == "char" || pattern.mut_token().is_some() || pattern.ref_token().is_some() {
                 return None;
             }
             // Every read of the name is of the parameter.
@@ -805,9 +1031,24 @@ fn computed_names(condition: &str) -> Option<Vec<String>> {
     )
 }
 
+/// One call of an owner's name in a test body.
+struct OwnerCall {
+    /// The name and its arguments, as the test spells them.
+    text: String,
+    arguments: Vec<String>,
+    /// Where the name stands in the body.
+    start: usize,
+    /// Where its closing parenthesis stands.
+    end: usize,
+    /// The names of the path before it: `["other"]` for `other::f(1)`.
+    path: Vec<String>,
+    /// Whether it is `x.f(1)`.
+    on_a_receiver: bool,
+}
+
 /// Every call of `name` in the code of `body` with its arguments. `None` when
 /// the body names it other than in a call.
-fn owner_calls(body: &str, name: &str) -> Option<Vec<(String, Vec<String>)>> {
+fn owner_calls(body: &str, name: &str) -> Option<Vec<OwnerCall>> {
     let masked = mask_comments_and_strings(body);
     let word =
         |byte: Option<&u8>| byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
@@ -825,8 +1066,22 @@ fn owner_calls(body: &str, name: &str) -> Option<Vec<(String, Vec<String>)>> {
         let length = super::super::delimited_contents_at(&masked, end)?.len();
         let inside = body.get(end + 1..end + 1 + length)?;
         let read = read_quoted_literals(inside, true);
-        let arguments = split_arguments(read.as_deref().unwrap_or(inside));
-        calls.push((format!("{name}({})", inside.trim()), arguments));
+        let mut path = Vec::new();
+        let mut before = masked.get(..start)?.trim_end();
+        while let Some(rest) = before.strip_suffix("::") {
+            let rest = rest.trim_end();
+            let head = rest.trim_end_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_');
+            path.insert(0, rest.get(head.len()..)?.to_string());
+            before = head.trim_end();
+        }
+        calls.push(OwnerCall {
+            text: format!("{name}({})", inside.trim()),
+            arguments: split_arguments(read.as_deref().unwrap_or(inside)),
+            start,
+            end: end + 1 + length,
+            on_a_receiver: path.is_empty() && before.ends_with('.') && !before.ends_with(".."),
+            path,
+        });
     }
     (!calls.is_empty()).then_some(calls)
 }
@@ -840,7 +1095,7 @@ pub(super) fn call_as_written(call: &str, name: &str, tests: &[&TestSummary]) ->
         .iter()
         .filter_map(|test| owner_calls(test.body.as_str(), name))
         .flatten()
-        .map(|(written, _)| written)
+        .map(|written| written.text)
         .find(|written| char_literal::read_chars(written).as_deref() == Some(read))
         .map(|written| format!("{path}{written}"))
 }

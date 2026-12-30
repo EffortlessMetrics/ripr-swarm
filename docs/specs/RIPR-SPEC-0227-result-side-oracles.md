@@ -123,7 +123,12 @@ or `Err` (or `Some` or `None`):
 it belongs to message-bound authorities.
 
 Kinds keep their existing names: the `Err` side reads `broad_error`, the `Ok`
-side reads `smoke_only`. Both are weak for every case below except rules 3 and
+side reads `smoke_only`. A result-side check of one bare owner call (`is_err()`,
+`is_ok()`, `is_some()`, `is_none()`, negated or not, or `matches!` with `Err(_)`,
+`Ok(_)`, `Some(_)` or `None`) observes a changed `predicate` probe of that
+owner, whatever the guard's literal and however many other assertions the test
+holds (#21130). Before, it matched only as the test's one assertion or by
+repeating a token of the changed line, which a one- or two-digit literal is not. Both are weak for every case below except rules 3 and
 3b. A bare `unwrap_err()` and `should_panic` produce the oracle instead of
 nothing.
 
@@ -156,7 +161,8 @@ A result-side oracle confirms a change when all of these hold:
    either way;
 4. the oracle on that call observes the side.
 
-Then discrimination is confirmed and the finding may read `exposed`. When
+Then discrimination is confirmed and the finding may read `exposed`. An exact
+assertion elsewhere in the test does not take this credit away (#21130). When
 the input is unresolved or the side flip cannot be established, rule 2
 applies.
 

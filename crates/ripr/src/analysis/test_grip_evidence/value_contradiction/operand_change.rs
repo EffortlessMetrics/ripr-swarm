@@ -28,6 +28,7 @@ use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::analysis::syntax::{parse_clean_source_file_memoized, rust_nesting_refusal};
 use crate::analysis::value_resolution::test_has_one_immutable_let_before;
+use ra_ap_syntax::ast::RangeItem;
 use ra_ap_syntax::{
     AstNode, ast,
     ast::{ArithOp, BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasName, LogicOp, Ordering},
@@ -36,6 +37,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 mod body_owner;
+mod part_read;
 
 use body_owner::BodyOwner;
 
@@ -99,7 +101,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         owner: None,
         body_owner: None,
         test_body: test.body.as_str(),
-        assertion_at: single_occurrence(test.body.as_str(), oracle_text.trim()),
+        assertion: oracle_text.trim(),
         initializers: RefCell::default(),
         helper_ignores_argument: files.helper_ignores_argument,
     };
@@ -125,6 +127,76 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     }
     parse_operand(operand).and_then(|operand| reading.collapses(&operand, 0)) == Some(true)
         && !(files.rebind_a_read_name)(reading.body_owner.is_some())
+}
+
+/// Whether `test` compares a value that holds the call of `owner` with these
+/// arguments (a call behind a path only where the `bool` allows it), reads it whole on both versions, and finds two values:
+/// `assert_eq!(f(1, 50).1, 2)` where `f` returns `(4, 1)` and `(4, 2)`.
+/// `false` when any part of the operand or of the owner is not evaluated, so
+/// `f(1, 50).0` and `fee(n)` show nothing. `rebind_a_read_name` is the one of
+/// [`OperandFiles`].
+pub(super) fn an_asserted_operand_shows_change(
+    owner: &FunctionSummary,
+    baseline: &str,
+    test: &TestSummary,
+    call: (&[String], bool),
+    rebind_a_read_name: &dyn Fn(bool) -> bool,
+) -> bool {
+    let current = owner.body.as_str();
+    let versions = OwnerVersions::read(current, baseline);
+    let body_owner = match versions {
+        Some(_) => None,
+        None => BodyOwner::read(current, baseline),
+    };
+    if versions.is_none() && body_owner.is_none() || rebind_a_read_name(body_owner.is_some()) {
+        return false;
+    }
+    let mut reading = Reading {
+        names: vec![owner.name.as_str()],
+        wrappers: Vec::new(),
+        owner: versions,
+        body_owner,
+        test_body: test.body.as_str(),
+        assertion: "",
+        initializers: RefCell::default(),
+        helper_ignores_argument: &|_| false,
+    };
+    test.assertions.iter().any(|assertion| {
+        reading.assertion = assertion.text.trim();
+        reading.initializers = RefCell::default();
+        let operands = deciding_operands(reading.assertion);
+        let mut holding = operands
+            .iter()
+            .filter(|operand| reading.may_hold_call(operand, 0));
+        let (Some(operand), None) = (holding.next(), holding.next()) else {
+            return false;
+        };
+        parse_operand(operand).is_some_and(|operand| {
+            reading.holds_call_with(&operand, call, 0)
+                && reading.on_both(&operand).is_some_and(|(new, old)| {
+                    new.is_evaluated() && old.is_evaluated() && !new.same(&old)
+                })
+        })
+    })
+}
+
+/// The operands of an assertion that one value of each decides: the sides of
+/// an equality, or a condition. `assert_ne!(f(1, 50), 7)` may hold for two
+/// different values.
+fn deciding_operands(assertion: &str) -> Vec<String> {
+    if let Some((asserts_inequality, sides)) = super::equality_assertion_shape(assertion) {
+        return if asserts_inequality {
+            Vec::new()
+        } else {
+            sides.into_iter().take(2).collect()
+        };
+    }
+    if let Some(sides) = crate::analysis::classify::equality_condition_operands(assertion) {
+        return Vec::from(sides);
+    }
+    super::boolean_assertion_call(assertion)
+        .map(|(condition, _)| vec![condition])
+        .unwrap_or_default()
 }
 
 /// Whether `source` declares or imports something under a name the evaluation
@@ -338,6 +410,18 @@ enum Operand {
 }
 
 impl Operand {
+    /// Whether every part of the value was computed.
+    fn is_evaluated(&self) -> bool {
+        match self {
+            Self::Int { .. } | Self::Bool(_) | Self::Text(_) | Self::Empty(_) => true,
+            Self::Maybe(value) => value.as_ref().is_none_or(|value| value.is_evaluated()),
+            Self::Outcome(Ok(value) | Err(value)) => value.is_evaluated(),
+            Self::List(values) | Self::Vector(values) => values.iter().all(Self::is_evaluated),
+            // Two constants may hold one value.
+            Self::Path(_) | Self::Constant(_) | Self::Unread(_) => false,
+        }
+    }
+
     /// Whether two results of one expression are the same value. An
     /// unsuffixed literal takes the type of the value it stands beside
     /// (`Some(5).unwrap_or(5)`), so an unknown type agrees with a known one.
@@ -408,8 +492,8 @@ struct Reading<'a> {
     /// The owner's body, when `owner` does not hold what it returns.
     body_owner: Option<BodyOwner>,
     test_body: &'a str,
-    /// Where the assertion starts, when its text occurs once in the body.
-    assertion_at: Option<usize>,
+    /// The assertion's text, read where it occurs once in the body.
+    assertion: &'a str,
     /// Each local's initializer, read once.
     initializers: RefCell<BTreeMap<String, Option<String>>>,
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
@@ -445,7 +529,7 @@ impl Reading<'_> {
             return known.clone();
         }
         let read = || {
-            let at = self.assertion_at?;
+            let at = single_occurrence(self.test_body, self.assertion)?;
             (!self.test_body.contains("#[cfg")
                 && test_has_one_immutable_let_before(self.test_body, name, at))
             .then(|| let_initializer_at(self.test_body, name, Some(at)))?
@@ -530,6 +614,43 @@ impl Reading<'_> {
                 .map_while(|around| self.on_both(&around))
                 .any(|(changed, unchanged)| changed.same(&unchanged)),
         )
+    }
+
+    /// Whether `operand`, or the local it names, holds one call of the owner
+    /// and passes it `arguments`.
+    fn holds_call_with(
+        &self,
+        operand: &ast::Expr,
+        (arguments, by_path): (&[String], bool),
+        depth: usize,
+    ) -> bool {
+        if depth >= MAX_DEPTH {
+            return false;
+        }
+        let mut calls = operand
+            .syntax()
+            .descendants()
+            .filter_map(ast::CallExpr::cast)
+            .filter(|call| {
+                // A path may name another function unless it was resolved.
+                self.callee(call) == Some(0)
+                    && (by_path
+                        || call
+                            .expr()
+                            .is_some_and(|callee| plain_name(&callee).is_some()))
+            });
+        if let Some(call) = calls.next() {
+            let plain = |text: &str| text.split_whitespace().collect::<String>();
+            return calls.next().is_none()
+                && call.arg_list().is_some_and(|list| {
+                    list.args()
+                        .map(|argument| plain(&argument.syntax().text().to_string()))
+                        .eq(arguments.iter().map(|argument| plain(argument)))
+                });
+        }
+        local_reads(operand)
+            .filter_map(|name| parse_operand(&self.initializer(&name)?))
+            .any(|value| self.holds_call_with(&value, (arguments, by_path), depth + 1))
     }
 
     fn on_both(&self, expr: &ast::Expr) -> Option<(Operand, Operand)> {
@@ -639,6 +760,21 @@ impl Reading<'_> {
                 element(eval(field.expr())?, position)
             }
             ast::Expr::IndexExpr(index) => {
+                if let Some(ast::Expr::RangeExpr(range)) = index.index() {
+                    let position = |at: Option<ast::Expr>| match at {
+                        None => Some(None),
+                        Some(at) => match eval(Some(at))? {
+                            Operand::Int { value, .. } => usize::try_from(value).ok().map(Some),
+                            _ => None,
+                        },
+                    };
+                    let start = position(range.start())?;
+                    let end = match (position(range.end())?, range.op_kind()?) {
+                        (Some(end), ast::RangeOp::Inclusive) => Some(end.checked_add(1)?),
+                        (end, _) => end,
+                    };
+                    return part_read::slice(eval(index.base())?, start, end);
+                }
                 let Operand::Int { value, .. } = eval(index.index())? else {
                     return None;
                 };
@@ -658,6 +794,7 @@ impl Reading<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 let name = call.name_ref()?;
                 body_owner::container_method(name.text(), &receiver, &arguments)
+                    .or_else(|| part_read::part_method(call, name.text(), &receiver, &arguments))
                     .or_else(|| method_value(name.text(), receiver, &arguments))
             }
             ast::Expr::CallExpr(call) => {
@@ -852,7 +989,9 @@ fn literal_value(literal: &ast::Literal) -> Option<Operand> {
 /// The element at `position` of a tuple or an array.
 fn element(of: Operand, position: usize) -> Option<Operand> {
     match of {
-        Operand::List(mut elements) if position < elements.len() => {
+        Operand::List(mut elements) | Operand::Vector(mut elements)
+            if position < elements.len() =>
+        {
             Some(elements.swap_remove(position))
         }
         _ => None,
