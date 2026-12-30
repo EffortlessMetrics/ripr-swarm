@@ -115,16 +115,26 @@ fn is_postfix_update_on_wrapped_name(rest: &str) -> bool {
 /// Closing `]` / `}` after wrapper peeling applies only to destructuring
 /// assignment targets (`[(d)] = …`), not index or call operands (`arr[f(d)] = …`).
 fn destructuring_lhs_allows_bracket_peel(before: &str, close: u8) -> bool {
+    let grouped = before.trim_end();
+    let element = grouped.trim_end_matches(|ch: char| ch == '(' || ch.is_whitespace());
+    if element.len() == grouped.len() {
+        return false;
+    }
+    // A later element: `[a, (d)] = xs`.
+    if close == b']' && element.ends_with(',') {
+        return true;
+    }
     let open = match close {
-        b']' => "[(",
-        b'}' => "{(",
+        b']' => '[',
+        b'}' => '{',
         _ => return false,
     };
-    let trimmed = before.trim_end();
-    trimmed.ends_with(open)
-        && trimmed
-            .strip_suffix(open)
-            .is_some_and(|prefix| prefix.trim_end().is_empty())
+    // `arr[(d)]`, `at()[(d)]` and `rows[0][(d)]` index a value; a pattern starts
+    // where no value ends.
+    element.strip_suffix(open).is_some_and(|lead| {
+        let lead = lead.trim_end();
+        lead.is_empty() || lead.ends_with(['(', ',', ';', '{', '}', '[', '=', ':'])
+    })
 }
 
 fn paren_groups_identifier_only(head: &str) -> bool {
@@ -154,6 +164,9 @@ mod tests {
     fn destructuring_array_with_parenthesized_target_is_a_write() {
         assert!(wrapped_identifier_write("[(", ")] = [9];"));
         assert!(wrapped_identifier_write("[(", " as number)] = [9];"));
+        // Inside a function body, not only at the start of the text.
+        assert!(wrapped_identifier_write("f(d) {\n  ([(", ")] = [9]);"));
+        assert!(wrapped_identifier_write("f(d) {\n  [a, (", ")] = [1, 9];"));
     }
 
     #[test]
@@ -176,6 +189,8 @@ mod tests {
         assert!(!wrapped_identifier_write("obj[", "] = 9;"));
         assert!(!wrapped_identifier_write("map[", "] = x;"));
         assert!(!wrapped_identifier_write("arr[compute(", "d)] = 1;"));
-        assert!(!wrapped_identifier_write("obj[(", "d)] = 1;"));
+        assert!(!wrapped_identifier_write("obj[(", ")] = 1;"));
+        assert!(!wrapped_identifier_write("rows[0][(", ")] = 1;"));
+        assert!(!wrapped_identifier_write("at()[(", ")] = 1;"));
     }
 }
