@@ -94,6 +94,7 @@ pub(super) fn policy_finding() -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -1407,20 +1408,22 @@ fn static_policy_finding(file: &str, line: usize, id: &str, class: ExposureClass
 /// the count and the `full` escape hatch and no finding identity.
 #[test]
 fn withheld_static_gap_findings_publish_one_passive_hint_per_file() -> Result<(), String> {
-    let late = static_policy_finding("src/lib.rs", 40, "probe:late", ExposureClass::NoStaticPath);
+    // #21212: the marker sits on the finding `Start here` leads with, which is
+    // the line no test path reaches, not the first line of the file.
+    let lead = static_policy_finding("src/lib.rs", 40, "probe:lead", ExposureClass::NoStaticPath);
     let first = static_policy_finding("src/lib.rs", 7, "probe:first", ExposureClass::WeaklyExposed);
-    for finding in [&late, &first] {
+    for finding in [&lead, &first] {
         if finding_is_visible_in_profile(LspDiagnosticProfile::Actionable, finding) {
             return Err("fixture must be withheld".to_string());
         }
     }
-    let grouped = withheld_markers(LspDiagnosticProfile::Actionable, &[late, first]);
+    let grouped = withheld_markers(LspDiagnosticProfile::Actionable, &[lead, first]);
     let all = grouped.values().flatten().collect::<Vec<_>>();
     let [marker] = all.as_slice() else {
         return Err(format!("exactly one marker expected: {all:?}"));
     };
     if marker.severity != Some(DiagnosticSeverity::HINT)
-        || marker.range.start.line != 6
+        || marker.range.start.line != 39
         || marker.code
             != Some(NumberOrString::String(
                 super::super::diagnostic_catalog::DIAGNOSTIC_PREVIEW_WITHHELD_CODE.to_string(),
@@ -2131,7 +2134,7 @@ fn derive_run_status_marks_degraded_component_run_limited() -> Result<(), String
             AnalysisComponent::SeamInventory,
             "seam_diagnostics_not_enabled",
             "repo-wide spot diagnostics require the full diagnostic profile (current: actionable)",
-            "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh",
+            "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)",
         ),
     ];
     let run_status = derive_run_status(&[], &[], &[], false, false, &disclosed);
@@ -2357,7 +2360,7 @@ fn seam_not_enabled_outcome_names_the_enable_route() -> Result<(), String> {
         .unwrap_or_default()
         .to_string();
     if repo_recovery
-        != "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh"
+        != "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)"
     {
         return Err(format!(
             "a ripr.toml profile must route to ripr.toml only: {repo_recovery}"

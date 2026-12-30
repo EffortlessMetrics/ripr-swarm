@@ -755,6 +755,40 @@ fn display_credit_refuses_when_the_scope_dropped_the_changed_display_file() -> R
     Ok(())
 }
 
+/// #22342: `git diff --binary` can write the Display file's change as a patch that is
+/// not text. An image written that way is no reason to refuse.
+#[test]
+fn display_credit_refuses_a_display_file_written_as_a_binary_patch() -> Result<(), String> {
+    let patch = |path: &str| {
+        format!(
+            "{MULTI_FIELD_DIFF}diff --git a/{path} b/{path}
+index 3333333333333333333333333333333333333333..4444444444444444444444444444444444444444 100644
+GIT binary patch
+literal 3
+Kcma!L00IC4
+literal 3
+Kcma!L00IC4
+"
+        )
+    };
+    let scope = DiffScopeFilter::default();
+    let finding = multi_finding(
+        &multi_display("{}.{}-{}"),
+        &patch("src/display.rs"),
+        "1.2-3",
+        scope.clone(),
+    )?;
+    assert_gap_survives(&finding, "Display file written as a binary patch");
+    let finding = multi_finding(
+        &multi_display("{}.{}.{}"),
+        &patch("logo.png"),
+        "1.2.3",
+        scope,
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
 /// Positive control for the scope guard: a scope that drops nothing from the
 /// diff keeps the credit.
 #[test]

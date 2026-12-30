@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use super::{
     Path, PathBuf, TsAliasMap, TypeScriptOwner, is_ident_byte, normalized_path,
-    ts_mask_keeping_byte_offsets, ts_mask_literals_and_comments,
+    ts_mask_keeping_byte_offsets,
 };
 
 mod callers;
@@ -45,6 +45,25 @@ pub(super) struct Read<'a> {
     pub(super) line: usize,
 }
 
+/// `source` with literals and comments masked and every byte in its place.
+/// `identifier_offsets` takes a non-ASCII byte for a letter, so a no-break or
+/// ideographic space beside a name becomes ASCII spaces of the same width.
+fn code_with_ascii_spaces(source: &str) -> String {
+    let code = ts_mask_keeping_byte_offsets(source);
+    if code.is_ascii() {
+        return code;
+    }
+    let mut spaced = String::with_capacity(code.len());
+    for c in code.chars() {
+        if !c.is_ascii() && (c.is_whitespace() || c == '\u{feff}') {
+            spaced.extend(std::iter::repeat_n(' ', c.len_utf8()));
+        } else {
+            spaced.push(c);
+        }
+    }
+    spaced
+}
+
 /// `source` with the arguments of `it.skip(..)`, `describe.skip(..)`, `xit(..)`
 /// and the like turned to spaces: what stands there never runs. The text stays
 /// as it is where the file gives such a word a meaning of its own.
@@ -55,7 +74,7 @@ fn without_skipped_tests(source: &str) -> Cow<'_, str> {
     if !calls().any(|call| source.contains(call)) {
         return Cow::Borrowed(source);
     }
-    let code = ts_mask_keeping_byte_offsets(source);
+    let code = code_with_ascii_spaces(source);
     if code.len() != source.len() {
         return Cow::Borrowed(source);
     }
@@ -131,7 +150,7 @@ fn without_skipped_tests(source: &str) -> Cow<'_, str> {
 /// when every use of the name that holds it is inside one of `reads`.
 pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read<'_>]) -> bool {
     let source = &*without_skipped_tests(source);
-    let code = ts_mask_keeping_byte_offsets(source);
+    let code = code_with_ascii_spaces(source);
     if code.len() != source.len() {
         return true;
     }
@@ -163,7 +182,7 @@ pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read
 /// from an owner call (`const want = f(7); expect(f(5)).toBe(want)`): it
 /// moves with the edit.
 pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: &[&str]) -> bool {
-    let code = ts_mask_literals_and_comments(source);
+    let code = code_with_ascii_spaces(source);
     let mut bound: BTreeSet<&str> = BTreeSet::new();
     for name in distinct(names) {
         for at in identifier_offsets(&code, name) {
@@ -182,7 +201,7 @@ pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: 
     }
     !bound.is_empty()
         && distinct(expected).into_iter().any(|text| {
-            let text = ts_mask_literals_and_comments(text);
+            let text = code_with_ascii_spaces(text);
             bound
                 .iter()
                 .any(|word| !identifier_offsets(&text, word).is_empty())
@@ -208,14 +227,20 @@ pub(super) fn another_test_may_run_owner(
         .map(|(path, reads)| (normalized_path(path), reads.as_slice()))
         .collect();
     sources.iter().any(|(path, text)| {
-        if !super::super::discovery::is_test_file(path) || *path == owner.file {
+        let is_types_only = [".spec-d.", ".test-d."]
+            .iter()
+            .any(|kind| path.to_string_lossy().contains(kind));
+        if is_types_only || !super::super::discovery::is_test_file(path) || *path == owner.file {
             return false;
         }
         let text = without_skipped_tests(text);
         let has_skipped = matches!(text, Cow::Owned(_));
         let text = &*text;
-        if super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
-            || loads_a_worked_out_path(text)
+        let loads_unread =
+            super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
+                || loads_a_worked_out_path(text);
+        if loads_unread
+            && (handed.may_name_a_user(path, text) || takes_an_unknown_name(path, text, sources))
             || loads_a_component(text)
         {
             return true;
@@ -245,7 +270,7 @@ pub(super) fn another_test_may_run_owner(
 /// assertions, and does nothing with what `owner` returns: it drops the value,
 /// gives it to a name that is read nowhere, or asks for it in an `if`.
 pub(super) fn calls_only_the_owner(body: &str, owner: &str) -> bool {
-    let code = ts_mask_keeping_byte_offsets(body);
+    let code = code_with_ascii_spaces(body);
     // A tagged template is a call, and so is `new Check`. `last++` hands on.
     if body.contains('`')
         || ["++", "--"].iter().any(|text| code.contains(text))
@@ -312,7 +337,7 @@ pub(super) fn calls_only_the_owner(body: &str, owner: &str) -> bool {
 /// `source` holds `names` in its imports alone. Only a file whose skipped tests
 /// were taken out is asked: any other file that loads a name uses it.
 fn only_imports(source: &str, names: &BTreeSet<String>) -> bool {
-    let code = ts_mask_keeping_byte_offsets(source);
+    let code = code_with_ascii_spaces(source);
     let imports = import_spans(&code);
     names.iter().all(|name| {
         identifier_offsets(&code, name).into_iter().all(|at| {
@@ -354,12 +379,33 @@ fn loads_a_component(source: &str) -> bool {
             };
             // `// import G from "./G.vue"` loads nothing.
             let is_code = || {
-                let code = code.get_or_init(|| ts_mask_keeping_byte_offsets(source));
+                let code = code.get_or_init(|| code_with_ascii_spaces(source));
                 code.get(..before.len())
                     .is_none_or(|code| !code.ends_with(' '))
             };
             after.starts_with(['\'', '"', '`', '?']) && is_loaded && is_code()
         })
+    })
+}
+
+/// `import { g } from "../build/m"`, where no other file that was read says
+/// `g`: only the build knows what it calls.
+fn takes_an_unknown_name(path: &Path, text: &str, sources: &HashMap<PathBuf, String>) -> bool {
+    text.split('{').skip(1).any(|part| {
+        let Some((names, rest)) = part.split_once('}') else {
+            return false;
+        };
+        let statement = rest.split([';', '\n']).next().unwrap_or_default();
+        let is_loaded = ["from", "="]
+            .iter()
+            .any(|word| statement.trim_start().starts_with(word));
+        is_loaded
+            && super::super::returned_literal_pin_guard::loads_an_undiscovered_path(statement)
+            && names.split(',').filter_map(first_word).any(|name| {
+                !sources.iter().any(|(other, source)| {
+                    other != path && !identifier_offsets(source, &name).is_empty()
+                })
+            })
     })
 }
 
@@ -370,7 +416,7 @@ fn loads_a_worked_out_path(source: &str) -> bool {
     if !source.contains("import(") && !source.contains("require(") {
         return false;
     }
-    let code = ts_mask_keeping_byte_offsets(source);
+    let code = code_with_ascii_spaces(source);
     ["import(", "require("].iter().any(|call| {
         code.match_indices(call).any(|(at, _)| {
             let argument = source.get(at + call.len()..).unwrap_or_default();
@@ -405,7 +451,7 @@ fn only_runs(source: &str, names: &BTreeSet<String>) -> bool {
         "describe", "suite", "it", "test", "expect", "async", "await", "not", "true", "false",
         "null",
     ];
-    let code = ts_mask_keeping_byte_offsets(source);
+    let code = code_with_ascii_spaces(source);
     let names_something = |text: &str| {
         text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
             .any(|word| {
@@ -511,7 +557,7 @@ fn replaces_module(
     {
         return false;
     }
-    let code = ts_mask_keeping_byte_offsets(source);
+    let code = code_with_ascii_spaces(source);
     let has_manual_mock = || {
         sources.keys().any(|path| {
             path.file_stem() == owner.file.file_stem()

@@ -2,6 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Hang guard for one offline inventory, not a speed claim. It sits below the
+/// ten-minute nextest limit of the local profile, so a stalled Cargo call is
+/// reported here with its case instead of as a bare test timeout.
+#[cfg(target_os = "linux")]
+const INVENTORY_HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(300);
+
 type FeatureVariants = BTreeMap<String, BTreeSet<String>>;
 
 fn feature_variants(rows: &str) -> Result<FeatureVariants, String> {
@@ -35,7 +41,6 @@ fn cargo_features_with(
     edges: &str,
     selection: &[&str],
 ) -> Result<FeatureVariants, String> {
-    use std::time::Duration;
     let mut args = [
         "--color",
         "never",
@@ -60,14 +65,18 @@ fn cargo_features_with(
         Some(root),
         // CI forces color; the explicit machine-output option must override it.
         &[("CARGO_TERM_COLOR", "always")],
-        Duration::from_secs(30),
+        INVENTORY_HANG_GUARD,
         "offline dependency feature inventory",
     )?;
     let output = measured.output;
     if output.timed_out || !output.status.is_some_and(|status| status.success()) {
         return Err(format!(
-            "Cargo feature inventory for {package} failed: timed_out={}, status={:?}, stderr={}",
-            output.timed_out, output.status, output.stderr
+            "Cargo feature inventory for {package} (edges {edges}, selection {selection:?}) failed after {:.1?}: timed_out={} (hang guard {INVENTORY_HANG_GUARD:?}), status={:?}, stdout_bytes={}, stderr={}",
+            output.duration,
+            output.timed_out,
+            output.status,
+            output.stdout.len(),
+            output.stderr
         ));
     }
     let variants = feature_variants(&output.stdout)?;
@@ -200,6 +209,7 @@ fn linux_facade_features_keep_language_boundaries() -> Result<(), String> {
             &["--all-features"],
             &[
                 "default",
+                "go-identity-preview",
                 "lang-perl",
                 "lang-python",
                 "lang-rust",
@@ -209,7 +219,8 @@ fn linux_facade_features_keep_language_boundaries() -> Result<(), String> {
     ];
     for &(label, selection, features) in cases {
         for edges in ["normal,build", "normal,build,dev"] {
-            let inventory = cargo_features_with(root, "ripr", edges, selection)?;
+            let inventory = cargo_features_with(root, "ripr", edges, selection)
+                .map_err(|error| format!("{label} ({edges}): {error}"))?;
             let mut expected = features.to_vec();
             if edges == "normal,build,dev" {
                 expected.push("test-fixtures");

@@ -15,13 +15,18 @@
 //!   an earlier statement of the owner body, to a same-length copy of one
 //!   (`[f(x) for x in items]`, `list(items)`, `tuple(items)`,
 //!   `sorted(items)`);
+//! - the one rebinding a parameter may have is an earlier statement of the
+//!   owner body that fills in a missing value (`if items is None: items = []`,
+//!   `items = items or []`), which leaves a sequence's length alone (#22304);
 //! - every earlier mention of either name reads it in a way that cannot
 //!   change its length;
 //! - no loop, `try`, `with` or nested scope encloses the condition, and the
 //!   builtins the shape names are not rebound.
 //!
 //! On a changed line a call is a witness when the old and the new comparison
-//! give its length different results. An added condition has no old result:
+//! give its length different results. When the setup changes too, place
+//! the same call in each version before comparing the results (#22360).
+//! An added condition has no old result:
 //! the tests must then pass both the length at the bound and one for which
 //! the condition holds, because the bound alone may leave the new arm unrun.
 //! Unless the diff inserts the whole arm or function, the body may be old code,
@@ -35,7 +40,7 @@
 //! Static evidence only: this counts literals, it does not run the test.
 
 use super::guarded_rebinding::owner_function;
-use super::inserted_guard::EnteringLength;
+use super::inserted_guard::{EnteringLength, Filled};
 use super::{
     AddedCode, BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence, call_form,
     candidate_call_names, candidate_call_rows, discarded_call, predicate_condition, setup_side,
@@ -169,9 +174,13 @@ fn integer(expr: &Expr) -> Option<usize> {
     }
 }
 
+mod added_flag;
+mod changed_input;
+pub(super) use added_flag::AddedFlag;
+
 /// An earlier condition over the same length that decides whether the changed
 /// one is reached.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Earlier {
     Compared(LengthTest),
     NonEmpty,
@@ -195,11 +204,11 @@ impl Earlier {
         }
     }
 
-    fn takes(&self, length: usize) -> bool {
+    fn takes(&self, length: usize) -> Option<bool> {
         match self {
-            Self::Compared(test) => test.holds(length) == Some(true),
-            Self::NonEmpty => length > 0,
-            Self::Empty => length == 0,
+            Self::Compared(test) => test.holds(length),
+            Self::NonEmpty => Some(length > 0),
+            Self::Empty => Some(length == 0),
         }
     }
 }
@@ -210,12 +219,26 @@ struct LengthGuard {
     new: LengthTest,
     old: Option<LengthTest>,
     parameter: String,
+    /// For a paired comparison only, a leading `ys = xs[n:]` drops up to n items.
+    suffix_start: Option<usize>,
+    /// A leading sorted copy also requires comparable items on this call.
+    sorts: bool,
+    /// The return selected by a false or true comparison in this version.
+    returns: Option<[super::super::doctest_eval::Value; 2]>,
     /// Each condition on the way to the changed one, and the result it must
     /// have for a call to get there.
     earlier: Vec<(Earlier, bool)>,
     /// A step above the condition may raise (`int(x)`, `n += 1`), so a test
     /// that expects an exception may never get to the condition.
     may_raise_first: bool,
+    /// The length `None` gets when the owner fills it in. Unknown when a
+    /// statement above names the parameter too: `None` may raise there.
+    length_of_none: Option<usize>,
+    /// The value the owner fills in, and whether an empty sequence gets it too.
+    filled: Option<(Expr, bool)>,
+    /// A step between the fill and the condition reads the filled-in value and
+    /// may raise (`xs[0]`).
+    may_raise_on_fill: bool,
     /// Some code below the condition and outside its body may raise, so a call
     /// that stays out may have no result to assert.
     out_may_raise: bool,
@@ -267,6 +290,7 @@ impl LengthGuard {
         old_line_text: Option<&str>,
         owner: &PythonOwner,
         source: &str,
+        paired: bool,
     ) -> Option<Self> {
         let new =
             LengthTest::read(&header_condition(line_text)?).filter(LengthTest::is_relational)?;
@@ -316,7 +340,13 @@ impl LengthGuard {
             .chain(&function.args.kwonlyargs)
             .map(|parameter| parameter.def.arg.as_str())
             .collect();
-        let parameter = if parameters.contains(&new.name.as_str()) {
+        let suffix = paired
+            .then(|| changed_input::suffix(function, condition, &new.name))
+            .flatten();
+        let mut sorts = false;
+        let parameter = if let Some((input, _)) = suffix {
+            parameters.contains(&input).then_some(input)?
+        } else if parameters.contains(&new.name.as_str()) {
             new.name.as_str()
         } else {
             let build = built_from(&function.body, &new.name)?;
@@ -324,6 +354,20 @@ impl LengthGuard {
                 || build.end > usize::from(condition.range().start())
             {
                 return None;
+            }
+            // A read such as `n = len(ys)` before `ys = list(xs)` fails
+            // even if both statements look like ordinary measurements.
+            if paired {
+                let start = usize::from(below_docstring(&function.body).first()?.range().start());
+                if mentions(source.get(start..build.end)?, &[&new.name]) != 1 {
+                    return None;
+                }
+                sorts = build.sorts
+                    && matches!(
+                        below_docstring(&function.body),
+                        [Stmt::Assign(_), Stmt::If(guard), ..]
+                            if guard.test.range() == condition.range()
+                    );
             }
             build.parameter
         };
@@ -347,23 +391,78 @@ impl LengthGuard {
         if parameter != new.name {
             names.push(parameter);
         }
-        if !only_measured_before(
-            function,
-            source,
-            &names,
-            usize::from(condition.range().end()),
-        ) {
+        let start = usize::from(condition.range().start());
+        let fill = Fill::read(&function.body, parameter, start);
+        // A recognized suffix is itself the entire preceding body.
+        if suffix.is_none()
+            && !only_measured_before(
+                function,
+                source,
+                &names,
+                fill.as_ref(),
+                usize::from(condition.range().end()),
+            )
+        {
             return None;
         }
         let earlier = path
             .into_iter()
             .map(|(test, needed)| Some((Earlier::read(test, &names)?, needed)))
             .collect::<Option<_>>()?;
-        let may_raise_first = !only_plain_steps_before(
-            &function.body,
-            &names,
-            usize::from(condition.range().start()),
-        ) || !builtin_ok("str");
+        // `print`, or a logger the module itself gets from `logging`. Another
+        // object with a `debug` method may raise.
+        let reporter = |name: &str| {
+            if name == "print" {
+                return builtin_ok(name);
+            }
+            let from_logging = |name: &str| {
+                module_bindings.bound_once(name)
+                    && (imports_logging(&module.body, name) || gets_logger(&module.body, name))
+            };
+            from_logging("logging")
+                && from_logging(name)
+                && !bound.iter().any(|local| local == name)
+                && !parameters.contains(&name)
+                && !LOG_METHODS
+                    .iter()
+                    .any(|method| module_bindings.may_assign_attribute(method))
+        };
+        let reports = |value: &Expr| {
+            // For a changed producer the report itself must be reached and
+            // complete. A logger may require arguments or be replaced.
+            let known = |name: &str| reporter(name) && (!paired || name == "print");
+            let ready =
+                |name: &str| !paired || changed_input::assigned_before(function, value, name);
+            only_reports(value, &names, &known, &ready)
+        };
+        // Below the condition the name may hold another value.
+        let reports_below = |value: &Expr| only_reports(value, &[], &reporter, &|_| true);
+        let above_the_fill = below_docstring(&function.body).first().zip(fill.as_ref());
+        let length_of_none = above_the_fill.and_then(|(first, fill)| {
+            let above = source.get(usize::from(first.range().start())..fill.start)?;
+            let named = mentions(above, &[parameter]) > 0;
+            (!named).then_some(fill.length)
+        });
+        let may_raise_on_fill = fill.as_ref().is_some_and(|fill| {
+            function.body.iter().any(|stmt| {
+                let range = usize::from(stmt.range().start())..usize::from(stmt.range().end());
+                range.start > fill.start
+                    && range.start < start
+                    && source
+                        .get(range.start..range.end.min(start))
+                        .is_none_or(|text| mentions(text, &names) > 0)
+                    && !only_plain_steps_before(
+                        std::slice::from_ref(stmt),
+                        &names,
+                        None,
+                        &reports,
+                        start,
+                    )
+            })
+        });
+        let may_raise_first = suffix.is_none()
+            && (!only_plain_steps_before(&function.body, &names, fill.as_ref(), &reports, start)
+                || !builtin_ok("str"));
         let condition_start = condition.range().start();
         let mut arm = None;
         visit_statements(&function.body, &mut |stmt| {
@@ -382,14 +481,22 @@ impl LengthGuard {
             let start = stmt.range().start();
             out_may_raise |= start > condition_start
                 && !arm.as_ref().is_some_and(|arm| arm.contains(&start))
-                && !cannot_raise(stmt);
+                && !cannot_raise(stmt, &reports_below);
         });
         Some(Self {
             parameter: parameter.to_string(),
+            suffix_start: suffix.map(|(_, start)| start),
+            sorts,
+            returns: paired
+                .then(|| changed_input::returns(function, condition))
+                .flatten(),
             new,
             old,
             earlier,
             may_raise_first,
+            length_of_none,
+            filled: fill.map(|fill| (fill.value.clone(), fill.replaces_empty)),
+            may_raise_on_fill,
             out_may_raise,
             entering_is_enough: false,
             arm_is_new: false,
@@ -398,10 +505,17 @@ impl LengthGuard {
         })
     }
 
+    /// The value the owner puts in place of the one the call passes.
+    fn replacement(&self, row: &CallRow, length: usize) -> Option<&Expr> {
+        let (value, replaces_empty) = self.filled.as_ref()?;
+        (passes_none(row, &self.parameter) || (*replaces_empty && length == 0)).then_some(value)
+    }
+
     fn reached(&self, length: usize) -> bool {
         self.earlier
             .iter()
-            .all(|(earlier, needed)| earlier.takes(length) == *needed)
+            // An unsupported comparison cannot establish either path.
+            .all(|(earlier, needed)| earlier.takes(length) == Some(*needed))
     }
 
     fn stays_out(&self, length: usize) -> bool {
@@ -562,16 +676,30 @@ fn condition_on_line<'a>(
 
 /// Whether every statement a call runs before `start` is one that cannot
 /// raise on a readable argument: a docstring, a readable length condition that
-/// leaves or encloses `start`, a literal (`total = 0`, `found = []`), or a
-/// plain, `str`, `list` or `tuple` copy.
-fn only_plain_steps_before(body: &[Stmt], names: &[&str], start: usize) -> bool {
+/// leaves or encloses `start`, a literal (`total = 0`, `found = []`), a
+/// `print` or logger call, `n = len(name)`, the statement that fills in a
+/// missing value, or a plain, `str`, `list` or `tuple` copy.
+fn only_plain_steps_before(
+    body: &[Stmt],
+    names: &[&str],
+    fill: Option<&Fill>,
+    reports: &impl Fn(&Expr) -> bool,
+    start: usize,
+) -> bool {
     body.iter()
         .take_while(|stmt| usize::from(stmt.range().start()) < start)
         .all(|stmt| match stmt {
-            Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Constant(_)),
+            stmt if fill.is_some_and(|fill| fill.start == usize::from(stmt.range().start())) => {
+                true
+            }
+            Stmt::Expr(expr) => {
+                matches!(expr.value.as_ref(), Expr::Constant(_)) || reports(&expr.value)
+            }
             Stmt::Assign(assign) => {
                 matches!(assign.targets.as_slice(), [Expr::Name(_)])
-                    && (is_plain_copy(&assign.value, names) || is_plain_start(&assign.value))
+                    && (is_plain_copy(&assign.value, names)
+                        || is_plain_start(&assign.value)
+                        || measured_name(&assign.value).is_some_and(|name| names.contains(&name)))
             }
             Stmt::If(found) => {
                 usize::from(found.test.range().start()) == start
@@ -579,12 +707,86 @@ fn only_plain_steps_before(body: &[Stmt], names: &[&str], start: usize) -> bool 
                         && if usize::from(found.range.end()) <= start {
                             can_leave(&found.body)
                         } else {
-                            only_plain_steps_before(&found.body, names, start)
-                                && only_plain_steps_before(&found.orelse, names, start)
+                            only_plain_steps_before(&found.body, names, fill, reports, start)
+                                && only_plain_steps_before(
+                                    &found.orelse,
+                                    names,
+                                    fill,
+                                    reports,
+                                    start,
+                                )
                         })
             }
             _ => false,
         })
+}
+
+const LOG_METHODS: [&str; 5] = ["debug", "info", "warning", "error", "critical"];
+
+/// Whether the module holds `import logging` and `name` is `logging`.
+fn imports_logging(body: &[Stmt], name: &str) -> bool {
+    name == "logging"
+        && body.iter().any(|stmt| {
+            matches!(stmt, Stmt::Import(import) if import.names.iter().any(|alias| {
+                alias.name.as_str() == "logging" && alias.asname.is_none()
+            }))
+        })
+}
+
+/// Whether the module holds `name = logging.getLogger(...)`.
+fn gets_logger(body: &[Stmt], name: &str) -> bool {
+    body.iter().any(|stmt| {
+        matches!(stmt, Stmt::Assign(assign)
+            if matches!(assign.targets.as_slice(), [Expr::Name(target)] if target.id.as_str() == name)
+                && matches!(assign.value.as_ref(), Expr::Call(call)
+                    if matches!(call.func.as_ref(), Expr::Attribute(found)
+                        if found.attr.as_str() == "getLogger"
+                            && matches!(found.value.as_ref(), Expr::Name(module)
+                                if module.id.as_str() == "logging"))))
+    })
+}
+
+/// `print(...)`, or a call of a standard logger, on plain arguments: it does
+/// not raise in practice (`logging` catches a bad format itself). An argument
+/// whose own string conversion raises is not told apart. `reporter` tells
+/// whether a name is `print` or such a logger.
+fn only_reports(
+    value: &Expr,
+    names: &[&str],
+    reporter: &impl Fn(&str) -> bool,
+    ready: &impl Fn(&str) -> bool,
+) -> bool {
+    fn plain(expr: &Expr, names: &[&str], ready: &impl Fn(&str) -> bool) -> bool {
+        match expr {
+            Expr::Constant(_) => true,
+            Expr::Name(name) => ready(name.id.as_str()),
+            Expr::JoinedStr(text) => text.values.iter().all(|part| match part {
+                Expr::FormattedValue(field) => {
+                    field.format_spec.is_none() && plain(&field.value, names, ready)
+                }
+                part => plain(part, names, ready),
+            }),
+            _ => measured_name(expr).is_some_and(|name| names.contains(&name)),
+        }
+    }
+    let Expr::Call(call) = value else {
+        return false;
+    };
+    let reports = match call.func.as_ref() {
+        Expr::Name(function) => function.id.as_str() == "print" && reporter("print"),
+        Expr::Attribute(method) => {
+            matches!(method.value.as_ref(), Expr::Name(logger)
+                if logger.id.as_str() != "print" && reporter(logger.id.as_str()))
+                && LOG_METHODS.contains(&method.attr.as_str())
+        }
+        _ => false,
+    };
+    reports
+        && call.keywords.is_empty()
+        && call
+            .args
+            .iter()
+            .all(|argument| plain(argument, names, ready))
 }
 
 /// A constant or an empty display.
@@ -600,7 +802,7 @@ fn is_plain_start(value: &Expr) -> bool {
 
 /// Whether a statement, without its nested blocks, plainly cannot raise. False
 /// for anything not listed: a call, an index or arithmetic may.
-fn cannot_raise(stmt: &Stmt) -> bool {
+fn cannot_raise(stmt: &Stmt, reports: &impl Fn(&Expr) -> bool) -> bool {
     fn plain(expr: &Expr) -> bool {
         match expr {
             Expr::Constant(_) | Expr::Name(_) => true,
@@ -612,7 +814,7 @@ fn cannot_raise(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Pass(_) | Stmt::Break(_) | Stmt::Continue(_) => true,
         Stmt::Return(result) => result.value.as_deref().is_none_or(plain),
-        Stmt::Expr(alone) => plain(&alone.value),
+        Stmt::Expr(alone) => plain(&alone.value) || reports(&alone.value),
         Stmt::Assign(assign) => {
             plain(&assign.value)
                 && assign
@@ -649,7 +851,12 @@ fn is_plain_copy(value: &Expr, names: &[&str]) -> bool {
                 && generator.ifs.is_empty()
                 && !generator.is_async
                 && match copy.elt.as_ref() {
-                    Expr::Call(call) => only_argument(call, &["str"]) && is_item(&call.args[0]),
+                    // In `[str(str) for str in xs]` the item replaces the builtin.
+                    Expr::Call(call) => {
+                        item.id.as_str() != "str"
+                            && only_argument(call, &["str"])
+                            && is_item(&call.args[0])
+                    }
                     elt => is_item(elt),
                 }
         }
@@ -734,7 +941,6 @@ fn visit_statements_that_run<'a>(body: &'a [Stmt], visit: &mut impl FnMut(&'a St
 /// `value` in `assert value is None`, `assert not value`,
 /// `self.assertIsNone(value)` or `self.assertFalse(value)`.
 fn value_asserted_empty(stmt: &Stmt) -> Option<&Expr> {
-    let is_none = |expr: &Expr| matches!(expr, Expr::Constant(value) if value.value.is_none());
     let value = match stmt {
         Stmt::Assert(assert) => match assert.test.as_ref() {
             Expr::UnaryOp(not) if not.op == ast::UnaryOp::Not => not.operand.as_ref(),
@@ -791,6 +997,7 @@ pub(super) fn can_leave(body: &[Stmt]) -> bool {
 struct Build<'a> {
     parameter: &'a str,
     end: usize,
+    sorts: bool,
 }
 
 fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
@@ -815,6 +1022,7 @@ fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
                     Some(Build {
                         parameter: iterable.id.as_str(),
                         end,
+                        sorts: false,
                     })
                 }
                 _ => None,
@@ -828,6 +1036,7 @@ fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
                 Some(Build {
                     parameter: argument.id.as_str(),
                     end,
+                    sorts: function.id.as_str() == "sorted",
                 })
             }
             _ => None,
@@ -836,16 +1045,147 @@ fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
     }
 }
 
+/// The statement of the owner body that gives a parameter a value when the
+/// call passes none: `if p is None: p = []`, `if not p: p = []` or
+/// `p = p or []`. It leaves the length of a sequence the call does pass alone.
+struct Fill<'a> {
+    start: usize,
+    value: &'a Expr,
+    /// The length of the value filled in.
+    length: usize,
+    /// An empty sequence is replaced as well as `None`.
+    replaces_empty: bool,
+    /// How often the statement names the parameter in a way
+    /// `only_measured_before` does not already allow.
+    mentions: usize,
+}
+
+impl<'a> Fill<'a> {
+    /// The first such statement for `parameter` that starts above `before`.
+    fn read(body: &'a [Stmt], parameter: &str, before: usize) -> Option<Self> {
+        let named = |expr: &Expr| matches!(expr, Expr::Name(name) if name.id.as_str() == parameter);
+        let stored = |stmt: &'a Stmt| match stmt {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [target] if named(target) => {
+                    Some((assign.value.as_ref(), filled_length(&assign.value)?))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        body.iter()
+            .take_while(|stmt| usize::from(stmt.range().start()) < before)
+            .find_map(|stmt| {
+                let (value, length, replaces_empty, mentions) = match stmt {
+                    Stmt::If(found) if found.orelse.is_empty() => {
+                        let [only] = found.body.as_slice() else {
+                            return None;
+                        };
+                        let (value, length) = stored(only)?;
+                        match found.test.as_ref() {
+                            Expr::Compare(is)
+                                if is.ops.as_slice() == [CmpOp::Is]
+                                    && named(&is.left)
+                                    && is.comparators.iter().all(is_none) =>
+                            {
+                                (value, length, false, 2)
+                            }
+                            // An empty sequence is replaced too, so only an
+                            // empty value keeps its length.
+                            Expr::UnaryOp(not)
+                                if not.op == ast::UnaryOp::Not
+                                    && named(&not.operand)
+                                    && length == 0 =>
+                            {
+                                (value, length, true, 1)
+                            }
+                            _ => return None,
+                        }
+                    }
+                    Stmt::Assign(assign) => {
+                        let ([target], Expr::BoolOp(or)) =
+                            (assign.targets.as_slice(), assign.value.as_ref())
+                        else {
+                            return None;
+                        };
+                        match or.values.as_slice() {
+                            [first, second]
+                                if or.op == ast::BoolOp::Or
+                                    && named(target)
+                                    && named(first)
+                                    && filled_length(second) == Some(0) =>
+                            {
+                                (second, 0, true, 2)
+                            }
+                            _ => return None,
+                        }
+                    }
+                    _ => return None,
+                };
+                Some(Self {
+                    start: usize::from(stmt.range().start()),
+                    value,
+                    length,
+                    replaces_empty,
+                    mentions,
+                })
+            })
+    }
+}
+
+fn is_none(expr: &Expr) -> bool {
+    matches!(expr, Expr::Constant(constant) if constant.value.is_none())
+}
+
+/// The length of a list, tuple or string display of plain items, or of `list()`
+/// or `tuple()`.
+fn filled_length(value: &Expr) -> Option<usize> {
+    let plain = |items: &[Expr]| {
+        items
+            .iter()
+            .all(|item| matches!(item, Expr::Constant(_)))
+            .then_some(items.len())
+    };
+    match value {
+        Expr::List(list) => plain(&list.elts),
+        Expr::Tuple(tuple) => plain(&tuple.elts),
+        Expr::Constant(constant) => match &constant.value {
+            Constant::Str(text) => Some(text.chars().count()),
+            _ => None,
+        },
+        Expr::Call(call) => (matches!(call.func.as_ref(), Expr::Name(name)
+            if matches!(name.id.as_str(), "list" | "tuple"))
+            && call.args.is_empty()
+            && call.keywords.is_empty())
+        .then_some(0),
+        _ => None,
+    }
+}
+
+fn below_docstring(body: &[Stmt]) -> &[Stmt] {
+    match body {
+        [Stmt::Expr(first), rest @ ..]
+            if matches!(first.value.as_ref(), Expr::Constant(constant)
+                if matches!(constant.value, Constant::Str(_))) =>
+        {
+            rest
+        }
+        _ => body,
+    }
+}
+
 /// Whether every mention of `names` in the owner body up to `end` is one that
 /// leaves the sequence's length alone: `len(name)`, a read `name[...]`, the
 /// iterable of a `for` or a comprehension, a truth test, a `list`, `tuple` or
-/// `sorted` copy, or the one assignment that builds a local. The mentions are
+/// `sorted` copy, the one assignment that builds a local, or the statement that
+/// fills in a missing value. The mentions are
 /// also counted in the text, so a position the expression walk skips (a
 /// lambda default, an `except ... as name`) refuses.
 fn only_measured_before(
     function: &ast::StmtFunctionDef,
     source: &str,
     names: &[&str],
+    fill: Option<&Fill>,
     end: usize,
 ) -> bool {
     let is_named = |expr: &Expr| {
@@ -853,7 +1193,7 @@ fn only_measured_before(
             if names.contains(&name.id.as_str()) && usize::from(name.range.start()) < end)
     };
     // The assignment that builds the local is its one allowed store.
-    let mut allowed = names.len() - 1;
+    let mut allowed = names.len() - 1 + fill.map_or(0, |fill| fill.mentions);
     visit_statements(&function.body, &mut |stmt| match stmt {
         Stmt::If(found) => allowed += usize::from(is_named(&found.test)),
         Stmt::For(found) => allowed += usize::from(is_named(&found.iter)),
@@ -882,31 +1222,28 @@ fn only_measured_before(
             _ => 0,
         };
     });
-    let mut body = function.body.as_slice();
-    if let [Stmt::Expr(first), rest @ ..] = body
-        && matches!(first.value.as_ref(), Expr::Constant(constant) if matches!(constant.value, Constant::Str(_)))
-    {
-        body = rest;
-    }
-    let Some(text) = body
+    let Some(text) = below_docstring(&function.body)
         .first()
         .and_then(|first| source.get(usize::from(first.range().start())..end))
     else {
         return false;
     };
+    mentions(text, names) == allowed
+}
+
+/// How often `text` holds one of `names` as a word.
+fn mentions(text: &str, names: &[&str]) -> usize {
     // A comment line is not code, unless a string that spans lines may hold it.
     // A comment after code still counts, which only refuses.
     let comments = !text.contains("\"\"\"") && !text.contains("'''") && !text.contains("\\\n");
-    let mentions: usize = text
-        .lines()
+    text.lines()
         .filter(|line| !(comments && line.trim_start().starts_with('#')))
         .map(|line| {
             line.split(|ch: char| !is_python_identifier_char(ch))
                 .filter(|word| names.contains(word))
                 .count()
         })
-        .sum();
-    mentions == allowed
+        .sum()
 }
 
 fn iterated(generators: &[ast::Comprehension], is_named: &impl Fn(&Expr) -> bool) -> usize {
@@ -916,11 +1253,21 @@ fn iterated(generators: &[ast::Comprehension], is_named: &impl Fn(&Expr) -> bool
         .count()
 }
 
+fn passes_none(row: &CallRow, parameter: &str) -> bool {
+    row.bindings
+        .get(parameter)
+        .is_some_and(|binding| binding.value == "None")
+}
+
 /// The length each call gives the parameter: a list or tuple display's item
-/// count, or a plain string literal's character count.
-fn row_length(row: &CallRow, parameter: &str) -> Option<usize> {
+/// count, a plain string literal's character count, or for `None`, passed or
+/// the default, the length the owner fills in.
+fn row_length(row: &CallRow, parameter: &str, length_of_none: Option<usize>) -> Option<usize> {
     if let Some(length) = row.lengths.get(parameter) {
         return Some(*length);
+    }
+    if passes_none(row, parameter) {
+        return length_of_none;
     }
     let text = python_string_literal_value(&row.bindings.get(parameter)?.value)?;
     (!text.contains(['\\', '\r'])).then(|| text.chars().count())
@@ -935,12 +1282,30 @@ pub(super) fn evidence(
     source: &str,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    added: AddedCode,
+    added: AddedCode<'_>,
 ) -> Option<PythonBoundaryEvidence> {
     if !line_text.contains("len") {
         return None;
     }
-    let mut guard = LengthGuard::read(line_text, old_line_text, owner, source)?;
+    let previous = added
+        .previous_length
+        .filter(|_| !added.all_new && added.wrapped.is_none());
+    let guard = LengthGuard::read(line_text, old_line_text, owner, source, previous.is_some());
+    if let Some(previous) = previous
+        && let Some(read) = changed_input::evidence(
+            (old_line_text, line_text),
+            previous,
+            (owner, source),
+            guard.as_ref(),
+            related_candidates,
+            focus,
+        )
+    {
+        return Some(read);
+    }
+    // A suffix may only be consumed by the comparison above. An
+    // unrelated edit elsewhere cannot enable it on an unchanged setup.
+    let mut guard = guard.filter(|g| g.suffix_start.is_none())?;
     let module = super::super::module_parse::parse_module_shared(&owner.file, source).ok();
     let entering = added
         .arm
@@ -949,18 +1314,20 @@ pub(super) fn evidence(
     guard.entering_is_enough = entering.is_some();
     guard.arm_is_new = added.all_new;
     let constants = unrebound_constants(owner, related_candidates);
-    let detail = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
+    let detail =
+        strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false, None);
     let rows: Vec<(&CallRow, Option<usize>)> = detail
         .rows
         .iter()
         .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
         .map(|row| {
-            let length = row_length(row, &guard.parameter).filter(|_| {
+            let length = row_length(row, &guard.parameter, guard.length_of_none).filter(|_| {
                 !(guard.may_raise_first && expects_an_exception(row, related_candidates))
             });
             (row, length)
         })
         .collect();
+    let mut raised_on_fill = Vec::new();
     if !guard.arm_is_new
         && let Some((method_call, skip)) = call_form(owner)
     {
@@ -979,14 +1346,25 @@ pub(super) fn evidence(
             // A gap beside an unread call is a call that gave no row. An unread
             // argument of a call with a row may be another parameter's.
             let (rows, gaps, unread) =
-                candidate_call_rows(owner, &constants, candidate, method_call, skip, false);
+                candidate_call_rows(owner, &constants, candidate, method_call, skip, false, None);
             guard.settled_unread |= raises && gaps && unread;
             for row in &rows {
-                match row_length(row, &guard.parameter) {
-                    Some(length) if raises || empty.contains(&row.line) => {
-                        guard.settled.push(length)
+                match row_length(row, &guard.parameter, guard.length_of_none) {
+                    Some(length) if empty.contains(&row.line) => guard.settled.push(length),
+                    // The value filled in may raise above the condition.
+                    Some(length)
+                        if raises
+                            && guard.may_raise_on_fill
+                            && passes_none(row, &guard.parameter) =>
+                    {
+                        raised_on_fill.push(length)
                     }
-                    None if raises => guard.settled_unread = true,
+                    Some(length) if raises => guard.settled.push(length),
+                    // `len(None)` raises, so `None` of no known length does
+                    // not count as one that stays out.
+                    None if raises && !passes_none(row, &guard.parameter) => {
+                        guard.settled_unread = true;
+                    }
                     _ => {}
                 }
             }
@@ -996,9 +1374,13 @@ pub(super) fn evidence(
     // cannot see the body, tells nothing.
     let same = |row: &CallRow, length: usize| {
         guard.new.holds(length) == Some(true)
-            && entering
-                .as_ref()
-                .is_some_and(|entering| entering.tells_nothing(owner, row, related_candidates))
+            && entering.as_ref().is_some_and(|entering| {
+                let filled = guard.filled.is_some().then(|| Filled {
+                    parameter: &guard.parameter,
+                    value: guard.replacement(row, length),
+                });
+                entering.tells_nothing(owner, row, filled, related_candidates)
+            })
     };
     let any_same = rows
         .iter()
@@ -1077,7 +1459,9 @@ pub(super) fn evidence(
         });
     };
     let channel = setup_side::setup_side_owner_channel(owner, related_candidates);
-    let unread = detail.gaps || rows.iter().any(|(_, length)| length.is_none());
+    let unread = detail.gaps
+        || rows.iter().any(|(_, length)| length.is_none())
+        || needed.iter().any(|length| raised_on_fill.contains(length));
     let list = seen
         .iter()
         .map(ToString::to_string)

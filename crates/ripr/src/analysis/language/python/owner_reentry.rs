@@ -63,11 +63,11 @@ const REENTRY_WALK_BUDGET: usize = 64;
 const CONSTRUCTION_METHODS: &[&str] = &["__init__", "__new__", "__post_init__"];
 
 fn is_word(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 /// `source` with every string and comment blanked, line breaks kept.
-fn code_only(source: &str) -> String {
+pub(super) fn code_only(source: &str) -> String {
     let mut hidden = PythonHiddenCode::new(source);
     let mut code = String::with_capacity(source.len());
     for (offset, ch) in source.char_indices() {

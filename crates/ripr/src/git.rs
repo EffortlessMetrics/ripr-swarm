@@ -39,6 +39,37 @@ use crate::process_owner::OwnedProcess;
 /// bound also keeps a Windows timeout from blocking the LSP worker.
 const POST_KILL_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
+/// Deadline for joining a stdout/stderr reader after the direct child wait
+/// ends. A timed-out or terminated child still uses [`POST_KILL_DRAIN_GRACE`]; a
+/// child that exited on its own uses whatever remains of the call's overall
+/// deadline so a pipe-inheriting helper cannot block past `RIPR_GIT_TIMEOUT`
+/// (#22079, #21635). ripr neutralizes repository hooks, filter drivers,
+/// lazy-fetch transports, signature helpers, and pipes stdout (no pager), but
+/// user-scoped `credential.helper` / `core.askPass` programs and any child git
+/// exits before reaping can still hold inherited pipes.
+fn pipe_drain_deadline(timed_out: bool, call_deadline: Option<Instant>) -> Option<Instant> {
+    if timed_out {
+        Some(Instant::now() + POST_KILL_DRAIN_GRACE)
+    } else {
+        call_deadline
+    }
+}
+
+/// A clean child exit whose pipes never drain within the remaining call budget
+/// is still a Git deadline failure for callers that branch on
+/// [`CoreError::GitInvocationTimeout`], not a missing-ref style error string.
+fn map_post_exit_drain_error(
+    child_timed_out: bool,
+    timeout: Option<Duration>,
+    describe: &str,
+    err: String,
+) -> CoreError {
+    if !child_timed_out && err.contains("pipe did not drain") {
+        let timeout_ms = timeout.map_or(0, |limit| limit.as_millis());
+        return CoreError::git_invocation_timeout(describe, timeout_ms, true);
+    }
+    CoreError::message(err)
+}
 /// Public Display / LSP kind token; semantic consumers use CoreError.
 pub(crate) const GIT_INVOCATION_TIMEOUT_PREFIX: &str =
     crate::core_error::GIT_INVOCATION_TIMEOUT_KIND;
@@ -939,7 +970,7 @@ fn git_command_with_filter_pins(
             command.arg(REFUSED_FILTER_CONFIG_FLAG);
         }
     }
-    command.args(with_submodule_pointers_only(args));
+    command.args(with_required_options(args));
     command
 }
 
@@ -947,29 +978,43 @@ fn git_command_with_filter_pins(
 /// told otherwise (#15101).
 const SUBMODULE_EXAMINING_SUBCOMMANDS: [&str; 4] = ["status", "diff", "diff-index", "diff-files"];
 
-/// `args` with [`SUBMODULE_POINTERS_ONLY`] after the subcommand when it is one
-/// that would examine a submodule's working tree and the caller chose no
-/// `--ignore-submodules` value before `--` (#15101). A call that forgets the
-/// option must not start a `git status` child inside a submodule.
-fn with_submodule_pointers_only<'a>(args: &[&'a str]) -> Vec<&'a str> {
+/// Git subcommands that compare two versions of a file.
+const COMPARING_SUBCOMMANDS: [&str; 4] = ["diff", "diff-index", "diff-files", "diff-tree"];
+
+/// ripr reads Git's own comparison. A configured diff tool or text conversion
+/// answers a different question: it can call two versions equal, which would
+/// read as "nothing changed".
+const BUILT_IN_COMPARISON: [&str; 2] = ["--no-ext-diff", "--no-textconv"];
+
+/// `args` with the options every ripr call of that subcommand needs, right
+/// after the subcommand, so that a caller that forgets one still gets it:
+/// [`SUBMODULE_POINTERS_ONLY`] where Git would examine a submodule's working
+/// tree (#15101), unless the caller chose an `--ignore-submodules` value
+/// before `--`, and each of [`BUILT_IN_COMPARISON`] the caller did not give.
+fn with_required_options<'a>(args: &[&'a str]) -> Vec<&'a str> {
     let index = subcommand_index(args);
-    let examines = args
-        .get(index)
-        .is_some_and(|subcommand| SUBMODULE_EXAMINING_SUBCOMMANDS.contains(subcommand));
-    let options = args.get(index..).unwrap_or_default();
-    let chosen = options
-        .iter()
-        .take_while(|arg| **arg != "--")
-        .any(|arg| arg.starts_with("--ignore-submodules"));
-    match args.split_at_checked(index + 1) {
-        Some((head, tail)) if examines && !chosen => head
-            .iter()
-            .copied()
-            .chain(std::iter::once(SUBMODULE_POINTERS_ONLY))
-            .chain(tail.iter().copied())
-            .collect(),
-        _ => args.to_vec(),
+    let Some((subcommand, (head, tail))) = args.get(index).zip(args.split_at_checked(index + 1))
+    else {
+        return args.to_vec();
+    };
+    let given = |option: &str| {
+        tail.iter()
+            .take_while(|arg| **arg != "--")
+            .any(|arg| arg.starts_with(option))
+    };
+    let mut full = head.to_vec();
+    if SUBMODULE_EXAMINING_SUBCOMMANDS.contains(subcommand) && !given("--ignore-submodules") {
+        full.push(SUBMODULE_POINTERS_ONLY);
     }
+    if COMPARING_SUBCOMMANDS.contains(subcommand) {
+        full.extend(
+            BUILT_IN_COMPARISON
+                .into_iter()
+                .filter(|option| !given(option)),
+        );
+    }
+    full.extend_from_slice(tail);
+    full
 }
 
 const REPOSITORY_SELECTORS: [&str; 4] = [
@@ -995,16 +1040,30 @@ pub(crate) fn inherited_repository_selector() -> Option<&'static str> {
 /// [`probe_work_tree_root`]. `None` when Git finds no work tree, refuses the
 /// directory, or cannot run.
 pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Option<PathBuf> {
-    let args = ["rev-parse", "--show-toplevel"];
-    let (mut command, timeout) = git_command_within(dir, &args, Some(timeout));
-    let timeout = timeout.unwrap_or(Duration::ZERO);
-    clear_repository_selectors(&mut command);
-    let describe = format!("git top-level probe in {}", dir.display());
-    let output = collect_output_with_deadline_and_limit(command, timeout, 64 * 1024, &describe)
+    let output = run_git_discovery_probe(dir, &["rev-parse", "--show-toplevel"], timeout)
         .ok()
         .filter(|output| output.status.success())?;
     let top = String::from_utf8(output.stdout).ok()?;
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
+}
+
+/// Ask Git what it discovers from `dir` itself, with the inherited repository
+/// selectors removed. `GIT_CEILING_DIRECTORIES` still bounds the walk, as for
+/// any Git command. `Err` means Git did not run to completion.
+pub(crate) fn run_git_discovery_probe(
+    dir: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Output, CoreError> {
+    let (mut command, timeout) = git_command_within(dir, args, Some(timeout));
+    clear_repository_selectors(&mut command);
+    let describe = format!("git discovery probe in {}", dir.display());
+    collect_output_with_deadline_and_limit(
+        command,
+        timeout.unwrap_or(Duration::ZERO),
+        64 * 1024,
+        &describe,
+    )
 }
 
 /// `rev-parse --verify` of `revision`, answered by the repository `dir` itself
@@ -1837,6 +1896,7 @@ fn collect_output_with_optional_deadline_and_limit(
         .take()
         .map(|pipe| spawn_bounded_pipe_reader(pipe, max_output_bytes));
 
+    let call_deadline = timeout.map(|limit| Instant::now() + limit);
     let wait = poll_child_with_limit(
         &mut child,
         timeout,
@@ -1844,13 +1904,15 @@ fn collect_output_with_optional_deadline_and_limit(
         Some((&stdout_exceeded, max_output_bytes)),
     );
     let timed_out = !matches!(&wait, Ok(ChildWait::Exited(_)));
-    let drain_deadline = timed_out.then(|| Instant::now() + POST_KILL_DRAIN_GRACE);
+    let drain_deadline = pipe_drain_deadline(timed_out, call_deadline);
     let stdout_result =
         drain_bounded_pipe_reader(stdout_reader, timed_out, drain_deadline, "stdout", describe);
     let stderr_result =
         drain_bounded_pipe_reader(stderr_reader, timed_out, drain_deadline, "stderr", describe);
-    let stdout = stdout_result?;
-    let stderr = stderr_result?;
+    let stdout = stdout_result
+        .map_err(|err| map_post_exit_drain_error(timed_out, timeout, describe, err))?;
+    let stderr = stderr_result
+        .map_err(|err| map_post_exit_drain_error(timed_out, timeout, describe, err))?;
 
     match wait? {
         ChildWait::Exited(_) if stdout.exceeded => Err(CoreError::message(format!(
@@ -2221,7 +2283,7 @@ impl CatFileBatch {
         drop(self.stdin);
         let wait = poll_child(&mut self.child, Some(remaining), &self.describe);
         let timed_out = !matches!(&wait, ChildWait::Exited(_));
-        let drain_deadline = timed_out.then(|| Instant::now() + POST_KILL_DRAIN_GRACE);
+        let drain_deadline = pipe_drain_deadline(timed_out, Some(deadline));
         let stderr = drain_bounded_pipe_reader(
             self.stderr.take(),
             timed_out,
@@ -2231,6 +2293,9 @@ impl CatFileBatch {
         );
         match wait {
             ChildWait::Exited(status) if status.success() => {
+                stderr.map_err(|err| {
+                    map_post_exit_drain_error(timed_out, Some(self.budget), &self.describe, err)
+                })?;
                 // A child that exited before the deadline but was reaped
                 // after it has still overrun the budget: accept no success
                 // past the overall deadline. Field accesses only — stdin is
@@ -2473,15 +2538,18 @@ fn collect_output_with_deadline(
     let stdout_reader = child.stdout_pipe().take().map(spawn_pipe_reader);
     let stderr_reader = child.stderr_pipe().take().map(spawn_pipe_reader);
 
+    let call_deadline = timeout.map(|limit| Instant::now() + limit);
     let wait = poll_child(&mut child, timeout, describe);
     let timed_out = !matches!(&wait, ChildWait::Exited(_));
-    let drain_deadline = timed_out.then(|| Instant::now() + POST_KILL_DRAIN_GRACE);
+    let drain_deadline = pipe_drain_deadline(timed_out, call_deadline);
     let stdout_result =
         drain_pipe_reader(stdout_reader, timed_out, drain_deadline, "stdout", describe);
     let stderr_result =
         drain_pipe_reader(stderr_reader, timed_out, drain_deadline, "stderr", describe);
-    let stdout = stdout_result?;
-    let stderr = stderr_result?;
+    let stdout = stdout_result
+        .map_err(|err| map_post_exit_drain_error(timed_out, timeout, describe, err))?;
+    let stderr = stderr_result
+        .map_err(|err| map_post_exit_drain_error(timed_out, timeout, describe, err))?;
 
     match wait {
         ChildWait::Exited(status) => Ok(Output {
@@ -2664,24 +2732,41 @@ fn terminate_then_classify(
 type PipeReader = (
     std::thread::JoinHandle<()>,
     mpsc::Receiver<Result<Vec<u8>, String>>,
+    Arc<AtomicBool>,
 );
 
 /// Read one piped child stream to EOF on a helper thread so the poll loop
 /// never deadlocks against a full OS pipe buffer.
 fn spawn_pipe_reader(mut pipe: impl std::io::Read + Send + 'static) -> PipeReader {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_worker = Arc::clone(&stop);
     let (sender, receiver) = mpsc::channel();
     let handle = std::thread::spawn(move || {
         let mut buffer = Vec::new();
+        let mut chunk = [0_u8; 8192];
+        loop {
+            if stop_worker.load(Ordering::Acquire) {
+                return;
+            }
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    let _ = sender.send(Err(err.to_string()));
+                    return;
+                }
+            }
+        }
+        if stop_worker.load(Ordering::Acquire) {
+            return;
+        }
         // A read error after a valid prefix is not EOF (the bounded reader
         // at spawn_bounded_pipe_reader keeps the same contract): forward it
         // so the drain cannot present truncated output as complete.
-        let result = pipe
-            .read_to_end(&mut buffer)
-            .map(|_| buffer)
-            .map_err(|error| error.to_string());
-        let _ = sender.send(result);
+        let _ = sender.send(Ok(buffer));
     });
-    (handle, receiver)
+    (handle, receiver, stop)
 }
 
 fn drain_pipe_reader(
@@ -2691,7 +2776,7 @@ fn drain_pipe_reader(
     stream_name: &str,
     describe: &str,
 ) -> Result<Vec<u8>, String> {
-    let Some((handle, receiver)) = reader else {
+    let Some((handle, receiver, stop)) = reader else {
         return Ok(Vec::new());
     };
     let received = match deadline {
@@ -2712,15 +2797,22 @@ fn drain_pipe_reader(
         Err(mpsc::RecvTimeoutError::Timeout) if timed_out => {
             // The process was already terminated and reaped. Dropping the
             // handle detaches a reader whose pipe write-end escaped with a
-            // descendant; the timeout path must not wait for that OS handle.
+            // descendant; tell the reader to stop retaining bytes.
+            stop.store(true, Ordering::Release);
             Ok(Vec::new())
         }
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
-            "{stream_name} pipe did not drain after {describe} completed"
-        )),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(format!(
-            "{stream_name} pipe reader failed while collecting {describe}"
-        )),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            stop.store(true, Ordering::Release);
+            Err(format!(
+                "{stream_name} pipe did not drain after {describe} completed"
+            ))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            stop.store(true, Ordering::Release);
+            Err(format!(
+                "{stream_name} pipe reader failed while collecting {describe}"
+            ))
+        }
     }
 }
 

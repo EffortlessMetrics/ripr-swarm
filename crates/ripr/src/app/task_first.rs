@@ -1186,6 +1186,19 @@ pub(crate) fn resolve_repair_start_with_progress(
     base: Option<&str>,
     progress: Option<&dyn super::AnalysisProgressSink>,
 ) -> Result<ResolvedRepairStart, String> {
+    // Selection asks each candidate's stub route about the same cache base,
+    // often once per seam (#21874). The tracked answer cannot change within
+    // this selection, so every worker shares one scoped Git probe.
+    crate::analysis::seam_cache::with_one_answer_per_cache_base(|| {
+        resolve_repair_start_with_progress_uncached(root, base, progress)
+    })
+}
+
+fn resolve_repair_start_with_progress_uncached(
+    root: &Path,
+    base: Option<&str>,
+    progress: Option<&dyn super::AnalysisProgressSink>,
+) -> Result<ResolvedRepairStart, String> {
     let config = load_for_root(root)?;
     // #17045: read the change first. A diff that changes Rust production
     // lines scopes the inventory to the seams the change can touch, so the
@@ -1775,10 +1788,12 @@ fn check_recommended_start(
     output: &super::CheckOutput,
     candidates: &[(String, RepairCandidateNote)],
 ) -> Option<String> {
-    recommended_seam(
-        check_repair_route(root, config, output, &mut None),
-        candidates,
-    )
+    let mut seam_index = None;
+    let mut route = check_repair_route(root, config, output, &mut seam_index);
+    if let Some(displaced) = displaced_repair_route(root, config, output, &route, &mut seam_index) {
+        route = crate::app::CheckRepairRoute::Route(displaced);
+    }
+    recommended_seam(route, candidates)
 }
 
 fn recommended_seam(
@@ -2271,7 +2286,8 @@ fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<S
     if !root.join(&crate_root).is_file() {
         return None;
     }
-    let source = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let raw = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let source = crate::analysis::rust_source_text(raw.as_bytes()).text;
     let mut files = crate::analysis::governed_cfg_test_modules(&source)?
         .into_iter()
         .filter(|module| {
@@ -4126,7 +4142,8 @@ pub(crate) fn check_repair_route(
     seam_index: &mut Option<crate::analysis::FileSeamIndex>,
 ) -> crate::app::CheckRepairRoute {
     use super::navigation::{CheckRepairRoute, RepairRouteRefusal};
-    let route = repair_route_lookup(root, check_config, output, seam_index);
+    let selected = crate::output::human::selected_triage_finding(output, check_config);
+    let route = repair_route_lookup(root, check_config, output, selected, seam_index);
     // `ripr check` runs this lookup under what is left of its time budget. A
     // lookup that deadline stopped is named as such, whatever it had read by
     // then: neither a start nor a refusal built on partial evidence is shown.
@@ -4140,14 +4157,45 @@ pub(crate) fn check_repair_route(
     route
 }
 
+/// The repair start of the gap the selected finding leads ahead of only because
+/// no test reaches it (#21212), when the selected finding has no start itself.
+/// Without it the order of two findings would take a start away. A refusal of
+/// this second lookup is not reported: the screen explains its own finding.
+pub(crate) fn displaced_repair_route(
+    root: &Path,
+    check_config: &crate::config::RiprConfig,
+    output: &super::CheckOutput,
+    selected: &crate::app::CheckRepairRoute,
+    seam_index: &mut Option<crate::analysis::FileSeamIndex>,
+) -> Option<crate::app::RepairRoute> {
+    use super::navigation::CheckRepairRoute;
+    if matches!(
+        selected,
+        CheckRepairRoute::Route(_) | CheckRepairRoute::GapRoute(_)
+    ) {
+        return None;
+    }
+    let gap = crate::output::human::displaced_gap_in(output, check_config)?;
+    let route = repair_route_lookup(root, check_config, output, Some(gap), seam_index);
+    match route {
+        CheckRepairRoute::Route(route)
+            if crate::analysis::cancellation::current_abort_kind().is_none() =>
+        {
+            Some(route)
+        }
+        _ => None,
+    }
+}
+
 fn repair_route_lookup(
     root: &Path,
     check_config: &crate::config::RiprConfig,
     output: &super::CheckOutput,
+    finding: Option<&crate::domain::Finding>,
     seam_index: &mut Option<crate::analysis::FileSeamIndex>,
 ) -> crate::app::CheckRepairRoute {
     use super::navigation::{CheckRepairRoute, RepairRouteRefusal};
-    let Some(finding) = crate::output::human::selected_triage_finding(output, check_config) else {
+    let Some(finding) = finding else {
         return CheckRepairRoute::Silent;
     };
     // #8166 residual (F3): a static-limited finding never gets a runnable
@@ -4519,7 +4567,12 @@ fn repair_route_lookup(
     if let Some(refusal) = seam_commit_step_refusal(output, &uncommitted_files) {
         return CheckRepairRoute::Refused(refusal);
     }
-    if let Some(refusal) = subdirectory_refusal() {
+    // A commit step already checks for a nested root in `path_commit_refusal`
+    // before the edit cage verifies the root independently. Only a start
+    // without a commit step needs a separate root check here (#21209).
+    if uncommitted_files.is_empty()
+        && let Some(refusal) = subdirectory_refusal()
+    {
         return refusal;
     }
     // #16518: the commit step must record the files as the user has them.

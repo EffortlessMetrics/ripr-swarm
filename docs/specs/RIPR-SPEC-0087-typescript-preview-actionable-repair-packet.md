@@ -268,11 +268,6 @@ that ineligibility and remains the sole packet-readiness authority.
     does not count assertions (`expect.assertions`), the test holds no
     `return`, and a rejection check is awaited where it stands.
 
-  Two common edits do not start. A guard on the same line as its `throw`
-  (`if (w < 0) throw new TypeError(m)`) is read as a changed condition, not as
-  a changed error. A comment changed in the same file, such as `@throws`, stops
-  ripr from pairing the old lines with the new ones.
-
   Whether a call runs the `throw` is worked out, not guessed from the text,
   because a helper, a wrapper or a stub can fail with the same message. The
   observed expression is one plain call of the owner, whose arguments are
@@ -347,6 +342,8 @@ that ineligibility and remains the sole packet-readiness authority.
   evidence, #20482) also fails closed with the placeholder: an argument equal
   to the boundary literal is not shown to reach the comparison
   (`const half = ms / 2; if (half >= 3600000)` under `f(3_600_000)`).
+  So does an input beside a changed operator that has no boundary-input fact
+  (`typescript_boundary_unconfirmed` evidence, #22276).
 
 - **G-H. Refused strong effect observer (#7514).** For `SideEffect` and
   `CallDeletion`, a selected strong oracle whose typed observation state is

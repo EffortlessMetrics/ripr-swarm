@@ -36,7 +36,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
-        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
+        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
@@ -45,7 +45,7 @@
         {"stage":"observe","state":"no","confidence":"low"},
         {"stage":"discriminate","state":"no","confidence":"low"}
       ],
-      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches error variant: throw new RangeError(\"read limit exceeded\"); (line 3)"],
+      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).", "local flow reaches error variant: throw new RangeError(\"read limit exceeded\"); (line 3)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"read limit exceeded\");","line":3}
       ],
@@ -163,7 +163,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
-        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
+        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
@@ -172,7 +172,7 @@
         {"stage":"observe","state":"no","confidence":"low"},
         {"stage":"discriminate","state":"no","confidence":"low"}
       ],
-      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches error variant: throw new RangeError(\"write limit exceeded\"); (line 6)"],
+      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).", "local flow reaches error variant: throw new RangeError(\"write limit exceeded\"); (line 6)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"write limit exceeded\");","line":6}
       ],
@@ -290,7 +290,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
-        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
+        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
@@ -299,7 +299,7 @@
         {"stage":"observe","state":"no","confidence":"low"},
         {"stage":"discriminate","state":"no","confidence":"low"}
       ],
-      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches error variant: throw new RangeError(\"connect limit exceeded\"); (line 9)"],
+      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).", "local flow reaches error variant: throw new RangeError(\"connect limit exceeded\"); (line 9)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"connect limit exceeded\");","line":9}
       ],
@@ -417,7 +417,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
-        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
+        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
@@ -426,7 +426,7 @@
         {"stage":"observe","state":"no","confidence":"low"},
         {"stage":"discriminate","state":"no","confidence":"low"}
       ],
-      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches error variant: throw new RangeError(\"idle limit exceeded\"); (line 12)"],
+      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).", "local flow reaches error variant: throw new RangeError(\"idle limit exceeded\"); (line 12)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"idle limit exceeded\");","line":12}
       ],
@@ -544,7 +544,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
-        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
+        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
@@ -553,7 +553,7 @@
         {"stage":"observe","state":"no","confidence":"low"},
         {"stage":"discriminate","state":"no","confidence":"low"}
       ],
-      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches error variant: throw new RangeError(\"retry limit exceeded\"); (line 15)"],
+      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).", "local flow reaches error variant: throw new RangeError(\"retry limit exceeded\"); (line 15)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"retry limit exceeded\");","line":15}
       ],
@@ -671,7 +671,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
-        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
+        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
@@ -680,7 +680,7 @@
         {"stage":"observe","state":"no","confidence":"low"},
         {"stage":"discriminate","state":"no","confidence":"low"}
       ],
-      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches error variant: throw new RangeError(\"burst limit exceeded\"); (line 18)"],
+      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).", "local flow reaches error variant: throw new RangeError(\"burst limit exceeded\"); (line 18)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"burst limit exceeded\");","line":18}
       ],
@@ -798,7 +798,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
-        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
+        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
@@ -807,7 +807,7 @@
         {"stage":"observe","state":"no","confidence":"low"},
         {"stage":"discriminate","state":"no","confidence":"low"}
       ],
-      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches error variant: throw new RangeError(\"flush limit exceeded\"); (line 21)"],
+      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).", "local flow reaches error variant: throw new RangeError(\"flush limit exceeded\"); (line 21)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"flush limit exceeded\");","line":21}
       ],
@@ -925,7 +925,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
-        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
+        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
@@ -934,7 +934,7 @@
         {"stage":"observe","state":"no","confidence":"low"},
         {"stage":"discriminate","state":"no","confidence":"low"}
       ],
-      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches error variant: throw new RangeError(\"sync limit exceeded\"); (line 24)"],
+      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).", "local flow reaches error variant: throw new RangeError(\"sync limit exceeded\"); (line 24)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"sync limit exceeded\");","line":24}
       ],
@@ -1052,7 +1052,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
-        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
+        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
@@ -1061,7 +1061,7 @@
         {"stage":"observe","state":"no","confidence":"low"},
         {"stage":"discriminate","state":"no","confidence":"low"}
       ],
-      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches error variant: throw new RangeError(\"open limit exceeded\"); (line 27)"],
+      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).", "local flow reaches error variant: throw new RangeError(\"open limit exceeded\"); (line 27)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"open limit exceeded\");","line":27}
       ],
@@ -1179,7 +1179,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
-        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
+        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
@@ -1188,7 +1188,7 @@
         {"stage":"observe","state":"no","confidence":"low"},
         {"stage":"discriminate","state":"no","confidence":"low"}
       ],
-      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches error variant: throw new RangeError(\"close limit exceeded\"); (line 30)"],
+      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).", "local flow reaches error variant: throw new RangeError(\"close limit exceeded\"); (line 30)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"close limit exceeded\");","line":30}
       ],
@@ -1306,7 +1306,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
-        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
+        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
@@ -1315,7 +1315,7 @@
         {"stage":"observe","state":"no","confidence":"low"},
         {"stage":"discriminate","state":"no","confidence":"low"}
       ],
-      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches error variant: throw new RangeError(\"seek limit exceeded\"); (line 33)"],
+      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).", "local flow reaches error variant: throw new RangeError(\"seek limit exceeded\"); (line 33)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"seek limit exceeded\");","line":33}
       ],
@@ -1433,7 +1433,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
-        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
+        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
@@ -1442,7 +1442,7 @@
         {"stage":"observe","state":"no","confidence":"low"},
         {"stage":"discriminate","state":"no","confidence":"low"}
       ],
-      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches error variant: throw new RangeError(\"poll limit exceeded\"); (line 36)"],
+      "evidence_path": ["reach no: 0 related test(s) found for owner `check`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with `toThrow` / awaited `rejects` instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).", "local flow reaches error variant: throw new RangeError(\"poll limit exceeded\"); (line 36)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"poll limit exceeded\");","line":36}
       ],

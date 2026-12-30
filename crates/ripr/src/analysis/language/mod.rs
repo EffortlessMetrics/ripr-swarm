@@ -38,7 +38,9 @@ use ripr_contract::analysis::router;
 mod rust;
 pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
 pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
-pub(crate) use rust::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
+pub(crate) use rust::{
+    RUST_LEXICAL_TEST_INDEX_PARTIAL, producer_gap_names_seam_shape, rust_gap_id_for_seam_shape,
+};
 #[cfg(feature = "lang-typescript")]
 mod typescript;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
@@ -56,6 +58,9 @@ pub(crate) use typescript::{
     NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call, snapshot_repository_boundary,
 };
 
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod read_order;
+
 pub(crate) use adapter::{
     LanguageAdapter, LanguageDiffResult, LanguageRepoResult, PreviewFactCacheStats,
 };
@@ -71,8 +76,8 @@ pub(crate) use perl::{
 pub(crate) use perl::{PERL_PRODUCER_FAILURE_REASON_PREFIX, PerlAdapter};
 #[cfg(feature = "lang-python")]
 pub(crate) use python::{
-    PythonAdapter, PythonDoctestInputs, PythonFileFactStore, detect_python_test_framework,
-    detect_python_test_frameworks, src_layout_import_unestablished,
+    PythonAdapter, PythonDoctestInputs, PythonFileFactStore, def_line_has_parameter_default,
+    detect_python_test_framework, detect_python_test_frameworks, src_layout_import_unestablished,
 };
 #[cfg(all(test, feature = "lang-python"))]
 pub(crate) use python::{
@@ -90,17 +95,22 @@ pub(crate) use router::{
 #[cfg(test)]
 pub(crate) use rust::with_forced_diff_limit_env;
 pub(crate) use rust::{
-    GeneratedRustSources, RustAdapter, changed_let_binding, diff_changed_rust_line_limit,
-    diff_limit_env, is_generated_rust_file_with_patterns, mask_rust_char_literals,
-    mask_rust_comments, mask_rust_comments_and_strings, positive_limit_from_env,
-    select_partial_diff_scope,
+    DiffCoverage, GeneratedRustSources, RustAdapter, changed_let_binding,
+    diff_changed_rust_line_limit, diff_limit_env, is_generated_rust_file_with_patterns,
+    mask_rust_char_literals, mask_rust_comments, mask_rust_comments_and_strings,
+    positive_limit_from_env, select_partial_diff_scope,
 };
 pub use rust::{
     OverLimitFile, PARTIAL_DIFF_LANGUAGE_TIER_VERSION, PARTIAL_DIFF_SELECTION_VERSION,
     PartialDiffScope, PartialDiffStopReason,
 };
 #[cfg(feature = "lang-typescript")]
-pub(crate) use typescript::TypeScriptAdapter;
+pub(crate) use typescript::{TypeScriptAdapter, presence_input};
+/// Only TypeScript readings ask for a file by its name alone.
+#[cfg(not(feature = "lang-typescript"))]
+pub(crate) fn presence_input(_name: &str) -> bool {
+    false
+}
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
     TsPackageConfidence, WorkspaceVitest, detect_framework_for_root, file_has_direct_vitest,

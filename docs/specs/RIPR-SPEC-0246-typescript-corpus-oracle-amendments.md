@@ -615,6 +615,15 @@ says "comparison" where the ternary form says "condition". An owner with a neste
 function still fails open (the rule 3 stability check), so a comparison
 inside a callback (`xs.filter((x) => x >= a)`) keeps the ladder result.
 
+Amended 2026-12-25 (#21365): the rule 3 stability check reads a `for` header
+by its form. `for (a of xs)` and `for ([a] in o)` assign `a` on each round. A
+counted loop that only compares with `a` (`for (let i = 0; i < a; i++)`), and
+the side after `of` or `in`, only read it, so a call far from the boundary no
+longer keeps `exposed` because such a loop stands above the comparison. An
+assignment inside the header (`i++, a = i`) still counts as one.
+`for (const x of a)` declares `x` and only reads `a`, so a loop over an empty
+argument is known not to run.
+
 Amended 2026-12-12 (#19444): a bare operand may open the changed line when
 the lines around it show it is still a whole operand. The line above, read
 from the owner's source with a trailing `//` comment removed, must end in
@@ -773,7 +782,16 @@ A returned function shows the ref unless all it does with it is `=` to
 `name.value`: a second call of `toggle` counts as a later read, because it may
 start from the written value, and a call of `close` that sets `false` does not.
 A function that only calls such functions shows nothing either.
-A `computed` shows the ref only when its getter reads it.
+A member that reads the ref on one side of the edit alone (`= true` made
+`= !name.value`) shows it too.
+A `computed` shows the ref only when its getter reads it, or its setter to what
+writes the `computed`.
+The owner may be a static method that the tests call as `Class.method(..)`
+(#22351), unless its class has a decorator, a static block or a static field
+that uses `this` or `super`, its file names the class other than to declare or
+export it, the edit gives the class another name, or a module its file loads may
+load that file back. Rule 13 itself
+does not read methods.
 The advice names the ref when it is returned, else a `computed`, else a
 function that returns a value read from the ref and writes none of them; with none of these the ladder
 result stands. The call it names is the function that holds the write when that

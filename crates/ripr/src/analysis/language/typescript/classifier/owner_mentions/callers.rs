@@ -13,12 +13,15 @@ use super::super::super::related_tests::{
 };
 
 use super::{
-    Path, PathBuf, TsAliasMap, TypeScriptOwner, first_word, identifier_offsets,
-    in_declared_pattern, is_ident_byte, module_stems, normalized_path,
-    ts_mask_literals_and_comments,
+    Path, PathBuf, TsAliasMap, TypeScriptOwner, code_with_ascii_spaces, first_word,
+    identifier_offsets, import_spans, in_declared_pattern, is_ident_byte, module_stems,
+    normalized_path,
 };
 
 const QUOTES: [char; 3] = ['\'', '"', '`'];
+
+/// How far behind `require(` its path may stand. A bundle is one long line.
+const MOST_ARGUMENT: usize = 200;
 
 /// How many times a file may be read again because one it loads gained a
 /// name. Past it the search has no answer.
@@ -49,6 +52,9 @@ struct HandedFile {
     /// directory above it, with a slash at the end.
     stems: Vec<String>,
     names: HashSet<String>,
+    /// Exported objects that hold every function of a module under its own
+    /// name (`Object.assign(toolkit, compat)`), `default` included.
+    objects: BTreeSet<String>,
     /// `export default f`, `module.exports = f`.
     by_default: bool,
     /// A module-level statement such as `app.get("/", () => f(1))`.
@@ -136,6 +142,10 @@ impl<'a> Text<'a> {
         let mut above = "";
         for line in raw.lines() {
             let start = line.trim_start();
+            if start.starts_with("//") || start.starts_with("* ") && !line.starts_with('*') {
+                // `* toPath("..a")` in a comment.
+                continue;
+            }
             let binds = ["import ", "export ", "const ", "let ", "var "]
                 .iter()
                 .any(|keyword| start.starts_with(keyword));
@@ -168,7 +178,7 @@ impl<'a> Text<'a> {
     fn code(&self) -> &str {
         self.known
             .code
-            .get_or_init(|| ts_mask_literals_and_comments(self.raw))
+            .get_or_init(|| code_with_ascii_spaces(self.raw))
     }
 
     /// The identifiers of the code, and the words that are a whole string:
@@ -360,7 +370,7 @@ impl<'a> HandedOn<'a> {
         let module = files.get_mut(own_at)?;
         let own = vec![owner.name.clone()];
         let gained = match sources.get(&owner.file) {
-            Some(text) => module.take_names(&ts_mask_literals_and_comments(text), own, &[]),
+            Some(text) => module.take_names(&code_with_ascii_spaces(text), own, &[]),
             None => {
                 module.names.extend(own.iter().cloned());
                 own
@@ -397,6 +407,7 @@ impl<'a> HandedOn<'a> {
             let gained = waiting.remove(&from)?;
             let given = files.get(from)?;
             let (stems, by_default, unread) = (given.stems.clone(), given.by_default, given.unread);
+            let objects = given.objects.clone();
             let by_path: BTreeSet<usize> = stems
                 .iter()
                 .filter_map(|stem| takers.get(stem.as_str()))
@@ -426,11 +437,30 @@ impl<'a> HandedOn<'a> {
                     taken.extend(whole.iter().filter(|name| *name != "default").cloned());
                 }
                 file.unread |= unread;
+                let mut copied_names: Vec<String> = Vec::new();
                 if !gained.is_empty() {
-                    let passed = whole
-                        .iter()
-                        .filter(|name| *name != "default" && is_passed_on(text.code(), name));
-                    taken.extend(passed.cloned());
+                    let is_import = |name: &&String| *name != "default";
+                    let mut whole: Vec<&String> = whole.iter().filter(is_import).collect();
+                    let held = objects.iter().filter(is_import);
+                    let known = whole.len();
+                    whole.extend(held.filter(|name| text.words().contains(*name)));
+                    let (code, is_object) = (text.code(), whole.len() > known);
+                    let passed = whole.iter().any(|name| is_passed_on(code, name));
+                    if is_object || passed || objects.contains("default") {
+                        match copied_objects(code, &whole) {
+                            Some(copied) => {
+                                let copies = !copied.is_empty();
+                                file.objects.extend(copied);
+                                if copies {
+                                    copied_names.extend(gained.iter().cloned());
+                                }
+                            }
+                            None => {
+                                let passed = whole.iter().filter(|name| is_passed_on(code, name));
+                                taken.extend(passed.map(|name| (*name).clone()));
+                            }
+                        }
+                    }
                     taken.extend(
                         text.loads_of(&stems)
                             .filter_map(|load| load.passes_as.clone()),
@@ -442,6 +472,11 @@ impl<'a> HandedOn<'a> {
                         if file.names.insert(name.clone()) {
                             names.push(name.clone());
                         }
+                    }
+                }
+                for name in copied_names {
+                    if file.names.insert(name.clone()) {
+                        names.push(name);
                     }
                 }
                 if !names.is_empty() || before != (file.by_default, file.unread) {
@@ -495,6 +530,19 @@ impl<'a> HandedOn<'a> {
         self.requires
     }
 
+    /// Whether `text`, which loads a file nobody read, such as a build, can
+    /// run the owner there: it names the owner or a caller, or goes through
+    /// all that the module holds.
+    pub(super) fn may_name_a_user(&self, path: &Path, text: &str) -> bool {
+        let text = Text::new(path, text, &self.packages, &self.places);
+        let names_one = |file: &HandedFile| {
+            let mut names = file.names.iter().chain(&file.objects);
+            // What an unread file declares may be anything.
+            !file.unread && names.any(|name| text.words().contains(name))
+        };
+        self.files.iter().any(names_one) || calls_any_member(text.code())
+    }
+
     /// Every name in `text` that a file it loads gives it.
     pub(super) fn given_to(&self, path: &Path, text: &str) -> Given {
         let text = Text::new(path, text, &self.packages, &self.places);
@@ -510,6 +558,12 @@ impl<'a> HandedOn<'a> {
         let mut names = BTreeSet::new();
         for file in loaded.iter().filter_map(|&at| self.files.get(at)) {
             if file.unread {
+                return Given::Unread;
+            }
+            if !file.names.is_empty()
+                && !text.whole_module_names(&file.stems).is_empty()
+                && calls_any_member(text.code())
+            {
                 return Given::Unread;
             }
             names.extend(
@@ -646,6 +700,125 @@ fn is_passed_on(code: &str, module: &str) -> bool {
     })
 }
 
+/// `code` goes through the members of a loaded module, so it can call one
+/// without its name: `Object.values(m)`, or `m[name](1)` beside
+/// `Object.keys(m)`.
+fn calls_any_member(code: &str) -> bool {
+    let is_loaded = |module: &str| {
+        let module = module.trim_start_matches("await ").trim_start();
+        module.starts_with("import(")
+            || module.starts_with("require(")
+            || first_word(module).is_some_and(|module| {
+                identifier_offsets(code, &module).into_iter().any(|at| {
+                    let after = code.get(at + module.len()..).unwrap_or_default();
+                    let after = after.trim_start();
+                    let statement = after.split([';', '\n']).next().unwrap_or_default();
+                    after.starts_with("from ")
+                        || after.starts_with('=')
+                            && ["import(", "require("]
+                                .iter()
+                                .any(|load| statement.contains(load))
+                })
+            })
+    };
+    let lists = |calls: &[&str]| {
+        calls.iter().any(|call| {
+            code.match_indices(call).any(|(at, _)| {
+                is_loaded(code.get(at + call.len()..).unwrap_or_default().trim_start())
+            })
+        })
+    };
+    lists(&["Object.values(", "Object.entries("])
+        || lists(&["Object.keys(", " in "])
+            && code.match_indices("](").any(|(at, _)| {
+                let before = code.get(..at).unwrap_or_default();
+                before
+                    .rsplit_once('[')
+                    .is_some_and(|(module, _)| is_loaded(last_word(module)))
+            })
+}
+
+/// The objects that `code` exports and that hold every function of the
+/// `modules` under its own name, so a test that runs one names it:
+/// `Object.assign(toolkit, compat)`, then `export { toolkit as default }`.
+/// `None` when a module, or such an object, goes anywhere else.
+fn copied_objects(code: &str, modules: &[&String]) -> Option<BTreeSet<String>> {
+    let imports = import_spans(code);
+    let mut exported = BTreeSet::new();
+    let mut known: BTreeSet<String> = BTreeSet::new();
+    let mut open: Vec<String> = modules.iter().map(|name| (*name).clone()).collect();
+    while let Some(name) = open.pop() {
+        if !known.insert(name.clone()) {
+            continue;
+        }
+        for at in identifier_offsets(code, &name) {
+            let before = code.get(..at)?.trim_end();
+            let after = code.get(at + name.len()..)?.trim_start();
+            let binds = ["function", "class", "const", "let", "var", "typeof"];
+            if imports
+                .iter()
+                .any(|(start, end)| (*start..*end).contains(&at))
+                || binds.iter().any(|word| before.ends_with(word))
+                || after.starts_with('.')
+                || after.starts_with("?.")
+            {
+                continue;
+            }
+            let start = before.rfind([';', '}', '\n']).map_or(0, |at| at + 1);
+            let head = before.get(start..)?.trim_start();
+            let ends = after.starts_with([';', '\n']) || after.is_empty();
+            if head == "Object.assign(" {
+                // The target: `Object.assign(toolkit, compat);`.
+                continue;
+            }
+            if let Some(target) = head
+                .strip_prefix("Object.assign(")
+                .and_then(|target| target.strip_suffix(','))
+            {
+                let target = target.trim();
+                let is_name = first_word(target).is_some_and(|word| word == target);
+                if !is_name || !after.starts_with(')') {
+                    return None;
+                }
+                open.push(target.to_string());
+            } else if let Some(place) = head.strip_suffix('=') {
+                // `toolkit.bind.placeholder = toolkit;` adds no function.
+                let root = first_word(place)?;
+                if !ends || !place.contains('.') || root != name {
+                    return None;
+                }
+            } else if head == "export default" && ends {
+                exported.insert("default".to_string());
+            } else if is_in_export_list(before) {
+                exported.insert(match after.strip_prefix("as ") {
+                    Some(alias) => first_word(alias)?,
+                    None => name.clone(),
+                });
+            } else {
+                return None;
+            }
+        }
+        if ["const", "let", "var"].iter().any(|keyword| {
+            code.contains(&format!("export {keyword} {name} "))
+                || code.contains(&format!("export {keyword} {name}:"))
+        }) {
+            exported.insert(name);
+        }
+    }
+    Some(exported)
+}
+
+/// `before` ends inside the braces of `export { a, b }`.
+fn is_in_export_list(before: &str) -> bool {
+    before.rfind('{').is_some_and(|open| {
+        let list = before.get(open + 1..).unwrap_or_default();
+        !list.contains(['}', '(', ':'])
+            && before
+                .get(..open)
+                .is_some_and(|head| head.trim_end().ends_with("export"))
+    })
+}
+
 /// Every use of `name` in the code is the key of an object: `{ f: 1 }`.
 fn is_only_a_key(text: &Text<'_>, name: &str) -> bool {
     let code = text.code();
@@ -736,7 +909,7 @@ fn names_of_file(path: &Path) -> Vec<String> {
 /// The names other than its own under which `source` hands `owner` on.
 pub(super) fn names_in_module(owner: &TypeScriptOwner, source: &str) -> Vec<String> {
     let mut module = HandedFile::default();
-    let code = ts_mask_literals_and_comments(source);
+    let code = code_with_ascii_spaces(source);
     let mut names = module.take_names(&code, vec![owner.name.clone()], &[]);
     names.retain(|name| *name != owner.name);
     names.sort_unstable();
@@ -1020,6 +1193,10 @@ impl LocalPackages<'_> {
             ImporterAliasMap::Nested(nested) => Some(nested.as_ref()),
             ImporterAliasMap::NestedUnavailable(_) => None,
         };
+        let is_import = |c: char| c.is_ascii_alphanumeric() || "#/@._-~".contains(c);
+        if name.starts_with('#') && !name.chars().all(is_import) {
+            return None;
+        }
         if name.starts_with('#') && !aliases.is_some_and(|map| map.paths_key_matches(name)) {
             // The package of the importer decides.
             let target = alias_map.resolve_subpath_import(file, name);
@@ -1070,10 +1247,24 @@ fn is_source_name(part: &str) -> bool {
 /// The string that opens at `quote` is what an import or a mock names.
 fn is_loaded_at(line: &str, quote: usize) -> bool {
     let before = line.get(..quote).unwrap_or_default().trim_end();
-    ["from", "import", "import(", "mock("]
+    ["from", "import", "import(", "mock(", "Actual(", "resolve("]
         .iter()
         .any(|word| before.ends_with(word))
-        || before.contains("require(")
+        || before
+            .rsplit_once("require(")
+            .is_some_and(|(_, argument)| argument.len() < MOST_ARGUMENT)
+}
+
+/// The dots at `quote` are a text, not a directory: `"..."`, `s.split(".")`,
+/// `c === "."`. One that is given a name may be loaded later.
+fn is_plain_dot(line: &str, part: &str, quote: usize) -> bool {
+    let before = line.get(..quote).unwrap_or_default().trim_end();
+    let is_named = before.ends_with('=')
+        && ["const ", "let ", "var ", "export "]
+            .iter()
+            .any(|keyword| line.trim_start().starts_with(keyword));
+    let is_dots = part.bytes().all(|byte| byte == b'.');
+    is_dots && (part.len() > 2 || !is_loaded_at(line, quote) && !is_named)
 }
 
 /// The last part of every path that `text` quotes, with and without what
@@ -1099,6 +1290,7 @@ fn loaded_by_path(file: &Path, text: &str) -> (BTreeSet<String>, Vec<Relative>) 
             if let Some(part) = part
                 && found.starts_with(QUOTES)
                 && !part.is_empty()
+                && !is_plain_dot(line, part, opened.unwrap_or(at))
                 && (in_path
                     || part.starts_with('.')
                     || is_loaded_at(line, at - part.len() - 1)
@@ -1108,11 +1300,21 @@ fn loaded_by_path(file: &Path, text: &str) -> (BTreeSet<String>, Vec<Relative>) 
                 last.extend(
                     part.match_indices('.')
                         .filter_map(|(dot, _)| part.get(..dot))
-                        .filter(|stem| !stem.is_empty())
+                        .filter(|stem| stem.bytes().any(|byte| byte != b'.'))
                         .map(String::from),
                 );
+                let is_loaded = opened.is_some_and(|quote| is_loaded_at(line, quote));
+                let path = opened.and_then(|quote| line.get(quote + 1..at));
+                let is_relative = path.is_some_and(|path| path.starts_with('.'));
+                if (!is_loaded || is_relative) && last.remove("index") {
+                    // `"dist/index.js"` names one directory's, and
+                    // `name !== "index.mjs"` none in particular.
+                    let directory = path.and_then(|path| path.rsplit('/').nth(1));
+                    let named = directory.filter(|name| !name.bytes().all(|byte| byte == b'.'));
+                    last.extend(named.map(String::from));
+                }
                 let places = opened
-                    .filter(|&quote| is_loaded_at(line, quote))
+                    .filter(|_| is_loaded)
                     .and_then(|quote| line.get(quote + 1..at))
                     .filter(|path| {
                         matches!(*path, "." | "..")
