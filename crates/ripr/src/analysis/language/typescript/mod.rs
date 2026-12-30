@@ -1245,27 +1245,16 @@ impl TypeScriptAdapter {
                         ) {
                             return None;
                         }
-                        // A file a persisted envelope could serve is left to
-                        // the loop's own lookup (the same lossless-path rule).
+                        // The same lossless-path rule as the loop's lookup.
                         let path_is_lossless = relative
                             .to_str()
                             .is_some_and(|path| cfg!(windows) || !path.contains('\\'));
-                        if fact_store_usable
-                            && path_is_lossless
-                            && fact_store.entry_exists(&fact_store::TypeScriptFileFactKey::new(
-                                relative,
-                                source,
-                                &options.root,
-                                alias_map_ref,
-                            ))
-                        {
-                            return None;
-                        }
                         Some(fact_prefetch::PrefetchRequest {
                             relative,
                             source,
                             tests: is_test(relative)
                                 && !extraction_cache::test_extraction_in_memory(relative, source),
+                            store: (fact_store_usable && path_is_lossless).then_some(&fact_store),
                         })
                     })
                     .collect::<Vec<_>>();
@@ -1279,12 +1268,18 @@ impl TypeScriptAdapter {
             let Some(source) = source_cache.get(relative) else {
                 continue;
             };
-            let fact_key = fact_store::TypeScriptFileFactKey::new(
-                relative,
-                source,
-                &options.root,
-                alias_map_ref,
-            );
+            let (fact_key, stored) = match prefetched.take_stored(relative) {
+                Some((key, persisted)) => (key, Some(persisted)),
+                None => (
+                    fact_store::TypeScriptFileFactKey::new(
+                        relative,
+                        source,
+                        &options.root,
+                        alias_map_ref,
+                    ),
+                    None,
+                ),
+            };
             let mut recomputed_facts = false;
             // The partial-extraction verdict a persisted envelope recorded for
             // this file (`None`: not recorded, so it is computed below).
@@ -1308,7 +1303,10 @@ impl TypeScriptAdapter {
                 .to_str()
                 .is_some_and(|path| cfg!(windows) || !path.contains('\\'));
             let lookup = if fact_store_usable && path_is_lossless && !in_memory {
-                Some(fact_store.load(&fact_key))
+                Some(stored.map_or_else(
+                    || fact_store.load(&fact_key),
+                    crate::analysis::seam_cache::CacheLoad::Hit,
+                ))
             } else {
                 None
             };
@@ -1790,13 +1788,30 @@ impl TypeScriptAdapter {
         // #21469: a file no test names (a setup file, a helper, a module the
         // owner calls) may replace `Math.floor` for the whole run. Each file
         // with tests of its own is read where its assertion is.
-        let math_patched_elsewhere = {
+        let (math_in_test_files, math_in_other_files): (Vec<&String>, Vec<&String>) = {
             let with_tests: std::collections::HashSet<&Path> =
                 all_tests.iter().map(|test| test.file.as_path()).collect();
-            source_cache.iter().any(|(file, source)| {
-                !with_tests.contains(file.as_path()) && literal_eval::may_replace_math(source)
+            let (mut tested, mut other) = (Vec::new(), Vec::new());
+            for (file, source) in &source_cache {
+                if !source.contains("Math") {
+                    continue;
+                }
+                if with_tests.contains(file.as_path()) {
+                    tested.push(source);
+                } else {
+                    other.push(source);
+                }
+            }
+            (tested, other)
+        };
+        // Masking these files is most of the cost, so they are read on
+        // several threads.
+        let any_replaces_math = |sources: &[&String]| {
+            fact_prefetch::any_in_parallel(sources, prefetch_workers, |source| {
+                literal_eval::may_replace_math(source)
             })
         };
+        let math_patched_elsewhere = any_replaces_math(&math_in_other_files);
         let mut cross_module_fan_in_limited = FanInLimitedOwners::new();
         for owner in &mut all_owners {
             if (owner.class_name.is_none() || reaches_through_a_component(owner))
@@ -2558,9 +2573,8 @@ impl TypeScriptAdapter {
                                     let (_, facts) = ast_probe_facts.as_ref()?;
                                     old_owner::OldFile::read(changed, source, &facts.owners, || {
                                         *math_patched_somewhere.get_or_init(|| {
-                                            source_cache.values().any(|source| {
-                                                literal_eval::may_replace_math(source)
-                                            })
+                                            math_patched_elsewhere
+                                                || any_replaces_math(&math_in_test_files)
                                         })
                                     })
                                 })
