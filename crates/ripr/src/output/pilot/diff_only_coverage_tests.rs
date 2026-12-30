@@ -84,7 +84,7 @@ fn ranked_gap_still_renders_with_a_recommendation() {
         Vec::new(),
         Vec::new(),
     );
-    let change = changed("src/other.rs", 2).with_seams_counted(&[entry.clone()], None);
+    let change = changed("src/other.rs", 2).with_seams_counted(std::slice::from_ref(&entry), None);
     let artifacts = pilot_artifacts();
     let context = PilotSummaryContext {
         config: None,
