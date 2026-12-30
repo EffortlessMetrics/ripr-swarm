@@ -12911,10 +12911,6 @@ fn strip_module_path<'a>(call: &'a str, name: &str) -> &'a str {
     }
 }
 
-/// #12716: the one bare owner call in an assertion's text, for a pin whose
-/// reading kept no call text (`assert_eq!(owner(..).unwrap(), 4)`). It must be
-/// the only spelling of the owner and, for an unwrapped pin, be followed by
-/// exactly `.unwrap()`; the text through that suffix is returned.
 /// The rightmost `name(..)` in an assertion (#22209 built receivers).
 fn method_call_in_assertion(assertion: &str, name: &str) -> Option<String> {
     let masked = mask_comments_and_strings(assertion);
@@ -12990,6 +12986,10 @@ pub(in crate::analysis) fn withhold_same_variant_exact_err_pin(
     })
 }
 
+/// #12716: the one bare owner call in an assertion's text, for a pin whose
+/// reading kept no call text (`assert_eq!(owner(..).unwrap(), 4)`). It must be
+/// the only spelling of the owner and, for an unwrapped pin, be followed by
+/// exactly `.unwrap()`; the text through that suffix is returned.
 fn owner_call_in(assertion: &str, name: &str, unwrapped: bool) -> Option<String> {
     let masked = mask_comments_and_strings(assertion);
     let mut found = None;
