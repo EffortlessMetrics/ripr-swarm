@@ -171,6 +171,34 @@ fn declared_target_with_parent_segments_in_gitignored_directory_still_discovered
 }
 
 #[test]
+fn workspace_member_with_nested_git_directory_is_still_discovered() -> Result<(), String> {
+    let root = temp_root("member-nested-git");
+    let _ = fs::remove_dir_all(&root);
+    write(
+        &root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"inner\"]\nresolver = \"2\"\n",
+    )?;
+    write(
+        &root.join("inner/Cargo.toml"),
+        "[package]\nname = \"inner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(&root.join("inner/src/lib.rs"), "pub fn f() -> i32 { 1 }\n")?;
+    write(
+        &root.join("inner/tests/a.rs"),
+        "#[test]\nfn t() { assert_eq!(inner::f(), 1); }\n",
+    )?;
+    fixture_git_ok(&root.join("inner"), &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    let files = discover_rust_files(&root)?;
+    let _ = fs::remove_dir_all(&root);
+    assert!(
+        files.iter().any(|path| path == "inner/tests/a.rs"),
+        "nested-git workspace members must stay indexed: {files:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn tracked_workspace_member_rust_files_still_discovered() -> Result<(), String> {
     let root = temp_root("workspace-member");
     let _ = fs::remove_dir_all(&root);

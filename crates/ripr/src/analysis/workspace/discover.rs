@@ -314,8 +314,15 @@ pub(crate) fn discover_rust_files_tolerating_unreadable(
     let mut out = Vec::new();
     let mut unreadable = Vec::new();
     let adapter = RustAdapter;
-    let prune = walk_prune::WalkPrune::load(root);
-    visit(root, root, &adapter, &mut out, &mut unreadable, &prune)?;
+    let prune = walk_prune::WalkPrune::shared(root);
+    visit(
+        root,
+        root,
+        &adapter,
+        &mut out,
+        &mut unreadable,
+        prune.as_ref(),
+    )?;
     out.sort();
     unreadable.sort();
     Ok((out, unreadable))
@@ -435,9 +442,9 @@ pub(crate) fn limitations_for_unreadable_unchanged_paths(
 /// vendor, example and generated files are counted, so a result is a presence
 /// signal and may include non-production files (fail-closed).
 pub(crate) fn discover_preview_language_files(root: &Path) -> Vec<(LanguageId, PathBuf)> {
-    let prune = walk_prune::WalkPrune::load(root);
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
-    visit_classified(root, root, &mut out, &route, false, &prune);
+    visit_classified(root, root, &mut out, &route, false, prune.as_ref());
     out.retain(|(language, _)| *language != LanguageId::Rust);
     out.sort_by(|a, b| a.1.cmp(&b.1));
     out
@@ -451,9 +458,9 @@ pub(crate) fn discover_preview_language_files(root: &Path) -> Vec<(LanguageId, P
 /// files (Rust included) are counted, so the Rust count is a presence signal
 /// that may include non-production files (fail-closed).
 pub(crate) fn discover_routed_language_files(root: &Path) -> Vec<(LanguageId, PathBuf)> {
-    let prune = walk_prune::WalkPrune::load(root);
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
-    visit_classified(root, root, &mut out, &route, false, &prune);
+    visit_classified(root, root, &mut out, &route, false, prune.as_ref());
     out.sort_by(|a, b| a.1.cmp(&b.1));
     out
 }
@@ -534,7 +541,7 @@ fn is_named_python_test(path: &Path) -> bool {
 pub(crate) fn discover_python_test_files(
     root: &Path,
 ) -> Result<Option<UnlinkedPythonTests>, String> {
-    let prune = walk_prune::WalkPrune::load(root);
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut count = 0usize;
     let mut example: Option<PathBuf> = None;
     let mut visited = 0usize;
@@ -615,7 +622,7 @@ pub(crate) fn discover_unanalyzed_source_files_bounded(
     root: &Path,
     max_entries: usize,
 ) -> (Vec<(&'static str, PathBuf)>, bool) {
-    let prune = walk_prune::WalkPrune::load(root);
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
     let mut budget = EntryBudget::new(max_entries);
     visit_bounded(
@@ -625,7 +632,7 @@ pub(crate) fn discover_unanalyzed_source_files_bounded(
         &unanalyzed_source_language,
         &|_| false,
         &mut budget,
-        &prune,
+        prune.as_ref(),
     );
     out.sort_by(|a, b| a.1.cmp(&b.1));
     (out, budget.partial)
@@ -640,7 +647,7 @@ pub(crate) fn discover_preview_language_files_bounded(
     root: &Path,
     max_entries: usize,
 ) -> Vec<(LanguageId, PathBuf)> {
-    let prune = walk_prune::WalkPrune::load(root);
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
     let mut budget = EntryBudget::new(max_entries);
     visit_bounded(
@@ -650,7 +657,7 @@ pub(crate) fn discover_preview_language_files_bounded(
         &route,
         &is_skipped_walk_dir_name,
         &mut budget,
-        &prune,
+        prune.as_ref(),
     );
     out.retain(|(language, _)| *language != LanguageId::Rust);
     out.sort_by(|a, b| a.1.cmp(&b.1));
@@ -730,7 +737,7 @@ fn visit_bounded<T>(
 /// Rust or preview-language file there still counts, as routed discovery
 /// still reads it.
 pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
-    let prune = walk_prune::WalkPrune::load(root);
+    let prune = walk_prune::WalkPrune::shared(root);
     fn inspectable(path: &Path, in_vendored: bool) -> bool {
         RustAdapter.accepts_path(path)
             || route(path).is_some_and(|language| {
@@ -776,7 +783,7 @@ pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
         }
         false
     }
-    walk(root, root, false, &prune)
+    walk(root, root, false, prune.as_ref())
 }
 
 fn visit_classified<T>(

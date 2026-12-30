@@ -7,8 +7,9 @@
 
 use super::DEFAULT_IGNORED_DIRS;
 use crate::analysis::workspace::cargo_targets;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Cap manifest enumeration separate from the main discovery budget.
 const MAX_MANIFEST_WALK_ENTRIES: usize = 50_000;
@@ -24,30 +25,52 @@ const PYTHON_VENDOR_DIRS: &[&str] = &[
     ".pytest_cache",
 ];
 
+const PATH_DEPENDENCY_SECTIONS: &[&str] =
+    &["dependencies", "dev-dependencies", "build-dependencies"];
+
 /// Prune rules loaded once per workspace walk.
 pub(crate) struct WalkPrune {
     workspace_root: PathBuf,
     ignored_directories: Vec<String>,
     admit_paths: BTreeSet<String>,
+    linked_package_roots: BTreeSet<String>,
 }
 
 impl WalkPrune {
-    pub(crate) fn load(workspace_root: &Path) -> Self {
+    /// Reuse one loaded ruleset per workspace root for the whole process.
+    pub(crate) fn shared(workspace_root: &Path) -> Arc<Self> {
+        static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<WalkPrune>>>> = OnceLock::new();
         let workspace_root =
             std::path::absolute(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        let mut guard = CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(prune) = guard.get(&workspace_root) {
+            return Arc::clone(prune);
+        }
+        let prune = Arc::new(Self::load_uncached(&workspace_root));
+        guard.insert(workspace_root, Arc::clone(&prune));
+        prune
+    }
+
+    fn load_uncached(workspace_root: &Path) -> Self {
+        let linked_package_roots = linked_package_directory_roots(workspace_root);
         let ignored_directories =
-            crate::analysis::committed_source::git_ignored_directory_prefixes(&workspace_root)
+            crate::analysis::committed_source::git_ignored_directory_prefixes(workspace_root)
                 .unwrap_or_default();
         let admit_paths = if ignored_directories.is_empty() {
             BTreeSet::new()
         } else {
-            let manifest_dirs = discover_manifest_dirs(&workspace_root, &ignored_directories);
-            explicit_admit_paths(&workspace_root, &manifest_dirs)
+            let manifest_dirs =
+                discover_manifest_dirs(workspace_root, &ignored_directories, &linked_package_roots);
+            explicit_admit_paths(workspace_root, &manifest_dirs)
         };
         Self {
-            workspace_root,
+            workspace_root: workspace_root.to_path_buf(),
             ignored_directories,
             admit_paths,
+            linked_package_roots,
         }
     }
 
@@ -55,12 +78,12 @@ impl WalkPrune {
     ///
     /// `relative` is repo-relative to `workspace_root` (empty for the root).
     pub(crate) fn skip_directory(&self, relative: &Path, dir: &Path) -> bool {
-        if is_nested_git_repository(&self.workspace_root, dir) {
-            return true;
-        }
         let Some(relative) = relative.to_str().map(normalize_slashes) else {
             return true;
         };
+        if self.nested_git_blocks_walk(dir, &relative) {
+            return true;
+        }
         if relative.is_empty() {
             return false;
         }
@@ -75,6 +98,13 @@ impl WalkPrune {
             .admit_paths
             .iter()
             .any(|admit| path_under(&relative, admit))
+    }
+
+    fn nested_git_blocks_walk(&self, dir: &Path, relative: &str) -> bool {
+        if !is_nested_git_repository(&self.workspace_root, dir) {
+            return false;
+        }
+        !self.linked_package_roots.contains(relative)
     }
 }
 
@@ -135,6 +165,83 @@ fn workspace_relative_key(workspace_root: &Path, path: &Path) -> Option<String> 
     cargo_targets::workspace_relative_target_key(workspace_root, path)
 }
 
+fn workspace_member_literal_paths(workspace_root: &Path) -> Vec<String> {
+    let Ok(text) = crate::bounded_input::read_metadata_toml(workspace_root.join("Cargo.toml"))
+    else {
+        return Vec::new();
+    };
+    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(workspace) = value.get("workspace") else {
+        return Vec::new();
+    };
+    let Some(members) = workspace
+        .get("members")
+        .and_then(|member| member.as_array())
+    else {
+        return Vec::new();
+    };
+    members
+        .iter()
+        .filter_map(|entry| entry.as_str())
+        .filter(|member| !member.contains(['*', '?', '[']))
+        .map(|member| normalize_slashes(member.trim()))
+        .filter(|member| !member.is_empty())
+        .collect()
+}
+
+fn dependency_path_literal(dependency: &toml::Value) -> Option<&str> {
+    match dependency {
+        toml::Value::Table(table) => table.get("path").and_then(|value| value.as_str()),
+        toml::Value::String(path) => Some(path.as_str()),
+        _ => None,
+    }
+}
+
+fn collect_path_dependency_roots_from_manifest(
+    workspace_root: &Path,
+    manifest_dir: &Path,
+    out: &mut BTreeSet<String>,
+) {
+    let Ok(text) = crate::bounded_input::read_metadata_toml(manifest_dir.join("Cargo.toml")) else {
+        return;
+    };
+    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
+        return;
+    };
+    for section in PATH_DEPENDENCY_SECTIONS {
+        let Some(table) = value.get(section).and_then(|entry| entry.as_table()) else {
+            continue;
+        };
+        for dependency in table.values() {
+            let Some(path) = dependency_path_literal(dependency) else {
+                continue;
+            };
+            let path = path.trim();
+            if path.is_empty() {
+                continue;
+            }
+            if let Some(key) = workspace_relative_key(workspace_root, &manifest_dir.join(path)) {
+                out.insert(key);
+            }
+        }
+    }
+}
+
+fn linked_package_directory_roots(workspace_root: &Path) -> BTreeSet<String> {
+    let mut roots = BTreeSet::new();
+    collect_path_dependency_roots_from_manifest(workspace_root, workspace_root, &mut roots);
+    for member in workspace_member_literal_paths(workspace_root) {
+        roots.insert(member.clone());
+        let member_dir = workspace_root.join(&member);
+        if member_dir.is_dir() {
+            collect_path_dependency_roots_from_manifest(workspace_root, &member_dir, &mut roots);
+        }
+    }
+    roots
+}
+
 fn explicit_admit_paths(workspace_root: &Path, manifest_dirs: &[PathBuf]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for manifest_dir in manifest_dirs {
@@ -161,7 +268,11 @@ fn explicit_admit_paths(workspace_root: &Path, manifest_dirs: &[PathBuf]) -> BTr
 
 /// Find package manifests while skipping gitignored and nested-git trees so
 /// a large ignored worktree cannot dominate manifest enumeration.
-fn discover_manifest_dirs(workspace_root: &Path, ignored_directories: &[String]) -> Vec<PathBuf> {
+fn discover_manifest_dirs(
+    workspace_root: &Path,
+    ignored_directories: &[String],
+    linked_package_roots: &BTreeSet<String>,
+) -> Vec<PathBuf> {
     let mut found = BTreeSet::new();
     let mut stack = vec![workspace_root.to_path_buf()];
     let mut visited_entries = 0usize;
@@ -169,7 +280,15 @@ fn discover_manifest_dirs(workspace_root: &Path, ignored_directories: &[String])
         if visited_entries > MAX_MANIFEST_WALK_ENTRIES {
             break;
         }
-        if is_nested_git_repository(workspace_root, &dir) {
+        let relative = dir
+            .strip_prefix(workspace_root)
+            .ok()
+            .and_then(|child| child.to_str())
+            .map(normalize_slashes)
+            .unwrap_or_default();
+        if is_nested_git_repository(workspace_root, &dir)
+            && !linked_package_roots.contains(relative.as_str())
+        {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -201,7 +320,11 @@ fn discover_manifest_dirs(workspace_root: &Path, ignored_directories: &[String])
                 if ignored_directories
                     .iter()
                     .any(|ignored| path_under(ignored, &relative))
-                    || is_nested_git_repository(workspace_root, &path)
+                {
+                    continue;
+                }
+                if is_nested_git_repository(workspace_root, &path)
+                    && !linked_package_roots.contains(relative.as_str())
                 {
                     continue;
                 }
