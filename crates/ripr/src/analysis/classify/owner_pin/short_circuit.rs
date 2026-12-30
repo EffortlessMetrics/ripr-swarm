@@ -934,6 +934,58 @@ pub(in crate::analysis::classify) fn unpaired_operator(masked: &str) -> Option<&
     detect_unpaired_operator(masked)
 }
 
+/// Whether #22257's early refusal (`unpaired_return_gate` with `grouped = false`)
+/// may run. #21403's two-operand chains whose first operand is a parenthesized
+/// comparison (`(x > 100) && flag`, `!(x > 100) && flag`) keep their gap unless
+/// a finding would read `exposed`, when `grouped = true` runs last.
+pub(in crate::analysis::classify) fn unpaired_return_mask_refusal_applies(
+    chain_text: &str,
+) -> bool {
+    let plain = super::super::arm_selection::without_comments(chain_text)
+        .unwrap_or_else(|| chain_text.to_string());
+    let masked = mask_comments_and_strings(&plain);
+    let Some(operator) = detect_unpaired_operator(&masked) else {
+        return false;
+    };
+    if matches!(operator, "&" | "|") {
+        return true;
+    }
+    let Some(slices) = split_unpaired_operands(&plain, &masked, operator) else {
+        return true;
+    };
+    if slices.len() != 2 {
+        return true;
+    }
+    !(is_parenthesized_grouped_comparison_operand(slices[0]) && is_bare_bool_parameter(slices[1]))
+}
+
+fn is_parenthesized_grouped_comparison_operand(text: &str) -> bool {
+    let mut text = text.trim();
+    while let Some(rest) = text.strip_prefix('!') {
+        if rest.starts_with('=') {
+            return false;
+        }
+        text = rest.trim_start();
+    }
+    if !text.starts_with('(') {
+        return false;
+    }
+    let inner = peel_balanced_outer_parens(text);
+    if inner.len() == text.len() {
+        return false;
+    }
+    let masked = mask_comments_and_strings(inner);
+    COMPARISONS.iter().any(|op| masked.contains(op))
+}
+
+fn is_bare_bool_parameter(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
 pub(in crate::analysis::classify) fn unpaired_return_expression(
     function: &str,
     probe_expression: &str,

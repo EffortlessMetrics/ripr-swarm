@@ -611,6 +611,16 @@ fn whitespace_inside_a_raw_string_with_an_inner_quote_is_content() {
     );
 }
 
+#[test]
+fn mask_refusal_skips_parenthesized_two_operand_chains_only() {
+    use super::unpaired_return_mask_refusal_applies;
+    assert!(!unpaired_return_mask_refusal_applies("(x >= 100) && flag"));
+    assert!(!unpaired_return_mask_refusal_applies("!(x >= 100) && flag"));
+    assert!(unpaired_return_mask_refusal_applies("x >= 100 && f && g"));
+    assert!(unpaired_return_mask_refusal_applies("x >= 100 && (f || g)"));
+    assert!(unpaired_return_mask_refusal_applies("(x >= 100) | f"));
+}
+
 /// #21403 / #22257: parenthesized comparison operands on the unpaired reader.
 #[test]
 fn unpaired_return_reads_grouped_comparison_operands() -> Result<(), String> {

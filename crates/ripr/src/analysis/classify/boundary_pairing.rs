@@ -60,6 +60,11 @@ pub(in crate::analysis) fn unpaired_return_gate(
     {
         return None;
     }
+    if !grouped
+        && !super::owner_pin::short_circuit::unpaired_return_mask_refusal_applies(&chain_text)
+    {
+        return None;
+    }
     let after = ShortCircuitTail::parse_unpaired_return(&owner.body, &expression, grouped)?;
     let before_text = super::owner_pin::short_circuit::unpaired_before_expression(
         &expression,
