@@ -2172,6 +2172,17 @@ impl ReExportIndex {
         }
     }
 
+    /// Whether `module` exports anything of another module.
+    fn hands_on_a_module(&self, module: &str) -> bool {
+        self.entries.keys().any(|(from, _)| from == module)
+            || self
+                .namespace_exports
+                .keys()
+                .any(|(from, _)| from == module)
+            || self.star_edges.iter().any(|(from, _)| from == module)
+            || self.commonjs_member_copies.contains_key(module)
+    }
+
     /// Every import that leads to the function has to keep it whole in the
     /// test file: a write, a spy, an alias or an argument could replace the
     /// member first. `None` when one does not.
@@ -2190,25 +2201,29 @@ impl ReExportIndex {
             owner,
             alias_map,
             workspace_root,
-        ) || test
-            .function_member_uses_in_file
-            .iter()
-            .filter(|(name, _)| name == super::attached_functions::UNBOUND_LOAD)
-            .any(|(_, specifier)| {
-                specifier == super::tests_extract::NON_LITERAL_LOAD
+        ) {
+            return None;
+        }
+        let owner_module = normalized_module_path(&owner.file);
+        let replaced = |(name, value): &(String, String)| match name.as_str() {
+            super::attached_functions::WRITTEN_MEMBER => value == member,
+            super::attached_functions::UNBOUND_LOAD => {
+                value == super::tests_extract::NON_LITERAL_LOAD
                     || normalized_relative_import_module(
                         &test.file,
-                        specifier,
+                        value,
                         alias_map,
                         workspace_root,
                     )
-                    .is_some_and(|module| module == normalized_module_path(&owner.file))
-            })
-        {
+                    .map(|module| self.canonical_module(&module))
+                    .is_some_and(|module| module == owner_module || self.hands_on_a_module(&module))
+            }
+            _ => false,
+        };
+        if test.function_member_uses_in_file.iter().any(replaced) {
             return None;
         }
         let mocked = self.mocked_module_names(test, alias_map, workspace_root)?;
-        let owner_module = normalized_module_path(&owner.file);
         let resolves = |module: &str, name: &str| {
             matches!(
                 self.resolve_export(module, name, 0, &mut Vec::new(), &|path| {

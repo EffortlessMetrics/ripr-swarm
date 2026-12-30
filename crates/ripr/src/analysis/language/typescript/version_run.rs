@@ -396,9 +396,14 @@ impl<'a> Version<'a> {
     /// Whether every array or object constant the run read is private to the
     /// file and only read there.
     fn keeps_shared(&self) -> bool {
+        // In the owner's file, `fn` of `fn.member` is a function. An object
+        // of that name is what a test imported, and the test file is checked
+        // on its own.
+        let function = self.name.split_once('.').map(|(function, _)| function);
         self.run
             .shared
             .iter()
+            .filter(|name| Some(**name) != function)
             .all(|name| self.facts.only_reads(name) && !self.facts.exported.contains(*name))
     }
 }

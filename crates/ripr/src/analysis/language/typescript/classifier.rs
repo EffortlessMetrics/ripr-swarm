@@ -409,6 +409,10 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             } else {
                 vec![owner_name]
             };
+            owner_names.extend(super::attached_functions::other_spellings(
+                candidate.test,
+                owner,
+            ));
             if candidate.relation == TypeScriptRelationKind::ImportAliasOwnerCall {
                 owner_names.extend(import_alias_owner_locals(
                     candidate.test,

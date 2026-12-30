@@ -338,6 +338,12 @@ pub(super) fn function_member_uses(
                 .into_iter()
                 .map(|specifier| (UNBOUND_LOAD.to_string(), specifier)),
         )
+        .chain(
+            loads
+                .written
+                .into_iter()
+                .map(|member| (WRITTEN_MEMBER.to_string(), member)),
+        )
         .collect()
 }
 
@@ -345,8 +351,14 @@ pub(super) fn function_member_uses(
 /// no import record names: `require("./m").up = ..`, `await import("./m")`.
 pub(super) const UNBOUND_LOAD: &str = "*";
 
+/// The name [`function_member_uses`] files a member under that the file
+/// writes or replaces on any object: `barrel.fn.up = ..`,
+/// `vi.spyOn(barrel.fn, "up")`, `Object.assign(barrel.fn, { up })`.
+pub(super) const WRITTEN_MEMBER: &str = "=";
+
 #[derive(Default)]
 struct Loads {
+    written: BTreeSet<String>,
     /// The specifiers; [`super::tests_extract::NON_LITERAL_LOAD`] for one
     /// that is no plain string.
     unbound: BTreeSet<String>,
@@ -379,6 +391,23 @@ impl<'a> oxc_ast_visit::Visit<'a> for Loads {
             Expression::StaticMemberExpression(member) => member.property.name.as_str(),
             _ => "",
         };
+        // `vi.spyOn(object, "up")`, `Object.defineProperty(object, "up", ..)`
+        if let Some(oxc_ast::ast::Argument::StringLiteral(member)) = call.arguments.get(1) {
+            self.written.insert(member.value.to_string());
+        }
+        if name == "assign" {
+            for source in &call.arguments {
+                if let oxc_ast::ast::Argument::ObjectExpression(object) = source {
+                    self.written.extend(
+                        object
+                            .properties
+                            .iter()
+                            .filter_map(|property| property.as_property()?.key.static_name())
+                            .map(|key| key.to_string()),
+                    );
+                }
+            }
+        }
         if matches!(name, "require" | "requireActual" | "importActual") {
             self.add(
                 call.arguments
@@ -387,6 +416,28 @@ impl<'a> oxc_ast_visit::Visit<'a> for Loads {
             );
         }
         oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+
+    fn visit_simple_assignment_target(
+        &mut self,
+        target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
+    ) {
+        if let Some(member) = written_member(target) {
+            self.written.insert(member.property.name.to_string());
+        }
+        if let oxc_ast::ast::SimpleAssignmentTarget::ComputedMemberExpression(member) = target
+            && let Expression::StringLiteral(key) = &member.expression
+        {
+            self.written.insert(key.value.to_string());
+        }
+        oxc_ast_visit::walk::walk_simple_assignment_target(self, target);
+    }
+
+    fn visit_unary_expression(&mut self, unary: &oxc_ast::ast::UnaryExpression<'a>) {
+        if let Some(member) = deleted_member(unary) {
+            self.written.insert(member.property.name.to_string());
+        }
+        oxc_ast_visit::walk::walk_unary_expression(self, unary);
     }
 
     fn visit_import_expression(&mut self, load: &oxc_ast::ast::ImportExpression<'a>) {

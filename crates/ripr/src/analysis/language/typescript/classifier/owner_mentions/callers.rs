@@ -365,6 +365,10 @@ impl<'a> HandedOn<'a> {
                 own
             }
         };
+        // `fn` of an owner `fn.member`: other files call `fn.member(..)`.
+        let attached_to = super::super::super::namespace_functions::member_name(owner)
+            .filter(|_| super::super::super::attached_functions::is_attached(owner))
+            .map(|(function, _)| function);
         // The files that gained something and have not yet handed it on. A
         // barrel that waits collects what each of its modules gains.
         let mut open = VecDeque::from([own_at]);
@@ -435,7 +439,12 @@ impl<'a> HandedOn<'a> {
                             .filter_map(|load| load.passes_as.clone()),
                     );
                 }
-                let mut names = file.take_names(text.code(), taken, &whole);
+                let mut receivers = whole.clone();
+                if let Some(function) = attached_to {
+                    receivers.push(function.to_string());
+                    receivers.extend(renamed(text.code(), function));
+                }
+                let mut names = file.take_names(text.code(), taken, &receivers);
                 if text.loads_of(&stems).any(|load| load.passes_all) {
                     for name in &gained {
                         if file.names.insert(name.clone()) {
