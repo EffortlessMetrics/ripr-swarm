@@ -14,10 +14,10 @@ Tests below and above the threshold pass on both versions. Only
 `ripr check` names that missing case from the diff and your tests:
 
 ```text
+  Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
   Changed behavior: amount >= discount_threshold
   Missing check: amount == discount_threshold
   Related test (1 of 2 matched rows): tests/pricing.rs:4 below_threshold_has_no_discount (no test input reaches `amount == discount_threshold`)
-  Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
 ```
 
 (Selected lines, in order, from the [boundary example's checked output](../fixtures/boundary_gap/expected/human.txt); `cargo xtask goldens check` keeps that output current.)

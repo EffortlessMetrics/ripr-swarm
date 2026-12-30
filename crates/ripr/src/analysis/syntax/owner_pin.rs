@@ -23,8 +23,11 @@ mod macro_exit;
 mod slice_table;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
 pub(crate) use slice_table::{
-    constant_table_call_column, direct_literal_call_column, owner_reference_count,
+    EmptyVec, constant_table_call_column, direct_literal_call_column, empty_vec_reference,
+    may_rebind_empty_vec, owner_reference_count, owner_reference_count_with_vec_argument,
 };
+mod process_readings;
+pub(crate) use process_readings::enable_process_assertion_readings;
 
 use super::parse_clean_source_file;
 use super::ra::{
@@ -264,6 +267,17 @@ pub(crate) enum AssertionContextRefusal {
     StaleSource,
 }
 
+/// Whether one attribute keeps a default `cargo test` from running the test:
+/// `#[ignore]`, `#[ignore = ".."]`, or a `cfg_attr` that applies `ignore`
+/// under a predicate known true in a test build (#21248). An attribute that
+/// merely spells the word (`#[doc = "ignore"]`) is not one.
+pub(crate) fn attribute_ignores_test(attr_text: &str) -> bool {
+    let compact: String = attr_text.chars().filter(|c| !c.is_whitespace()).collect();
+    compact == "#[ignore]"
+        || compact.starts_with("#[ignore=")
+        || crate::analysis::facts::cfg_predicates::attribute_introduces_bare(attr_text, "ignore")
+}
+
 /// An attribute that decides the test's outcome whatever its assertions do:
 /// `#[ignore]` or a `cfg`/`cfg_attr` disabled in every test build keeps it
 /// from running by default, and `#[should_panic]` absorbs a failing
@@ -271,8 +285,7 @@ pub(crate) enum AssertionContextRefusal {
 /// (RIPR-SPEC-0240).
 pub(crate) fn attribute_settles_test_outcome(attr_text: &str) -> bool {
     let compact: String = attr_text.chars().filter(|c| !c.is_whitespace()).collect();
-    compact == "#[ignore]"
-        || compact.starts_with("#[ignore=")
+    attribute_ignores_test(attr_text)
         || compact == "#[should_panic]"
         || compact.starts_with("#[should_panic(")
         || attribute_test_build_availability(attr_text) == Some(false)
@@ -828,6 +841,15 @@ impl MacroBindingCandidates {
             // `anyhow` is a forwarding-only candidate: no assertion or
             // reference-count consumer reads it (#10357).
             Self::Names(names) => names.iter().any(|name| name != "anyhow"),
+        }
+    }
+
+    /// [`Self::may_bind_any_trusted`] with `vec` set aside, for a caller
+    /// that separately refuses every `vec` macro definition (#6501).
+    pub(crate) fn may_bind_any_trusted_but_vec(&self) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Names(names) => names.iter().any(|name| name != "anyhow" && name != "vec"),
         }
     }
 }
@@ -1387,6 +1409,7 @@ pub(crate) fn trusted_macro_binding_sites_in_context(
         );
     };
     let binding_free = BindingFreeFileIndex::collect(parse.tree().syntax());
+    let names_interact = std::cell::Cell::new(false);
     let scan = |names: &[&str], known: &[&str], known_bound: &BoundNames| {
         macro_binding_sites_in_tree(
             source,
@@ -1395,6 +1418,7 @@ pub(crate) fn trusted_macro_binding_sites_in_context(
                 trusted: names,
                 known,
                 known_bound,
+                names_interact: &names_interact,
             },
             &BTreeSet::new(),
             module_resolved,
@@ -1492,6 +1516,7 @@ fn macro_binding_ambiguity_sets(
     };
     let tree = parse.tree();
     let binding_free = BindingFreeFileIndex::collect(tree.syntax());
+    let names_interact = std::cell::Cell::new(false);
     let scan = |names: &[&str], known: &[&str], known_bound: &BoundNames| {
         macro_binding_sites_in_tree(
             source,
@@ -1500,6 +1525,7 @@ fn macro_binding_ambiguity_sets(
                 trusted: names,
                 known,
                 known_bound,
+                names_interact: &names_interact,
             },
             allowed_empty,
             module_resolved,
@@ -1523,12 +1549,25 @@ fn macro_binding_ambiguity_sets(
             union_bound.insert(name, site.scope_bytes);
         }
     }
+    // #11613: unless the names interacted in the union scan, a per-name query
+    // of a trusted name would report its union sites again, so they are
+    // picked out instead of reading the tree once more for each name.
+    let union_answers_each_name = !names_interact.get();
+    #[cfg(test)]
+    let union_answers_each_name =
+        union_answers_each_name && !SCAN_EACH_NAME.with(std::cell::Cell::get);
     let singletons = singleton_names
         .into_iter()
         .flatten()
         .filter(|name| macro_binding_scan_needed(source, &[name]))
         .flat_map(|name| {
-            if trusted.contains(name) {
+            if union_answers_each_name && trusted.contains(name) {
+                union
+                    .iter()
+                    .filter(|(bound, _)| bound == name)
+                    .cloned()
+                    .collect()
+            } else if trusted.contains(name) {
                 scan(&[name], trusted, &union_bound)
             } else {
                 scan(&[name], &[name], &BoundNames::default())
@@ -1553,6 +1592,12 @@ struct ScanNames<'a> {
     trusted: &'a [&'a str],
     known: &'a [&'a str],
     known_bound: &'a BoundNames,
+    /// Set when the scan reported a site for a name because of what another
+    /// of the `trusted` names is: a macro named by one of them imports what
+    /// it is given, or the fixpoint read a bound name's call as opaque.
+    /// Otherwise a query of one of the names, with the same `known`, reports
+    /// exactly this scan's sites of that name, in the same order.
+    names_interact: &'a std::cell::Cell<bool>,
 }
 
 /// Trusted names with a binding site in one file, and where each binds: a
@@ -1650,6 +1695,14 @@ pub(crate) fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -
         })
 }
 
+// Whole-tree scans `macro_binding_sites_in_tree` did on this thread.
+#[cfg(test)]
+thread_local! {
+    static BINDING_SITE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Read the tree for each name even where the union scan answers it.
+    static SCAN_EACH_NAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn macro_binding_sites_in_tree(
     source: &str,
     names_package: &dyn Fn(&str) -> bool,
@@ -1659,6 +1712,8 @@ fn macro_binding_sites_in_tree(
     drop_in_verified: &dyn Fn(&str) -> bool,
     binding_free: &BindingFreeFileIndex,
 ) -> NamedMacroSites {
+    #[cfg(test)]
+    BINDING_SITE_SCANS.with(|scans| scans.set(scans.get() + 1));
     let (trusted, known, known_bound) = (names.trusted, names.known, names.known_bound);
     let mut ambiguous = Vec::new();
     // #14116: argument mentions an audited pass-through call confines. They
@@ -1919,6 +1974,9 @@ fn macro_binding_sites_in_tree(
             let fragment = body
                 .binds_fragment
                 .filter(|_| trusted.contains(&macro_name.trim_start_matches("r#")));
+            if body.any.is_none() && fragment.is_some() {
+                names.names_interact.set(true);
+            }
             if let Some(binding) = body.any.or(fragment) {
                 // The expansion lands wherever the macro is in scope, so a
                 // private macro's glob, `#[macro_use]` or
@@ -2166,7 +2224,21 @@ fn macro_binding_sites_in_tree(
                             module_resolved(line, &cfg_if_module_declaration(name))
                         })
                     });
-                if !cfg_if_admitted {
+                if !cfg_if_admitted && macro_use_only_on_extern_crates(&tokens) {
+                    // `extern crate` puts the macros in this crate's own
+                    // prelude, which nothing exports, so tests in other
+                    // packages keep the standard macros (as for the same item
+                    // outside a macro). The rest of the arguments are still
+                    // judged below.
+                    ambiguous.extend(all(
+                        line_of(node),
+                        MacroBindingKind::ArgumentAttribute {
+                            wrapper: path.syntax().text().to_string(),
+                            attribute: attribute.to_string(),
+                        },
+                        true,
+                    ));
+                } else if !cfg_if_admitted {
                     return all(
                         line_of(node),
                         MacroBindingKind::ArgumentAttribute {
@@ -2618,6 +2690,7 @@ fn macro_binding_sites_in_tree(
                 let word = token.text().trim_start_matches("r#");
                 matches!(word, "macro_use" | "no_implicit_prelude").then_some(word)
             }) {
+                names.names_interact.set(true);
                 return all(
                     line_of(node),
                     MacroBindingKind::ArgumentAttribute {
@@ -2643,6 +2716,7 @@ fn macro_binding_sites_in_tree(
                 if trusted.contains(&name)
                     && macro_binding_ambiguity_token_may_bind_name(token, call.as_ref())
                 {
+                    names.names_interact.set(true);
                     bound.insert(name, None);
                     let line = line_of(node);
                     if !reported.insert((name.to_string(), line, path.clone())) {
@@ -2668,6 +2742,46 @@ fn macro_binding_sites_in_tree(
     }
     ambiguous.extend(confined_sites);
     ambiguous
+}
+
+/// Whether every `macro_use` in a macro call's arguments is the whole of a
+/// `#[macro_use]` attribute on an `extern crate` item, other attributes
+/// allowed between them. `tokens` hold no trivia. `no_implicit_prelude`, a
+/// `macro_use` on a module, and any other spelling answer no.
+fn macro_use_only_on_extern_crates(tokens: &[SyntaxToken]) -> bool {
+    let word = |index: usize| {
+        tokens
+            .get(index)
+            .map_or("", |token| token.text().trim_start_matches("r#"))
+    };
+    let on_extern_crate = |index: usize| {
+        if index < 2 || word(index - 2) != "#" || word(index - 1) != "[" || word(index + 1) != "]" {
+            return false;
+        }
+        let mut next = index + 2;
+        while word(next) == "#" && word(next + 1) == "[" {
+            let mut depth = 0usize;
+            next += 1;
+            loop {
+                match word(next) {
+                    "" => return false,
+                    "[" => depth += 1,
+                    "]" => depth -= 1,
+                    _ => {}
+                }
+                next += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        word(next) == "extern" && word(next + 1) == "crate"
+    };
+    (0..tokens.len()).all(|index| match word(index) {
+        "no_implicit_prelude" => false,
+        "macro_use" => on_extern_crate(index),
+        _ => true,
+    })
 }
 
 /// The bare name of a macro call written as `name ! (..)` tokens directly
@@ -5073,7 +5187,18 @@ pub(crate) fn owner_pin_assertions_with_default_features(
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
 ) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+    let read = || {
+        owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+    };
+    // #13754: a long-lived server reads each unchanged file once.
+    process_readings::reading_through(
+        process_readings::process_readings(),
+        source,
+        trusted,
+        matches_context,
+        default_features,
+        read,
+    )
 }
 
 /// An attribute that changes nothing in a test build: a `cfg_attr` whose
