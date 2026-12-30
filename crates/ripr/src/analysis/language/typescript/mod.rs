@@ -2476,6 +2476,12 @@ impl TypeScriptAdapter {
                                 .clone_from(&removed_throw_candidates);
                             context.collection_member_scan.workspace_read_complete =
                                 workspace_read_complete;
+                            context.changed_lines = changed
+                                .added_lines
+                                .iter()
+                                .map(|added| added.line)
+                                .chain(changed.removed_lines.iter().map(|line| line.new_side_line))
+                                .collect();
                             context.ref_write = ref_write_facts(
                                 owner,
                                 &all_tests,
