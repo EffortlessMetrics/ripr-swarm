@@ -150,10 +150,9 @@ impl Condition {
             if let Some(start) = trimmed.rfind(literal) {
                 let after = &trimmed[start + literal.len()..];
                 if after.trim().is_empty()
-                    && trimmed[..start]
-                        .chars()
-                        .last()
-                        .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
+                    && trimmed[..start].chars().last().is_none_or(|c| {
+                        !(crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
+                    })
                 {
                     let value = literal == "true";
                     // The variable is read from the other side by the caller
@@ -431,11 +430,13 @@ fn reassigns(line: &str, variable: &str) -> bool {
         .trim_start();
     (pattern.starts_with('[') || pattern.starts_with('{'))
         && pattern.split(['=', ';']).next().is_some_and(|lhs| {
-            lhs.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
-                .any(|part| {
-                    !part.is_empty()
-                        && (targets.contains(&part) || variable.rsplit('.').next() == Some(part))
-                })
+            lhs.split(|c: char| {
+                !(crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
+            })
+            .any(|part| {
+                !part.is_empty()
+                    && (targets.contains(&part) || variable.rsplit('.').next() == Some(part))
+            })
         })
 }
 
@@ -464,10 +465,9 @@ fn reassigns_exact(line: &str, variable: &str) -> bool {
     // An assignment nested on the line (`f = () => { hash = ""; }`).
     trimmed.match_indices(variable).any(|(index, _)| {
         let before_ok = index == 0
-            || !trimmed[..index]
-                .chars()
-                .last()
-                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
+            || !trimmed[..index].chars().last().is_some_and(|c| {
+                crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.')
+            });
         let rest = trimmed[index + variable.len()..].trim_start();
         before_ok
             && ((rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>"))
@@ -716,7 +716,7 @@ fn identifier_start(text: &str) -> Option<(usize, String)> {
     let trimmed = text.trim_start();
     let offset = text.len() - trimmed.len();
     let end = trimmed
-        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
+        .find(|c: char| !(crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.')))
         .unwrap_or(trimmed.len());
     let name = &trimmed[..end];
     is_identifier_path(name).then(|| (offset, name.to_string()))
@@ -793,7 +793,7 @@ fn has_call(line: &str) -> bool {
         let callee: String = line[..index]
             .chars()
             .rev()
-            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .take_while(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
             .collect::<String>()
             .chars()
             .rev()
@@ -864,6 +864,6 @@ fn is_identifier_path(name: &str) -> bool {
                     .is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '$'))
                 && part
                     .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+                    .all(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
         })
 }
