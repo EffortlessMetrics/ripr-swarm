@@ -12190,6 +12190,8 @@ pub(crate) struct OwnerLineContext<'a> {
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
+    /// A `{` or `}`-only changed line in the owner body (#22006).
+    pub(crate) owner_brace_structure_changed: bool,
     pub(crate) old_owner: OldOwner,
     /// Another workspace file may replace a member of `Math` (#21469).
     pub(crate) math_patched_elsewhere: bool,
@@ -12324,6 +12326,7 @@ pub(crate) fn owner_line_context<'a>(
         result_reading: std::sync::OnceLock::new(),
         deleted_line: None,
         single_owner_replacement: false,
+        owner_brace_structure_changed: false,
         old_owner: OldOwner::Unknown,
         math_patched_elsewhere: false,
         removed_throw_candidates: Vec::new(),
@@ -12632,6 +12635,21 @@ pub(crate) fn classify_resolved_owner(
     let Some(view) = braced else {
         return classify(line_text, old_line_text, owner, ast_shape);
     };
+    // #22153: a built-in throw-class swap with an unchanged guard is read on
+    // the real one-line line so throw-reach and class-pin facts use the paired
+    // old/new text; the braced view keeps the throw line text alone and blocks
+    // `typescript_error_class_pin`.
+    let guard_unchanged =
+        super::probe_shape::inline_guard_condition(line_text).is_some_and(|condition| {
+            old_line_text.and_then(super::probe_shape::inline_guard_condition) == Some(condition)
+        });
+    if guard_unchanged
+        && ErrorChangeFacts::read(Some(&view.old_statement), &view.statement)
+            .swapped_builtin_class()
+            .is_some()
+    {
+        return classify(line_text, old_line_text, owner, ast_shape);
+    }
     // The AST shape of the one line is the guard's; the statement's own text
     // names its shape.
     let finding = classify(
@@ -12652,7 +12670,14 @@ pub(crate) fn classify_resolved_owner(
             alias_map,
             workspace_root,
         );
-    if unproven_credit {
+    if unproven_credit
+        && !finding.as_ref().is_some_and(|finding| {
+            finding
+                .evidence
+                .iter()
+                .any(|fact| fact.starts_with("typescript_error_class_pin: "))
+        })
+    {
         return classify(line_text, old_line_text, owner, ast_shape);
     }
     // #11034: the condition shares the changed line and does run, so an
@@ -12661,8 +12686,13 @@ pub(crate) fn classify_resolved_owner(
         // No guided repair starts here (RIPR-SPEC-0087): it would rest on the
         // braced rules, so the repaired check can fail on the new code, or
         // earn no credit under `entry_is_witnessed` and never close. The
-        // packet projection refuses on the last fact.
-        if finding.class != ExposureClass::Exposed {
+        // packet projection refuses on the last fact. A built-in throw-class
+        // swap with message-only tests is routed on the one-line line (#22153).
+        let throw_class_swap = finding
+            .evidence
+            .iter()
+            .any(|fact| fact.starts_with("typescript_error_class_pin: "));
+        if finding.class != ExposureClass::Exposed && !throw_class_swap {
             finding.evidence.retain(|fact| {
                 !fact.starts_with("typescript_error_message_pin: ")
                     && !fact.starts_with("typescript_error_class_pin: ")
@@ -12808,11 +12838,18 @@ fn classify_resolved_owner_once(
                     .as_ref()
                     .is_none_or(|parsed| parsed.family != ProbeFamily::Predicate)
         });
-    let probe_shape = if let Some(shape) = one_line_shape {
+    let mut probe_shape = if let Some(shape) = one_line_shape {
         shape
     } else {
         ast_shape.unwrap_or_else(|| classify_probe_shape_detail(line_text))
     };
+    if super::throw_boundary_guard::line_is_guarded_throw(line_text)
+        && inline_guard_condition(line_text).is_some_and(|condition| {
+            old_line_text.and_then(inline_guard_condition) == Some(condition)
+        })
+    {
+        probe_shape = TypeScriptProbeShape::new(ProbeFamily::ErrorPath, DeltaKind::Control);
+    }
     // A standalone default such as `ch = ' '` can look exactly like a
     // field write. Verify the changed initializer against both versions of
     // this owner's signature, so a same-spelled assignment in its body keeps
@@ -12836,7 +12873,9 @@ fn classify_resolved_owner_once(
     let probe_shape = if probe_shape.specific
         && inline_guard_condition(line_text).is_some_and(|condition| {
             old_line_text.and_then(inline_guard_condition) == Some(condition)
-        }) {
+        })
+        && !super::throw_boundary_guard::line_is_guarded_throw(line_text)
+    {
         if context.single_line_replacement
             && old_line_text.is_some_and(|old| {
                 inline_array_return_witnessed(
@@ -16399,6 +16438,7 @@ fn classify_resolved_owner_once(
     // sides.
     if error_checked_directly
         && context.single_owner_replacement
+        && !context.owner_brace_structure_changed
         && context.removed_lines_keep_names
         && let Some((old_class, class)) = error_facts.swapped_builtin_class()
         && let Some(sources) = sources
@@ -16411,13 +16451,14 @@ fn classify_resolved_owner_once(
             related_candidates,
             sources,
             &super::throw_reach::ChangedThrow {
-                owner: &owner.name,
-                file,
+                owner,
                 source: owner_source,
                 line,
                 class,
                 old_class,
             },
+            alias_map,
+            workspace_root,
         )
     {
         evidence.push(format!("typescript_error_class_pin: {class}"));
@@ -21917,6 +21958,8 @@ fn message_checks_run_throw(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     sources: &std::collections::HashMap<PathBuf, String>,
     throw: &super::throw_reach::ChangedThrow<'_>,
+    alias_map: Option<&super::TsAliasMap>,
+    workspace_root: Option<&Path>,
 ) -> bool {
     let mut checks = candidates
         .iter()
@@ -21945,7 +21988,7 @@ fn message_checks_run_throw(
                 .zip(sources.get(&test.file))
                 .is_some_and(|(call, source)| {
                     super::throw_reach::takes_a_second_check(test, check, source)
-                        && throw.runs_in(call, &test.file, source)
+                        && throw.runs_in(call, test, source, alias_map, workspace_root)
                 })
         })
 }

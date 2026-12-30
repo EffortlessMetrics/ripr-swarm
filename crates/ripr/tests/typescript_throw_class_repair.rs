@@ -333,6 +333,115 @@ fn a_swapped_class_closes_in_the_test_that_checks_the_message() -> Result<(), St
             )],
             ..Case::default()
         },
+    )?;
+    let inline = |statement: &str| {
+        format!(
+            "export function area(w: number, h: number): number {{\n  if (w < 0) {statement}\n  return w * h;\n}}\n"
+        )
+    };
+    closes(
+        "the guard and throw share one line",
+        &Case {
+            base: inline(OLD),
+            head: inline(NEW),
+            ..Case::default()
+        },
+    )?;
+    let with_throws = |statement: &str| {
+        format!(
+            "/**\n * @throws {{RangeError}}\n */\n{}",
+            guarded(statement).trim_start()
+        )
+    };
+    closes(
+        "the jsdoc throw tag changes with the throw",
+        &Case {
+            base: with_throws(OLD),
+            head: with_throws(NEW).replace("RangeError", "TypeError"),
+            ..Case::default()
+        },
+    )?;
+    let with_adjacent_throws = |statement: &str, throws_class: &str| {
+        format!(
+            "export function area(w: number, h: number): number {{\n  if (w < 0) {{\n    /** @throws {{{throws_class}}} */\n    {statement}\n  }}\n  return w * h;\n}}\n"
+        )
+    };
+    closes(
+        "a jsdoc tag adjacent to the throw in one hunk",
+        &Case {
+            base: with_adjacent_throws(OLD, "RangeError"),
+            head: with_adjacent_throws(NEW, "TypeError"),
+            ..Case::default()
+        },
+    )?;
+    closes_with(
+        "the test wraps the call in a block",
+        &Case {
+            tests: TESTS.replace(
+                "expect(() => area(-1, 2))",
+                "expect(() => { area(-1, 2); })",
+            ),
+            ..Case::default()
+        },
+        "expect(() => { area(-1, 2); }).toThrow(TypeError)",
+    )?;
+    closes_with(
+        "the test imports the owner under an alias",
+        &Case {
+            tests: TESTS
+                .replace("import { area }", "import { area as compute }")
+                .replace("area(-1, 2)", "compute(-1, 2)"),
+            ..Case::default()
+        },
+        "expect(() => compute(-1, 2)).toThrow(TypeError)",
+    )?;
+    Ok(())
+}
+
+/// Four shapes that used to miss the throw-class repair start (#22153).
+#[test]
+fn edge_shapes_still_refuse_when_the_guard_or_body_also_changes() -> Result<(), String> {
+    let inline = |condition: &str, statement: &str| {
+        format!(
+            "export function area(w: number, h: number): number {{\n  if ({condition}) {statement}\n  return w * h;\n}}\n"
+        )
+    };
+    refuses(
+        "the one-line guard condition changes too",
+        &Case {
+            base: inline("w < 0", OLD),
+            head: inline("w <= 0", NEW),
+            ..Case::default()
+        },
+    )?;
+    let with_throws = |statement: &str| {
+        format!(
+            "/**\n * @throws {{RangeError}}\n */\n{}",
+            guarded(statement).trim_start()
+        )
+    };
+    refuses(
+        "a comment and a statement both change",
+        &Case {
+            base: with_throws(OLD),
+            head: with_throws(NEW)
+                .replace("RangeError", "TypeError")
+                .replace("return w * h", "return w * h + 0"),
+            ..Case::default()
+        },
+    )?;
+    refuses(
+        "a shadowed import alias",
+        &Case {
+            tests: TESTS
+                .replace("import { area }", "import { area as compute }")
+                .replace("area(-1, 2)", "compute(-1, 2)")
+                .replace(
+                    "test(\"below zero\", () => {",
+                    "test(\"below zero\", () => {\n  const compute = () => 0;",
+                ),
+            ..Case::default()
+        },
     )
 }
 
@@ -474,25 +583,6 @@ fn no_start_when_the_call_may_not_run_the_changed_throw() -> Result<(), String> 
         )?;
     }
     Ok(())
-}
-
-/// #20478: a one-line guard earns credit by stricter rules than the braced one,
-/// so a repair it starts could stay open for good.
-#[test]
-fn no_start_for_a_guard_on_the_line_of_its_throw() -> Result<(), String> {
-    let one_line = |statement: &str| {
-        format!(
-            "export function area(w: number, h: number): number {{\n  if (w < 0) {statement}\n  return w * h;\n}}\n"
-        )
-    };
-    refuses(
-        "a one-line guard",
-        &Case {
-            base: one_line(OLD),
-            head: one_line(NEW),
-            ..Case::default()
-        },
-    )
 }
 
 /// The named class would pass on both versions, or the tests check it already.
