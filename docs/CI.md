@@ -1654,12 +1654,6 @@ with names they no longer fit a hosted shard's disk (#21160). Panic messages
 keep their file and line; set `CARGO_PROFILE_TEST_STRIP=none` to name backtrace
 frames.
 
-Test programs are linked without symbol names (`[profile.test] strip = "symbols"`
-in the workspace `Cargo.toml`). About 380 of them link the whole library, and
-with names they no longer fit a hosted shard's disk (#21160). Panic messages
-keep their file and line; set `CARGO_PROFILE_TEST_STRIP=none` to name backtrace
-frames.
-
 Separate gate/shard caches restore compatible default-branch entries. Only
 selected manual main qualification may save (shard 1 for tests); no PR/G write
 or automatic warmer is added. Missing, incompatible or evicted entries require
