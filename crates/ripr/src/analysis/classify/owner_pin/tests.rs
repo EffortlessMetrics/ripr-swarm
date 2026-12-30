@@ -8109,6 +8109,51 @@ fn a_macro_binding_refusal_points_at_its_site() {
     );
 }
 
+/// #8629: the search for a definition the parser never indexed reads every
+/// source. Its answer is kept per function and call kind, and one function's
+/// answer is not another's.
+#[test]
+fn unindexed_rivals_are_searched_once_per_function_and_call_kind() {
+    let index = index(&[
+        (
+            LIB,
+            "pub fn weight() -> i32 { 1 }\npub fn height() -> i32 { 2 }\n",
+        ),
+        (
+            "src/made.rs",
+            "macro_rules! make { () => { fn weight(&self) -> i32 { 3 } fn height() -> i32 { 4 } } }\n",
+        ),
+    ]);
+    let (weight, height) = (owner(&index, "weight"), owner(&index, "height"));
+    for _ in 0..3 {
+        assert!(!other_definition_competes(
+            weight,
+            &index,
+            CallKind::Bare,
+            None
+        ));
+        assert!(other_definition_competes(
+            weight,
+            &index,
+            CallKind::Method,
+            None
+        ));
+        assert!(other_definition_competes(
+            height,
+            &index,
+            CallKind::Bare,
+            None
+        ));
+    }
+    assert_eq!(
+        index
+            .call_identity_memos
+            .repeated_scan_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        3
+    );
+}
+
 fn index_without_other(tests: &str) -> RustIndex {
     index(&[(LIB, WEIGHT_LIB), (TESTS, tests)])
 }

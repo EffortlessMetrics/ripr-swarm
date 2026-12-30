@@ -9446,6 +9446,25 @@ fn test_module_rebinds_free_function_matches_start_line_issue_8917() -> Result<(
         !test_module_rebinds_free_function(&index, &second, "fixture"),
         "root dup must not inherit with_use's import"
     );
+    // #8629: the answers are kept, so asking for every receiver of a test
+    // does not walk its file again.
+    let imports_tuple = parent_tuple_import::test_module_imports_parent_tuple_struct;
+    assert!(!imports_tuple(&index, &first, "fixture"));
+    let reads = || {
+        index
+            .call_identity_memos
+            .repeated_scan_reads
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!(reads(), 3);
+    for _ in 0..3 {
+        assert!(test_module_rebinds_free_function(&index, &first, "fixture"));
+        assert!(!test_module_rebinds_free_function(
+            &index, &second, "fixture"
+        ));
+        assert!(!imports_tuple(&index, &first, "fixture"));
+    }
+    assert_eq!(reads(), 3);
     Ok(())
 }
 

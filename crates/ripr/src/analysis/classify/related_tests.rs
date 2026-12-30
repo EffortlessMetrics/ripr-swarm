@@ -8374,9 +8374,12 @@ pub(in crate::analysis) fn method_calls_name_a_rival_receiver(
         FunctionImplContext::Impl { self_type } => Some(self_type.as_str()),
         _ => None,
     };
+    let functions = index.functions();
     let rivals = index
-        .functions()
+        .call_identity_memos
+        .function_positions_named(index, owner.name.strip_prefix("r#").unwrap_or(&owner.name))
         .iter()
+        .filter_map(|&position| functions.get(position))
         .filter(|other| {
             other.id != owner.id && other.name == owner.name && other.item.has_self_param
         })
@@ -11428,15 +11431,20 @@ fn enclosing_fn_rebinds_type_name(call: &SyntaxNode, ty: &str) -> bool {
 /// Whether the test's enclosing module (in the indexed file) imports `name`
 /// or a glob that may rebind a crate-root free function of the same name.
 fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
-    // #17874: the file root's own imports, which no inline `mod` holds.
-    if root_rebinding::file_root_rebinds_free_function(index, &test.file, name) {
-        return true;
-    }
-    match parent_tuple_import::test_function_node(index, test) {
-        Err(()) => true,
-        Ok(None) => false,
-        Ok(Some(function)) => enclosing_module_binds(function.syntax(), name),
-    }
+    let question = super::call_identity::TestModuleImport::RebindsFreeFunction;
+    index
+        .call_identity_memos
+        .test_module_import(test, name, question, || {
+            // #17874: the file root's own imports, which no inline `mod` holds.
+            if root_rebinding::file_root_rebinds_free_function(index, &test.file, name) {
+                return true;
+            }
+            match parent_tuple_import::test_function_node(index, test) {
+                Err(()) => true,
+                Ok(None) => false,
+                Ok(Some(function)) => enclosing_module_binds(function.syntax(), name),
+            }
+        })
 }
 
 /// Whether a parent module item list imports or globs `name` before the call
