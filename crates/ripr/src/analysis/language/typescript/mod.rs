@@ -568,14 +568,14 @@ type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 /// limit (#13592) and the modules a computed load may reach (#18359).
 #[derive(Clone, Copy)]
 struct OwnerReachLimits<'r> {
-    /// The workspace's test files that may skip a test, read to name a call
-    /// that sits only in a skipped one (#20706).
-    skipping_tests: &'r skipped_calls::SkippingTests<'r>,
     fan_in_limited: &'r FanInLimitedOwners,
     computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
     caller_reach: &'r caller_reach::CallerReachIndex<'r>,
     untied_build_loads: &'r build_output::UntiedBuildLoads,
     math_patched_elsewhere: bool,
+    /// The workspace's test files that may skip a test, read to name a call
+    /// that sits only in a skipped one (#20706).
+    skipping_tests: &'r skipped_calls::SkippingTests<'r>,
 }
 
 /// The per-owner line context every changed-line pass (added and deleted)
@@ -590,12 +590,12 @@ fn changed_owner_line_context<'a>(
     module_graph: &offpath_mocks::ModuleGraphInputs<'_>,
 ) -> OwnerLineContext<'a> {
     let OwnerReachLimits {
-        skipping_tests,
         fan_in_limited,
         computed_load_reach,
         caller_reach,
         untied_build_loads,
         math_patched_elsewhere,
+        skipping_tests,
     } = reach_limits;
     let mut context = owner_line_context(
         owner,
@@ -622,6 +622,12 @@ fn changed_owner_line_context<'a>(
                 classifier::computed_module_load_missing(owner, &load.test_file, load.line, module)
             });
     }
+    // #21293: read only for an owner that would say "no test found".
+    if context.related_candidates.is_empty() {
+        context.caller_reach = caller_reach.caller_reach_of(owner);
+    }
+    context.untied_build_output =
+        untied_build_loads.disclosure(workspace_root, &owner.file, &owner.name);
     if context.related_candidates.is_empty() {
         context.skipped_call = skipped_calls::skipped_call_of(
             owner,
@@ -631,12 +637,6 @@ fn changed_owner_line_context<'a>(
             Some(workspace_root),
         );
     }
-    // #21293: read only for an owner that would say "no test found".
-    if context.related_candidates.is_empty() {
-        context.caller_reach = caller_reach.caller_reach_of(owner);
-    }
-    context.untied_build_output =
-        untied_build_loads.disclosure(workspace_root, &owner.file, &owner.name);
     // #17574: a mock of a module off the owner's path does not limit it.
     context.mock_paths = offpath_mocks::retain_owner_path_mocks(
         owner,
@@ -2356,12 +2356,12 @@ impl TypeScriptAdapter {
                                 &reexport_index,
                                 &relation_index,
                                 OwnerReachLimits {
-                                    skipping_tests: &skipping_tests,
                                     fan_in_limited: &cross_module_fan_in_limited,
                                     computed_load_reach: &computed_load_reach,
                                     caller_reach: &caller_reach,
                                     untied_build_loads: &untied_build_loads,
                                     math_patched_elsewhere,
+                                    skipping_tests: &skipping_tests,
                                 },
                                 &module_graph,
                             );
@@ -2753,12 +2753,12 @@ impl TypeScriptAdapter {
                             &reexport_index,
                             &relation_index,
                             OwnerReachLimits {
-                                skipping_tests: &skipping_tests,
                                 fan_in_limited: &cross_module_fan_in_limited,
                                 computed_load_reach: &computed_load_reach,
                                 caller_reach: &caller_reach,
                                 untied_build_loads: &untied_build_loads,
                                 math_patched_elsewhere,
+                                skipping_tests: &skipping_tests,
                             },
                             &module_graph,
                         );

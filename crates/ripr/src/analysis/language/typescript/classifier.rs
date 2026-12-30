@@ -12212,6 +12212,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Exports that call the owner and that a test asserts on, when other
     /// tests call the owner itself (`tested_callers`).
     pub(crate) tested_callers: Vec<String>,
+    /// No test relates to the owner, and a skipped one calls it (#20706): a
+    /// `no_static_path` finding names that call.
+    pub(crate) skipped_call: Option<super::skipped_calls::SkippedCall>,
     /// #18940: the owner read once as a lookup collection, for the rows that
     /// name a member no source spells.
     pub(crate) collection_member_scan: CollectionMemberScan,
@@ -12219,9 +12222,6 @@ pub(crate) struct OwnerLineContext<'a> {
     /// imports the owner (#18359): the `missing` line a `no_static_path`
     /// finding reads as unknown instead.
     pub(crate) computed_module_load: Option<String>,
-    /// No test relates to the owner, and a skipped one calls it (#20706): a
-    /// `no_static_path` finding names that call.
-    pub(crate) skipped_call: Option<super::skipped_calls::SkippedCall>,
     /// #21293: a test that uses something whose code leads to the owner, set
     /// only when no test relates to it.
     pub(crate) caller_reach: Option<super::caller_reach::CallerReach>,
@@ -12334,9 +12334,9 @@ pub(crate) fn owner_line_context<'a>(
         removed_lines_keep_names: false,
         cross_module_fan_in_limited: false,
         tested_callers,
+        skipped_call: None,
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
-        skipped_call: None,
         caller_reach: None,
         untied_build_output: None,
         changed_paths: Vec::new(),
