@@ -1,0 +1,17 @@
+# Registers the reading of a hand-written `PartialEq` on a returned type (#21902) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/returned_equality_21902.rs::an_equality_that_merges_the_two_values_withholds_the_pin",
+  "crates/ripr/tests/returned_equality_21902.rs::an_equality_that_tells_the_two_values_apart_keeps_the_pin",
+  "crates/ripr/tests/returned_equality_21902.rs::an_assertion_that_does_not_use_the_equality_keeps_its_credit",
+  "crates/ripr/tests/returned_equality_21902.rs::a_wrapped_value_is_compared_by_the_same_equality",
+  "crates/ripr/tests/returned_equality_21902.rs::a_struct_equality_is_read_field_by_field",
+]
+code = [
+  "crates/ripr/src/analysis/classify/returned_equality.rs",
+  "crates/ripr/src/analysis/classify/returned_equality/eq_reading.rs",
+  "crates/ripr/src/analysis/classify/reveal.rs",
+  "crates/ripr/src/analysis/classifier/evidence.rs",
+]
+fixtures = []
