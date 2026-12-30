@@ -9520,7 +9520,12 @@ pub(crate) fn owner_namespace_receivers(
     // RIPR-SPEC-0243 rule 5: a default import of a module whose `export
     // default { owner }` object holds the owner is the receiver of
     // `local.owner(...)`, exactly as a namespace import is.
-    if owner.default_object_keys.contains(&owner.name) {
+    // So is `import { api }` of `export const api = { owner }` (#22827).
+    if owner
+        .default_object_keys
+        .iter()
+        .any(|key| key.key == owner.name)
+    {
         receivers.extend(
             test.imports_in_file
                 .iter()
@@ -13733,7 +13738,7 @@ fn classify_resolved_owner_once(
         && owner
             .default_object_keys
             .iter()
-            .any(|key| key != &owner.name)
+            .any(|key| key.key != owner.name)
     {
         pin_facts.extend(ts_changed_return_separating_pins(
             &probe_shape.family,

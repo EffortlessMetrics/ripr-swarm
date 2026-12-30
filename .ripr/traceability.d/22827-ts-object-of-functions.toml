@@ -1,0 +1,11 @@
+# A call through a named exported object reaches the function it holds (#22827).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/named_object_member_tests.rs::a_call_through_an_exported_object_credits_its_function",
+  "crates/ripr/src/analysis/language/typescript/tests/named_object_member_tests.rs::an_object_member_that_may_be_another_function_earns_no_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/owners/default_object.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]
