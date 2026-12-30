@@ -15632,6 +15632,7 @@ mod method_hop_rows;
 mod receiver_boundary;
 
 mod moved_threshold;
+pub(crate) use moved_threshold::{MovedLimitValues, moved_limit_values};
 
 mod branch_agreement;
 mod mirrored_comparison;

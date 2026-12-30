@@ -1,7 +1,7 @@
 //! Pins for the moved-threshold reading (#19067): which input separates the
 //! old and the new comparison, and which edits keep the equality reading.
 
-use super::moved_threshold::ThresholdMove;
+use super::moved_threshold::{ThresholdMove, values_of_edit};
 
 fn separating(before: &str, after: &str) -> Option<i128> {
     ThresholdMove::read(before, after)?.separating_input()
@@ -68,6 +68,57 @@ fn edits_that_are_not_a_moved_threshold_keep_the_equality_reading() {
             separating(before, after),
             None,
             "{why}: {before} -> {after}"
+        );
+    }
+}
+
+/// #22981: (the input a test should use, the new limit) when the new limit is
+/// not that input.
+fn values(before: &str, after: &str, listed: &[&str]) -> Option<(i128, i128)> {
+    values_of_edit(before, after, listed.iter().copied())
+        .map(|values| (values.asked, values.new_limit))
+}
+
+#[test]
+fn a_moved_limit_whose_new_value_is_not_the_input_asked_for_names_both() {
+    for (before, after, listed, expected) in [
+        ("n >= 100", "n >= 200", &["n == 100"][..], (100, 200)),
+        // The check chose another input than the first separating one.
+        ("n >= 10", "n >= 12", &["n == 11"], (11, 12)),
+        ("n >= 200", "n >= 100", &["n == 150"], (150, 100)),
+        // A test already uses the input, so the finding lists none.
+        ("n >= 100", "n >= 200", &[], (100, 200)),
+        // A listed value of another operand is not this comparison's input.
+        ("n >= 100", "n >= 200", &["m == 200"], (100, 200)),
+        ("n >= -5", "n >= -3", &["n == -5"], (-5, -3)),
+    ] {
+        assert_eq!(
+            values(before, after, listed),
+            Some(expected),
+            "{before} -> {after}, {listed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_new_limit_that_is_the_input_asked_for_names_nothing() {
+    for (before, after, listed) in [
+        ("n > 100", "n >= 100", &["n == 100"][..]),
+        ("n >= 100", "n > 100", &[]),
+        ("n >= 200", "n >= 100", &["n == 100"]),
+        ("n >= 200", "n >= 100", &[]),
+        // The finding itself asks for the new limit.
+        ("n >= 100", "n >= 200", &["n == 200"]),
+        // Not two plain-integer limits of one operand.
+        ("n >= 100", "n >= LIMIT", &["n == LIMIT"]),
+        ("n >= 100", "m >= 200", &["m == 200"]),
+        // The same result for every integer.
+        ("n >= 100", "n > 99", &[]),
+    ] {
+        assert_eq!(
+            values(before, after, listed),
+            None,
+            "{before} -> {after}, {listed:?}"
         );
     }
 }

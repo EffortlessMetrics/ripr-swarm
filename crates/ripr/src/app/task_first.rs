@@ -4534,6 +4534,16 @@ fn repair_route_lookup(
         // same screen is the whole story and no advisory is added.
         return CheckRepairRoute::Silent;
     }
+    // #22981: the seam is read from the new line alone, so for a moved limit
+    // it asks for the new limit while this finding asks for an input the old
+    // and the new line treat differently.
+    if matches!(
+        entry.seam.required_discriminator(),
+        crate::analysis::seams::RequiredDiscriminator::BoundaryValue { .. }
+    ) && let Some(values) = crate::analysis::moved_limit_values(finding)
+    {
+        return CheckRepairRoute::Refused(RepairRouteRefusal::MovedLimit(values));
+    }
     // `ripr repair` confines a production-file target to its inline test
     // module and starts only from the committed file. Ask the edit cage's own
     // predicate so the check screen never offers a start the attempt refuses.

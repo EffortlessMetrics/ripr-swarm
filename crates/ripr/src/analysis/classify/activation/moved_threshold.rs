@@ -50,6 +50,62 @@ fn holds(operator: &str, value: i128, threshold: i128) -> bool {
     }
 }
 
+/// Two values a moved threshold (`total >= 100` -> `total >= 200`) puts apart:
+/// the one a test should use, and the one a reader of the new line alone
+/// would name (#22981).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MovedLimitValues {
+    /// The input the check asks for, which the two lines treat differently.
+    pub(crate) asked: i128,
+    /// The threshold of the new line.
+    pub(crate) new_limit: i128,
+}
+
+/// The values of a comparison finding whose threshold moved, when the input
+/// the finding asks for is not the new threshold. `None` for an operator-only
+/// edit, for a move whose new threshold is the input asked for
+/// (`total >= 200` -> `total >= 100`), and for any text this cannot read.
+///
+/// The value the finding itself lists comes first, because the check may have
+/// chosen another separating input than [`ThresholdMove::separating_input`].
+/// A finding that lists none (a test already uses the input) is read from the
+/// two lines.
+pub(crate) fn moved_limit_values(finding: &crate::domain::Finding) -> Option<MovedLimitValues> {
+    let probe = &finding.probe;
+    let before = probe
+        .before_condition
+        .as_deref()
+        .or(probe.before.as_deref())?;
+    let listed = finding
+        .activation
+        .missing_discriminators
+        .iter()
+        .map(|missing| missing.value.as_str());
+    values_of_edit(before, &probe.expression, listed)
+}
+
+/// [`moved_limit_values`] of the edit `before` -> `after`, for a finding that
+/// lists the missing values `listed`.
+pub(super) fn values_of_edit<'a>(
+    before: &str,
+    after: &str,
+    mut listed: impl Iterator<Item = &'a str>,
+) -> Option<MovedLimitValues> {
+    let moved = ThresholdMove::read(before, after)?;
+    if moved.old == moved.new {
+        return None;
+    }
+    let listed = listed.find_map(|value| {
+        let (left, right) = value.split_once(" == ")?;
+        plain_integer(right).filter(|_| super::clean_operand(left) == moved.left)
+    });
+    let asked = listed.or_else(|| moved.separating_input())?;
+    (asked != moved.new).then_some(MovedLimitValues {
+        asked,
+        new_limit: moved.new,
+    })
+}
+
 impl ThresholdMove {
     /// The two comparisons, when both read `left <op> <plain integer>` with
     /// the same non-empty left operand. The thresholds may be equal (an

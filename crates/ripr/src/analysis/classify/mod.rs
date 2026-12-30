@@ -155,6 +155,7 @@ pub(in crate::analysis) use activation::{
     repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
     returned_comparison_view, signature_parameters, test_binds_owner_type,
 };
+pub(crate) use activation::{MovedLimitValues, moved_limit_values};
 pub(in crate::analysis) use activation::{
     UnreadItems, missing_guard_entry_discriminator, mounts_path_module,
     owner_named_outside_related_tests, tests_may_reach_owner_unread, unread_expansion_looked_past,
