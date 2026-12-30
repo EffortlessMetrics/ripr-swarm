@@ -340,7 +340,7 @@ pub(crate) fn lead_finding<'a>(
         .filter(|finding| finding.is_candidate_actionable())
         .map(|finding| {
             (
-                triage_rank(finding, root, &role_context, &decisive_findings),
+                triage_rank(finding, root, &role_context, &decisive_findings, findings),
                 finding,
             )
         })
@@ -3439,6 +3439,7 @@ fn triage_rank<'a>(
     root: &std::path::Path,
     context: &SourceRoleContext,
     decisive_findings: &[&Finding],
+    all_findings: &[&Finding],
 ) -> TriageRank<'a> {
     let class_rank = match finding.class {
         ExposureClass::ReachableUnrevealed => 2,
@@ -3510,7 +3511,7 @@ fn triage_rank<'a>(
         class: class_rank,
         declares: u8::from(
             python_declaration::is_python_declaration(finding)
-                || python_declaration::feeds_a_changed_raise(finding, decisive_findings),
+                || python_declaration::feeds_a_changed_raise(finding, all_findings),
         ),
         path: finding.probe.location.file.as_path(),
         line: finding.probe.location.line,

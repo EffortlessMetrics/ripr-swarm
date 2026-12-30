@@ -50,7 +50,8 @@ pub(super) fn feeds_a_changed_raise(finding: &Finding, others: &[&Finding]) -> b
         return false;
     }
     others.iter().any(|other| {
-        other.probe.family == ProbeFamily::ErrorPath
+        other.is_candidate_actionable()
+            && other.probe.family == ProbeFamily::ErrorPath
             && other.probe.owner == finding.probe.owner
             && other.probe.location.file == finding.probe.location.file
             && other.probe.location.line > finding.probe.location.line
