@@ -297,11 +297,32 @@ impl<'a> Machine<'a> {
     }
 
     fn write_local(&mut self, name: &str, value: Val<'a>, scope: &Scope<'a>) -> Run<()> {
+        if self.rendering && !self.made_by_this_render(name, scope) {
+            return unknown("write that counts renders");
+        }
         if scope.assign(name, value) {
             Ok(())
         } else {
             unknown("write to a module variable")
         }
+    }
+
+    /// Whether the variable belongs to the render in progress. One from outside,
+    /// such as `renders++` in a test, would tell how often React renders.
+    fn made_by_this_render(&self, name: &str, scope: &Scope<'a>) -> bool {
+        let mut at = Some(scope);
+        while let Some(held) = at {
+            if held.names.borrow().iter().any(|(bound, _)| *bound == name) {
+                return self
+                    .scopes
+                    .iter()
+                    .skip(self.scopes_before_render)
+                    .rev()
+                    .any(|made| Rc::ptr_eq(made, held));
+            }
+            at = held.parent.as_ref();
+        }
+        false
     }
 
     fn static_link(

@@ -264,6 +264,8 @@ struct Machine<'a> {
     handling: bool,
     /// React is calling components now.
     rendering: bool,
+    /// How many scopes there were when it began.
+    scopes_before_render: usize,
     /// The expression under the last `await`, and whether the next call is it.
     awaited: Option<oxc_span::Span>,
     awaiting: bool,
@@ -317,6 +319,7 @@ fn run_test(
             in_act: false,
             handling: false,
             rendering: false,
+            scopes_before_render: 0,
             awaited: None,
             awaiting: false,
             asserted: false,

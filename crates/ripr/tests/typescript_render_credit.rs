@@ -346,12 +346,12 @@ fn one_added_or_deleted_line_is_read_on_both_versions() -> Result<(), String> {
         ),
         (
             GUARD.to_string(),
-            "  const { container } = render(<X n={-1} />);\n  expect(container.innerHTML).toBe(\"\");",
+            "  render(<X n={-1} />);\n  expect(screen.queryByText(\"-1\")).toBeNull();",
             "  render(<X n={3} />);\n  expect(screen.getByText(\"3\").textContent).toBe(\"3\");",
         ),
         (
             GUARD.replace("\n-", "\n+"),
-            "  const { container } = render(<X n={-1} />);\n  expect(container.innerHTML).toBe(\"\");",
+            "  render(<X n={-1} />);\n  expect(screen.queryByText(\"-1\")).toBeNull();",
             "  render(<X n={3} />);\n  expect(screen.getByText(\"3\").textContent).toBe(\"3\");",
         ),
         (

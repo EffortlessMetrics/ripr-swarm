@@ -182,6 +182,7 @@ impl<'a> Machine<'a> {
         let (element, hook) = (root.element.clone(), root.hook.clone());
         let path: Rc<str> = Rc::from(format!("r{index}"));
         self.rendering = true;
+        self.scopes_before_render = self.scopes.len();
         let mut children = Vec::new();
         match hook {
             Some(result) => {

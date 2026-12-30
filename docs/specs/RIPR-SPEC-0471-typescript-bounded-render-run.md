@@ -110,6 +110,8 @@ A mock answers with what this test, or a hook around it, told it to return. When
 only another test of the file gives it a result, or a component calls it and the
 test counts the calls, the run stops: the order of tests and the number of renders
 are not known.
+A render that writes a variable from outside it, such as `renders++` in the test, stops
+the run for the same reason.
 
 Anything else stops the run without an answer: another hook, an import of
 a package outside the lists above, a module with top-level effects, an

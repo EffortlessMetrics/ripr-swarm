@@ -510,6 +510,27 @@ fn a_hook_called_by_the_test_updates_inside_act_only() {
     );
 }
 
+/// How often React renders is not known, so a test that counts it stops the
+/// run. A variable of the component itself is not such a count.
+#[test]
+fn a_write_from_a_render_to_a_variable_outside_it_stops_the_run() {
+    let hook = "export function C(n) {\n  let label = 'few';\n  if (n > 2) { label = 'many'; }\n  return { label };\n}";
+    assert_eq!(
+        run_events(
+            hook,
+            "const { result } = renderHook(() => C(3));\nexpect(result.current.label).toBe('many');"
+        ),
+        Ok(true)
+    );
+    assert_eq!(
+        run_events(
+            hook,
+            "let renders = 0;\nrenderHook(() => { renders++; return C(3); });\nexpect(renders).toBe(1);"
+        ),
+        Err("write that counts renders")
+    );
+}
+
 /// The test file's answer when the project holds `files`, with `links` naming
 /// the file each import of another file resolves to.
 fn run_project(
