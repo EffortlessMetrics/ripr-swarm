@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Git discovery: a folder whose `.git` exists but Git cannot read it is reported as a damaged or unreadable repository instead of "outside Git", so repair guidance no longer suggests initializing a new repository in that case (#22108).
