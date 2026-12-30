@@ -71,6 +71,7 @@ test = [
   { name = "cfg_attr_factory_receiver", path = "tests/cfg_attr_factory_receiver.rs", test = false },
   { name = "cfg_disabled_module_mount", path = "tests/cfg_disabled_module_mount.rs", test = false },
   { name = "cfg_exclusive_alternative_links", path = "tests/cfg_exclusive_alternative_links.rs", test = false },
+  { name = "changed_binding_read_on_changed_lines", path = "tests/changed_binding_read_on_changed_lines.rs", test = false },
   { name = "changed_line_branch_16524", path = "tests/changed_line_branch_16524.rs", test = false },
   { name = "check_agent_repair_route_agree", path = "tests/check_agent_repair_route_agree.rs", test = false },
   { name = "check_boundary_value_elision", path = "tests/check_boundary_value_elision.rs", test = false },
