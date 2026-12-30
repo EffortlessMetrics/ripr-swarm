@@ -117,7 +117,7 @@ export function currentFileActionableState(
   activeRelativePath: string | undefined
 ): string {
   if (!activeRelativePath) {
-    return 'no file from this folder is open';
+    return 'no file that ripr reads in this folder is active';
   }
   if (queue.state !== 'topActionableGap') {
     return `no repair offered, because ${NO_REPAIR_REASON[queue.state]} (${activeRelativePath})`;
