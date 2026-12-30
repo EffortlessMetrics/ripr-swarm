@@ -243,7 +243,7 @@ impl KnownValues {
             }
             ast::Expr::FieldExpr(field) => match self.evaluate(&field.expr()?, names)? {
                 Value::Struct(fields) => fields
-                    .get(&field.name_ref()?.text().to_string())
+                    .get(field.name_ref()?.text())
                     .copied()
                     .map(Value::Number),
                 _ => None,
