@@ -16,11 +16,10 @@ use crate::analysis::language::typescript::version_run::{
     Observed, ObservingFile, Pin, PinnedFile, Witness, change_is_witnessed,
 };
 
-/// The sentence for a change that a related assertion tells apart.
+/// The sentence for a change that a related assertion tells apart. The changed
+/// line comes with its number, its text and its old text.
 pub(super) fn ts_computed_value_witness(
-    line: usize,
-    line_text: &str,
-    old_line_text: Option<&str>,
+    (line, line_text, old_line_text): (usize, &str, Option<&str>),
     math_patched_elsewhere: bool,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],

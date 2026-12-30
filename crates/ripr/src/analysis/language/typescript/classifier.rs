@@ -15337,9 +15337,7 @@ fn classify_resolved_owner_once(
         && strongest_strength >= OracleStrength::Strong.rank()
     {
         computed_value_witness::ts_computed_value_witness(
-            line,
-            line_text,
-            old_line_text,
+            (line, line_text, old_line_text),
             context.math_patched_elsewhere,
             owner,
             related_candidates,
