@@ -101,7 +101,7 @@ need to run it.
 | Oracles | Snapshot and mock-expectation oracles are `medium`; broad error checks are `weak`. |
 | Seam diagnostics | Saved-workspace LSP seam diagnostics are on, with explicit config or initialization options allowed to disable them. |
 | Report caps | Context packets and collect-context commands include up to `5` related tests by default. |
-| Suppressions | SARIF and the diff-scope and `ripr+` badge formats apply `.ripr/suppressions.toml`; human, human-full, JSON, JSON-compact, GitHub and missed-txt only mention a detected default-path file on stderr. A missing file is normal. |
+| Suppressions | SARIF, all badge formats and the repo exposure summary apply `.ripr/suppressions.toml`; human, human-full, JSON, JSON-compact, GitHub and missed-txt only mention a detected default-path file on stderr. A missing file is normal. |
 | Badges | Public repo badges count unresolved canonical actionable gaps, or explicit gap-decision-ledger projection targets when a ledger is supplied. Seam-native counts remain internal inventory. Badge rendering stays advisory unless an explicit failure policy is selected. |
 | Cache | The classified cache store uses an 8 MiB encoded-byte ceiling per entry or shard by default, with a secondary record cap of `20000`. Large repos can opt into higher process-local limits. |
 | CI | Generated GitHub workflows upload advisory pilot/report/agent artifacts, keep SARIF rendering/upload optional, and use `continue-on-error` by default. |
@@ -1124,7 +1124,7 @@ Not every surface honors the opt-out:
 There is no setting to turn the opt-out off; remove the attribute to see the
 findings again.
 
-Validated by `ripr check --format sarif`, `sarif-compact`, `badge-json`, `badge-shields` and the `badge-plus-*` / `repo-badge-plus-*` formats (loaded relative to `--root`).
+Validated by `ripr check --format sarif`, `sarif-compact`, `badge-json`, `badge-shields`, `repo-badge-json`, `repo-badge-shields`, the `badge-plus-*` / `repo-badge-plus-*` formats and `repo-exposure-summary-json` (loaded relative to `--root`).
 In CI, pass the same file to `ripr check --suppression-policy` and to
 `ripr review-comments --suppression-policy .ripr/suppressions.toml`;
 `ripr gate evaluate` then reads the suppressed seams as non-blocking. See the
@@ -1612,7 +1612,7 @@ card refuse it); `review-comments` output still lists it, labelled `off`.
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `path` | repo-relative path | `.ripr/suppressions.toml` | `ripr check --format sarif`, `sarif-compact`, `badge-json`, `badge-shields` and the `badge-plus-*` / `repo-badge-plus-*` formats apply suppressions from this path; for `sarif` and `sarif-compact`, `--suppression-policy` replaces it for the run. `repo-badge-json` and `repo-badge-shields` count canonical actionable gaps from the classified seam inventory and load no suppressions. The other findings formats leave the file unapplied unless `--suppression-policy` names a policy; human, human-full, JSON, JSON-compact, GitHub and missed-txt mention a detected `.ripr/suppressions.toml` (the default path only) on stderr; `agent` does not mention it on stderr but discloses an explicit `--suppression-policy` on stdout `policy=` lines. Absolute paths, `..`, and backslashes are rejected. |
+| `path` | repo-relative path | `.ripr/suppressions.toml` | `ripr check --format sarif`, `sarif-compact`, `badge-json`, `badge-shields`, `repo-badge-json`, `repo-badge-shields`, the `badge-plus-*` / `repo-badge-plus-*` formats and `repo-exposure-summary-json` apply suppressions from this path; for `sarif` and `sarif-compact`, `--suppression-policy` replaces it for the run. The repo formats match entries against repo seams, which have no finding class, so an entry with `static_class` is not applied there and is named in `warnings`. The other findings formats leave the file unapplied unless `--suppression-policy` names a policy; human, human-full, JSON, JSON-compact, GitHub and missed-txt mention a detected `.ripr/suppressions.toml` (the default path only) on stderr; `agent` does not mention it on stderr but discloses an explicit `--suppression-policy` on stdout `policy=` lines. Absolute paths, `..`, and backslashes are rejected. |
 
 ### `[languages]`
 
