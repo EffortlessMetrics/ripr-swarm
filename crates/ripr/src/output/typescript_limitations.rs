@@ -265,11 +265,13 @@ fn collect_limitations_from_check_output(
     contents: &str,
     aggregates: &mut BTreeMap<String, LimitationAggregate>,
 ) -> Result<ParsedCheckOutputSummary, String> {
-    let value: Value = serde_json::from_str(contents).map_err(|err| {
+    let mut value: Value = serde_json::from_str(contents).map_err(|err| {
         format!(
             "invalid JSON: {err}; regenerate the input with the command that wrote it, then rerun"
         )
     })?;
+    // A `json-terse` file codes and indexes repeated text; read it as `json`.
+    crate::output::json::restore_terse_document(&mut value)?;
     let findings = value
         .get("findings")
         .and_then(Value::as_array)

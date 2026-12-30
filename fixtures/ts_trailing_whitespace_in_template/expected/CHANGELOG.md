@@ -114,3 +114,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_trailing_whitespace_in_template (11)
+
+Reason:
+RIPR-SPEC-0122: default human digest names the error-variant and adapter advice in plain words (#11619)
+
+Command:
+`cargo xtask goldens bless ts_trailing_whitespace_in_template --reason "..."`
+
+Updated:
+- `expected/human.txt`

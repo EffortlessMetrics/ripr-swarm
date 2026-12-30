@@ -11,6 +11,8 @@ mod commands_timestamps;
 mod execute;
 #[cfg(kani)]
 mod exit_kani;
+#[cfg(any(test, kani))]
+mod exit_proof_domain;
 pub(crate) mod help;
 mod help_flags;
 mod help_json;
@@ -142,6 +144,7 @@ fn run_with_policy(args: Vec<String>, interrupt_handling: bool) -> Result<(), Co
     // nothing unless the existing opt-in trace family is enabled, so the
     // default stdout JSON and default stderr stay byte-identical.
     crate::analysis::resource_cost::emit_run_resource_cost();
+    crate::analysis::resource_cost::emit_run_private_memory();
     // #17484: real-parse counts for the per-change parse budget, same gate.
     crate::analysis::work_counts::emit_run_work_counts();
     outcome
@@ -950,14 +953,14 @@ fn persist_before_repair_attempt(
         // any other byte of the production file, would fail the attempt.
         eprintln!(
             "ripr: repair started. Next: add one new focused test function inside the existing `#[cfg(test)]` module of {} (leave production code, the module declaration, and existing tests unchanged), then run the command printed below. Any other edit fails the attempt.",
-            policy.selected_target.path()
+            crate::terminal_text::single_line(policy.selected_target.path())
         );
     } else if policy.external_test_file_target {
         // #17030: the external Rust test-file cage admits only a pure
         // insertion of new test functions (#8710).
         eprintln!(
             "ripr: repair started. Next: add one new focused test function to {} (leave production code and existing tests unchanged), then run the command printed below. Any other edit fails the attempt.",
-            policy.selected_target.path()
+            crate::terminal_text::single_line(policy.selected_target.path())
         );
     } else {
         eprintln!(

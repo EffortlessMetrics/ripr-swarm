@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/src/build_identity/tests.rs::linked_language_identity_preserves_each_availability_bit_in_order",
+  "crates/ripr/src/build_identity/tests.rs::live_cache_identity_tracks_the_linked_contract_in_wire_order",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0140"
+tests = [
+  "crates/ripr/tests/artifact_reuse_properties.rs::saved_checks_bind_the_linked_languages_reported_by_capabilities",
+]

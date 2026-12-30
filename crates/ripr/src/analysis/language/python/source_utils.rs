@@ -25,15 +25,28 @@ pub(super) struct SourceText<'a> {
     /// The names this file binds to `unittest.mock.ANY`, scanned once on
     /// first use (#17967).
     wildcard_bindings: std::cell::OnceCell<WildcardBindings>,
+    /// The names an expected value may use, scanned once on first use
+    /// (#20586).
+    expected_value_names: std::cell::OnceCell<super::oracles::follows_error::ExpectedValueNames>,
 }
 
 /// The spellings that reach `unittest.mock.ANY` in one test file: bare names
 /// bound by `from unittest.mock import ANY [as X]`, and receivers bound to
-/// the mock module itself (`mock`, `unittest.mock`, an import alias).
+/// the mock module itself (`mock`, `unittest.mock`, an import alias). It also
+/// names hand-written matcher classes shown permissive in the same file and
+/// module names bound to an instance of one (#17967).
 #[derive(Default)]
 pub(super) struct WildcardBindings {
     pub(super) names: Vec<String>,
     pub(super) receivers: Vec<String>,
+    /// Names bound by an import inside one function, with that function's
+    /// range: the spelling counts only for expressions inside it (#17967).
+    pub(super) scoped_names: Vec<(String, TextRange)>,
+    /// Receivers bound to the mock module inside one function, scoped the
+    /// same way as `scoped_names`.
+    pub(super) scoped_receivers: Vec<(String, TextRange)>,
+    pub(super) matcher_classes: Vec<String>,
+    pub(super) matcher_names: Vec<String>,
 }
 
 impl<'a> SourceText<'a> {
@@ -51,6 +64,7 @@ impl<'a> SourceText<'a> {
             trusted_exception_names: std::cell::OnceCell::new(),
             suppress_bindings: std::cell::OnceCell::new(),
             wildcard_bindings: std::cell::OnceCell::new(),
+            expected_value_names: std::cell::OnceCell::new(),
         }
     }
 
@@ -66,6 +80,11 @@ impl<'a> SourceText<'a> {
         1 + self
             .newline_offsets
             .partition_point(|&newline| newline < offset)
+    }
+
+    /// The text of `range`.
+    pub(super) fn slice(&self, range: TextRange) -> String {
+        text_for_range(self.text, range)
     }
 
     /// The file's `NAME = typer.Typer(...)` receivers, computed by `scan` on
@@ -98,6 +117,14 @@ impl SourceText<'_> {
         scan: impl FnOnce(&str) -> WildcardBindings,
     ) -> &WildcardBindings {
         self.wildcard_bindings.get_or_init(|| scan(self.text))
+    }
+
+    /// Computed by `scan` on the first call and reused after.
+    pub(super) fn expected_value_names(
+        &self,
+        scan: impl FnOnce(&str) -> super::oracles::follows_error::ExpectedValueNames,
+    ) -> &super::oracles::follows_error::ExpectedValueNames {
+        self.expected_value_names.get_or_init(|| scan(self.text))
     }
 
     /// Computed by `scan` on the first call and reused after.

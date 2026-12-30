@@ -265,6 +265,18 @@ impl TypeScriptAdmissionContext {
         context
             .registration_imports
             .extend(aliases.into_iter().map(|(alias, _)| alias));
+        // #11137: `const Dates = suite("Date")` registers like uvu's `test`.
+        context.registration_imports.extend(
+            super::uvu_suites::run_suites(statements)
+                .into_iter()
+                .flatten()
+                .map(|local| TypeScriptImport {
+                    source: "uvu".to_string(),
+                    imported: Some("test".to_string()),
+                    local,
+                    namespace: false,
+                }),
+        );
         let mut helpers = BTreeSet::new();
         let mut enclosing = BTreeSet::new();
         let file_import_locals = context
@@ -346,8 +358,9 @@ impl TypeScriptAdmissionContext {
     }
 
     /// AVA fails a test that makes no assertions (`failWithoutAssertions`,
-    /// default true). The body may contain only production calls and still
-    /// fail, so the established absence is not honest (#6889). Tap also has
+    /// default true), and so does ubq. The body may contain only production
+    /// calls and still fail, so the established absence is not honest
+    /// (#6889). Tap also has
     /// completion/plan requirements outside our bounded oracle profile; a
     /// pure production call with no end is not an established absence.
     fn runner_withholds_assertion_absence(&self) -> bool {
@@ -356,7 +369,7 @@ impl TypeScriptAdmissionContext {
             .chain(&self.registration_imports)
             .any(|import| {
                 let source = import.source.as_str();
-                source == "ava" || source.starts_with("ava/") || source == "tap"
+                source == "ava" || source.starts_with("ava/") || matches!(source, "tap" | "ubqtest")
             })
     }
 
@@ -519,6 +532,23 @@ impl TypeScriptAdmissionContext {
             && bindings.all(|import| {
                 !import.namespace
                     && (import.source.starts_with('.') || import.source.starts_with('/'))
+            })
+    }
+
+    /// Whether `name` is imported only from modules admission does not model
+    /// as a test runner (`import { test } from "@japa/runner"`, #21703). A
+    /// relative module is a workspace helper, which the caller words itself.
+    pub(super) fn name_bound_by_unmodelled_package(&self, name: &str) -> bool {
+        let mut bindings = self
+            .imports
+            .iter()
+            .chain(&self.registration_imports)
+            .filter(|import| import.local == name)
+            .peekable();
+        bindings.peek().is_some()
+            && bindings.all(|import| {
+                classify_source(&import.source, &self.test_dir) == ImportClass::Package
+                    && !models_runner_source(&import.source)
             })
     }
 
@@ -1302,6 +1332,17 @@ enum ImportClass {
 /// the `test` registration function itself (#16431).
 const DEFAULT_TEST_RUNNERS: &[&str] = &["tape", "ava", "node:test", "test"];
 
+/// Whether admission models `source` (a package name) as a test runner whose
+/// registrations it reads: its runner modules, the default-export runners and
+/// the `tap` family (#16962; the one list the unrecognised-runner downgrade
+/// consults).
+pub(super) fn models_runner_source(source: &str) -> bool {
+    RUNNER_MODULES.contains(&source)
+        || DEFAULT_TEST_RUNNERS.contains(&source)
+        || source == "tap"
+        || source.starts_with("@tapjs/")
+}
+
 const RUNNER_MODULES: &[&str] = &[
     "vitest",
     "@playwright/test",
@@ -1313,12 +1354,13 @@ const RUNNER_MODULES: &[&str] = &[
     "tape",
     "mocha",
     "uvu",
+    "ubqtest",
 ];
 
 /// Node built-ins whose members compute values or perform I/O. `assert`,
 /// `test`, `process` and the subprocess module (whose sync calls throw on a failing
 /// command) are deliberately absent.
-const NODE_BUILTINS: &[&str] = &[
+pub(super) const NODE_BUILTINS: &[&str] = &[
     "buffer",
     "crypto",
     "events",
@@ -1658,13 +1700,25 @@ enum RegistrationKind {
     Describe,
 }
 
-/// A registration callee's root, its factory call (`.each(table)`) and whether
-/// it is a Playwright suite.
+/// A registration callee's root, its factory call (`.each(table)`) and the
+/// member it reaches through.
 type RegistrationShape<'a, 'b> = (
     &'b Expression<'a>,
     Option<(&'b str, &'b [Argument<'a>])>,
-    bool,
+    RootMember,
 );
+
+/// The member of the root a registration callee reaches through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootMember {
+    /// The root itself, optionally with modifiers (`test(..)`, `it.only(..)`).
+    None,
+    /// Playwright's `test.describe(...)`, a suite.
+    PlaywrightDescribe,
+    /// `runner.test(...)` / `runner.it(...)` with no modifier: a test only
+    /// when `runner` is `node:test`'s default export (#20187).
+    NodeTestMember,
+}
 
 /// The root, factory call and Playwright-suite flag of a registration callee,
 /// or `None` when the callee is not a registration chain.
@@ -1673,7 +1727,7 @@ fn registration_shape<'a, 'b>(
 ) -> Option<RegistrationShape<'a, 'b>> {
     // Playwright's `test.describe(...)`: a suite spelled as a member of the
     // `test` root rather than as a `describe` root of its own.
-    let mut playwright_describe = false;
+    let mut member = RootMember::None;
     let (root, factory) = match call.callee.get_inner_expression() {
         // `test.each(table)(...)`, `test.skipIf(cond)(...)`.
         Expression::CallExpression(factory) => {
@@ -1693,21 +1747,26 @@ fn registration_shape<'a, 'b>(
             let (root, segments) = static_chain(other)?;
             let modifiers = match segments.split_first() {
                 Some((&"describe", rest)) => {
-                    playwright_describe = true;
+                    member = RootMember::PlaywrightDescribe;
                     rest
+                }
+                // `node:test`'s `t.test(...)` / `t.it(...)`, bare only.
+                Some((&("test" | "it"), [])) => {
+                    member = RootMember::NodeTestMember;
+                    &[][..]
                 }
                 _ => &segments[..],
             };
             if !modifiers.iter().all(|segment| {
                 REGISTRATION_MODIFIERS.contains(segment)
-                    || (playwright_describe && *segment == "parallel")
+                    || (member == RootMember::PlaywrightDescribe && *segment == "parallel")
             }) {
                 return None;
             }
             (root, None)
         }
     };
-    Some((root, factory, playwright_describe))
+    Some((root, factory, member))
 }
 
 /// A recognized `test`/`describe` registration call.
@@ -1822,12 +1881,20 @@ impl<'c> Scan<'c> {
                 table: false,
             });
         }
-        let (root, factory, playwright_describe) = registration_shape(call)?;
+        let (root, factory, member) = registration_shape(call)?;
         let Expression::Identifier(root) = root else {
             return None;
         };
         let kind = match self.resolve(root.name.as_str()) {
-            Name::Global => registration_kind(root.name.as_str())?,
+            Name::Global if member != RootMember::NodeTestMember => {
+                registration_kind(root.name.as_str())?
+            }
+            // `t.test(...)` registers a test only on `node:test`'s default
+            // export, `require('node:test')` or `import t from 'node:test'`.
+            Name::Import(import) if member == RootMember::NodeTestMember => (import.source
+                == "node:test"
+                && matches!(import.imported.as_deref(), Some("default") | None))
+            .then_some(RegistrationKind::Test)?,
             Name::Import(import) if self.context.import_class(import) == ImportClass::Runner => {
                 // tap.test has no Jest-style .only/.each registration API.
                 if import.source == "tap"
@@ -1846,7 +1913,7 @@ impl<'c> Scan<'c> {
             }
             _ => return None,
         };
-        let kind = if playwright_describe {
+        let kind = if member == RootMember::PlaywrightDescribe {
             (kind == RegistrationKind::Test).then_some(RegistrationKind::Describe)?
         } else {
             kind
@@ -3438,9 +3505,10 @@ fn static_member_chain<'b, 'a>(
 /// length of literal array rows, `1` for literal non-array rows, `None` when
 /// the table is not a literal array.
 fn table_row_width(factory_args: &[Argument<'_>]) -> Option<usize> {
-    let [Argument::ArrayExpression(table)] = factory_args else {
+    let [table] = factory_args else {
         return None;
     };
+    let table = super::table_rows::table_array(table)?;
     let mut width = None;
     for element in &table.elements {
         let row = match element {

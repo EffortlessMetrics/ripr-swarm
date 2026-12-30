@@ -67,6 +67,38 @@ impl ShadowAuthority<'_> {
     }
 
     /// [`Self::body_shadows_callee_at_line`] for a caller that knows only the
+    /// call's line but holds the scanned body. On the line where the binding
+    /// `let` ends, the body tells an initializer (`let owner = owner(1);`,
+    /// which calls the outer function, #20199) from a call after the `;`
+    /// (`{ let owner = |..| 7; owner(1) }`, #20192). `body` is unmasked.
+    pub(crate) fn body_shadows_callee_on_line_of(
+        self,
+        body: &str,
+        callee: &str,
+        body_line: usize,
+    ) -> bool {
+        match self {
+            Self::LexicalMaskedBody => {
+                let masked = super::mask_comments_and_strings(body);
+                body_shadows_callee_at_line(&masked, callee, body_line)
+            }
+            Self::ParserBodyFacts {
+                nested_fn_names,
+                let_bindings,
+            } => {
+                fact_body_shadows_callee_at_line(nested_fn_names, let_bindings, callee, body_line)
+                    && (fact_body_defines_callee_fn(nested_fn_names, callee)
+                        || !own_let_line_calls_precede_shadow(
+                            let_bindings,
+                            body,
+                            callee,
+                            body_line,
+                        ))
+            }
+        }
+    }
+
+    /// [`Self::body_shadows_callee_at_line`] for a caller that knows only the
     /// call's line and must not credit a shadowed call: a `let` that ends on
     /// the call's own line counts too, because the call may follow it
     /// (`let f = |a| a; f(1)`). A call in that `let`'s initializer loses
@@ -83,9 +115,11 @@ impl ShadowAuthority<'_> {
                     .is_some_and(|shadow_after| {
                         let_end_line(masked_body, shadow_after) <= body_line
                     }),
-                Self::ParserBodyFacts { let_bindings, .. } => let_bindings
-                    .iter()
-                    .any(|binding| binding.name == callee && binding.line <= body_line),
+                Self::ParserBodyFacts { let_bindings, .. } => let_bindings.iter().any(|binding| {
+                    binding.name == callee
+                        && binding.line <= body_line
+                        && binding.scope_end.is_none_or(|end| body_line <= end.line)
+                }),
             }
     }
 
@@ -158,10 +192,18 @@ pub(crate) fn fact_body_shadows_call_site(
     if fact_body_defines_callee_fn(nested_fn_names, callee) {
         return true;
     }
-    let matching: Vec<_> = let_bindings
-        .iter()
-        .filter(|binding| binding.name == callee)
-        .collect();
+    let mut matching = Vec::new();
+    for binding in let_bindings.iter().filter(|binding| binding.name == callee) {
+        match binding.scope_end {
+            Some(end) => {
+                let after = binding.shadow_after_offset as usize;
+                if (after..end.offset as usize).contains(&call_offset) {
+                    return true;
+                }
+            }
+            None => matching.push(binding),
+        }
+    }
     let offset_shadows = matching
         .iter()
         .filter_map(|binding| {
@@ -178,7 +220,9 @@ pub(crate) fn fact_body_shadows_call_site(
         .is_some_and(|line| call_body_line >= line)
 }
 
-/// Parser-fact twin of [`body_shadows_callee_at_line`] (#3727 Slice A).
+/// Parser-fact twin of [`body_shadows_callee_at_line`] (#3727 Slice A). A
+/// scoped pattern binding covers its scope's lines, first line included: the
+/// call may share it (`for f in fs { f(1) }`).
 pub(crate) fn fact_body_shadows_callee_at_line(
     nested_fn_names: &[String],
     let_bindings: &[LetBindingFact],
@@ -188,21 +232,89 @@ pub(crate) fn fact_body_shadows_callee_at_line(
     if fact_body_defines_callee_fn(nested_fn_names, callee) {
         return true;
     }
-    let bindings: Vec<_> = let_bindings
-        .iter()
-        .filter(|binding| binding.name == callee)
-        .collect();
+    let mut bindings = Vec::new();
+    for binding in let_bindings.iter().filter(|binding| binding.name == callee) {
+        match binding.scope_end {
+            Some(end) => {
+                if (binding.line..=end.line).contains(&body_line) {
+                    return true;
+                }
+            }
+            None => bindings.push(binding),
+        }
+    }
     let Some(line) = bindings.iter().map(|binding| binding.line).min() else {
         return false;
     };
-    if bindings
-        .iter()
-        .any(|binding| binding.shadow_after_offset > 0)
-    {
-        body_line > line
-    } else {
-        body_line >= line
+    // Without the call's offset, a call on the binding's own line may be
+    // the initializer (`let owner = owner(1);`) or come after the `;`
+    // (`{ let owner = |..| 7; owner(1) }`). Which one is unknown here, so the
+    // binding's own line fails closed and the call reads as shadowed
+    // (#20192). A caller that holds the body asks
+    // [`ShadowAuthority::body_shadows_callee_on_line_of`], which can tell.
+    body_line >= line
+}
+
+/// Whether `body_line` is the first line a `let` of `callee` ends on and
+/// every call of the name there starts before that `let` takes effect. A
+/// call after the `;`, a line with no readable call and a condition
+/// (`if let owner = f { owner(1) }`, whose binding holds before any `;`) are
+/// all `false`, so the caller keeps the line shadowed.
+fn own_let_line_calls_precede_shadow(
+    let_bindings: &[LetBindingFact],
+    body: &str,
+    callee: &str,
+    body_line: usize,
+) -> bool {
+    let bindings = || let_bindings.iter().filter(|binding| binding.name == callee);
+    if bindings().any(|binding| binding.line < body_line || binding.shadow_after_offset == 0) {
+        return false;
     }
+    let Some(shadow_after) = fact_body_let_shadow_line(let_bindings, callee) else {
+        return false;
+    };
+    let masked = super::mask_comments_and_strings(body);
+    let Some((line_start, line)) = masked
+        .split_inclusive('\n')
+        .scan(0usize, |start, line| {
+            let at = *start;
+            *start += line.len();
+            Some((at, line))
+        })
+        .nth(body_line)
+    else {
+        return false;
+    };
+    let word_starts = |word: &'static str| {
+        line.match_indices(word).filter(move |(at, _)| {
+            !line[..*at].ends_with(is_name_char)
+                && !line[at + word.len()..].starts_with(is_name_char)
+        })
+    };
+    if word_starts("let").any(|(at, _)| {
+        let before = line[..at].trim_end();
+        ["if", "while", "&&"]
+            .iter()
+            .any(|condition| before.ends_with(condition))
+    }) {
+        return false;
+    }
+    let mut calls = line
+        .match_indices(callee)
+        .filter(|(at, _)| {
+            !line[..*at].ends_with(is_name_char)
+                && masked
+                    .get(line_start + at + callee.len()..)
+                    .map(str::trim_start)
+                    .is_some_and(|rest| rest.starts_with('(') || rest.starts_with("::"))
+        })
+        .map(|(at, _)| line_start + at)
+        .peekable();
+    calls.peek().is_some() && calls.all(|at| at < shadow_after)
+}
+
+fn is_name_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
 /// Byte offset in `body` of a direct `callee(` on `body_line`, preferring
@@ -233,7 +345,16 @@ pub(crate) fn direct_call_start_offset_in_body(
                             && before != ':'
                     }
                 };
-                if direct && (call_text.is_empty() || call_text.contains(&trimmed[at..])) {
+                // The captured call text may be the whole rest of the line
+                // or only the call itself, with more code after it on the
+                // same line (`owner(1, 2) }, 7);` inside a macro argument,
+                // #20192).
+                let rest = &trimmed[at..];
+                if direct
+                    && (call_text.is_empty()
+                        || call_text.contains(rest)
+                        || rest.starts_with(call_text))
+                {
                     return Some(line_start + at);
                 }
                 search = at + needle.len();
@@ -335,9 +456,12 @@ pub(crate) fn test_body_let_shadow_line(body: &str, callee: &str) -> Option<usiz
             continue;
         };
         let pattern = region[..pattern_end].trim();
-        if !crate::analysis::syntax::ra::let_pattern_binding_names(pattern)
-            .iter()
-            .any(|name| name == callee)
+        // A bound name is spelled in its pattern, so a pattern without it is
+        // not parsed: this is asked for every call in a body.
+        if !pattern.contains(callee)
+            || !crate::analysis::syntax::ra::let_pattern_binding_names(pattern)
+                .iter()
+                .any(|name| name == callee)
         {
             continue;
         }

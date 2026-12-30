@@ -1,0 +1,20 @@
+{
+  "id": "python_spread_raise_reached",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_spread_raise_reached",
+  "vector": "match-pins-another-raise",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

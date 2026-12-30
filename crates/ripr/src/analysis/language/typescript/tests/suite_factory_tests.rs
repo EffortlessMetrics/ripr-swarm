@@ -789,11 +789,12 @@ fn a_wrapper_that_drops_no_test_is_not_disclosed() -> Result<(), String> {
     )?;
     assert_eq!(got.tests.len(), 1);
     assert_eq!(got.gap.map(|gap| gap.sample_line), Some(3));
-    // `t.test(..)` on a `require`d runner module (fastify) is not indexed.
+    // #20187: `t.test(..)` on a `require`d `node:test` module (fastify) is
+    // indexed as one test, so nothing is left undisclosed.
     let member = "const t = require('node:test');\nconst { sumAll } = require('../src/sum');\nt.test('adds', () => { sumAll([9]); });\n";
     let got = pipeline("module-member-runner", member, &[])?;
-    assert!(got.tests.is_empty());
-    assert_eq!(got.gap.map(|gap| gap.sample_line), Some(3));
+    assert_eq!(got.tests.len(), 1);
+    assert_eq!(got.gap, None);
     let foreign = "import { describe as vDescribe, expect } from 'vitest';\nimport { it as vIt } from './fake';\nconst describe = (name, fn) => vDescribe(name, () => { const register = (label, body) => vIt(label, body); fn(register); });\n";
     let got = pipeline("foreign-runner", foreign, &[])?;
     assert_eq!(got.gap, None);
@@ -926,10 +927,10 @@ fn an_expanded_factory_is_not_disclosed_as_partial_extraction() -> Result<(), St
 
 #[test]
 fn a_registration_the_expansion_drops_is_still_disclosed_at_its_call() -> Result<(), String> {
-    // The tagged-template `.each` is never extracted, expanded or not, and the
-    // appended copy sits on a line the file does not have: the disclosure
-    // reports the call's line.
-    let factory = "function runSuite(name: string, impl: (values: number[]) => number) {\n  describe(name, () => {\n    test('adds', () => {\n      expect(impl([2, 3, 4])).toBe(9);\n    });\n    test.each`\n      a\n      ${1}\n    `('row', () => {\n      expect(impl([1])).toBe(1);\n    });\n  });\n}\n";
+    // A tagged-template `.each` with a missing cell is never extracted,
+    // expanded or not, and the appended copy sits on a line the file does not
+    // have: the disclosure reports the call's line.
+    let factory = "function runSuite(name: string, impl: (values: number[]) => number) {\n  describe(name, () => {\n    test('adds', () => {\n      expect(impl([2, 3, 4])).toBe(9);\n    });\n    test.each`\n      a | b\n      ${1}\n    `('row', () => {\n      expect(impl([1])).toBe(1);\n    });\n  });\n}\n";
     let source = file(&format!("{factory}{CALL}"));
     let got = pipeline("partial-dropped", &source, &[])?;
     let gap = got

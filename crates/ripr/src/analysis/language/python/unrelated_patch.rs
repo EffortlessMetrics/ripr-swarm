@@ -2,34 +2,44 @@
 //!
 //! `mocked_module` withholds credit from any related test that uses
 //! `patch`/`monkeypatch` syntax, because a substituted callable may stand
-//! in for the behavior the test pins. When every mock site in the test is
-//! a single-line literal dotted target and no segment of any target is a
-//! name the owner's file mentions (its identifiers, callees, imports,
-//! re-exporting modules or module stem), and the owner runs only code of its
-//! own file on literals ([`own_file`]), the substitution cannot stand in for the owner.
+//! in for the behavior the test pins. A patch replaces one attribute, so it
+//! changes the owner only when code the owner runs reads that attribute, or
+//! when the test finds the owner through it. When every mock site in the test
+//! is a single-line literal dotted target, the owner runs only code of its own
+//! file on literals ([`own_file`]), and no target names anything that code
+//! reads, the substitution cannot stand in for the owner. `demo.greet` is such
+//! a target for a `demo.apnumber` that never calls `greet` (#21999). The test
+//! may still read that name, so it must read the owner's answer beside
+//! literals only ([`answer`]).
 //! An owner that calls into another file keeps the limit, because that code
 //! may reach the patched name. So does every ambiguous shape (a non-literal
 //! or concatenated target, `patch.dict`, `patch.multiple`, a
 //! setitem/delattr, a patch decorator, an unread owner).
 
+mod answer;
 mod own_file;
+mod store_reach;
 
-use super::module_constants::visit_exprs_in_statements;
-use super::related_tests::is_python_identifier_char;
+pub(super) use own_file::{every_expr, every_expr_but_types};
+pub(super) use store_reach::StoreReach;
+
+use super::related_tests::{is_python_identifier_char, owner_module_paths};
 use super::source_facts::parse_module_result;
 use super::{PythonOwner, PythonTest, expr_full_name};
-use rustpython_parser::ast::{Constant, Expr};
+use rustpython_parser::ast::{Constant, Expr, ExprContext, Stmt};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Whether every mock site in `test` patches a literal dotted target that
-/// shares no name with the owner, so the test is not a mocked module for
-/// this owner. Fails closed: any shape it does not recognize returns
-/// `false`.
+/// the owner does not run and the test does not reach it through, so the test
+/// is not a mocked module for this owner. The version before the edit counts
+/// too: a patch of `suffix` hides `return suffix()` -> `return "th"`. Fails
+/// closed: any shape it does not recognize returns `false`.
 pub(super) fn unrelated_literal_patch(
     test: &PythonTest,
     owner: &PythonOwner,
     owner_source: &str,
+    old_source: Option<&str>,
 ) -> bool {
     // A patch decorator's target is not in the stored facts (decorators
     // are names only), so a decorated test keeps the limit.
@@ -49,7 +59,7 @@ pub(super) fn unrelated_literal_patch(
     // literal naming the owner keeps the limit wherever it appears.
     let mut call_literals: Vec<String> = Vec::new();
     let mut refused = false;
-    visit_exprs_in_statements(&module.body, &mut |expr| {
+    own_file::every_expr(&module.body, &mut |expr| {
         let Expr::Call(call) = expr else {
             return;
         };
@@ -97,24 +107,26 @@ pub(super) fn unrelated_literal_patch(
     if refused || targets.is_empty() {
         return false;
     }
-    let owner_names = owner_names(owner, owner_source);
-    let names_owner = |target: &String| {
-        target
-            .split('.')
-            .any(|segment| owner_names.contains(segment))
-    };
-    if call_literals.iter().any(names_owner) {
+    if !own_file::called_with_literals(owner, test, &module.body)
+        || !answer::read_alone(owner, test, &module.body, &targets)
+    {
         return false;
     }
-    targets.iter().all(|target| {
-        let segments: Vec<&str> = target.split('.').collect();
-        segments.len() >= 2
-            && segments.iter().all(|segment| is_identifier(segment))
-            && !segments
-                .iter()
-                .any(|segment| owner_names.contains(*segment))
-    }) && own_file::called_with_literals(owner, test, &module.body)
-        && own_file::stays_in_own_file(owner, owner_source, test)
+    let Some(run) = own_file::names_run(owner, owner_source, old_source, test) else {
+        return false;
+    };
+    let Some(path) = names_leading_to(owner, test, &module.body) else {
+        return false;
+    };
+    // A dunder (`demo.apnumber.__code__`, or the same through a local alias of
+    // the function) changes the object itself, whatever its spelling.
+    call_literals.iter().chain(&targets).all(|target| {
+        target.split('.').all(|segment| !run.contains(segment))
+            && target
+                .rsplit('.')
+                .next()
+                .is_some_and(|name| !name.starts_with("__") && !path.contains(name))
+    })
 }
 
 fn mentions_patch(decorator: &str) -> bool {
@@ -214,41 +226,56 @@ fn is_identifier(text: &str) -> bool {
         && text.chars().all(is_python_identifier_char)
 }
 
-/// Every name a patched target must not share with the owner: the
-/// identifiers its file's source mentions, its own and its re-exporting
-/// modules' segments, and its file's module stem.
-fn owner_names(owner: &PythonOwner, owner_source: &str) -> BTreeSet<String> {
+/// The names a test can find the owner through: the segments of its modules,
+/// and those of the receiver and the imports behind each call. Replacing one
+/// (`patch("pkg.demo")`) hands the test another owner. `None` when a call goes
+/// through a local or a fixture, whose origin this does not follow.
+fn names_leading_to(
+    owner: &PythonOwner,
+    test: &PythonTest,
+    body: &[Stmt],
+) -> Option<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    let mut word = String::new();
-    for ch in owner_source.chars().chain(std::iter::once(' ')) {
-        if is_python_identifier_char(ch) {
-            word.push(ch);
-        } else if !word.is_empty() {
-            names.insert(std::mem::take(&mut word));
-        }
-    }
-    for module in std::iter::once(owner.qualified_name.as_str())
-        .chain(owner.reexport_modules.iter().map(String::as_str))
-        .chain(owner.class_reexport_modules.iter().map(String::as_str))
+    let mut add = |dotted: &str| {
+        names.extend(
+            dotted
+                .split(['.', '/', '\\'])
+                .filter(|segment| !segment.is_empty())
+                .map(str::to_owned),
+        );
+    };
+    add(&owner.qualified_name);
+    for module in owner_module_paths(&owner.file)
+        .iter()
+        .chain(&owner.reexport_modules)
+        .chain(&owner.class_reexport_modules)
     {
-        for segment in module.split('.') {
-            names.insert(segment.to_string());
+        add(module);
+    }
+    let mut roots = BTreeSet::new();
+    own_file::every_expr(body, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && let Some(callee) = expr_full_name(&call.func)
+            && callee.rsplit('.').next() == Some(owner.name.as_str())
+        {
+            add(&callee);
+            roots.extend(callee.split('.').next().map(str::to_owned));
         }
+    });
+    let mut followed = !test.fixtures.iter().any(|name| roots.contains(name));
+    own_file::every_expr(body, &mut |expr| {
+        followed &= !matches!(expr, Expr::Name(name)
+            if name.ctx != ExprContext::Load && roots.contains(name.id.as_str()));
+    });
+    for import in test
+        .imports
+        .iter()
+        .filter(|import| roots.contains(&import.alias))
+    {
+        add(&import.source_module);
+        add(&import.imported);
     }
-    names.insert(owner.name.clone());
-    if let Some(stem) = owner.file.file_stem().and_then(|stem| stem.to_str()) {
-        names.insert(stem.to_string());
-    }
-    for import in &owner.imports {
-        for text in [&import.imported, &import.alias, &import.source_module] {
-            for segment in text.split('.') {
-                if !segment.is_empty() {
-                    names.insert(segment.to_string());
-                }
-            }
-        }
-    }
-    names
+    followed.then_some(names)
 }
 
 #[cfg(test)]

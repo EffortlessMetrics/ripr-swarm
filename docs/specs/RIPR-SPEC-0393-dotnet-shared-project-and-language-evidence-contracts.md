@@ -53,7 +53,7 @@ one semantic language**. Collapsing them into a synthetic `dotnet` analyzer woul
 assign one language's owners, activation rules, oracles, and limitations to
 another and would violate the multi-language architecture in #5526.
 
-Before compiler-service or adapter code lands (#5633–#5645), RIPR needs one
+Before compiler-service or adapter code lands (#5633, #5777–#5787), RIPR needs one
 normative contract that:
 
 1. Defines reusable **solution/project/build facts** independent of any single
@@ -418,7 +418,7 @@ Initial support posture per capability cell (see registry below):
 Typed stops listed in this spec are **closed vocabularies** at first implementation;
 unknown producer kinds fail closed as `static_unknown`.
 
-Stryker.NET and other mutation runners may calibrate later eval (#5645) but are
+Stryker.NET and other mutation runners may calibrate later eval (#5787) but are
 **never invoked** during passive analysis.
 
 ### Capability cell registry (planned)
@@ -552,7 +552,7 @@ implementation and eval evidence, ripr makes none of these claims:
 
 - MSBuild, Roslyn, F# compiler, or VB compiler execution during passive analysis
 - NuGet restore, `dotnet test`, or Stryker.NET invocation
-- Adapter, parser, routing, or Rust implementation (issues #5633–#5645)
+- Adapter, parser, routing, or Rust implementation (issues #5633, #5777–#5787)
 - Default `[languages]` enablement, gate promotion, badge/baseline authority, or
   package publication
 - Collapsing C#, F#, and VB into one semantic analyzer
@@ -607,7 +607,7 @@ Planned tests:
 - `package_reference_without_lock_is_unknown_not_invented`
 - `mstest_vb_and_cs_test_identities_remain_language_scoped`
 
-Until #5634–#5645 land, `fixtures/dotnet-evidence-contract-corpus/corpus.json` is the
+Until #5777–#5787 land, `fixtures/dotnet-evidence-contract-corpus/corpus.json` is the
 executable contract check for this spec slice (`cargo xtask check-fixture-contracts`
 validates required accept/reject case ids).
 
@@ -616,15 +616,15 @@ validates required accept/reject case ids).
 Future work (out of scope for #5632):
 
 - #5633 — ADR for MSBuild/Roslyn/F#/VB fact substrate
-- #5634 — identities, gates, routing scaffold
-- #5635 — project model implementation
-- #5636, #5637, #5639 — language owner/probe adapters
-- #5640, #5641 — test-framework maps
-- #5642–#5645 — relations, repo mode, output, eval
+- #5777 — identities, gates, routing scaffold
+- #5778 — project model implementation
+- #5779, #5781, #5783 — language owner/probe adapters
+- #5780, #5782 — test-framework maps
+- #5784–#5787 — relations, repo mode, output, eval
 
 No production module claims this spec until those issues cite it.
 
 ## Metrics
 
 - `boundary_disclosure` — count of named .NET limitations vs silent drops (future)
-- `unit_test_pass_rate` — for corpus/schema checks when wired (#5634)
+- `unit_test_pass_rate` — for corpus/schema checks when wired (#5777)

@@ -437,3 +437,40 @@ fn a_qualifier_ending_in_a_multibyte_non_identifier_char_is_not_read() {
         &["Owner".to_string()]
     ));
 }
+
+#[test]
+fn the_tests_spelling_an_owner_are_read_once_per_index() {
+    let source = "fn total(x: u32) -> u32 { x + 1 }
+#[test]
+fn calls() { assert_eq!(total(1), 2); }
+#[test]
+#[ignore]
+fn ignored() { assert_eq!(total(1), 2); }
+#[test]
+fn asserts_nothing() { let _ = total(1); }
+#[test]
+fn names_another() { assert_eq!(other(1), 2); }
+#[test]
+fn passes_it() { assert_eq!([1].map(total), [2]); }
+";
+    let path = std::path::PathBuf::from("src/lib.rs");
+    let facts = crate::analysis::rust_index::summarize_file(path.clone(), source.to_string());
+    let mut index = RustIndex::default();
+    index.extend_functions(facts.functions.iter().cloned());
+    index.extend_tests(facts.tests.iter().cloned());
+    index.insert_file_only(path, facts);
+    assert_eq!(index.tests().len(), 5, "premise: every test is indexed");
+
+    let read = asserting_tests_spelling("total", &index);
+    let names: Vec<_> = read
+        .iter()
+        .filter_map(|position| index.tests().get(*position))
+        .map(|test| test.name.clone())
+        .collect();
+    assert_eq!(names, ["calls", "passes_it"]);
+    assert!(std::sync::Arc::ptr_eq(
+        &read,
+        &asserting_tests_spelling("total", &index)
+    ));
+    assert_eq!(*asserting_tests_spelling("other", &index), [3]);
+}
