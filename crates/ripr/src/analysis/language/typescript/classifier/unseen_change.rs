@@ -109,15 +109,21 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             match files.iter_mut().find(|file| file.path == test.file) {
                 Some(file) => file.observed.push(observed),
                 None => {
+                    let mut receivers = unshadowed_owner_namespace_receivers(
+                        test,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    );
+                    receivers.extend(
+                        test.attached_calls(owner)
+                            .filter_map(|call| call.spelling.split_once('.'))
+                            .map(|(function, _)| function.to_string()),
+                    );
                     files.push(ObservingFile {
                         path: test.file.clone(),
                         source: analyzed_source(root, &test.file)?,
-                        receivers: unshadowed_owner_namespace_receivers(
-                            test,
-                            owner,
-                            alias_map,
-                            workspace_root,
-                        ),
+                        receivers,
                         defaults: default_import_locals(
                             test,
                             owner,

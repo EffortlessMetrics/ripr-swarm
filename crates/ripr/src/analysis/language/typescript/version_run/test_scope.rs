@@ -21,6 +21,13 @@ impl<'a> TestFile<'a> {
         allocator: &'a Allocator,
     ) -> Option<Self> {
         let program = parsed(&file.path, &file.source, allocator)?;
+        // A function attached to a function (`fn.up`) is a member of each
+        // local that holds the function.
+        let (attached, owner) = match owner.split_once('.') {
+            Some((_, member)) => (true, member),
+            None => (false, owner),
+        };
+        let receiver = |local: &str| file.receivers.iter().any(|name| name == local);
         let mut owners = Vec::new();
         let mut modules = Vec::new();
         let mut sources = Vec::new();
@@ -30,9 +37,9 @@ impl<'a> TestFile<'a> {
                     let whole = file.defaults.iter().any(|name| name == local);
                     match key {
                         None if whole => owners.push(local),
-                        None if file.receivers.iter().any(|name| name == local) => {
-                            modules.push(local);
-                        }
+                        _ if receiver(local) && (attached || key.is_none()) => modules.push(local),
+                        // `makeRe` picked from the function it is attached to.
+                        Some(_) if attached && whole => owners.push(local),
                         Some(key) if key == owner && file.defaults.is_empty() => owners.push(local),
                         _ => continue,
                     }
@@ -43,8 +50,9 @@ impl<'a> TestFile<'a> {
             for specifier in import.specifiers.iter().flatten() {
                 let local = specifier.local().name.as_str();
                 match specifier {
+                    _ if attached && receiver(local) => modules.push(local),
                     ImportDeclarationSpecifier::ImportSpecifier(named)
-                        if named.imported.name() == owner =>
+                        if !attached && named.imported.name() == owner =>
                     {
                         owners.push(local);
                     }
@@ -53,9 +61,7 @@ impl<'a> TestFile<'a> {
                     {
                         owners.push(local);
                     }
-                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)
-                        if file.receivers.iter().any(|receiver| receiver == local) =>
-                    {
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) if receiver(local) => {
                         modules.push(local);
                     }
                     _ => continue,
@@ -128,7 +134,8 @@ impl<'a> TestFile<'a> {
                     names.push((owner, Binding::Value(version.owner.clone())));
                 }
                 for module in &self.modules {
-                    let member = (version.name.to_string(), version.owner.clone());
+                    let name = version.name.rsplit('.').next()?;
+                    let member = (name.to_string(), version.owner.clone());
                     let whole = Value::object(vec![member])?;
                     names.push((module, Binding::Value(whole)));
                 }

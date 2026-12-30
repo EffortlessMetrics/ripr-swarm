@@ -368,6 +368,7 @@ impl<'a> Version<'a> {
         let facts = facts::FileFacts::read(program, &[]);
         let mut names = steady_names(&program.body, &facts);
         facts.hide_replaced_boolean(&mut names);
+        names.extend(attached_function(&program.body, name));
         let declared = names.iter().filter(|(known, _)| *known == name).count();
         let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
         // The changed line must be the owner's own.
@@ -409,6 +410,31 @@ fn parsed<'a>(path: &Path, source: &str, allocator: &'a Allocator) -> Option<&'a
         return None;
     }
     Some(allocator.alloc(parsed.program))
+}
+
+/// The value of a top-level `fn.member = <function>;` under the dotted name of
+/// its owner (#20989), which no identifier can spell.
+fn attached_function<'a>(
+    statements: &'a [Statement<'a>],
+    name: &'a str,
+) -> impl Iterator<Item = (&'a str, Binding<'a>)> {
+    let parts = name.split_once('.');
+    statements.iter().filter_map(move |statement| {
+        let Statement::ExpressionStatement(statement) = statement else {
+            return None;
+        };
+        let Expression::AssignmentExpression(assign) = &statement.expression else {
+            return None;
+        };
+        let AssignmentTarget::StaticMemberExpression(target) = &assign.left else {
+            return None;
+        };
+        let (function, member) = parts?;
+        (assign.operator == AssignmentOperator::Assign
+            && target.property.name == member
+            && target.object.is_specific_id(function))
+        .then_some((name, Binding::Pending(&assign.right)))
+    })
 }
 
 /// The names `statements` declare; one the file writes, or declares with

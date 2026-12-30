@@ -4391,6 +4391,9 @@ pub(crate) fn reexport_owner_call_locals<'t>(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Vec<&'t str> {
+    if super::attached_functions::is_attached(owner) {
+        return super::attached_functions::other_spellings(test, owner);
+    }
     reexport_owner_call_locals_from(
         test.imports_in_file.iter(),
         test,
@@ -8633,6 +8636,9 @@ pub(super) fn default_import_locals<'t>(
     workspace_root: Option<&Path>,
     include_owner_name: bool,
 ) -> Vec<&'t str> {
+    if super::attached_functions::is_attached(owner) {
+        return super::attached_functions::other_spellings(test, owner);
+    }
     if !owner.exported_as_default {
         return Vec::new();
     }

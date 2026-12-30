@@ -25,7 +25,7 @@ use super::namespace_functions::is_inherited_object_member;
 use super::owners::{identifier_writes, owner_from_arrow, owner_from_function};
 use super::paths::SourceText;
 use super::tests_extract::identifier_occurrences;
-use super::types::{TypeScriptImport, TypeScriptOwner};
+use super::types::{TypeScriptImport, TypeScriptOwner, TypeScriptTest};
 use crate::domain::OwnerKind;
 use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, Expression, Statement};
 use std::collections::{BTreeMap, BTreeSet};
@@ -231,6 +231,18 @@ fn word_ends<'c>(code: &'c str, name: &'c str) -> impl Iterator<Item = usize> + 
 pub(super) fn is_attached(owner: &TypeScriptOwner) -> bool {
     super::namespace_functions::member_name(owner)
         .is_some_and(|(_, member)| owner.default_object_keys == [member])
+}
+
+/// The spellings other than the owner's name under which the file of `test`
+/// calls an attached function: `pm.makeRe`, or `makeRe` picked from it.
+pub(super) fn other_spellings<'t>(
+    test: &'t TypeScriptTest,
+    owner: &TypeScriptOwner,
+) -> Vec<&'t str> {
+    test.attached_calls(owner)
+        .map(|call| call.spelling.as_str())
+        .filter(|spelling| *spelling != owner.name)
+        .collect()
 }
 
 /// Owners named `fn.member` for the admitted functions. They keep whether the

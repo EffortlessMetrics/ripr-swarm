@@ -359,7 +359,7 @@ impl<'a> HandedOn<'a> {
         let module = files.get_mut(own_at)?;
         let own = vec![owner.name.clone()];
         let gained = match sources.get(&owner.file) {
-            Some(text) => module.take_names(&code_with_ascii_spaces(text), own, &[]),
+            Some(text) => module.take_owner(owner, text),
             None => {
                 module.names.extend(own.iter().cloned());
                 own
@@ -531,6 +531,35 @@ impl<'a> HandedOn<'a> {
 }
 
 impl HandedFile {
+    /// The names of the owner's own module. A function attached to another
+    /// one (`fn.up = ..`, #20989) is given to other files as `up`, and the
+    /// statement that attaches it is no use of it.
+    fn take_owner(&mut self, owner: &TypeScriptOwner, source: &str) -> Vec<String> {
+        let own = vec![owner.name.clone()];
+        let mut code = code_with_ascii_spaces(source);
+        let Some((_, member)) = super::super::super::namespace_functions::member_name(owner)
+            .filter(|_| super::super::super::attached_functions::is_attached(owner))
+        else {
+            return self.take_names(&code, own, &[]);
+        };
+        let written = code
+            .match_indices(owner.name.as_str())
+            .map(|(at, name)| at..at + name.len())
+            .find(|name| {
+                code.get(name.end..)
+                    .and_then(|after| after.trim_start().strip_prefix('='))
+                    .is_some_and(|after| !after.starts_with(['=', '>']))
+            });
+        if let Some(written) = written {
+            code.replace_range(written.clone(), &" ".repeat(written.len()));
+        }
+        let mut gained = self.take_names(&code, own, &[]);
+        if self.names.insert(member.to_string()) {
+            gained.push(member.to_string());
+        }
+        gained
+    }
+
     /// Adds `taken`, the names `code` binds to one of them, and the
     /// declarations that use one. Returns the names that are new. `modules`
     /// are its names for a whole module.
@@ -735,8 +764,7 @@ fn names_of_file(path: &Path) -> Vec<String> {
 /// The names other than its own under which `source` hands `owner` on.
 pub(super) fn names_in_module(owner: &TypeScriptOwner, source: &str) -> Vec<String> {
     let mut module = HandedFile::default();
-    let code = code_with_ascii_spaces(source);
-    let mut names = module.take_names(&code, vec![owner.name.clone()], &[]);
+    let mut names = module.take_owner(owner, source);
     names.retain(|name| *name != owner.name);
     names.sort_unstable();
     names

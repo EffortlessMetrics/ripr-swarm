@@ -176,6 +176,8 @@ impl<'a> Visit<'a> for FileFacts {
                 self.mocked.insert(module.value.to_string());
             }
         }
+        // `f(1)` hands `f` itself to nobody.
+        self.reads(&call.callee);
         let reader = dotted(&call.callee).is_some_and(|callee| {
             matches!(
                 callee.as_str(),
