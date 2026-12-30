@@ -3228,7 +3228,6 @@ pub(crate) fn run_check_cancellable(
     let Some(token) = explicit_token.or(own_token.as_ref()) else {
         return attempt();
     };
-    let result = cancellation::with_token(token, attempt);
     let cancelled = || {
         check_failure(
             &AnalysisCancellation {
@@ -3239,6 +3238,14 @@ pub(crate) fn run_check_cancellable(
             base,
             source,
         )
+    };
+    // A cancel during the default-source probe (#20782) comes before the
+    // attempt starts. Run under a spent token, its first Git call fails and
+    // the failure names a missing base instead of the cancel.
+    let result = if token.abort_kind() == Some(AnalysisAbortKind::Cancelled) {
+        Err(cancelled())
+    } else {
+        cancellation::with_token(token, attempt)
     };
     // This exchange is the terminal boundary. A signal observed even after
     // the final child/checkpoint refuses success; a later signal remains
