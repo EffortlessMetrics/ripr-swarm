@@ -19,8 +19,11 @@ use super::seam_classification::ClassifiedSeam;
 use super::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind};
 use super::test_grip_evidence::{RelatedTestGrip, TestGripEvidence, TestTargetEvidence};
 use crate::analysis::canonical_gap::canonical_gap_identity;
+use crate::analysis::syntax::fn_signature::single_comparison;
+use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis_outcome::ChangedLineIndex;
 use crate::domain::{OracleKind, OracleStrength, RelationReason, StageState};
+use ra_ap_syntax::ast::{self, AstNode, HasName};
 use std::sync::Arc;
 
 pub(crate) use super::new_test_target::{
@@ -704,6 +707,65 @@ pub(crate) fn named_constant_limit_weak_oracle_input(
         .and_then(|changed| old_named_const_integer_from_removed_lines(changed, &file, name))?;
     let before = substitute_named_constant_limit(expression, name, old);
     let after = substitute_named_constant_limit(expression, name, new);
+    threshold_move_separating_input(&before, &after)
+}
+
+fn comparison_limit_const_name(expression: &str) -> Option<String> {
+    let condition = expression.trim();
+    let condition = condition.strip_prefix("if ").unwrap_or(condition).trim();
+    let condition = condition.split('{').next().unwrap_or(condition).trim();
+    let comparison = single_comparison(condition)?;
+    for operand in [comparison.lhs.as_str(), comparison.rhs.as_str()] {
+        let ident = operand.trim();
+        if ident
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_uppercase() || ch == '_')
+            && ident
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        {
+            return Some(ident.to_string());
+        }
+    }
+    None
+}
+
+pub(crate) fn file_const_plain_integer(source: &str, name: &str) -> Option<i128> {
+    let parse = parse_clean_source_file(source)?;
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Const::cast)
+        .find(|item| item.name().is_some_and(|id| id.text() == name))
+        .and_then(|item| {
+            let body = item.body()?.syntax().text().to_string();
+            body.trim().replace('_', "").parse().ok()
+        })
+}
+
+/// Separating owner input for weak-oracle routes on a changed file const
+/// comparison limit, including generic boundary-observed cases (#22282).
+pub(crate) fn const_comparison_limit_separating_input(
+    entry: &ClassifiedSeam,
+    changed: Option<&ChangedLineIndex>,
+    owner_source: Option<&str>,
+) -> Option<(String, i128)> {
+    if let Some(pair) = named_constant_limit_weak_oracle_input(entry, changed) {
+        return Some(pair);
+    }
+    if boundary_weak_oracle_related_test(entry, false).is_none() {
+        return None;
+    }
+    let (changed, source) = (changed?, owner_source?);
+    let name = comparison_limit_const_name(entry.seam.expression())?;
+    let file = crate::analysis::stable_path_text(entry.seam.file());
+    let old = old_named_const_integer_from_removed_lines(changed, &file, &name)?;
+    let new = file_const_plain_integer(source, &name)?;
+    let expression = entry.seam.expression().trim();
+    let before = substitute_named_constant_limit(expression, &name, old);
+    let after = substitute_named_constant_limit(expression, &name, new);
     threshold_move_separating_input(&before, &after)
 }
 

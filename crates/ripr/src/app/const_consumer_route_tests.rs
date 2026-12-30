@@ -387,6 +387,36 @@ fn weak_off_boundary_input_still_routes_to_predicate_stub() -> Result<(), String
 }
 
 #[test]
+fn strict_gt_descending_limit_assigns_old_threshold_not_max_plus_one() -> Result<(), String> {
+    let source =
+        "const MAX: i64 = 10;\npub fn f(v: i64) -> i64 {\n    if v > MAX { 1 } else { 2 }\n}\n";
+    let root = scratch_stub_crate("strict-gt-desc", source)?;
+    let config = RiprConfig::default();
+    let resolution = resolve_at_location(
+        &root,
+        &config,
+        "src/lib.rs",
+        3,
+        Some("predicate"),
+        &mut None,
+        OldCondition::Stated("v > 11"),
+    )
+    .map_err(|error| format!("{error:?}"))?;
+    let stub = resolution
+        .outcome
+        .map_err(|refusal| refusal.reason().to_string())?;
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(stub.derived_inputs, vec!["v = 11".to_string()]);
+    assert!(
+        stub.text.contains("v: i64 = 11"),
+        "lowering 11→10 strict > must use old threshold 11 in the stub: {}",
+        stub.text
+    );
+    assert!(!stub.text.contains("MAX + 1"));
+    Ok(())
+}
+
+#[test]
 fn strict_gt_stub_assigns_literal_not_max_plus_one() -> Result<(), String> {
     let source =
         "const MAX: i64 = 11;\npub fn f(v: i64) -> i64 {\n    if v > MAX { 1 } else { 2 }\n}\n";

@@ -313,7 +313,7 @@ fn repair_refusal(
                 // at that test: no internal evidence jargon, no new test.
                 if let [only] = eligibility.readiness.missing_evidence.as_slice()
                     && is_boundary_value_discriminator(only)
-                    && let Some(guidance) = weak_oracle_guidance(entry, None)
+                    && let Some(guidance) = weak_oracle_guidance(entry, None, None)
                 {
                     return (RefusalKind::RouteNotReady, format!("{label}: {guidance}"));
                 }
@@ -872,30 +872,44 @@ const NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP: &str = "A related test alr
 pub(crate) fn weak_oracle_guidance(
     entry: &crate::analysis::ClassifiedSeam,
     changed: Option<&crate::analysis_outcome::ChangedLineIndex>,
+    owner_source: Option<&str>,
 ) -> Option<String> {
     let test = crate::analysis::repair_route::boundary_weak_oracle_related_test_for_routing(entry)?;
+    let separating = crate::analysis::repair_route::const_comparison_limit_separating_input(
+        entry,
+        changed,
+        owner_source,
+    );
+    let separating_suffix = |(param, value)| {
+        format!(
+            " For this change, ripr expects an input such as `{param} = {value}` to separate the two versions."
+        )
+    };
     // #15071: when the discriminate stage is weak because the owner's value
     // is replaced, aliased or reduced before the comparison, the generic
     // "write an exact-value assertion" advice repeats an assertion the test
     // may already have. Name the actual gap through the same owner.
-    let step = if crate::analysis::repair_route::owner_value_masked_weak_oracle(entry) {
-        OWNER_VALUE_MASKED_WEAK_ORACLE_STEP
+    let step: String = if crate::analysis::repair_route::owner_value_masked_weak_oracle(entry) {
+        OWNER_VALUE_MASKED_WEAK_ORACLE_STEP.to_string()
     } else if crate::analysis::repair_route::boundary_weak_oracle_related_test(entry, true)
         .is_some()
     {
-        if let Some((param, value)) =
-            crate::analysis::repair_route::named_constant_limit_weak_oracle_input(entry, changed)
-        {
+        if let Some((param, value)) = separating {
             return Some(format!(
-                "{NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP} For this change, ripr expects an input such as `{param} = {value}` to separate the two versions. Related test: {}:{} {}",
+                "{NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP}{} Related test: {}:{} {}",
+                separating_suffix((param, value)),
                 crate::analysis::stable_path_text(&test.file),
                 test.line,
                 test.test_name
             ));
         }
-        NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP
+        NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP.to_string()
     } else {
-        crate::domain::BOUNDARY_OBSERVED_WEAK_ORACLE_NEXT_STEP
+        let mut step = crate::domain::BOUNDARY_OBSERVED_WEAK_ORACLE_NEXT_STEP.to_string();
+        if let Some((param, value)) = separating {
+            step.push_str(&separating_suffix((param, value)));
+        }
+        step
     };
     Some(format!(
         "{} Related test: {}:{} {}",
@@ -2421,7 +2435,7 @@ pub(crate) fn no_test_route_refusal(
         ),
     };
     if entry.seam.kind() == crate::analysis::seams::SeamKind::PredicateBoundary
-        && weak_oracle_guidance(entry, None).is_none()
+        && weak_oracle_guidance(entry, None, None).is_none()
         && source.is_some_and(|text| {
             matches!(
                 rust_test_stub_for_selected_classified_seam(root, entry, text, None),

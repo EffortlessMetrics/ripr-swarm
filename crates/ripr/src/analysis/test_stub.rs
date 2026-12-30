@@ -537,59 +537,71 @@ fn rust_test_stub_for_target(
         })?,
         Some((_, separating::Comparison::Same)) => return Err(TestStubRefusal::SameCondition),
         Some((was, separating::Comparison::Differ(choices))) => {
-            // The first input whose result differs, or is not known. A choice
-            // the stub cannot use for another reason ends the search there.
-            let operator_only =
-                choices.iter().all(Option::is_none) && !matches!(was.trim(), "true" | "false");
-            let mut chosen = Err(if operator_only {
-                TestStubRefusal::SameBoundaryOutput
+            // A moved file-const limit names a verified literal input; use it
+            // before generic separating choices such as `MAX + 1` (#22282).
+            if !boundary_literals.is_empty() {
+                replaced_condition = Some(was.to_string());
+                body_for(SeamInputs::Boundary {
+                    replaces: true,
+                    literals: &boundary_literals,
+                })?
             } else {
-                TestStubRefusal::SameOldOutput
-            });
-            // Two inputs are tried at a few values only, so none of them
-            // passing the other operands proves nothing.
-            let mut pair_decided = false;
-            for choice in choices {
-                let chosen_inputs = match choice {
-                    Some(separation) => separation.inputs.clone(),
-                    None => Some(boundary_inputs(seam, &signature))
-                        .filter(|inputs| !inputs.is_empty())
-                        .unwrap_or_else(|| length_inputs::length_inputs(seam, &signature, source)),
-                };
-                let stated;
-                let inputs = match siblings(seam, &signature, source, &chosen_inputs) {
-                    Siblings::Decide => {
-                        pair_decided |= chosen_inputs.len() > 1;
-                        continue;
-                    }
-                    Siblings::Unread => {
-                        stated = separating::stated(seam, was);
-                        SeamInputs::Separate(&stated)
-                    }
-                    Siblings::Leave => match choice {
-                        Some(separation) => SeamInputs::Separate(separation),
-                        None => SeamInputs::Boundary {
-                            replaces: true,
-                            literals: &boundary_literals,
+                // The first input whose result differs, or is not known. A choice
+                // the stub cannot use for another reason ends the search there.
+                let operator_only =
+                    choices.iter().all(Option::is_none) && !matches!(was.trim(), "true" | "false");
+                let mut chosen = Err(if operator_only {
+                    TestStubRefusal::SameBoundaryOutput
+                } else {
+                    TestStubRefusal::SameOldOutput
+                });
+                // Two inputs are tried at a few values only, so none of them
+                // passing the other operands proves nothing.
+                let mut pair_decided = false;
+                for choice in choices {
+                    let chosen_inputs = match choice {
+                        Some(separation) => separation.inputs.clone(),
+                        None => Some(boundary_inputs(seam, &signature))
+                            .filter(|inputs| !inputs.is_empty())
+                            .unwrap_or_else(|| {
+                                length_inputs::length_inputs(seam, &signature, source)
+                            }),
+                    };
+                    let stated;
+                    let inputs = match siblings(seam, &signature, source, &chosen_inputs) {
+                        Siblings::Decide => {
+                            pair_decided |= chosen_inputs.len() > 1;
+                            continue;
+                        }
+                        Siblings::Unread => {
+                            stated = separating::stated(seam, was);
+                            SeamInputs::Separate(&stated)
+                        }
+                        Siblings::Leave => match choice {
+                            Some(separation) => SeamInputs::Separate(separation),
+                            None => SeamInputs::Boundary {
+                                replaces: true,
+                                literals: &boundary_literals,
+                            },
                         },
-                    },
-                };
-                let needs_was = matches!(inputs, SeamInputs::Separate(_));
-                match body_for(inputs) {
-                    Err(TestStubRefusal::SameBoundaryOutput) => {}
-                    outcome => {
-                        replaced_condition = needs_was.then(|| was.to_string());
-                        chosen = outcome;
-                        break;
+                    };
+                    let needs_was = matches!(inputs, SeamInputs::Separate(_));
+                    match body_for(inputs) {
+                        Err(TestStubRefusal::SameBoundaryOutput) => {}
+                        outcome => {
+                            replaced_condition = needs_was.then(|| was.to_string());
+                            chosen = outcome;
+                            break;
+                        }
                     }
                 }
+                if chosen.is_err() && pair_decided {
+                    let stated = separating::stated(seam, was);
+                    chosen = body_for(SeamInputs::Separate(&stated));
+                    replaced_condition = Some(was.to_string());
+                }
+                chosen?
             }
-            if chosen.is_err() && pair_decided {
-                let stated = separating::stated(seam, was);
-                chosen = body_for(SeamInputs::Separate(&stated));
-                replaced_condition = Some(was.to_string());
-            }
-            chosen?
         }
     };
     if replaced_condition.is_none()
@@ -1798,23 +1810,20 @@ fn separating_boundary_literals(
     let Some((was, separating::Comparison::Differ(choices))) = compared else {
         return Vec::new();
     };
-    let mut hints = choices
-        .iter()
-        .find_map(|choice| choice.as_ref())
-        .map(|separation| separation.inputs.clone())
-        .unwrap_or_default();
-    if hints.is_empty() {
-        let new = seam.expression().trim();
-        let new = new.strip_prefix("if ").unwrap_or(new).trim();
-        let literal =
-            comparison_with_file_const_limits(new, source).unwrap_or_else(|| new.to_string());
+    let new = seam.expression().trim();
+    let new = new.strip_prefix("if ").unwrap_or(new).trim();
+    if let Some(literal) = comparison_with_file_const_limits(new, source) {
         if let Some((binding, value)) =
             super::classify::threshold_move_separating_input(was, &literal)
         {
-            hints.push((binding, value.to_string()));
+            return vec![(binding, value.to_string())];
         }
     }
-    hints
+    choices
+        .iter()
+        .find_map(|choice| choice.as_ref())
+        .map(|separation| separation.inputs.clone())
+        .unwrap_or_default()
 }
 
 fn prefer_separating_derived_inputs(
@@ -1833,17 +1842,24 @@ fn prefer_separating_derived_inputs(
             .derived_inputs
             .iter()
             .any(|derived| derived.starts_with(&format!("{binding} = ")))
-            && !body.derived_inputs.contains(&hint)
         {
             body.derived_inputs
                 .retain(|derived| !derived.starts_with(&format!("{binding} = ")));
+            body.derived_inputs.push(hint);
+        } else if !body.derived_inputs.contains(&hint) {
             body.derived_inputs.push(hint);
         }
     }
 }
 
+fn predicate_comparison_text(expression: &str) -> &str {
+    let text = expression.trim();
+    let text = text.strip_prefix("if ").unwrap_or(text).trim();
+    text.split('{').next().unwrap_or(text).trim()
+}
+
 fn comparison_with_file_const_limits(expression: &str, source: &str) -> Option<String> {
-    let comparison = single_comparison(expression)?;
+    let comparison = single_comparison(predicate_comparison_text(expression))?;
     let name = [comparison.lhs.as_str(), comparison.rhs.as_str()]
         .into_iter()
         .find(|operand| {
@@ -1865,17 +1881,7 @@ fn comparison_with_file_const_limits(expression: &str, source: &str) -> Option<S
 }
 
 fn file_const_plain_integer(source: &str, name: &str) -> Option<i128> {
-    let parse = parse_clean_source_file(source)?;
-    parse
-        .tree()
-        .syntax()
-        .descendants()
-        .filter_map(ast::Const::cast)
-        .find(|item| item.name().is_some_and(|id| id.text() == name))
-        .and_then(|item| {
-            let body = item.body()?.syntax().text().to_string();
-            body.trim().replace('_', "").parse().ok()
-        })
+    super::repair_route::file_const_plain_integer(source, name)
 }
 
 fn boundary_inputs(seam: &RepoSeam, signature: &OwnerSignature) -> Vec<(String, String)> {

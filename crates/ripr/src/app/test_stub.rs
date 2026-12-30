@@ -360,10 +360,13 @@ fn reuse_classified_at_entry(
             );
         }
         resolution.grip_class.get_or_insert(entry.class);
-        resolution.weak_oracle_guidance = resolution
-            .weak_oracle_guidance
-            .take()
-            .or_else(|| super::task_first::weak_oracle_guidance(&entry, changed));
+        resolution.weak_oracle_guidance = resolution.weak_oracle_guidance.take().or_else(|| {
+            super::task_first::weak_oracle_guidance(
+                &entry,
+                changed,
+                Some(resolution.source.as_str()),
+            )
+        });
     }
     resolution
 }
@@ -2286,6 +2289,8 @@ fn resolution_for(
         .as_ref()
         .ok()
         .and_then(|stub| next_repair_for(root, config, entry, stub));
+    let weak_oracle_guidance =
+        super::task_first::weak_oracle_guidance(entry, changed, Some(source.as_str()));
     TestStubResolution {
         seam_id: entry.seam.id().as_str().to_string(),
         owner: entry.seam.owner().to_string(),
@@ -2296,7 +2301,7 @@ fn resolution_for(
         next_repair,
         seam_line: entry.seam.display_line(),
         seam_expression: entry.seam.expression().to_string(),
-        weak_oracle_guidance: super::task_first::weak_oracle_guidance(entry, changed),
+        weak_oracle_guidance,
         old_condition_unknown: side == OldSide::Unknown,
         was_scope,
     }

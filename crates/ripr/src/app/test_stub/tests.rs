@@ -1491,8 +1491,8 @@ fn inventory_entry_facts_evaluates_only_the_selected_seam() -> Result<(), String
     assert_eq!(entry.seam.id().as_str(), target_id);
     assert_eq!(entry.class, target.class);
     assert_eq!(
-        super::super::task_first::weak_oracle_guidance(&entry, None),
-        super::super::task_first::weak_oracle_guidance(target, None)
+        super::super::task_first::weak_oracle_guidance(&entry, None, None),
+        super::super::task_first::weak_oracle_guidance(target, None, None)
     );
     Ok(())
 }
