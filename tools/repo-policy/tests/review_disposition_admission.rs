@@ -497,7 +497,7 @@ fn issue_8157_narrative_false_positive_controls() -> Result<(), String> {
 fn issue_14355_negated_change_phrase_is_not_a_blocker() -> Result<(), String> {
     let head = "a".repeat(40);
     let at = "2026-11-11T11:00:28Z";
-    let cases: [(&str, bool); 67] = [
+    let cases: [(&str, bool); 74] = [
         // The strip-exercising control: this admits only because the strip ran.
         ("REVIEW_READY\nResolved with no code change needed.", true),
         (
@@ -533,6 +533,23 @@ fn issue_14355_negated_change_phrase_is_not_a_blocker() -> Result<(), String> {
         ("REVIEW_READY\nA change is needed.", false),
         ("REVIEW_READY\nChanges required.", false),
         ("REVIEW_READY\nRepairs required.", false),
+        // #16193: a subject word from the widened closed set is still filler.
+        (
+            "REVIEW_READY\nThe key is the same, so no cache version change is needed.",
+            true,
+        ),
+        ("REVIEW_READY\nNo test changes needed.", true),
+        ("REVIEW_READY\nNo schema change is required.", true),
+        ("REVIEW_READY\nCache version change is needed.", false),
+        (
+            "REVIEW_READY\nNo cache version change needed. The build is red.",
+            false,
+        ),
+        ("REVIEW_READY\nNo findings and schema change needed.", false),
+        (
+            "SOURCE_REVIEW_READY\nNo cache version change is needed. REPAIR_REQUIRED.",
+            false,
+        ),
         (
             "REVIEW_READY\nNo code change needed, but repairs required.",
             false,
@@ -2890,6 +2907,183 @@ fn issue_14728_stated_marker_selection_and_neutral_tail() -> Result<(), String> 
     ];
     for (name, reviews, admit) in cases {
         expect_outcome(&check_reviews(&reviews, &head)?, admit, name)?;
+    }
+    Ok(())
+}
+
+/// #14568: a later thread reply must not get credit for the earlier marker.
+/// The ID breaks a timestamp tie even when the pages arrive out of order.
+#[test]
+fn issue_14568_names_the_review_that_attested_the_head() -> Result<(), String> {
+    let head = "a".repeat(40);
+    let make = |id: u64, state: &str, body: &str| {
+        let mut row = review("member", state, &head, "2026-11-13T10:34:10Z", body);
+        row["id"] = serde_json::json!(id);
+        row
+    };
+    let ready = make(5_889_507_486, "COMMENTED", "SOURCE_REVIEW_READY");
+    let older = make(5_889_472_228, "COMMENTED", "REPAIR_REQUIRED");
+    let notice = |out: &Output, source: &str| -> Result<(), String> {
+        expect_outcome(out, true, source)?;
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr).trim(),
+            format!("::notice::source review attestation for {head} from {source}")
+        );
+        Ok(())
+    };
+    for body in ["", "Thanks, will look."] {
+        let reply = make(5_890_168_692, "COMMENTED", body);
+        let pages = format!("[{reply}]\n[{ready},{older}]");
+        notice(
+            &check_review_bytes(pages.as_bytes(), &head, false)?,
+            "COMMENTED review ID 5889507486",
+        )?;
+    }
+    let pull = pull_object(
+        "MEMBER",
+        "o/r",
+        &head,
+        &format!("Source review: REVIEW_READY {head}"),
+    );
+    let approval = make(5_890_168_692, "APPROVED", "");
+    for (tag, reviews, source) in [
+        (
+            "native",
+            serde_json::json!([ready, approval]),
+            "APPROVED review ID 5890168692",
+        ),
+        (
+            "marker",
+            serde_json::json!([ready]),
+            "COMMENTED review ID 5889507486",
+        ),
+        ("description", serde_json::json!([]), "PR description"),
+    ] {
+        let out = check_reviews_with_pull(&reviews, &pull, &head, &format!("14568-{tag}"))?;
+        notice(&out, source)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_14568_names_both_the_superseding_review_and_the_marker() -> Result<(), String> {
+    let head = "b".repeat(40);
+    let make = |second: u8, body: &str| {
+        let mut row = review(
+            "member",
+            "COMMENTED",
+            &head,
+            &format!("2026-11-13T10:34:{second:02}Z"),
+            body,
+        );
+        row["id"] = serde_json::json!(second);
+        row
+    };
+    for body in ["REPAIR_REQUIRED", "NOT_ESTABLISHED", "This is wrong."] {
+        let reviews = serde_json::json!([
+            make(11, "SOURCE_REVIEW_READY"),
+            make(12, "REVIEW_READY"),
+            make(13, body),
+            make(14, ""),
+        ]);
+        let out = check_reviews(&reviews, &head)?;
+        expect_outcome(&out, false, body)?;
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(log.contains(&head) && !log.contains("::notice::"), "{log}");
+        assert!(
+            log.contains("member's review at 2026-11-13T10:34:13Z (review ID 13)"),
+            "{log}"
+        );
+        assert!(
+            log.contains("attesting review at 2026-11-13T10:34:12Z (review ID 12)"),
+            "{log}"
+        );
+        assert!(
+            !log.contains("review ID 11") && !log.contains("review ID 14"),
+            "{log}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_14568_does_not_log_an_unusable_review_id() -> Result<(), String> {
+    let head = "c".repeat(40);
+    let mut marker = review(
+        "member",
+        "COMMENTED",
+        &head,
+        "2026-11-13T10:34:10Z",
+        "REVIEW_READY",
+    );
+    marker["id"] = serde_json::json!("7\n::error::wrong review");
+    // A single positive needs no comparison. Its ID is purely diagnostic.
+    let out = check_reviews(&serde_json::json!([marker]), &head)?;
+    expect_outcome(&out, true, "marker with unavailable ID")?;
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        format!(
+            "::notice::source review attestation for {head} from COMMENTED review ID unavailable"
+        )
+    );
+    // When ordering needs that ID, keep the refusal and omit the raw field.
+    let other = review(
+        "member",
+        "COMMENTED",
+        &head,
+        "2026-11-13T10:34:10Z",
+        "REPAIR_REQUIRED",
+    );
+    let out = check_reviews(&serde_json::json!([marker, other]), &head)?;
+    expect_outcome(&out, false, "cannot order competing reviews")?;
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        log.contains("review ID") && !log.contains("wrong review"),
+        "{log}"
+    );
+    Ok(())
+}
+
+#[test]
+fn issue_14568_refusal_details_do_not_expose_an_invalid_id() -> Result<(), String> {
+    let head = "d".repeat(40);
+    let mut message = review(
+        "member",
+        "COMMENTED",
+        &head,
+        "2026-11-13T10:34:10Z",
+        "This is wrong.",
+    );
+    message["id"] = serde_json::json!("bad-id\n::notice::wrong review");
+    let mut deleted = message.clone();
+    deleted["user"] = serde_json::Value::Null;
+    deleted["state"] = serde_json::json!("CHANGES_REQUESTED");
+    let mut marker = message.clone();
+    marker["body"] = serde_json::json!("REVIEW_READY");
+    marker["id"] = serde_json::json!(42);
+    for (rows, reason) in [
+        (serde_json::json!([message]), "member's review at"),
+        (
+            serde_json::json!([deleted]),
+            "is a native CHANGES_REQUESTED",
+        ),
+        // The native veto decides before the diagnostic orders the comments.
+        (
+            serde_json::json!([deleted, marker, message]),
+            "cannot order reviews",
+        ),
+    ] {
+        let out = check_reviews(&rows, &head)?;
+        expect_outcome(&out, false, reason)?;
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            log.contains(reason) && log.contains("review ID unavailable"),
+            "{log}"
+        );
+        assert!(
+            !log.contains("bad-id") && !log.contains("wrong review"),
+            "{log}"
+        );
     }
     Ok(())
 }

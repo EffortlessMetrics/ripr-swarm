@@ -9,6 +9,9 @@
 
 use super::call_text_contains_named_call;
 use super::related_tests::strip_comments_and_strings;
+use crate::analysis::extract::{
+    complete_macro_arguments, group_end, mask_comments_and_strings, rust_identity_spans,
+};
 use crate::analysis::facts::{OracleFact, TestSummary};
 
 /// Whether `oracle` (a snapshot) observes the result of `owner_name`.
@@ -20,6 +23,32 @@ pub(super) fn snapshot_observes_owner_result(
     if owner_name.is_empty() {
         return false;
     }
+    if let Some((path, _)) = mask_comments_and_strings(&oracle.text).split_once('!') {
+        let path = path.split_whitespace().collect::<String>();
+        if matches!(
+            path.rsplit("::").next(),
+            Some("assert_json_snapshot" | "assert_compact_json_snapshot")
+        ) {
+            let Some(args) = complete_macro_arguments(&oracle.text, &format!("{path}!")) else {
+                return false;
+            };
+            let Some(operand) = json_snapshot_operand(&args) else {
+                return false;
+            };
+            // String literals keep their quotes, so a `"label"` element
+            // reads as a literal instead of vanishing.
+            let masked = mask_keeping_string_quotes(operand);
+            return whole_json_value(&masked, owner_name, &|name| {
+                name_is_direct_owner_result(
+                    name,
+                    owner_name,
+                    oracle,
+                    test,
+                    BindingReach::WholeOwnerCall,
+                )
+            });
+        }
+    }
     let snapshot = squash_whitespace(&strip_oracle_text(&oracle.text));
     if call_text_contains_named_call(&snapshot, owner_name) {
         return true;
@@ -30,8 +59,279 @@ pub(super) fn snapshot_observes_owner_result(
         !binds_by_pattern(&snapshot, name)
             && !borrows_mutably(&snapshot, name)
             && !assigns_name(&snapshot, name)
-            && name_is_direct_owner_result(name, owner_name, oracle, test)
+            && name_is_direct_owner_result(
+                name,
+                owner_name,
+                oracle,
+                test,
+                BindingReach::DirectOwnerCall,
+            )
     })
+}
+
+// Insta 1.49 rewrites an inline expectation into the name slot. The
+// following optional debug expression describes the value without comparing it.
+fn json_snapshot_operand(args: &[String]) -> Option<&str> {
+    let inline = |arg: &str| mask_comments_and_strings(arg).trim_start().starts_with('@');
+    let args = match args {
+        [rest @ .., last] if only_comments(last) => rest,
+        _ => args,
+    };
+    match args {
+        [value] => Some(value),
+        [value, expected] if inline(expected) => Some(value),
+        [value, debug, expected] if inline(expected) && !json_redaction_map(debug) => Some(value),
+        [_, value] => Some(value),
+        [_, value, debug] if !inline(debug) && !json_redaction_map(debug) => Some(value),
+        _ => None,
+    }
+}
+
+// A comment after a trailing comma is not an argument. A string or character
+// literal also masks to blanks, but it is one.
+fn only_comments(arg: &str) -> bool {
+    mask_comments_and_strings(arg).trim().is_empty()
+        && rust_identity_spans(arg).literal_ranges.is_empty()
+}
+
+// Serialized snapshots accept a map of selector => replacement entries,
+// optionally prefixed with `match ..`. A block expression is also a valid
+// debug description, so a brace by itself does not identify a redaction.
+fn json_redaction_map(arg: &str) -> bool {
+    let (masked, quotes) = crate::analysis::extract::mask_with_string_delimiter_quotes(arg);
+    let Some((prefix, block)) = masked.split_once('{') else {
+        return false;
+    };
+    let prefix = prefix.trim();
+    if !prefix.is_empty()
+        && prefix
+            .strip_prefix("match")
+            .is_none_or(|rest| rest.trim() != "..")
+    {
+        return false;
+    }
+    let Some(body) = block.trim_end().strip_suffix('}') else {
+        return false;
+    };
+    if quotes == 0 && body.trim().is_empty() {
+        return true;
+    }
+    let mut depth = 0usize;
+    for (at, ch) in body.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 && body[at..].starts_with("=>") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+// References and grouping preserve JSON serialization of the underlying value.
+fn json_value_expression(mut text: &str) -> &str {
+    loop {
+        text = text.trim();
+        if let Some(value) = text.strip_prefix('&') {
+            text = value;
+        } else if text.starts_with('(') && group_end(text, 0) == Some(text.len() - 1) {
+            text = &text[1..text.len() - 1];
+        } else {
+            return text;
+        }
+    }
+}
+
+/// Whether the JSON operand `masked` serializes the owner's whole result
+/// (#8121 review): the owner call or a name bound to it, after any `?`,
+/// `.unwrap()`, `.clone()` or `.await` ending, or a `vec![..]`, array or
+/// tuple whose elements are such values or literals, with at least one
+/// owner value. A projection such as `% 2` or `.len()` stays unread.
+fn whole_json_value(masked: &str, owner: &str, bound: &dyn Fn(&str) -> bool) -> bool {
+    let value = whole_operand(masked);
+    if whole_owner_call(value, owner) || (plain_identifier(value) && bound(value)) {
+        return true;
+    }
+    let Some(elements) = collection_elements(value) else {
+        return false;
+    };
+    let mut owner_seen = false;
+    for element in &elements {
+        if whole_json_value(element, owner, bound) {
+            owner_seen = true;
+        } else if !plain_literal(element) {
+            return false;
+        }
+    }
+    owner_seen
+}
+
+/// `text` without grouping, value endings and field reads. A field read of the
+/// result (`record.items`) keeps the credit it had before the projection rule:
+/// which field changed is decided on the field's own seam.
+fn whole_operand(text: &str) -> &str {
+    let mut text = whole_value(text, CloneEnding::Read);
+    while let Some((base, field)) = text.rsplit_once('.') {
+        let field = field.trim();
+        let index = !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit());
+        if base.trim().is_empty() || !(index || plain_identifier(field)) {
+            break;
+        }
+        text = whole_value(base, CloneEnding::Read);
+    }
+    text
+}
+
+/// Whether a trailing `.clone()` is read as the whole value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloneEnding {
+    Read,
+    /// `.clone()` on a type without `Clone` copies what it derefs to, so a
+    /// local bound to it may hold only part of the result (#20672 review).
+    Refuse,
+}
+
+/// `text` without grouping and value endings, in any nesting:
+/// `(own(2).unwrap()).clone()` reads as `own(2)`.
+fn whole_value(mut text: &str, clone: CloneEnding) -> &str {
+    loop {
+        let next = strip_value_endings(json_value_expression(text), clone);
+        if next.len() == text.len() {
+            return next;
+        }
+        text = next;
+    }
+}
+
+/// `text` masked, with each terminated string's delimiter quotes restored.
+fn mask_keeping_string_quotes(text: &str) -> String {
+    let mut masked = mask_comments_and_strings(text).into_bytes();
+    for (open, close, _) in crate::analysis::extract::string_literal_spans(text) {
+        for at in [open, close] {
+            if let Some(byte) = masked.get_mut(at) {
+                *byte = b'"';
+            }
+        }
+    }
+    String::from_utf8(masked).unwrap_or_default()
+}
+
+/// The elements of a `vec![..]`, an array literal, or a tuple whose
+/// grouping parentheses [`json_value_expression`] already removed. The comma
+/// left at the end of `(value,)` tells a one-element tuple from a group.
+fn collection_elements(value: &str) -> Option<Vec<String>> {
+    let inner = if let Some(rest) = value.strip_prefix("vec!") {
+        let rest = rest.trim_start();
+        (rest.starts_with(['[', '(', '{']) && group_end(rest, 0) == Some(rest.len() - 1))
+            .then(|| &rest[1..rest.len() - 1])?
+    } else if value.starts_with('[') && group_end(value, 0) == Some(value.len() - 1) {
+        &value[1..value.len() - 1]
+    } else {
+        value
+    };
+    let elements: Vec<String> = super::split_top_level_commas(inner)
+        .into_iter()
+        .map(|element| element.trim().to_string())
+        .filter(|element| !element.is_empty())
+        .collect();
+    let listed = !std::ptr::eq(inner, value);
+    (listed || elements.len() > 1 || value.ends_with(',')).then_some(elements)
+}
+
+/// A numeric, boolean or string literal element (contents masked, quotes kept).
+fn plain_literal(text: &str) -> bool {
+    let text = text.trim();
+    matches!(text, "true" | "false")
+        || (text.len() >= 2 && text.starts_with('"') && text.ends_with('"'))
+        || (text.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.'))
+}
+
+/// `text` without trailing `?`, `.unwrap()`, `.expect(..)`, `.await` or, when
+/// `clone` reads it, `.clone()` endings, which pass the owner's whole value on
+/// (#8121 review).
+fn strip_value_endings(mut text: &str, clone: CloneEnding) -> &str {
+    loop {
+        let trimmed = text.trim_end();
+        let next = trimmed
+            .strip_suffix('?')
+            .or_else(|| strip_method_ending(trimmed, "unwrap"))
+            .or_else(|| strip_expect_ending(trimmed))
+            .or_else(|| {
+                (clone == CloneEnding::Read)
+                    .then(|| strip_method_ending(trimmed, "clone"))
+                    .flatten()
+            })
+            .or_else(|| {
+                trimmed
+                    .strip_suffix("await")
+                    .and_then(|rest| rest.trim_end().strip_suffix('.'))
+            });
+        match next {
+            Some(rest) => text = rest,
+            None => return trimmed,
+        }
+    }
+}
+
+/// `text` without a trailing `.expect(<message>)`: one argument, which
+/// `.unwrap()`'s reading treats like the empty call (#20672 review).
+fn strip_expect_ending(text: &str) -> Option<&str> {
+    let open = text.rfind("expect")? + "expect".len();
+    let after = text[open..].trim_start();
+    let paren = text.len() - after.len();
+    if !after.starts_with('(') || group_end(text, paren) != Some(text.len() - 1) {
+        return None;
+    }
+    // The text may have its strings blanked or stripped, so the message can
+    // read as blanks or nothing; only a second argument refuses.
+    let message = &text[paren + 1..text.len() - 1];
+    if super::split_top_level_commas(message).len() > 1 {
+        return None;
+    }
+    text[..open - "expect".len()].trim_end().strip_suffix('.')
+}
+
+fn strip_method_ending<'a>(text: &'a str, method: &str) -> Option<&'a str> {
+    let rest = text
+        .strip_suffix(')')?
+        .trim_end()
+        .strip_suffix('(')?
+        .trim_end();
+    rest.strip_suffix(method)?.trim_end().strip_suffix('.')
+}
+
+fn plain_identifier(text: &str) -> bool {
+    text.as_bytes()
+        .first()
+        .is_some_and(|&b| is_identifier_start(b))
+        && text.bytes().all(is_identifier_byte)
+}
+
+fn whole_owner_call(text: &str, owner: &str) -> bool {
+    let text = json_value_expression(text.trim_end_matches(';'));
+    let Some((callee, _)) = text.split_once('(') else {
+        return false;
+    };
+    let callee_path = callee.trim().trim_start_matches("::");
+    let path = match callee_path.find("::<") {
+        Some(at)
+            if crate::analysis::extract::turbofish_len(&callee_path[at..])
+                == callee_path.len() - at =>
+        {
+            &callee_path[..at]
+        }
+        _ => callee_path,
+    };
+    let segments = path
+        .split("::")
+        .flat_map(|part| part.split('.'))
+        .map(str::trim);
+    segments.clone().all(plain_identifier)
+        && segments.last() == Some(owner)
+        && group_end(text, callee.len()) == Some(text.len() - 1)
 }
 
 fn strip_oracle_text(text: &str) -> String {
@@ -82,9 +382,13 @@ fn is_identifier_byte(byte: u8) -> bool {
 /// How strictly a `let` initializer must name the owner call.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BindingReach {
-    /// The initializer is the owner call itself, with an optional `?` or
-    /// `.unwrap()`; a `mut` binding withdraws the credit.
+    /// The initializer is the owner call itself, with an optional `?`,
+    /// `.unwrap()` or `.expect(..)`; a `mut` binding withdraws the credit.
     DirectOwnerCall,
+    /// A local serialized as a whole JSON operand: the owner call, with
+    /// optional `?`, `.unwrap()`, `.expect(..)` or `.await` endings and no
+    /// other projection. `.clone()` is refused: it can copy a deref target.
+    WholeOwnerCall,
     /// An unqualified owner call with no projection or receiver.
     BareOwnerCall,
     /// The initializer contains an owner call anywhere and the binding may be
@@ -95,6 +399,10 @@ pub(crate) enum BindingReach {
 impl BindingReach {
     pub(crate) fn matches_initializer(self, initializer: &str, owner: &str) -> bool {
         match self {
+            Self::WholeOwnerCall => whole_owner_call(
+                whole_value(initializer.trim_end_matches(';'), CloneEnding::Refuse),
+                owner,
+            ),
             Self::OwnerCallInInitializer => text_calls(initializer, owner),
             Self::DirectOwnerCall | Self::BareOwnerCall => {
                 initializer_is_owner_call(initializer, owner, self)
@@ -112,6 +420,7 @@ fn name_is_direct_owner_result(
     owner_name: &str,
     oracle: &OracleFact,
     test: &TestSummary,
+    reach: BindingReach,
 ) -> bool {
     let oracle_line = oracle.line;
     // The assertion's own line is read up to the assertion macro, so a
@@ -134,13 +443,7 @@ fn name_is_direct_owner_result(
             }
         })
         .collect();
-    walk_bindings(
-        &before.join("\n"),
-        name,
-        owner_name,
-        BindingReach::DirectOwnerCall,
-        true,
-    )
+    walk_bindings(&before.join("\n"), name, owner_name, reach, true)
 }
 
 /// Whether the live binding of `name` at the end of `code` is bound to the
@@ -748,7 +1051,9 @@ fn statement_binding_verdict(
             .split_once(':')
             .map_or(pattern, |(pattern, _)| pattern.trim());
         let plain = match reach {
-            BindingReach::DirectOwnerCall | BindingReach::BareOwnerCall => bound == name,
+            BindingReach::DirectOwnerCall
+            | BindingReach::WholeOwnerCall
+            | BindingReach::BareOwnerCall => bound == name,
             BindingReach::OwnerCallInInitializer => {
                 bound == name
                     || bound
@@ -1042,7 +1347,8 @@ fn initializer_is_owner_call(initializer: &str, owner_name: &str, reach: Binding
                         let rest = args[at + 1..].trim();
                         return rest.is_empty()
                             || (reach == BindingReach::DirectOwnerCall
-                                && matches!(rest, "?" | ".unwrap()"));
+                                && (matches!(rest, "?" | ".unwrap()")
+                                    || strip_expect_ending(rest) == Some("")));
                     }
                 }
                 _ => {}
