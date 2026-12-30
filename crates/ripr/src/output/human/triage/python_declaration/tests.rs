@@ -43,6 +43,7 @@ const DECLARATIONS: [(&str, &str); 16] = [
 ];
 
 /// Lines that carry behavior on the `def` line itself (#22106).
+#[cfg(feature = "lang-python")]
 const DEF_BEARING_CODE: [(&str, &str); 8] = [
     ("function", "def load(key, lim=3):"),
     ("function", "def load(key, lim=4):"),
@@ -124,6 +125,7 @@ fn another_language_is_not_read_as_python() {
 }
 
 #[test]
+#[cfg(feature = "lang-python")]
 fn def_line_with_default_or_one_line_body_is_not_a_declaration() {
     for (owner_kind, expression) in DEF_BEARING_CODE {
         let def_line = python(1, owner_kind, expression);
