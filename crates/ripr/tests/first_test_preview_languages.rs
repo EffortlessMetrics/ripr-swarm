@@ -171,7 +171,7 @@ fn a_project_that_may_hold_tests_keeps_the_ordinary_wording() -> Result<(), Stri
         let report = Repo::create(PYTHON, std::slice::from_ref(extra), "app/fee.py")?.report()?;
         holds(
             &report,
-            &["check the existing tests"],
+            &["check whether an existing test already runs `fee`; if none does"],
             &["found no Python tests"],
         )
         .map_err(|error| format!("{}: {error}", extra.0))?;
