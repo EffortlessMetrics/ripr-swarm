@@ -7,7 +7,7 @@ use super::part_read::order;
 use super::std_values::as_ordering;
 use super::{BTreeMap, Operand, Reading, Scope, Version};
 use ra_ap_syntax::{
-    ast,
+    AstNode, ast,
     ast::{HasArgList, HasGenericArgs},
 };
 use std::cmp::Ordering;
@@ -57,6 +57,47 @@ pub(super) fn rewrite(
         }
         _ => false,
     })
+}
+
+/// Run `std::mem::swap(&mut a, &mut b)`. The outer `None` when `call` is not
+/// that, `Some(false)` when its places are not read.
+pub(super) fn exchange(
+    call: &ast::CallExpr,
+    names: &mut BTreeMap<String, Operand>,
+) -> Option<bool> {
+    let ast::Expr::PathExpr(callee) = call.expr()? else {
+        return None;
+    };
+    let path = callee.syntax().text().to_string();
+    if !matches!(
+        path.as_str(),
+        "std::mem::swap" | "core::mem::swap" | "mem::swap"
+    ) {
+        return None;
+    }
+    let mut places = call.arg_list()?.args().map(|argument| match argument {
+        ast::Expr::RefExpr(lent) if lent.mut_token().is_some() => lent.expr(),
+        // `a` and `b` that are `&mut` themselves.
+        ast::Expr::PathExpr(_) => Some(argument),
+        _ => None,
+    });
+    let (Some(Some(left)), Some(Some(right)), None) = (places.next(), places.next(), places.next())
+    else {
+        return Some(false);
+    };
+    let (Some(first), Some(second)) = (
+        held_at(&left, names).cloned(),
+        held_at(&right, names).cloned(),
+    ) else {
+        return Some(false);
+    };
+    for (place, value) in [(left, second), (right, first)] {
+        match place_in(&place, names) {
+            Some(held) => *held = value,
+            None => return Some(false),
+        }
+    }
+    Some(true)
 }
 
 fn rewritten(

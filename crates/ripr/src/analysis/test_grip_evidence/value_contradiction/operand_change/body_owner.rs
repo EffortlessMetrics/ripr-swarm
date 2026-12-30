@@ -1159,6 +1159,7 @@ fn write(
             };
             read
         }
+        ast::Expr::CallExpr(call) => return super::reordering::exchange(call, names),
         _ => return None,
     };
     Some(place_in(&place, names).map(|held| *held = value).is_some())
@@ -1241,6 +1242,7 @@ pub(super) fn standard_value(
                 // A constant or a unit variant: one value wherever it is
                 // spelled the same way.
                 let settled = limit(&text)
+                    .or_else(|| Float::limit(&text).map(Operand::Float))
                     .or_else(|| super::durations::constant(&text))
                     .or_else(|| {
                         super::std_values::ordering(&text).map(|name| Operand::Path(name.into()))

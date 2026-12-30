@@ -7776,6 +7776,10 @@ The run on both versions computes these too:
 - **Texts from `format!`.** A sign, `#`, another radix, `{:?}` of numbers, texts,
   options, results and lists, and arguments and widths given by name or number.
   `{:?}` of a text of one letter is not read, because a `char` has other quotes.
+- **The rest of #22140.** A list of characters as the pattern of a text method,
+  `f64::INFINITY` and the other limits and constants of a decimal, `mem::swap` of two
+  places, `binary_search` in a sorted list without equal hits, and the order of two
+  options, tuples or lists. `f64::NAN` equals nothing and is not read.
 
 `collect()` gives a list, a `String`, or a `Result` or an `Option` of a list, as the
 type argument or the declared type says. A set, a map or a queue holds other values

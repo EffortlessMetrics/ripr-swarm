@@ -545,6 +545,127 @@ impl std::str::FromStr for Count {
         "assert_eq!(Pair { a: 2, b: 0 }.F(2), Pair { a: 4, b: 4 });",
         "assert_eq!(Pair { a: 2, b: 0 }.F(3), Pair { a: 5, b: 5 });",
     ),
+    // #22140, #22102, #22669.
+    (
+        "",
+        "pub fn F(text: &str) -> Vec<&str> {
+    text.split(«'-'|['-', '_']»).collect()
+}",
+        "assert_eq!(F(\"a-b\"), [\"a\", \"b\"]);",
+        "assert_eq!(F(\"a_b\"), [\"a\", \"b\"]);",
+    ),
+    (
+        "",
+        "pub fn F(text: &str) -> &str {
+    text.trim_end_matches(«'.'|['.', '!']»)
+}",
+        "assert_eq!(F(\"hi.\"), \"hi\");",
+        "assert_eq!(F(\"hi!\"), \"hi\");",
+    ),
+    (
+        "",
+        "pub fn F(a: i32, b: i32) -> u32 {
+    a.abs_diff(«0|b»)
+}",
+        "assert_eq!(F(5, 0), 5);",
+        "assert_eq!(F(5, 2), 3);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[f64]) -> f64 {
+    all.iter().copied().fold(«0.0|f64::NEG_INFINITY», f64::max)
+}",
+        "assert_eq!(F(&[2.0, 1.0]), 2.0);",
+        "assert_eq!(F(&[-2.0, -1.0]), -1.0);",
+    ),
+    (
+        "",
+        "pub fn F(mut a: i32, mut b: i32) -> i32 {
+    std::mem::swap(&mut a, &mut b);
+    (a - b) «*|+» 2
+}",
+        "assert_eq!(F(0, 2), 4);",
+        "assert_eq!(F(0, 1), 3);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[i32], wanted: i32) -> usize {
+    let at = all.binary_search(&wanted).unwrap_or_else(|at| at + 1);
+    at «*|+» 2
+}",
+        "assert_eq!(F(&[1, 2, 5], 5), 4);",
+        "assert_eq!(F(&[1, 2, 5], 4), 5);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[Option<i32>]) -> i32 {
+    let most = all.iter().copied().max().flatten().unwrap_or(0);
+    most «*|+» 2
+}",
+        "assert_eq!(F(&[None, Some(2)]), 4);",
+        "assert_eq!(F(&[None, Some(3)]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[(i32, i32)]) -> i32 {
+    let most = all.iter().copied().max().unwrap_or((0, 0)).1;
+    most «*|+» 2
+}",
+        "assert_eq!(F(&[(1, 2), (1, 1)]), 4);",
+        "assert_eq!(F(&[(1, 3), (1, 1)]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(a: f64) -> f64 {
+    a «*|+» std::f64::consts::PI
+}",
+        "assert_eq!(F(0.0).max(4.0), 4.0);",
+        "assert_eq!(F(0.0), std::f64::consts::PI);",
+    ),
+    (
+        "",
+        "pub fn F(a: i32, b: i32) -> i32 {
+    let _ = b;
+    «return a - b;|return a;»
+}",
+        "assert_eq!(F(4, 0), 4);",
+        "assert_eq!(F(4, 1), 4);",
+    ),
+    (
+        "",
+        "pub fn F(a: i32, b: i32) -> i32 {
+    let _ = b;
+    «return a;|return a - b;»
+}",
+        "assert_eq!(F(4, 0), 4);",
+        "assert_eq!(F(4, 1), 3);",
+    ),
+    (
+        "",
+        "pub fn F(a: i32, b: i32) -> i32 {
+    let _ = b;
+    «a - b|return a;»
+}",
+        "assert_eq!(F(4, 0), 4);",
+        "assert_eq!(F(4, 1), 4);",
+    ),
+    (
+        "",
+        "pub fn F(a: i32, b: i32) -> i32 {
+    let _ = b;
+    «return a - b;|a»
+}",
+        "assert_eq!(F(4, 0), 4);",
+        "assert_eq!(F(4, 1), 4);",
+    ),
+    (
+        "",
+        "pub fn F(n: i32) -> i32 {
+    if n «>|>=» 50 { 3 } else { -3 }
+}",
+        "let r = F(50); assert_eq!(r * r, 9);",
+        "let r = F(50); assert_eq!(r * 3, 9);",
+    ),
 ];
 
 /// `text` with one side of its `«old|new»`.

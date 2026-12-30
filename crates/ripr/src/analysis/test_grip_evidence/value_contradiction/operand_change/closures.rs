@@ -3,6 +3,7 @@
 //! `map(ToString::to_string)`.
 
 use super::body_owner::{container_method, standard_constructor};
+use super::float::Width;
 use super::patterns::Bound;
 use super::std_values::{as_ordering, method};
 use super::{BTreeMap, Operand, Reading, Scope, Version, integer, is_attributed, method_value};
@@ -86,7 +87,11 @@ impl Applied {
                     return Some(Operand::Maybe(Some(Box::new(held.clone()))));
                 }
                 let (receiver, rest) = given.split_first()?;
-                let name = path.rsplit_once("::")?.1;
+                let (scope, name) = path.rsplit_once("::")?;
+                // `fold(0.0, f64::max)` starts from an `f64`.
+                if let (Operand::Float(value), Some(width)) = (receiver, Width::named(scope)) {
+                    return value.held(width)?.method(name, rest);
+                }
                 container_method(name, receiver, rest)
                     .or_else(|| method_value(name, receiver.clone(), rest))
                     .or_else(|| method(name, receiver, rest))
@@ -339,7 +344,11 @@ fn over_a_list(
 }
 
 /// The methods of a text that ask about each of its letters.
-fn over_a_text(name: &str, text: &str, holds: &dyn Fn(char) -> Option<bool>) -> Option<Operand> {
+pub(super) fn over_a_text(
+    name: &str,
+    text: &str,
+    holds: &dyn Fn(char) -> Option<bool>,
+) -> Option<Operand> {
     let kept = text.chars().map(holds).collect::<Option<Vec<bool>>>()?;
     let mut parts = vec![String::new()];
     for (letter, is_cut) in text.chars().zip(&kept) {

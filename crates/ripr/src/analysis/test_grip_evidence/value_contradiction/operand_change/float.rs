@@ -66,6 +66,27 @@ impl Float {
 
     /// Whether two results are the same value of one type. Rough ones are when
     /// no more than rounding may part them.
+    /// `f64::INFINITY`. `NAN` is not here: it equals nothing.
+    pub(super) fn limit(path: &str) -> Option<Self> {
+        let (ty, name) = path.rsplit_once("::")?;
+        let ty = ty.trim_start_matches("std::").trim_start_matches("core::");
+        let (value, suffix) = match (ty, name) {
+            (_, "INFINITY") => (f64::INFINITY, ty),
+            (_, "NEG_INFINITY") => (f64::NEG_INFINITY, ty),
+            ("f64", "MAX") => (f64::MAX, ty),
+            ("f64", "MIN") => (f64::MIN, ty),
+            ("f64", "EPSILON") => (f64::EPSILON, ty),
+            ("f32", "MAX") => (f64::from(f32::MAX), ty),
+            ("f32", "MIN") => (f64::from(f32::MIN), ty),
+            ("f32", "EPSILON") => (f64::from(f32::EPSILON), ty),
+            ("f64::consts", "PI") => (std::f64::consts::PI, "f64"),
+            ("f64::consts", "TAU") => (std::f64::consts::TAU, "f64"),
+            ("f64::consts", "E") => (std::f64::consts::E, "f64"),
+            _ => return None,
+        };
+        Self::literal(value, Some(suffix))
+    }
+
     pub(super) fn same(self, other: Self) -> bool {
         if self.rough || other.rough {
             let (left, right) = (self.value(), other.value());

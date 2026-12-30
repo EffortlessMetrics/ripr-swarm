@@ -304,6 +304,17 @@ fn of_integer(name: &str, value: i128, ty: &'static str, arguments: &[Operand]) 
 }
 
 fn of_text(name: &str, held: &str, arguments: &[Operand]) -> Option<Operand> {
+    // `text.split(['-', '_'])`: only characters may be listed there.
+    if let [Operand::List(letters)] = arguments {
+        let letters = letters
+            .iter()
+            .map(|one| match one {
+                Operand::Text(one) => letter(one),
+                _ => None,
+            })
+            .collect::<Option<Vec<char>>>()?;
+        return super::closures::over_a_text(name, held, &|one| Some(letters.contains(&one)));
+    }
     let texts = |parts: Vec<&str>| Operand::Vector(parts.into_iter().map(text).collect());
     let pair = |parts: Option<(&str, &str)>| {
         Operand::Maybe(
@@ -464,6 +475,24 @@ fn of_list(
     };
     match (name, arguments) {
         ("join", [Operand::Text(between)]) => return joined(held, between),
+        ("binary_search", [wanted]) => {
+            let orders = held
+                .iter()
+                .map(|value| order(value, wanted))
+                .collect::<Option<Vec<_>>>()?;
+            // Std leaves open what a list out of order gives, and which one of
+            // several equal values it finds.
+            if !orders.is_sorted() || orders.iter().filter(|order| order.is_eq()).count() > 1 {
+                return None;
+            }
+            let before = orders.iter().take_while(|order| order.is_lt()).count();
+            let at = Box::new(integer(i128::try_from(before).ok()?, Some("usize"))?);
+            return Some(Operand::Outcome(if orders.contains(&Ordering::Equal) {
+                Ok(at)
+            } else {
+                Err(at)
+            }));
+        }
         ("concat", []) => {
             if held.is_empty() {
                 return None;
