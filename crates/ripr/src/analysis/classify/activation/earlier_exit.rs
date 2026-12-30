@@ -23,11 +23,18 @@
 //! leave first.
 //!
 //! Any other condition is decided only by the shared evaluator
-//! ([`crate::analysis::test_stub::condition_value`]) over parameters that
-//! are declared `bool` or a primitive integer, bound once, never `mut`, and
-//! fed a plain decimal or bool literal that fits the declared type. A `?`, a
-//! method call, a receiver field, a computed argument or any other shape is
-//! not read, and the row keeps today's reading.
+//! ([`crate::analysis::test_stub::condition_value_with_text_methods`]) over
+//! parameters that are declared `bool`, a primitive integer or `&str`, bound
+//! once, never `mut`, and fed a plain decimal or bool literal that fits the
+//! declared type, or a string literal with no escape. On a `&str` parameter
+//! the evaluator also decides `starts_with`, `ends_with` and `contains` with
+//! a plain char or string literal, and `is_empty()` (#20277). A `?`, any
+//! other method call, a receiver field, a computed argument or any other
+//! shape is not read, and the row keeps today's reading.
+//!
+//! #20277: the same reading tells whether an assertion's owner call leaves
+//! before any code on a changed return line runs
+//! ([`call_leaves_before_line`]), so its pin cannot confirm that line.
 //!
 //! #19487: an owner whose body names itself (as a call, a path or a token
 //! inside a macro) can call itself again with other arguments, so leaving the
@@ -38,7 +45,11 @@
 //! literals, locals and parameters, operators over integer and bool literals
 //! and parameters, `&&`/`||`, references, casts, tuples, arrays, ranges,
 //! plain blocks and control flow, and path calls to same-file functions whose
-//! own bodies stay in that subset and never reach the owner. Anything else (a
+//! own bodies stay in that subset and never reach the owner. #20277 adds two
+//! members: a `starts_with`, `ends_with`, `contains` or `is_empty` call on a
+//! `&str` parameter with only char or string literal arguments, and an `Ok`,
+//! `Err`, `Some` or same-file tuple-variant constructor whose value a `return`
+//! moves out at once. Anything else (a
 //! mention of the owner, a method call, a macro, a field access, an index, a
 //! `?`, a struct literal, any other path or operator) keeps the row when the
 //! call can reach it. A local is a name a pattern binds that no item or
@@ -51,8 +62,12 @@
 //! leaves the subset keeps the row. Recorded limits, both keeping the row: a
 //! site in a guard that short-circuit skips still counts, and a call back
 //! that a helper never takes for these inputs still counts. An owner whose
-//! body never names itself reads as before, even when it re-enters only
-//! through another function.
+//! body never names itself reads as before for boundary rows, even when it
+//! re-enters only through another function. The tail reading (#20277) reads
+//! such an owner as re-entrant when another function in its file names it,
+//! since a call to that helper may run the changed line (`if n < 0 { return
+//! h(); }` with `fn h() { few(10) }`); a call back through another file is
+//! a recorded limit there.
 
 mod build_flag;
 
@@ -60,7 +75,7 @@ use self::build_flag::{Build, Truth};
 use super::ParameterValue;
 use crate::analysis::facts::{FunctionSummary, member_crates::MemberCrates};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
-use ra_ap_syntax::ast::{self, HasAttrs, HasLoopBody, HasName};
+use ra_ap_syntax::ast::{self, HasAttrs, HasGenericArgs, HasLoopBody, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange, TextSize};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -108,6 +123,44 @@ fn decimal(text: &str) -> Option<i128> {
     Some(if negative { -value } else { value })
 }
 
+/// Whether `value` is a plain decimal that fits the integer type `ty`, a
+/// `true`/`false` for a `bool`, or for a `&str` a string literal with no
+/// escape, raw delimiter or control character.
+fn cell_fits(ty: &str, value: &str) -> bool {
+    if is_str_reference(ty) {
+        return value.len() >= 2
+            && value.starts_with('"')
+            && value.ends_with('"')
+            && !value[1..value.len() - 1].contains(['"', '\\'])
+            && !value.chars().any(char::is_control);
+    }
+    match integer_range(ty) {
+        Some((low, high)) => decimal(value).is_some_and(|value| low <= value && value <= high),
+        None => matches!(value, "true" | "false"),
+    }
+}
+
+/// #20277: `&str` or `&'a str`, so a `starts_with` call on it is `str`'s.
+fn is_str_reference(ty: &str) -> bool {
+    let compact: String = ty.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let Some(rest) = compact.strip_prefix('&') else {
+        return false;
+    };
+    let rest = match rest.strip_prefix('\'') {
+        Some(lifetime) => {
+            let end = lifetime
+                .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .unwrap_or(lifetime.len());
+            if end == 0 {
+                return false;
+            }
+            &lifetime[end..]
+        }
+        None => rest,
+    };
+    rest == "str"
+}
+
 /// The owner's control flow around one changed line, read once per probe.
 pub(super) struct EarlierExit<'a> {
     file: SourceFile,
@@ -123,13 +176,30 @@ pub(super) struct EarlierExit<'a> {
     /// Every place in the body that could re-enter a re-entrant owner, read
     /// only once a row could be withdrawn. Empty for any other owner.
     reentry: OnceCell<Vec<SyntaxNode>>,
+    /// Whether a same-file function that names the owner makes it re-entrant
+    /// even when its own body does not (the tail reading, #20277 review).
+    helpers_reenter: bool,
     /// `(parameter, declared type)` for each parameter a row may decide a
     /// condition with.
     typed: Vec<(String, String)>,
-    /// Every comparison that starts on the changed line.
+    /// Every comparison that starts on the changed line, or with
+    /// [`Targets::Line`] every node that starts there.
     comparisons: Vec<SyntaxNode>,
     /// What the manifests say about the owner's package.
     crates: &'a MemberCrates,
+    /// The parameter each argument position binds, `None` for a pattern.
+    /// Empty for a method, whose receiver shifts the positions.
+    positional: Vec<Option<String>>,
+}
+
+/// What on the changed line a row must leave before.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Targets {
+    /// The comparisons that start on the line.
+    Comparisons,
+    /// #20277: every node that starts on the line, so a row is withdrawn
+    /// only when it leaves before all of the line's code runs.
+    Line,
 }
 
 /// One test call, as far as a condition in the owner can read it.
@@ -159,6 +229,16 @@ impl<'a> EarlierExit<'a> {
         owner: &FunctionSummary,
         file_source: Option<&'a str>,
         line: usize,
+        crates: &'a MemberCrates,
+    ) -> Option<Self> {
+        Self::read_targets(owner, file_source, line, Targets::Comparisons, crates)
+    }
+
+    fn read_targets(
+        owner: &FunctionSummary,
+        file_source: Option<&'a str>,
+        line: usize,
+        targets: Targets,
         crates: &'a MemberCrates,
     ) -> Option<Self> {
         let offset = line.checked_sub(owner.start_line)?;
@@ -191,18 +271,39 @@ impl<'a> EarlierExit<'a> {
         }
         let body = function.body()?;
         let name = function.name()?.text().to_string();
-        let comparisons: Vec<SyntaxNode> = body
-            .syntax()
-            .descendants()
-            .filter_map(ast::BinExpr::cast)
-            .filter(|bin| matches!(bin.op_kind(), Some(ast::BinaryOp::CmpOp(_))))
-            .map(|bin| bin.syntax().clone())
-            .filter(|node| line_range.contains(node.text_range().start()))
-            .collect();
+        let comparisons: Vec<SyntaxNode> = match targets {
+            Targets::Comparisons => body
+                .syntax()
+                .descendants()
+                .filter_map(ast::BinExpr::cast)
+                .filter(|bin| matches!(bin.op_kind(), Some(ast::BinaryOp::CmpOp(_))))
+                .map(|bin| bin.syntax().clone())
+                .filter(|node| line_range.contains(node.text_range().start()))
+                .collect(),
+            Targets::Line => body
+                .syntax()
+                .descendants()
+                .filter(|node| line_range.contains(node.text_range().start()))
+                .collect(),
+        };
         if comparisons.is_empty() {
             return None;
         }
         let typed = readable_parameters(&function, &body)?;
+        let param_list = function.param_list()?;
+        let positional = if param_list.self_param().is_some() {
+            Vec::new()
+        } else {
+            param_list
+                .params()
+                .map(|param| match param.pat() {
+                    Some(ast::Pat::IdentPat(ident)) => {
+                        ident.name().map(|name| name.text().to_string())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
         Some(Self {
             file,
             body,
@@ -211,8 +312,10 @@ impl<'a> EarlierExit<'a> {
             file_source,
             whole_file: OnceCell::new(),
             reentry: OnceCell::new(),
+            helpers_reenter: matches!(targets, Targets::Line),
             typed,
             comparisons,
+            positional,
             crates,
         })
     }
@@ -230,13 +333,44 @@ impl<'a> EarlierExit<'a> {
     }
 
     fn leaves(&self, row: &[ParameterValue], surely: bool) -> bool {
-        let call = Call {
-            inputs: self.inputs(row),
-            build: Build {
-                test: row
+        let test = row
+            .iter()
+            .find_map(|cell| cell.file.as_deref())
+            .and_then(|file| owner_built_for_test(&self.owner_file, file));
+        self.leaves_with(self.inputs(row), test, surely)
+    }
+
+    /// [`Self::takes`] for a call written with these argument texts in
+    /// `test_file`, read by position. A method, or a call with another
+    /// argument count, is not read.
+    fn takes_arguments(&self, arguments: &[String], test_file: &Path) -> bool {
+        if self.positional.is_empty() || self.positional.len() != arguments.len() {
+            return false;
+        }
+        let inputs: Vec<(String, String)> = self
+            .typed
+            .iter()
+            .filter_map(|(name, ty)| {
+                let at = self
+                    .positional
                     .iter()
-                    .find_map(|cell| cell.file.as_deref())
-                    .and_then(|file| owner_built_for_test(&self.owner_file, file)),
+                    .position(|bound| bound.as_deref() == Some(name.as_str()))?;
+                let value = arguments.get(at)?.trim();
+                cell_fits(ty, value).then(|| (name.clone(), value.to_string()))
+            })
+            .collect();
+        self.leaves_with(
+            inputs,
+            owner_built_for_test(&self.owner_file, test_file),
+            false,
+        )
+    }
+
+    fn leaves_with(&self, inputs: Vec<(String, String)>, test: Option<bool>, surely: bool) -> bool {
+        let call = Call {
+            inputs,
+            build: Build {
+                test,
                 owner_file: &self.owner_file,
                 crates: self.crates,
             },
@@ -251,21 +385,30 @@ impl<'a> EarlierExit<'a> {
                 .all(|site| self.leaves_before(site, &call))
     }
 
-    /// The places a self-naming owner could call itself again from; empty
-    /// for an owner whose body never names itself, which reads as before.
+    /// The places a re-entrant owner could call itself again from; empty
+    /// for an owner that is not re-entrant, which reads as before.
     fn reentry_sites(&self) -> &[SyntaxNode] {
         self.reentry.get_or_init(|| {
             let mentions = mentions(&self.name, &self.body);
-            if mentions.is_empty() {
+            let file = self
+                .file_source
+                .and_then(parse_clean_source_file_memoized)
+                .map(|parsed| parsed.tree());
+            // For the tail reading, an owner that never names itself can
+            // still be called again through a same-file helper that names it
+            // (`if n < 0 { return h(); }` with `fn h() { few(10) }`), so it is
+            // re-entrant too. The boundary-row reading keeps #19487's choice.
+            if mentions.is_empty()
+                && !(self.helpers_reenter
+                    && file
+                        .as_ref()
+                        .is_some_and(|file| named_by_another_function(&self.name, file)))
+            {
                 return Vec::new();
             }
             // Without the whole file nothing else in it can be read, so the
             // whole body stands as one site and no row is withdrawn.
-            let Some(file) = self
-                .file_source
-                .and_then(parse_clean_source_file_memoized)
-                .map(|parsed| parsed.tree())
-            else {
+            let Some(file) = file else {
                 return vec![self.body.syntax().clone()];
             };
             let Some(function) = self.body.syntax().parent().and_then(ast::Fn::cast) else {
@@ -292,13 +435,7 @@ impl<'a> EarlierExit<'a> {
                     return None;
                 };
                 let value = cell.value.trim();
-                let fits = match integer_range(ty) {
-                    Some((low, high)) => {
-                        decimal(value).is_some_and(|value| low <= value && value <= high)
-                    }
-                    None => matches!(value, "true" | "false"),
-                };
-                fits.then(|| (name.clone(), value.to_string()))
+                cell_fits(ty, value).then(|| (name.clone(), value.to_string()))
             })
             .collect()
     }
@@ -535,6 +672,14 @@ impl<'a> EarlierExit<'a> {
             .filter_map(|element| element.into_token())
         {
             match token.kind() {
+                // #20277: the name of a `str` method the evaluator decides
+                // only on a `&str` parameter it reads.
+                SyntaxKind::IDENT
+                    if crate::analysis::test_stub::TEXT_METHODS.contains(&token.text())
+                        && token
+                            .parent()
+                            .and_then(|name| name.parent())
+                            .is_some_and(|call| call.kind() == SyntaxKind::METHOD_CALL_EXPR) => {}
                 SyntaxKind::IDENT => {
                     let (name, _) = inputs.iter().find(|(name, _)| name == token.text())?;
                     let (_, ty) = self.typed.iter().find(|(typed, _)| typed == name)?;
@@ -558,7 +703,7 @@ impl<'a> EarlierExit<'a> {
         if !literals_fit {
             return None;
         }
-        crate::analysis::test_stub::condition_value(&self.file, condition, inputs)
+        crate::analysis::test_stub::condition_value_with_text_methods(&self.file, condition, inputs)
     }
 }
 
@@ -672,6 +817,9 @@ struct FileCalls {
     /// The names of those that are not functions: a call to one builds a
     /// value (whose `Drop` may run) instead of calling a function.
     types: BTreeSet<String>,
+    /// #20277: `(enum, variant)` for each tuple variant an enum in this file
+    /// declares, so `Enum::Variant(..)` builds that variant.
+    variants: BTreeSet<(String, String)>,
 }
 
 /// What evaluating one expression node can run.
@@ -692,6 +840,10 @@ struct Scope {
     /// Parameters declared `bool` or a primitive integer and bound nowhere
     /// else in the function: an operator over them runs no user code.
     primitives: BTreeSet<String>,
+    /// #20277: parameters declared `&str` (no item or `use` stands for
+    /// `str`) and bound nowhere else: a [`crate::analysis::test_stub::TEXT_METHODS`]
+    /// call on one with literal arguments runs only `str`'s own code.
+    strs: BTreeSet<String>,
     /// Every name a parameter or a pattern in the body binds, unless an
     /// item in the file or a `use` could also stand for it: `let G = G;`
     /// may name a unit struct, a const or a variant, not a fresh local.
@@ -701,6 +853,7 @@ struct Scope {
 impl Scope {
     fn read(function: &ast::Fn, calls: &FileCalls) -> Self {
         let mut primitives = BTreeSet::new();
+        let mut strs = BTreeSet::new();
         let mut bound = BTreeSet::new();
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for ident in function
@@ -729,9 +882,21 @@ impl Scope {
                 && counts.get(&name) == Some(&1)
             {
                 primitives.insert(name);
+            } else if let Some(name) = ident.name().map(|name| name.text().to_string())
+                && let ast::Type::RefType(reference) = &ty
+                && reference
+                    .ty()
+                    .is_some_and(|inner| calls.std_name(&inner, "str"))
+                && counts.get(&name) == Some(&1)
+            {
+                strs.insert(name);
             }
         }
-        Self { primitives, bound }
+        Self {
+            primitives,
+            strs,
+            bound,
+        }
     }
 }
 
@@ -767,6 +932,35 @@ fn inert_parameters(function: &ast::Fn, calls: &FileCalls) -> bool {
             .all(|param| param.ty().is_some_and(|ty| inert(&ty)))
 }
 
+/// #20277: `s.starts_with('-')` and the other
+/// [`crate::analysis::test_stub::TEXT_METHODS`] on a `&str` parameter, with
+/// no turbofish and only char or string literal arguments.
+fn str_method_on_parameter(call: &ast::MethodCallExpr, scope: &Scope) -> bool {
+    use ast::HasArgList;
+    let named = call.name_ref().is_some_and(|name| {
+        crate::analysis::test_stub::TEXT_METHODS.contains(&name.text().to_string().as_str())
+    });
+    let receiver = match call.receiver() {
+        Some(ast::Expr::PathExpr(path)) => path
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| scope.strs.contains(name.text().to_string().as_str())),
+        _ => false,
+    };
+    let literal_arguments = call.arg_list().is_some_and(|list| {
+        list.args().all(|argument| match argument {
+            ast::Expr::Literal(literal) => matches!(
+                literal.kind(),
+                ast::LiteralKind::Char(_) | ast::LiteralKind::String(_)
+            ),
+            _ => false,
+        })
+    });
+    named && receiver && literal_arguments && call.generic_arg_list().is_none()
+}
+
 impl FileCalls {
     /// Whether `ty` spells `bool` or a primitive integer and nothing in the
     /// file declares or imports a type of that name.
@@ -787,8 +981,20 @@ impl FileCalls {
         let mut glob = false;
         let mut items = BTreeSet::new();
         let mut types = BTreeSet::new();
+        let mut variants = BTreeSet::new();
         let mut functions: Vec<(String, ast::Fn, ast::BlockExpr)> = Vec::new();
         for node in file.syntax().descendants() {
+            if let Some(item) = ast::Enum::cast(node.clone())
+                && let (Some(name), Some(list)) = (item.name(), item.variant_list())
+            {
+                for variant in list.variants() {
+                    if let (Some(variant_name), Some(ast::FieldList::TupleFieldList(_))) =
+                        (variant.name(), variant.field_list())
+                    {
+                        variants.insert((name.text().to_string(), variant_name.text().to_string()));
+                    }
+                }
+            }
             if let Some(name) = item_name(&node) {
                 if node.kind() != SyntaxKind::FN {
                     types.insert(name.clone());
@@ -860,6 +1066,7 @@ impl FileCalls {
             glob,
             items,
             types,
+            variants,
         };
         let mut calls = file_calls.calls.clone();
         for (name, function, body) in &functions {
@@ -933,8 +1140,64 @@ impl FileCalls {
                     Purity::Open
                 }
             }
+            ast::Expr::CallExpr(call) if self.returned_constructor(call, scope) => Purity::Pure,
             ast::Expr::CallExpr(call) => self.callee(call, scope),
+            ast::Expr::MethodCallExpr(call) if str_method_on_parameter(call, scope) => Purity::Pure,
             _ => Purity::Open,
+        }
+    }
+
+    /// #20277: `Ok(..)`, `Err(..)`, `Some(..)` or a same-file enum's tuple
+    /// variant `Enum::Variant(..)`, where no item, `use`, glob or binding can
+    /// stand for the name, whose value the owner returns at once (it is the
+    /// operand of a `return`, possibly inside other such constructors).
+    /// Building it runs no code, and a value moved out is not dropped here.
+    fn returned_constructor(&self, call: &ast::CallExpr, scope: &Scope) -> bool {
+        let Some(ast::Expr::PathExpr(path)) = call.expr() else {
+            return false;
+        };
+        let Some(path) = path.path() else {
+            return false;
+        };
+        let Some(name) = path
+            .segment()
+            .filter(|segment| segment.generic_arg_list().is_none())
+            .and_then(|segment| segment.name_ref())
+            .map(|name| name.text().to_string())
+        else {
+            return false;
+        };
+        let constructor = match path.qualifier() {
+            None => {
+                matches!(name.as_str(), "Ok" | "Err" | "Some")
+                    && !self.glob
+                    && !self.imported.contains(&name)
+                    && !self.items.contains(&name)
+                    && !scope.bound.contains(&name)
+            }
+            Some(qualifier) => {
+                qualifier.qualifier().is_none()
+                    && qualifier
+                        .segment()
+                        .filter(|segment| segment.generic_arg_list().is_none())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|ty| {
+                            let ty = ty.text().to_string();
+                            !self.imported.contains(&ty)
+                                && self.variants.contains(&(ty, name.clone()))
+                        })
+            }
+        };
+        if !constructor {
+            return false;
+        }
+        match call.syntax().parent() {
+            Some(parent) if parent.kind() == SyntaxKind::RETURN_EXPR => true,
+            Some(parent) if parent.kind() == SyntaxKind::ARG_LIST => parent
+                .parent()
+                .and_then(ast::CallExpr::cast)
+                .is_some_and(|outer| self.returned_constructor(&outer, scope)),
+            _ => false,
         }
     }
 
@@ -1069,6 +1332,65 @@ fn primitive(expr: &ast::Expr, primitives: &BTreeSet<String>) -> bool {
     }
 }
 
+/// Whether a function in `file` other than one named `name` spells `name` in
+/// its body other than as a binding it declares (`let fee = ..`), so that
+/// calling it may call the owner again.
+fn named_by_another_function(name: &str, file: &SourceFile) -> bool {
+    let in_a_function = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| function.name().is_none_or(|own| own.text() != name))
+        // A test function calls the owner; the owner never calls it back.
+        .filter(|function| !is_test_code(function))
+        .filter_map(|function| function.body())
+        .any(|body| {
+            mentions(name, &body)
+                .iter()
+                .any(|node| node.kind() != SyntaxKind::NAME)
+        });
+    // A `macro_rules!` body is not a function, but a guard that expands it
+    // (`return h!();`) runs whatever the owner's name means there.
+    in_a_function
+        || file
+            .syntax()
+            .descendants()
+            .filter_map(ast::MacroRules::cast)
+            .filter_map(|rules| rules.token_tree())
+            .any(|tree| {
+                tree.syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .any(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
+            })
+}
+
+/// A `#[test]`-style function (`#[test]`, `#[tokio::test]`, `#[rstest]`), or
+/// any function inside a module the cfg owner reads as test-only: code the
+/// owner cannot call.
+fn is_test_code(function: &ast::Fn) -> bool {
+    let test_attribute = |attr: ast::Attr| {
+        attr.path().is_some_and(|path| {
+            let text = path.syntax().text().to_string();
+            let leaf = text.rsplit("::").next().unwrap_or(&text);
+            leaf == "test" || leaf == "rstest"
+        })
+    };
+    // The shared cfg owner decides the test gate (`#[cfg(test)]`, and any
+    // `cfg` that requires `test`), not a spelling compared here.
+    let cfg_test = |attr: ast::Attr| {
+        crate::analysis::facts::cfg_predicates::attribute_requires_test(
+            &attr.syntax().text().to_string(),
+        )
+    };
+    function.attrs().any(test_attribute)
+        || function
+            .syntax()
+            .ancestors()
+            .filter_map(ast::Module::cast)
+            .any(|module| module.attrs().any(cfg_test))
+}
+
 /// Every token in `body` that spells the owner's name, as the node holding
 /// it: a call, a path, a value or a token inside a macro.
 fn mentions(name: &str, body: &ast::BlockExpr) -> Vec<SyntaxNode> {
@@ -1146,7 +1468,7 @@ fn readable_parameters(function: &ast::Fn, body: &ast::BlockExpr) -> Option<Vec<
             continue;
         };
         let ty = ty.trim().to_string();
-        if (ty != "bool" && integer_range(&ty).is_none())
+        if (ty != "bool" && integer_range(&ty).is_none() && !is_str_reference(&ty))
             || bound_in_body(&name)
             || named_in_macro(&name)
         {
@@ -1173,6 +1495,23 @@ pub(super) fn reaching_rows(
         Some(exits) => rows.into_iter().filter(|row| !exits.takes(row)).collect(),
         None => rows,
     }
+}
+
+/// #20277: whether a call of `owner` written with these argument texts is
+/// shown to leave the owner before any code on `line` runs, by the same
+/// reading as [`reaching_rows`]: an earlier `if` whose condition the literal
+/// arguments decide and whose taken branch always returns, a branch of an
+/// enclosing `if` the arguments decide the other way, or a `match` arm they
+/// do not select. `false` whenever anything is not read.
+pub(super) fn call_leaves_before_line(
+    owner: &FunctionSummary,
+    file_source: Option<&str>,
+    line: usize,
+    (arguments, test_file): (&[String], &Path),
+    crates: &MemberCrates,
+) -> bool {
+    EarlierExit::read_targets(owner, file_source, line, Targets::Line, crates)
+        .is_some_and(|exits| exits.takes_arguments(arguments, test_file))
 }
 
 /// The unresolved-boundary reason when a related call passes the boundary

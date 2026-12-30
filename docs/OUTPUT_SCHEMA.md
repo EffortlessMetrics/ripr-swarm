@@ -1650,7 +1650,7 @@ state (`top_gap`, `no_actionable_gap`, `preview_limited`, `static_limited`, or
 count, and pointers to `--format human-full` and `--format json`.
 When every finding is on removed code, the block also prints a
 `Removed code` list of up to three rows (file with `(old line N)` from
-`base_line`, or `(current line N)` when the finding has none, removed code,
+`base_line`, ``(old line N of `old/path`)`` in a renamed file, or `(current line N)` when the finding has none, removed code,
 probe kind and what the class says about the old line), then an
 `N more: rerun with --format human-full` row for the rest.
 Each listed hidden finding includes its probe kind and bounded explanatory
@@ -3419,12 +3419,23 @@ The evidence-first fields are additive in schema `0.2`:
   and stays the current-file position, because editor, SARIF and `--at`
   consumers need a line that exists in the candidate. `probe.file` is the
   candidate path; in a renamed file `base_line` counts lines in the base
-  revision at its old path, which the report does not carry. Example:
+  revision at its old path, which `base_file` (next) carries. Example:
   `"base_line": 15, "source_currentness": "base_deleted"`.
+- `base_file` is an additive optional per-finding string (#18014) that does
+  **not** bump `schema_version`. It is the old path of a renamed file, emitted
+  directly after `base_line` and only beside it, and only when the diff states
+  the rename (`rename from`/`rename to` lines that agree with the section
+  header). It is relative to the analysis root, spelled as the diff spells it
+  with no leading `./`, with the same escapes as `probe.file`. It is absent
+  for a file that kept its path, and for a
+  diff that carries different `---` and `+++` paths without stating a rename,
+  where `base_line` still counts in the old file but the path is not guessed.
+  Example: `"base_line": 15, "base_file": "src/old_name.rs"`.
   The detail surfaces print the same value: the `source:` line of
   `--format human-full`, LSP hover and the agent format's `stop=` reason end
-  with `(old line N)`, and the MCP gap document carries `base_line` beside
-  its `location` ([MCP brief](interop/mcp.md)).
+  with `(old line N)`, or ``(old line N of `old/path`)`` when the finding
+  carries `base_file`, and the MCP gap document carries `base_line` and
+  `base_file` beside its `location` ([MCP brief](interop/mcp.md)).
   For Rust diff findings the disposition is resolved from the diff evidence
   that seeded the probe. A Perl fact-packet finding is `candidate_current`
   only when its source is on disk under the root after resolving symlinks
@@ -5146,6 +5157,7 @@ fixtures/ts_static_limit and fixtures/typescript_mocked_module_limit).
 - `python_transitive_reach_unresolved` -- (RIPR-SPEC-0201, additive) A Python test constructs or calls into the owner's class, and a bounded same-class `self.` / `cls.` path may reach the changed method, but the preview adapter does not fully trace that path. Classification stays `no_static_path`; this is a named limitation, not a related-test or coverage claim. The same kind is attached, with classification `static_unknown`, to a changed top-level function whose chain of bare-name callers goes further than the caller walk follows (twelve calls deep, 64 callers) when no test relates to the function or to a followed caller (#18927).
   It is also attached, with `static_unknown`, to a changed method with no related test that another method of its module calls through an attribute of a typed receiver, since ripr does not follow a method's callers; the evidence names that method (#19633).
   It is also attached, with classification `no_static_path`, to a nested function its enclosing function never calls itself (a closure it returns or passes on as a callback) when a test reaches an enclosing function; the evidence names that function (#17437).
+  It is also attached, with `static_unknown`, when every related test reaches the changed function only through its callers (`helper_owner_call`); the evidence names up to three callers (#21313).
 
 - `rust_assertion_context_unresolved` -- (RIPR-SPEC-0240, additive) Every related `assert_eq!` ripr refused was refused for a limit of its own reading (an unparsed or unplaced file, an unidentified test, a feature `cfg`, a binding that only may rebind the macro). The `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
 - `rust_log_capture_unresolved` -- (#7133, additive) A changed `log::` record is checked by a related test that installs a capturing logger before calling the owner and asserts exactly on the captured store, against a string literal that carries the record's static template text. `tracing::` events and count or status assertions (`lines.len()`) keep their gap. ripr does not resolve the logger or the format template, so the `weakly_exposed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
@@ -6090,7 +6102,9 @@ version stays `1.1`) directly after `source_currentness`: the old-file line of
 a finding on removed code, with the value and the presence rule of the check
 finding's `base_line` (see `ripr check --json` above). It is absent for a
 `candidate_current` finding and whenever the producer did not name exactly
-one removed line. `probe.line` is unchanged and stays the current-file
+one removed line. `base_file` (#18014, additive, optional) follows it with the
+old path of a file the diff states as renamed, equal to the check finding's
+`base_file`. `probe.line` is unchanged and stays the current-file
 position. The agent gap packet is built from the gap decision ledger, which never
 projects a `base_deleted` or `moved_or_renamed` finding into an agent packet:
 the findings path forms no record for one
@@ -12237,7 +12251,15 @@ Field contract:
   Markdown scope line say so, and the run receipt stays `complete` with a
   `review_guidance_budget_partial` limitation and a non-claim. Baseline diff
   reads a nonzero `budget_stopped_seams` like `unevaluated_seams`. This makes the report useful on large repos without representing the
-  scoped review as full-repo evidence. `run_receipt.reusable_cache_identity` is a string only when the
+  scoped review as full-repo evidence. `run_receipt.analyzer_version` (additive,
+  optional on schema `0.1`, #21666) records the producing build identity (the
+  same stamp as `gate-decision.subject.analyzer_version`). Absent on documents
+  written before #21666; `ripr gate evaluate` warns and does not trust
+  build-sensitive `analysis_scope` statements such as
+  `cap_omitted_seams_may_include_changed_lines: false` when it is missing or
+  differs from the evaluating binary. Consumers such as `ripr first-action`
+  treat a terminal receipt without `analyzer_version` as incomplete and answer
+  `stale`; regenerate the guidance with the current ripr build. `run_receipt.reusable_cache_identity` is a string only when the
   tracked files the run read are the `head_sha` commit; otherwise it is `null`
   and the receipt carries a `worktree_differs_from_head` (uncommitted tracked
   edit, or a checkout of another commit) or `worktree_head_unverified`
@@ -18467,7 +18489,8 @@ Field contract:
   `agent-verify-boundary-fixture`, `agent-receipt-boundary-fixture`,
   `repo-exposure-latency`, `lsp-cockpit`, `github-workflow-defaults`,
   `vsix-packaging-path`, `extension-version-match`, `init-pin-version`,
-  `init-generator-self-pin`, or `known-limits-docs`.
+  `init-generator-self-pin`, `known-limits-docs`, or `dependency-receipt`
+  (every file named by the dependency receipt still has its recorded digest).
 - `checks[].status` - `pass`, `warn`, `fail`, or `not_run`.
 - `checks[].required` - `true` for checks that must pass in the normal local
   readiness run. Release-only package and publish dry-run checks can be
@@ -19993,9 +20016,15 @@ Field contract:
   attempt terminally") naming the allowed paths. The same warning appears in
   the before phase's TTY narration, so a piped agent and a human both learn
   the cage before violating it terminally.
-- `packets[].suggested_test_command` — an advisory Cargo test-name filter for
-  the recommended test. It is emitted only for `write_targeted_test` packets
-  and is not expected to select a test until the agent writes the named test.
+- `packets[].suggested_test_command` — an advisory Cargo test command for the
+  recommended test. In root-bound packets (`agent packet` and `agent repair
+  --phase before`) it is `cargo test --manifest-path <package>/Cargo.toml
+  <filter>` (plus `-p <package>` when the root package is outside
+  `default-members`) when an owning package manifest can be read, or bare
+  `cargo test <filter>` when it cannot. Portable packets keep the rootless
+  `cargo test <filter>` form. It is emitted only for `write_targeted_test`
+  packets and is not expected to select a test until the agent writes the
+  named test.
 - `packets[].suggested_test_command_status` — the explicit value
   `runnable_after_the_suggested_test_exists`; this prevents consumers from
   presenting the proposed filter as an already-executed proof command.

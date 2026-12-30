@@ -552,7 +552,7 @@ impl<'a> Reader<'a> {
             return true;
         }
         let names: BTreeSet<&str> = text
-            .split(|char: char| !(char.is_alphanumeric() || char == '_'))
+            .split(|char: char| !(crate::analysis::is_name_letter(char) || char == '_'))
             .collect();
         if !self.stars.is_empty()
             && names
