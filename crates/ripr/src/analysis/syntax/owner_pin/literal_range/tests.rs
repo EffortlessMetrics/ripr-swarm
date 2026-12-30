@@ -118,3 +118,28 @@ fn loop_inputs_list_the_values_and_what_varies_with_them() {
     assert!(inputs("for x in 0..0 { f(x); }").is_none());
     assert!(inputs("for x in [1, 2] { f(x); }").is_none());
 }
+
+/// What a loop varies is read once, however many assertions ask, and each
+/// loop, line and test text gets its own answer.
+#[test]
+fn the_names_a_loop_varies_are_read_once_per_loop() {
+    let rows: String = (0..30)
+        .map(|index| format!("let v{index} = g(x); assert_eq!(v{index}, 1);\n"))
+        .collect();
+    let body =
+        format!("fn t() {{\nfor x in 0..2 {{\n{rows}}}\nfor y in 0..3 {{\nh(y);\n}}\nh(1);\n}}");
+    super::INPUT_READS.with(|count| count.set(0));
+    for line in 2..32 {
+        let read = literal_range_inputs_at(&body, line);
+        assert!(
+            read.is_some_and(|read| read.varies("x") && read.varies("v29") && !read.varies("y")),
+            "{line}"
+        );
+    }
+    assert_eq!(super::INPUT_READS.with(std::cell::Cell::get), 1);
+    let second = literal_range_inputs_at(&body, 34);
+    assert!(second.is_some_and(|read| read.varies("y") && !read.varies("x")));
+    assert!(literal_range_inputs_at(&body, 36).is_none());
+    let other = literal_range_inputs_at("fn t() {\nfor z in 0..2 {\nh(z);\n}\n}", 2);
+    assert!(other.is_some_and(|read| read.varies("z") && !read.varies("x")));
+}
