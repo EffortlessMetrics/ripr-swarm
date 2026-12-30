@@ -320,7 +320,7 @@ fn field_cards_cover_response_object_and_fallback_assertion_shapes() {
             "order.total == 42",
             "pytest tests/test_order.py::test_total_smoke",
         ),
-        "Assert the object field directly: `assert order.total == 42`."
+        "Assert the field on the test's own object, e.g. `assert <object>.total == 42`; `order` is its name in the changed code."
     );
     assert_eq!(
         suggested_assertion(
