@@ -264,7 +264,7 @@ pub(crate) use syntax::fn_signature::{
     syntax_node_texts_near_line,
 };
 pub(crate) use syntax::governed_cfg_test_modules;
-pub(crate) use syntax::parse_clean_source_file;
+pub(crate) use syntax::{parse_clean_source_file, share_parses};
 #[cfg(test)]
 pub(crate) use test_grip_evidence::EVIDENCE_SEAMS_EVALUATED;
 

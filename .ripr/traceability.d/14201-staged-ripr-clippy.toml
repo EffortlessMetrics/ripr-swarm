@@ -3,6 +3,9 @@
 id = "RIPR-SPEC-0280"
 tests = [
   "xtask/src/staged_clippy_tests.rs::staging_is_offered_only_for_the_target_shape_it_covers",
+  "xtask/src/staged_clippy_tests.rs::suite_members_are_omitted_only_with_matching_manifest_evidence",
+  "xtask/src/precommit_v2.rs::tests::staged_clippy_selects_suite_roots_and_falls_back_for_a_bench",
+  "xtask/src/precommit_v2.rs::tests::staged_test_names_cannot_hide_skipped_checks",
   "xtask/src/staged_clippy_tests.rs::groups_are_disjoint_cover_every_area_and_balance_by_size",
   "xtask/src/staged_clippy_tests.rs::each_pass_skips_exactly_the_other_groups_and_keeps_usage_lints_on",
   "xtask/src/staged_clippy_tests.rs::a_usage_finding_counts_only_when_every_compiling_pass_reports_it",
@@ -30,4 +33,5 @@ code = [
 ]
 outputs = [
   "docs/agent-context/validation.md",
+  "docs/MERGE_FLOW.md",
 ]

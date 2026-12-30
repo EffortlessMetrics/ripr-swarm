@@ -28,6 +28,7 @@
 //! the verdict to the other rules.
 
 use super::assertion_selection::PythonAssertionFocus;
+use super::boundary::discarded_call::{joined_statement, makes_assertion};
 use super::boundary::{
     PythonOwnerCallValues, literal_value, static_operand, strong_owner_call_values,
     unrebound_constants,
@@ -802,10 +803,19 @@ fn call_observation(
     row: &PythonOwnerCallValues,
     no_store: bool,
 ) -> CallObservation {
-    let Some(candidate) = candidate_for_row(related_candidates, row.line) else {
+    let Some(candidate) = candidate_for_row(related_candidates, row) else {
         return CallObservation::Unclear;
     };
     let strong = strong_admitted_assertions(candidate.test, focus);
+    if let Some(statement) = joined_statement(candidate.test, row.line, row.start) {
+        return joined_call_observation(
+            owner,
+            candidate.test,
+            &strong,
+            (row.line, statement),
+            no_store,
+        );
+    }
     if strong.iter().any(|assertion| assertion.line == row.line) {
         return CallObservation::Observed;
     }
@@ -813,14 +823,47 @@ fn call_observation(
         .unwrap_or(CallObservation::Unclear)
 }
 
+/// The same for a call whose `statement` shares its line with others: each is
+/// read as if it had a line of its own (#21506).
+fn joined_call_observation(
+    owner: &PythonOwner,
+    test: &PythonTest,
+    strong: &[&PythonAssertion],
+    (line, statement): (usize, &str),
+    no_store: bool,
+) -> CallObservation {
+    if strong
+        .iter()
+        .any(|assertion| assertion.line == line && makes_assertion(statement, assertion))
+    {
+        return CallObservation::Observed;
+    }
+    let Ok(Mod::Module(module)) = parse(statement, Mode::Module, "<python-joined-call>") else {
+        return CallObservation::Unclear;
+    };
+    if owner_call_count_on_line(statement, owner, test) > 1 {
+        return CallObservation::Unclear;
+    }
+    match module.body.as_slice() {
+        [Stmt::Expr(expr)] if no_store && is_owner_call_expr(&expr.value, owner, test) => {
+            CallObservation::Discarded
+        }
+        // An assertion on the same line stands after the binding it reads.
+        [Stmt::Assign(assign)] => bound_owner_result(assign, owner, test, strong, line - 1),
+        [Stmt::AnnAssign(assign)] => annotated_owner_result(assign, owner, test, strong, line - 1),
+        _ => CallObservation::Unclear,
+    }
+}
+
 fn candidate_for_row<'a>(
     related_candidates: &'a [PythonRelatedCandidate<'a>],
-    line: usize,
+    row: &PythonOwnerCallValues,
 ) -> Option<&'a PythonRelatedCandidate<'a>> {
+    // Tests of two files can stand on the same lines.
     related_candidates.iter().find(|candidate| {
         let start = candidate.test.line;
         let end = start + candidate.test.body_text.lines().count().saturating_sub(1);
-        line >= start && line <= end
+        candidate.test.file == row.file && (start..=end).contains(&row.line)
     })
 }
 
@@ -874,12 +917,7 @@ fn classify_body_call(
             }
         }
         Stmt::Assign(assign) => bound_owner_result(assign, owner, test, strong, row.line),
-        Stmt::AnnAssign(assign) => match (assign.target.as_ref(), assign.value.as_deref()) {
-            (Expr::Name(name), Some(value)) if is_owner_call_expr(value, owner, test) => {
-                later_strong_assertion_reads(strong, row.line, name.id.as_str())
-            }
-            _ => CallObservation::Unclear,
-        },
+        Stmt::AnnAssign(assign) => annotated_owner_result(assign, owner, test, strong, row.line),
         _ => CallObservation::Unclear,
     })
 }
@@ -925,6 +963,21 @@ fn bound_owner_result(
         return CallObservation::Unclear;
     }
     later_strong_assertion_reads(strong, row_line, name.id.as_str())
+}
+
+fn annotated_owner_result(
+    assign: &ast::StmtAnnAssign,
+    owner: &PythonOwner,
+    test: &PythonTest,
+    strong: &[&PythonAssertion],
+    row_line: usize,
+) -> CallObservation {
+    match (assign.target.as_ref(), assign.value.as_deref()) {
+        (Expr::Name(name), Some(value)) if is_owner_call_expr(value, owner, test) => {
+            later_strong_assertion_reads(strong, row_line, name.id.as_str())
+        }
+        _ => CallObservation::Unclear,
+    }
 }
 
 fn later_strong_assertion_reads(

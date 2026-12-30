@@ -596,6 +596,13 @@ impl RelatedTestCandidateIndex {
         self
     }
 
+    /// Record what the diff edits for the followed owner names (#21350).
+    pub(in crate::analysis) fn with_edited_files(mut self, edited: super::EditedFiles) -> Self {
+        self.owner_pin_syntax =
+            std::mem::take(&mut self.owner_pin_syntax).with_edited_files(edited);
+        self
+    }
+
     /// The run-scoped per-(test, owner) value facts shared by every probe
     /// classified against this index.
     pub(in crate::analysis) fn test_value_facts(&self) -> &super::TestValueFacts {
