@@ -587,34 +587,10 @@ fn guarded_arm_gap(
                 )
         })
     };
-    if let Some(expected) = &expected_raises {
-        raising_sites.extend(
-            rows.iter()
-                .filter(|row| {
-                    expected.contains(row)
-                        && raises_at_a_condition_row(
-                            row,
-                            &readable_guards,
-                            &exits,
-                            &readable_chains,
-                            owner,
-                            &constants,
-                            owner_source,
-                        )
-                })
-                .map(|row| (row.file.clone(), row.line)),
-        );
-        raising_sites.sort_unstable();
-        raising_sites.dedup();
-    }
     // Whether every excluded row is shown to leave; otherwise some row is
     // only not shown to get past a loop or `match` exit.
-    let mut every_exit_shown = rows
-        .iter()
-        .all(|row| excluded(row) || raises_before_changed(row));
-    let row_accounted =
-        |row: &CallRow| excluded(row) || unproven(row) || raises_before_changed(row);
-    if !every_exit_shown && !rows.iter().all(row_accounted) {
+    let mut every_exit_shown = rows.iter().all(excluded);
+    if !every_exit_shown && !rows.iter().all(|row| excluded(row) || unproven(row)) {
         // A call that raises before the changed line runs it no more than one
         // that leaves a guard untaken (`raising_calls.rs`, #21846). Such calls
         // are set aside when each call that remains is shown to leave.
