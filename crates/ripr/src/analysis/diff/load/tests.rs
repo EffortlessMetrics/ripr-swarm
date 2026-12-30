@@ -1,4 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
+mod head_commit_naming_tests;
 use super::*;
 use std::fs;
 use std::process::Command;
@@ -1750,17 +1751,30 @@ fn resolve_analyzed_revisions_prefers_the_loader_ids_over_fresh_probes() -> std:
         None,
         Some(fabricated_base),
         Some(fabricated_merge_base),
+        None,
     );
     assert_eq!(revisions.base_commit.as_deref(), Some(fabricated_base));
     assert_eq!(
         revisions.merge_base_commit.as_deref(),
         Some(fabricated_merge_base)
     );
-    // `HEAD` is never carried by the loader, so it always resolves fresh.
+    // Without a loaded head id, `HEAD` still resolves fresh.
     assert_eq!(revisions.head_commit.as_deref(), Some(real_head.as_str()));
 
+    let loaded_head = "1111111111111111111111111111111111111111";
+    let with_loaded_head = resolve_analyzed_revisions(
+        &dir,
+        "HEAD~1",
+        false,
+        None,
+        Some(fabricated_base),
+        None,
+        Some(loaded_head),
+    );
+    assert_eq!(with_loaded_head.head_commit.as_deref(), Some(loaded_head));
+
     // An empty loaded value is unusable and falls back to the probe.
-    let fallback = resolve_analyzed_revisions(&dir, "HEAD", true, None, Some(""), None);
+    let fallback = resolve_analyzed_revisions(&dir, "HEAD", true, None, Some(""), None, None);
     assert_eq!(fallback.base_commit.as_deref(), Some(real_head.as_str()));
     // And the naming contract survives the fallback path too: on linear
     // history the merge base equals the base tip, so the field stays

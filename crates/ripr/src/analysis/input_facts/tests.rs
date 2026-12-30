@@ -11,6 +11,7 @@ fn loaded(
         effective_base: base.map(str::to_string),
         resolved_base_commit: commit.map(str::to_string),
         merge_base_origin: merge_base.map(str::to_string),
+        resolved_head_commit: None,
     }
 }
 
