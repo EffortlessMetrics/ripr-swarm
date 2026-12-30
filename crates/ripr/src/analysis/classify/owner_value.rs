@@ -373,6 +373,9 @@ struct Parser<'a> {
     at: usize,
     parameters: &'a [String],
     selected_err: Option<(&'a str, &'a str)>,
+    /// `Result<_, E>` when `E` is not `&'static str`: the guard `Err(..)` payload
+    /// must stay in the integer [`Self::expr`] subset (#21933).
+    generic_result_err: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -883,6 +886,13 @@ impl<'a> Parser<'a> {
                     .then_some(Ret::SelectedErr(payload));
             }
             self.at = start;
+            if self.generic_result_err {
+                if !self.eat_sym("(") {
+                    return None;
+                }
+                self.expr()?;
+                return self.eat_sym(")").then_some(Ret::Err);
+            }
             self.skip_group()?;
             return Some(Ret::Err);
         }
@@ -1030,12 +1040,20 @@ impl ClosedOwner {
         }
         let return_text = masked.get(..open)?.trim().split("->").nth(1)?.trim();
         let returns = Self::int_subset_return_type(return_text);
+        let compact_return: String = return_text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let generic_result_err = selected_err.is_none()
+            && returns.is_none()
+            && compact_return.starts_with("Result<");
         let body = lex_range(&masked_full, Some(&source), item + open + 1..item + close)?;
         let mut parser = Parser {
             tokens: &body,
             at: 0,
             parameters: &parameters,
             selected_err,
+            generic_result_err,
         };
         let mut guards = Vec::new();
         let mut tail = None;
@@ -1147,6 +1165,7 @@ impl ClosedOwner {
             at: 0,
             parameters: &parameters,
             selected_err: None,
+            generic_result_err: false,
         };
         // #19534 residual: the exact rebuild `let`s may precede the guards;
         // only a parameter they rebuild may take a `ParamEq` guard.
@@ -1314,6 +1333,7 @@ impl ClosedOwner {
             at: 0,
             parameters: &parameters,
             selected_err: None,
+            generic_result_err: false,
         };
         let guards = Self::leading_guards(&mut parser, body.len(), Parser::int_guard)?;
         let fits = |ret: &Ret| match ret {
@@ -3160,6 +3180,7 @@ fn literal_outcome_str(expected: &str) -> Option<Outcome> {
             at: 0,
             parameters: &[],
             selected_err: None,
+            generic_result_err: false,
         };
         if !(parser.eat_sym(".") && parser.owning_method() && parser.at == rest.len()) {
             return None;
@@ -3196,6 +3217,7 @@ pub(super) fn is_str_reading_literal(text: &str) -> bool {
             at: 0,
             parameters: &[],
             selected_err: None,
+            generic_result_err: false,
         };
         parser.str_literal().is_some() && parser.at == tokens.len()
     })
