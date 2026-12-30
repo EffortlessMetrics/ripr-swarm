@@ -1063,14 +1063,15 @@ fn input_built_outside_the_body_is_unresolved_not_missed() -> Result<(), String>
 }
 
 /// #21528: a helper held in a `const` that only returns the owner call is
-/// read as that call, so its boundary input is seen.
+/// read as that call, so its boundary input is seen. An input beside the
+/// boundary stays unresolved: the file still names the helper.
 #[test]
 fn an_arrow_helper_that_returns_the_owner_call_shows_its_input() -> Result<(), String> {
     let imports = concat!(
         "import { applyDiscount } from '../src/pricing';\n",
         "const discounted = (n: number) => applyDiscount(n);\n",
     );
-    for (input, expected) in [("100", A::Witnessed), ("150", A::MissedBoundary)] {
+    for (input, expected) in [("100", A::Witnessed), ("150", A::Unresolved)] {
         let body = format!("  expect(discounted({input})).toBe(90);");
         let source = one_test("arrow helper", imports, &body);
         let evaluated = evaluate(&DISCOUNT, &source, true)?;
