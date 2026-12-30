@@ -50,6 +50,10 @@ const RUNNER_MODULES: &[&str] = &[
     "node:assert/strict",
 ];
 
+/// Property names whose redefinition only renames a function; `then`, `call`
+/// or `toString` would change how it is run or read.
+const DEBUG_NAME_KEYS: &[&str] = &["name", "displayName", ""];
+
 const CONSOLE_WRITERS: &[&str] = &["log", "info", "debug", "warn", "error"];
 
 /// `true` when `observed` reads a test local declared from a literal and
@@ -108,14 +112,22 @@ pub(super) fn change_cannot_reach_callback_record(
         return false;
     }
     let body = test.body_text.clone();
+    if ![".push(", ".unshift(", "++", "--", "="]
+        .iter()
+        .any(|write| body.contains(write))
+    {
+        return false;
+    }
     let test_type = source_type_for(&test.file);
     let root = root.to_string();
     let line = line_text.trim().to_string();
     let old_line = old_line.trim().to_string();
     let lines = (owner.start_line, owner.end_line);
+    let owner_path = workspace.join(&owner.file);
     parse_on_worker(&owner.file, &source, move |file, source, allocator| {
         test_only_records_callbacks(&body, test_type, &root, &owner_imports, allocator)
             && change_is_inert(
+                &owner_path,
                 source,
                 source_type_for(file),
                 lines,
@@ -506,11 +518,15 @@ fn words<'t>(text: &'t str, word: &'t str) -> impl Iterator<Item = usize> + 't {
 /// (`this['names']`) still names the field.
 struct OwnerFile {
     code: String,
+    /// The modules the file loads at runtime (`import`, `export .. from`).
+    loads: Vec<String>,
+    directory: std::path::PathBuf,
     params: Vec<String>,
     destructured: Vec<String>,
 }
 
 fn change_is_inert(
+    path: &Path,
     source: &str,
     source_type: SourceType,
     owner_lines: (usize, usize),
@@ -583,7 +599,27 @@ fn change_is_inert(
     {
         return false;
     }
+    let loads = parsed
+        .program
+        .body
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::ImportDeclaration(import) if !import.import_kind.is_type() => {
+                Some(import.source.value.to_string())
+            }
+            Statement::ExportNamedDeclaration(export) if !export.export_kind.is_type() => export
+                .source
+                .as_ref()
+                .map(|source| source.value.to_string()),
+            Statement::ExportAllDeclaration(export) if !export.export_kind.is_type() => {
+                Some(export.source.value.to_string())
+            }
+            _ => None,
+        })
+        .collect();
     let file = OwnerFile {
+        loads,
+        directory: path.parent().map(Path::to_path_buf).unwrap_or_default(),
         code,
         params: finder.params,
         destructured: finder.destructured,
@@ -722,7 +758,12 @@ impl OwnerFile {
             } else {
                 !before.ends_with('.')
             };
-            if receiver_ok && after.starts_with(".push(") {
+            if receiver_ok
+                && after
+                    .trim_start()
+                    .strip_prefix(".push")
+                    .is_some_and(|call| call.trim_start().starts_with('('))
+            {
                 return !field || before.ends_with("this.");
             }
             let mut rest = after.trim_start_matches(['!', '?']).trim_start();
@@ -765,8 +806,7 @@ impl OwnerFile {
             .params
             .iter()
             .any(|param| param == target.name.as_str())
-            || key == "prototype"
-            || !key.chars().all(word_char)
+            || !DEBUG_NAME_KEYS.contains(&key)
         {
             return false;
         }
@@ -801,8 +841,7 @@ impl OwnerFile {
             }
         });
         let code = self.code.as_str();
-        let target = target.name.as_str();
-        let guard = format!("if (!{target}.{key})");
+        let guard = format!("!{}.{key}", target.name);
         well_formed
             && !(getter && data)
             && words(code, "defineProperty").count() == 1
@@ -810,13 +849,39 @@ impl OwnerFile {
                 .iter()
                 .all(|word| words(code, word).next().is_none())
             && !self.destructured.iter().any(|name| name == key)
-            && !code.contains(&format!("['{key}']"))
-            && !code.contains(&format!("[\"{key}\"]"))
-            && (key.is_empty()
-                || code.match_indices(&format!(".{key}")).all(|(at, found)| {
-                    code[at + found.len()..].starts_with(word_char)
-                        || (code[..at + found.len()].ends_with(&guard[..guard.len() - 1])
-                            && code[at + found.len()..].starts_with(')'))
-                }))
+            && !reads_property(code, key, &guard)
+            && self.loads.iter().all(|load| {
+                sibling_source(&self.directory, load)
+                    .is_some_and(|source| !reads_property(&source, key, ""))
+            })
     }
+}
+
+/// `true` when `code` reads `.key` or `['key']`, other than as `if (guard)`.
+fn reads_property(code: &str, key: &str, guard: &str) -> bool {
+    if key.is_empty() {
+        return code.contains("['']") || code.contains("[\"\"]");
+    }
+    let guard = format!("if ({guard})");
+    code.contains(&format!("['{key}']"))
+        || code.contains(&format!("[\"{key}\"]"))
+        || code.match_indices(&format!(".{key}")).any(|(at, found)| {
+            let end = at + found.len();
+            !code[end..].starts_with(word_char)
+                && !(code[end..].starts_with(')') && code[..=end].ends_with(&guard))
+        })
+}
+
+/// The text of a relative module the owner file loads; `None` for a package
+/// or a specifier that names no file beside it.
+fn sibling_source(directory: &Path, specifier: &str) -> Option<String> {
+    if !specifier.starts_with('.') {
+        return None;
+    }
+    let base = directory.join(specifier);
+    let base = base.to_str()?;
+    let stem = base.strip_suffix(".js").unwrap_or(base);
+    ["", ".ts", ".tsx", ".js", ".mjs", "/index.ts", "/index.js"]
+        .iter()
+        .find_map(|suffix| super::read_source_text(Path::new(&format!("{stem}{suffix}"))))
 }
