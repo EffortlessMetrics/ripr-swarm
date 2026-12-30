@@ -22,6 +22,7 @@ use changed_constant::{
 pub(super) use owner_mentions::CallerText;
 
 mod class_field;
+mod never_reached;
 mod nullish_param_guard;
 mod projected_read;
 
@@ -12264,6 +12265,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Every path the diff changes (#18936). A related test in one of them
     /// may be new or re-expected, so nothing says it held before the edit.
     pub(crate) changed_paths: Vec<PathBuf>,
+    /// The lines of the owner's file the diff added, and those it removed
+    /// something before.
+    pub(crate) changed_lines: Vec<usize>,
     /// The changed file before and after the diff (#12459), when the diff
     /// adds a line that opens an `if`.
     pub(crate) changed_module: Option<std::sync::Arc<super::added_guard_witness::ChangedModule>>,
@@ -12392,6 +12396,7 @@ pub(crate) fn owner_line_context<'a>(
         caller_reach: None,
         untied_build_output: None,
         changed_paths: Vec::new(),
+        changed_lines: Vec::new(),
         changed_module: None,
         named_object_sites: Vec::new(),
         unrecognized_runner: None,
@@ -14909,6 +14914,32 @@ fn classify_resolved_owner_once(
         ref_write: context.ref_write.as_ref(),
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
+    // #21282: after every rule that names a shape of its own.
+    let never_reached = (returned_literal_expected.is_none()
+        && matches!(verdict.class, ExposureClass::Exposed))
+    .then(|| {
+        never_reached::ts_line_never_reached(
+            &never_reached::ChangedAt {
+                line,
+                text: line_text,
+                changed: &context.changed_lines,
+            },
+            owner,
+            related_candidates,
+            // A file nobody read may call the owner past the exit.
+            sources.filter(|_| context.collection_member_scan.workspace_read_complete)?,
+            alias_map,
+            workspace_root?,
+        )
+    })
+    .flatten();
+    let line_unreached = never_reached.is_some();
+    if let Some(missing) = never_reached {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Weak;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![missing];
+    }
     // #18936: every related assertion already expects the returned literal. A
     // rule above that names the exact input to add (a collapsed conditional, a
     // dropped operand, an unentered arm) keeps its own text, still without a
@@ -15290,6 +15321,7 @@ fn classify_resolved_owner_once(
             });
         } else if let Some(shape) = unmodeled_shape
             && (weak || (exposed && shape.behavior_neutral))
+            && !line_unreached
             // The join rule already checked whether these same test inputs take
             // the fallback and distinguish its separator in the resulting string.
             && !(shape.shape == "fallback_literal" && unwitnessed_input_class.as_ref()
