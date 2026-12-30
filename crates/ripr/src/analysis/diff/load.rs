@@ -1525,13 +1525,6 @@ fn unreadable_repository_message_with_ref_repair(
     ))
 }
 
-/// Whether Git's reason line says "no repository here" rather than "a damaged
-/// one": the work-tree message already tells the user to run from, or point
-/// `--root` at, one. Matched as the diagnostic's own prefix: a bad-config line
-/// can name a file whose path happens to contain those words. Newer Git names
-/// a gitfile whose existing target is not a repository with "gitfile does not
-/// point to a valid repository" where older Git said "not a git repository"
-/// (seen on hosted Windows, #9661).
 /// Whether a failed work-tree probe should name unreadable marker metadata
 /// rather than the plain outside-repository message (#22108).
 fn stderr_supports_damaged_git_marker_message(stderr: &[u8]) -> bool {
@@ -1546,6 +1539,13 @@ fn stderr_supports_damaged_git_marker_message(stderr: &[u8]) -> bool {
     reason.contains("(or any of the parent directories)")
 }
 
+/// Whether Git's reason line says "no repository here" rather than "a damaged
+/// one": the work-tree message already tells the user to run from, or point
+/// `--root` at, one. Matched as the diagnostic's own prefix: a bad-config line
+/// can name a file whose path happens to contain those words. Newer Git names
+/// a gitfile whose existing target is not a repository with "gitfile does not
+/// point to a valid repository" where older Git said "not a git repository"
+/// (seen on hosted Windows, #9661).
 fn git_reason_means_no_repository(reason: &str) -> bool {
     [
         "fatal: not a git repository",

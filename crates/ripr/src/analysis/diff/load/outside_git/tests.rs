@@ -81,6 +81,30 @@ fn enclosing_marker_walk_respects_git_ceiling_directories() -> Result<(), String
     Ok(())
 }
 
+/// A repository in the ceiling folder itself (dotfiles in `$HOME`): Git never
+/// looks there from below, but a ceiling it starts in has no effect.
+#[test]
+fn a_ceiling_hides_its_own_marker_only_from_below() -> Result<(), String> {
+    use crate::testing::fixture_git::fixture_git_ok as run_git;
+    let home = temp_dir("ceiling-home")?;
+    let below = home.0.join("proj");
+    std::fs::create_dir_all(&below).map_err(|e| e.to_string())?;
+    run_git(home.0.as_path(), &["init", "-q"])?;
+    let ceilings = [home.0.canonicalize().map_err(|e| e.to_string())?];
+    assert!(!enclosing_git_marker_present_with_ceilings(
+        &below, &ceilings
+    ));
+    assert!(enclosing_git_marker_present_with_ceilings(
+        &home.0, &ceilings
+    ));
+    let start_is_ceiling = [below.canonicalize().map_err(|e| e.to_string())?];
+    assert!(enclosing_git_marker_present_with_ceilings(
+        &below,
+        &start_is_ceiling
+    ));
+    Ok(())
+}
+
 /// Corrupt `HEAD` metadata is not "outside Git".
 #[test]
 fn damaged_head_is_not_outside_git() -> Result<(), String> {
@@ -174,6 +198,9 @@ fn damaged_parent_seen_from_relative_child_root() -> Result<(), String> {
             let _ = std::env::set_current_dir(&self.0);
         }
     }
+    // Other tests read or change the working directory of this process too;
+    // it is restored before the lock is released.
+    let _lock = crate::testing::cwd_lock::hold_cwd();
     let _cwd = RestoreCwd(std::env::current_dir().map_err(|e| e.to_string())?);
     std::env::set_current_dir(&child).map_err(|e| e.to_string())?;
     let message =

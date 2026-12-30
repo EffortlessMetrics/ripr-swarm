@@ -19,11 +19,7 @@ fn git_marker_present_at(ancestor: &Path) -> bool {
     ancestor.join(".git").symlink_metadata().is_ok()
 }
 
-/// Whether a `.git` file or directory exists on `root` or an ancestor.
-///
-/// Git can answer "not a git repository" when that marker is present but
-/// unreadable (for example a corrupt `HEAD`), which is not the same as
-/// having no repository at all (#22108).
+/// `root` as an absolute path, so a relative root has ancestors to walk.
 fn root_for_enclosing_marker_walk(root: &Path) -> PathBuf {
     let joined = if root.is_absolute() {
         root.to_path_buf()
@@ -57,27 +53,29 @@ fn path_is_git_ceiling(path: &Path, ceilings: &[PathBuf]) -> bool {
     ceilings.iter().any(|ceiling| ceiling == &candidate)
 }
 
+/// Whether a `.git` file or directory exists on `root` or an ancestor.
+///
+/// Git can answer "not a git repository" when that marker is present but
+/// unreadable (for example a corrupt `HEAD`), which is not the same as
+/// having no repository at all (#22108).
 pub(crate) fn enclosing_git_marker_present(root: &Path) -> bool {
     enclosing_git_marker_present_with_ceilings(root, &git_ceiling_directories())
 }
 
-/// Ancestor walk for a present `.git` marker, stopping where Git discovery stops.
+/// Ancestor walk for a present `.git` marker, stopping where Git discovery
+/// stops: Git never looks inside a ceiling folder it reaches from below. A
+/// ceiling that is the start folder itself has no effect.
 pub(crate) fn enclosing_git_marker_present_with_ceilings(
     root: &Path,
     ceilings: &[PathBuf],
 ) -> bool {
     let start = root_for_enclosing_marker_walk(root);
-    let mut current = Some(start.as_path());
-    while let Some(path) = current {
-        if git_marker_present_at(path) {
-            return true;
-        }
-        if path_is_git_ceiling(path, ceilings) {
-            break;
-        }
-        current = path.parent();
-    }
-    false
+    git_marker_present_at(&start)
+        || start
+            .ancestors()
+            .skip(1)
+            .take_while(|path| !path_is_git_ceiling(path, ceilings))
+            .any(git_marker_present_at)
 }
 
 /// `true` only when Git ran in `root` and reported no repository there.
