@@ -198,6 +198,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         runner_setup_hook_bodies: Vec::new(),
         setup_hook_bodies: Vec::new(),
         imports_in_file: Default::default(),
+        masked_file_text: Default::default(),
     }
 }
 
@@ -22971,6 +22972,7 @@ mod function_member_entry_tests;
 mod function_reference_callback_tests;
 mod function_replacement_tests;
 mod gap_reach_config_tests;
+mod generator_yield_forward_issue20485_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
 mod hook_import_tests;

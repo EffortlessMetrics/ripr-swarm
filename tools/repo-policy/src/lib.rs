@@ -11,6 +11,7 @@ pub mod coverage_diagnostics;
 pub mod doc_roles;
 pub mod docs_gate;
 pub mod executable_files;
+pub mod focused_selection;
 mod identity;
 pub mod markdown_headings;
 pub mod positioning_language;
