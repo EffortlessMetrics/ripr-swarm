@@ -282,6 +282,18 @@ fn a_tuple_of_two_types_calls_reads_each_receiver() -> Result<(), String> {
                     false,
                 ),
                 (
+                    "let other = &Other { m: 1 };\n    assert_eq!((other.over(10), limits.over(50)), (false, true));",
+                    false,
+                ),
+                (
+                    "let other = Box::new(k::Other { m: 1 });\n    assert_eq!((other.over(10), limits.over(50)), (false, true));",
+                    false,
+                ),
+                (
+                    "let free = &k::Free;\n    assert_eq!(limits.over(50), true);\n    assert_eq!(free.over(10), false);",
+                    false,
+                ),
+                (
                     "let free = Free;\n    assert_eq!((free.over(10), limits.over(10)), (false, false));",
                     true,
                 ),

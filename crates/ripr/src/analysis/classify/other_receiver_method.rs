@@ -84,7 +84,14 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         let Some(receiver) = receiver_expression(&masked, dot) else {
             return false;
         };
-        let Some(other) = other_type_method(index, test, owner, &owner_type, &receiver) else {
+        let other = other_type_method(index, test, owner, &owner_type, &receiver).or_else(|| {
+            assertion_is_written_in_test(test, assertion)
+                .then(|| number_scope.get_or_init(|| SoleLets::of_test(test)))
+                .and_then(|lets| {
+                    written_value_method(index, test, owner, &owner_type, lets, &receiver)
+                })
+        });
+        let Some(other) = other else {
             // #20159: a receiver the test wrote as a primitive number runs
             // that primitive's own method, which wins over any trait's.
             // The names are read in the test function, so the assertion
@@ -135,6 +142,10 @@ pub(in crate::analysis) fn owner_result_may_reach_assertion(
     let lets = std::cell::OnceCell::new();
     let runs_another_method = |receiver: &str| {
         other_type_method(index, test, owner, &owner_type, receiver)
+            .or_else(|| {
+                let lets = lets.get_or_init(|| SoleLets::of_test(test));
+                written_value_method(index, test, owner, &owner_type, lets, receiver)
+            })
             .is_some_and(|other| !method_may_run_owner(other, name, reaches_owner))
             || primitive_receiver(lets.get_or_init(|| SoleLets::of_test(test)), receiver)
                 .is_some_and(|primitive| primitive_defines_method(primitive, name))
@@ -183,7 +194,7 @@ pub(in crate::analysis::classify) fn without_other_receiver_calls(
             .and_then(|receiver| {
                 other_type_method(index, test, owner, &owner_type, &receiver).or_else(|| {
                     let lets = lets.get_or_init(|| SoleLets::of_test(test));
-                    unit_struct_method(index, test, owner, &owner_type, lets, receiver.trim())
+                    written_value_method(index, test, owner, &owner_type, lets, &receiver)
                 })
             })
             .is_some_and(|other| {
@@ -366,9 +377,11 @@ fn other_type_method<'a>(
     })
 }
 
-/// [`other_type_method`] for a unit struct: `receiver` is `Free`, or a local the
-/// test binds once to it (`let free = Free;`).
-fn unit_struct_method<'a>(
+/// [`other_type_method`] for a value the test writes in a form the receiver
+/// reader does not type: behind a borrow or in a `Box` (`&Other { m: 1 }`),
+/// under a module path (`k::Other { m: 1 }`), or a unit struct (`Free`).
+/// `receiver` is that value, or a local the test binds once to it.
+fn written_value_method<'a>(
     index: &'a RustIndex,
     test: &TestSummary,
     owner: &FunctionSummary,
@@ -376,14 +389,17 @@ fn unit_struct_method<'a>(
     lets: &SoleLets,
     receiver: &str,
 ) -> Option<&'a FunctionSummary> {
-    let named = match lets.get(receiver) {
-        Some((None, initializer)) => initializer.trim(),
-        Some((Some(written), initializer)) if written.trim() == initializer.trim() => {
-            initializer.trim()
-        }
-        Some(_) => return None,
+    let written = match lets.get(receiver.trim()) {
+        Some((_, initializer)) => initializer,
         None => receiver,
     };
+    let value = plain_value(written);
+    if value != receiver.trim()
+        && let Some(method) = other_type_method(index, test, owner, owner_type, value)
+    {
+        return Some(method);
+    }
+    let named = value;
     if named == owner_type
         || named.is_empty()
         || !named
@@ -408,6 +424,31 @@ fn unit_struct_method<'a>(
                 && impl_self_type(function).as_deref() == Some(named)
         })
         .filter(|function| sole_method_of_type(index, function, named))
+}
+
+/// `written` without borrows, a `Box::new(..)` around it and the module path
+/// in front of its type.
+fn plain_value(written: &str) -> &str {
+    let mut value = written.trim();
+    loop {
+        let inner = value
+            .strip_prefix('&')
+            .map(|rest| rest.strip_prefix("mut ").unwrap_or(rest))
+            .or_else(|| value.strip_prefix("Box::new(")?.strip_suffix(')'));
+        let Some(inner) = inner else {
+            break;
+        };
+        value = inner.trim();
+    }
+    while let Some((module, rest)) = value.split_once("::")
+        && module.starts_with(|ch: char| ch.is_ascii_lowercase())
+        && module
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        value = rest;
+    }
+    value
 }
 
 /// Whether `named` as a value in the test's file is the workspace's unit struct

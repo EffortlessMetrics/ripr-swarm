@@ -184,8 +184,9 @@ type: an assertion whose every call of the owner's name runs another workspace
 type's own inherent method (RIPR-SPEC-0197, #17875) pairs with nothing.
 `let other = Other { m: 1 }; assert_eq!(other.over(10), false);` beside
 `assert_eq!(limits.over(9), false);` leaves `Limits::over` unpaired (#22672).
-A receiver whose type is not established, such as a unit struct that another
-file declares, keeps the syntax reading.
+A receiver the test writes as a value is typed through a borrow, a `Box::new`, a
+module path and a unit struct's name. One whose type is not established keeps
+the syntax reading.
 Calls in one assertion or one binding are read the same way, each for its own
 receiver: `assert_eq!((other.over(10), limits.over(50)), (false, true))` feeds
 `Limits::over` only 50 and pairs with nothing, while
