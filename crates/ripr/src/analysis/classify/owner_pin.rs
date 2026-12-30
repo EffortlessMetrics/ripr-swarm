@@ -3532,14 +3532,26 @@ impl OwnerPinSyntax {
         // treatment; `targeted_macro_binding_is_unambiguous` checks that the
         // crate name resolves to the registry package (`drop_in_manifests`).
         if let Some(path) = qualified.into_iter().find(|path| {
-            !((rooted.is_unrebound(path, &facts.source) || rooted.drop_in_unrebound.contains(path))
+            let proved = (rooted.is_unrebound(path, &facts.source)
+                || rooted.drop_in_unrebound.contains(path))
                 && self.targeted_macro_binding_is_unambiguous_skipping(
                     test,
                     assertion.line,
                     path,
                     index,
                     skip_module_child,
-                ))
+                );
+            if proved {
+                return false;
+            }
+            // #21935: a later `std::assert_eq!` must not refuse an earlier
+            // assertion. Dependency-rooted paths (`pretty_assertions::`) keep
+            // the main-branch refusal whenever manifest proof is missing.
+            if std_core_rooted_assertion_path(path) {
+                std_rooted_path_may_preempt_assertion(test, assertion, path, &facts.source)
+            } else {
+                true
+            }
         }) {
             return Some(AssertionRefusal::Syntax(
                 AssertionContextRefusal::OpaqueMacro(path),
@@ -18175,6 +18187,68 @@ fn qualified_drop_in_assertion_calls(root: &ra_ap_syntax::SyntaxNode) -> BTreeSe
                 && crate::analysis::syntax::ra::drop_in_assertion_leaf(path).is_some()
         })
         .collect()
+}
+
+fn std_core_rooted_assertion_path(path: &str) -> bool {
+    let unrooted = path.strip_prefix("::").unwrap_or(path);
+    matches!(unrooted.split_once("::"), Some(("std" | "core", leaf)) if !leaf.contains("::"))
+}
+
+/// Whether a `std`/`core`-rooted assertion macro path must be proved for this
+/// assertion. A rooted call on a later statement cannot skip an earlier
+/// assertion (#21935).
+fn std_rooted_path_may_preempt_assertion(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    path: &str,
+    _file_source: &str,
+) -> bool {
+    let Some(assertion_index) = test
+        .assertions
+        .iter()
+        .position(|candidate| candidate.line == assertion.line && candidate.text == assertion.text)
+    else {
+        return assertion_text_spells_rooted_path(&assertion.text, path);
+    };
+    test.assertions
+        .iter()
+        .take(assertion_index)
+        .any(|earlier| assertion_text_spells_rooted_path(&earlier.text, path))
+        || assertion_text_spells_rooted_path(&assertion.text, path)
+}
+
+fn local_macro_root_before_name(masked: &str, name_start: usize) -> String {
+    let prefix = masked.get(..name_start).unwrap_or(masked);
+    let local = prefix
+        .rsplit_once(';')
+        .map(|(_, after)| after)
+        .or_else(|| prefix.rsplit_once('}').map(|(_, after)| after))
+        .unwrap_or(prefix);
+    local
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect()
+}
+
+/// Whether `text` invokes the whitespace-free rooted macro `path` (`std::assert_eq`).
+fn assertion_text_spells_rooted_path(text: &str, path: &str) -> bool {
+    let macro_name = path.rsplit("::").next().unwrap_or(path);
+    let masked = mask_comments_and_strings(text);
+    for (name, delimiter) in macro_invocations(&masked) {
+        if *name != *macro_name {
+            continue;
+        }
+        let Some(bang) = masked[..delimiter].rfind('!') else {
+            continue;
+        };
+        let name_start = bang.saturating_sub(name.len());
+        let root = local_macro_root_before_name(&masked, name_start);
+        let spelled = format!("{root}{macro_name}");
+        if spelled == path && matches!(root.as_str(), "std::" | "core::" | "::std::" | "::core::") {
+            return true;
+        }
+    }
+    false
 }
 
 /// The whitespace-free path (`std::assert_eq`, `::core::assert_eq`) when
