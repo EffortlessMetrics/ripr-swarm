@@ -44,6 +44,13 @@ fn arm_probe(expression: &str, line: usize) -> Probe {
     }
 }
 
+fn source_line_of_pattern(source: &str, needle: &str) -> Option<usize> {
+    source
+        .lines()
+        .position(|line| line.contains(needle))
+        .map(|index| index + 1)
+}
+
 fn generated_match_source(arms: usize, changed_arm: usize, changed_body: &str) -> String {
     let mut source = String::from("pub fn rate(x: i32) -> i32 {\n    match x {\n");
     for arm in 0..arms {
@@ -77,6 +84,85 @@ fn layout_reads_guards_multi_pattern_and_wildcard_arms() -> Result<(), String> {
     let probe = arm_probe("n if n > 5 => 20,", line);
     if ArmSelector::establish(&probe, &owner_fn).is_some() {
         return Err("guarded arms stay unreadable".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn layout_arm_lines_match_each_pattern_line_in_source() -> Result<(), String> {
+    let source = "pub fn over(n: i32) -> i32 {\n    match n {\n        1 => 10,\n        2 => 25,\n        3 => 30,\n        _ => 0,\n    }\n}\n";
+    let owner_fn = owner(source, "over");
+    let layout = read_layout(&owner_fn).ok_or("layout")?;
+    let needles = ["1 => 10", "2 => 25", "3 => 30", "_ => 0"];
+    if layout.arms.len() != needles.len() {
+        return Err(format!("expected {} arms", needles.len()));
+    }
+    for (arm, needle) in layout.arms.iter().zip(needles) {
+        let line = source_line_of_pattern(source, needle).ok_or("source line")?;
+        if arm.line != line {
+            return Err(format!(
+                "arm {:?} expected source line {line}, layout had {}",
+                arm.pattern, arm.line
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn layout_arm_lines_skip_comments_between_arms() -> Result<(), String> {
+    let source = "pub fn over(n: i32) -> i32 {\n    match n {\n        1 => 10,\n        // note\n        2 => 25,\n        _ => 0,\n    }\n}\n";
+    let owner_fn = owner(source, "over");
+    let layout = read_layout(&owner_fn).ok_or("layout")?;
+    let second = layout.arms.get(1).ok_or("second arm")?;
+    let expected = source_line_of_pattern(source, "2 => 25").ok_or("second line")?;
+    if second.line != expected {
+        return Err(format!(
+            "expected arm on line {expected}, got {}",
+            second.line
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn literal_arm_change_keeps_test_call_credit_on_later_arms() -> Result<(), String> {
+    let source = "pub fn over(n: i32) -> i32 {\n    match n {\n        1 => 10,\n        2 => 25,\n        3 => 30,\n        _ => 0,\n    }\n}\n";
+    let owner_fn = owner(source, "over");
+    let layout = read_layout(&owner_fn).ok_or("layout")?;
+    let changed_line = layout.arms[1].line;
+    let probe = Probe {
+        before_condition: None,
+        id: ProbeId("probe:over-arm-2".to_string()),
+        location: SourceLocation::new("src/lib.rs", changed_line, 1),
+        owner: Some(SymbolId("src/lib.rs::over".to_string())),
+        family: ProbeFamily::MatchArm,
+        delta: DeltaKind::Value,
+        before: Some("2 => 20,".to_string()),
+        after: Some("2 => 25,".to_string()),
+        expression: "2 => 25,".to_string(),
+        expected_sinks: Vec::new(),
+        required_oracles: Vec::new(),
+    };
+    let selector = ArmSelector::establish(&probe, &owner_fn).ok_or("selector")?;
+    let test = TestSummary {
+        name: "t".to_string(),
+        file: "tests/t.rs".into(),
+        start_line: 1,
+        end_line: 2,
+        body: "#[test]\nfn t() { assert_eq!(over(2), 20); }\n"
+            .to_string()
+            .into(),
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        assertions: Vec::new(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
+        generated: None,
+    };
+    if !selector.some_call_selects(&test) {
+        return Err("call on changed arm line must retain credit".to_string());
     }
     Ok(())
 }

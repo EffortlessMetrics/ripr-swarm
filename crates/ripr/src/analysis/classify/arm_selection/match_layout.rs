@@ -115,27 +115,29 @@ pub(in crate::analysis) fn read_layout(owner: &FunctionSummary) -> Option<OwnerM
     };
     let mut arms = Vec::new();
     let bytes = body.as_bytes();
-    let mut arm_start = arms_open;
-    let mut index = arms_open;
+    let mut arm_start = skip_interarm_prefix(body, original, arms_open, arms_close)?;
+    let mut index = arm_start;
     let mut depth = 0usize;
     while index < arms_close {
         match bytes[index] {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
             b'=' if depth == 0 && bytes.get(index + 1) == Some(&b'>') => {
+                let pattern_start = skip_interarm_prefix(body, original, arm_start, arms_close)?;
                 let body_end = match super::arm_expression_end(body, index + 2, arms_close) {
                     Some(body_end) => body_end,
                     None if !body[index + 2..arms_close].contains("=>") => arms_close,
                     None => return None,
                 };
                 arms.push(LayoutArm {
-                    line: line_of(arm_start),
-                    pattern: source.get(arm_start..index)?.trim().to_string(),
+                    line: line_of(index),
+                    pattern: source.get(pattern_start..index)?.trim().to_string(),
                     body: source.get(index + 2..body_end)?.trim().to_string(),
-                    pattern_start: arm_start,
+                    pattern_start,
                 });
                 index = body_end;
-                arm_start = index;
+                arm_start = skip_interarm_prefix(body, original, index, arms_close)?;
+                index = arm_start;
                 continue;
             }
             _ => {}
@@ -155,6 +157,32 @@ pub(in crate::analysis) fn read_layout(owner: &FunctionSummary) -> Option<OwnerM
         arms_close,
         arms,
     })
+}
+
+fn skip_arm_separators(masked: &str, original: &str, mut at: usize, end: usize) -> Option<usize> {
+    let separator = |text: &str| text.starts_with(char::is_whitespace) || text.starts_with(',');
+    while at < end
+        && separator(&masked[at..])
+        && original.get(at..).is_some_and(|tail| separator(tail))
+    {
+        let ch = masked[at..].chars().next()?;
+        at += ch.len_utf8();
+    }
+    Some(at)
+}
+
+fn skip_interarm_prefix(masked: &str, original: &str, mut at: usize, end: usize) -> Option<usize> {
+    loop {
+        at = skip_arm_separators(masked, original, at, end)?;
+        if at >= end || !masked[at..].starts_with("//") {
+            return Some(at);
+        }
+        let next = masked[at..]
+            .find('\n')
+            .map(|offset| at + offset + 1)
+            .unwrap_or(end);
+        at = next;
+    }
 }
 
 fn matching_close(text: &str, open: usize) -> Option<usize> {
