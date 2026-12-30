@@ -307,5 +307,4 @@ pub(super) fn this_rebound_names(class_text: &str) -> BTreeSet<String> {
 }
 
 #[cfg(test)]
-#[path = "class_heritage/rebound_names_tests.rs"]
 mod rebound_names_tests;

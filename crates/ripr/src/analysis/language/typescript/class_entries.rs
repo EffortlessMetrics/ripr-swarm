@@ -132,6 +132,10 @@ fn class_entries_for(
         .iter()
         .flat_map(|source| super::class_heritage::this_rebound_names(source))
         .collect();
+    // One question about the class, not one for each method.
+    let defines_members = class_sources
+        .iter()
+        .any(|source| defines_members_on_this(source));
     let callable: BTreeSet<&str> = nodes
         .iter()
         .map(|(_, node)| *node)
@@ -140,11 +144,7 @@ fn class_entries_for(
         .filter(|name| is_safe_javascript_identifier(name))
         // An unknown field key could replace any callee.
         .filter(|_| instance_fields.is_none_or(|fields| !fields.contains("*")))
-        .filter(|_| {
-            !class_sources
-                .iter()
-                .any(|source| defines_members_on_this(source))
-        })
+        .filter(|_| !defines_members)
         .filter(|name| !rebound.contains(*name))
         .collect();
 
@@ -1037,5 +1037,4 @@ fn deletes_prototype_member_at(text: &str, dot: usize) -> bool {
 }
 
 #[cfg(test)]
-#[path = "class_entries/callee_question_tests.rs"]
 mod callee_question_tests;
