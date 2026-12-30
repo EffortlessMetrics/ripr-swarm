@@ -12400,15 +12400,13 @@ impl FreeOwnerBinding<'_> {
         let Some(target) = target_scopes.scope_with_stack(&target_stack) else {
             return false;
         };
-        if self.scope_has_twin_binding(
-            target,
-            &target_file,
-            &target_source,
-            owner_inline,
-            index,
-            syntax,
-            further_steps,
-        ) {
+        let context = ScopeContext {
+            file: &target_file,
+            source: &target_source,
+            stack: &target.stack,
+        };
+        if self.scope_has_twin_binding(target, context, owner_inline, index, syntax, further_steps)
+        {
             return false;
         }
         if self.follow && !self.followed_module_is_plain(&target_file, &target_stack, index, syntax)
@@ -12418,11 +12416,6 @@ impl FreeOwnerBinding<'_> {
         if target_file == *self.owner_file && target_stack.as_slice() == owner_inline {
             return true;
         }
-        let context = ScopeContext {
-            file: &target_file,
-            source: &target_source,
-            stack: &target.stack,
-        };
         let (transports, _) = partition_name_uses(&target.uses, self.name);
         transports.iter().any(|transport| {
             // #21350: the followed reading does not trust a re-export a
@@ -12504,21 +12497,15 @@ impl FreeOwnerBinding<'_> {
     fn scope_has_twin_binding(
         &self,
         scope: &ModuleScope,
-        scope_file: &Path,
-        scope_source: &str,
+        context: ScopeContext<'_>,
         owner_inline: &[String],
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
         further_steps: u8,
     ) -> bool {
-        if self.scope_has_owner_twin(scope, scope_file, index) {
+        if self.scope_has_owner_twin(scope, context.file, index) {
             return true;
         }
-        let context = ScopeContext {
-            file: scope_file,
-            source: scope_source,
-            stack: &scope.stack,
-        };
         let (bindings, _) = partition_name_uses(&scope.uses, self.name);
         bindings.iter().any(|binding| {
             !self.use_leads_to_owner(binding, context, owner_inline, index, syntax, further_steps)
