@@ -34,7 +34,7 @@ cargo xtask fixtures ts_multiline_ternary_arm_clause
 
 ## Then
 
-The only test calls `f(42, false)`. With the flag false the clause is never decided by its `typeof` test, so the old and the edited code return the same value and the test cannot notice the edit. The finding must not read `exposed`; it reads `weakly_exposed`.
+The only test calls `f(42, false)`. With the flag false the clause is never decided by its `typeof` test, so the old and the edited code return the same value and the test cannot notice the edit. The finding must not read `exposed`; no test enters the arm, so it reads `reachable_unrevealed`.
 
 ## Must Not
 
