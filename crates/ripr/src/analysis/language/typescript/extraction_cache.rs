@@ -288,36 +288,6 @@ pub(crate) fn file_facts_cached(
 /// single derivation behind [`file_facts_cached`]; the parallel lookahead
 /// ([`super::fact_prefetch`]) runs it on other threads and seeds the result,
 /// so a seeded entry is the value a serial miss would have computed.
-/// Export and CommonJS edges for workspace importers, without owner or phase-2
-/// extraction (#21585). Used for unchanged Yarn bundles whose megabyte-scale
-/// owner scan is skipped while the import graph still needs their `require()`
-/// and re-export shapes.
-pub(crate) fn compute_importer_graph_file_facts(
-    relative: &Path,
-    source: &str,
-    workspace_root: &Path,
-    alias_map: Option<&TsAliasMap>,
-) -> Result<ModuleExportFacts, String> {
-    let worker_root = workspace_root.to_path_buf();
-    let worker_alias = alias_map.cloned();
-    let overlay = crate::analysis::committed_source::current_overlay();
-    parse_on_worker(relative, source, move |relative, source, allocator| {
-        let ret = Parser::new(allocator, source, source_type_for(relative)).parse();
-        if !ret.errors.is_empty() {
-            return ModuleExportFacts::default();
-        }
-        crate::analysis::committed_source::with_overlay(overlay.clone(), || {
-            super::related_tests::module_export_facts(
-                relative,
-                &ret.program.body,
-                source,
-                worker_alias.as_ref(),
-                worker_root.as_path(),
-            )
-        })
-    })
-}
-
 pub(crate) fn compute_file_facts(
     relative: &Path,
     source: &str,
@@ -721,6 +691,28 @@ pub(crate) fn export_facts_cached(
         .ok()
         .filter(|facts| facts.parse_error.is_none())
         .map(|facts| facts.export_facts.clone())
+}
+
+/// Export facts already in the process-lifetime cache from a **complete**
+/// owner extraction. Importer-only Yarn-bundle seeds must not satisfy this.
+pub(crate) fn complete_owner_export_facts_in_memory(
+    relative: &Path,
+    source: &str,
+    workspace_root: &Path,
+    alias_map: Option<&TsAliasMap>,
+) -> Option<ModuleExportFacts> {
+    let key = file_facts_key(relative, source, workspace_root, alias_map);
+    FILE_FACTS_CACHE.with(|cache| {
+        cache.try_borrow().ok().and_then(|cache| {
+            cache.as_ref()?.entries.get(&key).and_then(|facts| {
+                if facts.parse_error.is_none() && !facts.owners.is_empty() {
+                    Some(facts.export_facts.clone())
+                } else {
+                    None
+                }
+            })
+        })
+    })
 }
 
 /// Phase-2 facts for `(path, source)` under `(workspace_root, alias_map)`,

@@ -29,9 +29,19 @@ pub(crate) const YARN_BUNDLE_CONTENT_SKIPPED_DETAIL_PREFIX: &str =
 /// Most bytes read from one file when scanning test imports for bundle paths.
 pub(crate) const TEST_IMPORT_SCAN_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Checked-in Yarn Berry bundles are large; smaller `.cjs` files under the
-/// same directories stay ordinary sources (#21585 review).
-const YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES: usize = 8_192;
+/// Webpack-packaged Yarn Berry committed bundles embed this marker; small or
+/// handwritten `.cjs` files under `.yarn/` stay ordinary sources (#21585).
+const YARN_WEBPACK_BUNDLE_MARKER: &str = "__webpack_require__";
+
+/// Overlap between head and tail import-scan windows so specifiers split on
+/// the byte cap boundary are still visible (#21585 review).
+const IMPORT_SCAN_SLICE_OVERLAP_BYTES: usize = 512;
+
+/// Local window around each `.yarn/…` anchor when a test is larger than the
+/// capped import-scan prefix (#21585 review).
+const YARN_IMPORT_ANCHOR_WINDOW_BYTES: usize = 768;
+
+const YARN_IMPORT_ANCHOR_SCAN_LIMIT: usize = 32;
 
 const IMPORT_KEYWORDS: &[&str] = &["from", "import", "require", "require.resolve"];
 
@@ -63,6 +73,7 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
     changed_paths: &[String],
     file_read_limit: u64,
     workspace_read_budget: u64,
+    typescript_handwritten: &[String],
 ) -> (CappedWorkspaceSources, YarnBundleScanPlan) {
     let yarn_path_candidates = yarn_bundle_path_candidates(workspace_files);
     let workspace_read = super::bounded_read::read_workspace_sources_capped(
@@ -92,6 +103,11 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
             || runner_tests.contains(normalized_path(path).as_str())
     };
     let alias_map = load_alias_map_with_read_error(root).0;
+    let declared_handwritten_yarn: BTreeSet<String> = typescript_handwritten
+        .iter()
+        .filter(|path| yarn_path_candidates.contains(path.as_str()))
+        .cloned()
+        .collect();
     let imported_yarn = yarn_paths_referenced_by_sources(
         root,
         workspace_files,
@@ -103,6 +119,7 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
     let required_yarn: BTreeSet<String> = changed_yarn
         .iter()
         .chain(imported_yarn.iter())
+        .chain(declared_handwritten_yarn.iter())
         .cloned()
         .collect();
     let tests_unread = workspace_files
@@ -164,7 +181,7 @@ fn yarn_bundle_content_skip_eligible(
 }
 
 fn source_eligible_for_yarn_bundle_content_skip(source: &str) -> bool {
-    source.len() >= YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES
+    source.contains(YARN_WEBPACK_BUNDLE_MARKER) || source.contains("__webpack_modules__")
 }
 
 fn changed_yarn_paths(changed_paths: &[String], yarn_paths: &BTreeSet<String>) -> BTreeSet<String> {
@@ -185,26 +202,63 @@ fn yarn_paths_referenced_by_sources(
 ) -> BTreeSet<String> {
     let mut imported = BTreeSet::new();
     for file in workspace_files {
+        if is_yarn_committed_package_manager_path(file) {
+            continue;
+        }
         let Some(source) = sources.get(file) else {
             continue;
         };
         let is_test = is_test_for_import_scan(file);
-        let slices = if is_test {
+        let mut slices = if is_test {
             import_scan_slices(source, TEST_IMPORT_SCAN_MAX_BYTES)
         } else {
             vec![source.as_str()]
         };
+        if is_test {
+            slices.extend(yarn_anchor_windows(source));
+        }
+        let extended_literals = is_test || source.len() <= 64 * 1024;
+        let mut specifiers = Vec::new();
         for slice in slices {
-            for specifier in yarn_bundle_test_import_specifiers(slice) {
-                if let Some(path) =
-                    yarn_path_named_by_import(root, file, &specifier, yarn_paths, alias_map)
-                {
-                    imported.insert(path);
-                }
+            specifiers.extend(yarn_bundle_test_import_specifiers(slice, extended_literals));
+        }
+        for specifier in specifiers {
+            if let Some(path) =
+                yarn_path_named_by_import(root, file, &specifier, yarn_paths, alias_map)
+            {
+                imported.insert(path);
             }
         }
     }
     imported
+}
+
+fn yarn_anchor_windows(source: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for needle in [".yarn/releases/", ".yarn/plugins/", ".yar"] {
+        let mut start = 0usize;
+        let mut anchors = 0usize;
+        while anchors < YARN_IMPORT_ANCHOR_SCAN_LIMIT {
+            let Some(rel) = source[start..].find(needle) else {
+                break;
+            };
+            let abs = start + rel;
+            let window_start =
+                source.floor_char_boundary(abs.saturating_sub(YARN_IMPORT_ANCHOR_WINDOW_BYTES));
+            let window_end = (abs + YARN_IMPORT_ANCHOR_WINDOW_BYTES).min(source.len());
+            let window_end = if window_end < source.len() {
+                source.floor_char_boundary(window_end)
+            } else {
+                window_end
+            };
+            if window_end > window_start {
+                out.push(&source[window_start..window_end]);
+            }
+            start = abs.saturating_add(1);
+            anchors += 1;
+        }
+    }
+    out
 }
 
 pub(crate) fn import_scan_slices(source: &str, max_bytes: u64) -> Vec<&str> {
@@ -224,7 +278,10 @@ pub(crate) fn import_scan_slices(source: &str, max_bytes: u64) -> Vec<&str> {
     let tail_start = source.len().saturating_sub(tail_limit);
     let tail_start = source.floor_char_boundary(tail_start);
     if tail_start >= head_end {
-        return vec![&source[..head_end], &source[tail_start..]];
+        let overlap_start = head_end.saturating_sub(IMPORT_SCAN_SLICE_OVERLAP_BYTES.min(head_end));
+        let overlap_start = source.floor_char_boundary(overlap_start);
+        let tail_from = tail_start.min(overlap_start);
+        return vec![&source[..head_end], &source[tail_from..]];
     }
     vec![&source[..head_end], &source[head_end..]]
 }
@@ -232,9 +289,12 @@ pub(crate) fn import_scan_slices(source: &str, max_bytes: u64) -> Vec<&str> {
 /// Module specifiers a test file may use to name a Yarn bundle, including
 /// `import /* … */ "bundle"` forms and helper-call literals `import_specifiers`
 /// does not keyword-match.
-pub(crate) fn yarn_bundle_test_import_specifiers(source: &str) -> Vec<String> {
+pub(crate) fn yarn_bundle_test_import_specifiers(
+    source: &str,
+    allow_extended_quote_scan: bool,
+) -> Vec<String> {
     let mut out = import_specifiers(source);
-    if !source.contains(".yarn/") {
+    if !allow_extended_quote_scan || !source.contains(".yarn/") {
         return out;
     }
     for (start, quote) in source
@@ -487,28 +547,17 @@ pub(crate) fn importer_graph_facts_for_yarn_bundle(
     workspace_root: &Path,
     alias_map: Option<&super::tsconfig::TsAliasMap>,
 ) -> Result<super::related_tests::ModuleExportFacts, String> {
-    use super::extraction_cache::{self, FileFacts};
-    use super::related_tests::ModuleExportFacts;
-    use std::rc::Rc;
+    use super::extraction_cache;
 
-    if extraction_cache::file_facts_in_memory(relative, source, workspace_root, alias_map) {
-        return extraction_cache::export_facts_cached(relative, source, workspace_root, alias_map)
-            .ok_or_else(|| "cached importer-graph facts were unavailable".to_string());
-    }
-    let export_facts = text_importer_export_facts(relative, source, workspace_root, alias_map)?;
-    extraction_cache::seed_file_facts(
+    if let Some(export_facts) = extraction_cache::complete_owner_export_facts_in_memory(
         relative,
         source,
         workspace_root,
         alias_map,
-        Rc::new(FileFacts {
-            parse_error: None,
-            owners: Vec::new(),
-            export_facts: export_facts.clone(),
-            phase_two: super::owners::PhaseTwoFacts::default(),
-        }),
-    );
-    Ok(export_facts)
+    ) {
+        return Ok(export_facts);
+    }
+    text_importer_export_facts(relative, source, workspace_root, alias_map)
 }
 
 fn text_importer_export_facts(

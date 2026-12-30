@@ -955,6 +955,7 @@ impl TypeScriptAdapter {
                 &changed_paths,
                 file_read_limit,
                 workspace_read_budget,
+                handwritten,
             );
         let source_cache = workspace_read.sources;
         let consumed_sources = workspace_read.consumed;

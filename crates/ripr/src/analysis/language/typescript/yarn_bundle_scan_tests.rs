@@ -42,7 +42,7 @@ fn changed_with_lines(path: &str, lines: &[(usize, &str)]) -> ChangedFile {
 }
 
 fn large_bundle_source(label: &str) -> String {
-    let mut source = format!("/* {label} */\n");
+    let mut source = format!("/* {label} */\nconst __webpack_require__ = () => {{}};\n");
     for index in 0..4_000 {
         source.push_str(&format!("export const filler_{index} = {index};\n"));
     }
@@ -228,6 +228,7 @@ fn second_pass_yarn_read_merges_consumed_preview_digest() -> Result<(), String> 
         &changed_paths,
         ts_file_read_limit(),
         ts_workspace_read_budget(),
+        &[],
     );
     let digest = preview_path_digest(workspace_read.consumed, RELEASE_BUNDLE);
     let bytes = std::fs::read(root.join(RELEASE_BUNDLE)).map_err(|err| err.to_string())?;
@@ -349,6 +350,7 @@ fn changed_yarn_bundle_read_stays_in_first_pass_under_tight_budget() -> Result<(
         &changed_paths,
         ts_file_read_limit(),
         budget,
+        &[],
     );
     let _ = std::fs::remove_dir_all(&root);
     if !workspace_read
@@ -444,6 +446,7 @@ fn skipped_yarn_bundles_still_hydrated_for_importer_scan() -> Result<(), String>
         &[],
         ts_file_read_limit(),
         ts_workspace_read_budget(),
+        &[],
     );
     let _ = std::fs::remove_dir_all(&root);
     if plan.skipped_count != 2 {
@@ -593,6 +596,7 @@ fn tight_workspace_read_budget_honors_discovery_order_with_imported_release() ->
         &["src/price.ts".to_string()],
         ts_file_read_limit(),
         BUDGET,
+        &[],
     );
     let _ = std::fs::remove_dir_all(&root);
     if plan.skipped_count != 0 {
@@ -716,7 +720,7 @@ fn tail_import_scan_slice_includes_bundle_specifier() -> Result<(), String> {
     }
     if !slices
         .iter()
-        .flat_map(|slice| super::yarn_bundle_test_import_specifiers(slice))
+        .flat_map(|slice| super::yarn_bundle_test_import_specifiers(slice, true))
         .any(|specifier| specifier.contains("plugin.cjs"))
     {
         return Err("tail import-scan window must still find the nested plugin path".to_string());
