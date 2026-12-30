@@ -426,7 +426,10 @@ decide its value: a comment, a blank line, a `println!`-family, `log::` or
 `tracing::` print whose arguments make no call, or a plain `let` that neither
 the old tail nor the new owner names.
 Such a change is read as the one-line change it is: the old tail, written on
-one line, is compared with the new one at the tested inputs. An old tail that
+one line, is compared with the new one at the tested inputs. It takes the line
+number it has once the other removed lines are gone, so a reader that rebuilds
+the old file finds the old function there, also when a kept line stands
+between the tail and a removed line below it (#21972). An old tail that
 picks its value in an `if`, a `match`, a closure or a block with statements is
 not read, so propagation stays unknown.
 A trailing comment on the tail (`amount /* unchanged */`) is not part of the
