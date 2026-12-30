@@ -301,6 +301,7 @@ impl<'a> ConditionReach<'a> {
             expansion: None,
             file: std::path::PathBuf::new(),
             line: 0,
+            call_start: None,
             text: String::new(),
             bindings: [(
                 name.to_string(),
@@ -774,6 +775,7 @@ pub(in crate::analysis::language::python) fn earlier_arm_gap(
         },
         chained_receiver: false,
         no_input_runs,
+        some_call_raises: false,
     })
 }
 

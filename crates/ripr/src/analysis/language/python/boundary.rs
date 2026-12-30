@@ -1297,6 +1297,12 @@ fn boundary_evidence_from_test_calls(
             reason,
         });
     }
+    // A call that never gets to the guard shows neither of its sides.
+    let entering_rows: Vec<&CallRow> = observed_rows
+        .iter()
+        .filter(|(_, unreached)| unreached.is_none())
+        .map(|(row, _)| *row)
+        .collect();
     // Equality skips a new strict arm (#21929) but enters an old body
     // behind a new inclusive guard (#22074). Both run the old code there.
     if let (Some(line), Some(source)) = (inserted_guard.or(wrapped_guard), owner_source)
@@ -1307,7 +1313,7 @@ fn boundary_evidence_from_test_calls(
             source,
             owner,
             &inserted_guard::Calls {
-                rows: &observed_rows,
+                rows: &entering_rows,
                 gaps,
                 setup_side: setup_side.as_deref(),
                 constants: &constants,
