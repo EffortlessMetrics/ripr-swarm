@@ -2,6 +2,9 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
+  "crates/ripr/src/analysis/language/typescript/comment_whitespace_only/block_comments/tests.rs::an_edited_note_leaves_the_code_as_it_was",
+  "crates/ripr/src/analysis/language/typescript/comment_whitespace_only/block_comments/tests.rs::changed_code_beside_a_note_is_a_change",
+  "crates/ripr/src/analysis/language/typescript/comment_whitespace_only/block_comments/tests.rs::a_version_that_does_not_parse_gives_no_answer",
   "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::an_edited_arm_keeps_an_already_visible_predicate",
 ]
 fixtures = [
