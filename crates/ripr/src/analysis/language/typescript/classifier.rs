@@ -15126,6 +15126,10 @@ fn classify_resolved_owner_once(
         && related.is_empty()
         && alias_gap.is_none()
         && context.caller_reach.is_some();
+    let called_as_setup = context
+        .caller_reach
+        .as_ref()
+        .is_some_and(|reach| reach.setup);
     // #16962: the unrecognised-runner arm, the last empty-relation unknown.
     let unrecognized_runner_unknown = ladder_unresolved_unknown
         && !private_member_unknown
@@ -16352,6 +16356,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: a test loads modules by a computed path and one of the modules it may load imports the changed owner; which modules it loads is not modeled, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if let Some(UntracedReach::Component(_)) = untraced_reach {
         "TypeScript preview adapter: a test loads a component file ripr does not read, and the changed owner is reached from that component, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
+    } else if caller_reach_unknown && called_as_setup {
+        "TypeScript preview adapter: a test file calls the changed owner outside any test, and ripr does not follow which of its tests rely on that; reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if caller_reach_unknown {
         "TypeScript preview adapter: tests reach the changed owner only through other functions ripr does not follow; reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if unrecognized_runner_unknown {
@@ -16599,6 +16605,9 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::StaticUnknown if untraced_reach.is_some() => {
             "TypeScript preview advisory: a test loads modules by a computed path (for example `import(resolve(dir, name))` over a directory listing), and a module it may load imports the changed owner; check by hand whether that test observes the change. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if caller_reach_unknown && called_as_setup => {
+            "TypeScript preview advisory: a test file calls the changed owner outside any test; check by hand whether one of its tests observes the change. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if caller_reach_unknown => {
             "TypeScript preview advisory: a test uses a function whose code leads to the changed owner; check by hand whether that test observes the change. No repair packet is emitted.".to_string()
@@ -22156,6 +22165,16 @@ fn caller_reach_missing(
     reach: &super::caller_reach::CallerReach,
 ) -> String {
     let test = normalized_path(&reach.test_file);
+    let called = match &owner.class_name {
+        Some(class) if owner.name == "constructor" => format!("new {class}"),
+        Some(class) => format!("{class}.{}", owner.name),
+        None => owner.name.clone(),
+    };
+    if reach.setup {
+        return format!(
+            "`{test}` calls `{called}` for the whole file, outside any test. ripr cannot tell whether one of its tests would notice this change.",
+        );
+    }
     // `utils.toJSONObject(..)` through an object the owner is a member of.
     if reach.caller.rsplit('.').next() == Some(owner.name.as_str()) {
         return format!(
@@ -22168,8 +22187,7 @@ fn caller_reach_missing(
         None => format!("`{}`", reach.caller),
     };
     format!(
-        "No test calls `{}` directly, but `{test}` uses {caller}, whose code leads to it. ripr cannot tell whether that test would notice this change.",
-        owner.name,
+        "No test calls `{called}` directly, but `{test}` uses {caller}, whose code leads to it. ripr cannot tell whether that test would notice this change.",
     )
 }
 
