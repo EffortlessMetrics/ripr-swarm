@@ -420,7 +420,20 @@ pub(crate) fn table_row_assertions(
         // Object rows (`{ input, out }`) read through `row.key` (#11196).
         return object_each_assertions(each_call, callback, source, bindings);
     };
-    callback_case_assertions(callback, &rows, source, bindings, true)
+    if let Some(assertions) = callback_case_assertions(callback, &rows, source, bindings, true) {
+        return Some(assertions);
+    }
+    // #22013: when a row parameter guard blocks substitution, do not fall back
+    // to unsubstituted callback assertions that would credit every table row.
+    if let Some((params, _, body_span)) = plain_callback_parameters(callback)
+        && rows.iter().all(|row| row.len() == params.len())
+        && !callback_writes_row(callback, |name| params.iter().any(|p| p == name))
+        && let Some(body) = text.get(body_span)
+        && super::table_loop_rows::substitution_body_guards_on_row_parameter(&body, &params)
+    {
+        return Some(Vec::new());
+    }
+    None
 }
 
 /// Vitest supplies no value for an omitted trailing parameter. In a callback

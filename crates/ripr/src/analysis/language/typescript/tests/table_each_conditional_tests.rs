@@ -4,10 +4,10 @@
 use super::*;
 
 const PRICE: &str = "export function price(q: number): number {\n  if (q >= 10) {\n    return 1;\n  }\n  return 0;\n}\n";
-const PRICE_LINE: (usize, &str) = (2, "  if (q >= 10) {");
+const PRICE_LINE: (usize, &str) = (3, "    return 1;");
 
 fn price_finding(label: &str, test_source: &str) -> Result<Finding, String> {
-    let after = PRICE.replace("q >= 10", "q > 10");
+    let after = PRICE.replace("    return 1;", "    return 2;");
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/m.ts"), &after)?;
     ts_write_file(
@@ -34,11 +34,11 @@ fn guarded_each_rows_stay_weakly_exposed() -> Result<(), String> {
     for (label, test_source) in [
         (
             "scalar rows",
-            r#"test.each([10, 20])("p %s", (q) => { if (q > 10) { expect(price(q)).toBe(1); } });"#,
+            r#"test.each([10, 20])("p %s", (q) => { if (q > 10) { expect(price(q)).toBe(2); } });"#,
         ),
         (
             "tuple rows",
-            r#"test.each([[10, 1], [20, 1]])("p %s", (q) => { if (q > 10) { expect(price(q)).toBe(1); } });"#,
+            r#"test.each([[10, 2], [20, 2]])("p %s", (q, want) => { if (q > 10) { expect(price(q)).toBe(want); } });"#,
         ),
     ] {
         let finding = price_finding(label, test_source)?;
@@ -51,7 +51,7 @@ fn guarded_each_rows_stay_weakly_exposed() -> Result<(), String> {
 fn unconditional_scalar_each_rows_stay_exposed() -> Result<(), String> {
     let finding = price_finding(
         "scalar unconditional",
-        r#"test.each([10, 20])("p %s", (q) => { expect(price(q)).toBe(1); });"#,
+        r#"test.each([10, 20])("p %s", (q) => { expect(price(q)).toBe(2); });"#,
     )?;
     assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
