@@ -58,6 +58,8 @@ mod typescript_collapsed_condition;
 mod typescript_collapsed_observation;
 #[path = "typescript_collapsed_ternary.rs"]
 mod typescript_collapsed_ternary;
+#[path = "typescript_constant_assert_equal.rs"]
+mod typescript_constant_assert_equal;
 #[path = "typescript_default_applied.rs"]
 mod typescript_default_applied;
 #[path = "typescript_default_export_spy.rs"]
