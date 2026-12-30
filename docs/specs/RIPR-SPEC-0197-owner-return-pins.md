@@ -937,8 +937,10 @@ wrong credits.
      unconditional import in the test's module or outer block, a known
      library name and edition, and no closer binding of `scale`. A root
      `extern crate` alias can redirect the name. An uncertain root, an
-     edition override or a possible redirect leaves the ordinary checks
-     in force. In Rust 2015 the path starts at the crate root.
+     edition override or a diff that might redirect the import leaves
+     the ordinary checks in force. In Rust 2015 the path starts at the
+     crate root. Changing the edition can therefore change the binding
+     of an unchanged import.
      For this additional diff reading, a direct `assert_eq!` comparison
      must pin an integer literal that exactly one version returns at that
      call. Both versions must evaluate there. A body import, a discarded

@@ -186,6 +186,23 @@ fn absolute_imports_beside_a_local_module() -> Result<(), String> {
 fn an_absolute_import_needs_a_live_library_binding() -> Result<(), String> {
     let local = format!("mod fx {{ {TWIN}}}\n");
     let test = format!("{local}use ::fx::scale;\n{TEST}");
+    // Before an edition change the integration test can call the local
+    // static. Both calls then return 10. A version bump keeps the binding.
+    for (old, exposed) in [
+        (CARGO_TOML.replace("2021", "2015"), false),
+        (CARGO_TOML.replace("0.1.0", "0.0.9"), true),
+    ] {
+        let repo = Repo::create(
+            &[
+                ("Cargo.toml", &old),
+                ("src/lib.rs", LIB),
+                ("tests/t.rs", &test),
+            ],
+            "src/lib.rs",
+        )?;
+        repo.write("Cargo.toml", CARGO_TOML)?;
+        confirm(&old, exposed, repo.exposed("src/lib.rs")?)?;
+    }
     let legacy = format!("{CARGO_TOML}\n[[test]]\nname = \"t\"\nedition = \"2015\"\n");
     confirm(
         "test target overrides the package edition",

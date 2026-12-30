@@ -350,17 +350,22 @@ impl FreeOwnerBinding<'_> {
         {
             return false;
         }
+        // The old manifest may have selected a different edition or
+        // library root. Check the route on both sides of this change.
+        let following = self.following();
+        following.note_name(head);
         syntax.target_roots(index).root(&test.file, index).as_ref() == Some(&test.file)
             && !syntax.file_cfg_gated(index, &test.file)
             && !syntax.file_cfg_gated(index, self.owner_file)
             && self.direct_public_function(index)
-            && self.resolved_module_delivers_owner(
+            && following.resolved_module_delivers_owner(
                 self.owner_file.clone(),
                 Vec::new(),
                 &[],
                 index,
                 syntax,
             )
+            && following.route_is_unedited(test, index, syntax)
     }
 
     /// Only a direct public function in this library root. Keep the
