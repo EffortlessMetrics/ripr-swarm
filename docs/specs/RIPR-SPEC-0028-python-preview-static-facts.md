@@ -985,9 +985,10 @@ can have supplied it, unless a file of the workspace tells a mock what `==` or
 next lines is one finding with the text's verdict; with a second argument its
 lines keep their own findings. A file that is
 not Python and holds the text in or below the folder of the test or of the
-changed file refuses the reading too. Texts that come from other data files or
-from installed packages are not checked, nor is code that rewrites the new text back
-into the old one.
+changed file refuses the reading too, and so does a data file or template
+(JSON, YAML, TOML, INI, CSV, text, XML, HTML, gettext) anywhere else in the
+project, `docs` and build folders apart. Texts from installed packages are not
+checked, nor is code that rewrites the new text back into the old one.
 When either bound stops the walk with a
 caller left unfollowed and no test relates to the helper or to a followed
 caller, the finding is `static_unknown` with the limit

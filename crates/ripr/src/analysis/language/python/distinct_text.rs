@@ -328,21 +328,68 @@ pub(super) fn distinct_text_use(
         })
 }
 
-/// How many entries, and how many bytes of one file, the search below reads.
+/// How many entries, and how many bytes of one file, the searches below read:
+/// first the folders of the test and the module, then the whole project.
 const DATA_ENTRIES: usize = 5_000;
+const PROJECT_ENTRIES: usize = 50_000;
 const DATA_BYTES: u64 = 2_000_000;
 
-/// Whether a file that is not Python holds the text beside the test or beside
-/// the changed module: a message catalog, a template or recorded output can
-/// print it without the changed line. A folder too large to search counts as
-/// one that holds it. Folders above, such as `docs`, are not searched.
+/// The kinds of file a program reads texts from, anywhere in the project.
+const DATA_KINDS: [&str; 19] = [
+    "cfg",
+    "conf",
+    "csv",
+    "html",
+    "ini",
+    "j2",
+    "jinja",
+    "jinja2",
+    "json",
+    "jsonl",
+    "mo",
+    "po",
+    "properties",
+    "tmpl",
+    "toml",
+    "txt",
+    "xml",
+    "yaml",
+    "yml",
+];
+
+/// Folders of the project that hold prose, builds or installed packages.
+const NO_DATA_FOLDERS: [&str; 8] = [
+    "build",
+    "dist",
+    "doc",
+    "docs",
+    "node_modules",
+    "site-packages",
+    "target",
+    "venv",
+];
+
+/// Whether a file that is not Python holds the text: any file beside the test
+/// or beside the changed module, and a data file or template elsewhere in the
+/// project. A message catalog, a template or recorded output can print it
+/// without the changed line. A folder too large to search counts as one that
+/// holds it. Prose, such as `docs` or a `README.md`, is not searched.
 pub(super) fn stands_in_data_file(root: &Path, file: &Path, used: &DistinctTextUse) -> bool {
-    let mut open: Vec<PathBuf> = [file, used.test_file.as_path()]
+    let beside = [file, used.test_file.as_path()]
         .into_iter()
         .filter_map(Path::parent)
         .map(|folder| root.join(folder))
         .collect();
-    let mut left = DATA_ENTRIES;
+    folders_hold_text(beside, &used.text, DATA_ENTRIES, false)
+        || folders_hold_text(vec![root.to_path_buf()], &used.text, PROJECT_ENTRIES, true)
+}
+
+fn folders_hold_text(
+    mut open: Vec<PathBuf>,
+    text: &str,
+    mut left: usize,
+    whole_project: bool,
+) -> bool {
     while let Some(folder) = open.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else {
             return true;
@@ -358,24 +405,34 @@ pub(super) fn stands_in_data_file(root: &Path, file: &Path, used: &DistinctTextU
             let path = entry.path();
             let name = entry.file_name();
             if kind.is_dir() {
+                let name = name.to_string_lossy();
                 // The bytecode cache repeats the module itself.
-                if name != "__pycache__" && !name.to_string_lossy().starts_with('.') {
+                let skipped = name == "__pycache__"
+                    || name.starts_with('.')
+                    || (whole_project && NO_DATA_FOLDERS.contains(&name.as_ref()));
+                if !skipped {
                     open.push(path);
                 }
                 continue;
             }
-            if path
+            let end = path
                 .extension()
-                .is_some_and(|end| end == "py" || end == "pyc")
-            {
+                .map(|end| end.to_string_lossy().to_ascii_lowercase());
+            let searched = match end.as_deref() {
+                Some("py" | "pyc") => false,
+                Some(end) if whole_project => DATA_KINDS.contains(&end),
+                None => !whole_project,
+                Some(_) => true,
+            };
+            if !searched {
                 continue;
             }
             let small = std::fs::metadata(&path).is_ok_and(|data| data.len() <= DATA_BYTES);
             let free_of_text = small
                 && std::fs::read(&path).is_ok_and(|bytes| {
                     !bytes
-                        .windows(used.text.len())
-                        .any(|part| part == used.text.as_bytes())
+                        .windows(text.len())
+                        .any(|part| part == text.as_bytes())
                 });
             if !free_of_text {
                 return true;

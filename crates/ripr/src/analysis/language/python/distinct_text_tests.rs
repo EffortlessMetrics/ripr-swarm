@@ -424,6 +424,14 @@ fn a_data_file_beside_the_test_or_the_module_that_holds_the_text_refuses_it() ->
         ("app/locale/said.po", held, true),
         ("tests/said.txt", "said: something else\n", false),
         ("docs/changes.rst", held, false),
+        // A data folder of its own, which only a data format speaks for.
+        ("data/said.json", held, true),
+        ("data/deep/said.YAML", held, true),
+        ("said.txt", held, true),
+        ("data/said.json", "said: something else\n", false),
+        ("data/said.md", held, false),
+        ("docs/said.json", held, false),
+        (".cache/said.json", held, false),
         ("app/__pycache__/names.cpython-313.pyc", held, false),
     ] {
         let root = tempfile::tempdir().map_err(|error| error.to_string())?;
