@@ -22,11 +22,13 @@ use literal_json::{
 mod macro_exit;
 mod ready_task;
 mod slice_table;
+mod table_rows;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
 pub(crate) use slice_table::{
     EmptyVec, constant_table_call_column, direct_literal_call_column, empty_vec_reference,
     may_rebind_empty_vec, owner_reference_count, owner_reference_count_with_vec_argument,
 };
+use table_rows::row_array;
 mod process_readings;
 pub(crate) use process_readings::enable_process_assertion_readings;
 
@@ -12241,84 +12243,6 @@ fn closure_call_rows(
     Some(ClosureCallRows { call, calls })
 }
 
-/// The array `table` iterates when `rows_hold` accepts it: written inline
-/// (`for row in [..]`, `&[..]`) or bound once by a plain `let` in the
-/// statement list that holds the loop and named nowhere else in the test.
-fn row_array(
-    table: &ast::ForExpr,
-    function: &ast::Fn,
-    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
-) -> Option<ast::ArrayExpr> {
-    let mut iterable = table.iterable()?;
-    while let ast::Expr::RefExpr(reference) = &iterable {
-        if reference.mut_token().is_some() || reference.raw_token().is_some() {
-            return None;
-        }
-        iterable = reference.expr()?;
-    }
-    match iterable {
-        ast::Expr::ArrayExpr(rows) => rows_hold(&rows).then_some(rows),
-        ast::Expr::PathExpr(path) => {
-            let name = path
-                .path()
-                .filter(|path| path.qualifier().is_none())
-                .and_then(|path| path.segment())
-                .and_then(|segment| segment.name_ref())
-                .map(|name| name.text().to_string())?;
-            bound_rows(table, function, &name, rows_hold)
-        }
-        _ => None,
-    }
-}
-
-fn bound_rows(
-    table: &ast::ForExpr,
-    function: &ast::Fn,
-    name: &str,
-    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
-) -> Option<ast::ArrayExpr> {
-    let scope = table
-        .syntax()
-        .ancestors()
-        .find(|node| ast::StmtList::can_cast(node.kind()))?;
-    // The binding and the loop's iterable are the name's only two tokens:
-    // no shadowing, mutation, alias or second use can change the rows.
-    if name.starts_with("r#")
-        || function
-            .syntax()
-            .descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .filter(|token| token.text().trim_start_matches("r#") == name)
-            .count()
-            != 2
-    {
-        return None;
-    }
-    scope
-        .children()
-        .filter_map(ast::LetStmt::cast)
-        .filter(|binding| {
-            binding.syntax().text_range().end() <= table.syntax().text_range().start()
-                && binding.let_else().is_none()
-                && !binding
-                    .syntax()
-                    .children()
-                    .any(|node| ast::Attr::can_cast(node.kind()))
-                && matches!(
-                    binding.pat(),
-                    Some(ast::Pat::IdentPat(pattern))
-                        if pattern.mut_token().is_none()
-                            && pattern.ref_token().is_none()
-                            && pattern.at_token().is_none()
-                            && pattern.name().is_some_and(|bound| bound.text() == name)
-                )
-        })
-        .find_map(|binding| match binding.initializer() {
-            Some(ast::Expr::ArrayExpr(rows)) if rows_hold(&rows) => Some(rows),
-            _ => None,
-        })
-}
-
 /// The values a constant-row table gives `name` (RIPR-SPEC-0186, #5328):
 /// one cell per row when `name`'s only binding in the test function
 /// `fn_text` is a plain identifier in the pattern of an unlabeled `for`
@@ -12929,7 +12853,11 @@ impl RowTable {
     /// The table whose row pattern is held by `node`: the `for` itself, or
     /// the closure parameter of a `for_each` table.
     fn of(node: &SyntaxNode) -> Option<Self> {
-        if let Some(table) = ast::ForExpr::cast(node.clone()) {
+        let holder = match ast::RefPat::cast(node.clone()) {
+            Some(row) if row.mut_token().is_none() => node.parent()?,
+            _ => node.clone(),
+        };
+        if let Some(table) = ast::ForExpr::cast(holder) {
             return Some(Self::For(table));
         }
         let param = ast::Param::cast(node.clone())?;
@@ -12940,9 +12868,14 @@ impl RowTable {
         Some(Self::ForEach(closure))
     }
 
+    /// The row pattern, without the `&` of a table read by reference
+    /// (`for &(input, want) in &rows`).
     fn pat(&self) -> Option<ast::Pat> {
         match self {
-            Self::For(table) => table.pat(),
+            Self::For(table) => match table.pat()? {
+                ast::Pat::RefPat(row) if row.mut_token().is_none() => row.pat(),
+                row => Some(row),
+            },
             Self::ForEach(closure) => closure.param_list()?.params().next()?.pat(),
             // Each parameter is its own column; see `column_of_call_rows`.
             Self::Called(_) => None,

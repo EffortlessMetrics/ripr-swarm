@@ -589,7 +589,8 @@ wrong credits.
    unlabeled `for` loop is on the path when the loop's iterable is a
    non-empty array, so its first iteration runs. The array is written inline
    (`for r in [..]`, `&[..]`) or bound once by a plain immutable,
-   unattributed `let` in the statement list that holds the loop, whose name
+   unattributed `let`, `const` or `static` in the statement list that holds
+   the loop, whose name
    (raw `r#` spelling included) has no other token in the test (no
    shadowing, mutation, alias or second use). No attribute may appear
    anywhere in the rows, since a `#[cfg]` can remove every element. A row
@@ -598,11 +599,22 @@ wrong credits.
    before the loop starts and refuses. Other calls in a row run before the
    loop as a call in a statement before the assertion does, and a panic
    there fails the test. An alias of a process exit in a row is not
-   recognised, as in a `let` initializer. Repeat arrays (`[r; n]`, whose
-   count may be zero), `vec![..]`, method chains and any other
-   iterable may be empty or hide their length and stay
-   refused. A `break` or `continue` anywhere in the loop before the
-   assertion refuses it, as for `loop`.
+   recognised, as in a `let` initializer. The rows may also be written
+   `vec![..]`, and the array, slice or `vec!` may be read with a plain
+   `.iter()` or `.into_iter()`, which yield every row (#21476). Repeat
+   arrays (`[r; n]` and `vec![r; n]`, whose count may be zero), any other
+   method (`.skip(1)`, `.filter(..)`), a part of a table (`rows[1..]`), a
+   table in an item outside the test function and any other iterable may be
+   empty or hide their length and stay refused. Rows written or read in one
+   of the #21476 forms (a `vec!`, a borrowed `let`, an item, `.iter()`,
+   `.into_iter()`) are accepted only where every check sees each row as it is
+   written: the loop is in no other loop or closure, its pattern binds the row
+   or its fields (`&` in front allowed), its body holds no `break`,
+   `continue`, `return`, `?`, branch, inner loop, closure, `&&` or `||`, and a
+   row name is only passed whole to a check or to one call in it (`f(a)`,
+   `f(*a)`), not projected (`row.0`) or converted (`f(g(a))`). A `break` or
+   `continue` anywhere in the loop before the assertion refuses any table, as
+   for `loop`.
    Non-empty literal ranges (#17829): the loop's iterable may also be a
    range written as two integer literals that holds at least one value,
    `a..b` with `a < b` or `a..=b` with `a <= b` (`for base in 1..36`).
@@ -6774,6 +6786,8 @@ equal-value summary, when all of the following hold:
 3. Every mention of the owner in the code of every related test that names it
    is a call whose arguments are literals, `vec!` or array expressions,
    listed conversions, or names one immutable `let` binds to such a value.
+   A name that is a column of a constant-row `for` table is read once for each
+   row (#21476).
    An attribute on any part of an argument or of the owner's body stops the
    reading, since `#[cfg]` can take that part out.
 4. Both versions return the same value at each of those calls.

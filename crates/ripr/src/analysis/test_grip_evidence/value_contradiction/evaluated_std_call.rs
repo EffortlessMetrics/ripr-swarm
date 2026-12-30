@@ -23,7 +23,7 @@ use super::let_bound_argument::name_offsets;
 use super::{body_declares_same_name_fn, declared_integer_range, let_initializer_at};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
-use crate::analysis::syntax::parse_clean_source_file_memoized;
+use crate::analysis::syntax::{constant_table_column, parse_clean_source_file_memoized};
 use crate::analysis::value_resolution::test_has_one_immutable_let_before;
 use ra_ap_syntax::{
     AstNode, AstToken, SyntaxNode,
@@ -380,15 +380,25 @@ enum Names<'a> {
     /// The owner's parameters, its `let` bindings and closure parameters.
     Bound(BTreeMap<String, StdValue>),
     /// A test body, read through the immutable `let` before the owner call at
-    /// this offset.
-    Test { body: &'a str, call: usize },
+    /// this offset, or as this row of the literal table the call's loop runs
+    /// over.
+    Test {
+        body: &'a str,
+        call: usize,
+        row: Option<usize>,
+    },
 }
 
 impl Names<'_> {
     fn value(&self, name: &str, depth: usize) -> Option<StdValue> {
         match self {
             Self::Bound(names) => names.get(name).cloned(),
-            Self::Test { body, call } => {
+            Self::Test { body, call, row } => {
+                if let Some(row) = row
+                    && let Some(cells) = constant_table_column(body, name)
+                {
+                    return evaluate(&parse_expression(cells.get(*row)?)?, self, depth + 1);
+                }
                 if body.contains("#[cfg") || !test_has_one_immutable_let_before(body, name, *call) {
                     return None;
                 }
@@ -477,27 +487,52 @@ fn owner_calls(
     {
         return None;
     }
-    mentions
-        .into_iter()
-        .map(|at| {
-            if masked.get(..at)?.trim_end().ends_with('.') {
-                return None;
-            }
-            let from = at + owner.len();
-            let call = parse_expression(body.get(at..from + parenthesized(masked.get(from..)?)?)?)?;
-            let ast::Expr::CallExpr(call) = call else {
-                return None;
+    let mut calls = Vec::new();
+    for at in mentions {
+        if masked.get(..at)?.trim_end().ends_with('.') {
+            return None;
+        }
+        let from = at + owner.len();
+        let call = parse_expression(body.get(at..from + parenthesized(masked.get(from..)?)?)?)?;
+        let ast::Expr::CallExpr(call) = call else {
+            return None;
+        };
+        let arguments: Vec<ast::Expr> = call.arg_list()?.args().collect();
+        (arguments.len() == parameters.len()).then_some(())?;
+        // #21476: a call in a loop over literal rows is one call for each row.
+        let rows = match table_length(body, &arguments)? {
+            0 => vec![None],
+            rows => (0..rows).map(Some).collect(),
+        };
+        for row in rows {
+            let names = Names::Test {
+                body,
+                call: at,
+                row,
             };
-            let arguments: Vec<ast::Expr> = call.arg_list()?.args().collect();
-            let names = Names::Test { body, call: at };
-            (arguments.len() == parameters.len()).then_some(())?;
-            arguments
-                .iter()
-                .zip(parameters)
-                .map(|(argument, (_, shape))| shape.hold(evaluate(argument, &names, 0)?))
-                .collect()
-        })
-        .collect()
+            calls.push(
+                arguments
+                    .iter()
+                    .zip(parameters)
+                    .map(|(argument, (_, shape))| shape.hold(evaluate(argument, &names, 0)?))
+                    .collect::<Option<Vec<_>>>()?,
+            );
+        }
+    }
+    Some(calls)
+}
+
+/// How many rows the literal table has whose columns `arguments` name, 0 when
+/// they name none, `None` when their columns differ in length.
+fn table_length(body: &str, arguments: &[ast::Expr]) -> Option<usize> {
+    let mut lengths = arguments
+        .iter()
+        .flat_map(|argument| argument.syntax().descendants())
+        .filter_map(ast::NameRef::cast)
+        .filter_map(|name| constant_table_column(body, name.text()))
+        .map(|cells| cells.len());
+    let first = lengths.next().unwrap_or(0);
+    lengths.all(|length| length == first).then_some(first)
 }
 
 /// How much of `text` its leading parenthesized group takes.
