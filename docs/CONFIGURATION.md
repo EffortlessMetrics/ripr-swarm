@@ -750,8 +750,9 @@ oracle strengths, finding and seam severities, `lsp.seam_diagnostics`,
 `[typescript]` and any load warnings. The human report also lists
 `analysis.production_like_targets`, `analysis.test_harnesses`, the
 `[languages.*]` tables, `[perl]`, `[profiles.bun_ub]` and `[[overrides]]` when
-the file sets them; `--json` keeps those keys either way, with `null`, an
-empty list or the default. Both describe the loaded repository configuration,
+the file sets them (a `[perl]` table that sets only `timeout_ms` is not
+listed); `--json` keeps those keys either way, with `null`, an empty list or
+the default. Both describe the loaded repository configuration,
 not flags or environment variables of a later `ripr check`. An invalid config exits 2.
 
 ### `ripr lsp`

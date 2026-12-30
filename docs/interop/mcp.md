@@ -1040,8 +1040,8 @@ advises the separate gap-bound CLI before phase in `next.cli_repair_route`
 offers this hint when the CLI would still select committed history, not
 when saved tracked edits make it select the worktree. MCP does not run the
 command: `seam_not_found`, `repair_packet_ready: false` and `attempt: null`
-still describe the MCP refusal. A TypeScript preview item gets
-`write_test_by_hand` even when `ripr check` offers a gap-bound
+still describe the MCP refusal. On a committed snapshot, a TypeScript preview
+item gets `write_test_by_hand` even when `ripr check` offers a gap-bound
 `ripr agent repair --gap-id` start; take that start from `ripr check`.
 `terminal_static_limit` marks an `infection_unknown` predicate
 item that carries a typed producer static limit: `static_limit` holds the limit,
