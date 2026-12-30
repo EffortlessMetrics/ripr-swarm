@@ -60,6 +60,7 @@ pub(in crate::analysis::classify) use module_helper::{
 pub(in crate::analysis) mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
+pub(in crate::analysis::classify) use parse_dispatch::ParseAssertionPrep;
 mod path_arg;
 mod root_rebinding;
 mod root_type_rival;
