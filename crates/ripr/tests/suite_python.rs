@@ -58,6 +58,8 @@ mod python_guarded_rebinding_boundary;
 mod python_helper_chain_reach_limit;
 #[path = "python_hypothesis_state_machine_registration.rs"]
 mod python_hypothesis_state_machine_registration;
+#[path = "python_if_condition_added.rs"]
+mod python_if_condition_added;
 #[path = "python_imported_raise_class_sole_site.rs"]
 mod python_imported_raise_class_sole_site;
 #[path = "python_installed_package_cross_project.rs"]
