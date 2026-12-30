@@ -14,31 +14,47 @@
 //! serves the seeded value. The loop body, its order, its cache admissions
 //! and every output stay exactly as in the serial run.
 //!
-//! A file is only prefetched when the loop would derive it: not already in
-//! memory, and no persisted envelope that could serve it. A derivation that
-//! fails (worker refusal or panic) is dropped, so the loop recomputes it
-//! serially and discloses exactly as before.
+//! A file is only prefetched when it is not already in memory. When a
+//! persisted envelope can serve it, the worker reads and validates that
+//! envelope instead of parsing, and the loop takes the loaded value where it
+//! would have read the file itself: after a small edit nearly every file is
+//! such a hit, and reading them one at a time was the longest serial step of
+//! a repeated check. A read that is not a clean hit is dropped, so the loop's
+//! own lookup counts the miss or discloses the corrupt entry. A derivation
+//! that fails (worker refusal or panic) is dropped too, so the loop
+//! recomputes it serially and discloses exactly as before.
+//!
+//! [`map_in_parallel`] is the same bounded pool for a later pass that parses
+//! many files ([`super::loaded_module_prototype_writes`], the search for a
+//! replaced `Math`).
 
 use super::extraction_cache::{self, FileFacts, TestExtraction};
+use super::fact_store::{PersistedFileFacts, TypeScriptFileFactKey, TypeScriptFileFactStore};
 use super::tsconfig::TsAliasMap;
+use crate::analysis::seam_cache::CacheLoad;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Upper bound on lookahead threads. Each runs one parse worker at a time.
 const MAX_WORKERS: usize = 8;
 /// Files derived per window and worker. Small enough that a window's results
 /// are short-lived, large enough to amortize the thread start per window.
 const FILES_PER_WORKER: usize = 16;
+/// Items a [`map_in_parallel`] thread must have to be worth starting.
+const MIN_ITEMS_PER_WORKER: usize = 4;
 
-/// One file the loop will derive.
+/// One file the loop will read or derive.
 pub(super) struct PrefetchRequest<'a> {
     pub(super) relative: &'a Path,
     pub(super) source: &'a str,
     /// Also derive the test extraction (a test file whose extraction is not
     /// already in memory).
     pub(super) tests: bool,
+    /// The store that may hold this file's facts; `None` when the loop would
+    /// not consult it either.
+    pub(super) store: Option<&'a TypeScriptFileFactStore>,
 }
 
 /// Results of one window, consumed by the loop as it reaches each file.
@@ -46,9 +62,22 @@ pub(super) struct PrefetchRequest<'a> {
 pub(super) struct Prefetched {
     facts: HashMap<PathBuf, FileFacts>,
     tests: HashMap<PathBuf, TestExtraction>,
+    stored: HashMap<PathBuf, (TypeScriptFileFactKey, PersistedFileFacts)>,
 }
 
 impl Prefetched {
+    /// The facts a worker loaded for `relative` from its persisted envelope,
+    /// with the key they were admitted under.
+    pub(super) fn take_stored(
+        &mut self,
+        relative: &Path,
+    ) -> Option<(TypeScriptFileFactKey, PersistedFileFacts)> {
+        let stored = self.stored.remove(relative)?;
+        #[cfg(test)]
+        LOADED_FOR_TEST.with(|loaded| loaded.set(loaded.get() + 1));
+        Some(stored)
+    }
+
     /// Seed `relative`'s prefetched facts into the process-lifetime cache so
     /// the loop's next `file_facts_cached` lookup serves them.
     pub(super) fn seed_facts(
@@ -112,6 +141,10 @@ thread_local! {
     static TEST_WORKERS: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
     /// Prefetched entries the loop actually seeded on this thread.
     pub(super) static SEEDED_FOR_TEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Persisted envelopes the loop took from the lookahead on this thread.
+    pub(super) static LOADED_FOR_TEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Items [`map_in_parallel`] finished off this thread.
+    pub(super) static MAPPED_FOR_TEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Run `run` with `workers` lookahead threads on this thread (tests only).
@@ -128,21 +161,75 @@ pub(super) fn window(workers: usize) -> usize {
     workers.saturating_mul(FILES_PER_WORKER).max(1)
 }
 
-/// Derive `requests` on up to `workers` threads. A thread that cannot be
-/// spawned leaves its share to the others; if none can, nothing is
-/// prefetched and the loop derives every file serially.
+/// Load or derive `requests` on up to `workers` threads. If fewer than two
+/// can be used, nothing is prefetched and the loop serves every file itself.
 pub(super) fn derive_window(
     requests: &[PrefetchRequest<'_>],
     workspace_root: &Path,
     alias_map: Option<&TsAliasMap>,
     workers: usize,
 ) -> Prefetched {
-    let workers = workers.min(requests.len());
+    let results: Mutex<Prefetched> = Mutex::new(Prefetched::default());
+    run_claimed(requests.len(), workers.min(requests.len()), |index| {
+        if let Some(request) = requests.get(index) {
+            derive(request, workspace_root, alias_map, &results);
+        }
+    });
+    results.into_inner().unwrap_or_default()
+}
+
+/// `compute` of every item, in order, on up to `workers` threads. An item no
+/// thread finished (a single worker, too few items, a panic) is computed by
+/// the caller, so the result never depends on the schedule.
+pub(super) fn map_in_parallel<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    compute: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let finished: Mutex<HashMap<usize, R>> = Mutex::new(HashMap::new());
+    let workers = workers.min(items.len() / MIN_ITEMS_PER_WORKER);
+    run_claimed(items.len(), workers, |index| {
+        if let Some(item) = items.get(index) {
+            let computed = compute(item);
+            if let Ok(mut finished) = finished.lock() {
+                finished.insert(index, computed);
+            }
+        }
+    });
+    let mut finished = finished.into_inner().unwrap_or_default();
+    #[cfg(test)]
+    MAPPED_FOR_TEST.with(|mapped| mapped.set(mapped.get() + finished.len()));
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| finished.remove(&index).unwrap_or_else(|| compute(item)))
+        .collect()
+}
+
+/// Whether `test` holds for any item, asked on up to `workers` threads. A hit
+/// stops the rest, as in `Iterator::any`.
+pub(super) fn any_in_parallel<T: Sync>(
+    items: &[T],
+    workers: usize,
+    test: impl Fn(&T) -> bool + Sync,
+) -> bool {
+    let found = AtomicBool::new(false);
+    map_in_parallel(items, workers, |item| {
+        if !found.load(Ordering::Relaxed) && test(item) {
+            found.store(true, Ordering::Relaxed);
+        }
+    });
+    found.into_inner()
+}
+
+/// Run `work` for every index below `count` on `workers` threads; none when
+/// `workers` is below two. A thread that cannot be spawned leaves its share to
+/// the others.
+fn run_claimed(count: usize, workers: usize, work: impl Fn(usize) + Sync) {
     if workers < 2 {
-        return Prefetched::default();
+        return;
     }
     let next = AtomicUsize::new(0);
-    let results: Mutex<Prefetched> = Mutex::new(Prefetched::default());
     std::thread::scope(|scope| {
         let mut spawned = Vec::with_capacity(workers);
         for _ in 0..workers {
@@ -153,15 +240,14 @@ pub(super) fn derive_window(
                 .spawn_scoped(scope, || {
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(request) = requests.get(index) else {
+                        if index >= count {
                             break;
-                        };
-                        // A panic drops only this file's lookahead; the
-                        // loop then derives it serially, exactly as before.
-                        let _derived =
-                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                derive(request, workspace_root, alias_map, &results);
-                            }));
+                        }
+                        // A panic drops only this item's result; the caller
+                        // then computes it serially, exactly as before.
+                        let _done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            work(index);
+                        }));
                     }
                 });
             spawned.extend(worker);
@@ -173,7 +259,6 @@ pub(super) fn derive_window(
             let _ = worker.join();
         }
     });
-    results.into_inner().unwrap_or_default()
 }
 
 fn derive(
@@ -182,6 +267,21 @@ fn derive(
     alias_map: Option<&TsAliasMap>,
     results: &Mutex<Prefetched>,
 ) {
+    if let Some(store) = request.store {
+        let key =
+            TypeScriptFileFactKey::new(request.relative, request.source, workspace_root, alias_map);
+        match store.load(&key) {
+            CacheLoad::Hit(persisted) => {
+                if let Ok(mut results) = results.lock() {
+                    let relative = request.relative.to_path_buf();
+                    results.stored.insert(relative, (key, persisted));
+                }
+                return;
+            }
+            CacheLoad::Miss => {}
+            CacheLoad::CorruptIgnored { .. } => return,
+        }
+    }
     let Ok(facts) = extraction_cache::compute_file_facts(
         request.relative,
         request.source,
