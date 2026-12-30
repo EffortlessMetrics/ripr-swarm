@@ -353,11 +353,7 @@ fn names_the_owner(
 
 /// The analysed snapshot of `file`, decoded and with LF line ends.
 pub(crate) fn snapshot_text(root: &Path, file: &Path) -> Option<String> {
-    crate::analysis::committed_source::read_source_bytes(root, file)
-        .ok()
-        .flatten()
-        .and_then(super::decode_source_bytes)
-        .map(super::bounded_read::normalize_crlf)
+    super::read_judged_source(root, file).map(super::bounded_read::normalize_crlf)
 }
 
 pub(super) fn is_word(c: char) -> bool {
