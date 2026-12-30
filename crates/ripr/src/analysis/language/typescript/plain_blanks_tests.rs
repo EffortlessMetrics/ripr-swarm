@@ -2,7 +2,7 @@
 
 use super::*;
 
-const WIDE: [char; 5] = ['\u{a0}', '\u{2009}', '\u{202f}', '\u{3000}', '\u{feff}'];
+const WIDE: [char; 4] = ['\u{a0}', '\u{2009}', '\u{202f}', '\u{3000}'];
 
 #[test]
 fn a_blank_between_tokens_becomes_a_space() {
@@ -29,6 +29,7 @@ fn a_blank_in_a_value_or_a_note_stays() {
         "const a = <>1\u{a0}000</>;",
         "const a = <p title=\"1\u{a0}000\" />;",
         "const 名 = 1;",
+        "  \u{feff}/* a */ f();",
     ] {
         assert_eq!(with_plain_blanks(text.to_string()), text);
     }

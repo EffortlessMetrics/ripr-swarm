@@ -22,12 +22,12 @@ use super::{Parser, SourceType};
 use crate::analysis::diff::{ChangedFile, ChangedLine};
 
 /// Whether `c` is a blank of the language outside ASCII. The line ends U+2028
-/// and U+2029 are none: they end a line comment.
+/// and U+2029 are none: they end a line comment. U+FEFF is a mark that editors
+/// put into files, and each reader already takes it in its own way.
 fn is_wide_blank(c: char) -> bool {
     matches!(
         c,
-        '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+        '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
     )
 }
 
