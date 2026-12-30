@@ -20,6 +20,7 @@
 
 use super::super::boundary::integer_equivalent_rewrite;
 use super::super::constant_arithmetic::{RunOwnersAndTests, owner_paths_enumerated};
+use super::super::forwarder_rows::fixed_arguments;
 use super::super::module_constants::{body_bound_names, visit_exprs_in_statements};
 use super::super::module_parse::parse_module_shared;
 use super::super::owner_result_field::dedent;
@@ -32,6 +33,7 @@ use super::{BTreeSet, Module, Names, Run, Value, WitnessSite, bind, walk_expr};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::{Mode, parse};
 
 /// Calls run per finding. A test with more keeps the credit.
 const MAX_CALLS: usize = 256;
@@ -439,6 +441,17 @@ impl Reader<'_, '_> {
             let at = |parameter: &super::super::PythonParameter| parameter.name == *name;
             if let Some(at) = self.called.parameters.iter().position(at) {
                 name.clone_from(&self.owner.parameters.get(at)?.name);
+            }
+        }
+        // One adds literals of its own (`return fee(size, 3)`, #22645).
+        if !std::ptr::eq(self.called, self.owner) {
+            for (at, text) in fixed_arguments(self.called, self.owner).unwrap_or_default() {
+                let Ok(Mod::Expression(literal)) = parse(text, Mode::Expression, "<literal>")
+                else {
+                    return None;
+                };
+                let value = self.value(&literal.body, &Names::new())?;
+                keywords.push((self.owner.parameters.get(at)?.name.clone(), value));
             }
         }
         let mut answer = |subject: Subject<'_, '_>| {
