@@ -15682,8 +15682,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// #21966: advice to write a first test is held back when a folder the
     /// TypeScript walk skips holds a test file. It asks `is_test_file` about
     /// files below such folders only and decides no Rust role.
-    const SKIPPED_TESTS_READER: &str =
-        "crates/ripr/src/analysis/language/first_test/workspace.rs";
+    const SKIPPED_TESTS_READER: &str = "crates/ripr/src/analysis/language/first_test/workspace.rs";
 
     let files = tracked_files()?;
     // #15193: unit tests move to out-of-line `#[cfg(test)] mod tests;` files.
