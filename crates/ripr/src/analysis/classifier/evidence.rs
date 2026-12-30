@@ -5261,6 +5261,7 @@ fn forwarding_wrapper_invisibility(
         before,
         after,
         fold_helpers,
+        index,
     );
     let mut stand_in = owner.clone();
     let mut before = before.to_string();
@@ -5279,6 +5280,7 @@ fn forwarding_wrapper_invisibility(
                 &after,
                 &outermost.arguments,
                 fold_helpers,
+                index,
             ))
         .then(|| {
             StageEvidence::new(
@@ -5318,7 +5320,7 @@ fn forwarding_wrapper_invisibility(
         &before,
         &after,
         test_summaries,
-        owner_separates,
+        (owner, owner_separates),
         fold_helpers,
         Some(index),
     )? {

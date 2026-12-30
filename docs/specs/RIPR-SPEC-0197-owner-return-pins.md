@@ -2610,16 +2610,47 @@ both versions, so neither earns `exposed`; `bump(2)` separates the versions
 and keeps it.
 
 1. Every statement above the tail must be `if <condition> { return <value>; }`
-   with no `else`, and the guards must be the same text in both versions. At
-   any call either a guard returns, and both versions return that one value,
-   or none does and both reach the tail. Equal payloads at a call therefore
-   mean equal owner values there, whatever the guards decide.
+   with no `else`, and the guards must be the same text in both versions.
+   The reading excludes recognized self calls (#22612). At a pin, both versions
+   therefore take the same early exit or both reach the tail. Equal payloads
+   at that call suffice for agreement whichever path they take.
 2. The reading only withholds credit. Different payloads say nothing, because
    a guard may return first; a pin on the guard's own value keeps the reading
    it had.
 3. A `mut` in the parameter list, or a condition holding a block, macro,
    closure, assignment, `let` or `.await`, refuses: the condition could
    change what the tail reads. The owner then keeps its earlier reading.
+
+#### A difference below a guard needs a reachable input (#22612)
+
+For a direct pin or a forwarding wrapper (#20135), the bounded search for
+a difference must find an input at which every shared guard folds to false
+and the two payloads differ. The search includes literals from the guard
+conditions and tries the negative neighbour of zero for sign checks within
+the existing limits. An early return or an unreadable condition rules out
+that input as a witness. Direct comparisons of integer parameters and
+signed or unsigned literals use each parameter's declared width.
+Arithmetic in guards needs the existing shared-width checks for boolean
+payloads.
+
+With `if n != 0 { return None; }`, only zero reaches the products above.
+Both return `Some(0)`, so the same-value rule leaves the earlier reading
+alone. With `if n != 0 && n != 47 { return None; }`, the products differ at
+47 and a pin at zero reads `weakly_exposed`. Failure to find a witness on
+the grid never establishes equivalence for all inputs.
+
+The guarded peel refuses a call of the owner by name in either version,
+even when a forwarding wrapper supplies the arguments. This includes
+qualified and raw names. A possible self call through a renamed import
+in the owner's scope or a same-file constant initialized with a path
+ending in the owner's name also rules out the guarded peel. General
+indirect call resolution is outside this reading. With
+`if n <= 1 { return Some(n); }` followed by `bump(n - 2)` changed to
+`bump(n / 2)`, both versions call `bump(2)` at four. That inner call
+returns `Some(0)` before and `Some(1)` after, so a pin on `Some(1)` keeps
+its credit. A guard that returns a self call can likewise return different
+values despite identical text. The separate integer recursion fold (#20229)
+can still compare whole return values where supported.
 
 ### Claims payload pins (#9619)
 
@@ -5899,7 +5930,7 @@ assertions. This repair shares the existing callback without that larger migrati
   expected value, `unwrap_or`, `unwrap_err`, `assert_ne!`, other owner,
   discarded unwrap and wrapper- or opposite-exit-binding negatives).
 - One-exit owners (#20377): `crates/ripr/tests/single_exit_unwrap_pin.rs`
-- A constructor tail below early-return guards (#20528):
+- A constructor tail below early-return guards (#20528, #22612):
   `crates/ripr/tests/guarded_tail_same_value_pin.rs`
   (`Option`, `Result` and `expect` positives; parity with the wrapped twin for
   an input the change cannot affect, a value neither version returns, a
