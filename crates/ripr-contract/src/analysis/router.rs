@@ -131,8 +131,8 @@ const UNANALYZED_SOURCE_LANGUAGES: &[(&str, &str)] = &[
 /// buried the real signal (a changed Go or C file).
 const SCRIPT_LANGUAGES: &[&str] = &["Shell", "PowerShell"];
 
-/// Whether an unanalyzed language name is a script language; see
-/// [`SCRIPT_LANGUAGES`].
+/// Whether an unanalyzed language name is a script language (Shell or
+/// PowerShell).
 pub fn is_script_language(language: &str) -> bool {
     SCRIPT_LANGUAGES.contains(&language)
 }
