@@ -1543,7 +1543,7 @@ jobs:
 }
 
 const PINNED_CODECOV: &str =
-    "codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1";
+    "codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0";
 
 fn repo_workflow(name: &str) -> Result<String, String> {
     let root = crate::test_support::workspace_root()?;
