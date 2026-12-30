@@ -325,7 +325,7 @@ these states as success:
   — same rule on summary-only cards.
 - `crates/ripr/src/output/review_comments/tests.rs::spec0068_actionable_card_carries_verify_and_receipt_commands`
   — actionable cards carry non-empty verify_command and receipt_command.
-- `crates/ripr/tests/review_moved_threshold_20561.rs::a_raised_threshold_asks_for_the_separating_value_on_both_surfaces`
+- `crates/ripr/tests/moved_card_commands_20561.rs::a_moved_threshold_card_offers_only_the_check_that_reads_its_diff`
   — a card read against its diff offers only the check that reads that diff,
   and running it names the card's value.
 - `crates/ripr/src/output/review_comments/tests.rs::spec0068_every_card_carries_gap_state`

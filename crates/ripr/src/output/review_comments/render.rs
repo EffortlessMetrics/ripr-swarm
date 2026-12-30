@@ -418,8 +418,6 @@ fn proposed_target_object(proposal_kind: &str, file: &str, owner: &str, provenan
     })
 }
 
-/// The card's `gap_state`, decided once: the review card projects it and the
-/// slot ordering reads it, so the two cannot disagree.
 /// `boundary_read_from` of a card whose boundary was read against its diff.
 const BOUNDARY_READ_FROM_DIFF: &str = "diff";
 
@@ -436,6 +434,8 @@ pub(crate) fn diff_read_verify_command(card: &Value) -> Option<&str> {
         .filter(|command| !command.is_empty())
 }
 
+/// The card's `gap_state`, decided once: the review card projects it and the
+/// slot ordering reads it, so the two cannot disagree.
 pub(super) fn review_recommendation_json(
     root: &Path,
     base: &str,

@@ -86,6 +86,8 @@ mod method_hop_relations;
 mod mixed_macro_reach;
 #[path = "module_qualified_hop_forwarding.rs"]
 mod module_qualified_hop_forwarding;
+#[path = "moved_card_commands_20561.rs"]
+mod moved_card_commands_20561;
 #[path = "multi_file_integration_crate.rs"]
 mod multi_file_integration_crate;
 #[path = "multi_line_use_entry_probe.rs"]
