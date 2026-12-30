@@ -64,7 +64,7 @@ Python repair card (preview/advisory)
   current test evidence: tests/test_view.py:4 test_payload_for currently has oracle_strength=strong, oracle_kind=exact_value: assert response["code"] == 7
   missing discriminator: out.code == 30
   recommended test shape: Strengthen the existing pytest object field assertion for `out.code == 30`.
-  suggested assertion: Assert the object field directly: `assert out.code == 30`.
+  suggested assertion: Assert the field on the test's own object, e.g. `assert <object>.code == 30`; `out` is its name in the changed code.
   suggested file: tests/test_view.py
   suggested test: test_payload_for
   pytest node: tests/test_view.py::test_payload_for

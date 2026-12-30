@@ -237,6 +237,12 @@ fn raw_suffix_below_root(root: &Path, relative: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn is_regular_source_below_root(root: &Path, relative: &Path) -> bool {
+    // A committed-history run asks about `HEAD`, which holds a file the
+    // working tree deleted (#21936).
+    if let Some(present) = crate::analysis::committed_source::file_presence_at(&root.join(relative))
+    {
+        return present;
+    }
     // The selected root may itself be an alias. Below that boundary, match
     // discovery's no-follow semantics for both directory and source entries.
     // Inspecting only the leaf would still follow a symlinked parent directory.
@@ -327,9 +333,12 @@ pub(crate) fn split_unreadable_unchanged_files(
     files: Vec<PathBuf>,
     keep: &std::collections::BTreeSet<PathBuf>,
 ) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    files
-        .into_iter()
-        .partition(|file| keep.contains(file) || std::fs::File::open(root.join(file)).is_ok())
+    files.into_iter().partition(|file| {
+        let path = root.join(file);
+        keep.contains(file)
+            || crate::analysis::committed_source::file_presence_at(&path) == Some(true)
+            || std::fs::File::open(path).is_ok()
+    })
 }
 
 /// Readable Rust files plus the sorted repo-relative paths (unreadable
@@ -497,7 +506,7 @@ pub(crate) fn is_python_test_path(relative: &Path) -> bool {
     let Some(stem) = name.strip_suffix(".py") else {
         return false;
     };
-    if stem.starts_with("test_") || stem.ends_with("_test") || stem == "tests" || stem == "test" {
+    if has_python_test_name(stem) {
         return true;
     }
     relative
@@ -510,10 +519,16 @@ pub(crate) fn is_python_test_path(relative: &Path) -> bool {
         })
 }
 
+/// Whether the file name itself says the file holds Python tests. A `.py`
+/// below `tests/` with another name can be a helper, a data file or a corpus.
 fn is_named_python_test(path: &Path) -> bool {
     path.file_stem()
         .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.starts_with("test_") || stem.ends_with("_test"))
+        .is_some_and(has_python_test_name)
+}
+
+fn has_python_test_name(stem: &str) -> bool {
+    stem.starts_with("test_") || stem.ends_with("_test") || stem == "tests" || stem == "test"
 }
 
 /// Count Python test files in the workspace with a bounded, no-follow walk that
@@ -523,12 +538,17 @@ fn is_named_python_test(path: &Path) -> bool {
 /// a claim that none exist. A directory or entry the walk could not read makes
 /// the count a lower bound, like the cap. A cancelled walk is an error, not a
 /// partial count.
+///
+/// Files named as tests are counted alone when any were seen: `tests/` can hold
+/// thousands of corpus or helper modules that are not tests (#22546). A repository
+/// with no such name keeps the count of every `.py` below `tests/` or `test/`.
 /// Used only to name, in human output, that a Rust change may be covered by
 /// tests ripr does not link to Rust.
 pub(crate) fn discover_python_test_files(
     root: &Path,
 ) -> Result<Option<UnlinkedPythonTests>, String> {
-    let mut count = 0usize;
+    let mut named = 0usize;
+    let mut unnamed = 0usize;
     let mut example: Option<PathBuf> = None;
     let mut visited = 0usize;
     let mut stack = vec![root.to_path_buf()];
@@ -565,8 +585,12 @@ pub(crate) fn discover_python_test_files(
             } else if kind.is_file() {
                 let relative = path.strip_prefix(root).unwrap_or(&path);
                 if is_python_test_path(relative) {
-                    count += 1;
-                    // Prefer a `test_*.py` / `*_test.py` example over a helper
+                    if is_named_python_test(relative) {
+                        named += 1;
+                    } else {
+                        unnamed += 1;
+                    }
+                    // Prefer an example named as a test over a helper
                     // such as `tests/__init__.py`, then the smallest path.
                     let better = example.as_ref().is_none_or(|current| {
                         (!is_named_python_test(relative), relative)
@@ -583,7 +607,7 @@ pub(crate) fn discover_python_test_files(
         return Ok(None);
     };
     Ok(Some(UnlinkedPythonTests {
-        count,
+        count: if named > 0 { named } else { unnamed },
         example,
         at_least: capped,
     }))
@@ -793,7 +817,7 @@ fn visit(
     out: &mut Vec<PathBuf>,
     unreadable: &mut Vec<UnreadableDir>,
 ) -> Result<(), String> {
-    let entries = match std::fs::read_dir(dir) {
+    let entries = match crate::analysis::committed_source::read_dir_at(dir) {
         Ok(entries) => entries,
         Err(err) => {
             let message = format!(
