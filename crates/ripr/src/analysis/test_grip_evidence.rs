@@ -1210,10 +1210,13 @@ impl<'index> EvidencePass<'index> {
         // alternatives inside one function (the choices of a stub route), so
         // each worker would run the same whole-index scans in line beside the
         // others. The heaviest seam goes first on this thread, where those
-        // scans may use the pool, and the rest read its answers (#8629).
+        // scans may use the pool, and the rest read its answers (#8629). With
+        // one worker there is nothing to share out, and parses are kept per
+        // thread, so a second thread would only parse the same files again.
         let mut out: Vec<TestGripEvidence> = Vec::with_capacity(seams.len());
         let mut queued = ordered_seams.as_slice();
         if seams.len() < WARM_MIN_SEAMS
+            && rayon::current_num_threads() > 1
             && crate::analysis::classify::nested_parallelism_allowed()
             && let Some((first, rest)) = ordered_seams.split_first()
             && !rest.is_empty()

@@ -38,7 +38,13 @@ fn a_one_function_stage_starts_on_the_calling_thread() -> Result<(), String> {
         (evidence, here)
     };
     let (evidence, here) = run(&one_function);
-    assert_eq!(here, 1, "the heaviest seam, where its scans may fan out");
+    // One worker has nothing to share out (the parse budget of
+    // `cli_smoke::agent_loop_work_budget` runs that way).
+    let expected = usize::from(rayon::current_num_threads() > 1);
+    assert_eq!(
+        here, expected,
+        "the heaviest seam, where its scans may fan out"
+    );
     let (_, here) = run(&all);
     assert_eq!(here, 0, "unrelated seams all go to the pool");
 
@@ -93,7 +99,12 @@ fn the_files_of_the_related_tests_are_read_on_the_pool() -> Result<(), String> {
     );
     let here = nesting_parse_calls() - before;
     assert_eq!(views.len(), related.len());
-    assert_eq!(here, 0, "the calling thread read {here} test files itself");
+    let expected = if rayon::current_num_threads() > 1 {
+        0
+    } else {
+        FILES
+    };
+    assert_eq!(here, expected, "test files the calling thread read itself");
     assert!(views.iter().all(|view| view.assertions.len() == 1));
     Ok(())
 }
