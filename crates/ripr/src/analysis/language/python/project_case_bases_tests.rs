@@ -211,6 +211,24 @@ fn a_project_base_that_may_change_the_run_earns_no_credit() -> Result<(), String
             "    def setUp(self):\n        mock.patch(\"pkg.tasks.total\").start()\n",
         ),
         ("case-base-assigned", "    assertEqual = print\n"),
+        (
+            "case-base-skipped-hook",
+            "    @unittest.skip(\"no\")\n    def setUp(self):\n        pass\n",
+        ),
+        ("case-base-typed", "    assertEqual: object = print\n"),
+        ("case-base-skip-mark", "    __unittest_skip__ = True\n"),
+        (
+            "case-base-subclass-hook",
+            "    def __init_subclass__(cls):\n        cls.assertEqual = print\n",
+        ),
+        (
+            "case-base-stored",
+            "    def setUp(self):\n        self.assertEqual = print\n",
+        ),
+        (
+            "case-base-conditional",
+            "    if True:\n        def assertEqual(self, first, second):\n            pass\n",
+        ),
     ] {
         let base = BASE.replace("    pass\n", member);
         check_class(
@@ -228,5 +246,84 @@ fn a_project_base_that_may_change_the_run_earns_no_credit() -> Result<(), String
         &[("tests/base.py", mixin)],
         &ExposureClass::StaticUnknown,
         1,
+    )?;
+    let class = "class ProjectTestCase(unittest.TestCase):";
+    for (label, statement) in [
+        (
+            "case-base-skipped",
+            format!("@unittest.skip(\"no\")\n{class}"),
+        ),
+        (
+            "case-base-decorated",
+            format!("from kit import quiet\n\n\n@quiet\n{class}"),
+        ),
+        (
+            "case-base-other-tag",
+            format!("from kit import tag\n\n\n@tag(\"slow\")\n{class}"),
+        ),
+        (
+            "case-base-unread-first",
+            "from kit import Mixin\n\n\nclass ProjectTestCase(Mixin, unittest.TestCase):"
+                .to_string(),
+        ),
+    ] {
+        let base = BASE.replace(class, &statement);
+        check_class(
+            label,
+            header,
+            &[("tests/base.py", &base)],
+            &ExposureClass::StaticUnknown,
+            1,
+        )?;
+    }
+    let mixed = "from tests.base import ProjectTestCase\nfrom kit import Mixin\n\nclass TotalTestCase(Mixin, ProjectTestCase):";
+    check_class(
+        "case-base-own-unread-first",
+        mixed,
+        &[("tests/base.py", BASE)],
+        &ExposureClass::StaticUnknown,
+        1,
+    )?;
+    let written = format!("{BASE}\n\nProjectTestCase.assertEqual = print\n");
+    check_class(
+        "case-base-written-later",
+        header,
+        &[("tests/base.py", &written)],
+        &ExposureClass::StaticUnknown,
+        1,
     )
+}
+
+/// Forms next to the refused ones that leave the run alone keep the credit.
+#[test]
+fn a_project_base_that_leaves_the_run_alone_keeps_the_credit() -> Result<(), String> {
+    let header = "from tests.base import ProjectTestCase\n\nclass TotalTestCase(ProjectTestCase):";
+    let class = "class ProjectTestCase(unittest.TestCase):";
+    for (label, statement) in [
+        (
+            "case-base-unread-last",
+            "from kit import Mixin\n\n\nclass ProjectTestCase(unittest.TestCase, Mixin):",
+        ),
+        (
+            "case-base-settings",
+            "from django.test import override_settings\n\n\n@override_settings(DEBUG=True)\nclass ProjectTestCase(unittest.TestCase):",
+        ),
+        (
+            "case-base-project-mixin",
+            "class Rows:\n    rows: list\n\n    def row(self):\n        return self.rows[0]\n\n\nclass ProjectTestCase(Rows, unittest.TestCase):",
+        ),
+        (
+            "case-base-described",
+            "class ProjectTestCase(unittest.TestCase):\n    \"\"\"The base.\"\"\"\n\n    maxDiff = None\n    client: object\n\n    @classmethod\n    def setUpClass(cls):\n        super().setUpClass()\n",
+        ),
+    ] {
+        check_class(
+            label,
+            header,
+            &[("tests/base.py", &BASE.replace(class, statement))],
+            &ExposureClass::Exposed,
+            1,
+        )?;
+    }
+    Ok(())
 }

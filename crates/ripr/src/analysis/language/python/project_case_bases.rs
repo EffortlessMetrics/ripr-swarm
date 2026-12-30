@@ -28,7 +28,10 @@
 //! added to the class, and a base built by a call is not read.
 
 use super::expr_full_name;
-use super::mixin_run_hooks::replaces_a_runner_member;
+use super::mixin_run_hooks::{
+    LOOKUP_NAMES, is_inert_base, module_may_change_the_run, replaces_a_runner_member,
+};
+use super::module_constants::assigned_attribute_names;
 use super::owners_tests::{import_source_module, names_unittest_case_base};
 use super::source_facts::parse_module_result;
 use super::test_activation::{binding_count, inherited_run_control};
@@ -123,7 +126,8 @@ pub(super) fn attach_imported_base_tests(
         for class in candidate.classes {
             let mut reading = Reading::default();
             for base in &class.bases {
-                reading.join(modules.path(base, &file, 0));
+                let read = modules.path(base, &file, 0);
+                reading.join_base(read, is_inert_base(base));
             }
             if reading.is_case {
                 cases.insert(class.class, reading);
@@ -146,12 +150,18 @@ struct Reading {
     is_case: bool,
     /// A class on the way may keep an assertion from failing the test.
     changes_the_run: bool,
+    /// Its class statement is in the workspace and was read.
+    is_project_class: bool,
 }
 
 impl Reading {
-    fn join(&mut self, other: Self) {
-        self.is_case |= other.is_case;
-        self.changes_the_run |= other.changes_the_run;
+    /// Add what the next base in the class's list established. A base that
+    /// ripr has not read may replace `assertEqual` for a case listed after it,
+    /// not for one listed before.
+    fn join_base(&mut self, base: Self, inert: bool) {
+        self.changes_the_run |= base.changes_the_run
+            || !(self.is_case || base.is_case || base.is_project_class || inert);
+        self.is_case |= base.is_case;
     }
 }
 
@@ -188,7 +198,7 @@ impl Modules<'_> {
         }
         Reading {
             is_case: LIBRARY_CASES.contains(&path) || names_unittest_case_base(path),
-            changes_the_run: false,
+            ..Reading::default()
         }
     }
 
@@ -298,18 +308,35 @@ impl Modules<'_> {
         }
         let mut reading = Reading {
             is_case: false,
+            is_project_class: true,
             changes_the_run: !class.keywords.is_empty()
+                || !class
+                    .decorator_list
+                    .iter()
+                    .all(|decorator| only_changes_settings(decorator, &module.imports))
+                || changed_after(class, &module.statements)
                 || self
                     .sources
                     .get(file)
                     .is_none_or(|source| changes_the_run(class, source)),
         };
-        for base in class.bases.iter().filter_map(expr_full_name) {
-            let sibling = only_class(scope, &base).filter(|other| !std::ptr::eq(*other, class));
-            reading.join(match sibling {
-                Some(sibling) => self.class(file, module, scope, sibling, &[], depth + 1),
-                None => self.base(file, module, &base, depth),
+        for base in &class.bases {
+            let generic = match base {
+                Expr::Subscript(generic) => generic.value.as_ref(),
+                other => other,
+            };
+            let name = expr_full_name(generic);
+            let inert = name
+                .as_deref()
+                .is_some_and(|name| name == "object" || is_inert_base(name));
+            let read = name.map_or_else(Reading::default, |name| {
+                let sibling = only_class(scope, &name).filter(|other| !std::ptr::eq(*other, class));
+                match sibling {
+                    Some(sibling) => self.class(file, module, scope, sibling, &[], depth + 1),
+                    None => self.base(file, module, &name, depth),
+                }
             });
+            reading.join_base(read, inert);
         }
         reading
     }
@@ -338,33 +365,83 @@ fn only_class<'s>(statements: &'s [Stmt], name: &str) -> Option<&'s ast::StmtCla
     (binding_count(statements, name) == 1).then_some(class)
 }
 
-/// Whether a project base replaces an assertion or `run`, or has a setup hook
-/// that can skip the test or put a stand-in where the changed code was.
+/// Django's class decorators that change settings or labels, not what runs.
+fn only_changes_settings(decorator: &Expr, imports: &[PythonImport]) -> bool {
+    let Expr::Call(call) = decorator else {
+        return false;
+    };
+    let Expr::Name(name) = call.func.as_ref() else {
+        return false;
+    };
+    let name = name.id.as_str();
+    matches!(name, "override_settings" | "modify_settings" | "tag")
+        && imports.iter().any(|import| {
+            import.alias == name
+                && matches!(
+                    import.source_module.as_str(),
+                    "django.test" | "django.test.utils"
+                )
+        })
+}
+
+/// Whether a statement of the module other than a `def` or `class` names the
+/// class: `ProjectCase.assertEqual = check`, or a call that takes it.
+fn changed_after(class: &ast::StmtClassDef, statements: &[Stmt]) -> bool {
+    statements
+        .iter()
+        .filter(|stmt| !matches!(stmt, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_)))
+        .any(|stmt| module_may_change_the_run(std::slice::from_ref(stmt), &[class.name.as_str()]))
+}
+
+/// Whether a project base replaces an assertion or `run`, marks its tests as
+/// skipped, chooses what the runner finds, or has a setup hook that can skip
+/// the test or put a stand-in where the changed code was. A statement in the
+/// class body that this read does not model (`if`, a call) may do any of these.
 fn changes_the_run(class: &ast::StmtClassDef, source: &str) -> bool {
-    let hook = |name: &str, stmt: &Stmt| {
-        HOOKS.contains(&name)
-            && source
+    let replaces = |name: &str| {
+        replaces_a_runner_member(name)
+            || LOOKUP_NAMES.contains(&name)
+            || name == "__unittest_skip__"
+            || HOOKS.contains(&name)
+    };
+    let is_classmethod =
+        |decorator: &Expr| expr_full_name(decorator).as_deref() == Some("classmethod");
+    let method = |name: &str, decorators: &[Expr], body: &[Stmt], stmt: &Stmt| {
+        let hook = HOOKS.contains(&name);
+        let hook_changes = || {
+            source
                 .get(std::ops::Range::<usize>::from(stmt.range()))
                 .is_none_or(|text| {
                     ["skip", "Skip", "patch", "setattr"]
                         .iter()
                         .any(|word| text.contains(word))
                 })
+        };
+        (replaces(name) && !hook)
+            || (hook && (hook_changes() || !decorators.iter().all(is_classmethod)))
+            || assigned_attribute_names(body)
+                .iter()
+                .any(|attribute| replaces(attribute))
     };
+    let binds = |target: &Expr| !matches!(target, Expr::Name(name) if !replaces(name.id.as_str()));
     class.body.iter().any(|stmt| match stmt {
-        Stmt::FunctionDef(function) => {
-            let name = function.name.as_str();
-            replaces_a_runner_member(name) || hook(name, stmt)
-        }
-        Stmt::AsyncFunctionDef(function) => {
-            let name = function.name.as_str();
-            replaces_a_runner_member(name) || hook(name, stmt)
-        }
-        Stmt::Assign(assign) => assign.targets.iter().any(|target| {
-            !matches!(target, Expr::Name(name) if !replaces_a_runner_member(name.id.as_str())
-                && !HOOKS.contains(&name.id.as_str()))
-        }),
-        _ => false,
+        Stmt::FunctionDef(function) => method(
+            function.name.as_str(),
+            &function.decorator_list,
+            &function.body,
+            stmt,
+        ),
+        Stmt::AsyncFunctionDef(function) => method(
+            function.name.as_str(),
+            &function.decorator_list,
+            &function.body,
+            stmt,
+        ),
+        Stmt::Assign(assign) => assign.targets.iter().any(binds),
+        Stmt::AnnAssign(assign) => assign.value.is_some() && binds(&assign.target),
+        Stmt::ClassDef(_) | Stmt::Pass(_) => false,
+        Stmt::Expr(expr) => !matches!(expr.value.as_ref(), Expr::Constant(_)),
+        _ => true,
     })
 }
 

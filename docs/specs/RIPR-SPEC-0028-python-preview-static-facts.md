@@ -319,7 +319,13 @@ Test discovery:
   take the `test_activation_unresolved` limit and earn no credit when a
   project class on the way replaces a `TestCase` member such as `assertEqual`
   or `run`, has a class keyword, or has a setup hook that mentions a skip, a
-  patch or `setattr`. The `test*` methods that the imported base itself
+  patch or `setattr`. The same holds (amended 2026-12-30) for a class
+  decorator other than Django's `override_settings`, `modify_settings` and
+  `tag`, a decorated setup hook, `__unittest_skip__`, a lookup hook such as
+  `__init_subclass__`, a method that stores over a `TestCase` member, a class
+  body statement other than a definition or an assignment, a later statement
+  of the module that names the class, and a base that ripr did not read and
+  that stands before the case class. The `test*` methods that the imported base itself
   defines are not added to the class
 - parametrized tests via `@pytest.mark.parametrize` (recognised
   syntactically)
