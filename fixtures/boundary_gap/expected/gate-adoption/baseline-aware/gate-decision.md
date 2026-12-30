@@ -9,7 +9,7 @@ Advisory: 1
 
 ## Baseline change
 
-whether this change edited baseline fixtures/boundary_gap/expected/gate-adoption/baseline-aware/baseline.json was not checked: the gate input records no evaluated base revision. The file was used as given; review its diff against the base branch before relying on this decision
+whether this change edited baseline fixtures/boundary_gap/expected/gate-adoption/baseline-aware/baseline.json was not checked: the gate input records no evaluated base revision (regenerate it with `--base <revision>`). The file was used as given; review its diff against the base branch before relying on this decision
 
 ## Advisory
 

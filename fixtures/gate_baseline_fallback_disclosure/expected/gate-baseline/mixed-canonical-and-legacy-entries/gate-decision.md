@@ -9,7 +9,7 @@ Advisory: 2
 
 ## Baseline change
 
-whether this change edited baseline fixtures/gate_baseline_fallback_disclosure/expected/gate-baseline/mixed-canonical-and-legacy-entries/baseline.json was not checked: the gate input records no evaluated base revision. The file was used as given; review its diff against the base branch before relying on this decision
+whether this change edited baseline fixtures/gate_baseline_fallback_disclosure/expected/gate-baseline/mixed-canonical-and-legacy-entries/baseline.json was not checked: the gate input records no evaluated base revision (regenerate it with `--base <revision>`). The file was used as given; review its diff against the base branch before relying on this decision
 
 ## Advisory
 
