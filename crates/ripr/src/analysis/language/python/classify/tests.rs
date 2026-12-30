@@ -2971,6 +2971,42 @@ fn module_qualified_and_result_local_owner_output_is_observed() -> Result<(), St
     Ok(())
 }
 
+/// #22151: when a listed strong assertion is marked "could not confirm", the
+/// reason says so and names the test. It must not say the assertion misses the
+/// owner's output. An assertion on something else keeps the plain request.
+#[test]
+fn an_unconfirmed_strong_assertion_is_not_called_blind() -> Result<(), String> {
+    let source = "def pair(n):\n    return [1, n]\n";
+    let classify =
+        |tests: &str| classify_case(source, tests, 2, "    return [n, 1]", "    return [1, n]");
+    let unconfirmed = classify(
+        "from src.subject import pair\n\ndef test_pair():\n    assert sorted(pair(2)) == [1, 2]\n",
+    )?;
+    assert_eq!(unconfirmed.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        unconfirmed.related_tests[0].miss,
+        Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
+    assert_eq!(
+        unconfirmed.missing,
+        vec![
+            "A strong Python oracle reaches `pair`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_pair` (tests/test_subject.py:3); if it still passes, check that a test runs `pair`, and add an assertion that fails when the line is wrong.".to_string()
+        ]
+    );
+
+    let elsewhere = classify(
+        "from src.subject import pair\n\ndef test_pair():\n    pair(2)\n    total = 1 + 1\n    assert total == 2\n",
+    )?;
+    assert_eq!(elsewhere.class, ExposureClass::WeaklyExposed);
+    assert_eq!(elsewhere.related_tests[0].miss, None);
+    assert!(
+        elsewhere.missing[0].contains("does not observe the changed owner's output"),
+        "{:?}",
+        elsewhere.missing
+    );
+    Ok(())
+}
+
 /// Discriminating negatives for #4567. The boundary gate still applies to a
 /// module-qualified call (off-boundary input stays weak and names the
 /// boundary), a result local that is rebound is not the owner's output, and a
@@ -5768,23 +5804,33 @@ fn local_message_change_under_a_pattern_that_fits_both_messages_is_weakly_expose
 }
 
 #[test]
-fn local_message_change_keeps_its_analysis_shape_and_card_wording() -> Result<(), String> {
-    // #13587: a finding that carries a missing discriminator feeds the repair
-    // card, whose wording keys on the family, so it keeps the analysis family
-    // and gap id; a message pin must never read as an "exact return-value
-    // assertion". The #9185 verdict and credit do not move either.
+fn local_message_change_is_an_error_path_gap_open_and_closed() -> Result<(), String> {
+    // #20586: the repair card's wording and the gap id key on the family. A
+    // message only a raise reads is an exception, so the card asks for one and
+    // the gap keeps its id once a test closes it. The #9185 verdict and credit
+    // do not move.
     let finding = classify_local_message_change(LOCAL_SOURCE, MATCH_NEGATIVE_TEST)?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     assert!(
         missing_boundary(&finding, "message \"negative value: must be at most zero\"").is_some(),
         "{finding:?}"
     );
-    assert_eq!(finding.probe.family, crate::domain::ProbeFamily::Predicate);
+    assert_eq!(finding.probe.family, crate::domain::ProbeFamily::ErrorPath);
     let gap = finding
         .canonical_gap
         .as_ref()
         .ok_or_else(|| "canonical gap".to_string())?;
-    assert_eq!(gap.behavior_kind, "predicate_boundary");
+    assert_eq!(gap.behavior_kind, "exception_path");
+    let closed = classify_local_message_change(
+        LOCAL_SOURCE,
+        "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError, match=\"at most zero\"):\n        check(-1)\n",
+    )?;
+    assert_eq!(closed.class, ExposureClass::Exposed, "{closed:?}");
+    assert_eq!(
+        closed.canonical_gap.as_ref().map(|closed| &closed.id),
+        Some(&gap.id),
+        "one name, open or closed"
+    );
     Ok(())
 }
 

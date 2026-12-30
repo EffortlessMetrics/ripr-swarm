@@ -410,11 +410,36 @@ fn verify_identity(
     if mismatched.is_empty() {
         return Ok(());
     }
+    let drifted_worktree = match &recorded.diff_source {
+        DiffSourceIdentity::Worktree { base } if mismatched.contains(&"diff_bytes_hash") => {
+            Some(base)
+        }
+        _ => None,
+    };
     let mut fields = mismatched.join(", ");
     if mismatched.contains(&"analyzer_version") {
+        // An artifact can supply arbitrary prose. For worktree drift, keep
+        // build identities visible without turning text into a recovery step.
+        let version = artifact.analyzer_version.as_str();
+        let recorded_version = if drifted_worktree.is_some()
+            && !(version.starts_with(|c: char| c.is_ascii_digit())
+                && version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+-.,:=".contains(&b)))
+        {
+            "see analyzer_version in the original artifact"
+        } else {
+            version
+        };
         fields.push_str(&format!(
-            " (analyzer_version recorded `{}` vs current `{}`)",
-            artifact.analyzer_version, current_analyzer_version
+            " (analyzer_version recorded `{recorded_version}` vs current `{current_analyzer_version}`)"
+        ));
+    }
+    if let Some(base) = drifted_worktree {
+        return Err(format!(
+            "Worktree check artifact cannot be reused: identity mismatch on {fields}. \
+             Rerun ripr check with the same root and analysis options. {}",
+            worktree_drift_recovery(base.as_deref())
         ));
     }
     Err(format!(
@@ -424,6 +449,32 @@ fn verify_identity(
         path.display(),
         fields
     ))
+}
+
+// The original path would replace evidence. Give flags, never a runnable
+// command, until the caller chooses a fresh destination. Only echo simple
+// refs that cannot be read as commands, flags or MCP tools by RefusalRemedy.
+fn worktree_drift_recovery(base: Option<&str>) -> String {
+    let scope = match base {
+        None => "Keep the default base selection.".to_owned(),
+        Some(value)
+            if !value.is_empty()
+                && !value.starts_with('-')
+                && !value.contains("--")
+                && !value.contains("ripr_")
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)) =>
+        {
+            format!("Repeat the original `--base` value ({value}).")
+        }
+        Some(_) => "Repeat the original `--base` value from `identity.diff_source.worktree.base`."
+            .to_owned(),
+    };
+    format!(
+        "Use `--worktree`. {scope} \
+         Pass `--write-artifact` followed by a new, unused file path."
+    )
 }
 
 /// The `--from` + `--diff -` argv conflict, shared verbatim between the

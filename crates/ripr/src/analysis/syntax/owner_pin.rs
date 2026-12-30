@@ -23,8 +23,11 @@ mod macro_exit;
 mod slice_table;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
 pub(crate) use slice_table::{
-    constant_table_call_column, direct_literal_call_column, owner_reference_count,
+    EmptyVec, constant_table_call_column, direct_literal_call_column, empty_vec_reference,
+    may_rebind_empty_vec, owner_reference_count, owner_reference_count_with_vec_argument,
 };
+mod process_readings;
+pub(crate) use process_readings::enable_process_assertion_readings;
 
 use super::parse_clean_source_file;
 use super::ra::{
@@ -264,6 +267,17 @@ pub(crate) enum AssertionContextRefusal {
     StaleSource,
 }
 
+/// Whether one attribute keeps a default `cargo test` from running the test:
+/// `#[ignore]`, `#[ignore = ".."]`, or a `cfg_attr` that applies `ignore`
+/// under a predicate known true in a test build (#21248). An attribute that
+/// merely spells the word (`#[doc = "ignore"]`) is not one.
+pub(crate) fn attribute_ignores_test(attr_text: &str) -> bool {
+    let compact: String = attr_text.chars().filter(|c| !c.is_whitespace()).collect();
+    compact == "#[ignore]"
+        || compact.starts_with("#[ignore=")
+        || crate::analysis::facts::cfg_predicates::attribute_introduces_bare(attr_text, "ignore")
+}
+
 /// An attribute that decides the test's outcome whatever its assertions do:
 /// `#[ignore]` or a `cfg`/`cfg_attr` disabled in every test build keeps it
 /// from running by default, and `#[should_panic]` absorbs a failing
@@ -271,8 +285,7 @@ pub(crate) enum AssertionContextRefusal {
 /// (RIPR-SPEC-0240).
 pub(crate) fn attribute_settles_test_outcome(attr_text: &str) -> bool {
     let compact: String = attr_text.chars().filter(|c| !c.is_whitespace()).collect();
-    compact == "#[ignore]"
-        || compact.starts_with("#[ignore=")
+    attribute_ignores_test(attr_text)
         || compact == "#[should_panic]"
         || compact.starts_with("#[should_panic(")
         || attribute_test_build_availability(attr_text) == Some(false)
@@ -828,6 +841,15 @@ impl MacroBindingCandidates {
             // `anyhow` is a forwarding-only candidate: no assertion or
             // reference-count consumer reads it (#10357).
             Self::Names(names) => names.iter().any(|name| name != "anyhow"),
+        }
+    }
+
+    /// [`Self::may_bind_any_trusted`] with `vec` set aside, for a caller
+    /// that separately refuses every `vec` macro definition (#6501).
+    pub(crate) fn may_bind_any_trusted_but_vec(&self) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Names(names) => names.iter().any(|name| name != "anyhow" && name != "vec"),
         }
     }
 }
@@ -2202,7 +2224,21 @@ fn macro_binding_sites_in_tree(
                             module_resolved(line, &cfg_if_module_declaration(name))
                         })
                     });
-                if !cfg_if_admitted {
+                if !cfg_if_admitted && macro_use_only_on_extern_crates(&tokens) {
+                    // `extern crate` puts the macros in this crate's own
+                    // prelude, which nothing exports, so tests in other
+                    // packages keep the standard macros (as for the same item
+                    // outside a macro). The rest of the arguments are still
+                    // judged below.
+                    ambiguous.extend(all(
+                        line_of(node),
+                        MacroBindingKind::ArgumentAttribute {
+                            wrapper: path.syntax().text().to_string(),
+                            attribute: attribute.to_string(),
+                        },
+                        true,
+                    ));
+                } else if !cfg_if_admitted {
                     return all(
                         line_of(node),
                         MacroBindingKind::ArgumentAttribute {
@@ -2706,6 +2742,46 @@ fn macro_binding_sites_in_tree(
     }
     ambiguous.extend(confined_sites);
     ambiguous
+}
+
+/// Whether every `macro_use` in a macro call's arguments is the whole of a
+/// `#[macro_use]` attribute on an `extern crate` item, other attributes
+/// allowed between them. `tokens` hold no trivia. `no_implicit_prelude`, a
+/// `macro_use` on a module, and any other spelling answer no.
+fn macro_use_only_on_extern_crates(tokens: &[SyntaxToken]) -> bool {
+    let word = |index: usize| {
+        tokens
+            .get(index)
+            .map_or("", |token| token.text().trim_start_matches("r#"))
+    };
+    let on_extern_crate = |index: usize| {
+        if index < 2 || word(index - 2) != "#" || word(index - 1) != "[" || word(index + 1) != "]" {
+            return false;
+        }
+        let mut next = index + 2;
+        while word(next) == "#" && word(next + 1) == "[" {
+            let mut depth = 0usize;
+            next += 1;
+            loop {
+                match word(next) {
+                    "" => return false,
+                    "[" => depth += 1,
+                    "]" => depth -= 1,
+                    _ => {}
+                }
+                next += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        word(next) == "extern" && word(next + 1) == "crate"
+    };
+    (0..tokens.len()).all(|index| match word(index) {
+        "no_implicit_prelude" => false,
+        "macro_use" => on_extern_crate(index),
+        _ => true,
+    })
 }
 
 /// The bare name of a macro call written as `name ! (..)` tokens directly
@@ -5111,7 +5187,18 @@ pub(crate) fn owner_pin_assertions_with_default_features(
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
 ) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+    let read = || {
+        owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+    };
+    // #13754: a long-lived server reads each unchanged file once.
+    process_readings::reading_through(
+        process_readings::process_readings(),
+        source,
+        trusted,
+        matches_context,
+        default_features,
+        read,
+    )
 }
 
 /// An attribute that changes nothing in a test build: a `cfg_attr` whose
@@ -8419,8 +8506,9 @@ type HelperRefusals = BTreeMap<AssertionKey, (String, &'static str)>;
 /// - the test binds or imports nothing of that name: no pattern, parameter,
 ///   nested item or `use` item anywhere in its body;
 /// - the helper is a plain function: no attributes other than
-///   `#[track_caller]`, no generics or `where` clause, not `async`, `const`
-///   or `unsafe`, no `self` parameter, and no `return` in its body, so
+///   `#[track_caller]`, no generics or `where` clause, not `const` or
+///   `unsafe`, not `async` unless the test awaits every call of it and
+///   names it nowhere else (#20539), no `self` parameter, and no `return` in its body, so
 ///   the assertion cannot be skipped by an early exit; a `?` is allowed
 ///   only when every eager call is `check(..)?`, so its error fails the
 ///   test (#14116);
@@ -8494,7 +8582,12 @@ fn local_helper_assertions(
         // `check(..)?` evaluates its call before the `?` reads the result,
         // so the call is eager wherever its `?` is.
         let propagated = propagates_to_test(&call);
-        let evaluated = if propagated {
+        // #20539: `check(..).await` runs the helper where the await sits.
+        let awaited = call
+            .syntax()
+            .parent()
+            .is_some_and(|parent| ast::AwaitExpr::can_cast(parent.kind()));
+        let evaluated = if propagated || awaited {
             call.syntax().parent()
         } else {
             Some(call.syntax().clone())
@@ -8538,6 +8631,7 @@ fn local_helper_assertions(
                 empty_macros,
                 json_uses,
                 !unpropagated.contains(&name),
+                super::every_mention_awaited(test.syntax(), &name),
             )
         {
             continue;
@@ -8662,7 +8756,8 @@ fn propagates_to_test(call: &ast::CallExpr) -> bool {
         .is_some_and(|parent| ast::TryExpr::can_cast(parent.kind()))
 }
 
-/// A synchronous helper with no early exit: see [`local_helper_assertions`].
+/// A helper with no early exit, synchronous or awaited wherever the test
+/// names it (`awaited`): see [`local_helper_assertions`].
 /// Its return type does not swallow a panic from the borrowed `assert_eq!`,
 /// even if the caller discards a returned `Result`. Fallible macros remain
 /// refused, and so does a `?` unless `errors_fail_test`: every eager call
@@ -8675,16 +8770,22 @@ fn plain_check_helper(
     empty_macros: &BTreeMap<String, ast::MacroRules>,
     json_uses: &[ast::Use],
     errors_fail_test: bool,
+    awaited: bool,
 ) -> bool {
     let Some(body) = helper.body() else {
         return false;
     };
+    // #20539: an `async fn` helper runs only when polled. The test awaits
+    // every call it makes of it and names it nowhere else, and the helper
+    // defers none of its own code, so its assertion runs as a plain one's.
+    if helper.async_token().is_some() && (!awaited || super::helper_defers_code(helper)) {
+        return false;
+    }
     helper
         .attrs()
         .all(|attr| attr.simple_name().as_deref() == Some("track_caller"))
         && helper.generic_param_list().is_none()
         && helper.where_clause().is_none()
-        && helper.async_token().is_none()
         && helper.const_token().is_none()
         && helper.unsafe_token().is_none()
         && helper

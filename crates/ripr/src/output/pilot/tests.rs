@@ -112,6 +112,7 @@ fn pilot_context(artifacts: &PilotArtifacts) -> PilotSummaryContext<'_> {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     }
 }
 
@@ -198,6 +199,7 @@ fn pilot_context_with_python<'a>(
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     }
 }
 
@@ -687,8 +689,21 @@ fn pilot_outcome_route_leaves_a_seam_limited_repo_exposure_file_for_a_full_basel
             .is_some_and(|command| command.contains("before.repo-exposure.json")),
         "{next}"
     );
+    // #20589: the screen says which capture runs after the edit.
+    let after_edit = "then, with the test added:";
+    let screen = render_pilot_terminal(&entries, context);
+    let (baseline, rest) = screen
+        .split_once(after_edit)
+        .ok_or_else(|| format!("no line between the two captures:\n{screen}"))?;
+    assert!(
+        baseline.contains("before.repo-exposure.json")
+            && !baseline.contains("after.repo-exposure.json")
+            && rest.contains("after.repo-exposure.json"),
+        "{screen}"
+    );
     // Discriminating negative: an uncut run compares the pilot file itself.
     context.seam_limit = None;
+    assert!(!render_pilot_terminal(&entries, context).contains(after_edit));
     let exact: serde_json::Value =
         serde_json::from_str(&render_pilot_summary_json(&entries, context))
             .map_err(|err| err.to_string())?;
@@ -1250,6 +1265,7 @@ fn pilot_summary_json_contains_config_state_artifacts_and_next_commands() {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     };
 
     let json = crate::testing::cwd_placeholder::project_cwd_text(&render_pilot_summary_json(
@@ -1683,7 +1699,6 @@ fn pilot_terminal_prints_top_test_and_follow_up_commands() {
         "gap ",
         "why it matters: the tests we looked at do not check input that hits the boundary: amount >= discount_threshold (",
         "test to add: none that ripr can shape yet: it still needs a test assertion that pins the boundary value exactly; add one by hand",
-        "assertion: not_applicable",
         "Full report (Markdown):",
         "target/ripr/pilot/pilot-summary.md",
         "Machine-readable (JSON):",
@@ -1697,6 +1712,7 @@ fn pilot_terminal_prints_top_test_and_follow_up_commands() {
             "missing terminal needle: {needle}"
         );
     }
+    assert!(!terminal.contains("not_applicable"), "{terminal}");
     // Issue #3872: the after-snapshot redirect anchors at the resolved --root.
     let after_snapshot = check_repo_exposure_command(
         &crate::agent::loop_commands::bound_root("."),
@@ -1842,6 +1858,7 @@ fn timeout_summary_json_is_partial_and_points_to_retry() {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     };
 
     let json = render_pilot_timeout_summary_json(context);
@@ -1907,6 +1924,7 @@ fn pilot_context_without_config<'a>(artifacts: &'a PilotArtifacts) -> PilotSumma
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     }
 }
 
@@ -2891,6 +2909,20 @@ fn repair_ineligibility_reason_tokens_are_pinned() {
             "cross_language_test_target_unresolved",
             "route_not_ready",
             "named_static_limitation",
+        ]
+    );
+    let own = [
+        commands::PilotRepairIneligibilityReason::ConfiguredOff,
+        commands::PilotRepairIneligibilityReason::CheckFindsNoTestPath,
+        commands::PilotRepairIneligibilityReason::NoEditableTestTarget,
+    ]
+    .map(commands::PilotRepairIneligibilityReason::as_str);
+    assert_eq!(
+        own,
+        [
+            "configured_off",
+            "check_finds_no_test_path",
+            "no_editable_test_target",
         ]
     );
     assert_eq!(
@@ -6576,6 +6608,168 @@ fn pilot_names_changed_files_its_ranking_leaves_out() {
     );
 }
 
+/// #20892: a changed file pilot never ranks is not covered by an empty
+/// ranking, so every close names `ripr check` for it. The same run without
+/// such a file keeps its ordinary close.
+#[test]
+fn pilot_empty_ranking_points_to_check_for_a_changed_file_it_never_ranks() {
+    use crate::analysis::DiffOnlySource;
+    use crate::domain::LanguageId;
+    let artifacts = pilot_artifacts();
+    let change = |files: &[&str], build_script: bool, entries: &[ClassifiedSeam]| {
+        let diff = files
+            .iter()
+            .map(|file| one_line_diff(file, 3))
+            .collect::<String>();
+        let change =
+            PilotCurrentChange::from_diff_text(Path::new("."), Some("main".to_string()), &diff);
+        let change = if build_script {
+            change.with_diff_only_files(vec![(
+                PathBuf::from("build.rs"),
+                DiffOnlySource::BuildScript,
+            )])
+        } else {
+            change
+        };
+        change.with_seams_counted(entries, None)
+    };
+    let build_routes = |discovered: &[(LanguageId, PathBuf)],
+                        unanalyzed: Vec<(&'static str, usize)>| {
+        PilotLanguageRoutes::from_discovered(
+            Path::new("."),
+            true,
+            &[LanguageId::Rust, LanguageId::TypeScript],
+            true,
+            discovered,
+        )
+        .with_unanalyzed(unanalyzed, true)
+    };
+    let typescript = [(LanguageId::TypeScript, PathBuf::from("a.ts"))];
+    let withheld = [classified_with(
+        SeamGripClass::Opaque,
+        "src/lib.rs",
+        3,
+        Vec::new(),
+        Vec::new(),
+    )];
+    let none: &[ClassifiedSeam] = &[];
+    let whole =
+        "Pilot ranked no gap, but it did not check your changed Rust code: run `ripr check --root ";
+    let part = "Pilot ranked no gap, but it did not check all of your changed Rust code: run `ripr check --root ";
+    // Changed files, seams, routes, the pointer, and the control's close.
+    let cases = [
+        (
+            vec!["build.rs"],
+            none,
+            None,
+            whole,
+            "No gap was found, so there is no test to add;",
+        ),
+        (
+            vec!["build.rs", "src/lib.rs"],
+            none,
+            None,
+            part,
+            "No gap was found, so there is no test to add;",
+        ),
+        (
+            vec!["build.rs", "src/lib.rs"],
+            &withheld[..],
+            None,
+            part,
+            "Nothing to act on yet:",
+        ),
+        (
+            vec!["build.rs"],
+            none,
+            Some(build_routes(&[], vec![("Go", 2)])),
+            whole,
+            "No follow-up command applies:",
+        ),
+        (
+            vec!["build.rs"],
+            none,
+            Some(build_routes(&typescript, Vec::new())),
+            whole,
+            "",
+        ),
+    ];
+    for (files, entries, routes, pointer, ordinary) in cases {
+        for build_script in [true, false] {
+            let change = change(files.as_slice(), build_script, entries);
+            let context = PilotSummaryContext {
+                config: None,
+                current_change: Some(&change),
+                language_routes: routes.as_ref(),
+                ..pilot_context(&artifacts)
+            };
+            for text in [
+                render_pilot_terminal(entries, context),
+                render_pilot_summary_md(entries, context),
+            ] {
+                let close = text
+                    .rsplit_once("agent-seam-packets.json")
+                    .map_or(text.as_str(), |(_, close)| close);
+                assert_eq!(text.contains(pointer), build_script, "{files:?}:\n{text}");
+                if ordinary.starts_with("No follow-up") {
+                    assert!(
+                        close.contains("with their own tests."),
+                        "{files:?}:\n{text}"
+                    );
+                }
+                if !ordinary.is_empty() {
+                    assert_eq!(
+                        close.contains(ordinary),
+                        !build_script,
+                        "{files:?}:\n{text}"
+                    );
+                }
+            }
+            // A seam limit keeps its own close, which does not cover the file.
+            let limit = crate::analysis::SeamLimitInfo {
+                analyzed: 3,
+                total: 7,
+                source: crate::analysis::SeamLimitSource::Default,
+            };
+            let limited = PilotSummaryContext {
+                seam_limit: Some(&limit),
+                ..context
+            };
+            for text in [
+                render_pilot_terminal(entries, limited),
+                render_pilot_summary_md(entries, limited),
+            ] {
+                assert_eq!(text.contains(pointer), build_script, "{files:?}:\n{text}");
+                assert!(
+                    text.contains("raise or remove RIPR_PILOT_SEAM_BUDGET"),
+                    "{files:?}:\n{text}"
+                );
+            }
+            // So does a declined file, when nothing is withheld.
+            let declined = build_routes(&[], Vec::new()).with_declined_rust_files(vec![
+                crate::analysis::DeclinedRustFile {
+                    path: PathBuf::from("src/deep.rs"),
+                    reason: "static limit rust_nesting_budget".to_string(),
+                },
+            ]);
+            let declined = PilotSummaryContext {
+                language_routes: Some(&declined),
+                ..context
+            };
+            for text in [
+                render_pilot_terminal(none, declined),
+                render_pilot_summary_md(none, declined),
+            ] {
+                assert_eq!(text.contains(pointer), build_script, "{files:?}:\n{text}");
+                assert!(
+                    text.contains("split them as described"),
+                    "{files:?}:\n{text}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn pilot_renderers_say_whether_the_top_recommendation_is_in_the_current_change()
 -> Result<(), String> {
@@ -6688,6 +6882,7 @@ fn pilot_renderers_say_whether_the_top_recommendation_is_in_the_current_change()
     let based_context = PilotSummaryContext {
         current_change: Some(&uncommitted),
         requested_base: Some("origin/release-1"),
+        refused_starts: None,
         ..pilot_context(&artifacts)
     };
     let based_terminal = render_pilot_terminal(&entries, based_context);
@@ -7566,20 +7761,24 @@ fn pilot_summary_md_keeps_placement_text_when_route_lacks_only_a_test_location()
 /// #20253: the inventory analyzed nothing only with Rust on, no production
 /// file and no seam.
 #[test]
-fn rust_not_analyzed_needs_rust_on_no_production_file_and_no_seam() {
+fn rust_not_analyzed_needs_rust_on_no_production_file_and_no_seam() -> Result<(), String> {
     for (enabled, files, seams, expected) in [
         (true, 0, 0, true),
         (false, 0, 0, false),
         (true, 1, 0, false),
         (true, 0, 1, false),
     ] {
+        let language = if enabled { "rust" } else { "python" };
+        let config =
+            crate::config::tests_only_parse(&format!("[languages]\nenabled = [\"{language}\"]\n"))?;
         assert_eq!(
-            RustNotAnalyzed::from_inventory(Path::new("."), enabled, files, seams, 2, &[], &[])
+            RustNotAnalyzed::from_inventory(Path::new("."), &config, files, seams, 2, &[], &[])
                 .is_some(),
             expected,
             "enabled={enabled} files={files} seams={seams}"
         );
     }
+    Ok(())
 }
 
 /// #20253: a skipped test file is not the reason, only name-only skips get the
@@ -7590,7 +7789,7 @@ fn rust_not_analyzed_names_only_skipped_source() -> Result<(), String> {
     let build = |skipped: &[&str], by_name: &[&str]| {
         RustNotAnalyzed::from_inventory(
             Path::new("."),
-            true,
+            &crate::config::RiprConfig::default(),
             0,
             0,
             1,
@@ -7661,7 +7860,15 @@ fn rust_not_analyzed_verdict_yields_to_other_explanations() -> Result<(), String
     use crate::domain::LanguageId;
 
     let artifacts = pilot_artifacts();
-    let not_analyzed = RustNotAnalyzed::from_inventory(Path::new("."), true, 0, 0, 1, &[], &[]);
+    let not_analyzed = RustNotAnalyzed::from_inventory(
+        Path::new("."),
+        &crate::config::RiprConfig::default(),
+        0,
+        0,
+        1,
+        &[],
+        &[],
+    );
     let routes = |files: &[(LanguageId, &str)],
                   unanalyzed: Vec<(&'static str, usize)>,
                   rust_present: bool| {

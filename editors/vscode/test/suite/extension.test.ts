@@ -15,7 +15,12 @@ import {
   validatedAgentLoopCommand
 } from '../../src/client';
 import { explicitSetting, getConfig } from '../../src/config';
-import { configurationChangeRequiresRestart, startServerOnActivationIfAnalyzable } from '../../src/extension';
+import {
+  applyConfigurationChange,
+  configurationChangeRequiresRestart,
+  resetLifecycleCoordinatorForTests,
+  startServerOnActivationIfAnalyzable
+} from '../../src/extension';
 import {
   SHOW_WITHHELD_FINDINGS_ACTION_TITLE,
   WITHHELD_FINDINGS_DIAGNOSTIC_CODE,
@@ -461,6 +466,50 @@ suite('Extension Smoke', () => {
       unset.seamDiagnostics = undefined;
       assert.strictEqual(context.controller.initializedSettingWasUnset(), false);
     });
+  });
+
+  test('a restart setting sends the stopping client no configuration notification', async () => {
+    resetLifecycleCoordinatorForTests();
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      // The library's own `ripr` listener races the restart and reports the
+      // failed send as an error popup; the controller sends it instead.
+      const options = context.clientOptions() as { synchronize?: { configurationSection?: unknown } };
+      assert.strictEqual(options.synchronize?.configurationSection, undefined);
+
+      const change = async (changed: string) => {
+        context.client.lifecycle.length = 0;
+        await applyConfigurationChange(
+          (section) => changed === section || changed.startsWith(`${section}.`),
+          context.controller,
+          { appendLine: (line) => context.outputLines.push(line) }
+        );
+        return context.client.lifecycle;
+      };
+      for (const setting of [
+        'ripr.enabled',
+        'ripr.server.path',
+        'ripr.server.args',
+        'ripr.check.mode',
+        'ripr.baseRef'
+      ]) {
+        // One restart, and the notification only to the session it started.
+        assert.deepStrictEqual(
+          await change(setting),
+          ['stop', 'start', 'workspace/didChangeConfiguration'],
+          setting
+        );
+      }
+      // Live settings reach the running server without a restart.
+      for (const setting of ['ripr.diagnosticProfile', 'ripr.trace']) {
+        assert.deepStrictEqual(await change(setting), ['workspace/didChangeConfiguration'], setting);
+      }
+      assert.deepStrictEqual(await change('editor.fontSize'), []);
+    } finally {
+      await context.dispose();
+      resetLifecycleCoordinatorForTests();
+    }
   });
 
   test('restarts for a removed session setting but not for a changed one', () => {
@@ -1297,6 +1346,33 @@ suite('Extension Smoke', () => {
         context.clipboardWrites[0],
         'Static limit: missing_import_graph\nBoundary: static evidence only; advisory action.'
       );
+    } finally {
+      await context.dispose();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await removeWorkspacePath(relativePath);
+    }
+  });
+
+  test('copyContext copies TypeScript repair instructions without LSP fallback', async () => {
+    const relativePath = 'src/typescript-repair-instructions.ts';
+    const uri = workspaceFileUri(relativePath);
+    const context = createControllerTestContext({});
+    try {
+      await writeWorkspaceFile(relativePath, 'export const repairTarget = 1;\n');
+      const document = await vscode.workspace.openTextDocument(uri);
+      await vscode.window.showTextDocument(document);
+      await context.controller.start();
+      await context.controller.copyContext({
+        label: 'typescript_repair_packet',
+        finding_id: 'probe:src_price.ts:typescript_preview:580eed06',
+        packet: '# ripr TypeScript repair instructions (preview, advisory)\nVerify: npx vitest run'
+      });
+
+      // The finding id must not send this down the context-packet route.
+      assert.deepStrictEqual(context.client.requests, []);
+      assert.deepStrictEqual(context.clipboardWrites, [
+        '# ripr TypeScript repair instructions (preview, advisory)\nVerify: npx vitest run'
+      ]);
     } finally {
       await context.dispose();
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
@@ -2592,6 +2668,47 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('a failed first analysis claims no retained evidence and shows the server next step (#21109)', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      const failed = (failure: Record<string, unknown>) => {
+        context.client.emitNotification('ripr/analysisStatus', {
+          schema_version: '0.1',
+          tool: 'ripr',
+          kind: 'analysis_status',
+          state: 'failed',
+          attempt_id: '1',
+          snapshot_id: null,
+          run_status: 'no_snapshot',
+          failure,
+          retry_command: 'ripr.refresh'
+        });
+        return String(context.status.tooltip);
+      };
+
+      const base = failed({
+        kind: 'base_unresolvable',
+        message: 'could not resolve a default base',
+        next_step: 'Commit once: this repository has no commits yet, so there is nothing to compare with.'
+      });
+      assert.ok(base.includes('no analysis of this workspace has completed yet'), base);
+      assert.ok(!base.includes('retained'), base);
+      assert.ok(base.includes('Commit once: this repository has no commits yet, so there is nothing to compare with. Then run ripr: Refresh Full Analysis.'), base);
+      assert.ok(!base.includes('Set ripr.baseRef'), base);
+
+      // Without a server step the client names no branch, which may not exist here.
+      const unnamed = failed({ kind: 'base_unresolvable', message: 'x', next_step: null });
+      assert.ok(unnamed.includes('Set ripr.baseRef to a ref this repository has'), unnamed);
+      assert.ok(!unnamed.includes('for example main'), unnamed);
+
+      const plain = failed({ kind: 'analysis_error', message: 'x', next_step: null });
+      assert.ok(plain.includes('Run ripr: Refresh Full Analysis to retry'), plain);
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test('a rejected configuration pull is cleared by an accepted pull while analysis is stopped (#9917)', async () => {
     const context = createControllerTestContext({});
     try {
@@ -3521,7 +3638,7 @@ suite('Extension Smoke', () => {
       // Interactive saves always defer the spot inventory, so this is the
       // steady state after a save: disclosed by its own icon and text, but
       // not in warning colours (#17414 finding 7).
-      assert.strictEqual(context.status.text, '$(history) ripr: spots deferred');
+      assert.strictEqual(context.status.text, '$(history) ripr: changes checked');
       assert.strictEqual(
         (context.status.backgroundColor as { id?: string } | undefined)?.id,
         undefined,
@@ -3558,7 +3675,7 @@ suite('Extension Smoke', () => {
         withheld_findings: { count: 2, preview_count: 0, gap_count: 2, classes: [], recovery_route: null }
       });
 
-      assert.strictEqual(context.status.text, '$(history) ripr: spots deferred');
+      assert.strictEqual(context.status.text, '$(history) ripr: changes checked');
       assert.strictEqual(
         (context.status.backgroundColor as { id?: string } | undefined)?.id,
         undefined,
@@ -3984,9 +4101,10 @@ suite('Extension Smoke', () => {
       'npx --no-install mocha test/age.spec.js',
       'bun run jest tests/discount.test.ts',
       'npm test -- tests/math.test.ts',
-      // The one option a producer emits (#17346).
+      // The two options a producer emits (#17346, #20657).
       'npx --no-install jest --coverage=false tests/discount.test.ts',
-      'pnpm exec jest --coverage=false tests/token.test.ts'
+      'pnpm exec jest --coverage=false tests/token.test.ts',
+      "npx --no-install jest --coverage=false --runTestsByPath 'pages/[id]/x.test.ts'"
     ]) {
       assert.strictEqual(await verifyPacketState(verify), 'topRepairableGap', verify);
     }
@@ -4000,6 +4118,8 @@ suite('Extension Smoke', () => {
       'npx --no-install jest --config other.config.js tests/discount.test.ts',
       'npx --no-install jest --coverage=false --config other.config.js tests/discount.test.ts',
       'npx --no-install jest tests/discount.test.ts --coverage=false',
+      'npx --no-install jest --coverage=false --runTestsByPath --config other.config.js tests/discount.test.ts',
+      'npx --no-install jest --coverage=false --runTestsByPath ../outside/discount.test.ts',
       'npx --no-install vitest run --coverage=false tests/discount.test.ts',
       'node --test --import ./setup.mjs tests/math.test.ts',
       'npm test -- --watch tests/math.test.ts',
@@ -4013,6 +4133,37 @@ suite('Extension Smoke', () => {
       // Built at runtime so the local-context policy does not read the
       // fixture as a machine path.
       `npx --no-install jest ${'C'}:/outside/discount.test.ts`
+    ]) {
+      assert.strictEqual(await verifyPacketState(verify), 'unsafeCommand', verify);
+    }
+
+    // The package-local config the package's own script names, once and in the
+    // producer's place (#17346).
+    for (const verify of [
+      'npx --no-install jest --config ./scripts/jest/Jest.config.js --coverage=false tests/a.test.ts',
+      "yarn jest --config 'conf/unit jest.js' --coverage=false tests/a.test.ts",
+      'pnpm exec vitest run --config vite.test.config.ts src/util.test.ts'
+    ]) {
+      assert.strictEqual(await verifyPacketState(verify), 'topRepairableGap', verify);
+    }
+    for (const verify of [
+      'npx --no-install jest --config a.js tests/a.test.ts',
+      'npx --no-install jest --coverage=false --config a.js tests/a.test.ts',
+      'npx --no-install jest --config ../jest.config.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config .. --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config /tmp/jest.config.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config ~/jest.config.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config --watch --coverage=false tests/a.test.ts',
+      "npx --no-install jest --config '$HOME/jest.js' --coverage=false tests/a.test.ts",
+      'npx --no-install jest --config a.js --config b.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config a.js --coverage=false --config b.js tests/a.test.ts',
+      'npx --no-install jest --config=a.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config a.js --coverage=false --watch tests/a.test.ts',
+      'npx --no-install jest --config',
+      'npx jest --config a.js --coverage=false tests/a.test.ts',
+      'npx --no-install mocha --config a.js tests/a.test.ts',
+      'npx --no-install vitest run --config ../vite.config.ts tests/a.test.ts',
+      'npx --no-install vitest run --config a.ts --config b.ts tests/a.test.ts'
     ]) {
       assert.strictEqual(await verifyPacketState(verify), 'unsafeCommand', verify);
     }
@@ -5573,6 +5724,7 @@ suite('Extension Smoke', () => {
       ready: true,
       analysisRunning: true,
       analysisReady: true,
+      analysisNothingToCheck: true,
       analysisFiltered: true,
       analysisLimited: true,
       analysisDeferred: true,
@@ -5861,6 +6013,47 @@ suite('Extension Smoke', () => {
       assert.ok(!String(context.status.tooltip).includes('Unsaved routed files'));
       await context.controller.showStatus();
       assert.ok(context.outputLines.join('\n').includes('ripr analysis completed'));
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('undoing an edit restores the completed status without a save', async () => {
+    const context = createControllerTestContext({});
+    const succeeded = (attempt: string): void => context.client.emitNotification('ripr/analysisStatus', {
+      schema_version: '0.1', tool: 'ripr', kind: 'analysis_status', state: 'succeeded',
+      run_status: 'seams_deferred', attempt_id: attempt, snapshot_id: `snapshot:${attempt}`
+    });
+    try {
+      await context.controller.start();
+      const document = await vscode.workspace.openTextDocument(workspaceFileUri('src/lib.rs'));
+      const other = await vscode.workspace.openTextDocument(workspaceFileUri('tests/pricing.rs'));
+      succeeded('undo-1');
+      const completed = context.status.text;
+
+      context.controller.markWorkspaceStale(document);
+      assert.ok(context.status.text.includes(UNSAVED_STATUS_FRAGMENT), context.status.text);
+      context.controller.markWorkspaceClean(document);
+      assert.strictEqual(context.status.text, completed);
+      // The document no longer counts as unsaved for later analyses either.
+      succeeded('undo-2');
+      assert.strictEqual(context.status.text, completed);
+
+      // Another unsaved file keeps the unsaved state.
+      context.controller.markWorkspaceStale(document);
+      context.controller.markWorkspaceStale(other);
+      context.controller.markWorkspaceClean(document);
+      assert.ok(context.status.text.includes(UNSAVED_STATUS_FRAGMENT), context.status.text);
+
+      // A save reports the buffer clean first; it still ends queued.
+      context.controller.markWorkspaceClean(other);
+      context.controller.markWorkspaceSaved(other);
+      assert.ok(context.status.text.includes('ripr: queued'), context.status.text);
+      // A save of a file that was never dirty queues nothing.
+      succeeded('undo-3');
+      context.controller.markWorkspaceClean(document);
+      context.controller.markWorkspaceSaved(document);
+      assert.strictEqual(context.status.text, completed);
     } finally {
       await context.dispose();
     }
@@ -7278,7 +7471,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showReceiptStatus shows not_available message when LSP returns not_available fields', async () => {
+  test('showReceiptStatus says it has no receipt to show when LSP returns not_available fields', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7292,7 +7485,10 @@ suite('Extension Smoke', () => {
       await context.controller.showReceiptStatus();
 
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr receipt status: ripr has no receipt to show for the top gap.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showReceiptStatus must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7408,7 +7604,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showRouteQuality shows not_available message when LSP returns not_available', async () => {
+  test('showRouteQuality says it has no report to show when LSP returns not_available', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7420,7 +7616,10 @@ suite('Extension Smoke', () => {
       await context.controller.showRouteQuality();
 
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr route quality: ripr has no route quality report to show.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7442,8 +7641,10 @@ suite('Extension Smoke', () => {
       await context.controller.start();
       await context.controller.showRouteQuality();
 
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
-      assert.ok(!context.infoMessages.at(-1)?.includes('attempted=0'));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr route quality: ripr has no route quality report to show.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7594,7 +7795,7 @@ suite('Extension Smoke', () => {
       {
         name: 'showReceiptStatus',
         run: (controller) => controller.showReceiptStatus(),
-        includes: 'not_available'
+        includes: 'ripr has no receipt to show'
       }
     ];
     for (const command of cases) {
@@ -8020,6 +8221,8 @@ class FakeLanguageClient {
   readonly requests: Array<{ method: string; params: unknown }> = [];
   receivedInitializationOptions?: Record<string, unknown>;
   startCalls = 0;
+  /** Stop, start and outbound notification calls, in order. */
+  readonly lifecycle: string[] = [];
   private readonly notificationHandlers = new Map<string, Array<(params: unknown) => void>>();
 
   constructor(private readonly options: ControllerTestOptions) {}
@@ -8048,9 +8251,14 @@ class FakeLanguageClient {
     }
   }
 
+  async sendNotification(method: string): Promise<void> {
+    this.lifecycle.push(method);
+  }
+
   setTrace(): void {}
 
   async start(): Promise<void> {
+    this.lifecycle.push('start');
     this.startCalls += 1;
     if (this.options.startupError) {
       throw this.options.startupError;
@@ -8058,6 +8266,7 @@ class FakeLanguageClient {
   }
 
   async stop(): Promise<void> {
+    this.lifecycle.push('stop');
     if (this.options.beforeClientStop) {
       await this.options.beforeClientStop();
     }

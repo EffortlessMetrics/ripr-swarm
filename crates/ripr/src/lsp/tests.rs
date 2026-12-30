@@ -162,8 +162,8 @@ fn initialize_result_exposes_existing_lsp_capabilities() -> Result<(), String> {
 
 #[test]
 fn workspace_input_watch_requires_contained_cargo_manifest_or_lockfile() {
-    let root =
-        std::env::temp_dir().join(format!("ripr-workspace-input-watch-{}", std::process::id()));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-workspace-input-watch-{}", std::process::id()));
     let root = root.as_path();
     assert!(workspace_input_path_is_relevant(
         root,
@@ -188,7 +188,7 @@ fn workspace_input_watch_requires_contained_cargo_manifest_or_lockfile() {
 #[cfg(windows)]
 #[test]
 fn workspace_input_watch_uses_case_insensitive_windows_containment() {
-    let root = std::env::temp_dir().join(format!(
+    let root = crate::testing::fixture_temp_dir().join(format!(
         "ripr-workspace-input-watch-case-{}",
         std::process::id()
     ));
@@ -634,6 +634,7 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/__tests__/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/resources/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
             ]
             .iter()
             .filter(|_| cfg!(feature = "lang-typescript"))
@@ -3566,6 +3567,69 @@ fn hover_for_position_returns_none_when_no_diagnostic_matches() -> Result<(), St
     }
 }
 
+/// A changed line in a widely used function can have dozens of related tests;
+/// listing each one pushed the rest of the hover out of view.
+#[test]
+fn finding_hover_lists_five_related_tests_and_counts_the_rest() -> Result<(), String> {
+    let hover_text = |count: usize| -> Result<String, String> {
+        let mut finding = sample_finding();
+        finding.related_tests = (0..count)
+            .map(|index| RelatedTest {
+                name: format!("related_{index}"),
+                file: PathBuf::from("tests/pricing.rs"),
+                line: 10 + index,
+                oracle: Some("assert_eq!(total, expected)".to_string()),
+                oracle_kind: OracleKind::ExactValue,
+                oracle_strength: OracleStrength::Strong,
+                relation_reason: None,
+                relation_confidence: None,
+                miss: None,
+                miss_support: None,
+                role: crate::domain::RelatedTestRole::Contributing,
+            })
+            .collect();
+        let diagnostic = diagnostic_for_finding(Path::new("/workspace"), &finding);
+        let uri = test_uri("file:///workspace/src/pricing.rs")?;
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        backend
+            .refresh_plan(sample_workspace_diagnostics(
+                PathBuf::from("/workspace"),
+                uri.clone(),
+                vec![diagnostic],
+                vec![finding],
+            ))
+            .ok_or("expected refresh plan")?;
+        match backend
+            .hover_for_position(&hover_params(uri, 87, 1))
+            .ok_or("expected finding hover")?
+            .contents
+        {
+            HoverContents::Markup(markup) => Ok(markup.value),
+            _ => Err("expected markup hover".to_string()),
+        }
+    };
+    let rows = |text: &str| text.matches("`tests/pricing.rs:").count();
+
+    let five = hover_text(5)?;
+    assert!(rows(&five) >= 5 && five.contains("`related_4`"), "{five}");
+    assert!(!five.contains("more related test"), "{five}");
+
+    let six = hover_text(6)?;
+    assert!(!six.contains("`related_5`"), "{six}");
+    assert!(
+        six.contains("- 1 more related test; `ripr explain`"),
+        "{six}"
+    );
+
+    let many = hover_text(65)?;
+    assert!(
+        many.contains("- 60 more related tests; `ripr explain`"),
+        "{many}"
+    );
+    Ok(())
+}
+
 #[test]
 fn finding_hover_renders_related_tests_and_oracle_text() -> Result<(), String> {
     let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
@@ -4163,6 +4227,7 @@ fn refresh_completion_log_message_counts_gap_artifact_state() -> Result<(), Stri
         .push(ValidatedGapArtifact::GapDecisionLedger(
             ValidatedGapDecisionLedgerArtifact {
                 common: ValidatedGapArtifactCommon {
+                    repair_kind: None,
                     root: Some(".".to_string()),
                     language: Some(LanguageId::Python),
                     language_status: Some(LanguageStatus::Preview),
@@ -15971,6 +16036,15 @@ fn generic_client_analysis_failure_is_shown_once_and_only_to_generic_clients() -
                 "the missing-base failure must carry failure.kind=base_unresolvable on the wire: {statuses:?}"
             ));
         }
+        // #21109: the same payload names a step that can work here.
+        if !statuses
+            .iter()
+            .any(|status| status["state"] == "failed" && status["failure"]["next_step"].is_string())
+        {
+            return Err(format!(
+                "the missing-base failure must carry failure.next_step on the wire: {statuses:?}"
+            ));
+        }
         if shown.len() != 1 {
             return Err(format!(
                 "an unchanged failure must be shown exactly once to a generic client: {shown:?}"
@@ -18026,6 +18100,7 @@ fn gap_action_diagnostic() -> tower_lsp_server::ls_types::Diagnostic {
 fn validated_gap_artifact() -> ValidatedGapArtifact {
     ValidatedGapArtifact::GapDecisionLedger(ValidatedGapDecisionLedgerArtifact {
         common: ValidatedGapArtifactCommon {
+            repair_kind: None,
             root: Some(".".to_string()),
             language: Some(LanguageId::Python),
             language_status: Some(LanguageStatus::Preview),
@@ -18356,7 +18431,8 @@ pub(crate) fn unique_lsp_test_root(name: &str) -> Result<TempLspRoot, String> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-lsp-{name}-{}-{stamp}", std::process::id()));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-lsp-{name}-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(TempLspRoot { path: root })
 }
@@ -21539,9 +21615,11 @@ fn failed_refresh_retains_last_snapshot_and_reports_stale_health() -> Result<(),
         backend
             .report_refresh_failure_after(
                 &request,
-                "temporary analysis timeout at /workspace/src/pricing.rs".to_string(),
+                crate::lsp::diagnostics::WorkspaceAnalysisFailure::new(
+                    AnalysisFailureKind::AnalysisError,
+                    "temporary analysis timeout at /workspace/src/pricing.rs",
+                ),
                 Duration::from_millis(25),
-                AnalysisFailureKind::AnalysisError,
             )
             .await;
 
@@ -22626,6 +22704,7 @@ fn execute_command_collect_workspace_status_with_actionable_gap_and_rejection_re
             .push(ValidatedGapArtifact::ActionableGaps(
                 ValidatedActionableGapsArtifact {
                     common: ValidatedGapArtifactCommon {
+                        repair_kind: None,
                         root: Some(".".to_string()),
                         language: Some(LanguageId::Rust),
                         language_status: Some(LanguageStatus::Stable),
@@ -24576,6 +24655,127 @@ fn execute_command_collect_workspace_status_includes_receipt_status_summary_fiel
     })
 }
 
+/// #20523: the offered receipt command writes the canonical receipt, not the
+/// ledger, so both status commands read it and say what it recorded.
+#[test]
+fn receipt_status_reads_the_receipt_the_offered_command_writes() -> Result<(), String> {
+    const GAP: &str = "gap:rust:pricing:threshold-boundary";
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        let root = receipt_status_temp_root()?;
+        let (service, _socket) = LspService::new(|client| Backend::new(client, root.clone()));
+        let backend = service.inner();
+        backend.initialize_test_workspace_root();
+        let uri = test_uri("file:///workspace/src/pricing.rs")?;
+        let mut diagnostics =
+            sample_workspace_diagnostics(root.clone(), uri, Vec::new(), Vec::new());
+        // An already-observed gap comes first, as it can in seam order. The
+        // offered receipt command belongs to the second record.
+        let ledger = crate::output::gap_source_subject::with_source_subject_for_test(
+            &root,
+            serde_json::json!({
+                "schema_version": "0.1",
+                "tool": "ripr",
+                "kind": "gap_decision_ledger",
+                "root": ".",
+                "status": "advisory",
+                "records": [
+                    {
+                        "gap_id": "gap:rust:observed",
+                        "canonical_gap_id": "gap:rust:observed",
+                        "language": "rust",
+                        "language_status": "stable",
+                        "gap_state": "already_observed",
+                        "repairability": "no_action",
+                        "verification_commands": ["cargo test observed"],
+                    },
+                    {
+                        "gap_id": GAP,
+                        "canonical_gap_id": GAP,
+                        "language": "rust",
+                        "language_status": "stable",
+                        "gap_state": "actionable",
+                        "repairability": "repairable",
+                        "repair_route": { "route_kind": "AddBoundaryAssertion" },
+                        "verification_commands": ["cargo test"],
+                        "receipt_command": format!("ripr receipt write --gap {GAP}"),
+                        "projection_eligibility": { "lsp_diagnostic": { "eligible": true } },
+                    },
+                ],
+            }),
+        );
+        diagnostics.snapshot.gap_artifacts.push(
+            crate::lsp::gap_artifacts::validate_gap_artifact(
+                &ledger,
+                &crate::lsp::gap_artifacts::GapArtifactValidationContext {
+                    root: &root,
+                    enabled_languages: &[LanguageId::Rust],
+                    repo_config: &crate::config::RiprConfig::default(),
+                },
+            )
+            .map_err(|err| format!("{err:?}"))?,
+        );
+        if backend.refresh_plan(diagnostics).is_none() {
+            return Err("expected refresh plan".to_string());
+        }
+        for (written, expected) in [
+            (None, "not_available"),
+            (Some("not_run"), "verify_not_run"),
+            (Some("passed"), "verify_passed"),
+            (Some("failed"), "verify_failed"),
+        ] {
+            if let Some(status) = written {
+                let path = root.join(crate::app::receipt::receipt_default_path(GAP));
+                let receipt = crate::app::receipt::write_receipt(
+                    &crate::app::receipt::ReceiptWriteOptions {
+                        canonical_gap_id: GAP.to_string(),
+                        packet_id: None,
+                        verify_command: "cargo test".to_string(),
+                        verify_status: status.to_string(),
+                        current_head: None,
+                        out: Some(path.clone()),
+                        json: false,
+                        root: None,
+                    },
+                )?;
+                std::fs::create_dir_all(path.parent().ok_or("receipt path has no parent")?)
+                    .and_then(|()| std::fs::write(&path, receipt))
+                    .map_err(|err| format!("write receipt failed: {err}"))?;
+            }
+            let call = |command: &str| {
+                backend.execute_command(ExecuteCommandParams {
+                    command: command.to_string(),
+                    arguments: vec![],
+                    work_done_progress_params: Default::default(),
+                })
+            };
+            let receipt = call(COLLECT_RECEIPT_STATUS_COMMAND)
+                .await
+                .map_err(|err| format!("collectReceiptStatus failed: {err}"))?
+                .ok_or("expected a receipt status")?;
+            assert_eq!(receipt["receipt_status"], expected, "{receipt:#}");
+            let status = call(COLLECT_WORKSPACE_STATUS_COMMAND)
+                .await
+                .map_err(|err| format!("collectWorkspaceStatus failed: {err}"))?
+                .ok_or("expected a workspace status")?;
+            let packet = &status["top_actionable_packet"];
+            assert_eq!(packet["canonical_gap_id"], GAP, "{status:#}");
+            assert_eq!(packet["repair_kind"], "AddBoundaryAssertion", "{status:#}");
+            let summary = &status["receipt_status_summary"];
+            assert_eq!(summary["receipt_status"], expected, "{status:#}");
+            assert_eq!(
+                summary["receipt_movement"], "not_available",
+                "a verify status is not a movement: {status:#}"
+            );
+        }
+        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup temp root failed: {err}"))?;
+        Ok(())
+    })
+}
+
 // ---- Test helpers for RIPR-SPEC-0081 ----
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24589,7 +24789,8 @@ fn receipt_status_temp_root() -> Result<PathBuf, String> {
         .as_nanos();
     let seq = RECEIPT_STATUS_TEMP_ROOT_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let root = std::env::temp_dir().join(format!("ripr-lsp-receipt-status-{pid}-{stamp}-{seq}"));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-lsp-receipt-status-{pid}-{stamp}-{seq}"));
     std::fs::create_dir_all(root.join("target/ripr/reports"))
         .map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -25450,9 +25651,11 @@ fn work_done_progress_failed_end_carries_kind_not_paths() -> Result<(), String> 
         backend
             .report_refresh_failure_after(
                 &request,
-                "analysis blew up at /workspace/src/pricing.rs".to_string(),
+                crate::lsp::diagnostics::WorkspaceAnalysisFailure::new(
+                    AnalysisFailureKind::AnalysisError,
+                    "analysis blew up at /workspace/src/pricing.rs",
+                ),
                 Duration::from_millis(3),
-                AnalysisFailureKind::AnalysisError,
             )
             .await;
         backend
@@ -30326,6 +30529,16 @@ fn framed_push_client_pending_marker_names_the_failure_after_a_failed_first_anal
         let file = root.path().join("lib.rs");
         std::fs::write(&file, "fn same() {}\n")
             .map_err(|error| format!("write fixture: {error}"))?;
+        // Its own repository: outside one, the failure is another one.
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "ripr@example.invalid"],
+            &["config", "user.name", "ripr test"],
+            &["add", "."],
+            &["commit", "-q", "-m", "base"],
+        ] {
+            run_lsp_scope_git(root.path(), args)?;
+        }
         let uri = file_uri_for_path(&file)?.as_str().to_string();
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (mut client_read, mut client_write) = tokio::io::split(client_io);
@@ -30418,7 +30631,10 @@ fn framed_push_client_pending_marker_names_the_failure_after_a_failed_first_anal
             ));
         }
         if !failed_message.contains("The last analysis attempt failed:")
-            || !failed_message.contains("Fix that cause")
+            // #21109: the bounded detail can lose its remedy, so the marker
+            // names the step that works in this repository.
+            || !failed_message.contains("`ripr.baseRef`")
+            || !failed_message.contains("Then save a file or run `ripr.refresh`")
             || failed_message.contains("has not analyzed this workspace yet")
         {
             return Err(format!(
@@ -30537,8 +30753,8 @@ fn framed_push_client_marker_follows_the_clean_tree_across_open_documents() -> R
             if items != Some(1) || last["diagnostics"][0]["data"]["kind"] != "empty_scope" {
                 return Err(format!("{uri} must carry exactly one marker: {last}"));
             }
-            if last["diagnostics"][0]["severity"] != serde_json::json!(3) {
-                return Err(format!("the marker must be Information: {last}"));
+            if last["diagnostics"][0]["severity"] != serde_json::json!(4) {
+                return Err(format!("the marker must be a Hint: {last}"));
             }
         }
 
@@ -34994,7 +35210,7 @@ fn hover_and_lens_prose_uses_plain_words() -> Result<(), String> {
     // name are skipped; everything else is scanned.
     let finding = fix_route_rust_finding();
     let markdown = finding_hover_markdown_for(&finding)?;
-    let lens = super::lens::related_test_lens_title(&finding, None);
+    let lens = super::lens::related_test_lens_title(&finding);
     let mut scanned = 0;
     for line in markdown.lines().chain(std::iter::once(lens.as_str())) {
         // A stage row keeps its exempt stage label (`* discriminator yes:`);
@@ -35073,7 +35289,7 @@ fn hover_keeps_unbackticked_source_text_in_unlisted_producer_summaries() -> Resu
 fn hover_discriminator_row_agrees_with_weakly_exposed_lens() -> Result<(), String> {
     let finding = fix_route_rust_finding();
     let markdown = finding_hover_markdown_for(&finding)?;
-    let lens = super::lens::related_test_lens_title(&finding, None);
+    let lens = super::lens::related_test_lens_title(&finding);
     assert!(
         lens.contains("no static check of this change (weak)"),
         "{lens}"
@@ -36822,7 +37038,7 @@ fn show_related_test_params_are_fail_closed() -> Result<(), String> {
         ),
         "no `input_identity`",
     )?;
-    let outside = file_uri_for_path(&std::env::temp_dir().join("elsewhere.rs"))?;
+    let outside = file_uri_for_path(&crate::testing::fixture_temp_dir().join("elsewhere.rs"))?;
     refused(
         show_related_test_params(
             &target(outside.as_str(), 2, &identity),
@@ -38211,7 +38427,7 @@ fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not(
         return Err(format!("exactly one marker expected: {items:?}"));
     };
     if !is_marker(marker)
-        || marker.severity != Some(DiagnosticSeverity::INFORMATION)
+        || marker.severity != Some(DiagnosticSeverity::HINT)
         || !marker.message.contains("not an all-clear")
         || !marker.message.contains("not runtime evidence")
     {
@@ -38966,7 +39182,7 @@ fn hover_names_a_head_only_arm_result() -> Result<(), String> {
 
 #[test]
 fn non_file_document_keeps_save_then_refresh_outside_a_root() {
-    let root = std::env::temp_dir().join("ripr-15462-root");
+    let root = crate::testing::fixture_temp_dir().join("ripr-15462-root");
     let untitled = Path::new("untitled:Untitled-1");
     assert_eq!(
         disclosed_staleness_reason(
@@ -38976,7 +39192,9 @@ fn non_file_document_keeps_save_then_refresh_outside_a_root() {
         ),
         DocumentStalenessReason::NoAnalyzedSavedContent,
     );
-    let outside = std::env::temp_dir().join("ripr-15462-other").join("lib.rs");
+    let outside = crate::testing::fixture_temp_dir()
+        .join("ripr-15462-other")
+        .join("lib.rs");
     assert_eq!(
         disclosed_staleness_reason(
             Some(&root),
@@ -38993,4 +39211,110 @@ fn non_file_document_keeps_save_then_refresh_outside_a_root() {
         ),
         DocumentStalenessReason::NoAnalyzedSavedContent,
     );
+}
+
+/// The repair-instructions action is built from the diagnostic the real
+/// producer publishes: git workspace, saved-workspace analysis, code actions.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn typescript_repair_instructions_follow_the_producer_packet_readiness() -> Result<(), String> {
+    // `input_is_candidate`: whether the fixture's checked-in sources already
+    // carry the change, or the base the patch applies to.
+    for (fixture_name, packet_ready, input_is_candidate) in [
+        ("ts_repair_packet_complete", true, true),
+        ("ts_repair_packet_boundary_unreachable", false, false),
+    ] {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(fixture_name);
+        let root = unique_lsp_test_root(fixture_name)?;
+        copy_fixture_tree(&fixture.join("input"), root.path())?;
+        let patch = fixture.join("diff.patch");
+        let patch = patch.to_str().ok_or("fixture patch path is not UTF-8")?;
+        run_lsp_scope_git(root.path(), &["init", "-q"])?;
+        if input_is_candidate {
+            run_lsp_scope_git(root.path(), &["apply", "-R", patch])?;
+        }
+        run_lsp_scope_git(root.path(), &["add", "-A"])?;
+        run_lsp_scope_git(
+            root.path(),
+            &[
+                "-c",
+                "user.email=ripr-test@example.com",
+                "-c",
+                "user.name=ripr-test",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-qm",
+                "fixture baseline",
+            ],
+        )?;
+        run_lsp_scope_git(root.path(), &["apply", patch])?;
+
+        let config = boundary_gap_lsp_config(crate::config::load_for_root(root.path())?);
+        let diagnostics = workspace_diagnostics_with_config(root.path(), &config, true)?;
+        let (batch, diagnostic) = diagnostics
+            .batches
+            .iter()
+            .flat_map(|batch| batch.diagnostics.iter().map(move |d| (batch, d)))
+            .find(|(_, diagnostic)| {
+                diagnostic.data.as_ref().is_some_and(|data| {
+                    data["language"] == "typescript" && data["classification"] == "weakly_exposed"
+                })
+            })
+            .ok_or_else(|| format!("{fixture_name}: no TypeScript finding diagnostic"))?;
+        let data = diagnostic.data.as_ref().ok_or("diagnostic data missing")?;
+        assert_eq!(
+            data["preview_actionability"]["repair_packet_ready"].as_bool(),
+            Some(packet_ready),
+            "{fixture_name}: producer readiness"
+        );
+        assert_eq!(
+            data.get("typescript_repair_packet").is_some(),
+            packet_ready,
+            "{fixture_name}: packet is published exactly when it is ready"
+        );
+
+        // What a client echoes is not trusted for the packet: only the
+        // identity of the cited finding is read from it.
+        let mut echoed = diagnostic.clone();
+        if let Some(data) = echoed.data.as_mut().and_then(|data| data.as_object_mut()) {
+            data.remove("typescript_repair_packet");
+        }
+        let actions = code_action_response(
+            &code_action_params_for(batch.uri.clone(), diagnostic.range.start.line, vec![echoed])?,
+            Some(&diagnostics.snapshot),
+            &vscode_client_features()?,
+        );
+        let commands = code_action_commands(&actions)?;
+        let instructions = commands.iter().find(|(title, _, _)| {
+            title == "Copy TypeScript repair instructions for an AI agent (advisory)"
+        });
+        if !packet_ready {
+            assert!(
+                instructions.is_none(),
+                "{fixture_name}: a finding without a ready packet offers no instructions"
+            );
+            continue;
+        }
+        let (_, command, arguments) =
+            instructions.ok_or_else(|| format!("{fixture_name}: action missing: {commands:?}"))?;
+        assert_eq!(command, COPY_CONTEXT_COMMAND);
+        assert_eq!(arguments[0]["label"], "typescript_repair_packet");
+        let text = arguments[0]["packet"]
+            .as_str()
+            .ok_or("instructions text missing")?;
+        for key in ["verify_command", "receipt_command", "assertion_shape"] {
+            let value = data["typescript_repair_packet"][key]
+                .as_str()
+                .ok_or_else(|| format!("{fixture_name}: packet lacks {key}"))?;
+            assert!(text.contains(value), "{fixture_name}: {key} in {text}");
+        }
+        assert!(
+            text.contains("Edit only: tests/discount.test.ts"),
+            "{fixture_name}: edit surface in {text}"
+        );
+    }
+    Ok(())
 }

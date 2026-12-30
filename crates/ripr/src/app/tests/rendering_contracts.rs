@@ -111,8 +111,8 @@ fn json_terse_round_trips_fixture_prose_and_beats_compact_in_size() -> Result<()
             .to_string()
     };
     let full_findings = full["findings"].as_array().cloned().unwrap_or_default();
-    // Hoisted related-test cores merge back first (#13673); legend codes
-    // are expanded below.
+    // Hoisted related-test cores and indexed object rows merge back first
+    // (#13673); legend codes are expanded below.
     let table = terse
         .get("related_test_table")
         .and_then(serde_json::Value::as_array)
@@ -121,7 +121,7 @@ fn json_terse_round_trips_fixture_prose_and_beats_compact_in_size() -> Result<()
         table >= 1,
         "the fixture repeats test rows across findings, so a table is emitted: {terse_text}"
     );
-    let terse_findings = crate::output::json::restore_related_test_rows(&terse)?
+    let terse_findings = crate::output::json::restore_terse_row_tables(&terse)?
         .as_array()
         .cloned()
         .unwrap_or_default();
@@ -186,6 +186,25 @@ fn json_terse_round_trips_fixture_prose_and_beats_compact_in_size() -> Result<()
         assert_eq!(
             full_finding["related_tests"], restored_rows,
             "related_tests did not round-trip"
+        );
+        assert_eq!(
+            full_finding["activation"], terse_finding["activation"],
+            "activation did not round-trip"
+        );
+        let mut restored_flow_sinks = terse_finding["flow_sinks"].clone();
+        if let Some(rows) = restored_flow_sinks.as_array_mut() {
+            for row in rows.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+                if let Some(text) = row
+                    .get_mut("text")
+                    .and_then(|value| value.as_str().map(str::to_string))
+                {
+                    row["text"] = serde_json::Value::String(expand(&text));
+                }
+            }
+        }
+        assert_eq!(
+            full_finding["flow_sinks"], restored_flow_sinks,
+            "flow_sinks did not round-trip"
         );
     }
     // Head identity fields are untouched.

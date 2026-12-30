@@ -235,6 +235,10 @@ struct RebindingModuleLists {
     class_constant_overrides: Arc<Vec<(String, String)>>,
     helper_names: Arc<Vec<String>>,
     outside_test_names: Option<Arc<Vec<String>>>,
+    #[serde(default)]
+    names_outside_read_helpers: Option<Arc<Vec<String>>>,
+    #[serde(default)]
+    import_parts: Arc<Vec<String>>,
     rewritten_names: Arc<Vec<String>>,
 }
 
@@ -349,6 +353,10 @@ impl StoredFacts {
                 class_constant_overrides: std::mem::take(&mut rebinding.class_constant_overrides),
                 helper_names: std::mem::take(&mut rebinding.helper_names),
                 outside_test_names: std::mem::take(&mut rebinding.outside_test_names),
+                names_outside_read_helpers: std::mem::take(
+                    &mut rebinding.names_outside_read_helpers,
+                ),
+                import_parts: std::mem::take(&mut rebinding.import_parts),
                 rewritten_names: std::mem::take(&mut rebinding.rewritten_names),
             }
         }));
@@ -463,6 +471,8 @@ impl StoredFacts {
                 class_constant_overrides,
                 helper_names,
                 outside_test_names,
+                names_outside_read_helpers,
+                import_parts,
                 rewritten_names,
             } = lists;
             rebinding.module_names = module_names;
@@ -477,6 +487,8 @@ impl StoredFacts {
             rebinding.class_constant_overrides = class_constant_overrides;
             rebinding.helper_names = helper_names;
             rebinding.outside_test_names = outside_test_names;
+            rebinding.names_outside_read_helpers = names_outside_read_helpers;
+            rebinding.import_parts = import_parts;
             rebinding.rewritten_names = rewritten_names;
             test.value_helpers = value_helpers;
             test.imports = imports;

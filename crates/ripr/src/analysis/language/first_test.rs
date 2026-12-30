@@ -39,6 +39,8 @@ const TEST_LIBRARY_MARKERS: &[&str] = &[
     "\"ava\"",
     "'uvu'",
     "\"uvu\"",
+    "ubqtest",
+    "@japa/runner",
     "qunit",
     "QUnit",
     "'chai'",
