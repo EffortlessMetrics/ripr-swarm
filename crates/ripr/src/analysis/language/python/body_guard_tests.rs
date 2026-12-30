@@ -244,11 +244,6 @@ fn a_branch_on_what_the_test_supplies_is_not_a_guard() -> Result<(), String> {
             "",
             "    check_ages()\n    if sys.platform == \"plan9\":\n        assert is_adult(17) is False",
         ),
-        // A guarded exit nested in a block is not the test's top level.
-        (
-            "",
-            "    for age in [18]:\n        if not os.environ.get(\"RUN_SLOW\"):\n            return\n    assert is_adult(18) is True",
-        ),
         // Binding forms the name scan does not read.
         (
             "",
@@ -287,6 +282,14 @@ fn an_elif_exit_or_a_call_set_name_is_the_tests_own() -> Result<(), String> {
         (
             "mp",
             "    mp.setattr(sys, \"platform\", \"plan9\")\n    if sys.platform == \"plan9\":\n        assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    monkeypatch.setattr(\"sys.platform\", \"plan9\")\n    if sys.platform == \"plan9\":\n        assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    class Config:\n        flag = False\n    config = Config()\n    monkeypatch.setattr(config, \"flag\", True)\n    if config.flag:\n        assert is_adult(18) is True",
         ),
         (
             "",
@@ -417,7 +420,7 @@ fn function_with(params: &str, body: &str) -> String {
 /// #19466: shapes the #18189 reading let through. Each is a guard nothing
 /// in the test sets before it runs, so the test alone does not credit the
 /// edit.
-const MISSED_GUARDS: [(&str, &str, &str, &str); 36] = [
+const MISSED_GUARDS: [(&str, &str, &str, &str); 53] = [
     // 1. A write after the guard does not set what the guard reads.
     (
         "monkeypatch",
@@ -661,6 +664,109 @@ const MISSED_GUARDS: [(&str, &str, &str, &str); 36] = [
         "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n    else:\n        with tolerant():\n            pytest.fail(\"plan9 only\")",
         GUARDED_ASSERTIONS,
         "sys.platform == \"plan9\"",
+    ),
+    // #21368: false-`exposed` shapes the reader used to credit.
+    (
+        "",
+        "    sys.argv = []\n    if sys.platform == \"plan9\":\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "sys.platform == \"plan9\"",
+    ),
+    (
+        "",
+        "    for _ in range(1):\n        if not os.environ.get(\"RUN_SLOW\"):\n            return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "",
+        "    with mock.patch.dict(os.environ, {}):\n        if not os.environ.get(\"RUN_SLOW\"):\n            return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "",
+        "    try:\n        if not os.environ.get(\"RUN_SLOW\"):\n            return\n    except Exception:\n        pass\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "monkeypatch",
+        "    KEY = \"RUN_SLOW\"\n    monkeypatch.setenv(\"OTHER_FLAG\", \"1\")\n    if not os.environ.get(KEY):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(KEY)",
+    ),
+    (
+        "monkeypatch",
+        "    monkeypatch.setenv(\"OTHER_FLAG\", \"1\")\n    if \"RUN_SLOW\" not in os.environ.keys():\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "\"RUN_SLOW\" not in os.environ.keys()",
+    ),
+    (
+        "monkeypatch",
+        "    monkeypatch.setenv(\"OTHER_FLAG\", \"1\")\n    if os.path.expandvars(\"$RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "os.path.expandvars(\"$RUN_SLOW\")",
+    ),
+    (
+        "",
+        "    if not os.environ.get(\"RUN_SLOW\"):\n        raise pytest.skip.Exception(\"slow\")\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "monkeypatch",
+        "    monkeypatch.setenv(\"OTHER_FLAG\", \"1\")\n    if not os.path.exists(\"/opt/data\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.path.exists(\"/opt/data\")",
+    ),
+    (
+        "monkeypatch",
+        "    monkeypatch.setenv(\"A\", \"1\")\n    if not (os.environ.get(\"A\") and os.environ.get(\"B\")):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not (os.environ.get(\"A\") and os.environ.get(\"B\"))",
+    ),
+    (
+        "monkeypatch",
+        "    monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    monkeypatch.undo()\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "monkeypatch",
+        "    with monkeypatch.context() as patch:\n        patch.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "monkeypatch",
+        "    if not os.environ.get(\"RUN_SLOW\"):\n        monkeypatch.delenv(\"RUN_SLOW\", raising=False)\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "",
+        "    with mock.patch.dict(os.environ, {\"OTHER_FLAG\": \"1\"}, clear=True):\n        pass\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "monkeypatch",
+        "    name = \"OTHER_FLAG\"\n    monkeypatch.setitem(os.environ, name, \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "monkeypatch",
+        "    KEY = \"RUN_SLOW\"\n    KEY = os.environ.get(\"OTHER_FLAG\")\n    monkeypatch.setenv(KEY, \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "monkeypatch",
+        "    with monkeypatch.context() as outer:\n        with monkeypatch.context() as inner:\n            outer.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
     ),
 ];
 
