@@ -119,9 +119,9 @@ jobs:
     name: windows-advisory-integration-${{ matrix.part }}
     if: ${{ !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'windows-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: windows-latest
-    # Above the step deadlines below (15+5+45+30+65+65+45), which bound the work.
+    # Above the step deadlines below (15+5+45+30+65+65+65), which bound the work.
     # Measured on 2026-11-21, a slow night: 19 to 23 minutes per sample.
-    timeout-minutes: 280
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -242,12 +242,14 @@ jobs:
       # `target/debug/ripr.exe` for the Rust-only build cannot reach them.
       # `windows-advisory` runs the unit targets and doctests of the same
       # feature set and reports every part's row.
+      # On 2026-12-30 part d-o reached its 40 minutes inside its last
+      # program, so every part has 60.
       - name: Test this part's integration targets with --no-default-features (advisory)
         if: ${{ !cancelled() }}
-        timeout-minutes: 45
+        timeout-minutes: 65
         shell: bash
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log "target/nofeatures-test-$PART.log" --status "target/nofeatures-test-$PART.status" -- cargo test -p ripr --no-default-features --features lang-rust --no-fail-fast ${RIPR_TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 60 --log "target/nofeatures-test-$PART.log" --status "target/nofeatures-test-$PART.status" -- cargo test -p ripr --no-default-features --features lang-rust --no-fail-fast ${RIPR_TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       # `always()`, so a cancelled or cut job still hands over what it wrote:
       # the summarizer then names the missing or truncated part itself.

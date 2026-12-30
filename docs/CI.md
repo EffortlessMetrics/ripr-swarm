@@ -1021,8 +1021,8 @@ and single-platform CI was the root cause enabling both.
   `cargo xtask windows-advisory-run`, which owns the cargo process tree (a Job
   Object on Windows). It streams output to the job log as it arrives and into
   the log file, ends the whole tree at its own deadline (40 minutes for the
-  `--no-default-features` unit targets and for each integration part, 15 for
-  its doctests, 70 for each workspace run), and on a timeout
+  `--no-default-features` unit targets, 60 for each of its integration parts,
+  15 for its doctests, 70 for each workspace run), and on a timeout
   names every test libtest reported as running for over 60 seconds with no
   result, so a stuck run points at a test. It records cargo's exit code in the
   status file (124 when it enforced the deadline, 127 when the command could
