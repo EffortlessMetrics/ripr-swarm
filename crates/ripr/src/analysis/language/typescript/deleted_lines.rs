@@ -163,6 +163,7 @@ pub(super) fn recorded_removed_lines(
     deleted_line_findings(
         changed,
         counterparts,
+        &BTreeSet::new(),
         new_source,
         owners,
         &[],
