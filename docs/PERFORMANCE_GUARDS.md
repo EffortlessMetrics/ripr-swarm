@@ -304,6 +304,12 @@ Limits:
 `cargo test -p ripr --test cli_smoke -- agent_loop_work_budget --nocapture`
 prints one `agent-loop-work-budget` line per step.
 
+For an all-no-path Rust change, the human check report can name unlinked
+Python tests (#6340). The single-finding `explain` output never shows that
+note. `cargo test -p ripr --lib -- explain_skips_the_human_check_python_test_walk`
+counts the extra workspace walk on the human check and requires no additional
+walk for that note when explaining the same change (#17656).
+
 ## Local Cargo edit measurements
 
 Use the `repo-policy` example `cargo_edit_report` to compare two observed Linux
