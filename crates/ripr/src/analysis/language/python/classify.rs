@@ -240,6 +240,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     pub(super) previous_length: Option<super::boundary::PreviousLength<'a>>,
     /// The only changed line in this file was inserted or deleted.
     pub(super) sole_unpaired_line: bool,
+    /// The changed line is a one-line `if X:` header with no further arm
+    /// whose whole body this diff added (`added_condition.rs`, #21599).
+    pub(super) added_if_arm_all_new: bool,
     /// The changed line is the header of an `if` / `elif` arm the diff
     /// inserts whole (`boundary/inserted_guard.rs`, #21929).
     pub(super) inserted_guard: bool,
@@ -2610,6 +2613,25 @@ fn classify_change_for_owner_inner<'a>(
                     &every_path_is_read,
                 )
                 .or_else(|| {
+                    // #21599: an added `if` header whose condition no
+                    // observed input makes true runs the old code for each
+                    // of them.
+                    (matches!(family, ProbeFamily::Predicate)
+                        && old_line_text.is_none()
+                        && no_behavior.added_if_arm_all_new)
+                        .then(|| {
+                            super::added_condition::python_added_condition_gap(
+                                owner,
+                                source,
+                                statement_line,
+                                related_candidates,
+                                &focus,
+                                all_tests,
+                            )
+                        })
+                        .flatten()
+                })
+                .or_else(|| {
                     // #9429: a `match` arm or a `.get` default that no
                     // observed input reaches reads the same way.
                     arm_activation::python_unreached_arm_gap(
@@ -3728,6 +3750,15 @@ fn classify_change_for_owner_inner<'a>(
                 "A strong Python oracle reaches `{}`, but {}; no test input can run the changed line (observation_unverified).",
                 owner.name, gap.reason,
             )
+        } else if gap
+            .reason
+            .starts_with(super::added_condition::ADDED_CONDITION_REASON)
+        {
+            // The added header runs; what no input does is make it true.
+            format!(
+                "A strong Python oracle reaches `{}`, but {} (observation_unverified). Add a test input that satisfies the added condition.",
+                owner.name, gap.reason,
+            )
         } else {
             format!(
                 "A strong Python oracle reaches `{}`, but static evidence does not place a related test input inside the guarding arm `{}`; every observed input leaves the changed line unexecuted (observation_unverified). Add a test input that satisfies the guarding condition.",
@@ -4230,6 +4261,13 @@ fn classify_change_for_owner_inner<'a>(
                 .is_some_and(|gap| gap.no_input_runs)
         {
             "Related tests reach the changed owner, but the changed line sits in a clause that runs under no input.".to_string()
+        } else if guarded_arm_downgraded
+            && guarded_arm_gap.as_ref().is_some_and(|gap| {
+                gap.reason
+                    .starts_with(super::added_condition::ADDED_CONDITION_REASON)
+            })
+        {
+            "Related tests reach the added condition, but no strong related test call makes it true, so only one of its outcomes is observed.".to_string()
         } else if guarded_arm_downgraded
             && guarded_arm_gap
                 .as_ref()

@@ -482,6 +482,7 @@ test = [
   { name = "python_guarded_rebinding_boundary", path = "tests/python_guarded_rebinding_boundary.rs", test = false },
   { name = "python_helper_chain_reach_limit", path = "tests/python_helper_chain_reach_limit.rs", test = false },
   { name = "python_hypothesis_state_machine_registration", path = "tests/python_hypothesis_state_machine_registration.rs", test = false },
+  { name = "python_if_condition_added", path = "tests/python_if_condition_added.rs", test = false },
   { name = "python_imported_raise_class_sole_site", path = "tests/python_imported_raise_class_sole_site.rs", test = false },
   { name = "python_installed_package_cross_project", path = "tests/python_installed_package_cross_project.rs", test = false },
   { name = "python_installed_package_path_rival", path = "tests/python_installed_package_path_rival.rs", test = false },
