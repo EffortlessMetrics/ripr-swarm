@@ -1286,7 +1286,10 @@ fn is_plain_decimal_integer_literal(value: &str) -> bool {
     let bytes = body.as_bytes();
     if bytes.first() == Some(&b'0')
         && body.len() > 1
-        && let Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O' | b'_') = bytes.get(1)
+        && matches!(
+            bytes.get(1),
+            Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O' | b'_')
+        )
     {
         return false;
     }
