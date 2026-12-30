@@ -75,6 +75,13 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    depth 1..=5. A local bound to the class of any other value is not an edge,
    and neither is one bound in a `@classmethod`, where `type(cls)` and
    `cls.__class__` are the metaclass.
+   A method the class hands on as a value is an edge too (#21718):
+   `loads(text, object_hook=self._revive)`, `super().__init__(self._check)`,
+   `{"a": self._revive}`, `return self._revive`, or `hook = self._revive`
+   passed on later. Something else may call it, and a `@property` read there
+   runs. The positions are those of a function used as a value (#18171). A
+   comparison, an unused read, an attribute of another object, and a receiver
+   that the method, a `lambda` or a comprehension binds again are no edge.
 3. A test import-provenances that class from the owner's module (full dotted
    module path, not a coincidental file stem) and either:
    - constructs it (`Class(` / alias / `module.Class(`), or
@@ -238,6 +245,17 @@ relates through that dunder (#13776, example 7):
    `Parameter.__init__`, which calls `Option._parse_decls`, #21252). A name
    that two of those bases define is no hop. The test must build or call the
    owner's own class, as in item 3.
+
+   When none of this relates a test, two more readings are asked (#22647).
+   The first asks the same for each class of the file that descends from the
+   owner's class and inherits the method: `String(...)` runs `Field.__init__`,
+   which calls `Field._normalize`. The second takes a test that uses a
+   top-level function or class of the file whose code may build the owner's
+   class or such a subclass (`@lru_cache`), makes a check, and calls a method
+   by the name of one that leads to the owner (`.cache_info()`), unless
+   building the object already runs it. It does not read which object that
+   call is made on. Both are reach only, and a test that may replace a method
+   on the way relates through neither.
 3. A test relates when its own relation to a caller is oracle-eligible: it
    calls the caller on a receiver bound to the class (`Parser().parse(...)`),
    or constructs the class for `__init__` (`constructor_call`). For a caller
@@ -462,6 +480,8 @@ read as written below.
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::attribute_comment_and_string_mentions_stay_silent`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_direct_call_is_not_a_value_reference`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::same_named_function_in_another_module_is_not_the_owner`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_method_handed_on_as_a_value_names_limitation`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::an_attribute_that_hands_no_method_on_stays_silent`
 
 - `crates/ripr/src/analysis/language/python/transitive_reach.rs`
 - `crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs`
