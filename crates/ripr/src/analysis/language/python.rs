@@ -4069,6 +4069,8 @@ mod owner_method_result_tests;
 #[cfg(test)]
 mod owner_result_field_tests;
 #[cfg(test)]
+mod property_read_21864_tests;
+#[cfg(test)]
 mod property_read_tests;
 #[cfg(test)]
 mod repo_module_identity_tests;
