@@ -243,7 +243,7 @@ impl<'a> Visit<'a> for Imports {
 }
 
 /// Whether an import path names a library and no file of the project.
-fn from_library(from: &str) -> bool {
+pub(super) fn from_library(from: &str) -> bool {
     READERS.contains(&from)
         || [
             "@testing-library/",

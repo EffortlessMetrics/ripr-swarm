@@ -2,10 +2,10 @@
 //! arguments and the first values of module names.
 
 use oxc_ast::ast::{
-    AssignmentExpression, AwaitExpression, CallExpression, Class, Declaration,
-    ExportDefaultDeclarationKind, Expression, Function, ImportDeclarationSpecifier,
-    ImportExpression, NewExpression, Program, Statement, StaticBlock, TaggedTemplateExpression,
-    UnaryExpression, UpdateExpression, VariableDeclaration,
+    AssignmentExpression, AwaitExpression, BindingIdentifier, CallExpression, Class, Declaration,
+    ExportDefaultDeclarationKind, Expression, Function, ImportDeclaration,
+    ImportDeclarationSpecifier, ImportExpression, NewExpression, Program, Statement, StaticBlock,
+    TaggedTemplateExpression, UnaryExpression, UpdateExpression, VariableDeclaration,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::{operator::UnaryOperator, scope::ScopeFlags};
@@ -41,6 +41,54 @@ const RUNNER: &[&str] = &[
     "afterEach",
     "afterAll",
 ];
+
+/// Whether the file calls `Math`, `describe`, `vi` or another name known here
+/// while it also gives that name to code of its own or of another module.
+/// Which of the two a call means is not worked out.
+pub(super) fn calls_own_global(program: &Program<'_>) -> bool {
+    let mut seen = OwnGlobals::default();
+    seen.visit_program(program);
+    seen.called.iter().any(|name| {
+        let known = [MAKERS, RUNNER, &["vi", "jest"]];
+        known.iter().any(|names| names.contains(&name.as_str())) && seen.bound.contains(name)
+    })
+}
+
+#[derive(Default)]
+struct OwnGlobals {
+    bound: Vec<String>,
+    called: Vec<String>,
+}
+
+impl<'a> Visit<'a> for OwnGlobals {
+    fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
+        let runners = ["@jest/globals", "bun:test", "node:test", "vitest"];
+        if !runners.contains(&it.source.value.as_str()) {
+            walk::walk_import_declaration(self, it);
+        }
+    }
+
+    fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
+        self.bound.push(it.name.to_string());
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        self.called
+            .extend(root_name(&it.callee).map(str::to_string));
+        walk::walk_call_expression(self, it);
+    }
+
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        self.called
+            .extend(root_name(&it.callee).map(str::to_string));
+        walk::walk_new_expression(self, it);
+    }
+
+    fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
+        self.called.extend(root_name(&it.tag).map(str::to_string));
+        walk::walk_tagged_template_expression(self, it);
+    }
+}
 
 /// Whether `expression` only makes a value: nothing in it can change the page,
 /// a global or another module. Functions in it do not run.

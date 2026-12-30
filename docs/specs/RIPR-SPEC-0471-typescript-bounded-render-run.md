@@ -106,7 +106,9 @@ are not known.
 
 Anything else stops the run without an answer: another hook, an import of
 a package outside the lists above, a module with top-level effects, an
-`import "./patch"` for its effects, a write to a `let` of the module, an event
+`import "./patch"` or `import "lib/patch"` for its effects (style sheets and
+known libraries are fine), a call of `Math`, `describe`, `vi` or the like in a
+file that gives that name to other code, a write to a `let` of the module, an event
 inside `act`, a state update outside `act`, a user action that is not awaited, a
 module mock without a factory, inside a function, or of React or the page itself, a
 queued result such as `mockReturnValueOnce`, a promise, a test file that spies, sets
