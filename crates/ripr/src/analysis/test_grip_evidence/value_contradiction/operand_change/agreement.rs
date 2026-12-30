@@ -78,7 +78,9 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
             let holds_call = reading.call_tokens(&mask_comments_and_strings(&assertion.text)) > 0
                 || operands.iter().any(|operand| {
                     reading.may_hold_call(operand.binding.as_deref().unwrap_or(&operand.text), 0)
-                });
+                })
+                // `format!("{end:?}")` reads a local that no operand spells.
+                || captured_names(&assertion.text).any(|name| reading.may_hold_call(name, 0));
             if !holds_call {
                 continue;
             }
@@ -225,10 +227,19 @@ fn spells(token: &SyntaxToken, name: &str) -> bool {
     if token.kind() == SyntaxKind::IDENT {
         return token.text() == name;
     }
-    token.text().split('{').skip(1).any(|after| {
-        after
-            .strip_prefix(name)
-            .is_some_and(|rest| rest.starts_with([':', '}', '$']))
+    captured_names(token.text()).any(|captured| captured == name)
+}
+
+/// The names that the format texts of `text` capture.
+fn captured_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split('{').skip(1).filter_map(|after| {
+        let end = after.find([':', '}', '$'])?;
+        Some(&after[..end]).filter(|name| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|letter| letter.is_alphanumeric() || letter == '_')
+        })
     })
 }
 

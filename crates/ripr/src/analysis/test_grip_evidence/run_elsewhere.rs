@@ -6,8 +6,9 @@
 //! runs both versions too and may fail on one of them, wherever the two stand.
 //! Such a test is not read, so the change keeps its credit.
 
-use super::super::facts::{FunctionSummary, RustIndex};
+use super::super::facts::{FunctionSummary, RustIndex, TestFact};
 use super::super::syntax::parse_clean_source_file_memoized;
+use super::value_contradiction::count_name_tokens;
 use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxToken, ast,
     ast::{HasAttrs, HasName, HasVisibility},
@@ -74,6 +75,52 @@ pub(in crate::analysis) fn runs_from_another_file(
         // The caller asks about the read files' own functions.
         .filter(|mention| !(mention.file.is_read && mention.is_one_of(&near)))
         .any(|mention| mention.is_one_of(&runs))
+}
+
+/// Whether an example of a doc comment or a `doc` attribute names `owner` and is
+/// none of `tests`: rustdoc runs it, and the index holds only the examples of
+/// public functions (RIPR-SPEC-0279).
+pub(in crate::analysis) fn an_unread_example_runs(
+    owner: &FunctionSummary,
+    tests: &[&TestFact],
+    index: &RustIndex,
+) -> bool {
+    index.files().iter().any(|(_, file)| {
+        let source = file.data().source.as_ref();
+        source.contains("```")
+            && source.contains(&owner.name)
+            && example_lines(source).any(|line| {
+                count_name_tokens(line, &owner.name) > 0
+                    && !tests.iter().any(|test| test.body.contains(line.trim()))
+            })
+    })
+}
+
+/// The lines of the examples in `source` that rustdoc runs, without their
+/// marks. An attribute that holds an example is one line.
+fn example_lines(source: &str) -> impl Iterator<Item = &str> {
+    let mut runs = None;
+    source.lines().filter_map(move |line| {
+        let line = line.trim_start();
+        let Some(text) = ["///", "//!"]
+            .iter()
+            .find_map(|mark| line.strip_prefix(mark))
+        else {
+            runs = None;
+            return (line.contains("doc") && line.contains("```")).then_some(line);
+        };
+        if let Some(info) = text.trim_start().strip_prefix("```") {
+            runs = match runs {
+                Some(_) => None,
+                None => Some(info.split([',', ' ']).all(|word| {
+                    matches!(word, "" | "rust" | "should_panic") || word.starts_with("edition")
+                })),
+            };
+            return None;
+        }
+        let shown = text.trim_start();
+        (runs == Some(true)).then(|| shown.strip_prefix("# ").unwrap_or(shown))
+    })
 }
 
 /// `runs` with every function that spells one of them, directly or through one
