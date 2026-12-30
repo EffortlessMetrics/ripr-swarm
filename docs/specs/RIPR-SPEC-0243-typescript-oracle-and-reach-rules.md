@@ -2380,7 +2380,10 @@ Candidates come from the first non-empty tier:
    test that renders `<Greeting />` relates to it. React runs the
    constructor, `getDerivedStateFromProps`, `render` and
    `componentDidMount` on every mount; any other method is a closure entry,
-   because whether it runs is not modeled. Neither is ever `exposed`. A
+   because whether it runs is not modeled. An export of the same module that
+   uses the class (`connect(mapState)(Greeting)`, `memo(Greeting)`, a function
+   that renders it, a subclass) is a closure entry as well. Neither is ever
+   `exposed`. A
    method is never matched to an import of its own bare name, so a `render`
    imported from a testing library names no missing path alias.
 

@@ -213,3 +213,64 @@ fn a_free_render_call_is_not_the_class_method() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #20703: a class component is often exported only through a wrapper. A test
+/// that renders the wrapper may run the changed method.
+#[test]
+fn a_test_that_renders_a_wrapper_of_the_class_is_not_without_a_path() -> Result<(), String> {
+    let private = GREETING.replace("export class", "class");
+    let named = TEST
+        .replace("{ Greeting }", "{ Loud }")
+        .replace("<Greeting />", "<Loud />");
+    let default = TEST.replace("import { Greeting }", "import Greeting");
+    for (case, source, tail, test) in [
+        (
+            "a default export of a call",
+            &private,
+            "export default connect(mapState)(Greeting)\n",
+            &default,
+        ),
+        (
+            "a default export of a wrapped local",
+            &private,
+            "const Wrapped = memo(Greeting)\nexport default Wrapped\n",
+            &default,
+        ),
+        (
+            "a named wrapper",
+            &private,
+            "export const Loud = withTheme(Greeting)\n",
+            &named,
+        ),
+        (
+            "a function component that renders it",
+            &private,
+            "export const Loud = (props) => <Greeting {...props} />\n",
+            &named,
+        ),
+        (
+            "a subclass",
+            &private,
+            "export class Loud extends Greeting {}\n",
+            &named,
+        ),
+    ] {
+        let source = format!("{source}\n{tail}");
+        let report = edited(&source, test, "title=\"greeting\"", "title=\"hello\"")
+            .map_err(|error| format!("{case}: {error}"))?;
+        let finding = &report["findings"][0];
+        assert_eq!(
+            finding["classification"], "static_unknown",
+            "{case}: {finding}"
+        );
+        assert_eq!(
+            finding["related_tests"][0]["name"], "greets a stranger",
+            "{case}: {finding}"
+        );
+    }
+    // An export that does not use the class leads nowhere.
+    let other = format!("{private}\nexport const Loud = () => <p>Greeting</p>\n");
+    let report = edited(&other, &named, "title=\"greeting\"", "title=\"hello\"")?;
+    assert_no_path_and_no_alias_advice(&report, "an unrelated export");
+    Ok(())
+}

@@ -22083,6 +22083,14 @@ fn module_entry_reach_summary(
     let rendered = entries_are_all_the_owner_class(&called_entries, owner);
     let scope = if rendered {
         "a rendered"
+    } else if owner.class_name.is_some()
+        && !called_entries.is_empty()
+        && called_entries.iter().all(|entry| {
+            entry.closure && entry.class_member.is_none() && entry.exported_class.is_none()
+        })
+    {
+        // #20703: another export uses the component class as a value.
+        "callback or value-passing"
     } else if owner.class_name.is_some() {
         "same-class"
     } else if closure_called && opaque_only {
