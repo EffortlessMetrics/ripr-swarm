@@ -1511,7 +1511,7 @@ pub(crate) fn render_human_triage(
                 Some(FindingDrillIn::Commands(navigation))
                     if !navigation.finding_routes_withheld()
             );
-        let compact = possible_gaps::block(&output.root, &compact, explain_shown);
+        let compact = possible_gaps::block(&output.root, &output.findings, &compact, explain_shown);
         out.push_str(&compact.text);
         if let Some(command) = stub_template {
             out.push_str("  Write a test for a listed row, replacing TEST_ID with its Test id:\n");
