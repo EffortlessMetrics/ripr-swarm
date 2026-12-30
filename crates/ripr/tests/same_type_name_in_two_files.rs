@@ -212,7 +212,7 @@ fn another_type_with_the_method_does_not_hide_an_arm_never_entered() -> Result<(
     let idle = door_asserting("assert_eq!(State::Idle.step(), State::Busy(1));");
     let entering = door_asserting(CALL);
     for (name, lamp) in [
-        ("an untested type", mode.as_str()),
+        ("an unused type", mode.as_str()),
         ("a tested type", tested.as_str()),
         ("a free function", free),
     ] {
