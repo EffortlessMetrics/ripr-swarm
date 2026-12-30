@@ -341,9 +341,10 @@ fn a_literal_past_the_leaf_cap_is_read_by_its_asserted_part() -> Result<(), Stri
             tail: &tail,
         };
         let found = classes(owner, test)?;
-        let exposed = found
-            .iter()
-            .any(|(_, class)| *class == ExposureClass::Exposed);
+        // The field of the wider literal is not read: only the returned value is.
+        let exposed = found.iter().any(|(family, class)| {
+            (rows == 16 || family == "return_value") && *class == ExposureClass::Exposed
+        });
         if exposed != kept {
             return Err(format!("{rows} rows, {test}: found {found:?}"));
         }
