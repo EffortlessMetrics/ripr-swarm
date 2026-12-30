@@ -2429,6 +2429,14 @@ fn collect_owned_observer_statement<'a, I>(
 where
     I: Iterator<Item = (usize, &'a str)> + Clone,
 {
+    // Joining a block reads it to its end, and each nested block asks again.
+    // Only a `matches!` somewhere ahead can make the joined text a matcher.
+    if !admitted_observer
+        && !statement.contains("matches")
+        && !lines.clone().any(|(_, row)| row.contains("matches"))
+    {
+        return false;
+    }
     let mut candidate = statement.clone();
     let mut lookahead = lines.clone();
     collect_multiline_assertion(&mut candidate, &mut lookahead);
@@ -2672,18 +2680,24 @@ fn collect_closure_parameters(masked: &str, out: &mut std::collections::BTreeSet
 }
 
 fn collect_match_arm_bindings(masked: &str, out: &mut std::collections::BTreeSet<String>) {
-    let mut search = 0;
-    while let Some(rel) = masked[search..].find("=>") {
-        let idx = search + rel;
-        search = idx + 2;
-        let before = &masked[..idx];
-        let start = before
-            .rfind([';', '{', '}', ','])
-            .map(|p| p + 1)
-            .unwrap_or(0);
-        let pattern = before[start..].trim();
-        let pattern = pattern.split(" if ").next().unwrap_or(pattern);
-        out.extend(pattern_binding_names(pattern));
+    let bytes = masked.as_bytes();
+    let mut arm_start = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b';' | b'{' | b'}' | b',' => {
+                arm_start = index + 1;
+                index += 1;
+            }
+            b'=' if bytes.get(index + 1) == Some(&b'>') => {
+                let pattern = masked[arm_start..index].trim();
+                let pattern = pattern.split(" if ").next().unwrap_or(pattern);
+                out.extend(pattern_binding_names(pattern));
+                index += 2;
+                arm_start = index;
+            }
+            _ => index += 1,
+        }
     }
 }
 

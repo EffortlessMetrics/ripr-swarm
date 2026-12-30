@@ -1025,7 +1025,7 @@ fn declares_foreign_encoding(source: &str) -> bool {
         let name: String = declared
             .trim_start_matches([' ', '\t'])
             .chars()
-            .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '-' | '_' | '.'))
             .map(|ch| {
                 if ch == '_' {
                     '-'
@@ -2547,7 +2547,7 @@ fn reflective_reaches<'a>(files: &[IndexedSource<'a>]) -> Vec<(&'a Path, Reach)>
 
 fn source_words(source: &str) -> impl Iterator<Item = &str> {
     source
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
 }
 
@@ -4120,7 +4120,7 @@ pub(super) fn straight_line_assertion(test: &PythonTest, assertion: &PythonAsser
             let first_word: String = part
                 .trim_start()
                 .chars()
-                .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                 .collect();
             GUARDING_STATEMENTS.contains(&first_word.as_str())
         });

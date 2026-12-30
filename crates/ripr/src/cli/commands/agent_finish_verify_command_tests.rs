@@ -188,3 +188,55 @@ fn a_rust_finish_repeats_the_agent_packets_suggested_command() -> Result<(), Str
     assert_eq!(line(&root.0, &bound), None);
     Ok(())
 }
+
+/// #22077: a named pipe at the packet path must be refused rather than opened
+/// for a blocking read. The writer side completes a handshake only when the
+/// reader actually opens the pipe, so an unfixed reader returns the command and
+/// fails here without hanging either thread.
+#[cfg(unix)]
+#[test]
+fn a_fifo_packet_is_refused_without_blocking_on_either_route() -> Result<(), String> {
+    for (index, (artifact, field)) in super::BOUND_PACKETS.iter().enumerate() {
+        let root = Root(std::env::temp_dir().join(format!(
+            "ripr-finish-fifo-{}-{}-{index}",
+            std::process::id(),
+            line!()
+        )));
+        let _ = std::fs::remove_dir_all(&root.0);
+        let packet_path = root.0.join(artifact);
+        let parent = packet_path
+            .parent()
+            .ok_or("packet path has no parent")?
+            .to_path_buf();
+        std::fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
+
+        let mut with_command = item();
+        with_command[*field] = serde_json::json!(COMMAND);
+        let body = packet(&serde_json::json!([with_command]));
+        let digest = sha256(body.as_bytes());
+        let bound = receipt("advisory", "improved", &digest);
+        nix::unistd::mkfifo(&packet_path, nix::sys::stat::Mode::S_IRWXU)
+            .map_err(|err| format!("mkfifo {}: {err}", packet_path.display()))?;
+
+        let writer = std::thread::spawn(move || {
+            for _ in 0..50 {
+                if let Ok(fd) = nix::fcntl::open(
+                    &packet_path,
+                    nix::fcntl::OFlag::O_WRONLY | nix::fcntl::OFlag::O_NONBLOCK,
+                    nix::sys::stat::Mode::empty(),
+                ) {
+                    let mut file = std::fs::File::from(fd);
+                    let _ = std::io::Write::write_all(&mut file, body.as_bytes());
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+        let shown = line(&root.0, &bound);
+        writer
+            .join()
+            .map_err(|panic| format!("fifo writer thread panicked: {panic:?}"))?;
+        assert_eq!(shown, None, "FIFO packet must be refused: {artifact}");
+    }
+    Ok(())
+}
