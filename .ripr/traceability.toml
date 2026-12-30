@@ -23116,6 +23116,7 @@ spec = "docs/specs/RIPR-SPEC-0288-agent-stub-rewrite-clarity.md"
 tests = [
   "crates/ripr/src/analysis/test_stub/tests.rs::recomputed_stub_for_the_same_seam_is_flagged_already_present",
   "crates/ripr/src/analysis/test_stub/tests.rs::old_predicate_prompt_preserves_existing_written_stub",
+  "crates/ripr/src/analysis/test_stub/tests.rs::a_written_stub_that_names_the_whole_chain_is_kept",
   "crates/ripr/src/analysis/test_stub/tests.rs::same_named_but_different_test_still_suffixes",
   "crates/ripr/src/cli/commands/agent_stub_tests.rs::second_write_for_the_same_seam_reports_already_written",
   "crates/ripr/src/cli/commands/agent_stub_tests.rs::strongly_gripped_stub_names_the_real_reason",
