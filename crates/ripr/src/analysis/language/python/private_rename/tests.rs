@@ -102,7 +102,7 @@ _old = 1
 type Row = f'{_\u{fb01}ld}'
 x = _old
 ";
-    assert!(renamed(&before_type, "_old", "_new", &[]).is_empty());
+    assert!(renamed(before_type, "_old", "_new", &[]).is_empty());
 }
 
 #[test]
