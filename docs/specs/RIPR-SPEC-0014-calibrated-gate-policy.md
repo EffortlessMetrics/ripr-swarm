@@ -249,6 +249,17 @@ A policy-eligible candidate must satisfy all of these conditions:
    `resolved` is not such a decision unless it is also suppressed: the
    guidance finding it names is judged with the acknowledgement and
    baseline inputs given to the gate.
+   Whenever a finding is judged from the guidance beside a ledger, the limits
+   of that review (`cap_omitted_seams`,
+   `cap_omitted_seams_may_include_changed_lines`,
+   `static_limited_omitted_seams` and `budget_stopped_seams`) are carried into
+   the gate's `analysis_scope`, with the warnings and the `calibrated-gate`
+   block they cause without a ledger (#21681). When the ledger decides every
+   finding, they are not.
+   Two seams of one function can share a canonical gap. A record with another
+   seam id does not name a finding when the ledger also has a record for the
+   finding's own seam, or when that other seam is a finding of the same
+   guidance (#22086).
 2. The candidate is visible under configured severity and suppression policy.
 3. The candidate is tied to a changed seam, changed owner function, or accepted
    PR-guidance changed-line fallback.

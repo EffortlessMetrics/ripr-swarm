@@ -27,7 +27,7 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -334,6 +334,7 @@ pub(crate) fn build_gate_decision_report_for(
         }
         None => None,
     };
+    let mut judged_beside_ledger = false;
     let candidates = if config_errors.is_empty() {
         if let Some(records) = gap_ledger.as_ref() {
             let mut candidates = candidates_from_gap_ledger(records);
@@ -346,6 +347,8 @@ pub(crate) fn build_gate_decision_report_for(
             // ledger, and the warning keeps the result off `pass`.
             let from_guidance = guidance_candidates_outside_ledger(&pr_guidance, &candidates);
             warnings.extend(unrecorded_guidance_warning(&from_guidance));
+            judged_beside_ledger =
+                !(from_guidance.unrecorded.is_empty() && from_guidance.declined.is_empty());
             // The declined records would be second, `not_applicable` decisions
             // for the findings the guidance candidates now decide.
             let mut index = 0;
@@ -391,6 +394,18 @@ pub(crate) fn build_gate_decision_report_for(
                         .and_then(|scope| scope.get(key))
                     {
                         scope[key] = disclosed.clone();
+                    }
+                }
+                // #21681: findings judged from the guidance are cut short by
+                // the review's own limits, ledger or not. When the ledger
+                // decides every finding, those limits left nothing out.
+                if judged_beside_ledger {
+                    for key in REVIEW_LIMIT_KEYS {
+                        if let Some(disclosed) =
+                            pr_guidance.pointer(&format!("/analysis_scope/{key}"))
+                        {
+                            scope[key] = disclosed.clone();
+                        }
                     }
                 }
                 Some(scope)
@@ -460,16 +475,15 @@ pub(crate) fn build_gate_decision_report_for(
         warnings.extend(static_limited_scope_warning(scope));
         // #12940: a review stopped by its budget listed only changed-line and
         // changed-owner seams; warning-only like the static limitation, since
-        // the changed lines themselves were judged. With a gap ledger the
-        // scope is the ledger's, which owns candidates and coverage, so the
-        // review's stop is deliberately not carried over.
+        // the changed lines themselves were judged. With a gap ledger this
+        // applies only when a finding was judged from the review (#21681).
         warnings.extend(budget_stopped_scope_warning(scope));
         // #21204: the review lists at most its cap of seams, and the gate
         // judges only what is listed. A seam the cap dropped from a changed
         // line got no decision, so a blocking gap can be among the dropped
         // ones. Never a silent result: a warning in every mode, and a block in
         // calibrated-gate by the rule for an unparsed or absent file. With a
-        // gap ledger the candidates are the ledger's and are not capped, so
+        // gap ledger that decides every finding (#21681),
         // the review's count is not carried into that scope.
         let capped = cap_omitted_scope_warning(scope);
         if capped.is_some() && input.mode == GateMode::CalibratedGate {
@@ -860,6 +874,14 @@ fn candidates_from_pr_guidance(value: &Value) -> Vec<GateCandidate> {
     candidates
 }
 
+/// The `analysis_scope` members that say what a review left unjudged.
+const REVIEW_LIMIT_KEYS: [&str; 4] = [
+    "cap_omitted_seams",
+    "cap_omitted_seams_may_include_changed_lines",
+    "static_limited_omitted_seams",
+    "budget_stopped_seams",
+];
+
 /// The PR-guidance findings the gate judges from the guidance although a gap
 /// ledger was supplied in the same run.
 struct GuidanceOutsideLedger {
@@ -925,17 +947,42 @@ fn guidance_candidates_outside_ledger(
         declined_reason: None,
         declined_records: Vec::new(),
     };
-    for (source, suppressed) in [
+    let sources = [
         ("comments", false),
         ("summary_only", false),
         ("suppressed", true),
-    ] {
-        for item in pr_guidance
+    ];
+    let items_of = |source: &str| {
+        pr_guidance
             .get(source)
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-        {
+    };
+    let finding_seams: BTreeSet<String> = sources
+        .iter()
+        .flat_map(|(source, suppressed)| {
+            items_of(source)
+                .filter_map(|item| candidate_from_guidance_item(source, item, *suppressed).seam_id)
+        })
+        .collect();
+    let record_seams: BTreeSet<&str> = ledger_candidates
+        .iter()
+        .filter_map(|record| record.seam_id.as_deref())
+        .collect();
+    // #22086: one function can hold the same comparison twice, and then two
+    // seams share one canonical gap. A record for the other of the two does
+    // not name this finding. Two seam ids alone do not show that, because an
+    // edit moves a seam: either the ledger has a record for this finding's own
+    // seam, or the record's seam is another finding here.
+    let names_the_other_seam = |finding: &GateCandidate, record: &GateCandidate| {
+        let (Some(own), Some(other)) = (&finding.seam_id, &record.seam_id) else {
+            return false;
+        };
+        own != other && (record_seams.contains(own.as_str()) || finding_seams.contains(other))
+    };
+    for (source, suppressed) in sources {
+        for item in items_of(source) {
             let candidate = candidate_from_guidance_item(source, item, suppressed);
             // Match on the item's own gap id even where the candidate
             // withholds it.
@@ -944,8 +991,9 @@ fn guidance_candidates_outside_ledger(
                 .iter()
                 .enumerate()
                 .filter(|(_, record)| {
-                    names_same_gap(&candidate, record)
-                        || (item_gap_id.is_some() && item_gap_id == record.gap_id)
+                    !names_the_other_seam(&candidate, record)
+                        && (names_same_gap(&candidate, record)
+                            || (item_gap_id.is_some() && item_gap_id == record.gap_id))
                 })
                 .collect();
             let Some((_, first)) = records.first() else {
