@@ -96,3 +96,19 @@ fn an_included_file_or_an_item_macro_may_define_the_name() {
         assert!(!may_define_unseen(source, "tax"), "{source}");
     }
 }
+
+/// A parse of these would overflow the stack.
+#[test]
+fn a_file_nested_too_deep_to_parse_defines_nothing_known() {
+    let deep = |levels: usize| {
+        format!(
+            "// tax!\nfn tax() {{}}\npub fn d() {{{}{}}}\n",
+            "{".repeat(levels),
+            "}".repeat(levels)
+        )
+    };
+    assert_eq!(free_functions(&deep(10)).len(), 2);
+    assert!(!may_define_unseen(&deep(10), "tax"));
+    assert!(free_functions(&deep(50_000)).is_empty());
+    assert!(may_define_unseen(&deep(50_000), "tax"));
+}

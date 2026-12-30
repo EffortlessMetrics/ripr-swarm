@@ -9,6 +9,7 @@ use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{RustIndex, TestFact};
 use crate::analysis::rust_index::find_file_facts;
+use crate::analysis::syntax::rust_nesting_refusal;
 use crate::domain::{Finding, REMOVED_FUNCTION_STILL_CALLED, SourceCurrentness, StopReason};
 use std::collections::BTreeSet;
 
@@ -89,9 +90,13 @@ fn removed_function_at(line: usize, changed: &ChangedFile, index: &RustIndex) ->
 }
 
 /// Top-level and module-level `fn` items of `source` with a body, not the
-/// methods of an `impl` or `trait` and not a `fn` nested in another.
+/// methods of an `impl` or `trait` and not a `fn` nested in another. None for
+/// a source nested too deep to parse.
 fn free_functions(source: &str) -> Vec<RemovedFunction> {
     use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxKind, ast, ast::HasName};
+    if rust_nesting_refusal(source).is_some() {
+        return Vec::new();
+    }
     let line_of = |offset: usize| {
         source
             .get(..offset)
@@ -123,7 +128,8 @@ fn free_functions(source: &str) -> Vec<RemovedFunction> {
 }
 
 /// Whether `source` may define `name` where no reader sees it: through an
-/// included file, or an item macro that is given the name.
+/// included file, or an item macro that is given the name. A file nested too
+/// deep to parse may.
 fn may_define_unseen(source: &str, name: &str) -> bool {
     use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxKind, ast};
     if source.contains("include!") && mask_comments_and_strings(source).contains("include!") {
@@ -131,28 +137,29 @@ fn may_define_unseen(source: &str, name: &str) -> bool {
     }
     source.contains(name)
         && source.contains('!')
-        && SourceFile::parse(source, Edition::CURRENT)
-            .tree()
-            .syntax()
-            .descendants()
-            .filter_map(ast::MacroCall::cast)
-            .filter(|call| {
-                call.syntax().parent().is_some_and(|parent| {
-                    matches!(
-                        parent.kind(),
-                        SyntaxKind::SOURCE_FILE
-                            | SyntaxKind::ITEM_LIST
-                            | SyntaxKind::MACRO_STMTS
-                            | SyntaxKind::STMT_LIST
-                    )
+        && (rust_nesting_refusal(source).is_some()
+            || SourceFile::parse(source, Edition::CURRENT)
+                .tree()
+                .syntax()
+                .descendants()
+                .filter_map(ast::MacroCall::cast)
+                .filter(|call| {
+                    call.syntax().parent().is_some_and(|parent| {
+                        matches!(
+                            parent.kind(),
+                            SyntaxKind::SOURCE_FILE
+                                | SyntaxKind::ITEM_LIST
+                                | SyntaxKind::MACRO_STMTS
+                                | SyntaxKind::STMT_LIST
+                        )
+                    })
                 })
-            })
-            .any(|call| {
-                words(&mask_comments_and_strings(
-                    &call.syntax().text().to_string(),
-                ))
-                .any(|word| word == name)
-            })
+                .any(|call| {
+                    words(&mask_comments_and_strings(
+                        &call.syntax().text().to_string(),
+                    ))
+                    .any(|word| word == name)
+                }))
 }
 
 /// Whether `test` calls a free function `name` that it does not bind itself.
