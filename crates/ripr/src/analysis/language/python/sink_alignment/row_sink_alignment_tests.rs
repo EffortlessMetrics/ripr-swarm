@@ -114,6 +114,7 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: super::super::PythonFramework::Pytest,
+        file_watches_messages: false,
         doctest_example: false,
         may_be_skipped: false,
         assertions: Vec::new(),
