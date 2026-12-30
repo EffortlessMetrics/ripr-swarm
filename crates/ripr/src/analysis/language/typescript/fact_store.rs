@@ -34,9 +34,25 @@ use crate::analysis::seam_cache::{self, CacheLayer, CacheLoad};
 #[cfg(test)]
 pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 
-/// On-disk schema version of a `typescript-file-facts` envelope. Any change
-/// to a serialized fact spelling (field rename, type change, new label) is
-/// a schema change: bump this so stale entries read as misses. `13`: module
+/// On-disk schema version of a `typescript-file-facts` envelope.
+///
+/// **When to bump (#20594).** A new, renamed or retyped fact field needs no
+/// new number. An entry's file name and its envelope both bind
+/// [`crate::build_identity::cache_identity`]: the commit of a clean checkout
+/// or of a packaged crate, a digest of the sources for a dirty or commit-less
+/// release build, and a value unique to the process otherwise. Builds from
+/// different commits or different digested sources therefore never share an
+/// entry, and this build is not served another build's field layout
+/// (`an_entry_from_another_build_is_never_served`). Bump when the part read
+/// across builds changes: the leading envelope fields the retention prune
+/// and the known-path scan read (`typescript_file_fact_schema_version`,
+/// `analyzer_version`, `file_path`) or the directory layout. A known case the
+/// identity does not separate: a packaged crate edited after packaging keeps
+/// its recorded commit, so a patch applied that way which changes a fact
+/// field must change this number too.
+///
+/// History of the earlier rule, which bumped for every serialized fact
+/// spelling; do not add to it. `13`: module
 /// entries carry `closure` (#13592). `14`: test scope bindings carry
 /// `namespace_member_of` (#13592, implementation tables). `15`: module
 /// entries reach built values and module-private class methods (#15928).
@@ -52,8 +68,11 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// (`file`, line) for `mocked_module` limitation samples (#17574). `24`:
 /// owners carry rebound export slot names separately from
 /// `commonjs_whole_function` (#19408). `25`: module entries carry
-/// `object_property` (#18333).
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "25";
+/// `object_property` (#18333). `26` is reserved by #18729.
+/// `27`: closure entries identify a factory that receives the
+/// changed owner as a bare argument (#18334). `28`: that entry also names
+/// the decorating wrapper and the source of a decorated matcher's symbol key.
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "28";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips
@@ -487,7 +506,7 @@ impl TypeScriptFileFactStore {
                 Err(current) => remaining = current,
             }
         }
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create typescript file fact cache dir failed: {err}"))?;
         crate::atomic_file::write_cache(
             &self.dir.join(key.filename()),

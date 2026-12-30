@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0456"
+tests = [
+  "xtask/src/reports/mutation_spot_check/feature_gate/tests.rs::a_disabled_feature_excludes_the_code_and_the_files_it_gates",
+  "xtask/src/reports/mutation_spot_check/feature_gate/tests.rs::the_recorded_command_decides_which_features_are_on",
+  "xtask/src/reports/mutation_spot_check/feature_gate/tests.rs::a_dev_dependency_that_may_turn_the_feature_on_keeps_the_outcome",
+  "xtask/src/reports/mutation_spot_check/feature_gate/tests.rs::only_a_missed_mutant_is_reclassified",
+]
+code = [
+  "xtask/src/reports/mutation_spot_check/feature_gate.rs",
+]

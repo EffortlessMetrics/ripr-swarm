@@ -1,0 +1,22 @@
+# Registers changed callback arguments (#21918, #21920, #21921) under
+# RIPR-SPEC-0243 and RIPR-SPEC-0247.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_callback_argument.rs::a_check_that_cannot_see_the_changed_argument_stays_a_gap",
+  "crates/ripr/tests/typescript_callback_argument.rs::a_check_that_sees_the_changed_argument_is_credited",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/callback_argument.rs::CallbackChange::blind",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0247"
+tests = [
+  "crates/ripr/tests/typescript_callback_argument.rs::the_old_call_comes_from_the_old_version_of_the_function",
+  "crates/ripr/tests/typescript_callback_argument.rs::a_check_that_sees_the_changed_argument_is_credited",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/callback_argument.rs::CallbackChange::is_separated_by",
+  "crates/ripr/src/analysis/language/typescript/old_owner.rs::OldOwner::never_used",
+]

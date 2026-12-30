@@ -1,6 +1,6 @@
 pub(crate) mod artifact;
 pub(crate) mod command_specs;
-pub(crate) mod command_words;
+pub(crate) use ripr_contract::analysis::command_words;
 pub(crate) mod loop_commands;
 pub(crate) mod provenance;
 

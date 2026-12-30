@@ -232,7 +232,7 @@ fn the_review_body_agrees_with_its_counts_and_names_where_the_rest_is() {
             .unwrap_or_default()
             .to_string()
     };
-    let artifacts = "the generated `target/ripr/review/comments.json` and `target/ripr/review/comments.md` artifacts";
+    let artifacts = "`ripr/review/comments.json` and `ripr/review/comments.md` in this run's `ripr-reports` artifact";
     let tail = "\n\nAdvisory static evidence only; gate authority remains separate.";
     assert_eq!(
         body(json!({"safe_to_publish": true, "publishable": 1, "summary_only": 1})),
@@ -261,6 +261,53 @@ fn the_review_body_agrees_with_its_counts_and_names_where_the_rest_is() {
             "RIPR surfaced 1 line-placed recommendation.\n\n1 additional recommendation remains in {artifacts}.\n\n2 suppressed recommendations are listed there with reasons.{tail}"
         )
     );
+}
+
+/// #20325: findings the item limit left out of `comments.json` are counted in
+/// their own sentence; a report that left nothing out says nothing.
+#[test]
+fn the_review_body_counts_findings_no_report_lists() {
+    let body = |summary: serde_json::Value| {
+        let plan = json!({"summary": summary, "operations": [
+            {"operation": "create", "safe_to_publish": true, "dedupe_key": "k",
+             "placement": {"path": "a.rs", "line": 1}, "body": "x"}]});
+        publish_requests(&plan, "7", "abc").requests[0].payload["body"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let capped = body(
+        json!({"safe_to_publish": true, "publishable": 3, "summary_only": 7,
+        "cap_omitted_seams": 5}),
+    );
+    assert!(
+        capped.starts_with("RIPR surfaced 3 line-placed recommendations.\n\n7 additional recommendations remain in `ripr/review/comments.json`"),
+        "{capped}"
+    );
+    assert!(
+        capped.contains("\n\nRIPR reached its item limit: 5 more findings are in no report."),
+        "{capped}"
+    );
+    let one = body(json!({"safe_to_publish": true, "publishable": 1, "cap_omitted_seams": 1}));
+    assert!(
+        one.contains("limit: 1 more finding is in no report."),
+        "{one}"
+    );
+    let minimum = body(json!({"safe_to_publish": true, "publishable": 1,
+        "cap_omitted_seams": 1, "unevaluated_seams": 4}));
+    assert!(
+        minimum.contains("limit: at least 1 more finding is in no report."),
+        "{minimum}"
+    );
+    let stopped = body(json!({"safe_to_publish": true, "publishable": 1, "unevaluated_seams": 4}));
+    assert!(
+        stopped.contains("\n\nRIPR stopped before checking all the analyzed code"),
+        "{stopped}"
+    );
+    assert!(!stopped.contains("in no report"), "{stopped}");
+    let whole = body(json!({"safe_to_publish": true, "publishable": 3, "summary_only": 7}));
+    assert!(!whole.contains("item limit"), "{whole}");
+    assert!(!whole.contains("target/ripr"), "{whole}");
 }
 
 #[test]
@@ -372,7 +419,7 @@ fn only_cap_and_size_skips_count_as_additional_recommendations() {
         .as_str()
         .unwrap_or_default();
     assert!(
-        body.contains("\n\n2 additional recommendations remain in the generated"),
+        body.contains("\n\n2 additional recommendations remain in `ripr/review/comments.json`"),
         "{body}"
     );
 }
@@ -423,6 +470,32 @@ fn a_displaced_card_names_its_gap_line_in_the_visible_lead() {
         exact.starts_with("**ripr: G** — R\n\nVerify: `v`\n\n<details>"),
         "{exact}"
     );
+}
+
+/// #20324: the visible part names the function, test file, related test and
+/// assertion shape, between the lead and the command.
+#[test]
+fn the_visible_lead_carries_the_cards_test_facts() {
+    let facts = "- Function: `discount`\n- Test file: `tests/t.rs`";
+    let full = |section: &str| {
+        format!("### ripr gap: G\n\nChanged behavior:\n`x`\n\nRepair:\nR{section}\n\nVerify:\n`v`")
+    };
+    let lead = |full: String| {
+        compact_body(&json!({"body": full, "dedupe_key": "k"}))
+            .split("<details>")
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(
+        lead(full(&format!("\n\nTest to add:\n{facts}"))),
+        format!("**ripr: G** — R\n\n{facts}\n\nVerify: `v`\n\n")
+    );
+    // Control: a card without the section, or one whose text only looks like
+    // it, adds nothing to the lead.
+    let plain = "**ripr: G** — R\n\nVerify: `v`\n\n";
+    assert_eq!(lead(full("")), plain);
+    assert_eq!(lead(full("\n\nTest to add:\nsome prose")), plain);
 }
 
 #[test]
@@ -525,5 +598,64 @@ fn a_no_longer_reported_rewrite_without_a_plan_body_uses_the_generic_line() {
     assert_eq!(
         requests.requests[0].payload["body"],
         "~~**ripr gap**~~ No longer reported. Checked at commit `abcdef0`.\n\n<!-- ripr:dedupe=k presentation=resolved-v1 -->"
+    );
+}
+
+/// A file name is part of the key. It must not end the marker that carries
+/// it, and the comment must still be found under the plan's own key.
+#[test]
+fn a_file_name_cannot_close_the_dedupe_marker() -> Result<(), String> {
+    let bot = json!({"login": "github-actions[bot]", "type": "Bot"});
+    for key in [
+        "ripr:s:src/a-->b.rs:3",
+        "ripr:s:src/<!--a.rs:3",
+        "ripr:s:src/a\nb\r.rs:3",
+        "ripr:s:src/100%253C.rs:3",
+        "ripr:s:src/plain.rs:3",
+    ] {
+        let operation = json!({"body": "### ripr gap: G\n\nRepair:\nR\n", "dedupe_key": key});
+        for body in [
+            compact_body(&operation),
+            super::resolved_comment_body(&operation, "0123456789"),
+        ] {
+            let marker = body
+                .lines()
+                .last()
+                .ok_or_else(|| "empty body".to_string())?;
+            assert!(marker.starts_with("<!-- ripr:dedupe="), "{body}");
+            assert_eq!(body.matches("-->").count(), 1, "{body}");
+            let existing =
+                existing_comments(&json!([[{"id": 1, "user": bot, "path": "a", "body": body}]]));
+            assert_eq!(existing["comments"][0]["dedupe_key"], key);
+        }
+    }
+    let plain = compact_body(&json!({"body": "b", "dedupe_key": "ripr:s:src/a b%25.rs:3"}));
+    assert!(plain.contains("<!-- ripr:dedupe=ripr:s:src/a b%25.rs:3 presentation="));
+    Ok(())
+}
+
+/// Request messages and notes are printed to the job log.
+#[test]
+fn control_characters_in_a_key_reach_the_log_escaped() {
+    let plan = json!({
+        "summary": {"safe_to_publish": true, "publishable": 2},
+        "operations": [
+            {"operation": "update", "safe_to_publish": true, "existing_comment_id": 9,
+             "dedupe_key": "a\u{1b}[2K\u{202e}b", "body": "card"},
+            {"operation": "update", "safe_to_publish": true,
+             "dedupe_key": "c\u{1b}[2K", "body": "card"}
+        ]
+    });
+    let requests = publish_requests(&plan, "7", "abc");
+    assert_eq!(
+        requests.requests[0].message,
+        "Updated RIPR inline comment: a\\u{1b}[2K\\u{202e}b"
+    );
+    assert_eq!(
+        requests.notes,
+        vec![
+            "Skipped a RIPR inline comment update without a numeric comment id: c\\u{1b}[2K"
+                .to_string()
+        ]
     );
 }
