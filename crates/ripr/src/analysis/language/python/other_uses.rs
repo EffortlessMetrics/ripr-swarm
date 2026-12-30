@@ -16,8 +16,9 @@ use super::related_tests::{owner_import_modules_for, owner_module_paths};
 use super::source_utils::is_test_file;
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
+use rayon::prelude::*;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Sets `used_otherwise` and `used_beyond_raises` on each top-level function of a changed file.
@@ -27,24 +28,89 @@ pub(super) fn mark_other_uses<'c>(
     sources: &HashMap<PathBuf, String>,
     tests: &[PythonTest],
 ) {
+    let changed: BTreeSet<&Path> = changed.collect();
+    let asked = |owner: &PythonOwner| {
+        changed.contains(owner.file.as_path())
+            && owner.class_path.is_empty()
+            && owner.owner_kind == Some(OwnerKind::Function)
+    };
+    let names: HashSet<String> = owners
+        .iter()
+        .filter(|owner| asked(owner))
+        .map(|owner| owner.name.clone())
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    let mentions = Mentions::of(&names, sources);
     let modules = Modules::of(sources);
-    for file in changed {
-        for owner in owners.iter_mut().filter(|owner| {
-            owner.file == file
-                && owner.class_path.is_empty()
-                && owner.owner_kind == Some(OwnerKind::Function)
-        }) {
-            let used = |raises_are_read: bool| {
-                sources.iter().any(|(path, source)| {
-                    mentions_word(source, &owner.name)
-                        && used_otherwise(path, source, owner, tests, &modules, raises_are_read)
-                })
-            };
-            let otherwise = used(false);
-            let beyond_raises = otherwise && used(true);
-            owner.used_otherwise = otherwise;
-            owner.used_beyond_raises = beyond_raises;
+    for owner in owners.iter_mut().filter(|owner| asked(owner)) {
+        let used = |raises_are_read: bool| {
+            mentions.files(&owner.name).any(|(path, source)| {
+                used_otherwise(path, source, owner, tests, &modules, raises_are_read)
+            })
+        };
+        let otherwise = used(false);
+        let beyond_raises = otherwise && used(true);
+        owner.used_otherwise = otherwise;
+        owner.used_beyond_raises = beyond_raises;
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Files read for the asked names, for runs started on this thread.
+    static MENTION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The files that mention each asked name as a whole word, from one read of
+/// each file. A changed file with many functions asked every workspace file
+/// once per function.
+struct Mentions<'s> {
+    files: HashMap<&'s str, Vec<(&'s Path, &'s str)>>,
+}
+
+impl<'s> Mentions<'s> {
+    fn of(names: &'s HashSet<String>, sources: &'s HashMap<PathBuf, String>) -> Self {
+        let is_word = |c: char| c == '_' || c.is_alphanumeric();
+        // A name with a combining mark is no run of word characters.
+        let (runs, others): (Vec<&str>, Vec<&str>) = names
+            .iter()
+            .map(String::as_str)
+            .partition(|name| name.chars().all(is_word));
+        let runs: HashSet<&str> = runs.into_iter().collect();
+        let sources: Vec<(&Path, &str)> = sources
+            .iter()
+            .map(|(file, source)| (file.as_path(), source.as_str()))
+            .collect();
+        #[cfg(test)]
+        MENTION_READS.with(|count| count.set(count.get() + sources.len()));
+        let found: Vec<HashSet<&str>> = sources
+            .par_iter()
+            .map(|(_, source)| {
+                source
+                    .split(|c: char| !is_word(c))
+                    .filter_map(|word| runs.get(word).copied())
+                    .chain(
+                        others
+                            .iter()
+                            .copied()
+                            .filter(|name| mentions_word(source, name)),
+                    )
+                    .collect()
+            })
+            .collect();
+        let mut files: HashMap<&str, Vec<_>> = HashMap::new();
+        for (file, names) in sources.into_iter().zip(found) {
+            for name in names {
+                files.entry(name).or_default().push(file);
+            }
         }
+        Self { files }
+    }
+
+    fn files(&self, name: &str) -> impl Iterator<Item = (&'s Path, &'s str)> {
+        self.files.get(name).into_iter().flatten().copied()
     }
 }
 

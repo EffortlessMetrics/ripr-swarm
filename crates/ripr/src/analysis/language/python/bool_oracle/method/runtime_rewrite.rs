@@ -1,7 +1,7 @@
 //! Run-time rewrites of a method from another module of its class's import
 //! closure (#19982).
 //!
-//! The scan runs over every method owner of the workspace, so its cost is
+//! The scan runs over every method owner of the changed files, so its cost is
 //! bound to files, not to classes (#20335): each closure file is parsed and
 //! read into [`ClosureFileFacts`] once per run, the file list of a closure is
 //! built once per owner file, and each `(owner file, class)` pair is answered
@@ -315,17 +315,20 @@ fn class_rewrites(
     rewrites
 }
 
-/// Fill `repair_blocked_by_runtime_rewrite` for every method owner whose
-/// class can be replaced from another module of its import closure under
+/// Fill `repair_blocked_by_runtime_rewrite` for every method owner `in_scope`
+/// admits whose class can be replaced from another module of its import closure under
 /// a name that module does not spell as the method (#19982): a
 /// `setattr(alias, chr(..), ..)` or table-driven write through a re-export
 /// alias, or a direct method write in a submodule loaded only through
 /// `__all__`. A writer word alone refuses nothing: the file must bind the
 /// class or an alias of it, so a base model that only writes its own
 /// instance attributes keeps the card. Only the repair-placement filter
-/// reads this fact; classification is unchanged.
+/// reads this fact; classification is unchanged. A repair is placed for a
+/// changed line's owner alone, so a run passes its changed files as the scope
+/// and never follows the imports of the other files (#20592).
 pub(in crate::analysis::language::python) fn mark_repair_blocked_by_runtime_rewrite<'a>(
     owners: &mut [PythonOwner],
+    in_scope: impl Fn(&Path) -> bool,
     read_source: &impl Fn(&Path) -> Option<&'a str>,
 ) {
     let mut memo: FactsMemo = BTreeMap::new();
@@ -337,6 +340,7 @@ pub(in crate::analysis::language::python) fn mark_repair_blocked_by_runtime_rewr
                 owner.owner_kind,
                 Some(OwnerKind::Method | OwnerKind::ClassMethod)
             )
+            || !in_scope(&owner.file)
         {
             continue;
         }

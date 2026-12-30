@@ -1,8 +1,9 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 
-use super::{Modules, is_test_file, used_otherwise};
+use super::{MENTION_READS, Mentions, Modules, is_test_file, mark_other_uses, used_otherwise};
+use crate::analysis::language::python::admission::mentions_word;
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const F: &str = "def f(n):\n    return n\n";
@@ -286,4 +287,76 @@ fn another_modules_function_of_the_same_name_is_no_use() -> Result<(), String> {
     let own = "def f(n):\n    return n\n\n\nREG = [f]\n";
     assert!(!otherwise("report.py", own)?);
     Ok(())
+}
+
+/// One read of each file finds what a search per name finds.
+#[test]
+fn mentions_agree_with_a_search_per_name() {
+    let names: HashSet<String> = ["f", "go", "_f", "caf\u{e9}", "cafe\u{301}"]
+        .map(String::from)
+        .into();
+    let texts = [
+        "f(1)",
+        "ff f_ _f 1f",
+        "x.go",
+        "f\u{e9} caf\u{e9}",
+        "cafe\u{301}()",
+        "cafe\u{301}s",
+        "",
+        "# go,f",
+    ];
+    let sources: HashMap<PathBuf, String> = texts
+        .iter()
+        .enumerate()
+        .map(|(index, text)| (PathBuf::from(format!("m{index}.py")), (*text).to_string()))
+        .collect();
+    let mentions = Mentions::of(&names, &sources);
+    for name in &names {
+        let mut found: Vec<&Path> = mentions.files(name).map(|(file, _)| file).collect();
+        let mut expected: Vec<&Path> = sources
+            .iter()
+            .filter(|(_, source)| mentions_word(source, name))
+            .map(|(file, _)| file.as_path())
+            .collect();
+        found.sort_unstable();
+        expected.sort_unstable();
+        assert!(!expected.is_empty(), "{name}");
+        assert_eq!(found, expected, "{name}");
+    }
+}
+
+/// A changed file with many functions reads each workspace file once.
+#[test]
+fn many_functions_read_each_file_once() {
+    let core =
+        "def f(n):\n    return n\n\n\ndef g(n):\n    return n\n\n\ndef h(n):\n    return n\n";
+    let sources: HashMap<PathBuf, String> = [
+        ("core.py", core),
+        ("reg.py", "from core import g\nREG = {\"g\": g}\n"),
+        (
+            "app.py",
+            "from core import f\n\n\ndef run():\n    return f(1)\n",
+        ),
+    ]
+    .into_iter()
+    .map(|(file, source)| (PathBuf::from(file), source.to_string()))
+    .collect();
+    let mut owners = extract_owners(Path::new("core.py"), core);
+    let before = MENTION_READS.with(std::cell::Cell::get);
+    mark_other_uses(
+        &mut owners,
+        std::iter::once(Path::new("core.py")),
+        &sources,
+        &[],
+    );
+    assert_eq!(
+        MENTION_READS.with(std::cell::Cell::get) - before,
+        sources.len()
+    );
+    let used: Vec<&str> = owners
+        .iter()
+        .filter(|owner| owner.used_otherwise)
+        .map(|owner| owner.name.as_str())
+        .collect();
+    assert_eq!(used, ["g"]);
 }

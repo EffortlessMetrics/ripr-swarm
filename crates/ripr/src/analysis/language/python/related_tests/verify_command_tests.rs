@@ -502,7 +502,9 @@ fn runtime_rewrite_placement(sources: &BTreeMap<PathBuf, &str>) -> Result<Option
         Path::new("pkg/mod.py"),
         sources.get(Path::new("pkg/mod.py")).ok_or("owner source")?,
     );
-    mark_repair_blocked_by_runtime_rewrite(&mut owners, &|path| sources.get(path).copied());
+    mark_repair_blocked_by_runtime_rewrite(&mut owners, |_| true, &|path| {
+        sources.get(path).copied()
+    });
     let owner = owners
         .iter()
         .find(|owner| owner.name == "f")
@@ -532,7 +534,9 @@ fn runtime_rewrite_blocked(sources: &BTreeMap<PathBuf, &str>) -> Result<Vec<Stri
         Path::new("pkg/mod.py"),
         sources.get(Path::new("pkg/mod.py")).ok_or("owner source")?,
     );
-    mark_repair_blocked_by_runtime_rewrite(&mut owners, &|path| sources.get(path).copied());
+    mark_repair_blocked_by_runtime_rewrite(&mut owners, |_| true, &|path| {
+        sources.get(path).copied()
+    });
     Ok(owners
         .iter()
         .filter(|owner| owner.class_facts.repair_blocked_by_runtime_rewrite)
@@ -618,7 +622,9 @@ fn runtime_rewrite_reads_each_closure_file_once_for_every_class() -> Result<(), 
         owners.extend(extract_owners(Path::new(file), module.as_str()));
     }
     let before = closure_fact_reads();
-    mark_repair_blocked_by_runtime_rewrite(&mut owners, &|path| sources.get(path).copied());
+    mark_repair_blocked_by_runtime_rewrite(&mut owners, |_| true, &|path| {
+        sources.get(path).copied()
+    });
     assert_eq!(closure_fact_reads() - before, 5);
     // The alias is matched by name, so the twin file's same-named class is
     // marked as well: over-refusing is the fail-closed side.
@@ -635,6 +641,44 @@ fn runtime_rewrite_reads_each_closure_file_once_for_every_class() -> Result<(), 
         })
         .collect();
     assert_eq!(marked, ["pkg/mod.py:C7.f", "pkg/twin.py:C7.f"]);
+    Ok(())
+}
+
+/// #20592: a repair is placed for a changed line's owner, so the scan reads
+/// no closure for a file outside the diff. It used to follow the imports of
+/// every file with a class, a quarter of a warm check on pandas.
+#[test]
+fn runtime_rewrite_reads_no_closure_for_a_file_out_of_scope() -> Result<(), String> {
+    let sources = BTreeMap::from([
+        (PathBuf::from("pkg/mod.py"), TWO_CLASSES),
+        (PathBuf::from("pkg/twin.py"), TWO_CLASSES),
+        (PathBuf::from("pkg/__init__.py"), "from . import sib\n"),
+        (
+            PathBuf::from("pkg/sib.py"),
+            "from pkg.mod import C as K\nK.g = lambda self: 0\n",
+        ),
+    ]);
+    let mut owners = Vec::new();
+    for file in ["pkg/mod.py", "pkg/twin.py"] {
+        owners.extend(extract_owners(Path::new(file), TWO_CLASSES));
+    }
+    let read = |path: &Path| sources.get(path).copied();
+    let before = closure_fact_reads();
+    mark_repair_blocked_by_runtime_rewrite(&mut owners, |_| false, &read);
+    assert_eq!(closure_fact_reads(), before);
+
+    mark_repair_blocked_by_runtime_rewrite(
+        &mut owners,
+        |file| file == Path::new("pkg/mod.py"),
+        &read,
+    );
+    assert_eq!(closure_fact_reads() - before, 3);
+    let marked: Vec<(&Path, &str)> = owners
+        .iter()
+        .filter(|owner| owner.class_facts.repair_blocked_by_runtime_rewrite)
+        .map(|owner| (owner.file.as_path(), owner.name.as_str()))
+        .collect();
+    assert_eq!(marked, [(Path::new("pkg/mod.py"), "g")]);
     Ok(())
 }
 

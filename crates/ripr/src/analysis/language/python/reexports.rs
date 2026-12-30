@@ -57,6 +57,11 @@ struct PackageExporter<'a> {
     source: Option<&'a str>,
     /// See [`PackageExporter::body`].
     parsed: OnceCell<Option<Vec<Stmt>>>,
+    /// See [`PackageExporter::writes_dynamically`].
+    dynamic: OnceCell<bool>,
+    /// [`replaced_in_package`], which asks nothing about the name an owner
+    /// wants, so one answer serves every owner.
+    replaced: OnceCell<bool>,
     /// The nested project holding the initializer, when project-relative
     /// names are known (#13737).
     project_root: Option<&'a Path>,
@@ -75,13 +80,21 @@ impl PackageExporter<'_> {
             .as_deref()
     }
 
+    /// [`writes_namespace_dynamically`] of the module's source, read once for
+    /// all the names asked of it.
+    fn writes_dynamically(&self, source: &str) -> bool {
+        *self
+            .dynamic
+            .get_or_init(|| writes_namespace_dynamically(source))
+    }
+
     /// Whether a module other than an initializer imports `name` in a
     /// statement of its top level and never replaces it at run time. An import
     /// inside a function binds nothing another module can read.
     fn imports_at_top_level(&self, name: &str) -> bool {
         self.is_init
             || (self.source.is_some_and(|source| {
-                !writes_namespace_dynamically(source) && !source.contains("locals")
+                !self.writes_dynamically(source) && !source.contains("locals")
             }) && self.body().is_some_and(|body| {
                 body.iter().any(|statement| {
                     matches!(statement, Stmt::ImportFrom(import)
@@ -101,7 +114,7 @@ impl PackageExporter<'_> {
     fn may_replace_submodule(&self, module: &str) -> bool {
         self.rebinds(module)
             || self.source.is_none_or(|source| {
-                writes_namespace_dynamically(source) || stores_attribute_of(source, module)
+                self.writes_dynamically(source) || stores_attribute_of(source, module)
             })
             || self.imports.iter().any(|import| {
                 import.imported == "*"
@@ -144,6 +157,8 @@ fn package_exporters<'o, 's: 'o>(
             is_init: is_package_init(&owner.file),
             source: source_of(&owner.file),
             parsed: OnceCell::new(),
+            dynamic: OnceCell::new(),
+            replaced: OnceCell::new(),
         })
         .collect()
 }
@@ -224,6 +239,7 @@ fn apply_with<'s>(
         source_of,
         declared: HashMap::new(),
         bodies: HashMap::new(),
+        dynamic: HashMap::new(),
         primed: HashMap::new(),
     };
     star_exports.prime(
@@ -283,7 +299,9 @@ fn apply_with<'s>(
                 exporter.is_init
                     || (star_exports.binds_once(&owner.file, &owner.name)
                         && !stored.contains(owner.name.as_str())
-                        && !replaced_in_package(exporter, &initializers))
+                        && !*exporter
+                            .replaced
+                            .get_or_init(|| replaced_in_package(exporter, &initializers)))
             })
             .collect();
         owner.reexport_modules =
@@ -407,6 +425,9 @@ fn apply_class_reexports<'s>(
                 .0 += 1;
         }
     }
+    // The rebinding scan reads the whole file, so one answer serves every
+    // method of the class.
+    let mut rebound: HashMap<usize, bool> = HashMap::new();
     let assignments: Vec<(usize, Vec<String>, Vec<String>)> = owners
         .iter()
         .enumerate()
@@ -426,7 +447,9 @@ fn apply_class_reexports<'s>(
                 && !class.reexport_modules.is_empty()
                 && class.start_line <= owner.start_line
                 && owner.end_line <= class.end_line
-                && !rebound_outside_definition(class, source_of(&class.file)))
+                && !*rebound
+                    .entry(class_index)
+                    .or_insert_with(|| rebound_outside_definition(class, source_of(&class.file))))
             .then(|| {
                 (
                     index,
@@ -450,6 +473,8 @@ fn rebound_outside_definition(class: &PythonOwner, source: Option<&str>) -> bool
     let Some(source) = source else {
         return true;
     };
+    #[cfg(test)]
+    SOURCE_SCANS.with(|count| count.set(count.get() + 1));
     // Top-level statements outside the definition: a line at column 0 opens
     // one, indented and blank lines continue it.
     let mut statements: Vec<String> = Vec::new();
@@ -709,6 +734,8 @@ struct StarExports<'s, F: Fn(&Path) -> Option<&'s str>> {
     declared: HashMap<PathBuf, AllDeclaration>,
     /// Top-level statements per module, parsed once; `None` when unreadable.
     bodies: HashMap<PathBuf, Option<Vec<Stmt>>>,
+    /// [`writes_namespace_dynamically`] per module; true when unreadable.
+    dynamic: HashMap<PathBuf, bool>,
     /// Answers for every star-exportable owner's own file, from one parallel
     /// parse per file (#10914); anything else falls back to the lazy maps.
     primed: HashMap<PathBuf, PrimedStarFacts>,
@@ -803,7 +830,10 @@ impl<'s, F: Fn(&Path) -> Option<&'s str>> StarExports<'s, F> {
                 _ => None,
             })
         });
-        let dynamic = source_of(file).is_none_or(writes_namespace_dynamically);
+        let dynamic = *self
+            .dynamic
+            .entry(file.to_path_buf())
+            .or_insert_with(|| source_of(file).is_none_or(writes_namespace_dynamically));
         !dynamic
             && body.as_ref().is_some_and(|body| {
                 !body.iter().any(is_star_import)
@@ -847,7 +877,10 @@ impl<'s, F: Fn(&Path) -> Option<&'s str>> StarExports<'s, F> {
                 _ => None,
             })
         });
-        source_of(file).is_none_or(writes_namespace_dynamically)
+        *self
+            .dynamic
+            .entry(file.to_path_buf())
+            .or_insert_with(|| source_of(file).is_none_or(writes_namespace_dynamically))
             || body.as_ref().is_none_or(|body| {
                 body.iter()
                     .any(|stmt| is_star_import(stmt) || stmt_binds(stmt, name, true))
@@ -1121,6 +1154,8 @@ fn handlers_have_star_import(handlers: &[ast::ExceptHandler]) -> bool {
 /// whitespace between the name and its call (`globals ()`) cannot hide a
 /// mention; any mention, even in a comment, fails closed.
 pub(super) fn writes_namespace_dynamically(source: &str) -> bool {
+    #[cfg(test)]
+    SOURCE_SCANS.with(|count| count.set(count.get() + 1));
     let mut previous = "";
     for token in source
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -1200,6 +1235,14 @@ fn is_package_init(file: &Path) -> bool {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// Whole-source scans on this thread: dynamic writers and rebound classes.
+    static SOURCE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod importing_module_tests;
 #[cfg(test)]
 mod primed_tests;
+#[cfg(test)]
+mod scan_count_tests;
