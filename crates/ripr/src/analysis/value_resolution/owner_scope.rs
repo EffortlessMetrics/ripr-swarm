@@ -34,7 +34,7 @@ use super::{NamedConstant, named_constant};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, TextSize,
-    ast::{self, HasName},
+    ast::{self, HasName, HasVisibility},
 };
 
 /// How the owner spells the constant it reads.
