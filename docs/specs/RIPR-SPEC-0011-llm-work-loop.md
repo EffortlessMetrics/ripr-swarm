@@ -492,7 +492,10 @@ after phase applies) and selects `next_command` in this order:
    any routed language. For an enabled route the warning names the recorded
    check command; for a route with `enabled: false` it names the enable step
    (add the language to `[languages] enabled` in `ripr.toml`) instead. It
-   also says to rerun pilot if the workspace changed since that run. For an
+   also says to rerun pilot if the workspace changed since that run. A
+   summary whose routes are all blocked because `ripr check` cannot run at the
+   root warns `pilot_check_blocked_no_repair_target` with pilot's next step
+   for that root (#21095). For an
    enabled TypeScript-family route, the warning uses the same gap-start
    admission as the routed `ripr check` (#10001): when `ripr check` would print
    a gap-bound start, the warning names that start and offers adding or

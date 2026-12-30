@@ -83,7 +83,38 @@ comment that spans lines, where the comma is text. The file is read from its top
 to know this, and once the reader loses its way every later line keeps its probe.
 
 For Python, a line in a multiline string can hold both data and code
-(#21928). When a line gains or loses only a trailing comma, the reader
+(#21928). A line starting with `#` inside a returned string can change the
+value. Compare the string content on each side, including its indentation.
+Keep a changed data row even beside a renamed private name. Leave a real
+comment after the closing quote out of that comparison. In an f-string,
+spacing in a field can be invisible or printed by a debug field. When
+fields or escapes make the spelling ambiguous, swap just that row's
+text in the token. When the old spelling already shows a change, check
+whether an extra `#` affects the new token. A real field comment leaves
+the tree unchanged. If the spellings are equivalent or only a comma
+changed, the hash can still switch between printed text and a field
+comment. Check both original roles, even when the hypothetical swap
+cannot be parsed. A field comment cannot carry deleted data. The
+deleted-statement rule in RIPR-SPEC-0156 applies. If either role cannot
+be verified or the per-file allowance runs out, this role check leaves
+the previous classification in place.
+
+The extra comparisons share a 1 MiB allowance per file. In a triple-quoted
+f-string, a plain row after the final brace can still be identified as
+printed text when there is no room for another parse. Check that boundary
+on each side. To compare an earlier row, omit the same complete plain rows
+at the end of both temporary strings. Keep every field, escape, embedded
+quote, the newline before the cut and the closing quotes. A replacement
+with a quote or backslash needs the whole token.
+
+First reserve space for comparisons in the same order and at the same
+full token sizes as before. After the last role check, use the bytes
+saved by omitting plain text to revisit rows that did not fit. A shorter
+comparison must never crowd out a later finding. If neither the string
+boundary nor a comparison establishes a row's role, leave its previous
+classification in place. Findings use the original lines and byte spans.
+
+When a line gains or loses only a trailing comma, the reader
 checks the comma and its insertion point against each file's string tokens.
 If the comma is data, the edit keeps its own source line, even beside a
 changed value or when the text looks like a comment, bracket, parameter or
@@ -260,6 +291,15 @@ cannot read an argument, the condition or the body, or the workspace rebinds
 an assertion macro. An ignored or `should_panic` test supplies no reaching
 call. Infection credit does not confirm the predicate's reveal pairing, so an
 exact pin at a separating input stays `weakly_exposed`, not `exposed`.
+
+A boundary input earns no predicate credit when both versions answer alike at
+every call the related tests make. The comparison reads integer, `bool` and
+`char` arguments (a `char` as its code point, #21280), locals that hold one,
+and the rows of a constant table, which must all agree (#21302). When the
+owner returns something the fold does not evaluate, such as a string, an
+`Option` or an enum, the changed condition alone is compared (#21311). That
+needs a condition over unchanged integer and `char` parameters and an owner
+that does not call itself. Anything unread keeps today's reading.
 
 A removed line that is one bare literal (a number, `true`/`false`, or one
 quoted string or char, optionally followed by `,` or `;`) adds no removed-side
@@ -662,6 +702,15 @@ For a predicate probe, `exposed` also requires one test that both feeds a
 boundary input to the owner and holds a discriminating oracle on that call's
 result; otherwise the finding is at most `weakly_exposed` and names
 `same_test_pairing_missing` (#4828).
+When the edit touches one comparison of a condition joined by `&&` or `||`, a
+call pairs if the whole condition, evaluated at its arguments, answers
+differently on the two versions (#21351). For `a > 0 && n > 50`, was `n >= 50`,
+`f(1, 50)` pairs and `f(0, 50)` does not. A call does not pair when an outer
+`if` or an earlier `if c { return x; }` keeps it from the condition, when
+something that ripr does not evaluate may do so (a `?`, a loop, a match arm, a
+macro), or when the whole owner is evaluated and returns one value on both
+versions. A constant of the owner's file, such as `LIMIT`, is read as its
+integer value (#21321).
 For a field-construction probe whose every exact pin sits beside a pin of a
 sibling field, bound to one operand of the changed initializer, at the same
 value, the finding is at most `weakly_exposed` and names
