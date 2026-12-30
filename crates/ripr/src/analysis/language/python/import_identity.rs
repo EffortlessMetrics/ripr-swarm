@@ -202,7 +202,8 @@ pub(super) fn another_module_answers(
             })
         })
     });
-    let Some(name) = module_name(file) else {
+    // Python reads `fx.core.py` as no module at all.
+    let Some(name) = module_name(file).filter(|name| !name.contains(['.', '-', ' '])) else {
         return true;
     };
     on_disk

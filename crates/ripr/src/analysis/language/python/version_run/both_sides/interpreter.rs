@@ -619,10 +619,13 @@ impl<'a> Run<'a> {
             }
             Stmt::Raise(raise) => return self.raise(raise, frame, depth),
             Stmt::Assert(assert) => {
-                if frame.test {
+                let holds = if frame.test {
                     self.current = Some((frame.helper, assert.range));
-                }
-                if !self.truth(&assert.test, frame, depth)? {
+                    self.asserted(&assert.test, frame, depth)?
+                } else {
+                    self.truth(&assert.test, frame, depth)?
+                };
+                if !holds {
                     return raised("AssertionError");
                 }
                 if frame.test {
@@ -855,6 +858,23 @@ impl<'a> Run<'a> {
     fn truth(&mut self, expr: &Expr, frame: &mut Frame<'_>, depth: usize) -> Step<bool> {
         let item = self.evaluate(expr, frame, depth)?;
         read(truthy(&item))
+    }
+
+    /// What a test asserts of `expr`. A check that names no expected value
+    /// (`assert to_bool("on")`) pins `True` only where the code answers
+    /// `True` or `False`: any other value, and an exception on the way, is
+    /// left to the rules that call such a check weak.
+    fn asserted(&mut self, expr: &Expr, frame: &mut Frame<'_>, depth: usize) -> Step<bool> {
+        match expr {
+            Expr::UnaryOp(not) if matches!(not.op, ast::UnaryOp::Not) => self
+                .asserted(&not.operand, frame, depth)
+                .map(|truth| !truth),
+            Expr::Compare(_) => self.truth(expr, frame, depth),
+            _ => match self.evaluate(expr, frame, depth) {
+                Ok(Item::Plain(Value::Bool(truth))) => Ok(truth),
+                _ => Err(Stop::Unread),
+            },
+        }
     }
 
     fn iterate(&mut self, expr: &Expr, frame: &mut Frame<'_>, depth: usize) -> Step<Vec<Item>> {
@@ -1116,7 +1136,13 @@ impl<'a> Run<'a> {
             self.current = Some(place);
         }
         let mut arguments = Vec::new();
-        for argument in &call.args {
+        let mut unread = call.args.as_slice();
+        if let (Callee::Check("assertTrue" | "assertFalse"), [checked]) = (&callee, unread) {
+            let truth = self.asserted(checked, frame, depth)?;
+            arguments.push((None, Item::Plain(Value::Bool(truth))));
+            unread = &[];
+        }
+        for argument in unread {
             if let Expr::Starred(starred) = argument {
                 let items = self.iterate(&starred.value, frame, depth)?;
                 arguments.extend(items.into_iter().map(|item| (None, item)));
