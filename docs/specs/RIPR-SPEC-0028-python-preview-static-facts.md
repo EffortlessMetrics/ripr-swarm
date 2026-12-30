@@ -3724,8 +3724,9 @@ A call on the new bound is no witness when the old condition was no comparison
 and took the same branch for it: `not total` to `total <= 0`, tested with `0`,
 differs only for a negative number. When every strong related call can be read
 and gives the old and the new condition the same truth value, the finding is
-`weakly_exposed`. A call the edit turns, or one that cannot be read, keeps the
-existing verdict.
+`weakly_exposed`. It names the missing input only where no test reaches the
+function through other code. A call the edit turns, or one that cannot be read,
+keeps the existing verdict.
 
 ### Compound and `self.<attr>` operands (#11890)
 
