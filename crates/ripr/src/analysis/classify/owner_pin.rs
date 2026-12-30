@@ -10357,7 +10357,10 @@ impl OwnerReturnPin {
         if self.const_read_call_is_unconfirmed(call_text, expected) {
             return false;
         }
-        if equality.is_some() {
+        // #20467: promoted `assert!(lhs == concrete)` shares execution admission
+        // with `assert_eq!`. Err-return guard twins are not that promotion;
+        // they keep the syntax admission that refuses a shadowed `Err` (#7130).
+        if equality.is_some() && !is_guard {
             if !self.admits_promoted_equality_execution(test, assertion, index, syntax) {
                 return false;
             }
