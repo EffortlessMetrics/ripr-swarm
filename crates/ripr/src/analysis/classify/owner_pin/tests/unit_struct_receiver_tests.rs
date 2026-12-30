@@ -128,12 +128,10 @@ fn same_module_unit_struct_without_import_still_resolves() {
 #[test]
 fn out_of_line_test_module_super_import_resolves_parent_unit_struct() {
     for import in ["use super::*;", "use super::Unit;"] {
-        let lib = format!(
-            "pub struct Unit;\nimpl Unit {{ pub fn tick(&self) -> u32 {{ 1 }} }}\n\n#[cfg(test)]\nmod tests;\n"
-        );
+        let lib = "pub struct Unit;\nimpl Unit { pub fn tick(&self) -> u32 { 1 } }\n\n#[cfg(test)]\nmod tests;\n";
         let tests = format!("{import}\n\n#[test]\nfn calls() {{ assert_eq!(Unit.tick(), 1); }}\n");
         let index = index_with_provenance(
-            &[(LIB, &lib), ("src/tests.rs", &tests)],
+            &[(LIB, lib), ("src/tests.rs", &tests)],
             &[(
                 "src/tests.rs",
                 SourceRoleProvenance {
@@ -149,6 +147,37 @@ fn out_of_line_test_module_super_import_resolves_parent_unit_struct() {
             "{import}"
         );
     }
+}
+
+#[test]
+fn let_initializer_unit_struct_requires_declaring_site_in_test_file() {
+    let lib = "pub struct Request;\nimpl Request { pub fn tick(&self) -> u32 { 1 } }\n";
+    let tests = "use demo::Request;\n#[test]\nfn calls() { let _r = Request; }\n";
+    let index = summarize_index(&[(LIB, lib), (TESTS, tests)], "demo");
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.file == Path::new(TESTS))
+        .unwrap();
+    assert_eq!(admits(&index, "Request", TESTS), Some(true));
+    assert!(
+        !unit_struct_let_initializer_value(
+            "Request",
+            test,
+            &index,
+            &OwnerPinSyntax::default(),
+        )
+    );
+    let lib_inline =
+        "pub struct Unit;\nimpl Unit { pub fn tick(&self) -> u32 { 1 } }\n#[test]\nfn calls() { let _u = Unit; }\n";
+    let index = summarize_index(&[(LIB, lib_inline)], "demo");
+    let test = index.tests().iter().find(|test| test.file == Path::new(LIB)).unwrap();
+    assert!(unit_struct_let_initializer_value(
+        "Unit",
+        test,
+        &index,
+        &OwnerPinSyntax::default(),
+    ));
 }
 
 #[test]

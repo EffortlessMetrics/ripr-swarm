@@ -8644,6 +8644,11 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
         index
             .is_some_and(|index| super::owner_pin::unit_struct_value(name, test, index, pin_syntax))
     };
+    let unit_struct_let = |name: &str| {
+        index.is_some_and(|index| {
+            super::owner_pin::unit_struct_let_initializer_value(name, test, index, pin_syntax)
+        })
+    };
     let unit_variant = |name: &str| {
         index.is_some_and(|index| {
             super::owner_pin::imported_enum_variant_value(name, impl_type, test, index, pin_syntax)
@@ -8855,7 +8860,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             scope,
             method,
             impl_type,
-            (&unit_struct, variant),
+            (&unit_struct, &unit_struct_let, variant),
             &factory,
             (&owner_unrebound, &callback_typed, literal_self),
             method_return,
@@ -9388,7 +9393,11 @@ fn inherent_call_node_resolves(
     original_scope: Option<&SyntaxNode>,
     method: &str,
     impl_type: &str,
-    (unit_struct, unit_variant): (BareValueProbe<'_>, BareValueProbe<'_>),
+    (unit_struct, unit_struct_let, unit_variant): (
+        BareValueProbe<'_>,
+        BareValueProbe<'_>,
+        BareValueProbe<'_>,
+    ),
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
     method_return: Option<MethodReturnReceiver<'_>>,
@@ -9416,6 +9425,7 @@ fn inherent_call_node_resolves(
                     original_scope.unwrap_or_else(|| call.syntax()),
                     impl_type,
                     unit_struct,
+                    unit_struct_let,
                     unit_variant,
                     factory,
                     param_typing,
@@ -9442,6 +9452,7 @@ fn inherent_call_node_resolves(
                     original_scope.unwrap_or_else(|| call.syntax()),
                     impl_type,
                     unit_struct,
+                    unit_struct_let,
                     unit_variant,
                     factory,
                     param_typing,
@@ -9486,7 +9497,7 @@ fn deref_wrapper_call_resolves(
             scope,
             method,
             wrapper,
-            (&refuse, &refuse),
+            (&refuse, &refuse, &refuse),
             &constructor,
             (&|| false, &|_, _| false, false),
             None,
@@ -9710,6 +9721,7 @@ fn scoped_receiver_names_type(
     call: &SyntaxNode,
     impl_type: &str,
     unit_struct: &dyn Fn(&str) -> bool,
+    unit_struct_let: &dyn Fn(&str) -> bool,
     unit_variant: &dyn Fn(&str) -> bool,
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
@@ -9744,6 +9756,7 @@ fn scoped_receiver_names_type(
                     call,
                     impl_type,
                     unit_struct,
+                    unit_struct_let,
                     unit_variant,
                     factory,
                     param_typing,
@@ -9770,6 +9783,7 @@ fn scoped_receiver_names_type(
                     call,
                     impl_type,
                     unit_struct,
+                    unit_struct_let,
                     unit_variant,
                     factory,
                     param_typing,
@@ -10226,6 +10240,7 @@ fn method_return_initializer_names_type(
     _call: &SyntaxNode,
     impl_type: &str,
     unit_struct: &dyn Fn(&str) -> bool,
+    unit_struct_let: &dyn Fn(&str) -> bool,
     unit_variant: &dyn Fn(&str) -> bool,
     factory: &dyn Fn(&str, &str) -> bool,
     _param_typing: ParamTyping<'_>,
@@ -10306,6 +10321,7 @@ fn method_return_initializer_names_type(
                 receiver.syntax(),
                 ty,
                 unit_struct,
+                unit_struct_let,
                 unit_variant,
                 factory,
                 candidate_param_typing,
@@ -11590,6 +11606,7 @@ fn visible_receiver_binding_names_type(
     call: &SyntaxNode,
     impl_type: &str,
     unit_struct: &dyn Fn(&str) -> bool,
+    unit_struct_let: &dyn Fn(&str) -> bool,
     unit_variant: &dyn Fn(&str) -> bool,
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
@@ -11769,6 +11786,7 @@ fn visible_receiver_binding_names_type(
                             call,
                             impl_type,
                             unit_struct,
+                            unit_struct_let,
                             unit_variant,
                             factory,
                             param_typing,
@@ -11789,7 +11807,7 @@ fn visible_receiver_binding_names_type(
                         })
                             // A bare type name is a value only for a verified
                             // unit struct, not a same-spelled constant/import.
-                            || (text.trim() == impl_type && unit_struct(impl_type))
+                            || (text.trim() == impl_type && unit_struct_let(impl_type))
                             // #20378: `let e = NAME;` holds the item's value.
                             || (matches!(initializer, ast::Expr::PathExpr(_))
                                 && item_names_type(text.trim(), call, factory)))
