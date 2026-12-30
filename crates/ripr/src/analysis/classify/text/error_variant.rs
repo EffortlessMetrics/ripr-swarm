@@ -154,8 +154,33 @@ fn balanced_variant_payload_spans_remainder(payload: &str) -> bool {
     if payload.is_empty() {
         return true;
     }
-    (payload.starts_with('(') || payload.starts_with('{'))
-        && delimited_contents_at(payload, 0).is_some_and(|inner| inner.len() + 2 == payload.len())
+    leading_group_contents(payload).is_some_and(|inner| inner.len() + 2 == payload.len())
+}
+
+/// The contents of the `(..)` or `{..}` group `text` starts with, or `None`
+/// when it starts with neither or the group does not close. Unlike
+/// [`delimited_contents_at`], which reads parentheses only, a struct payload
+/// (`Syntax { pos: i }`) is a group too. Brackets inside strings and comments
+/// do not count.
+fn leading_group_contents(text: &str) -> Option<&str> {
+    if !text.starts_with(['(', '{']) {
+        return None;
+    }
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let mut depth = 0usize;
+    for (index, ch) in masked.char_indices() {
+        match ch {
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return text.get(1..index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn payload_after_variant(rest: &str) -> Option<String> {
@@ -166,7 +191,7 @@ fn payload_after_variant(rest: &str) -> Option<String> {
         '{' => '}',
         _ => return None,
     };
-    let inner = super::delimited_contents_at(rest, 0)?;
+    let inner = leading_group_contents(rest)?;
     Some(format!("{open}{inner}{close}"))
 }
 
