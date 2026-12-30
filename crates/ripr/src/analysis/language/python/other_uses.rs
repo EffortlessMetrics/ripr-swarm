@@ -44,17 +44,25 @@ pub(super) fn mark_other_uses<'c>(
     }
     let mentions = Mentions::of(&names, sources);
     let modules = Modules::of(sources);
-    for owner in owners.iter_mut().filter(|owner| asked(owner)) {
-        let used = |raises_are_read: bool| {
-            mentions.files(&owner.name).any(|(path, source)| {
-                used_otherwise(path, source, owner, tests, &modules, raises_are_read)
-            })
-        };
-        let otherwise = used(false);
-        let beyond_raises = otherwise && used(true);
-        owner.used_otherwise = otherwise;
-        owner.used_beyond_raises = beyond_raises;
-    }
+    // Each function's answer parses the files that name it, and depends on no
+    // other function's.
+    let token = crate::analysis::cancellation::current_token();
+    owners
+        .par_iter_mut()
+        .filter(|owner| asked(owner))
+        .for_each(|owner| {
+            crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
+                let used = |raises_are_read: bool| {
+                    mentions.files(&owner.name).any(|(path, source)| {
+                        used_otherwise(path, source, owner, tests, &modules, raises_are_read)
+                    })
+                };
+                let otherwise = used(false);
+                let beyond_raises = otherwise && used(true);
+                owner.used_otherwise = otherwise;
+                owner.used_beyond_raises = beyond_raises;
+            });
+        });
 }
 
 #[cfg(test)]

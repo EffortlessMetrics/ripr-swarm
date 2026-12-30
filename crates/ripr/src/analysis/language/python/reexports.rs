@@ -40,9 +40,9 @@ use crate::domain::OwnerKind;
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::borrow::Cow;
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Maximum number of package `__init__.py` hops followed from the owner module.
 const MAX_REEXPORT_HOPS: usize = 3;
@@ -56,12 +56,16 @@ struct PackageExporter<'a> {
     is_init: bool,
     source: Option<&'a str>,
     /// See [`PackageExporter::body`].
-    parsed: OnceCell<Option<Vec<Stmt>>>,
+    parsed: OnceLock<Option<Vec<Stmt>>>,
     /// See [`PackageExporter::writes_dynamically`].
-    dynamic: OnceCell<bool>,
+    dynamic: OnceLock<bool>,
     /// [`replaced_in_package`], which asks nothing about the name an owner
     /// wants, so one answer serves every owner.
-    replaced: OnceCell<bool>,
+    replaced: OnceLock<bool>,
+    /// [`global_declarations`] of the source, read once for every name.
+    globals: OnceLock<Vec<&'a str>>,
+    /// [`walrus_names`] of the statements, read once for every name.
+    walrus_names: OnceLock<HashSet<String>>,
     /// The nested project holding the initializer, when project-relative
     /// names are known (#13737).
     project_root: Option<&'a Path>,
@@ -133,9 +137,15 @@ impl PackageExporter<'_> {
         self.body()
             .is_none_or(|body| body.iter().any(|stmt| stmt_binds(stmt, name, false)))
             || self.source.is_some_and(|source| {
-                declares_global(source, name)
+                self.globals
+                    .get_or_init(|| global_declarations(source).collect())
+                    .iter()
+                    .any(|names| super::module_constants::mentions_identifier(names, name))
                     || (source.contains(":=")
-                        && self.body().is_some_and(|body| walrus_binds(body, name)))
+                        && self
+                            .walrus_names
+                            .get_or_init(|| self.body().map(walrus_names).unwrap_or_default())
+                            .contains(name))
             })
     }
 }
@@ -156,11 +166,61 @@ fn package_exporters<'o, 's: 'o>(
             project_root: project.and_then(|project| project.project_root_of(&owner.file)),
             is_init: is_package_init(&owner.file),
             source: source_of(&owner.file),
-            parsed: OnceCell::new(),
-            dynamic: OnceCell::new(),
-            replaced: OnceCell::new(),
+            parsed: OnceLock::new(),
+            dynamic: OnceLock::new(),
+            replaced: OnceLock::new(),
+            globals: OnceLock::new(),
+            walrus_names: OnceLock::new(),
         })
         .collect()
+}
+
+/// Parses, on the rayon workers, the exporters the owner loop is about to ask
+/// for their statements: those that import an owner's name from a module
+/// spelled like the owner's file. The loop asks its own questions unchanged and
+/// reads whatever this left out itself.
+fn read_ahead(owners: &[PythonOwner], exporters: &[PackageExporter<'_>]) {
+    let mut modules_by_name: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for owner in owners {
+        if owner.is_module_owner() || owner.qualified_name != owner.name {
+            continue;
+        }
+        let module = if is_package_init(&owner.file) {
+            owner.file.parent().and_then(Path::file_name)
+        } else {
+            owner.file.file_stem()
+        };
+        if let Some(module) = module.and_then(|module| module.to_str()) {
+            modules_by_name
+                .entry(owner.name.as_str())
+                .or_default()
+                .insert(module);
+        }
+    }
+    let wanted: Vec<(&PackageExporter<'_>, &str)> = exporters
+        .iter()
+        .filter_map(|exporter| {
+            let import = exporter.imports.iter().find(|import| {
+                import.alias == import.imported
+                    && modules_by_name
+                        .get(import.imported.as_str())
+                        .is_some_and(|modules| {
+                            let module = import.source_module.rsplit('.').next();
+                            module.is_some_and(|module| modules.contains(module))
+                        })
+            })?;
+            Some((exporter, import.imported.as_str()))
+        })
+        .collect();
+    let token = crate::analysis::cancellation::current_token();
+    wanted.par_iter().for_each(|(exporter, name)| {
+        crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
+            if exporter.imports_at_top_level(name) {
+                // Fills what the loop's own calls read for any name.
+                exporter.rebinds(name);
+            }
+        });
+    });
 }
 
 /// Sets `reexport_modules` on every owner, taking the package exporters from
@@ -275,6 +335,7 @@ fn apply_with<'s>(
         .filter(|exporter| exporter.is_init)
         .filter_map(|exporter| Some((exporter.file.parent()?, exporter)))
         .collect();
+    read_ahead(owners, &exporters);
     let stored = stored_attributes(exporters.iter().filter_map(|exporter| exporter.source));
     for owner in owners.iter_mut() {
         owner.star_exported = !owner.name.starts_with('_')
@@ -364,13 +425,18 @@ fn stored_attributes<'s>(sources: impl Iterator<Item = &'s str>) -> HashSet<&'s 
     stored
 }
 
-/// Whether a `:=` anywhere in `body` binds `name`.
-fn walrus_binds(body: &[Stmt], name: &str) -> bool {
-    let mut found = false;
+/// The names a `:=` anywhere in `body` binds.
+fn walrus_names(body: &[Stmt]) -> HashSet<String> {
+    let mut names = HashSet::new();
     super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
-        found |= matches!(expr, Expr::NamedExpr(named) if target_binds(&named.target, name));
+        // Python takes a plain name only.
+        if let Expr::NamedExpr(named) = expr
+            && let Expr::Name(target) = named.target.as_ref()
+        {
+            names.insert(target.id.to_string());
+        }
     });
-    found
+    names
 }
 
 /// Whether a line of `source` that names an attribute of `module` also holds
@@ -389,14 +455,12 @@ fn stores_attribute_of(source: &str, module: &str) -> bool {
     })
 }
 
-/// Whether some function of `source` declares `name` global, so that a call may
-/// replace the module's binding.
-fn declares_global(source: &str, name: &str) -> bool {
-    source.lines().any(|line| {
-        line.trim_start()
-            .strip_prefix("global ")
-            .is_some_and(|names| super::module_constants::mentions_identifier(names, name))
-    })
+/// What each `global` statement of `source` lists. A call of a function that
+/// declares a name global may replace the module's binding.
+fn global_declarations(source: &str) -> impl Iterator<Item = &str> {
+    source
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("global "))
 }
 
 /// Sets `class_reexport_modules` on each method of a top-level class to that

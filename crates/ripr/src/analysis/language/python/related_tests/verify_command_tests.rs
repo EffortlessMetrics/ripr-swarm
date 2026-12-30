@@ -1,6 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::PythonFramework;
 use super::super::bool_oracle::{closure_fact_reads, mark_repair_blocked_by_runtime_rewrite};
+use super::super::module_parse::uncached_module_parses;
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::{
     PythonRelatedCandidate, PythonRelationKind, python_repair_placement,
@@ -622,10 +623,13 @@ fn runtime_rewrite_reads_each_closure_file_once_for_every_class() -> Result<(), 
         owners.extend(extract_owners(Path::new(file), module.as_str()));
     }
     let before = closure_fact_reads();
+    let parses_before = uncached_module_parses();
     mark_repair_blocked_by_runtime_rewrite(&mut owners, |_| true, &|path| {
         sources.get(path).copied()
     });
     assert_eq!(closure_fact_reads() - before, 5);
+    // The workers parse them, not this thread one after another.
+    assert_eq!(uncached_module_parses(), parses_before);
     // The alias is matched by name, so the twin file's same-named class is
     // marked as well: over-refusing is the fail-closed side.
     let marked: Vec<String> = owners

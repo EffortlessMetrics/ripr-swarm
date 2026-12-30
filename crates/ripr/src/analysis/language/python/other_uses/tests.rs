@@ -2,6 +2,7 @@
 
 use super::{MENTION_READS, Mentions, Modules, is_test_file, mark_other_uses, used_otherwise};
 use crate::analysis::language::python::admission::mentions_word;
+use crate::analysis::language::python::module_parse::uncached_module_parses;
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -343,6 +344,7 @@ fn many_functions_read_each_file_once() {
     .collect();
     let mut owners = extract_owners(Path::new("core.py"), core);
     let before = MENTION_READS.with(std::cell::Cell::get);
+    let parses_before = uncached_module_parses();
     mark_other_uses(
         &mut owners,
         std::iter::once(Path::new("core.py")),
@@ -353,6 +355,8 @@ fn many_functions_read_each_file_once() {
         MENTION_READS.with(std::cell::Cell::get) - before,
         sources.len()
     );
+    // The files are parsed on the workers, not one after another here.
+    assert_eq!(uncached_module_parses(), parses_before);
     let used: Vec<&str> = owners
         .iter()
         .filter(|owner| owner.used_otherwise)
