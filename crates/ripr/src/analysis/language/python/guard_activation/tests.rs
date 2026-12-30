@@ -418,15 +418,15 @@ fn rebound_scan_reads_a_non_ascii_identifier_as_a_rebinding() -> Result<(), Stri
     // A non-ASCII line after the guard is outside the linear scan, while an
     // ASCII line before the guard is scanned and binds nothing. The whole-owner
     // reading still sees it.
-    let later = "def quote(kind, x):\n    y = x\n    if kind == \"error\":\n        return y + 1\n    caf\u{e9} = x\n    return caf\u{e9}\n";
+    let later = "def quote(kind, x):\n    y = x\n    if kind == \"error\":\n        return y + 1\n    caf\u{1d4ee} = x\n    return caf\u{1d4ee}\n";
     assert!(!parameter_rebound_before(later, 1, 2, "kind"));
     let owner = quote_owner(later)?;
     assert!(name_may_be_rebound_in_owner(later, &owner, "kind"));
     // Inside a loop the scan covers the whole owner, so the later line counts.
-    let looped = "def quote(kind, x):\n    for y in range(x):\n        if kind == \"error\":\n            return y + 1\n        caf\u{e9} = y\n    return 0\n";
+    let looped = "def quote(kind, x):\n    for y in range(x):\n        if kind == \"error\":\n            return y + 1\n        caf\u{1d4ee} = y\n    return 0\n";
     assert!(parameter_rebound_before(looped, 1, 2, "kind"));
     // Non-ASCII code in another function of the module is outside the range.
-    let sibling = "def other(x):\n    caf\u{e9} = x\n    return caf\u{e9}\n\ndef quote(kind, x):\n    if kind == \"error\":\n        return x + 1\n    return x\n";
+    let sibling = "def other(x):\n    caf\u{1d4ee} = x\n    return caf\u{1d4ee}\n\ndef quote(kind, x):\n    if kind == \"error\":\n        return x + 1\n    return x\n";
     assert!(!parameter_rebound_before(sibling, 5, 5, "kind"));
     let owner = quote_owner(sibling)?;
     assert!(!name_may_be_rebound_in_owner(sibling, &owner, "kind"));
@@ -443,9 +443,15 @@ fn exact_binding_lines_do_not_take_a_non_ascii_local_for_a_rebinding() -> Result
     let owner = quote_owner(source)?;
     assert!(owner_binding_lines(source, &owner, "kind").is_empty());
     assert!(!name_rebound_in_owner(source, &owner, "kind"));
-    // The refusing scans still refuse on it.
-    assert!(parameter_rebound_before(source, 1, 2, "kind"));
-    assert!(name_may_be_rebound_in_owner(source, &owner, "kind"));
+    // Neither do the refusing scans: `größe` has one spelling, so it cannot
+    // name `kind` (#21281).
+    assert!(!parameter_rebound_before(source, 1, 2, "kind"));
+    assert!(!name_may_be_rebound_in_owner(source, &owner, "kind"));
+    // A separate accent is a second spelling, and they still refuse on it.
+    let accent = source.replace("gr\u{f6}", "gro\u{308}");
+    let owner = quote_owner(&accent)?;
+    assert!(parameter_rebound_before(&accent, 1, 2, "kind"));
+    assert!(name_may_be_rebound_in_owner(&accent, &owner, "kind"));
     Ok(())
 }
 
