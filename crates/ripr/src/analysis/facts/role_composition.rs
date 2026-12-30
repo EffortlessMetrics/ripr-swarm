@@ -1133,13 +1133,12 @@ fn files_outside_module_tree(
             [Component::Normal(dir), Component::Normal(name)]
                 if dir.to_str() == Some("src")
                     && name.to_str().is_some_and(|name| name.ends_with(".rs"))
-        ) {
-            if let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) {
-                package_direct_src_stems
-                    .entry(normalized_package_dir(&package_dir))
-                    .or_default()
-                    .insert(stem.to_owned());
-            }
+        ) && let Some(stem) = file.file_stem().and_then(|stem| stem.to_str())
+        {
+            package_direct_src_stems
+                .entry(normalized_package_dir(&package_dir))
+                .or_default()
+                .insert(stem.to_owned());
         }
     }
     for file in unlinked {
@@ -1295,7 +1294,7 @@ fn mod_declaration_boundary_ok(text: &str, declaration_end: usize) -> bool {
         .is_some_and(|next| next.is_alphanumeric() || next == '_')
 }
 
-fn group_stems_by_byte_len<'a>(stems: &'a BTreeSet<String>) -> BTreeMap<usize, BTreeSet<&'a str>> {
+fn group_stems_by_byte_len(stems: &BTreeSet<String>) -> BTreeMap<usize, BTreeSet<&str>> {
     let mut buckets = BTreeMap::new();
     for stem in stems {
         buckets
