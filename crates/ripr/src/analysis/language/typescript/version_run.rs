@@ -549,7 +549,7 @@ impl<'a> Version<'a> {
         allocator: &'a Allocator,
     ) -> Option<Self> {
         let program = parsed(path, source, allocator)?;
-        let member: Option<&'a str> = class.map(|_| &*allocator.alloc_str(name));
+        let member: Option<&'a str> = class.map(|_| allocator.alloc_str(name));
         let name: &'a str = allocator.alloc_str(class.unwrap_or(name));
         let facts = facts::FileFacts::read(program, &[]);
         if !facts.keeps_builtins() {
