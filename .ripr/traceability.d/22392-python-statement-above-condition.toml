@@ -1,0 +1,9 @@
+# Registers the #22392 rule for statements above a changed condition under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_statement_that_changes_no_condition_keeps_the_calls_placed",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/after_guards.rs",
+]
