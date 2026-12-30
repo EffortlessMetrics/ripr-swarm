@@ -1343,10 +1343,6 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             "const-arg-enters",
             test_with_prelude("const COUPON = 'HALF';\n", &[("price(3, COUPON)", "10")]),
         ),
-        (
-            "const-arg-other",
-            test_with_prelude("const COUPON = 'FULL';\n", &[("price(3, COUPON)", "30")]),
-        ),
         // Shadowing a name the reader treats as a known literal.
         (
             "const-undefined-shadow",
@@ -1433,6 +1429,16 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             finding.missing
         );
     }
+    // The entry reader does not read a constant argument, but running both
+    // versions does: `FULL` stays out of the changed branch.
+    let test = test_with_prelude("const COUPON = 'FULL';\n", &[("price(3, COUPON)", "30")]);
+    let finding = then_arm("const-arg-other", &test)?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "{:?}",
+        finding.missing
+    );
     Ok(())
 }
 

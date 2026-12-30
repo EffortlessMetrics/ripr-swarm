@@ -25,3 +25,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_callback_boundary_not_reached (3)
+
+Reason:
+RIPR-SPEC-0243: the advice names an input that shows the change when both versions run (#21000)
+
+Command:
+`cargo xtask goldens bless typescript_callback_boundary_not_reached --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
