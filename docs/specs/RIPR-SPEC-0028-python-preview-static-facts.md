@@ -3188,7 +3188,9 @@ can show:
   and `patch` keeps the limit as well, and so does a workspace module that
   stands in for `celery` or `django`. A file that stores `task` on an object
   spelled like the application (`shop.celery.app.task = ...`) keeps the limit
-  of that application's tasks.
+  of that application's tasks. Celery keeps one task for each name, so a task
+  keeps the limit when its `name=` is no literal or stands on another task,
+  or when another task is given the automatic name `<module>.<function>`.
   The library also runs these functions itself (a queued task, a signal), so
   a test that shows no direct call never makes them read `no_static_path`.
   A changed line that is one string item of a list or a call

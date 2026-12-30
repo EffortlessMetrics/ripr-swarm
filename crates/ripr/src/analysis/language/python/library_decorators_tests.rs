@@ -196,6 +196,21 @@ fn a_file_that_may_change_what_a_task_runs_keeps_the_limit() {
     ] {
         assert!(read(app, "shop/boot.py", source), "{source}");
     }
+    // Another task of the same name. Celery keeps one of the two.
+    let named = ("from celery import shared_task", "@shared_task(name=\"p\")");
+    let computed = ("from celery import shared_task", "@shared_task(name=P)");
+    for source in [
+        "@shared_task(name=\"p\")\ndef older(n):\n    return n\n",
+        "@app.task(bind=True, name='p')\ndef older(self, n):\n    return n\n",
+    ] {
+        assert!(!read(named, "shop/older.py", source), "{source}");
+        assert!(read(shared, "shop/older.py", source), "{source}");
+    }
+    let automatic = "@shared_task(name=\"shop.tasks.price\")\ndef older(n):\n    return n\n";
+    assert!(!read(shared, "shop/older.py", automatic));
+    let other = "@shared_task(name=\"q\")\ndef older(n):\n    return n\n";
+    assert!(read(named, "shop/older.py", other));
+    assert!(!read(computed, "shop/older.py", other));
     // A module of the workspace that stands for the library.
     assert!(!read(
         shared,

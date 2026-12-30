@@ -19,7 +19,8 @@
 //! `autoretry_for=` wrap the function. A task class of an application's own can
 //! replace `__call__` like `base=`, and `@shared_task` takes the class of
 //! whichever application is current, so any sign of one in the workspace refuses
-//! every task ([`LibraryUse`]). A task runs `self.run`, so a file that names the
+//! every task ([`LibraryUse`]). Celery keeps one task for each name, so a task
+//! whose name another one has may be that other task. A task runs `self.run`, so a file that names the
 //! function and stores a `run` attribute refuses it too.
 //!
 //! A file that stores `task` on an object spelled like the application
@@ -76,6 +77,8 @@ pub(super) struct LibraryUse<'a> {
     run_writers: Vec<&'a str>,
     /// The files that may store a `task` attribute.
     task_writers: Vec<&'a str>,
+    /// How often each literal stands as `name=` in a file with a task.
+    names: HashMap<&'a str, usize>,
 }
 
 impl<'a> LibraryUse<'a> {
@@ -104,6 +107,35 @@ impl<'a> LibraryUse<'a> {
             }),
             run_writers: writers("run"),
             task_writers: writers("task"),
+            names: sources
+                .values()
+                .filter(|source| source.contains("shared_task") || source.contains(".task"))
+                .flat_map(|source| name_arguments(source))
+                .fold(HashMap::new(), |mut names, name| {
+                    *names.entry(name).or_default() += 1;
+                    names
+                }),
+        }
+    }
+
+    /// Whether no other task may have the name of the task made of `function`.
+    fn has_own_name(&self, call: Option<&ast::ExprCall>, function: &str) -> bool {
+        let given = call.and_then(|call| {
+            call.keywords
+                .iter()
+                .find(|keyword| keyword.arg.as_deref() == Some("name"))
+        });
+        match given.map(|keyword| &keyword.value) {
+            // The name is `<module>.<function>`.
+            None => !self.names.keys().any(|name| {
+                name.strip_suffix(function)
+                    .is_some_and(|module| module.ends_with('.'))
+            }),
+            Some(Expr::Constant(ast::ExprConstant {
+                value: ast::Constant::Str(name),
+                ..
+            })) => self.names.get(name.as_str()) == Some(&1),
+            Some(_) => false,
         }
     }
 
@@ -138,6 +170,21 @@ impl<'a> LibraryUse<'a> {
                 .iter()
                 .any(|source| mentions_word(source, name))
     }
+}
+
+/// The literals `source` passes as `name="..."`.
+fn name_arguments(source: &str) -> impl Iterator<Item = &str> {
+    source.match_indices("name").filter_map(move |(at, name)| {
+        if source[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
+        let value = source[at + name.len()..]
+            .trim_start()
+            .strip_prefix('=')?
+            .trim_start();
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        value[1..].split(quote).next()
+    })
 }
 
 /// Whether a file may store the attribute `name` on some object:
@@ -217,6 +264,7 @@ pub(super) fn leaves_calls_unchanged(
                     && !module.library.celery_shadowed
                     && plain_task(call)
                     && module.library.task_runs(&owner.name)
+                    && module.library.has_own_name(call, &owner.name)
             }
             _ => false,
         },
@@ -225,6 +273,7 @@ pub(super) fn leaves_calls_unchanged(
                 plain_task(call)
                     && module.is_celery_app(&app.id, "task")
                     && module.library.task_runs(&owner.name)
+                    && module.library.has_own_name(call, &owner.name)
             }
             ("connect", signal) => {
                 call.is_none_or(|call| {
