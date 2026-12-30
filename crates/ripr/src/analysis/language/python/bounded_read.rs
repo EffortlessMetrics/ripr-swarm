@@ -33,6 +33,8 @@ use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::Path;
 
+use super::super::read_order::nearest_to_change_first;
+
 /// Env override for [`DEFAULT_PYTHON_MAX_WORKSPACE_FILES`].
 pub(crate) const PYTHON_MAX_WORKSPACE_FILES_ENV: &str = "RIPR_PYTHON_MAX_WORKSPACE_FILES";
 /// Default cap on discovered `.py` files for one diff-mode walk.
@@ -300,6 +302,9 @@ pub(crate) struct CappedWorkspaceSources {
     /// Plain IO failures (missing file, permission, non-regular file,
     /// decode error), one per skipped file, with the cause for its recovery.
     pub(crate) io_failures: Vec<(std::path::PathBuf, SourceReadFailure)>,
+    /// Digests of the raw bytes behind `sources`, before BOM and CRLF
+    /// folding, so a later read can tell whether a file changed (#20432).
+    pub(crate) consumed: crate::analysis::consumed_source::ConsumedRustSources,
 }
 
 /// Read every `files` entry under `root` with a per-file cap and an aggregate
@@ -324,6 +329,7 @@ pub(crate) fn read_workspace_sources_capped(
     let mut sources = HashMap::new();
     let mut limits = Vec::new();
     let mut io_failures = Vec::new();
+    let mut consumed_sources = crate::analysis::consumed_source::ConsumedRustSources::default();
     let mut consumed = 0u64;
     for relative in files {
         let mut remaining = workspace_budget.saturating_sub(consumed);
@@ -333,14 +339,19 @@ pub(crate) fn read_workspace_sources_capped(
         let (outcome, read) = match crate::analysis::committed_source::lookup(root, relative) {
             crate::analysis::committed_source::CommittedSourceRead::Worktree => {
                 let before = remaining;
-                let outcome =
-                    read_source_capped(&root.join(relative), file_limit, Some(&mut remaining));
+                let outcome = read_source_capped_observed(
+                    &root.join(relative),
+                    file_limit,
+                    Some(&mut remaining),
+                    &mut |bytes| consumed_sources.record_preview(relative, bytes),
+                );
                 (outcome, before.saturating_sub(remaining))
             }
             // A committed-history diff reads HEAD content for a dirty tracked
             // file under the same caps; a path absent at HEAD is not source.
             crate::analysis::committed_source::CommittedSourceRead::Committed(bytes) => {
                 let read = bytes.len() as u64;
+                consumed_sources.record_preview(relative, &bytes);
                 let outcome = committed_source_capped(bytes, file_limit, remaining);
                 (outcome, read)
             }
@@ -368,7 +379,31 @@ pub(crate) fn read_workspace_sources_capped(
         sources,
         limits,
         io_failures,
+        consumed: consumed_sources,
     }
+}
+
+/// Read a diff's workspace, spending a budget that cannot cover it on the files
+/// nearest the change (#21307).
+pub(crate) fn read_diff_sources_capped(
+    root: &Path,
+    files: &[std::path::PathBuf],
+    changed: &[&Path],
+    file_limit: u64,
+    workspace_budget: u64,
+) -> CappedWorkspaceSources {
+    let read = read_workspace_sources_capped(root, files, file_limit, workspace_budget);
+    let over_budget = read
+        .limits
+        .iter()
+        .any(|(_, error)| matches!(error, CappedReadError::OverWorkspaceBudget { .. }));
+    if !over_budget {
+        return read;
+    }
+    // Release the first read before the second one fills the same budget.
+    drop(read);
+    let nearest_first = nearest_to_change_first(files, changed);
+    read_workspace_sources_capped(root, &nearest_first, file_limit, workspace_budget)
 }
 
 /// Where a diff-reach scan (#10785) reads one discovered file from. The
@@ -453,10 +488,20 @@ pub(super) fn source_matches_capped(path: &Path, expected: &str) -> bool {
     read_source_capped(path, limit as u64, None).is_ok_and(|actual| actual == expected)
 }
 
-fn read_source_capped(
+pub(super) fn read_source_capped(
     path: &Path,
     file_limit: u64,
     budget: Option<&mut u64>,
+) -> Result<String, CappedReadError> {
+    read_source_capped_observed(path, file_limit, budget, &mut |_| {})
+}
+
+/// [`read_source_capped`] handing the raw bytes it read to `observe`.
+fn read_source_capped_observed(
+    path: &Path,
+    file_limit: u64,
+    budget: Option<&mut u64>,
+    observe: &mut dyn FnMut(&[u8]),
 ) -> Result<String, CappedReadError> {
     let metadata = std::fs::symlink_metadata(path)
         .map_err(|err| CappedReadError::io(format!("inspect {}: {err}", path.display())))?;
@@ -497,6 +542,7 @@ fn read_source_capped(
     }
     // Debit the bytes actually read, before the BOM is dropped (#18311 review).
     let read = bytes.len() as u64;
+    observe(&bytes);
     let text = encoding::decode_source(bytes).map(without_utf8_bom)?;
     if let Some(remaining) = budget {
         *remaining = remaining.saturating_sub(read);

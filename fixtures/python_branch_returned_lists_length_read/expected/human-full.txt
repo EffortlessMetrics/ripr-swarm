@@ -50,7 +50,7 @@ Evidence
   - source function argument value n == 5 at line 5
 
 Weakness
-  - A strong Python oracle reaches `tier`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `tier`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_tier` (tests/test_lib.py:4); if it still passes, check that a test runs `tier`, and add an assertion that fails when the line is wrong
   - missing discriminator n == 5: changed Python equality-boundary at line 2 lacks a concrete repair discriminator
 
 Next step
@@ -88,4 +88,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_branch_returned_lists_length_read/input --diff <cwd>/fixtures/python_branch_returned_lists_length_read/diff.patch --mode fast probe:src_lib.py:python_preview:caac000c
   ripr context --root <cwd>/fixtures/python_branch_returned_lists_length_read/input --diff <cwd>/fixtures/python_branch_returned_lists_length_read/diff.patch --mode fast --at probe:src_lib.py:python_preview:caac000c
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

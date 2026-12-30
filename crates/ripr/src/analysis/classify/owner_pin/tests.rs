@@ -6617,6 +6617,49 @@ fn a_crate_local_binding_in_another_target_does_not_reach_the_test() {
     ));
 }
 
+/// gitoxide wraps `#[macro_use] extern crate doc_comment;` in one of its
+/// macros. The wrapper changes nothing about where an `extern crate`
+/// puts its macros: in that crate alone.
+#[test]
+fn a_wrapped_macro_use_extern_crate_stays_in_its_crate() {
+    let tests = "use demo::weight;\n#[test]\nfn weighs() { assert_eq!(weight(4), 12); }\n";
+    for other in [
+        "wrap! { #[macro_use] extern crate bencher; }",
+        "wrap! { #[cfg(test)] #[macro_use] #[doc(hidden)] extern crate bencher; pub mod client; }",
+        "wrap! { #[r#macro_use] extern crate one; #[macro_use] extern crate two; }",
+    ] {
+        assert_eq!(
+            weight_refusal(tests, &[("benches/b.rs", other)]),
+            None,
+            "{other}"
+        );
+        // In the test's own crate it still binds.
+        assert!(
+            weight_refusal(&format!("{other}\n{tests}"), &[]).is_some(),
+            "own crate: {other}"
+        );
+    }
+    for other in [
+        // The module's macros may be exported.
+        "wrap! { #[macro_use] mod generated; }",
+        "wrap! { #[macro_use] extern crate bencher; #[macro_use] mod generated; }",
+        // The attribute is not the plain one, or is not on the item.
+        "wrap! { #[cfg_attr(all(), macro_use)] extern crate bencher; }",
+        "wrap! { #[macro_use(assert_eq)] extern crate bencher; }",
+        "wrap! { macro_use extern crate bencher; }",
+        "wrap! { #[macro_use] #[doc(hidden) extern crate bencher; }",
+        "wrap! { #[macro_use] }",
+        "wrap! { #![no_implicit_prelude] #[macro_use] extern crate bencher; }",
+        // The rest of the arguments are still judged.
+        "wrap! { #[macro_use] extern crate bencher; macro_rules! assert_eq { () => {} } }",
+    ] {
+        assert!(
+            weight_refusal(tests, &[("benches/b.rs", other)]).is_some(),
+            "{other}"
+        );
+    }
+}
+
 #[test]
 fn any_mention_in_another_macros_arguments_stays_ambiguous() {
     let tests = "use demo::weight;\n#[test]\nfn weighs() { assert_eq!(weight(4), 12); }\n";
@@ -16809,6 +16852,64 @@ fn a_converted_exit_the_diff_touches_is_not_established() -> Result<(), String> 
         &index
     ));
     Ok(())
+}
+
+/// #21248: `rstest` hands an attribute written before a `#[case(..)]` to
+/// that case alone, and one after the last case to every case.
+#[test]
+fn a_per_case_ignore_does_not_cover_the_running_cases() {
+    let attrs = |list: &[&str]| list.iter().map(|attr| attr.to_string()).collect::<Vec<_>>();
+    for covered in [
+        &["#[test]", "#[ignore]"][..],
+        &["#[test]", "#[cfg_attr(test, ignore)]"],
+        &["#[rstest]", "#[case(1)]", "#[case(2)]", "#[ignore]"],
+        &[
+            "#[rstest]",
+            "#[case::one(1)]",
+            "#[case::two(2)]",
+            "#[ignore = \"slow\"]",
+        ],
+        &[
+            "#[rstest]",
+            "#[ignore]",
+            "#[case(1)]",
+            "#[ignore]",
+            "#[case(2)]",
+        ],
+        &[
+            "#[rstest::rstest]",
+            "#[rstest::case(1)]",
+            "#[cfg_attr(test, ignore)]",
+        ],
+    ] {
+        assert!(
+            every_generated_case_is_ignored(&attrs(covered)),
+            "{covered:?}"
+        );
+    }
+    for running in [
+        &["#[rstest]", "#[ignore]", "#[case(1)]", "#[case(2)]"][..],
+        &["#[ignore]", "#[rstest]", "#[case(1)]", "#[case(2)]"],
+        &["#[rstest]", "#[case(1)]", "#[ignore]", "#[case(2)]"],
+        &[
+            "#[rstest]",
+            "#[doc = \"ignore\"]",
+            "#[case::one(1)]",
+            "#[ignore]",
+            "#[case::two(2)]",
+        ],
+        &[
+            "#[rstest]",
+            "#[cfg_attr(test, ignore)]",
+            "#[rstest::case(1)]",
+            "#[case(2)]",
+        ],
+    ] {
+        assert!(
+            !every_generated_case_is_ignored(&attrs(running)),
+            "{running:?}"
+        );
+    }
 }
 
 /// #15274: the parameter's `str` is the primitive only while nothing in the

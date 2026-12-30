@@ -484,6 +484,14 @@ fn pr_evidence_job_violations(workflow: &str) -> Vec<String> {
             findings.push("pr-evidence: must prefer the admitted identities".to_owned());
         }
     }
+    // Without this limit both snapshots run to their 120 s timeout on this
+    // tree and give nothing (#16627).
+    if !evidence
+        .lines()
+        .any(|line| line == "          RIPR_PILOT_MAX_COLD_FILES: \"5000\"")
+    {
+        findings.push("pr-evidence: must limit the cold snapshots".to_owned());
+    }
     let sweep =
         step_titled(&steps, "name: Schema producer sweep of PR evidence").unwrap_or_default();
     if step_id(sweep) != Some("pr_schema_sweep")
@@ -1179,6 +1187,11 @@ fn pr_evidence_job_rejects_lost_guards_bindings_and_consumers() -> Result<(), St
             "HEAD_SHA: ${{ steps.admitted.outputs.head || github.event.pull_request.head.sha || github.event.merge_group.head_sha }}",
             "HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}",
             "must prefer the admitted identities",
+        ),
+        (
+            "          RIPR_PILOT_MAX_COLD_FILES: \"5000\"\n",
+            "",
+            "must limit the cold snapshots",
         ),
         (
             "          fetch-depth: 0\n",
@@ -2257,7 +2270,7 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     // without them.
     for required in [
         "      test-shards: 2\n",
-        "  rust-github-tests:\n    name: Ripr Rust Small tests on GitHub Hosted\n    needs: [admission, detect-docs-only]\n    if: >-\n      github.repository == 'EffortlessMetrics/ripr-swarm' && (\n      !cancelled() &&\n      needs.admission.result == 'success' &&\n      needs.admission.outputs.proof_phase == 'qualification' &&\n      needs.detect-docs-only.result == 'success' &&\n      needs.admission.outputs.docs_only != 'true'\n      )\n    uses: ./.github/workflows/rust-test-shards.yml\n",
+        "  rust-github-tests:\n    name: Ripr Rust Small tests on GitHub Hosted\n    needs: [admission, detect-docs-only]\n    if: >-\n      github.repository == 'EffortlessMetrics/ripr-swarm' && (\n      !cancelled() &&\n      needs.admission.result == 'success' &&\n      needs.admission.outputs.proof_phase == 'qualification' &&\n      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&\n      needs.detect-docs-only.result == 'success' &&\n      needs.admission.outputs.docs_only != 'true'\n      )\n    uses: ./.github/workflows/rust-test-shards.yml\n",
         "rust-github, rust-github-tests, docs-gate,",
         "GITHUB_TESTS_RESULT: ${{ needs.rust-github-tests.result }}",
         "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",

@@ -21,7 +21,7 @@
 use super::owners::{
     object_binding_key_name, require_member_source, require_string_literal_source,
 };
-use super::related_tests::{normalized_module_path, normalized_relative_import_module};
+use super::related_tests::{export_target_module, normalized_module_path};
 use super::tsconfig::TsAliasMap;
 use oxc_ast::ast::{
     AssignmentOperator, AssignmentTarget, BindingPattern, Expression, ObjectPropertyKind,
@@ -136,9 +136,7 @@ pub(super) fn commonjs_reexports(
             .filter(|(_, declared_at)| *declared_at < at)
             .map(|(forward, _)| forward.clone())
     };
-    let resolve = |source: &str| {
-        normalized_relative_import_module(relative, source, alias_map, Some(workspace_root))
-    };
+    let resolve = |source: &str| export_target_module(relative, source, alias_map, workspace_root);
     // (exported name, forwarded value, bare `exports.NAME` form)
     let mut named: Vec<(String, Option<Forward>, bool, usize)> = Vec::new();
     let mut whole: Vec<(Option<Forward>, usize)> = Vec::new();

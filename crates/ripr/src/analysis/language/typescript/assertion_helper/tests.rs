@@ -93,3 +93,35 @@ fn free_name_declared_again_in_the_test_is_refused() {
     let single = "const LIMIT = 1;\nfunction check(s, w) {\n  assert.equal(s.writes, w, LIMIT);\n}\ntest('t', () => {\n  check(s, 2);\n});\n";
     assert!(expand(single).is_some());
 }
+
+#[test]
+fn a_word_of_a_string_is_not_a_free_name() {
+    let others =
+        "[1].map((big) => big);\n[1].map((big) => big);\ntest('t', () => {\n  check(s);\n});\n";
+    let helper = |want: &str| {
+        expand(&format!(
+            "function check(r) {{\n  assert.equal(r, {want});\n}}\n{others}"
+        ))
+    };
+    assert!(helper("'big'").is_some());
+    assert_eq!(helper("big"), None);
+    assert_eq!(helper("[...big]"), None);
+    assert_eq!(helper("`${big}`"), None);
+}
+
+#[test]
+fn a_destructured_or_imported_free_name_bound_again_is_refused() {
+    for binding in [
+        "const [want] = ['x'];",
+        "const { a: want } = config;",
+        "const other = 1, want = 'x';",
+        "import { want } from './want';",
+    ] {
+        let helper = format!("{binding}\nfunction check(s) {{\n  assert.equal(s, want);\n}}\n");
+        let shadowed =
+            format!("{helper}test('t', () => {{\n  const want = 'y';\n  check(s);\n}});\n");
+        assert_eq!(expand(&shadowed), None, "{binding}");
+        let single = format!("{helper}test('t', () => {{\n  check(s);\n}});\n");
+        assert!(expand(&single).is_some(), "{binding}");
+    }
+}

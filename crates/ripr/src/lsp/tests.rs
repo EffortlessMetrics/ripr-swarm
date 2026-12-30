@@ -162,8 +162,8 @@ fn initialize_result_exposes_existing_lsp_capabilities() -> Result<(), String> {
 
 #[test]
 fn workspace_input_watch_requires_contained_cargo_manifest_or_lockfile() {
-    let root =
-        std::env::temp_dir().join(format!("ripr-workspace-input-watch-{}", std::process::id()));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-workspace-input-watch-{}", std::process::id()));
     let root = root.as_path();
     assert!(workspace_input_path_is_relevant(
         root,
@@ -188,7 +188,7 @@ fn workspace_input_watch_requires_contained_cargo_manifest_or_lockfile() {
 #[cfg(windows)]
 #[test]
 fn workspace_input_watch_uses_case_insensitive_windows_containment() {
-    let root = std::env::temp_dir().join(format!(
+    let root = crate::testing::fixture_temp_dir().join(format!(
         "ripr-workspace-input-watch-case-{}",
         std::process::id()
     ));
@@ -634,6 +634,7 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/__tests__/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/resources/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
             ]
             .iter()
             .filter(|_| cfg!(feature = "lang-typescript"))
@@ -3564,6 +3565,69 @@ fn hover_for_position_returns_none_when_no_diagnostic_matches() -> Result<(), St
         }
         _ => Err("expected markup hover".to_string()),
     }
+}
+
+/// A changed line in a widely used function can have dozens of related tests;
+/// listing each one pushed the rest of the hover out of view.
+#[test]
+fn finding_hover_lists_five_related_tests_and_counts_the_rest() -> Result<(), String> {
+    let hover_text = |count: usize| -> Result<String, String> {
+        let mut finding = sample_finding();
+        finding.related_tests = (0..count)
+            .map(|index| RelatedTest {
+                name: format!("related_{index}"),
+                file: PathBuf::from("tests/pricing.rs"),
+                line: 10 + index,
+                oracle: Some("assert_eq!(total, expected)".to_string()),
+                oracle_kind: OracleKind::ExactValue,
+                oracle_strength: OracleStrength::Strong,
+                relation_reason: None,
+                relation_confidence: None,
+                miss: None,
+                miss_support: None,
+                role: crate::domain::RelatedTestRole::Contributing,
+            })
+            .collect();
+        let diagnostic = diagnostic_for_finding(Path::new("/workspace"), &finding);
+        let uri = test_uri("file:///workspace/src/pricing.rs")?;
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        backend
+            .refresh_plan(sample_workspace_diagnostics(
+                PathBuf::from("/workspace"),
+                uri.clone(),
+                vec![diagnostic],
+                vec![finding],
+            ))
+            .ok_or("expected refresh plan")?;
+        match backend
+            .hover_for_position(&hover_params(uri, 87, 1))
+            .ok_or("expected finding hover")?
+            .contents
+        {
+            HoverContents::Markup(markup) => Ok(markup.value),
+            _ => Err("expected markup hover".to_string()),
+        }
+    };
+    let rows = |text: &str| text.matches("`tests/pricing.rs:").count();
+
+    let five = hover_text(5)?;
+    assert!(rows(&five) >= 5 && five.contains("`related_4`"), "{five}");
+    assert!(!five.contains("more related test"), "{five}");
+
+    let six = hover_text(6)?;
+    assert!(!six.contains("`related_5`"), "{six}");
+    assert!(
+        six.contains("- 1 more related test; `ripr explain`"),
+        "{six}"
+    );
+
+    let many = hover_text(65)?;
+    assert!(
+        many.contains("- 60 more related tests; `ripr explain`"),
+        "{many}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -18367,7 +18431,8 @@ pub(crate) fn unique_lsp_test_root(name: &str) -> Result<TempLspRoot, String> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-lsp-{name}-{}-{stamp}", std::process::id()));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-lsp-{name}-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(TempLspRoot { path: root })
 }
@@ -24724,7 +24789,8 @@ fn receipt_status_temp_root() -> Result<PathBuf, String> {
         .as_nanos();
     let seq = RECEIPT_STATUS_TEMP_ROOT_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let root = std::env::temp_dir().join(format!("ripr-lsp-receipt-status-{pid}-{stamp}-{seq}"));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-lsp-receipt-status-{pid}-{stamp}-{seq}"));
     std::fs::create_dir_all(root.join("target/ripr/reports"))
         .map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -30687,8 +30753,8 @@ fn framed_push_client_marker_follows_the_clean_tree_across_open_documents() -> R
             if items != Some(1) || last["diagnostics"][0]["data"]["kind"] != "empty_scope" {
                 return Err(format!("{uri} must carry exactly one marker: {last}"));
             }
-            if last["diagnostics"][0]["severity"] != serde_json::json!(3) {
-                return Err(format!("the marker must be Information: {last}"));
+            if last["diagnostics"][0]["severity"] != serde_json::json!(4) {
+                return Err(format!("the marker must be a Hint: {last}"));
             }
         }
 
@@ -35144,7 +35210,7 @@ fn hover_and_lens_prose_uses_plain_words() -> Result<(), String> {
     // name are skipped; everything else is scanned.
     let finding = fix_route_rust_finding();
     let markdown = finding_hover_markdown_for(&finding)?;
-    let lens = super::lens::related_test_lens_title(&finding, None);
+    let lens = super::lens::related_test_lens_title(&finding);
     let mut scanned = 0;
     for line in markdown.lines().chain(std::iter::once(lens.as_str())) {
         // A stage row keeps its exempt stage label (`* discriminator yes:`);
@@ -35223,7 +35289,7 @@ fn hover_keeps_unbackticked_source_text_in_unlisted_producer_summaries() -> Resu
 fn hover_discriminator_row_agrees_with_weakly_exposed_lens() -> Result<(), String> {
     let finding = fix_route_rust_finding();
     let markdown = finding_hover_markdown_for(&finding)?;
-    let lens = super::lens::related_test_lens_title(&finding, None);
+    let lens = super::lens::related_test_lens_title(&finding);
     assert!(
         lens.contains("no static check of this change (weak)"),
         "{lens}"
@@ -36972,7 +37038,7 @@ fn show_related_test_params_are_fail_closed() -> Result<(), String> {
         ),
         "no `input_identity`",
     )?;
-    let outside = file_uri_for_path(&std::env::temp_dir().join("elsewhere.rs"))?;
+    let outside = file_uri_for_path(&crate::testing::fixture_temp_dir().join("elsewhere.rs"))?;
     refused(
         show_related_test_params(
             &target(outside.as_str(), 2, &identity),
@@ -38361,7 +38427,7 @@ fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not(
         return Err(format!("exactly one marker expected: {items:?}"));
     };
     if !is_marker(marker)
-        || marker.severity != Some(DiagnosticSeverity::INFORMATION)
+        || marker.severity != Some(DiagnosticSeverity::HINT)
         || !marker.message.contains("not an all-clear")
         || !marker.message.contains("not runtime evidence")
     {
@@ -39116,7 +39182,7 @@ fn hover_names_a_head_only_arm_result() -> Result<(), String> {
 
 #[test]
 fn non_file_document_keeps_save_then_refresh_outside_a_root() {
-    let root = std::env::temp_dir().join("ripr-15462-root");
+    let root = crate::testing::fixture_temp_dir().join("ripr-15462-root");
     let untitled = Path::new("untitled:Untitled-1");
     assert_eq!(
         disclosed_staleness_reason(
@@ -39126,7 +39192,9 @@ fn non_file_document_keeps_save_then_refresh_outside_a_root() {
         ),
         DocumentStalenessReason::NoAnalyzedSavedContent,
     );
-    let outside = std::env::temp_dir().join("ripr-15462-other").join("lib.rs");
+    let outside = crate::testing::fixture_temp_dir()
+        .join("ripr-15462-other")
+        .join("lib.rs");
     assert_eq!(
         disclosed_staleness_reason(
             Some(&root),
