@@ -47,6 +47,7 @@ use super::owners_tests::decorator_names;
 use super::source_utils::text_for_range;
 use super::static_limits::text_has_mocked_module;
 use super::{PythonImport, PythonTest};
+use rayon::prelude::*;
 use rustpython_parser::ast::{Constant, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 use std::collections::{BTreeMap, BTreeSet};
@@ -874,7 +875,7 @@ pub(super) fn apply_fixture_substitution(
     scopes: &BTreeMap<PathBuf, SubstitutionScope>,
     mut is_unreadable_conftest: impl FnMut(&Path) -> bool,
 ) {
-    for test in tests {
+    for test in tests.iter_mut() {
         // A chain conftest that exists but was never read (capped, excluded
         // or unreadable) may hold a patching autouse fixture: fail closed.
         let unread = conftest_chain(&test.file).any(|conftest| is_unreadable_conftest(&conftest));
@@ -899,18 +900,24 @@ pub(super) fn apply_fixture_substitution(
         } else {
             reach.around
         };
-        // #17964: a fixture or setup hook the test runs under that skips
-        // before the body runs controls the test like a skip mark does. The
-        // runner applies those of the module that collects an inherited test,
-        // not those of the module that writes it.
-        if !scopes.is_empty() && runs_under_a_skip(test, test.collected_file(), scopes) {
+    }
+    if scopes.is_empty() {
+        return;
+    }
+    // #17964: a fixture or setup hook the test runs under that skips
+    // before the body runs controls the test like a skip mark does. The
+    // runner applies those of the module that collects an inherited test,
+    // not those of the module that writes it. Each test follows its own
+    // fixtures, so the workers share them.
+    tests.par_iter_mut().for_each(|test| {
+        if runs_under_a_skip(test, test.collected_file(), scopes) {
             test.activation_controls
                 .push(super::test_activation::collection_control(
                     SETUP_SKIP,
                     super::test_activation::DeclarationSite::Function,
                 ));
         }
-    }
+    });
 }
 
 /// What the file of `test` imports beside the known library modules, when
