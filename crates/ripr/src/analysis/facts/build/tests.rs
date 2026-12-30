@@ -1615,3 +1615,41 @@ fn cached_source_failure_precedes_join_deadline() -> Result<(), Box<dyn Error>> 
 fn uncached_source_failure_precedes_join_deadline() -> Result<(), Box<dyn Error>> {
     source_failure_precedes_join_deadline(false)
 }
+
+/// `ripr check --committed` names a member by its committed manifest, also
+/// when the manifests are read on worker threads (#22141 review).
+#[test]
+fn workspace_members_are_named_by_the_committed_manifests() -> Result<(), Box<dyn Error>> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    let root = temp_dir("committed_workspace_members")?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"app\", \"tr\"]\n",
+    )?;
+    for (member, name) in [("app", "app"), ("tr", "renamed")] {
+        fs::create_dir_all(root.join(member))?;
+        fs::write(
+            root.join(member).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+        )?;
+    }
+    let names = || -> Vec<String> {
+        super::workspace_members(&root)
+            .into_iter()
+            .flat_map(|(_, crates)| crates)
+            .collect()
+    };
+    let on_disk = names();
+    let committed = CommittedSourceOverlay::from_entries(
+        &root,
+        [(
+            "tr/Cargo.toml",
+            Some(b"[package]\nname = \"tr\"\nversion = \"0.1.0\"\n".as_slice()),
+        )],
+    );
+    let at_head = with_overlay(Some(committed.into()), names);
+    fs::remove_dir_all(&root)?;
+    assert_eq!(on_disk, ["app", "renamed"]);
+    assert_eq!(at_head, ["app", "tr"]);
+    Ok(())
+}

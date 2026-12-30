@@ -949,12 +949,16 @@ type WorkspaceMember = (PathBuf, std::collections::BTreeSet<String>);
 
 /// Every workspace member with its crate names, each manifest read once for
 /// all the questions one index build asks. Manifests are independent files,
-/// so they are read on the rayon pool.
+/// so they are read on the rayon pool, under the caller's committed-source
+/// overlay.
 fn workspace_members(root: &Path) -> Vec<WorkspaceMember> {
+    let overlay = crate::analysis::committed_source::current_overlay();
     workspace_member_directories(root)
         .into_par_iter()
         .map(|directory| {
-            let crates = manifest_package_names(&root.join(&directory));
+            let crates = crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                manifest_package_names(&root.join(&directory))
+            });
             (directory, crates)
         })
         .collect()
