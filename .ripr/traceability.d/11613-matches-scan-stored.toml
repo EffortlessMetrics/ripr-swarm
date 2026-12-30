@@ -1,0 +1,9 @@
+# A repeat check reuses the stored search for `matches!` redefinitions (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_pin/persisted_macro_scan/tests.rs::a_repeat_check_reads_only_the_edited_file_for_matches_bindings",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+]

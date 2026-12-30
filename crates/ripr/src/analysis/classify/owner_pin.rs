@@ -2909,6 +2909,9 @@ impl OwnerPinSyntax {
             .get_or_init(|| {
                 let files: Vec<(&PathBuf, crate::analysis::rust_index::FileFactsView<'_>)> =
                     index.files().iter().collect();
+                // #11613: a stored scan of the same text replays instead of
+                // reparsing, so a repeat check reads the edited files.
+                let reuse = stored_macro_scans(index);
                 map_scans(&files, |(file, facts)| {
                     // The stored candidates over-approximate every context's
                     // sites, so a file that cannot bind `matches` reports
@@ -2921,7 +2924,8 @@ impl OwnerPinSyntax {
                     {
                         return Vec::new();
                     }
-                    trusted_macro_binding_sites(
+                    stored_macro_binding_sites(
+                        reuse.as_deref(),
                         &facts.source,
                         index.macro_scope_crates(),
                         &assertion_context_macros(),
