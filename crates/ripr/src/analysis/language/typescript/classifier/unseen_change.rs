@@ -313,16 +313,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     for (file, named) in files.iter().zip(&mut mentions) {
         named.names.extend(other_names.iter().map(String::as_str));
         let expected: Vec<&str> = named.expected.iter().map(String::as_str).collect();
-        // A test of an object may call its members on lines of their own; the
-        // reading tells which of them it ran.
-        if owner.class_name.is_none()
-            && owner_call_left_unread(
-                &file.source,
-                &named.names,
-                &reads(&file.observed, &named.lines),
-            )
-            || expected_moves_with_owner(&file.source, &named.names, &expected)
-        {
+        if expected_moves_with_owner(&file.source, &named.names, &expected) {
             return None;
         }
     }
@@ -336,25 +327,35 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     let judged: Vec<(&Path, Vec<Read<'_>>)> = judged
         .iter()
         .zip(&mentions)
-        .zip(test_sources.iter().zip(&unseen.ran))
-        .map(|(((path, observed), named), (source, ran))| {
-            let observed = observed.iter().map(|(text, start)| (text.as_str(), *start));
-            let mut reads = places(observed, &named.lines);
-            reads.extend(ran.iter().filter_map(|part| {
-                let start = part.start as usize;
-                Some(Read {
-                    text: source.get(start..part.end as usize)?,
-                    start: Some(start),
-                    line: 1,
-                })
-            }));
-            (path.as_path(), reads)
-        })
+        .zip(
+            test_sources
+                .iter()
+                .zip(&unseen.ran)
+                .zip(&unseen.initializers),
+        )
+        .map(
+            |(((path, observed), named), ((source, ran), initializers))| {
+                let observed = observed.iter().map(|(text, start)| (text.as_str(), *start));
+                let mut reads = places(observed, &named.lines);
+                let part = |part: &Range<u32>, held| {
+                    let start = part.start as usize;
+                    Some(Read {
+                        text: source.get(start..part.end as usize)?,
+                        start: Some(start),
+                        line: 1,
+                        held,
+                    })
+                };
+                reads.extend(ran.iter().filter_map(|ran| part(ran, false)));
+                reads.extend(initializers.iter().filter_map(|read| part(read, true)));
+                (path.as_path(), reads)
+            },
+        )
         .collect();
-    if owner.class_name.is_some()
-        && (judged.iter().zip(&mentions).zip(&test_sources)).any(|(((_, reads), named), source)| {
-            owner_call_left_unread(source, &named.names, reads)
-        })
+    // A test may call the owner on lines of its own; the reading tells which
+    // of them it ran.
+    if (judged.iter().zip(&mentions).zip(&test_sources))
+        .any(|(((_, reads), named), source)| owner_call_left_unread(source, &named.names, reads))
     {
         return None;
     }
@@ -581,6 +582,7 @@ pub(super) fn ts_another_use_may_notice(
                 text: assertion.observed_expression.as_deref()?,
                 start: assertion.observed_start.map(|start| start as usize),
                 line: assertion.line,
+                held: false,
             })
         });
         match judged.iter_mut().find(|(path, _)| *path == test.file) {
@@ -597,14 +599,11 @@ pub(super) fn ts_another_use_may_notice(
                 text: &test.body_text,
                 start: Some(start),
                 line: test.line,
+                held: false,
             });
         }
     }
     another_test_may_run_owner(owner, &judged, sources, alias_map)
-}
-
-fn reads<'a>(observed: &'a [Observed], lines: &[usize]) -> Vec<Read<'a>> {
-    places(observed.iter().map(|o| (o.text.as_str(), o.start)), lines)
 }
 
 fn places<'a>(
@@ -617,6 +616,7 @@ fn places<'a>(
             text,
             start: start.map(|start| start as usize),
             line,
+            held: false,
         })
         .collect()
 }

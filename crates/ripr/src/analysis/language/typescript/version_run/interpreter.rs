@@ -98,6 +98,8 @@ pub(super) struct Run<'a> {
     /// One of them holds another array or object, which other code of the file
     /// can hand out and a test can then write.
     pub(super) shared_holds_more: bool,
+    /// The initializers that were read to the end, each with its file.
+    pub(super) initializers: BTreeSet<(usize, u32, u32)>,
     /// The part of `shared` that holds an object of a class: a call on it
     /// that stands alone (`order.close();`) may change what it holds.
     pub(super) instances: BTreeSet<(usize, &'a str)>,
@@ -130,6 +132,7 @@ impl<'a> Run<'a> {
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
             shared_holds_more: false,
+            initializers: BTreeSet::new(),
             instances: BTreeSet::new(),
             settled_call: None,
             settles: false,
@@ -328,6 +331,9 @@ impl<'a> Run<'a> {
                 self.outer_call = outer;
                 self.order.running = running;
                 let value = value?;
+                let written = initializer.span();
+                let place = (self.file_frame(at), written.start, written.end);
+                self.initializers.insert(place);
                 self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Value(value.clone());
                 value
             }

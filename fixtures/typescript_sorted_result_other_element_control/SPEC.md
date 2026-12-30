@@ -23,7 +23,7 @@ Separate executed evidence, recorded when the fixture was added (vitest
 5.1.2): `npx vitest run` fails before the change and passes after it.
 
 ```expected-classes
-PLACE -> exposed
+probe:src_ids.ts:typescript_preview:b071bac5 -> exposed
 ```
 
 ## Must Not

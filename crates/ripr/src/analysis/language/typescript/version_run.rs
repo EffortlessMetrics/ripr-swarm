@@ -198,6 +198,9 @@ pub(super) struct Unseen {
     /// The parts of each test file that ran statement by statement, beside
     /// the observed expressions.
     pub(super) ran: Vec<Vec<Range<u32>>>,
+    /// The initializers of each test file that both versions read to the end:
+    /// `const r = f(5).trim()`.
+    pub(super) initializers: Vec<Vec<Range<u32>>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -246,6 +249,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         let (mut old, mut new) = (old, new);
         old.runs_like(&mut new);
         let mut ran = Vec::new();
+        let mut initializers = Vec::new();
         let mut moved = false;
         if let Some(before) = &owner.before_edit
             && !before
@@ -264,6 +268,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             test.link(&mut old, &owner.load, allocator)?;
             test.link(&mut new, &owner.load, allocator)?;
             let from = new.run.next_frame();
+            let from_old = old.run.next_frame();
             for observed in &file.observed {
                 let before = test.values(observed, &mut old, allocator)?;
                 let after = test.values(observed, &mut new, allocator)?;
@@ -289,6 +294,14 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
                 return None;
             }
             ran.push(parts);
+            let read_from = |run: &Run<'_>, from: usize| -> BTreeSet<(u32, u32)> {
+                let read = run.initializers.iter();
+                read.filter(|(file, ..)| *file >= from)
+                    .map(|(_, start, end)| (*start, *end))
+                    .collect()
+            };
+            let both = &read_from(&old.run, from_old) & &read_from(&new.run, from);
+            initializers.push(both.into_iter().map(|(start, end)| start..end).collect());
             test.leaves_alone(&new.run, from)?;
             if !new.imported.is_empty() && !test.mocks_nothing() {
                 return None;
@@ -314,6 +327,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             globals,
             moved: new.run.order.stateful.then_some(moved),
             ran,
+            initializers,
         })
     })
     .ok()

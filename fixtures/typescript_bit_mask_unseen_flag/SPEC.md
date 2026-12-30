@@ -22,7 +22,7 @@ Separate executed evidence, recorded when the fixture was added (vitest
 5.1.2): `npx vitest run` passes before the change and after it.
 
 ```expected-classes
-PLACE -> weakly_exposed
+probe:src_access.ts:typescript_preview:82659875 -> weakly_exposed
 ```
 
 ## Must Not
