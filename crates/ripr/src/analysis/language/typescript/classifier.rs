@@ -5,6 +5,7 @@ mod blanked_bodies;
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
 mod changed_constant;
+mod mocked_call_argument;
 mod owner_mentions;
 mod unseen_change;
 
@@ -14144,6 +14145,20 @@ fn classify_resolved_owner_once(
             })
         })
     });
+    // #22525: a changed argument of a mocked call ends at the mock when the
+    // mock gives the same value for any argument.
+    let mocked_member = (strong_oracle_present && !call_argument_field_unobserved)
+        .then(|| {
+            mocked_call_argument::ts_mocked_call_hides_argument(
+                file,
+                line,
+                old_line_text,
+                owner,
+                related_candidates,
+                sources,
+            )
+        })
+        .flatten();
     let unmatched_offset = if strong_oracle_present
         && context.single_line_replacement
         && matches!(probe_shape.family, ProbeFamily::ReturnValue)
@@ -14204,6 +14219,7 @@ fn classify_resolved_owner_once(
         && unmatched_offset.is_none()
         && !returned_expression_unexercised
         && !call_argument_field_unobserved
+        && mocked_member.is_none()
         && unwitnessed_input_class.is_none()
         && (field_update_witnessed
             || message_witnessed
@@ -14620,6 +14636,11 @@ fn classify_resolved_owner_once(
         } else if call_argument_field_unobserved {
             format!(
                 "The changed field is part of an argument passed to a call outside the project, not part of what `{}` returns; an exact assertion on its result passes on both versions when that call is stubbed. Assert the argument the call receives, for example with `toHaveBeenCalledWith`.",
+                owner.name
+            )
+        } else if let Some(member) = &mocked_member {
+            format!(
+                "The change to `{}` is part of an argument of `{member}(..)`, and the related tests give `{member}` a value that does not depend on its arguments, so an exact assertion on the result passes on both versions. Assert the argument the mock receives, for example with `toHaveBeenCalledWith`.",
                 owner.name
             )
         } else if let Some(gap) = field_gap {
@@ -15926,6 +15947,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {
         "TypeScript preview adapter: strong oracle found but the changed field is passed to a call outside the project; no assertion observes that argument.".to_string()
+    } else if mocked_member.is_some() {
+        "TypeScript preview adapter: strong oracle found but the change is part of an argument of a mocked call whose value does not depend on it; no assertion observes that argument.".to_string()
     } else if strongest_strength >= OracleStrength::Strong.rank() {
         // RIPR-SPEC-0098: strong oracle exists but observation guard failed.
         "TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; observation_unverified — discriminate unknown.".to_string()
@@ -16128,6 +16151,10 @@ fn classify_resolved_owner_once(
         // independent of relation credit, so the next step names the proof
         // the related test still lacks. The relation uncertainty stays
         // disclosed in `missing` and the related-test evidence lines.
+        ExposureClass::WeaklyExposed if let Some(member) = &mocked_member => format!(
+            "Check what the mocked `{member}` is called with, for example with `toHaveBeenCalledWith`: an exact check of the argument that `{}` passes fails on the old version.",
+            owner.name
+        ),
         ExposureClass::WeaklyExposed if let Some(gap) = field_gap => gap.step.clone(),
         ExposureClass::WeaklyExposed if assertion_gap.is_some() => format!(
             "Compare what `{}` returns on both versions. Check the result directly at an input where the returns differ.",

@@ -1,0 +1,13 @@
+# Registers the mocked-call argument reading (#22525) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_mocked_call_argument.rs::a_mock_that_ignores_its_arguments_hides_a_changed_argument",
+  "crates/ripr/tests/typescript_mocked_call_argument.rs::a_changed_field_of_the_argument_is_hidden_too",
+  "crates/ripr/tests/typescript_mocked_call_argument.rs::a_check_of_the_argument_keeps_its_credit",
+  "crates/ripr/tests/typescript_mocked_call_argument.rs::a_stand_in_that_uses_its_argument_keeps_the_credit",
+  "crates/ripr/tests/typescript_mocked_call_argument.rs::an_edit_that_does_more_than_give_an_argument_keeps_the_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier/mocked_call_argument.rs",
+]
