@@ -1,0 +1,24 @@
+{
+  "id": "typescript_written_text_expected",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_written_text_expected",
+  "vector": "replaced_text_only_the_changed_line_writes_is_seen_in_the_expected_value",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

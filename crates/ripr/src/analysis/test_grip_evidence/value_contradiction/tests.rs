@@ -84,6 +84,30 @@ fn wrongval_assertion_of_the_mutants_value_is_contradicted() -> Result<(), Strin
     Ok(())
 }
 
+#[test]
+fn a_quoted_parenthesis_does_not_end_the_call_operand() {
+    assert_eq!(
+        owner_call_arguments("over(')', 10)", "over"),
+        Some(vec!["')'".to_string(), "10".to_string()])
+    );
+    assert_eq!(
+        owner_call_arguments(r##"over(r#"a,b"#, 10)"##, "over"),
+        Some(vec!["r#\"a,b\"#".to_string(), "10".to_string()])
+    );
+}
+
+#[test]
+fn a_quoted_parenthesis_cannot_hide_a_trailing_expression() {
+    for operand in [
+        "over('(', 10) + other(')')",
+        r#"over("(", 10) + other(")")"#,
+        "over(10).abs()",
+        "other::over(10)",
+    ] {
+        assert_eq!(owner_call_arguments(operand, "over"), None, "{operand}");
+    }
+}
+
 /// #15277 review: a turbofish call is the same owner call, so a wrong
 /// literal through it is contradicted, not left not evaluable (which
 /// kept a statically wrong pin at full strength).
@@ -1472,6 +1496,32 @@ fn a_byte_literal_input_or_operand_is_read_as_its_integer() -> Result<(), String
     Ok(())
 }
 
+/// #21280: `'a'` is read as `97u32`. Where the owner spells that number too, the
+/// changed place is not known in the read text, and nothing is compared.
+#[test]
+fn a_changed_char_beside_its_own_number_is_not_compared() -> Result<(), String> {
+    for (number, compared) in [("96u32", true), ("97u32", false)] {
+        let source = format!(
+            "pub fn owner(c: char, n: u32) -> u32 {{\n    if n > {number} {{ 1 }} else if c > 'a' {{ 2 }} else {{ 3 }}\n}}\n"
+        );
+        let facts = RaRustSyntaxAdapter
+            .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+            .map_err(|error| format!("source summarizes: {error}"))?;
+        let function = facts
+            .functions
+            .iter()
+            .find(|function| function.name == "owner")
+            .ok_or("owner function is indexed")?;
+        let change = PointerReturnChange::new(function, Some("'b'"), "'a'", true);
+        assert_eq!(change.is_some(), compared, "{number}");
+        if let Some(change) = change {
+            assert!(change.refuses_call("owner('c', 0)"));
+            assert!(!change.refuses_call("owner('b', 0)"));
+        }
+    }
+    Ok(())
+}
+
 /// #19705: the owner pin's both-versions comparison reads the same literals,
 /// so a separating byte input is told from one at which the versions agree.
 #[test]
@@ -1933,6 +1983,42 @@ fn operand_overflow_is_observed_apart_from_other_refusals() {
     assert!(!overflowed);
 }
 
+/// #18728: only an operand that reads a parameter has the parameter's type.
+/// Literal-only arithmetic computes in `i32`, so a span past a narrow
+/// parameter's width is not that parameter overflowing.
+#[test]
+fn literal_only_comparison_arithmetic_is_not_read_as_parameter_overflow() {
+    let observe = |body: &str, argument: i128| {
+        observe_operand_overflow(|| fold_function_value(body, &[argument]))
+    };
+    let (_, overflowed) = observe(
+        "fn f(a: u8) -> i32 { if a > 5 { if 300 + 1 > 5 { 1 } else { 0 } } else { 1 } }",
+        10,
+    );
+    assert!(!overflowed);
+    // A parameter read only inside a nested comparison types that
+    // comparison, not the enclosing operand.
+    let (_, overflowed) = observe(
+        "fn f(a: u8) -> i32 { if (if a > 1 { 300 } else { 0 }) + 1 > 5 { 1 } else { 0 } }",
+        10,
+    );
+    assert!(!overflowed);
+    // Control: the same span read through the parameter still overflows `u8`.
+    let (value, overflowed) = observe("fn f(a: u8) -> i32 { if a + 291 > 5 { 1 } else { 0 } }", 10);
+    assert_eq!((value, overflowed), (None, true));
+    // Control: a parenthesized operand keeps its parameter read.
+    for body in [
+        "fn f(a: u8) -> i32 { if (a + 291) > 5 { 1 } else { 0 } }",
+        "fn f(a: u8) -> i32 { if (a) + 291 > 5 { 1 } else { 0 } }",
+    ] {
+        let (value, overflowed) = observe(body, 10);
+        assert_eq!((value, overflowed), (None, true), "{body}");
+    }
+    // Control: a parameter on either side of the comparison counts.
+    let (value, overflowed) = observe("fn f(a: u8) -> i32 { if 5 < a * 30 { 1 } else { 0 } }", 10);
+    assert_eq!((value, overflowed), (None, true));
+}
+
 // #17347: a module integer const the owner names is read as its literal, so
 // `(BASE_MS * 2u64.pow(attempt)).min(5_000)` against `BASE_MS * 2u64.pow(attempt)`
 // folds at every asserted input.
@@ -2118,6 +2204,8 @@ fn an_expected_integer_neither_version_returns_is_recognized() -> Result<(), Str
     assert!(read.expected_matches_neither_version("owner(6)", "999"));
     assert!(!read.expected_matches_neither_version("owner(6)", "5_000"));
     assert!(!read.expected_matches_neither_version("owner(6)", "6_400"));
+    assert!(read.expected_matches_neither_version("owner(6)", "3_000_000_000"));
+    assert!(read.expected_matches_neither_version("owner(6)", "3_000_000_000u64"));
     // An expected operand or a call the fold does not read says nothing.
     assert!(!read.expected_matches_neither_version("owner(6)", "CAP"));
     assert!(!read.expected_matches_neither_version("owner(n)", "999"));
@@ -2149,6 +2237,30 @@ fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
     assert!(plain.refuses_call("owner(0)"));
     assert!(!plain.refuses_call("owner(6)"));
     assert!(!plain.refuses_call("owner(n)"));
+    assert!(plain.expected_matches_neither_version("owner(6)", "999"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "5_000"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "6_400"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "CAP"));
+    assert!(!plain.expected_matches_neither_version("owner(n)", "999"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "18_446_744_073_709_556_616u64",));
+    assert!(plain.expected_matches_neither_version("owner(6)", "3_000_000_000"));
+    assert!(plain.expected_matches_neither_version("owner(6)", "3_000_000_000u64"));
+    // A compound operand is read when each literal in it fits, and not when
+    // one may wrap to a value a version returns.
+    assert!(plain.expected_matches_neither_version("owner(6)", "5_001u64.min(7_000u64)"));
+    assert!(!plain.expected_matches_neither_version(
+        "owner(6)",
+        "5_001u64.min(18_446_744_073_709_556_616u64)",
+    ));
+    // Two signs around the least `i128` are not read, and do not overflow.
+    assert!(!plain.expected_matches_neither_version(
+        "owner(6)",
+        "-(-170141183460469231731687303715884105728)",
+    ));
+    assert_eq!(
+        integer_literal_magnitude("--170141183460469231731687303715884105728"),
+        None
+    );
     Ok(())
 }
 

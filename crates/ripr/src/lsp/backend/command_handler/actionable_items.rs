@@ -21,6 +21,9 @@ impl CommandHandler<'_> {
         // early-return fast path; the handler reads no client-supplied
         // fields, so only the params blob size is enforced.
         check_list_actionable_items_params(&params)?;
+        // Read before the snapshot, so a refresh that commits in between can
+        // only make a current answer say it is stale, never the reverse.
+        let stale = self.backend.stale_read_marker();
         // A poisoned lock and an empty slot both fail closed to `no_snapshot`;
         // `and_then` flattens the stored `Option<Arc<AnalysisSnapshot>>`.
         let snapshot = self
@@ -203,10 +206,13 @@ impl CommandHandler<'_> {
                 .as_ref()
                 .and_then(|config| config.base_ref.as_deref()),
             result.total_canonical_items != 0,
+            &snapshot.untracked_routed_paths,
         );
         Ok(Some(serde_json::json!({
             "kind": "actionable_items",
             "status": "ok",
+            // `null` while the snapshot is current (#20781).
+            "stale": stale,
             // `snapshot_id` echoes the refresh-transaction generation
             // identity (`RefreshMetadata::snapshot_id`). This is an interim
             // compatibility state for the first #1603 slice — it is NOT

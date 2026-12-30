@@ -136,6 +136,8 @@ fn docs_scope_shell(name: &str) -> TestResult<String> {
 
 const CAPABILITY_CALLS: &str = "xtask capability-docs --check\nxtask check-capability-producers\n";
 
+const MARKDOWN_CALLS: &str = "test -p ripr --test cli_reference_doc --test troubleshooting_guide --test user_journeys --test documented_commands --test generated_review_workflow\ntest -p repo-policy --test future_clippy\n";
+
 #[test]
 fn markdown_selector_keeps_provisional_contract_paths() -> TestResult {
     let fixture = Fixture::new()?;
@@ -148,10 +150,7 @@ fn markdown_selector_keeps_provisional_contract_paths() -> TestResult {
     let (output, calls) =
         capability_calls_for_cohort(&fixture, &script, &protected, &base, &head, "0")?;
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        calls,
-        "test -p ripr --test cli_reference_doc --test troubleshooting_guide --test user_journeys --test documented_commands --test generated_review_workflow\ntest -p repo-policy --test future_clippy\n"
-    );
+    assert_eq!(calls, MARKDOWN_CALLS);
     let (output, calls) =
         capability_calls_for_cohort(&fixture, &script, &protected, &base, &head, "37")?;
     assert_eq!(output.status.code(), Some(37));
@@ -173,6 +172,81 @@ fn markdown_selector_keeps_provisional_contract_paths() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn workflow_settings_change_requires_a_nonempty_libtest_receipt() -> TestResult {
+    let fixture = Fixture::new()?;
+    let protected = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.write("README.md", "Earlier sort key\n")?;
+    fixture.write("docs/CI.md", "Workflow settings\n")?;
+    let base = fixture.commit()?;
+    fixture.write("docs/how-to/triage-a-finding.md", "Prose tip\n")?;
+    let head = fixture.commit()?;
+    let script = docs_scope_shell("Markdown contract tests (ripr and repo-policy asserted docs)")?;
+    let names = [
+        "cli::commands::tests::generated_workflow_env_comments_match_the_gate_contract",
+        "cli::commands::tests::ci_doc_describes_only_what_the_generated_workflow_has",
+    ];
+    // Only the libtest build is narrowed (#20606). The witness prefixes every
+    // call that sees the setting, so a leak changes the other two lines.
+    let expected = format!(
+        "{MARKDOWN_CALLS}RIPR_LIB_TEST_AREAS=cli test --locked -p ripr --lib -- {} --exact --format=pretty --color=never\n",
+        names.join(" ")
+    );
+    let line = |name: &str| format!("test {name} ... ok");
+    // Either contract alone, or a zero-case run, is refused by name.
+    for (receipt, missing) in [
+        (String::new(), names[0]),
+        (line(names[0]), names[1]),
+        (line(names[1]), names[0]),
+        (
+            format!("{}\ntest {} ... FAILED", line(names[0]), names[1]),
+            names[1],
+        ),
+    ] {
+        let (refused, calls) = capability_calls_with_receipt(
+            &fixture, &script, &protected, &base, &head, "0", &receipt,
+        )?;
+        assert_eq!(refused.status.code(), Some(1), "{receipt:?}: {refused:?}");
+        assert_eq!(calls, expected);
+        assert!(
+            String::from_utf8(refused.stdout)?.contains(&format!(
+                "missing exact CI settings contract result: {missing}"
+            )),
+            "{receipt:?}"
+        );
+    }
+
+    let receipt = names.map(line).join("\n");
+    let (passed, calls) =
+        capability_calls_with_receipt(&fixture, &script, &protected, &base, &head, "0", &receipt)?;
+    assert!(passed.status.success(), "{passed:?}");
+    assert_eq!(calls, expected);
+    let (failed, calls) = capability_calls_with_receipt(
+        &fixture, &script, &protected, &base, &head, "lib:37", &receipt,
+    )?;
+    assert_eq!(
+        failed.status.code(),
+        Some(37),
+        "passing lines cannot override cargo failure"
+    );
+    assert_eq!(calls, expected);
+
+    // No other step, job or `GITHUB_ENV` write may narrow a later build.
+    let settings = WORKFLOW
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with('#') && line.contains("RIPR_LIB_TEST_AREAS"))
+        .collect::<Vec<_>>();
+    assert_eq!(settings.len(), 1, "{settings:?}");
+    assert!(settings[0].starts_with("RIPR_LIB_TEST_AREAS=cli cargo test --locked -p ripr --lib "));
+
+    // Once the prefix is landed, the same prose tip has no new settings obligation.
+    let (prose, calls) = capability_calls(&fixture, &script, &base, &head, "0")?;
+    assert!(prose.status.success(), "{prose:?}");
+    assert!(calls.is_empty());
+    Ok(())
+}
+
 fn capability_calls(
     fixture: &Fixture,
     script: &str,
@@ -191,12 +265,25 @@ fn capability_calls_for_cohort(
     head: &str,
     cargo_exit: &str,
 ) -> TestResult<(Output, String)> {
+    capability_calls_with_receipt(fixture, script, protected_main, base, head, cargo_exit, "")
+}
+
+fn capability_calls_with_receipt(
+    fixture: &Fixture,
+    script: &str,
+    protected_main: &str,
+    base: &str,
+    head: &str,
+    cargo_exit: &str,
+    receipt: &str,
+) -> TestResult<(Output, String)> {
     let calls = fixture.root.join(".git/capability-calls");
     fs::write(&calls, "")?;
     let temporary = fixture.root.join(".git/selector-temp");
     fs::create_dir_all(&temporary)?;
     // Execute the actual scope authority against this Git graph. Only its
-    // Cargo transport and the two product commands are witnesses below.
+    // Cargo transport and the product commands are witnesses below. A
+    // `lib:<code>` exit fails only the libtest command.
     let inventory = fixture.root.join(".git/docs-qualification-scope.nul");
     let scope =
         repo_policy::qualification_scope::capture(&fixture.root, protected_main, base, head)
@@ -223,7 +310,7 @@ fn capability_calls_for_cohort(
     };
     fs::write(fixture.root.join(".git/scope-paths"), bytes)?;
     let script = format!(
-        "cargo() {{ if [ \"$*\" = 'policy qualification-scope paths' ]; then cat .git/scope-paths; return \"$SCOPE_EXIT\"; fi; printf '%s\\n' \"$*\" >> .git/capability-calls; return \"$CARGO_EXIT\"; }}\n{script}"
+        "cargo() {{ if [ \"$*\" = 'policy qualification-scope paths' ]; then cat .git/scope-paths; return \"$SCOPE_EXIT\"; fi; printf '%s\\n' \"${{RIPR_LIB_TEST_AREAS+RIPR_LIB_TEST_AREAS=$RIPR_LIB_TEST_AREAS }}$*\" >> .git/capability-calls; if [ -n \"$TEST_RECEIPT\" ]; then printf '%s\\n' \"$TEST_RECEIPT\"; fi; case \"$CARGO_EXIT\" in lib:*) case \"$*\" in *' --lib '*) return \"${{CARGO_EXIT#lib:}}\" ;; esac; return 0 ;; esac; return \"$CARGO_EXIT\"; }}\n{script}"
     );
     let output = fixture.run(
         &script,
@@ -231,6 +318,7 @@ fn capability_calls_for_cohort(
             ("BASE_SHA", base),
             ("HEAD_SHA", head),
             ("CARGO_EXIT", cargo_exit),
+            ("TEST_RECEIPT", receipt),
             ("SCOPE_EXIT", scope_exit),
             ("TMPDIR", ".git/selector-temp"),
         ],
@@ -967,6 +1055,8 @@ fn missing_disjoint_ambiguous_merge_bases_and_partial_diff_fail_closed() -> Test
     Ok(())
 }
 
+// The result step is Linux runner shell; macOS bash 3.2 rejects `${LABEL_NAME,,}`.
+#[cfg(target_os = "linux")]
 fn routed_result(
     fixture: &Fixture,
     event: &str,
@@ -986,6 +1076,7 @@ fn routed_result(
     )
 }
 
+#[cfg(target_os = "linux")]
 fn routed_result_admitted(
     fixture: &Fixture,
     event: &str,
@@ -1013,6 +1104,7 @@ fn routed_result_admitted(
     )
 }
 
+#[cfg(target_os = "linux")]
 fn routed_result_with_vscode(
     fixture: &Fixture,
     event: &str,
@@ -1127,6 +1219,8 @@ fn actual_result_block_treats_other_labels_as_a_nonrequest_that_never_qualifies(
     Ok(())
 }
 
+// The result step is Linux runner shell; macOS bash 3.2 rejects `${LABEL_NAME,,}`.
+#[cfg(target_os = "linux")]
 #[test]
 fn actual_result_block_fails_pr_and_merge_group_without_successful_extension_verdict() -> TestResult
 {
@@ -1159,6 +1253,8 @@ fn actual_result_block_fails_pr_and_merge_group_without_successful_extension_ver
     Ok(())
 }
 
+// The result step is Linux runner shell; macOS bash 3.2 rejects `${LABEL_NAME,,}`.
+#[cfg(target_os = "linux")]
 #[test]
 fn actual_result_block_requires_successful_detection_and_selected_proof() -> TestResult {
     let fixture = Fixture::new()?;
@@ -1405,6 +1501,7 @@ fn extension_history_select(
     )
 }
 
+#[cfg(target_os = "linux")]
 fn extension_history_has_only_commits_and_trees(
     fixture: &Fixture,
     history: &str,
@@ -1423,6 +1520,8 @@ fn extension_history_has_only_commits_and_trees(
         .all(|kind| matches!(kind, "commit" | "tree")))
 }
 
+// The fetch step is Linux runner shell and needs GNU `timeout`, which macOS lacks.
+#[cfg(target_os = "linux")]
 #[test]
 fn extension_blobless_history_preserves_selection_and_fresh_prefix_settlement() -> TestResult {
     let fixture = Fixture::new()?;
@@ -1823,10 +1922,19 @@ fn extension_jobs_and_verdict_admit_queue_requests_without_a_merge_ready_label()
             ("push", "", "success", "admitted", false),
             ("workflow_dispatch", "", "success", "admitted", false),
         ] {
-            for phase in ["qualification", "admission", ""] {
+            for (phase, repository) in
+                ["qualification", "admission", ""]
+                    .into_iter()
+                    .flat_map(|phase| {
+                        ["EffortlessMetrics/ripr-swarm", "EffortlessMetrics/ripr"]
+                            .map(move |repository| (phase, repository))
+                    })
+            {
                 // These production predicates use only string equality, conjunction,
                 // disjunction and parentheses, whose decisions match Bash [[ ... ]].
+                // The repository guard admits ripr-swarm only (policy/repository-guard.toml).
                 let expression = condition
+                    .replace("github.repository", &format!("'{repository}'"))
                     .replace("needs.admission.result", &format!("'{result}'"))
                     .replace("needs.admission.outputs.status", &format!("'{status}'"))
                     .replace("needs.admission.outputs.proof_phase", &format!("'{phase}'"))
@@ -1841,8 +1949,12 @@ fn extension_jobs_and_verdict_admit_queue_requests_without_a_merge_ready_label()
                 assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
                 assert_eq!(
                     output.status.success(),
-                    expected && phase == "qualification",
-                    "{condition}: {event}/{label}/{result}/{status}/{phase}"
+                    expected
+                        && phase == "qualification"
+                        // A step condition inside a guarded job carries no guard of its own.
+                        && (repository == "EffortlessMetrics/ripr-swarm"
+                            || !condition.contains("github.repository")),
+                    "{condition}: {event}/{label}/{result}/{status}/{phase}/{repository}"
                 );
             }
         }
@@ -2084,5 +2196,23 @@ fn extension_surface_selection_sees_deletions_renames_odd_names_and_ambiguous_ba
     assert!(output.status.success());
     let outputs = fs::read_to_string(fixture.root.join(".git/actions-output"))?;
     assert!(outputs.contains("selected=true"), "{outputs}");
+    Ok(())
+}
+
+/// A docs-only queue entry compiles the whole `ripr` crate on a 16 GB runner,
+/// so the job's swap goes in before its first build and nothing can skip it.
+#[test]
+fn docs_gate_adds_swap_before_its_first_build() -> TestResult {
+    let gate = job("docs-gate")?;
+    let marker = "      - name: Add swap headroom for the ripr test builds\n        run: |\n";
+    assert_eq!(gate.matches(marker).count(), 1);
+    let (before, _) = gate.split_once(marker).ok_or("swap step")?;
+    for build in ["cargo policy", "cargo test", "cargo xtask"] {
+        assert!(
+            !before.contains(&format!("run: {build}"))
+                && !before.contains(&format!("          {build}")),
+            "`{build}` runs before the swap step"
+        );
+    }
     Ok(())
 }

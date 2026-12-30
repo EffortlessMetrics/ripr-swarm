@@ -38,12 +38,16 @@ shows through its diagnostics and commands, are in the
 
 ### Changed
 
+- The status now says which file and line to look at first, the same finding `ripr check` starts with. The note on a file with hidden findings sits on that line, and with `ripr.diagnosticProfile` set to `full` findings about removed code no longer appear above current ones in the Problems list.
 - Command titles all start with a lowercase `ripr:` prefix, and the two
   result-record copy commands have distinct names ([#2052](https://github.com/EffortlessMetrics/ripr-swarm/issues/2052), [#2471](https://github.com/EffortlessMetrics/ripr-swarm/issues/2471)).
 - The status bar is colored by state: red for errors, yellow for warnings
   ([#2053](https://github.com/EffortlessMetrics/ripr-swarm/issues/2053)). A limited or deferred run says so instead of showing a
   completed run, and a limited run names the component that degraded, whether
   its findings can be trusted and how to recover ([#4338](https://github.com/EffortlessMetrics/ripr-swarm/issues/4338), [#5046](https://github.com/EffortlessMetrics/ripr-swarm/issues/5046)).
+- The status bar shows `ripr: findings hidden` when a finished run has findings
+  that the actionable diagnostic profile does not show. The status gives their
+  number and points to `ripr.diagnosticProfile` ([#17214](https://github.com/EffortlessMetrics/ripr-swarm/pull/17214)).
 - ripr warnings offer a Show Output action, and an error popup shows the
   server's real failure instead of a generic message ([#2062](https://github.com/EffortlessMetrics/ripr-swarm/issues/2062), [#2167](https://github.com/EffortlessMetrics/ripr-swarm/issues/2167)).
 - The managed server download shows progress and says which release it
@@ -70,6 +74,11 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- `ripr: Show Status` and `ripr: Diagnose Setup` list the enabled languages
+  the server reported. With a current server they always said "Enabled
+  languages: not reported yet", even after an analysis had finished
+  ([#20306](https://github.com/EffortlessMetrics/ripr-swarm/issues/20306)).
+
 - Start or Continue Repair and Copy Repair Packet at Cursor say why the line
   has no repair instead of only "no repair gap". If a finding is there, they
   point at its hover and Quick Fix. If the actionable profile hides the line's
@@ -77,7 +86,19 @@ shows through its diagnostics and commands, are in the
   changes, they ask for a save
   ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
 
-- After a save, the `ripr: spots deferred` tooltip and Show Status say how
+- `ripr: Show Status` no longer says "save a Rust file to trigger analysis"
+  while the first analysis is already running. It says the analysis is
+  running, and when nothing is running it names opening or saving a Rust or
+  enabled preview-language file, or `ripr: Refresh Full Analysis`
+  ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).
+
+- The status bar no longer stays on `ripr: unsaved changes` after an edit is
+  undone or reverted. It reads `ripr: nothing to check` when the branch changes
+  no file ripr reads, and a full refresh that hides findings under the
+  actionable profile no longer turns it yellow
+  ([#21392](https://github.com/EffortlessMetrics/ripr-swarm/issues/21392)).
+
+- After a save, the `ripr: changes checked` tooltip and Show Status say how
   many findings the actionable profile hides, and name the
   `ripr.diagnosticProfile` setting. Before this, the count appeared only after
   Refresh Full Analysis
@@ -91,7 +112,7 @@ shows through its diagnostics and commands, are in the
 
 - After a save, the status bar no longer turns yellow `ripr: limited`. Saves
   always defer the spot inventory to stay fast, so that warning was the normal
-  state. The status now reads `ripr: spots deferred` in the default colour,
+  state. The status now reads `ripr: changes checked` in the default colour,
   and its tooltip still says spot and gap evidence waits for
   `ripr: Refresh Full Analysis`
   ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
@@ -101,6 +122,8 @@ shows through its diagnostics and commands, are in the
   Install Command and the `cargo install ripr` route. Installing ripr on PATH
   is what fixes it, and the message offered only settings, diagnostics and
   retry ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+- After a failed first analysis the status no longer says that earlier evidence is retained, because there is none. The next step now fits the repository: for example commit once, or set `ripr.baseRef` to `HEAD` when there is no `main` (#21109).
+- `ripr: Refresh Full Analysis` names `ripr: Restart Server` when the server has stopped after repeated crashes (#21109).
 - `ripr: Start Current Repair` says why it opened a related test when the spot
   has no repair to start, and names that test
   ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).
@@ -251,6 +274,9 @@ shows through its diagnostics and commands, are in the
   `ripr: Show Main Analysis Limit`. Before, it said findings may be missing
   and asked for a retry, which gives the same result
   ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+- Copy Context names a line as `src/lib.rs:2` on Windows too, the way ripr
+  prints it, instead of `src\lib.rs:2`
+  ([#20791](https://github.com/EffortlessMetrics/ripr-swarm/issues/20791)).
 
 ### Security
 

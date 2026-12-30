@@ -1,0 +1,14 @@
+# Registers the reading of a function replaced on its module, and of a field a stand-in stores (#22236), under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/replacing_setup/tests.rs::a_function_replaced_on_its_module_withholds",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/replacing_setup/tests.rs::a_write_on_another_object_leaves_the_function_alone",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/replacing_setup/tests.rs::a_field_stored_by_a_stand_in_withholds",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/replacing_setup.rs",
+]
+fixtures = [
+  "fixtures/python_setup_replaced_function_no_exposed_credit",
+]

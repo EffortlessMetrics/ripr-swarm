@@ -421,11 +421,13 @@ fn evidence_lines_emits_typescript_test_runner_when_framework_detected() {
         package_root: Some(PathBuf::from(".")),
         workspace_root: Some(PathBuf::from(".")),
         framework_hint: Some(TsFramework::Ava),
+        node_test_from_typings_only: false,
         runner_hint: None,
         test_script_rejects_file_arg: false,
         own_manifest_framework: Some(TsFramework::Ava),
         own_config_framework: None,
         own_test_script_runs_file: false,
+        script_framework_config: None,
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     };
@@ -443,11 +445,13 @@ fn evidence_lines_no_typescript_test_runner_when_no_framework() {
         package_root: None,
         workspace_root: None,
         framework_hint: None,
+        node_test_from_typings_only: false,
         runner_hint: None,
         test_script_rejects_file_arg: false,
         own_manifest_framework: None,
         own_config_framework: None,
         own_test_script_runs_file: false,
+        script_framework_config: None,
         confidence: TsPackageConfidence::None,
         limitations: vec![TsPackageLimitation::PackageRootNotFound],
     };
@@ -841,11 +845,13 @@ fn make_discovery(
         package_root: package_root.map(PathBuf::from),
         workspace_root: package_root.map(PathBuf::from),
         framework_hint,
+        node_test_from_typings_only: false,
         runner_hint,
         test_script_rejects_file_arg: false,
         own_manifest_framework: None,
         own_config_framework: None,
         own_test_script_runs_file: false,
+        script_framework_config: None,
         confidence: TsPackageConfidence::High,
         limitations: Vec::new(),
     }
@@ -1098,6 +1104,8 @@ fn verify_command_normalizes_backslash_separators() {
     );
 }
 
+// The POSIX form; a Windows host is covered by the `_on` tests below.
+#[cfg(not(windows))]
 #[test]
 fn verify_command_hostile_filename_is_shell_quoted() {
     // Security: a file name containing shell metacharacters is legal on
@@ -1108,11 +1116,13 @@ fn verify_command_hostile_filename_is_shell_quoted() {
         verify_command_for_discovery(&discovery, Path::new("tests/x$(evil-cmd|sh).test.ts"));
     assert_eq!(
         result,
-        Some("npx --no-install jest --coverage=false 'tests/x$(evil-cmd|sh).test.ts'".to_string()),
+        Some("npx --no-install jest --coverage=false --runTestsByPath 'tests/x$(evil-cmd|sh).test.ts'".to_string()),
         "metacharacters must be neutralized by single-quoting"
     );
 }
 
+// The POSIX form; a Windows host is covered by the `_on` tests below.
+#[cfg(not(windows))]
 #[test]
 fn verify_command_filename_with_space_is_shell_quoted() {
     let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
@@ -1123,6 +1133,8 @@ fn verify_command_filename_with_space_is_shell_quoted() {
     );
 }
 
+// The POSIX form; a Windows host is covered by the `_on` tests below.
+#[cfg(not(windows))]
 #[test]
 fn verify_command_filename_with_single_quote_is_escaped() {
     let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
@@ -1132,6 +1144,160 @@ fn verify_command_filename_with_single_quote_is_escaped() {
         Some("npx --no-install jest --coverage=false 'tests/o'\\''brien.test.ts'".to_string()),
         "embedded single quote must be escaped POSIX-style"
     );
+}
+
+#[test]
+fn verify_command_quotes_the_test_path_for_the_host_shell() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    for file in [
+        "src/routes/+page.test.ts",
+        "app/(auth)/login.test.ts",
+        "packages/@scope/x.test.ts",
+        "src/my tests/a.test.ts",
+        "tests/a&b.test.ts",
+    ] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), true),
+            Some(format!("npx --no-install vitest run \"{file}\"")),
+            "cmd.exe passes single quotes through: {file}"
+        );
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), false),
+            Some(format!("npx --no-install vitest run '{file}'"))
+        );
+    }
+}
+
+#[test]
+fn jest_verify_command_names_a_pattern_like_path_literally() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
+    for file in [
+        "pages/[id]/x.test.ts",
+        "app/(auth)/login.test.ts",
+        "src/routes/+page.test.ts",
+    ] {
+        for (windows, quote) in [(true, '"'), (false, '\'')] {
+            assert_eq!(
+                verify_command_for_discovery_on(&discovery, Path::new(file), windows),
+                Some(format!(
+                    "npx --no-install jest --coverage=false --runTestsByPath {quote}{file}{quote}"
+                ))
+            );
+        }
+    }
+}
+
+#[test]
+fn jest_verify_command_keeps_the_plain_form_for_an_ordinary_path() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
+    for (file, argument) in [
+        ("tests/math.test.ts", "tests/math.test.ts"),
+        ("tests/my file.test.ts", "'tests/my file.test.ts'"),
+        ("packages/@scope/x.test.ts", "'packages/@scope/x.test.ts'"),
+    ] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), false),
+            Some(format!("npx --no-install jest --coverage=false {argument}"))
+        );
+    }
+}
+
+#[test]
+fn verify_command_keeps_an_apostrophe_literal_in_the_windows_form() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    let file = Path::new("tests/o'brien.test.ts");
+    assert_eq!(
+        verify_command_for_discovery_on(&discovery, file, true),
+        Some("npx --no-install vitest run \"tests/o'brien.test.ts\"".to_string())
+    );
+    assert_eq!(
+        verify_command_for_discovery_on(&discovery, file, false),
+        Some("npx --no-install vitest run 'tests/o'\\''brien.test.ts'".to_string())
+    );
+}
+
+#[test]
+fn verify_command_is_withheld_on_windows_for_a_path_double_quotes_would_expand() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    for file in [
+        "tests/x$(evil-cmd).test.ts",
+        "tests/a`b.test.ts",
+        "tests/%PATH%.test.ts",
+        "tests/a\u{201d};calc;\u{201c}.test.ts",
+        "tests/a\u{201e}b.test.ts",
+    ] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), true),
+            None,
+            "{file}"
+        );
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), false),
+            Some(format!("npx --no-install vitest run '{file}'"))
+        );
+    }
+}
+
+#[test]
+fn verify_command_carries_only_a_package_local_script_config() {
+    let command = |framework, config: &str, windows| {
+        let mut discovery = make_discovery(Some("."), Some(framework), None);
+        discovery.script_framework_config = Some((TsFramework::Jest, config.to_string()));
+        verify_command_for_discovery_on(&discovery, Path::new("tests/a.test.ts"), windows)
+    };
+    for (windows, quoted) in [
+        (false, "'conf/unit jest.js'"),
+        (true, "\"conf/unit jest.js\""),
+    ] {
+        assert_eq!(
+            command(TsFramework::Jest, "conf/unit jest.js", windows),
+            Some(format!(
+                "npx --no-install jest --config {quoted} --coverage=false tests/a.test.ts"
+            ))
+        );
+        // The command without the flag would load another config, so a config
+        // it cannot carry leaves no command at all.
+        for config in [
+            "../../jest.config.js",
+            "conf/../../jest.config.js",
+            "..",
+            "/etc/jest.config.js",
+            "~/jest.config.js",
+            "$CONFIG_DIR/jest.js",
+            "a`b.js",
+            "%CONF%.js",
+            "a;b.js",
+            "a\\b.js",
+        ] {
+            assert_eq!(
+                command(TsFramework::Jest, config, windows),
+                None,
+                "{config}"
+            );
+        }
+    }
+    let mut vitest = make_discovery(Some("."), Some(TsFramework::Vitest), Some(TsRunner::Yarn));
+    vitest.script_framework_config = Some((TsFramework::Vitest, "conf/vite.ts".to_string()));
+    assert_eq!(
+        verify_command_for_discovery_on(&vitest, Path::new("tests/a.test.ts"), false),
+        Some("yarn vitest run --config conf/vite.ts tests/a.test.ts".to_string())
+    );
+    // Another framework's command does not read the Jest config.
+    assert_eq!(
+        command(TsFramework::Vitest, "../jest.config.js", false),
+        Some("npx --no-install vitest run tests/a.test.ts".to_string())
+    );
+}
+
+#[test]
+fn verify_command_plain_filename_stays_unquoted_on_both_hosts() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    for windows in [false, true] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new("tests/math.test.ts"), windows),
+            Some("npx --no-install vitest run tests/math.test.ts".to_string())
+        );
+    }
 }
 
 #[test]
@@ -1559,6 +1725,105 @@ fn a_missing_test_script_cannot_take_a_file() {
     assert!(!manifest_test_script_cannot_forward_file("not json"));
 }
 
+// ── Unrecognised runner (#16962) ───────────────────────────────────────────
+
+#[test]
+fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
+    let cases: [(&str, Option<&str>); 27] = [
+        (r#"{"devDependencies":{"qunit":"^2"}}"#, Some("qunit")),
+        // The `playwright` script word does not hide component testing.
+        (
+            r#"{"scripts":{"test":"playwright test -c playwright-ct.config.ts"},"devDependencies":{"@playwright/experimental-ct-react":"1"}}"#,
+            Some("@playwright/experimental-ct-react"),
+        ),
+        (
+            r#"{"scripts":{"test":"playwright test"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
+        (r#"{"scripts":{"test":"c8 zora tests"}}"#, Some("zora")),
+        (
+            r#"{"devDependencies":{"@playwright/experimental-ct-react":"1"}}"#,
+            Some("@playwright/experimental-ct-react"),
+        ),
+        (
+            r#"{"scripts":{"test":"node_modules/.bin/qunit t/*.js"}}"#,
+            Some("qunit"),
+        ),
+        // Runners ripr already models never downgrade.
+        (r#"{"devDependencies":{"uvu":"^0.5.0","qunit":"1"}}"#, None),
+        (
+            r#"{"scripts":{"test":"c8 uvu tests"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
+        (r#"{"devDependencies":{"tape":"5","zora":"1"}}"#, None),
+        (
+            r#"{"devDependencies":{"@playwright/test":"1","qunit":"1"}}"#,
+            None,
+        ),
+        (r#"{"devDependencies":{"cypress":"13","qunit":"1"}}"#, None),
+        (r#"{"devDependencies":{"jasmine":"5","qunit":"1"}}"#, None),
+        (r#"{"devDependencies":{"tap":"18","qunit":"1"}}"#, None),
+        (
+            r#"{"devDependencies":{"@tapjs/core":"1","qunit":"1"}}"#,
+            None,
+        ),
+        (r#"{"devDependencies":{"ubqtest":"2","qunit":"1"}}"#, None),
+        (
+            r#"{"scripts":{"test":"ubq"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
+        // Its tests assert through a plugin's context object (#21703).
+        (
+            r#"{"devDependencies":{"@japa/runner":"5"}}"#,
+            Some("@japa/runner"),
+        ),
+        // A recognised runner beside it may own the reaching tests.
+        (r#"{"devDependencies":{"qunit":"1","jest":"29"}}"#, None),
+        (
+            r#"{"scripts":{"test":"node --test"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
+        // `@types/node` is typings, not a runner, and must not hide a
+        // recognised runner named only by the test script (or add one).
+        (
+            r#"{"devDependencies":{"qunit":"1","@types/node":"20"}}"#,
+            Some("qunit"),
+        ),
+        (
+            r#"{"scripts":{"test":"vitest run"},"devDependencies":{"@types/node":"20","qunit":"1"}}"#,
+            None,
+        ),
+        (
+            r#"{"devDependencies":{"@vitest/coverage-v8":"1","qunit":"1"}}"#,
+            None,
+        ),
+        (
+            r#"{"devDependencies":{"@jest/globals":"29","zora":"1"}}"#,
+            None,
+        ),
+        // Plain Vite builds the app; it is not runner evidence (#16962
+        // review), while a Vitest dependency beside it still is.
+        (
+            r#"{"scripts":{"test":"qunit"},"devDependencies":{"qunit":"2","vite":"5"}}"#,
+            Some("qunit"),
+        ),
+        (
+            r#"{"devDependencies":{"qunit":"2","vite":"5","vitest":"1"}}"#,
+            None,
+        ),
+        // Free text is not evidence.
+        (r#"{"description":"qunit tests"}"#, None),
+        ("not json", None),
+    ];
+    for (manifest, expected) in cases {
+        assert_eq!(
+            unrecognized_runner_in_manifest(manifest).as_deref(),
+            expected,
+            "{manifest}"
+        );
+    }
+}
+
 // ── Verify-route ownership (#17529) ────────────────────────────────────────
 
 /// A discovery whose route-relevant facts are stated directly, so a removal
@@ -1573,11 +1838,13 @@ fn route_discovery(
         package_root: package_root.map(PathBuf::from),
         workspace_root: package_root.map(PathBuf::from),
         framework_hint: own_manifest_framework,
+        node_test_from_typings_only: false,
         runner_hint: Some(TsRunner::Npm),
         test_script_rejects_file_arg: !own_test_script_runs_file,
         own_manifest_framework,
         own_config_framework,
         own_test_script_runs_file,
+        script_framework_config: None,
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     }
@@ -1821,6 +2088,53 @@ fn own_testing_facts_come_from_the_packages_own_evidence() {
 }
 
 #[test]
+fn node_typings_name_the_runner_only_of_a_file_that_names_node_test() {
+    let root = unique_test_dir("node-typings");
+    let _ = fs::create_dir_all(root.join("pkg"));
+    let file = root.join("pkg/src/x.test.ts");
+    let typings = r#""devDependencies":{"@types/node":"^22.0.0"}"#;
+    for (scripts, held_by_typings_only) in [
+        ("", true),
+        (r#","scripts":{"test":"tsc --noEmit"}"#, true),
+        (r#","scripts":{"test":"node --test"}"#, false),
+        (
+            r#","scripts":{"test":"node --import tsx --test test/*.ts"}"#,
+            false,
+        ),
+        (r#","scripts":{"test":"tsx --test"}"#, false),
+        (r#","scripts":{"test":"tsc && node run.mjs"}"#, false),
+    ] {
+        let _ = fs::write(
+            root.join("pkg/package.json"),
+            format!(r#"{{"name":"pkg",{typings}{scripts}}}"#),
+        );
+        let discovery = resolve_package_discovery(&file, &root);
+        assert_eq!(discovery.framework_hint, Some(TsFramework::NodeTest));
+        assert_eq!(
+            discovery.clone().for_test_file(true),
+            discovery,
+            "a file that names node:test keeps the hint: {scripts}"
+        );
+        let other = discovery.clone().for_test_file(false);
+        if held_by_typings_only {
+            assert_eq!(other.framework_hint, None, "{scripts}");
+            assert_eq!(other.confidence, TsPackageConfidence::Low, "{scripts}");
+            assert_eq!(
+                other.limitations,
+                vec![
+                    TsPackageLimitation::FrameworkHintMissing,
+                    TsPackageLimitation::RunnerHintMissing
+                ],
+                "{scripts}"
+            );
+        } else {
+            assert_eq!(other, discovery, "{scripts}");
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_package_without_a_test_script_names_no_runnable_script() {
     let root = unique_test_dir("own-script");
     let _ = fs::create_dir_all(root.join("pkg"));
@@ -1893,5 +2207,157 @@ fn monorepo_workspace_root_reads_nested_manifests_against_repo_root_overlay() ->
         "must not treat the leaf package as the monorepo root from a mis-stripped overlay lookup"
     );
     let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+// ── #17529: which direct Vitest tests the workspace root command checks ─────
+
+/// The lines of `body` (from line 1) that the root command may name.
+fn direct_lines(body: &str) -> Vec<usize> {
+    let source = format!(
+        "import {{ test, it, describe, beforeEach, expect }} from 'vitest'; import {{ pad }} from '../src/size.js';\n{body}\n"
+    );
+    let file = Path::new("packages/a/test/size.test.js");
+    let tests = super::super::tests_extract::extract_tests(file, &source);
+    workspace_vitest::direct_vitest_lines(&source, &tests)
+        .into_iter()
+        .map(|line| line - 1)
+        .collect()
+}
+
+const NAMED: &str = "test('pads', () => { expect(pad(30)).toBe(true); });";
+
+#[test]
+fn a_focused_sibling_withholds_every_direct_vitest_test() {
+    for sibling in [
+        "test('other', { only: true }, () => {});",
+        "it('other', { 'only': true }, () => {});",
+        "test('other', { only: focus }, () => {});",
+        "test('other', () => {}, { only: true });",
+        "describe('s', { only: true }, () => { test('o', () => {}); });",
+        "test.each([1])('other %i', { only: true }, () => {});",
+        "test('other', { ...shared }, () => {});",
+        "test('other', shared, () => {});",
+        "test('other', () => {}, shared);",
+        "test['only']('other', () => {});",
+        "const { only } = test; only('other', () => {});",
+        "test.only('other', () => {});",
+    ] {
+        assert!(
+            direct_lines(&format!("{NAMED}\n{sibling}")).is_empty(),
+            "{sibling}"
+        );
+    }
+    for sibling in [
+        "",
+        "// test('other', { only: true }, () => {});",
+        "test('only: true', () => {});",
+        "test('other', { only: false }, () => {});",
+        "test('other', { timeout: 5 }, () => {});",
+        "test('other', () => {}, 5 * 1000);",
+        "test('other', named);",
+        "test.skip('later', () => {});",
+        "test('later', { skip: true }, () => {});",
+    ] {
+        assert!(
+            direct_lines(&format!("{NAMED}\n{sibling}")).contains(&1),
+            "{sibling}"
+        );
+    }
+}
+
+#[test]
+fn a_test_that_may_skip_itself_is_not_a_direct_vitest_test() {
+    let check = "expect(pad(30)).toBe(true); });";
+    for registration in [
+        "test('pads', (ctx) => { ctx.skip();",
+        "test('pads', (ctx) => { leave(ctx);",
+        "test('pads', ({ skip }) => { skip();",
+        "test('pads', ({ skip: leave }) => { leave();",
+        "test('pads', ({ ...ctx }) => { ctx.skip();",
+        "test('pads', (...args) => { args[0].skip();",
+        "test('pads', function (ctx) { ctx.skip();",
+        "test('pads', { skip: true }, () => {",
+        "test('pads', { skip: later }, () => {",
+        "test('pads', { fails: true }, () => {",
+        "beforeEach((ctx) => ctx.skip()); test('other', () => {});\ntest('pads', () => {",
+        "beforeEach(({ skip }) => skip());\ntest('pads', () => {",
+        "beforeEach(prepare);\ntest('pads', () => {",
+    ] {
+        assert!(
+            direct_lines(&format!("{registration} {check}")).is_empty(),
+            "{registration}"
+        );
+    }
+    for (registration, line) in [
+        ("test('pads', () => {", 1),
+        ("  test('pads', async ({ expect }) => {", 1),
+        ("test('pads', function () {", 1),
+        ("test('pads', { timeout: 5, retry: 1 }, () => {", 1),
+        ("test('pads', { skip: false }, () => {", 1),
+        ("beforeEach(() => { reset(); });\ntest('pads', () => {", 2),
+        (
+            "test('later', ({ skip }) => { skip(); });\ntest('pads', () => {",
+            2,
+        ),
+    ] {
+        assert_eq!(
+            direct_lines(&format!("{registration} {check}")),
+            [line],
+            "{registration}"
+        );
+    }
+}
+
+/// A stock npm workspace root with one member `packages/a`, and whether its
+/// root command may name `test`.
+fn root_command_names(label: &str, test: &str, extra: Option<&str>) -> std::io::Result<bool> {
+    let root = unique_test_dir(label);
+    fs::create_dir_all(root.join("packages/a/test"))?;
+    fs::create_dir_all(root.join(".git"))?;
+    fs::write(root.join("package-lock.json"), "{}")?;
+    fs::write(
+        root.join("package.json"),
+        r#"{"private":true,"workspaces":["packages/*"],"devDependencies":{"vitest":"3.2.7"},"scripts":{"test":"vitest run"}}"#,
+    )?;
+    fs::write(root.join("packages/a/package.json"), r#"{"name":"a"}"#)?;
+    if let Some(extra) = extra {
+        fs::write(root.join(extra), "export default [];")?;
+    }
+    let file = Path::new(test);
+    let local = resolve_package_discovery(file, &root);
+    let routed = WorkspaceVitest::discover(&root)
+        .is_some_and(|workspace| workspace.route(&local, file, &root, || true).is_some());
+    fs::remove_dir_all(&root)?;
+    Ok(routed)
+}
+
+#[test]
+fn a_test_named_like_a_tool_config_gets_no_root_command() -> std::io::Result<()> {
+    for name in ["vite", "vitest", "jest", "eslint", "build"] {
+        let test = format!("packages/a/test/{name}.config.test.js");
+        assert!(!root_command_names("ws-tool", &test, None)?, "{test}");
+    }
+    for name in ["app.config", "vite", "config", "my-vite.config"] {
+        let test = format!("packages/a/test/{name}.test.js");
+        assert!(root_command_names("ws-app", &test, None)?, "{test}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_vitest_projects_file_gets_no_root_command() -> std::io::Result<()> {
+    let test = "packages/a/test/size.test.js";
+    for config in [
+        "vitest.projects.ts",
+        "vitest.projects.json",
+        "vitest.workspace.ts",
+    ] {
+        assert!(
+            !root_command_names("ws-projects", test, Some(config))?,
+            "{config}"
+        );
+    }
+    assert!(root_command_names("ws-other", test, Some("projects.ts"))?);
     Ok(())
 }

@@ -1,7 +1,8 @@
 //! Select context packets and reject stale findings or seam evidence.
 
 use super::super::{
-    AnalysisAttemptState, AnalysisSnapshot, LSPAny, MessageType, REFRESH_COMMAND, context_arguments,
+    AnalysisAttemptState, AnalysisSnapshot, LSPAny, MessageType, REFRESH_COMMAND,
+    context_arguments, mark_packet_stale,
 };
 use super::{CommandHandler, collect_gap_record_context_packet, evidence_context_packet};
 
@@ -11,6 +12,7 @@ impl CommandHandler<'_> {
         arguments: &[LSPAny],
     ) -> Option<LSPAny> {
         let args = context_arguments(arguments)?;
+        let stale = self.backend.stale_read_marker();
         let snapshot = self.backend.latest_analysis.lock().ok()?.clone();
         if let Some(gap_id) = args.get("gap_id").and_then(|v| v.as_str()) {
             let snapshot = snapshot.as_ref()?;
@@ -37,7 +39,9 @@ impl CommandHandler<'_> {
                 return None;
             }
             let finding = snapshot.finding_by_canonical_gap_id(gap_id.trim())?;
-            return self.finding_context_packet(snapshot, finding);
+            return self
+                .finding_context_packet(snapshot, finding)
+                .map(|packet| mark_packet_stale(packet, stale));
         }
         if let Some(seam_id) = args.get("seam_id").and_then(|v| v.as_str()) {
             let Some(snapshot) = snapshot.as_ref() else {
@@ -88,6 +92,7 @@ impl CommandHandler<'_> {
         let finding_id = args.get("finding_id").and_then(|v| v.as_str())?;
         let finding = snapshot.finding_by_id(finding_id)?;
         self.finding_context_packet(&snapshot, finding)
+            .map(|packet| mark_packet_stale(packet, stale))
     }
 
     /// The context packet for one snapshot finding, shared by the

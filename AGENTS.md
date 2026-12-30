@@ -394,6 +394,16 @@ merely because its full hosted matrix cannot run locally.
 
 ### Local proof versus hosted merge proof
 
+Before a candidate's first build, use the process-local build environment in
+[focused local iteration](docs/TESTING.md#focused-local-iteration): one stable
+private Cargo target, a prepared owned temp directory, non-incremental mode for
+disposable or sccache-backed builds, and host-budgeted compiler concurrency.
+Reuse that target through focused proof; do not create another for each command
+or phase. Inspect independent intermediate-directory overrides and keep nested
+private builds isolated. At closeout, release only the owned build output after
+its consumers end and required witnesses are retained; preserve `target/ripr`
+evidence. The existing bounded-storage procedure remains the admission authority.
+
 Use focused tests, a narrow compile, `cargo xtask check-fast` and
 `cargo xtask precommit` for candidate shaping. Read the emitted reports and
 independently verify `check-fast`'s base/diff selector; zero selected paths after
@@ -412,6 +422,16 @@ Clippy command. Ordinary local `precommit` retains its impact-selected Clippy. C
 features, selected/executed/ignored subjects, artifacts and identity; Cargo test
 and nextest are not interchangeable by assertion. `check-pr` is non-release
 proof. Package/readiness, candidate qualification and publication are separate.
+
+Before applying `merge-ready`, dispatch the hosted pre-queue check on the pushed
+branch and wait for its `Focused tests result`:
+`gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches -f ref=<branch>`.
+With no inputs it runs the tests the branch touches, rustfmt, the queue's Clippy
+commands and goldens ([Focused tests before enqueue](docs/MERGE_FLOW.md#focused-tests-before-enqueue)).
+The admission-only PR Result compiles no product code (it checks formatting and source policy), so without this run the merge queue
+is the first place the change compiles its tests; 67 of about 80 queue breakers
+in one week had skipped it (#19956). Record the run link and head SHA in the PR.
+It is development evidence, not qualification or merge authority.
 
 For analyzer changes, work fixture-first and measure golden blast radius with
 `goldens check` and `dogfood`. Challenge goldens and self-confirming oracles with
