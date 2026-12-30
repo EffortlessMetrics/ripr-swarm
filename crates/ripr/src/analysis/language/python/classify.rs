@@ -1859,6 +1859,11 @@ fn classify_change_for_owner_inner<'a>(
                 owner,
                 &related_candidates,
                 &focus,
+                super::method_default::OwnerFile {
+                    source: owner_source,
+                    owners,
+                    all_tests,
+                },
             )
         });
     let changed_default_not_overridden = changed_default_override.is_none();

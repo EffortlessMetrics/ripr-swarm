@@ -16,7 +16,19 @@ fn classify_header(
     tests: &str,
 ) -> Result<ExposureClass, String> {
     let owners = extract_owners(Path::new(OWNER_FILE), owner);
-    let tests = extract_tests(Path::new(TEST_FILE), &format!("{IMPORTS}{tests}"));
+    let source = format!("{IMPORTS}{tests}");
+    let mut tests = extract_tests(Path::new(TEST_FILE), &source);
+    // What the file names outside its test functions, as the fact scan sets it.
+    let Ok(rustpython_parser::ast::Mod::Module(module)) =
+        super::super::source_facts::parse_module_result(Path::new(TEST_FILE), &source)
+    else {
+        return Err("the test file parses".to_string());
+    };
+    let outside = super::super::constant_arithmetic::names_outside_tests(&source, &module.body)
+        .map(std::sync::Arc::new);
+    for test in &mut tests {
+        test.constant_rebinding.outside_test_names = outside.clone();
+    }
     let new_line = owner
         .lines()
         .nth(line - 1)
@@ -117,5 +129,42 @@ fn a_call_the_reader_cannot_place_keeps_the_reading() -> Result<(), String> {
     ] {
         assert_eq!(method(tests)?, ExposureClass::Exposed, "{tests}");
     }
+    Ok(())
+}
+
+#[test]
+fn the_default_reached_another_way_keeps_the_credit() -> Result<(), String> {
+    const PASSES: &str = "    assert Box().dump(7) == 7\n";
+    for tests in [
+        // The method is named without a call.
+        format!("def test_a():\n{PASSES}    b = Box()\n    g = b.dump\n    assert g() == 2\n"),
+        format!("def test_a():\n{PASSES}    assert getattr(Box(), \"dump\")() == 2\n"),
+        format!("def test_a():\n{PASSES}    assert Box.dump.__defaults__ == (2,)\n"),
+        // A class receiver fills `self` from the test.
+        format!("def test_a():\n{PASSES}    b = Box()\n    assert Sub.dump(b) == 2\n"),
+        format!("def test_a():\n{PASSES}    b = Box()\n    assert type(b).dump(b) == 2\n"),
+        // Code outside the test functions calls it.
+        format!(
+            "import pytest\n\n\n@pytest.fixture\ndef got():\n    return Box().dump()\n\n\ndef test_a():\n{PASSES}\n\ndef test_b(got):\n    assert got == 2\n"
+        ),
+        format!(
+            "class S(Box):\n    def go(self):\n        return self.dump()\n\n\ndef test_a():\n{PASSES}    assert S().go() == 2\n"
+        ),
+    ] {
+        assert_eq!(method(&tests)?, ExposureClass::Exposed, "{tests}");
+    }
+    // Another method of the owner's file calls it.
+    let owner = "class Box:\n    def dump(self, n=2):\n        return n\n\n    def save(self):\n        return self.dump()\n";
+    let tests = format!("def test_a():\n{PASSES}    assert Box().save() == 2\n");
+    assert_eq!(
+        classify_header(owner, 2, METHOD_OLD, &tests)?,
+        ExposureClass::Exposed,
+        "{tests}"
+    );
+    // A caller no test runs leaves the default unread.
+    assert_eq!(
+        classify_header(owner, 2, METHOD_OLD, &format!("def test_a():\n{PASSES}"))?,
+        ExposureClass::WeaklyExposed
+    );
     Ok(())
 }
