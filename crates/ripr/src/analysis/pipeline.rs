@@ -484,7 +484,12 @@ fn committed_dirty_disclosure(dirty: &[&str]) -> Option<String> {
         format!(
             "ripr: committed-history diff; reading HEAD content for {} tracked file(s) with uncommitted changes: {}",
             dirty.len(),
-            dirty.join(", ")
+            // Each name stays on this one stderr line.
+            dirty
+                .iter()
+                .map(|path| crate::terminal_text::prose_path_text(path))
+                .collect::<Vec<_>>()
+                .join(", ")
         )
     })
 }

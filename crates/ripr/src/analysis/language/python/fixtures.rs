@@ -951,13 +951,6 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                             .chain(conftest_chain(&test_file))
                             .all(|file| {
                                 !is_unreadable_conftest(&file)
-                                    && *monkeypatch_files.entry(file.clone()).or_insert_with(|| {
-                                        read_source(&file).is_none_or(|source| {
-                                            super::environment_default::plain_fixture_scope(
-                                                &file, source,
-                                            )
-                                        })
-                                    })
                                     && side_by_file.get(&file).is_none_or(|side| {
                                         !side.opaque
                                             && !side.bound.iter().any(|name| name == "monkeypatch")
@@ -970,6 +963,14 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                                                     &module_files,
                                                 )
                                             })
+                                    })
+                                    // Last: this one parses the file.
+                                    && *monkeypatch_files.entry(file.clone()).or_insert_with(|| {
+                                        read_source(&file).is_none_or(|source| {
+                                            super::environment_default::plain_fixture_scope(
+                                                &file, source,
+                                            )
+                                        })
                                     })
                             })
                 });
