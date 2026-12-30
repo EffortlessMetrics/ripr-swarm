@@ -810,7 +810,7 @@ fn async_owner_refusal_names_the_stub_refusal_on_both_surfaces() -> Result<(), S
 fn quoted_stub_command(text: &str) -> Option<Vec<String>> {
     text.split('`')
         .find(|part| part.starts_with("ripr agent stub "))
-        .map(|command| command_words(command))
+        .map(command_words)
 }
 
 /// The words after `ripr` of a printed command. A root such as
