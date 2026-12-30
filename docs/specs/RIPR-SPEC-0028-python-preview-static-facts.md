@@ -2022,8 +2022,8 @@ when the paired old line, if any, has the same shape. A parameter default, an
 annotation with a call, a trailing comment, and a `)` that closes a call in a
 body keep their probe.
 
-A `def` header whose edit changes only annotations, layout or comments gets no
-probe on either side, however its lines pair in the diff (#21212). The whole
+A `def` header whose edit changes only annotations, layout or comments normally
+gets no probe on either side, however its lines pair in the diff (#21212). The whole
 header of the same function is compared: its qualified name must be defined
 once in each version of the file, and async-ness, parameter names and order,
 default sources and the `/` and `*` markers must be equal. A decorator other
@@ -2031,6 +2031,17 @@ than `abstractmethod`, `classmethod`, `final`, `override`, `property` or
 `staticmethod` keeps the probe, because it may read the annotations at run time
 (`@app.get`, `@validate_call`). A body statement on the header's last line
 keeps that line analyzable.
+
+One exception applies to both header rules (#21928). A collected top-level
+test can compare `typing.get_type_hints(f)["x"]` or `f.__annotations__["x"]`
+with `is` or `==` in its first statement. The reader follows absolute imports
+and their aliases to a unique, undecorated module function. When the same
+parameter or `return` key has different simple type names on the two sides,
+the new annotation line keeps a finding even across a rewrap. Only tests
+reading a changed key on that line get the `annotation_read` relation.
+The finding is `static_unknown` because two names can resolve to the same
+type. A call alone gives no evidence about the annotation. The reader does
+not follow a local holding the mapping, a class decorator or a registration.
 
 A changed file under the `benchmark_dir` of an `asv.conf.json` (or `.jsonc`) in
 one of its parent directories is benchmark code (#21212): it gets no probe and

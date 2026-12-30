@@ -5,6 +5,9 @@
 //! activation unknown, and kept the oracle verdict: a `>` to `>=` flip that no
 //! test places on the boundary read `exposed`. The control places the boundary
 //! and stays `exposed`.
+//!
+//! A test can also read a header annotation without calling the function
+//! (#21928). Preserve that line and only the test reading the edited key.
 
 #![cfg(feature = "lang-python")]
 
@@ -35,6 +38,10 @@ impl Drop for Repo {
 
 impl Repo {
     fn create(old: &str, test: &str) -> Result<Self, String> {
+        Self::edit(old, &old.replace("> max_age", ">= max_age"), test)
+    }
+
+    fn edit(old: &str, new: &str, test: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-python-multiline-def-{}-{}",
@@ -59,7 +66,7 @@ impl Repo {
         fixture_git_ok(root, &["config", "user.email", "fixture@example.invalid"])?;
         fixture_git_ok(root, &["add", "-A"])?;
         fixture_git_ok(root, &["commit", "-q", "-m", "base"])?;
-        repo.write("src/fx/core.py", &old.replace("> max_age", ">= max_age"))?;
+        repo.write("src/fx/core.py", new)?;
         fixture_git_ok(root, &["commit", "-q", "-am", "change"])?;
         Ok(repo)
     }
@@ -72,14 +79,20 @@ impl Repo {
         std::fs::write(&path, text).map_err(|error| error.to_string())
     }
 
-    fn classification(&self) -> Result<String, String> {
+    fn report(&self) -> Result<serde_json::Value, String> {
         let output: Output = Command::new(env!("CARGO_BIN_EXE_ripr"))
             .current_dir(&self.0)
             .args(["check", "--base", "HEAD~1", "--format", "json"])
             .output()
             .map_err(|error| error.to_string())?;
-        let value: serde_json::Value =
-            serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+    }
+
+    fn classification(&self) -> Result<String, String> {
+        let value = self.report()?;
         let findings = value
             .get("findings")
             .and_then(serde_json::Value::as_array)
@@ -93,6 +106,123 @@ impl Repo {
             .map(str::to_string)
             .ok_or_else(|| format!("finding must carry a classification: {finding}"))
     }
+}
+
+const WRAPPED: &str = "def f(\n    x: int,\n) -> int:\n    return x + 1\n";
+const JOINED: &str = "def f(x: float) -> int:\n    return x + 1\n";
+
+#[test]
+fn an_annotation_reader_keeps_only_the_line_and_test_for_its_key() -> Result<(), String> {
+    for (old, new, imports, assertion, line) in [
+        (
+            WRAPPED,
+            JOINED,
+            "from typing import get_type_hints as hints\nimport fx.core as m",
+            "hints(m.f)['x'] is int",
+            1,
+        ),
+        (
+            JOINED,
+            WRAPPED,
+            "import typing as t\nfrom fx.core import f as read",
+            "t.get_type_hints(read)['x'] is float",
+            2,
+        ),
+        (
+            JOINED,
+            "def f(\n    x: float,\n) -> str:\n    return x + 1\n",
+            "from fx.core import f as read",
+            "read.__annotations__['return'] is int",
+            3,
+        ),
+    ] {
+        let test = format!(
+            "{imports}\nfrom fx.core import f\n\ndef test_read():\n    assert {assertion}\n\ndef test_call():\n    assert f(3) == 4\n"
+        );
+        let report = Repo::edit(old, new, &test)?.report()?;
+        assert_eq!(report["analysis_outcome"]["analysis_complete"], true);
+        let findings = report["findings"].as_array().ok_or("missing findings")?;
+        let [finding] = findings.as_slice() else {
+            return Err(format!(
+                "expected one finding for {assertion}, got {findings:?}"
+            ));
+        };
+        let probe = &finding["probe"];
+        assert_eq!(probe["file"], "src/fx/core.py");
+        assert_eq!(probe["owner"], "python:src/fx/core.py::f");
+        assert_eq!(probe["family"], "static_unknown");
+        assert_eq!(probe["line"], line);
+        assert_eq!(
+            probe["expression"],
+            new.lines().nth(line - 1).ok_or("missing line")?
+        );
+        assert_eq!(finding["source_currentness"], "candidate_current");
+        assert_eq!(finding["classification"], "static_unknown");
+        let rows = finding["related_tests"].as_array().ok_or("missing tests")?;
+        let [row] = rows.as_slice() else {
+            return Err(format!(
+                "only the metadata reader should be related, got {rows:?}"
+            ));
+        };
+        assert_eq!(row["name"], "test_read");
+        assert_eq!(row["file"], "tests/test_t.py");
+        assert_eq!(row["line"], imports.lines().count() + 3);
+        assert_eq!(row["oracle_strength"], "unknown");
+        assert!(row.get("oracle").is_none());
+        assert!(finding["evidence"].as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry == "related_test_relation: annotation_read (test_read)")
+        }));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_read_annotation_keeps_the_adjacent_body_deletions() -> Result<(), String> {
+    let old = WRAPPED.replace("    return", "    if x < 0:\n        return 0\n    return");
+    let test = "from fx.core import f\n\ndef test_read():\n    assert f.__annotations__['x'] is int\n\ndef test_call():\n    assert f(3) == 4\n";
+    let report = Repo::edit(&old, JOINED, test)?.report()?;
+    let findings = report["findings"].as_array().ok_or("missing findings")?;
+    assert_eq!(findings.len(), 3, "{findings:?}");
+    assert!(
+        findings
+            .iter()
+            .any(|row| row["source_currentness"] == "candidate_current"
+                && row["probe"]["line"] == 1
+                && row["classification"] == "static_unknown")
+    );
+    for line in [4, 5] {
+        assert!(
+            findings
+                .iter()
+                .any(|row| row["source_currentness"] == "base_deleted" && row["base_line"] == line)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn layout_other_keys_and_shadowed_readers_keep_the_quiet_header() -> Result<(), String> {
+    let layout = JOINED.replace("float", "int");
+    for (new, body) in [
+        (layout.as_str(), "assert hints(m.f)['x'] is int"),
+        (JOINED, "assert hints(m.f)['return'] is int"),
+        (JOINED, "assert m.f(3) == 4  # hints(m.f)['x']"),
+        (JOINED, "assert m.f(3) == 4, hints(m.f)['x']"),
+        (
+            JOINED,
+            "def hints(f):\n        return {'x': int}\n    assert hints(m.f)['x'] is int",
+        ),
+    ] {
+        let test = format!(
+            "import fx.core as m\nfrom typing import get_type_hints as hints\n\ndef test_read():\n    {body}\n"
+        );
+        let report = Repo::edit(WRAPPED, new, &test)?.report()?;
+        assert_eq!(report["analysis_outcome"]["analysis_complete"], true);
+        assert_eq!(report["findings"], serde_json::json!([]), "{body}");
+    }
+    Ok(())
 }
 
 #[test]
