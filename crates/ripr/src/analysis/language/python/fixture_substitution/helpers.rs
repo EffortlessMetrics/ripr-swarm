@@ -35,8 +35,10 @@ use super::{
     CLASS_SETUP_HOOKS, MODULE_SETUP_HOOKS, SubstitutionScope, fixture_aliases, fixture_decorator,
     nearest_fixture, parameter_names, text_substitutes,
 };
-use rustpython_parser::ast::{Arguments, Constant, Expr, ExprCall, Ranged, Stmt, StmtClassDef};
-use rustpython_parser::text_size::TextRange;
+use rustpython_parser::ast::{
+    Arguments, Constant, Expr, ExprCall, ExprContext, Ranged, Stmt, StmtClassDef,
+};
+use rustpython_parser::text_size::{TextRange, TextSize};
 use std::collections::BTreeSet;
 
 /// How many helpers deep a skip is followed.
@@ -415,6 +417,9 @@ impl<'a> File<'a> {
         let imports = with_own_imports(self.imports, def.body);
         let base = usize::from(def.range.start());
         let mut text = text_for_range(self.source, def.range);
+        for range in namespaces_read(def.body) {
+            blank(&mut text, base, range);
+        }
         let mut stores = Vec::new();
         let mut readable = true;
         visit_exprs_in_statements(def.body, &mut |expr| {
@@ -532,6 +537,59 @@ impl<'a> File<'a> {
                 && self.skips(helper, *within, depth - 1)
         })
     }
+}
+
+/// Each `__dict__` that `body` only reads (`list(price.__dict__)`,
+/// `price.__dict__.items()`), which replaces nothing. One that is stored,
+/// passed on or changed is left out.
+fn namespaces_read(body: &[Stmt]) -> Vec<TextRange> {
+    let mut read = Vec::new();
+    let mut reads = |expr: &Expr| {
+        if let Expr::Attribute(attribute) = expr
+            && attribute.attr.as_str() == "__dict__"
+        {
+            let end = attribute.range().end();
+            let name = TextSize::of("__dict__");
+            read.push(TextRange::new(end - name, end));
+        }
+    };
+    visit_statements(body, &mut |stmt| match stmt {
+        Stmt::For(each) => reads(&each.iter),
+        Stmt::AsyncFor(each) => reads(&each.iter),
+        _ => {}
+    });
+    visit_exprs_in_statements(body, &mut |expr| match expr {
+        Expr::YieldFrom(each) => reads(&each.value),
+        Expr::Compare(compare) => compare.comparators.iter().for_each(&mut reads),
+        Expr::Subscript(subscript) if matches!(subscript.ctx, ExprContext::Load) => {
+            reads(&subscript.value);
+        }
+        Expr::ListComp(each) => each.generators.iter().for_each(|each| reads(&each.iter)),
+        Expr::SetComp(each) => each.generators.iter().for_each(|each| reads(&each.iter)),
+        Expr::DictComp(each) => each.generators.iter().for_each(|each| reads(&each.iter)),
+        Expr::GeneratorExp(each) => each.generators.iter().for_each(|each| reads(&each.iter)),
+        Expr::Call(call) => match call.func.as_ref() {
+            Expr::Attribute(method)
+                if matches!(
+                    method.attr.as_str(),
+                    "copy" | "get" | "items" | "keys" | "values"
+                ) =>
+            {
+                reads(&method.value);
+            }
+            Expr::Name(function)
+                if matches!(
+                    function.id.as_str(),
+                    "dict" | "len" | "list" | "set" | "sorted" | "tuple"
+                ) =>
+            {
+                call.args.iter().for_each(&mut reads);
+            }
+            _ => {}
+        },
+        _ => {}
+    });
+    read
 }
 
 /// `setattr(self, "rows", rows)`: a field of the test, not of a module, unless

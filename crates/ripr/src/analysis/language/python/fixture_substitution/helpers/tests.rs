@@ -114,6 +114,8 @@ fn a_helper_that_replaces_the_owner_keeps_the_limit() -> Result<(), String> {
             function("fakes", FAKE) + fixture + &function("ready", "fakes()") + TEST,
             function("fakes", FAKE) + &function("setup_module", "fakes()") + TEST,
             function("fakes", FAKE) + "fakes()\n\n\n" + TEST,
+            function("fakes", "calc.__dict__['price'] = lambda x: 9") + "fakes()\n\n\n" + TEST,
+            function("fakes", "calc.__dict__.update(price=lambda x: 9)") + "fakes()\n\n\n" + TEST,
         ],
     )
 }
@@ -170,6 +172,12 @@ fn a_helper_away_from_the_owner_keeps_the_credit() -> Result<(), String> {
         None,
         &[
             case("self._rows()", &method("_rows", "self.rows = [1, 2]")),
+            // Reading a module's names replaces none of them.
+            function("names", "yield from calc.__dict__") + "list(names())\n\n\n" + TEST,
+            case(
+                "self._names()",
+                &method("_names", "self.names = sorted(calc.__dict__)"),
+            ),
             case(
                 "self._rows()",
                 &method("_rows", "setattr(self, 'rows', [1, 2])"),
