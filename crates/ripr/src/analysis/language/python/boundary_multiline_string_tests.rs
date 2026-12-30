@@ -304,15 +304,14 @@ fn returned_multiline_bytes_interior_is_exposed() -> Result<(), String> {
 fn old_side_returned_interior_pins_pairing_when_new_is_not_interior() -> Result<(), String> {
     let old_owner = "def check():\n    return '''\nif b == 1:\n'''\n";
     let new_owner = "def check():\n    return \"\\nif b == 1:\\n\"\n";
-    assert_eq!(
+    assert!(
         super::no_behavior::multiline_string_return_literal_interior(
             new_owner,
             2,
             Some(old_owner),
             Some(3)
         )
-        .unwrap_or(false),
-        true
+        .unwrap_or(false)
     );
     let no_behavior = PythonNoBehaviorContext {
         multiline_string_boundary_abstain:
