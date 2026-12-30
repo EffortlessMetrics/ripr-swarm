@@ -2608,6 +2608,57 @@ fn a_guard_the_reader_cannot_follow_keeps_the_rebound_answer() -> Result<(), Str
     Ok(())
 }
 
+/// A log line or a local of its own above the changed `if` leaves the reading
+/// of each call as it is without one (#22392).
+#[test]
+fn a_statement_that_changes_no_condition_keeps_the_calls_placed() -> Result<(), String> {
+    let read = |setup: &str, tests: &str| {
+        finding(
+            &format!(
+                "def pick(value, limit=5, table=None):\n    if value is None:\n        return 0\n{setup}    if value >= 5:\n        value = 0\n        return 4\n    return 1\n"
+            ),
+            "    if value < 5:",
+            "    if value >= 5:",
+            &format!("def test_pick():\n    {tests}\n    assert pick(None) == 0\n\n"),
+        )
+    };
+    let ignored = ["pick(9)", "assert pick(9)", "assert pick(9) + pick(3) == 5"];
+    for setup in [
+        "",
+        "    print(value)\n",
+        "    logger.info(\"value %s\", value)\n",
+        "    self._log.debug(value)\n",
+        "    out = []\n",
+        "    out: list[int] = []\n",
+        "    twice = value * 2 + 1\n",
+        "    size = len(str(value))\n",
+        "    squares = [step * step for step in range(value)]\n",
+    ] {
+        for tests in ignored {
+            let found = read(setup, tests)?;
+            assert_eq!(class(&found), "weakly_exposed", "{setup}{tests}");
+        }
+        let found = read(setup, "assert pick(9) == 4")?;
+        assert_eq!(class(&found), "exposed", "{setup}: {}", missing(&found));
+    }
+    // A statement that may leave or set what a condition reads keeps the
+    // earlier answer, which any assertion of the test decides.
+    for setup in [
+        "    int(value)\n",
+        "    parser.error(value)\n",
+        "    share = 10 / value\n",
+        "    row = table[value]\n",
+        "    limit = 3\n",
+        "    check(value)\n",
+        "    out = (value := 9)\n",
+        "    low = 3\n    if low > value:\n        return 7\n",
+    ] {
+        let found = read(setup, "pick(9)")?;
+        assert_eq!(class(&found), "exposed", "{setup}");
+    }
+    Ok(())
+}
+
 #[test]
 fn another_operand_or_an_equal_result_is_no_witness() -> Result<(), String> {
     let gate = |condition: &str| {
