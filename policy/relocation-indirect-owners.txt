@@ -42,6 +42,7 @@ crates/ripr/src/analysis/language/typescript/parse/parse_job_sink_tests.rs
 crates/ripr/src/analysis/language/typescript/rtl_screen_query_arm.rs
 crates/ripr/src/analysis/language/typescript/rtl_screen_query_page.rs
 crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs
+crates/ripr/src/analysis/language/typescript/strictness_edit_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7483_masker_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7813_alias_member_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7815_typeof_mixed_tests.rs
