@@ -476,8 +476,8 @@ pub(super) fn python_boundary_evidence(
         && !added.all_new
         && added.previous_length.is_none()
         && let (Some(old), Some(source)) = (old_line_text, owner_source)
-        && let Some(run) = list_run::ListRun::read(line_text, old, owner, source)
-        && let Some(observed) = list_run_evidence(&run, owner, related_candidates, focus)
+        && let Some(observed) =
+            list_run_evidence((old, line_text), source, owner, related_candidates, focus)
     {
         return Some(observed);
     }
@@ -533,7 +533,8 @@ fn passes_table_rows(
 /// The strong calls that pass a written list on which the owner gives different
 /// results before and after the edit (#21980).
 fn list_run_evidence(
-    run: &list_run::ListRun,
+    (old_line_text, line_text): (&str, &str),
+    source: &str,
     owner: &PythonOwner,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
@@ -541,6 +542,12 @@ fn list_run_evidence(
     let constants = unrebound_constants(owner, related_candidates);
     let rows =
         strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false).rows;
+    // Without a list there is nothing to run, and the owner's file need not be
+    // parsed for it.
+    if rows.iter().all(|row| row.lengths.is_empty()) {
+        return None;
+    }
+    let run = list_run::ListRun::read(line_text, old_line_text, owner, source)?;
     let mut observed_calls = ObservedCalls::default();
     let mut observed_values = Vec::new();
     let method = owner.owner_kind == Some(OwnerKind::Method);
