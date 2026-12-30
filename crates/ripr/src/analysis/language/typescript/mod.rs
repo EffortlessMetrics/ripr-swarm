@@ -183,6 +183,7 @@ mod collection_member_hint;
 #[cfg(test)]
 mod comment_whitespace_only_tests;
 mod exported_class_members;
+mod extend_plugin_reach;
 #[cfg(test)]
 mod fact_prefetch_tests;
 #[cfg(test)]
@@ -194,6 +195,7 @@ mod focused_registration;
 mod free_function_whole_call_tests;
 mod function_replacement;
 mod gap_reach;
+mod generator_yield_forward;
 mod getter_query_guard;
 mod guard_decided_guard;
 #[cfg(test)]
@@ -264,6 +266,8 @@ mod omitted_default_flow;
 #[path = "tests/omitted_default_flow_tests.rs"]
 mod omitted_default_flow_tests;
 mod one_line_guard_throw;
+#[cfg(test)]
+mod owners_import_sharing_tests;
 mod prototype_write_guard;
 mod rtl_screen_query;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
@@ -310,6 +314,7 @@ mod paths;
 mod probe_shape;
 mod pure_reads;
 mod rebound_export_names;
+mod reindented_lines;
 #[cfg(test)]
 mod rejection_equality_tests;
 mod related_tests;
@@ -413,6 +418,7 @@ mod typed_loose_equality_guard;
 mod types;
 mod vitest_context;
 mod workspace_packages;
+mod zone_callbacks;
 
 mod vitest_reexport;
 
@@ -2128,6 +2134,7 @@ impl TypeScriptAdapter {
                 counterparts.retain(|added_line, _| !codeless.contains(added_line));
             }
             let counterparts = counterparts;
+            let first_finding_of_file = findings.len();
             // #20251: an unexported name renamed throughout this file.
             let renamed_lines = private_rename::private_rename_lines(
                 changed,
@@ -2472,6 +2479,12 @@ impl TypeScriptAdapter {
                                 .clone_from(&removed_throw_candidates);
                             context.collection_member_scan.workspace_read_complete =
                                 workspace_read_complete;
+                            context.changed_lines = changed
+                                .added_lines
+                                .iter()
+                                .map(|added| added.line)
+                                .chain(changed.removed_lines.iter().map(|line| line.new_side_line))
+                                .collect();
                             context.ref_write = ref_write_facts(
                                 owner,
                                 &all_tests,
@@ -2836,6 +2849,22 @@ impl TypeScriptAdapter {
                 test_index_consumed = true;
                 finding.evidence.extend(discovery_evidence.clone());
                 findings.push(finding);
+            }
+            // #21326: a line the diff only re-indented is not the change.
+            if let Some(kept) = source_by_normalized.get(&changed_norm).and_then(|source| {
+                reindented_lines::drop_reindented_line_findings(
+                    changed,
+                    source,
+                    &counterparts,
+                    &mut findings,
+                    first_finding_of_file,
+                )
+            }) {
+                minted_owners = kept
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(now, before)| Some((now, minted_owners.remove(before)?)))
+                    .collect();
             }
         }
         let mut changed_files_by_language = Vec::new();
