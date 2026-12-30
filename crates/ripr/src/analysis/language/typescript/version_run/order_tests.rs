@@ -250,6 +250,24 @@ fn a_change_of_the_object_that_no_assertion_reads_is_named() {
 }
 
 #[test]
+fn the_oldest_entry_of_a_map_leaves_first() {
+    let source = "export class Lru {\n  private map = new Map<string, number>();\n  set(k: string, v: number) {\n    this.map.set(k, v);\n    if (this.map.size > 2) {\n      @@\n    }\n  }\n  evict() { this.map.delete(this.map.keys().next().value); }\n  last() { const at = this.map.keys(); at.next(); return at.next().value; }\n  names() { return [...this.map.keys()]; }\n}\n";
+    let read = |old: &str, calls: &str, observed: &str| {
+        let test = format!(
+            "import {{ Lru }} from \"./m\";\nit(\"a\", () => {{ const c = new Lru(); {calls} expect({observed}).toEqual(0); }});\n"
+        );
+        let edit = (source, old, "this.evict();");
+        versions(Some(("Lru", "set")), edit, &test, &[observed], |_, _| None).is_some()
+    };
+    let three = "c.set('a', 1); c.set('b', 2); c.set('c', 3);";
+    assert!(read("", "c.set('a', 1);", "c.names()"));
+    assert!(!read("", three, "c.names()"));
+    assert!(!read("this.map.delete('b');", three, "c.names()"));
+    // An iterator a name holds has gone on by its earlier calls.
+    assert!(!read("", "c.set('a', 1);", "c.last()"));
+}
+
+#[test]
 fn an_edit_that_changes_nothing_is_not_called_unseen() {
     let source = "export class Box {\n  total = 0;\n  double = (n: number) => n * 2;\n  add(n: number) {\n    this.total += @@;\n  }\n}\n";
     let test = "import { Box } from \"./m\";\nit(\"a\", () => { const box = new Box(); box.add(0); expect(box.total).toBe(0); });\n";

@@ -1184,6 +1184,13 @@ impl<'a> Run<'a> {
             Value::Date(time) => builtins::date_method(Some(*time), name, &args),
             Value::Host("Date") => builtins::date_method(None, name, &args),
             Value::Keyed(collection) => collections::method(self, collection, name, &args),
+            // `map.keys().next()`: no other name can ask for the second one.
+            Value::Iterated(passing) if name == "next" && Rc::strong_count(passing) == 1 => {
+                let first = passing.current()?.into_iter().next();
+                let done = Value::Bool(first.is_none());
+                let value = first.unwrap_or(Value::Undefined);
+                Value::object(vec![("value".into(), value), ("done".into(), done)])
+            }
             // `this` is not read, so the first argument is only passed over.
             Value::Func(_) if name == "call" => {
                 self.call(&object, args.into_iter().skip(1).collect())
