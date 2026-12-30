@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_jest_script_config_verify.rs|Command::new|1|typescript-preview|#17346: integration test runs the worktree-built ripr binary against an isolated temp Jest fixture to check the verify command passes the config that scripts.test names; no shell, network, or user-repository mutation.

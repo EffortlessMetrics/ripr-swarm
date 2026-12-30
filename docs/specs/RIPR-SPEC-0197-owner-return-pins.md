@@ -308,7 +308,18 @@ wrong credits.
    definitions name the crate admits no path-qualified call, and a test
    written by a macro, a property block and a doc example (which has no
    manifest check of its own) stay refused. So does a path-qualified call
-   in a check helper: only a test's own body is read this way. Its oracle kind is exact-value,
+   in a check helper: only a test's own body is read this way.
+   `tokio::join!(..)` and `tokio::try_join!(..)` in a test's own body do not
+   refuse the assertions after them (#20595): both poll their operands and
+   yield the outputs. The file has to keep the `tokio` path as it does for
+   `tokio::spawn`. An operand that spells `return`, `break`, `continue` or
+   `yield`, or a `?` in an `async` block or a closure, refuses. Which output a compared name holds is not
+   followed, so an assertion on the outputs is no pin.
+   `tokio_test::assert_ready!(..)`, or the name imported from there, does not
+   refuse the assertions after it either. One around it is read when the whole
+   compared operand is `assert_ready!(task.poll())`, the other is a constant,
+   and `task` is bound once, to `tokio_test::task::spawn(f(..))`. Any other
+   operand that holds the macro refuses. Its oracle kind is exact-value,
    whole-object or `exact_error_variant`, on a line
    inside the test's own body (or borrowed from a check helper under
    rule 7), in a test without `#[should_panic]`. The
@@ -981,6 +992,41 @@ wrong credits.
      (`a_library_name_bound_to_something_else_is_not_the_library`,
      `a_first_line_the_compiler_reads_as_an_attribute_is_not_a_shebang`,
      `a_cfg_under_its_raw_spelling_is_a_cfg`).
+     A bare call that a module glob delivers (`use fx::*;`) also refuses
+     when an item-position macro call in that module writes another
+     value of the owner's name where the scope table does not show it
+     (#21514): an `include!` (also `std::` and `core::`) of one plain
+     string literal whose file, read inside the repository, parses and
+     declares at its top level a static, constant, function, tuple
+     struct or unit struct of the name, or a call of a `macro_rules!`
+     that has one definition in the calling file and the files below
+     it, when it has one arm whose expansion parses as plain items and
+     declares such an item, and when that definition is shown to be in
+     textual scope at the call: among the calling file's own items
+     before the call, or among the items of a file that a top-level
+     `#[macro_use] mod` under no `cfg` in the calling file mounts
+     before the call. A definition that a file above brings into scope
+     does not withhold, since another target may compile the calling
+     file without it. A definition spelled in a pasted file or inside
+     another macro counts as a further definition of the name. A written
+     item whose own text spells the name again outside comments and
+     strings (`fn scale(n: u32) -> u32 { fx::scale(n) }`,
+     `{ use fx::*; scale(n) }`) may hand the call on and does not
+     withhold. A test
+     whose body also names the owner as the last segment of a path
+     (`fx::scale(2)`, `use fx::scale as real;`) keeps its reading.
+     Pastes and such macro calls inside the pasted file or expansion
+     are followed for a bounded number of steps; a paste an expansion
+     writes starts from the caller's file. Nothing else withholds: a
+     computed path, an unreadable file, an expansion with
+     metavariables, a macro with several arms or several definitions, a
+     definition under `cfg`, in a file with an inner `cfg` or outside a
+     module's own items, a macro name that the calling file imports,
+     aliases or may take from `#[macro_use] extern crate`, a module,
+     import or crate alias named like the call's first segment, a macro of another crate, an
+     imported item (`use`) in the pasted text, and every call,
+     definition or declaration under `cfg` or `cfg_attr` read as before
+     (`an_item_written_beside_a_glob_takes_the_name`).
    - A path call `a::b::name(..)` (#6974) names the same free function only
      when the path resolves to exactly the module that declares the owner.
      There an explicit `fn name` takes the value name from every glob, and
@@ -1957,9 +2003,19 @@ general combinator, callback or mutation adequacy.
      helper only a macro generates, and a duplicate definition in another
      module of the file are refused.
    - The helper runs to its end on every call: no attributes other than
-     `#[track_caller]`, no generic parameters or `where` clause, not `async`,
+     `#[track_caller]`, no generic parameters or `where` clause, not
      `const` or `unsafe`, no `self` parameter, and no `return`
-     anywhere in its body. A `?` in its body is allowed only when every
+     anywhere in its body. An `async fn` helper only builds a future when
+     called, so it is refused unless the test polls that future to completion
+     wherever it names the helper (#20539): every mention of the helper's name
+     in the test is the callee of a direct call that is the operand of
+     `.await` (`check(10, false).await;`), outside any closure, `async` block
+     or nested `fn`, and the helper holds no closure or `async` block of its
+     own. One other mention (`let _ = check(..)`, `tokio::spawn(check(..))`,
+     `let f = check(..); f.await`, a macro operand such as
+     `tokio::join!(check(..))`) refuses the helper for that test. The
+     helper-credit pass that lends the helper's calls and assertions to the
+     test applies the same reading, so both refuse together. A `?` in its body is allowed only when every
      eager call of the helper in the test is the operand of a `?`
      (`check(..)?;` in a `Result` test, #14116): an error that skips the
      borrowed assertion then leaves the test and fails it, as a `?` in a
@@ -2500,6 +2556,34 @@ type, because a one-exit tail need not spell a constructor
    `Option` or `Result`, or an owner file that rebinds the name or binds the
    constructor (or its opposite) as a value, refuses, so a custom `unwrap`
    never reads as the standard one.
+   A macro can give the name another meaning without spelling it where those
+   scans look (`mk!(Option);` beside `macro_rules! mk { ($n:ident) => { pub
+   struct $n<T>(pub T); .. } }`, or an expansion `use other::Maybe as $n;`).
+   What a macro call writes is not read: following the call to its
+   definitions, or asking where the name's token can come from, each left
+   routes open (a wrapper, a rename, a macro handed over by name, a generated
+   macro, a keyword or a path handed over as a fragment, a repetition, a glob
+   import, an included file). So the reading refuses whenever a scope the
+   owner sits in (the file, an inline module, a block) holds a macro call in
+   item or statement position that is not a standard macro known to write no
+   type (`thread_local!`, `compile_error!` and the like, written bare,
+   while no workspace `macro_rules!` takes that name or defines macros, no
+   workspace file spells the word `include` in code or is over the nesting
+   budget and so not parsed, no `#[macro_use] extern crate`
+   brings a dependency's macros in, and no import of the file binds that
+   name; a qualified call such as `core::vec!` is not taken for the standard
+   one, because a manifest can rename a dependency to `core`)
+   (#21901). The file's imports are read again on the syntax tree, so a
+   spelling the text scan misses (`use made::r#Option;`, `use{made::Option};`)
+   refuses as well.
+
+   A macro call inside another function's body, an `impl`, an `extern` block,
+   a type or an expression keeps the reading, as does one in a sibling or
+   nested module such as `mod tests`, whose items reach the owner only
+   through an import. Not read: an attribute or derive macro, and a macro
+   call in another file whose items the owner's file imports by
+   `use super::*;`. Accepted lost credit: an owner beside a macro call that
+   in fact writes no such item.
 2. The comparison keeps the call text it was written with, so the
    same-value fold of #8659 still reads the call's arguments through
    `.unwrap()` and `.expect("..")`: `assert_eq!(scale(0).unwrap(), 0)` beside
@@ -3353,6 +3437,26 @@ idx + 1 });` got no pin and read as a gap although
    that selects only the agreement input, or an unreadable computation
    supplies no such witness and keeps the existing reading. The fixture
    is `fixtures/err_selected_payload_coincident`.
+   An added early `return Err(Type::Variant ..);` that no pin holds keeps the
+   credit an assertion on that variant gives only while no other exit may
+   build the same variant (#20273). That question reads through names the
+   gate compares by spelling (#20552). An associated constant or function of
+   `Type` may build each variant its value or body names, directly, through
+   further associated items or through a function called by its bare name; a
+   name whose declaration is not found, or that names no variant, may build
+   any, and an exit through a constant of the owner's file reads as the path
+   it holds (`fixtures/early_err_aliased_exit_same`,
+   `fixtures/early_err_aliased_exit_other`). Such an exit does not count when
+   an exact assertion on the variant passes literals that the `if` around the
+   exit turns away, or for which an earlier `if` has returned, read over
+   `len`, `is_empty`, `trim`, `starts_with`, `ends_with`, `contains`,
+   comparisons and `!`, `&&`, `||`. The compared result, the expected value
+   and the arguments are followed through the test's own bindings, a `const`
+   of its file and a `for` over an array of literals; the variant counts only
+   as a whole path segment of the compared value, not in a message. An owner whose last statement
+   is one `panic!`, `todo!`, `unimplemented!` or `unreachable!` builds no
+   `Err` there. This reading decides only whether that earlier credit stays;
+   it admits no pin.
 2. Owner's enum. `Type` is declared once in the workspace and every sibling
    the gate read is one of its declared variants (an associated constant
    such as `Type::NO_EQUALS` may hold any variant). The owner's file must
@@ -6426,10 +6530,13 @@ unmet condition keeps today's reading:
    when the diff retunes the const.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
-   `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
+   `0, 1, 2, 3, 5, 6, 7, 10`, for two or three parameters; four take `0`, `1`
+   and up to six spelled values (#21321), and more are not searched; a single-parameter
    owner also tries `16, 31, 64, 100, 255, 1000, 4096, 65536`, so a divisor or
-   saturation point above ten still separates the versions) finds a call at
-   which the two bodies fold to different values. An equivalent rewrite
+   saturation point above ten still separates the versions; and up to eight
+   integers that either body spells, or their neighbours, because
+   `a > 0 && n > 50` and `a > 0 && n >= 50` differ only at 50, #21289) finds
+   a call at which the two bodies fold to different values. An equivalent rewrite
    (`x * 3` to `3 * x`) has no such call and keeps today's reading: asking for
    a test that tells the versions apart would name one that cannot exist.
 5. The workspace does not rebind `assert`, `debug_assert`, `assert_eq`,
@@ -7331,7 +7438,17 @@ index (`[..1]`), `bytes`, `as_bytes`, `lines`, `split`, `find` and `rfind`. An
 index or a range past the end has no value, because it may panic on one version
 only. `get(&key)` looks up a key and is not read as a position.
 
-The tests are `crates/ripr/tests/part_read_21523.rs`.
+#### Branches that give one value at the boundary (#22524)
+
+`if n >= 5 { Some(n) } else { Some(5) }` returns `Some(5)` for 5 on either
+side of the changed comparison, so `assert_eq!(part(5), Some(5))` cannot notice
+the change and the finding reads `weakly_exposed`. The same holds for an array,
+whose `len` never depends on the branch, and for a local that the assertion
+reads twice (`let r = part(5); assert_eq!(r * r, 9)` with -3 and 3). When one
+read of the local hides the change and another shows it, as in
+`r.abs() + r`, the credit stays.
+
+The tests for both parts are `crates/ripr/tests/part_read_21523.rs`.
 
 ### A returned text another input also gives (#20831)
 
