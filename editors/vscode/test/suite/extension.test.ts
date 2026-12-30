@@ -4035,6 +4035,53 @@ suite('Extension Smoke', () => {
     }));
     assert.strictEqual(blocked.state, 'blocked');
 
+    const manualReview = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+      'target/ripr/reports/start-here.json': firstPrPacket(manualReviewPacket())
+    }));
+    assert.strictEqual(manualReview.state, 'manualReview');
+    assert.strictEqual(manualReview.selectedState, 'manual_review');
+    assert.strictEqual(manualReview.nextCommand, 'ripr check --root . --base origin/main --format human-full');
+
+    const mismatchedManualReview = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+      'target/ripr/reports/start-here.json': firstPrPacket({ ...manualReviewPacket(), selected: { state: 'blocked_artifact' }, commands: {} })
+    }));
+    assert.strictEqual(mismatchedManualReview.state, 'malformed');
+
+    // `ripr check` is admitted as the next step of a manual-review packet only.
+    const reviewCommand = 'ripr check --root . --base origin/main --format human-full';
+    const manualSelected = manualReviewPacket().selected as Record<string, unknown>;
+    const misplacedReviewCommands: Record<string, unknown>[] = [
+      {
+        status: 'blocked',
+        selected: { state: 'blocked_artifact', next_command: reviewCommand },
+        commands: { next: reviewCommand }
+      },
+      {
+        ...manualReviewPacket(),
+        selected: { ...manualSelected, verify_command: reviewCommand }
+      },
+      {
+        ...manualReviewPacket(),
+        commands: { next: reviewCommand, regenerate: 'ripr check --root elsewhere' }
+      },
+      {
+        ...manualReviewPacket(),
+        selected: { ...manualSelected, next_command: `${reviewCommand} && rm -rf .` },
+        commands: {}
+      },
+      {
+        ...manualReviewPacket(),
+        selected: { ...manualSelected, next_command: 'ripr checkout' },
+        commands: {}
+      }
+    ];
+    for (const packet of misplacedReviewCommands) {
+      const refused = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+        'target/ripr/reports/start-here.json': firstPrPacket(packet)
+      }));
+      assert.strictEqual(refused.state, 'unsafeCommand', JSON.stringify(packet));
+    }
+
     const malformed = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
       'target/ripr/reports/start-here.json': '{not-json'
     }));
@@ -4133,6 +4180,37 @@ suite('Extension Smoke', () => {
       // Built at runtime so the local-context policy does not read the
       // fixture as a machine path.
       `npx --no-install jest ${'C'}:/outside/discount.test.ts`
+    ]) {
+      assert.strictEqual(await verifyPacketState(verify), 'unsafeCommand', verify);
+    }
+
+    // The package-local config the package's own script names, once and in the
+    // producer's place (#17346).
+    for (const verify of [
+      'npx --no-install jest --config ./scripts/jest/Jest.config.js --coverage=false tests/a.test.ts',
+      "yarn jest --config 'conf/unit jest.js' --coverage=false tests/a.test.ts",
+      'pnpm exec vitest run --config vite.test.config.ts src/util.test.ts'
+    ]) {
+      assert.strictEqual(await verifyPacketState(verify), 'topRepairableGap', verify);
+    }
+    for (const verify of [
+      'npx --no-install jest --config a.js tests/a.test.ts',
+      'npx --no-install jest --coverage=false --config a.js tests/a.test.ts',
+      'npx --no-install jest --config ../jest.config.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config .. --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config /tmp/jest.config.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config ~/jest.config.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config --watch --coverage=false tests/a.test.ts',
+      "npx --no-install jest --config '$HOME/jest.js' --coverage=false tests/a.test.ts",
+      'npx --no-install jest --config a.js --config b.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config a.js --coverage=false --config b.js tests/a.test.ts',
+      'npx --no-install jest --config=a.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config a.js --coverage=false --watch tests/a.test.ts',
+      'npx --no-install jest --config',
+      'npx jest --config a.js --coverage=false tests/a.test.ts',
+      'npx --no-install mocha --config a.js tests/a.test.ts',
+      'npx --no-install vitest run --config ../vite.config.ts tests/a.test.ts',
+      'npx --no-install vitest run --config a.ts --config b.ts tests/a.test.ts'
     ]) {
       assert.strictEqual(await verifyPacketState(verify), 'unsafeCommand', verify);
     }
@@ -4359,18 +4437,13 @@ suite('Extension Smoke', () => {
       assert.ok(statusOutput.includes('First PR packet: missing (not created yet; optional); target/ripr/reports/start-here.json was not found.'));
       assert.ok(statusOutput.includes('To create one later: after a repair has verify and receipt results, run ripr first-pr --root . for this workspace.'));
       // #17414: with no saved gap report, Show Status leads with the summary
-      // and one plain repair-queue line; the cockpit internals move to a
-      // labelled details section after the user-facing lines.
+      // and one plain repair-queue line. The repair block has nothing to add
+      // without a report, so it is left out (#21100).
       const plainQueueLine = 'Repair queue: no saved gap report yet (target/ripr/reports/actionable-gaps.json).';
-      const detailsHeader = 'Details - editor repair cockpit (no saved gap report yet):';
       assert.ok(statusOutput.includes(plainQueueLine), statusOutput);
-      assert.ok(!statusOutput.includes('Editor repair cockpit:'), statusOutput);
+      assert.ok(!/^Repair:$/m.test(statusOutput), statusOutput);
+      assert.ok(!/fail_closed|not_available|cockpit/.test(statusOutput), statusOutput);
       assert.ok(statusOutput.indexOf(plainQueueLine) < statusOutput.indexOf('Workspace:'), statusOutput);
-      assert.ok(statusOutput.indexOf('First PR packet:') < statusOutput.indexOf(detailsHeader), statusOutput);
-      assert.ok(
-        statusOutput.indexOf(detailsHeader) < statusOutput.indexOf('Workspace actionable state: fail_closed (missing; target/ripr/reports/actionable-gaps.json)'),
-        statusOutput
-      );
       const diagnosis = await diagnoseSetupReport(context);
       assert.ok(diagnosis.includes('First PR packet: missing (not created yet; optional); target/ripr/reports/start-here.json was not found.'));
       assert.strictEqual(context.runRiprCalls.length, 0);
@@ -4417,6 +4490,19 @@ suite('Extension Smoke', () => {
       assert.ok(statusOutput.includes('First PR packet: no actionable gap; target/ripr/reports/start-here.json reports empty_diff.'));
       assert.ok(statusOutput.includes('No local first-pr repair action is projected from this packet.'));
       assert.ok(statusOutput.includes('No-action first-pr state does not prove runtime adequacy'));
+      assert.strictEqual(context.runRiprCalls.length, 0);
+    });
+
+    await withControllerTestContext({
+      files: { 'target/ripr/reports/start-here.json': firstPrPacket(manualReviewPacket()) }
+    }, async (context) => {
+      await context.controller.start();
+      const statusOutput = await showStatusReport(context);
+      assert.ok(statusOutput.includes('First PR packet: manual review needed; the analysis in target/ripr/reports/start-here.json finished.'));
+      assert.ok(statusOutput.includes('Reason: src/pricing.rs:88: no test path for discount. Inspect the changed behavior'));
+      assert.ok(statusOutput.includes('Next: ripr check --root . --base origin/main --format human-full'));
+      assert.ok(!statusOutput.includes('Inspect or regenerate first-pr inputs'));
+      assert.ok(!statusOutput.includes('not supported by this editor'));
       assert.strictEqual(context.runRiprCalls.length, 0);
     });
 
@@ -4534,13 +4620,13 @@ suite('Extension Smoke', () => {
         await context.controller.start();
         const statusOutput = await showStatusReport(context);
         assert.ok(
-          statusOutput.indexOf('Editor repair cockpit:') < statusOutput.indexOf('Workspace:'),
+          statusOutput.search(/^Repair:$/m) < statusOutput.indexOf('Workspace:'),
           statusOutput
         );
         assertReportIncludes(statusOutput, [
-          'Workspace actionable state: repairable (1 actionable; target/ripr/reports/actionable-gaps.json)',
-          'Current-file actionable state: repairable (src/lib.rs)',
-          'Top repair item: add_boundary_assertion',
+          'Saved gap report: 1 gap ready to repair (target/ripr/reports/actionable-gaps.json)',
+          'This file: has the gap to repair first (src/lib.rs)',
+          'Repair first: add_boundary_assertion',
           'Top repair gap: gap:rust:pricing:discount:threshold-boundary',
           'Related test or target: tests/pricing.rs::premium_customer_gets_discount',
           'Verify command: ripr agent verify --root . --json',
@@ -4582,10 +4668,8 @@ suite('Extension Smoke', () => {
       await context.controller.start();
       const statusOutput = await showStatusReport(context);
       assertReportIncludes(statusOutput, [
-        'Workspace actionable state: no_action (target/ripr/reports/actionable-gaps.json)',
-        'Current-file actionable state: fail_closed (no active workspace file)',
-        'Top repair item: not_available',
-        'Verify command: not_available',
+        'Saved gap report: the report lists nothing to repair (target/ripr/reports/actionable-gaps.json)',
+        'This file: no file that ripr reads in this folder is active',
         'Receipt state: missing',
         'Next safe command: ripr actionable gap queue has no actionable gap; no current repair packet is available.'
       ]);
@@ -7440,7 +7524,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showReceiptStatus shows not_available message when LSP returns not_available fields', async () => {
+  test('showReceiptStatus says it has no receipt to show when LSP returns not_available fields', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7454,7 +7538,10 @@ suite('Extension Smoke', () => {
       await context.controller.showReceiptStatus();
 
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr receipt status: ripr has no receipt to show for the top gap.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showReceiptStatus must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7570,7 +7657,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showRouteQuality shows not_available message when LSP returns not_available', async () => {
+  test('showRouteQuality says it has no report to show when LSP returns not_available', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7582,7 +7669,10 @@ suite('Extension Smoke', () => {
       await context.controller.showRouteQuality();
 
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr route quality: ripr has no route quality report to show.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7604,8 +7694,10 @@ suite('Extension Smoke', () => {
       await context.controller.start();
       await context.controller.showRouteQuality();
 
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
-      assert.ok(!context.infoMessages.at(-1)?.includes('attempted=0'));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr route quality: ripr has no route quality report to show.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7756,7 +7848,7 @@ suite('Extension Smoke', () => {
       {
         name: 'showReceiptStatus',
         run: (controller) => controller.showReceiptStatus(),
-        includes: 'not_available'
+        includes: 'ripr has no receipt to show'
       }
     ];
     for (const command of cases) {
@@ -7908,6 +8000,23 @@ function firstActionReport(overrides: Record<string, unknown>): string {
     }
   }
   return JSON.stringify(report);
+}
+
+// What `ripr first-pr` writes when a finished run names a finding that has no
+// machine repair start (#21854).
+function manualReviewPacket(): Record<string, unknown> {
+  const command = 'ripr check --root . --base origin/main --format human-full';
+  return {
+    status: 'manual_review',
+    selected: {
+      state: 'manual_review',
+      output_state: 'manual_review_needed',
+      reason_code: 'changed_gaps_without_repair_start',
+      message: 'src/pricing.rs:88: no test path for discount. Inspect the changed behavior and its tests before selecting a repair.',
+      next_command: command
+    },
+    commands: { next: command }
+  };
 }
 
 function firstPrPacket(overrides: Record<string, unknown>): string {

@@ -394,16 +394,61 @@ fn discover_python_test_files_counts_and_skips_ignored_dirs()
     assert_eq!(
         found,
         Some(UnlinkedPythonTests {
-            count: 3,
+            // `tests/__init__.py` is not a test file.
+            count: 2,
             example: PathBuf::from("tests/test_a.py"),
             at_least: false,
         })
     );
     fs::remove_file(dir.join("tests/test_a.py"))?;
     fs::remove_file(dir.join("tests/test_b.py"))?;
+    // With no file named as a test, every `.py` below `tests/` still counts.
+    assert_eq!(
+        discover_python_test_files(&dir)?,
+        Some(UnlinkedPythonTests {
+            count: 1,
+            example: PathBuf::from("tests/__init__.py"),
+            at_least: false,
+        })
+    );
     fs::remove_file(dir.join("tests/__init__.py"))?;
     assert_eq!(discover_python_test_files(&dir)?, None);
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// #22546: a corpus of `.py` data files below `tests/` is not a set of tests, and
+/// a Django `tests.py` module is one.
+#[test]
+fn discover_python_test_files_does_not_count_a_corpus_below_tests()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!(
+        "ripr-pytest-corpus-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("tests/benchmarks/corpus"))?;
+    fs::create_dir_all(dir.join("blog"))?;
+    for index in 0..5 {
+        fs::write(
+            dir.join(format!("tests/benchmarks/corpus/model_{index}.py")),
+            "",
+        )?;
+    }
+    fs::write(dir.join("tests/conftest.py"), "")?;
+    fs::write(dir.join("tests/test_fields.py"), "")?;
+    fs::write(dir.join("blog/tests.py"), "")?;
+    let found = discover_python_test_files(&dir);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        found?,
+        Some(UnlinkedPythonTests {
+            count: 2,
+            example: PathBuf::from("blog/tests.py"),
+            at_least: false,
+        })
+    );
     Ok(())
 }
 
