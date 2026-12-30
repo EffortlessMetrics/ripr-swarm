@@ -2862,6 +2862,10 @@ fn sibling_local_to_contain_promotes_to_equal_on_the_local() {
     finding
         .evidence
         .push("typescript_oracle_observed: made".to_string());
+    // The analyzer states the call that `made` holds.
+    finding
+        .evidence
+        .push("typescript_oracle_local_call: applyDiscount(100, 100)".to_string());
     finding
         .evidence
         .push("typescript_repair_witness: applyDiscount = made".to_string());
