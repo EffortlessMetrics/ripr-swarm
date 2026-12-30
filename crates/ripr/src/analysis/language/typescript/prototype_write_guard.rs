@@ -1007,16 +1007,20 @@ fn class_prototype_rhs_wires_another_prototype(source: &str, idx: usize, key: &s
 /// `;`, or a line break may follow before the next statement (#21710 / Graphite
 /// `prototype_write_guard.rs:1007`).
 fn class_prototype_rhs_expression_ends(after_key: &str) -> bool {
-    let rest = after_key.trim_start();
+    for ch in after_key.chars() {
+        match ch {
+            ' ' | '\t' | '\r' => {}
+            '\n' => return true,
+            ';' => return true,
+            _ => break,
+        }
+    }
+    let rest = after_key.trim_start_matches([' ', '\t', '\r']);
     if rest.starts_with(';') {
         return true;
     }
-    let stmt_end = rest
-        .char_indices()
-        .find(|(_, ch)| *ch == ';' || *ch == '\n')
-        .map(|(index, _)| index)
-        .unwrap_or(rest.len());
-    rest[..stmt_end].trim().is_empty()
+    let line_end = rest.find('\n').unwrap_or(rest.len());
+    rest[..line_end].trim().is_empty()
 }
 
 fn class_prototype_mention_in_read_only_call(source: &str, idx: usize) -> bool {
