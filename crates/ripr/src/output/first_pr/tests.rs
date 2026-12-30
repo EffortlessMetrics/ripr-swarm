@@ -1700,8 +1700,12 @@ fn first_pr_check_refuses_relocated_context_with_old_root_decoy() -> Result<(), 
         "{error}"
     );
     assert!(error.contains("different repository directory"), "{error}");
+    // The command names the folder's full path, also when the caller gave a
+    // Windows short name such as `RUNNER~1`.
+    let named_root =
+        crate::output::path::human_path(&moved.canonicalize().map_err(|error| error.to_string())?);
     assert!(
-        error.contains(&format!("--root {}", shell_arg(&args[1]))),
+        error.contains(&format!("--root {}", shell_arg(&named_root))),
         "{error}"
     );
     assert!(
