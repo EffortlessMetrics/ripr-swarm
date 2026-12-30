@@ -1,7 +1,7 @@
-//! #21204: the brief cap bounds what is shown; every seam on a changed line
-//! or in a changed function that it cuts is still returned for the gate.
 #![cfg(not(ripr_lib_test_skip = "app"))]
 
+//! #21204: the brief cap bounds what is shown; every seam on a changed line
+//! or in a changed function that it cuts is still returned for the gate.
 use super::tests::classified;
 use super::*;
 use crate::analysis::ScopedEvidenceConsumer;
