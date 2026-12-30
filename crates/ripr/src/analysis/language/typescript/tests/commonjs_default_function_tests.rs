@@ -754,11 +754,11 @@ fn a_write_outside_the_inner_variable_keeps_the_refusal() {
         ),
         (
             "after an arrow",
-            "const other = triple => triple.value\ntriple = 1",
+            "const other = triple => triple.value\nfunction next() {\n  triple = 1;\n}",
         ),
         (
             "after an arrow body",
-            "const other = () => { const triple = 1 }\ntriple = 1",
+            "const other = () => { const triple = 1 }\nfunction next() {\n  triple = 1;\n}",
         ),
         (
             "parameter default",
