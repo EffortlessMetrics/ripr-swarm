@@ -124,9 +124,11 @@ const LIST_BODY: &str = "pub fn f(path: &str) -> Vec<String> {\n    vec![\n     
 
 const LIST_PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -3,3 +3,3 @@\n         \"--quiet\".to_string(),\n-        \"--depth=1\".to_string(), // shallow\n+        \"--depth=2\".to_string(), // shallow\n         path.to_string(),\n";
 
-const MATCH_LIB: &str = "pub fn f(x: i32) -> i32 {\n    match x {\n        7 => 9,\n        _ => 0,\n    }\n}\n";
+const MATCH_LIB: &str =
+    "pub fn f(x: i32) -> i32 {\n    match x {\n        7 => 9,\n        _ => 0,\n    }\n}\n";
 
-const MATCH_INTEGRATION_TEST: &str = "use app::*;\n\n#[test]\nfn t() {\n    assert_eq!(f(7), 9);\n    std::assert_eq!(1, 1);\n}\n";
+const MATCH_INTEGRATION_TEST: &str =
+    "use app::*;\n\n#[test]\nfn t() {\n    assert_eq!(f(7), 9);\n    std::assert_eq!(1, 1);\n}\n";
 
 const MATCH_PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,3 +2,3 @@\n     match x {\n-        7 => 8,\n+        7 => 9,\n         _ => 0,\n";
 
@@ -152,9 +154,13 @@ fn unrelated_std_assert_eq_after_glob_import_keeps_match_arm_exposed() -> Result
 
 #[test]
 fn same_line_std_assert_eq_before_glob_import_assert_eq_stays_exposed() -> Result<(), String> {
-    let integration = "use app::*;\n\n#[test]\nfn t() {\n    std::assert_eq!(1, 1); assert_eq!(f(7), 9);\n}\n";
+    let integration =
+        "use app::*;\n\n#[test]\nfn t() {\n    std::assert_eq!(1, 1); assert_eq!(f(7), 9);\n}\n";
     let repo = Repo::create_files(
-        &[("src/lib.rs", MATCH_LIB), ("tests/match_arm.rs", integration)],
+        &[
+            ("src/lib.rs", MATCH_LIB),
+            ("tests/match_arm.rs", integration),
+        ],
         MATCH_PATCH,
     )?;
     repo.all_exposed_on_line(ProbeFamily::MatchArm, 3)
