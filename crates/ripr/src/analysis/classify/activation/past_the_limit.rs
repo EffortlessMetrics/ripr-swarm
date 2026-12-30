@@ -18,7 +18,10 @@ use super::{
     visible_operand,
 };
 use crate::analysis::classify::helper_transfer::HelperChain;
+use crate::analysis::classify::sides_agree_at_the_limit;
+use crate::analysis::diff::ChangedLine;
 use crate::analysis::rust_index::RustIndex;
+use crate::domain::ProbeFamily;
 
 /// One side of the edit, `left <op> right`, as written.
 struct Ordering {
@@ -115,10 +118,45 @@ impl<'a> Operands<'a> {
     }
 }
 
+/// The probe to read a changed clamp's boundary from, past its limit. `lines`
+/// holds the owner's only changed line before the edit and the added lines of
+/// the file. None unless the clamp's comparison is all that changed.
+pub(in crate::analysis) fn clamp_boundary_probe(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    (old_line, added_lines): (&str, &[ChangedLine]),
+    index: &RustIndex,
+) -> Option<Probe> {
+    let returned = super::returned_comparison_view(probe).map(|mut view| {
+        view.family = ProbeFamily::Predicate;
+        view
+    });
+    let read = returned.as_ref().unwrap_or(probe);
+    if !matches!(read.family, ProbeFamily::Predicate)
+        || !sides_agree_at_the_limit(owner.body.as_str(), &read.expression)
+    {
+        return None;
+    }
+    let new_line = added_lines
+        .iter()
+        .find(|added| added.new_side_line == probe.location.line)?;
+    let before = read.before.as_deref()?.trim();
+    if before.is_empty()
+        || old_line.matches(before).count() != 1
+        || old_line.replacen(before, read.expression.trim(), 1) != new_line.text
+    {
+        return None;
+    }
+    let mut stand_in = boundary_probe(read, before, owner, related_tests, index)?;
+    stand_in.family = probe.family.clone();
+    Some(stand_in)
+}
+
 /// `probe` reading its boundary at an input that tells the clamp's old
 /// comparison `before` from the new one. None when no related test passes one
 /// and the limits name none (`>` against `>=`, a limit that is a parameter).
-pub(super) fn boundary_probe(
+fn boundary_probe(
     probe: &Probe,
     before: &str,
     owner: &FunctionSummary,

@@ -3807,8 +3807,6 @@ mod conftest_admission_tests;
 mod source_facts_tests;
 
 #[cfg(test)]
-mod agreeing_sides_tests;
-#[cfg(test)]
 mod call_variant_tests;
 #[cfg(test)]
 mod closure_argument_tests;
@@ -3822,6 +3820,8 @@ mod constant_arithmetic_tests;
 mod default_equal_keyword_tests;
 #[cfg(test)]
 mod deleted_lines_tests;
+#[cfg(test)]
+mod equal_sides_tests;
 #[cfg(test)]
 mod forwarded_param_tests;
 #[cfg(test)]

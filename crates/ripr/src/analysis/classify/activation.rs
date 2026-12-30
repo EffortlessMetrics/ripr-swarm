@@ -5051,7 +5051,6 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     related_tests: &[&TestSummary],
     old_line: &str,
     new_line: &str,
-    index: &crate::analysis::rust_index::RustIndex,
 ) -> Option<MovedThreshold> {
     if !matches!(probe.family, ProbeFamily::Predicate) {
         return None;
@@ -5064,11 +5063,9 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     {
         return None;
     }
-    // #21839: at a clamp's own limit the two sides give one result, so the
-    // input read here lies past it, and an edited operator has one too.
+    // #21839: `clamp_boundary_probe` reads a clamp past its limit.
     if super::sides_agree_at_the_limit(owner.body.as_str(), &probe.expression) {
-        return past_the_limit::boundary_probe(probe, before, owner, related_tests, index)
-            .map(|stand_in| MovedThreshold::ReadAt(Box::new(stand_in)));
+        return None;
     }
     let moved = moved_threshold::ThresholdMove::read(before, &probe.expression)?;
     if !function_parameters(owner).contains(&moved.left)
@@ -15882,6 +15879,7 @@ mod receiver_boundary;
 
 mod moved_threshold;
 mod past_the_limit;
+pub(in crate::analysis) use past_the_limit::clamp_boundary_probe;
 
 mod branch_agreement;
 mod mirrored_comparison;
