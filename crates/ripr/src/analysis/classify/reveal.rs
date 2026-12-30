@@ -5021,6 +5021,20 @@ fn analyze_related_assertions(
         .flat_map(changed_number_values)
         .collect();
     changed_floats.sort_by(f64::total_cmp);
+    // #22721: tokens the changed line names only as a call head (`store(..)`).
+    let call_head_tokens: Vec<String> = probe_tokens
+        .iter()
+        .filter(|token| {
+            std::iter::once(probe.expression.as_str())
+                .chain(probe.before.as_deref())
+                .all(|line| {
+                    owner_call_name::names_only_as_call_head(line, token)
+                        || !contains_as_whole_word(line, token)
+                })
+                && owner_call_name::names_only_as_call_head(&probe.expression, token)
+        })
+        .cloned()
+        .collect();
     let match_context = RevealMatchContext {
         probe_tokens: &probe_tokens,
         changed_floats: &changed_floats,
@@ -5046,6 +5060,7 @@ fn analyze_related_assertions(
             .is_some_and(|name| {
                 !name.is_empty() && owner_call_name::calls_owner(&probe.expression, name)
             }),
+        call_head_tokens: &call_head_tokens,
         arm_selector: arm_selector.filter(|_| matches!(probe.family, ProbeFamily::MatchArm)),
         arm_result_remapped: arm_selector.is_some_and(ArmSelector::result_remapped)
             && matches!(probe.family, ProbeFamily::MatchArm),
@@ -7219,6 +7234,12 @@ struct RevealMatchContext<'a> {
     /// #20336: the changed expression calls its own owner (`n + cut(n - 1)`),
     /// so the owner's name in an asserted owner call is also its token.
     owner_recurses: bool,
+    /// #22721: probe tokens the changed expression names only as the head of
+    /// a call (`store` in `store(&mut self.rows, key, value + 1)`). Such a
+    /// token names a function, so an assertion confirms through it only
+    /// where it calls that name too; a test local of the same name
+    /// (`store.len()`) is a different entity.
+    call_head_tokens: &'a [String],
     /// RIPR-SPEC-0229: the changed arm's pattern and the owner-call input
     /// position its `match` reads, when established. An assertion whose
     /// compared operand is a direct owner call passing an input that
@@ -8626,6 +8647,7 @@ fn assertion_matches_probe_detail_with_literals(
         wrapper_seam,
         owner_callee,
         owner_recurses,
+        call_head_tokens,
         arm_selector,
         arm_inputs_readable,
         arm_pattern_pinned,
@@ -8678,6 +8700,8 @@ fn assertion_matches_probe_detail_with_literals(
             && (owner_callee != Some(token)
                 || owner_recurses
                 || owner_call_name::names_owner_outside_its_calls(text, token))
+            && (!call_head_tokens.iter().any(|head| head == token)
+                || owner_call_name::calls_name(text, token))
     };
     let token_match = probe_tokens
         .iter()
@@ -9014,6 +9038,7 @@ fn assertion_matches_probe_detail(
             wrapper_seam: false,
             owner_callee,
             owner_recurses: false,
+            call_head_tokens: &[],
             arm_selector: None,
             arm_inputs_readable: false,
             arm_pattern_pinned: false,

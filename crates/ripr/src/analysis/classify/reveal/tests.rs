@@ -3635,6 +3635,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             wrapper_seam: false,
             owner_callee: Some("route"),
             owner_recurses: false,
+            call_head_tokens: &[],
             arm_selector: None,
             arm_inputs_readable: false,
             arm_pattern_pinned: false,

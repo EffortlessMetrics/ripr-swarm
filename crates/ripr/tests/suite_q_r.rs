@@ -132,6 +132,8 @@ mod rust_discovery_comments;
 mod rust_generic_instantiation_receiver;
 #[path = "rust_include_compilation_unit.rs"]
 mod rust_include_compilation_unit;
+#[path = "rust_local_named_like_callee.rs"]
+mod rust_local_named_like_callee;
 #[path = "rust_macro_crate_scope.rs"]
 mod rust_macro_crate_scope;
 #[path = "rust_moved_item.rs"]
