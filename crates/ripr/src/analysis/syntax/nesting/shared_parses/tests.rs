@@ -90,6 +90,40 @@ fn a_text_with_the_hash_of_another_gets_its_own_parse() {
     assert!(parses(&shared, &asked));
 }
 
+/// A long-running session encounters arbitrarily many distinct edits. Once
+/// the first-read history fills, useful trees must survive its rollover.
+#[test]
+fn a_long_session_bounds_first_reads_and_keeps_repeated_parses() {
+    let shared = SharedParses(Mutex::new(None));
+    let _scope = shared.enter();
+    let kept = source("kept");
+    assert!(parses(&shared, &kept));
+    assert!(parses(&shared, &kept));
+    let pending = source("pending");
+    assert!(parses(&shared, &pending));
+    let limit = MAX_SOURCE_BYTES / MIN_TEXT_BYTES;
+    if let Some(open) = shared.lock().as_mut() {
+        // Fill out a pass without building thousands of trees.
+        let start = text_hash(&pending);
+        open.parsed_once
+            .extend((1..limit as u64).map(|n| start.wrapping_add(n)));
+    }
+    let edited = source("edit");
+    assert!(parses(&shared, &edited));
+    assert!(
+        shared
+            .lock()
+            .as_ref()
+            .is_some_and(|open| open.parsed_once.len() <= limit)
+    );
+    // The first read just before rollover still counts.
+    assert!(parses(&shared, &pending));
+    assert!(!parses(&shared, &pending));
+    assert!(parses(&shared, &edited));
+    assert!(!parses(&shared, &edited));
+    assert!(!parses(&shared, &kept));
+}
+
 #[test]
 fn a_full_store_keeps_what_it_has_and_takes_no_more() {
     let shared = SharedParses(Mutex::new(None));

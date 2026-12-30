@@ -804,39 +804,20 @@ impl ModifyItems {
         else {
             return every_test;
         };
-        let hooks: Vec<(&[Stmt], &ast::Arguments, _)> = module
-            .body
-            .iter()
-            .filter_map(|stmt| match stmt {
-                Stmt::FunctionDef(def) if def.name.as_str() == "pytest_collection_modifyitems" => {
-                    Some((&def.body[..], def.args.as_ref(), def.range()))
-                }
-                Stmt::AsyncFunctionDef(def)
-                    if def.name.as_str() == "pytest_collection_modifyitems" =>
-                {
-                    Some((&def.body[..], def.args.as_ref(), def.range()))
-                }
-                _ => None,
-            })
-            .collect();
-        let [(body, arguments, range)] = hooks.as_slice() else {
-            if hooks.len() > 1 {
-                // A redefinition replaces the first; neither is trusted.
-                return every_test;
-            }
-            // Named outside comments but not a plain top-level def (an
-            // alias, a hookimpl `specname=`, a nested def): not read. A name
-            // only in a comment between statements is no hook.
-            let named_in_code = module
-                .body
-                .iter()
-                .any(|stmt| slice(source, stmt.range()).contains("pytest_collection_modifyitems"));
-            return named_in_code.then_some(Self {
-                selectors: Vec::new(),
-            });
+        // Python calls the hook the name ends up with.
+        let (body, arguments, range) = match effective_hook(&module.body, source) {
+            EffectiveHook::Read(def) => (&def.body[..], def.args.as_ref(), def.range()),
+            EffectiveHook::Unread => return every_test,
+            EffectiveHook::Absent => return None,
         };
-        let text = slice(source, *range);
-        let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        let text = slice(source, range);
+        // `pytest_deselected` only tells the plugins; a hook that also takes
+        // the items out of the list writes it (`writes_list`).
+        let compact: String = text
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>()
+            .replace("pytest_deselected", "");
         // pluggy passes hook arguments by name: the list is `items`.
         let has_list = arguments
             .args
@@ -846,7 +827,7 @@ impl ModifyItems {
             .iter()
             .any(|spelling| compact.contains(spelling))
             && !adds_unread_mark(text)
-            && !writes_list(text, body, has_list)
+            && !writes_list(source, text, body, has_list)
         {
             return None;
         }
@@ -854,7 +835,7 @@ impl ModifyItems {
             source,
             ..HookSelectors::default()
         };
-        for stmt in *body {
+        for stmt in body {
             read.statement(stmt, 0, Scope::default());
         }
         // An unread part leaves every test below the conftest affected.
@@ -890,6 +871,89 @@ impl ModifyItems {
     }
 }
 
+const HOOK: &str = "pytest_collection_modifyitems";
+
+enum EffectiveHook<'m> {
+    /// The function the module leaves under the hook's name.
+    Read(&'m ast::StmtFunctionDef),
+    /// The name is bound in a way this pass does not read.
+    Unread,
+    /// No code names the hook.
+    Absent,
+}
+
+/// The function a module leaves under the hook's name: its last top-level
+/// `def`, or the `def` that a later plain assignment names
+/// (`pytest_collection_modifyitems = reverse`). Any other code that names the
+/// hook (a `def` inside an `if`, a hookimpl `specname=`) is not read.
+fn effective_hook<'m>(module: &'m [Stmt], source: &str) -> EffectiveHook<'m> {
+    let mut hook = EffectiveHook::Absent;
+    for stmt in module {
+        match stmt {
+            Stmt::FunctionDef(def) if def.name.as_str() == HOOK => {
+                hook = EffectiveHook::Read(def);
+            }
+            Stmt::Assign(assign) if matches!(assign.targets.as_slice(), [Expr::Name(name)] if name.id.as_str() == HOOK) => {
+                match assigned_function(module, stmt, &assign.value, source) {
+                    Some(def) => hook = EffectiveHook::Read(def),
+                    None => return EffectiveHook::Unread,
+                }
+            }
+            // A name only in a comment between statements is no hook.
+            _ if slice(source, stmt.range()).contains(HOOK) => return EffectiveHook::Unread,
+            _ => {}
+        }
+    }
+    hook
+}
+
+/// The undecorated top-level function `value` names, when `assignment` comes
+/// after it and nothing else at the top level names it.
+fn assigned_function<'m>(
+    module: &'m [Stmt],
+    assignment: &Stmt,
+    value: &Expr,
+    source: &str,
+) -> Option<&'m ast::StmtFunctionDef> {
+    let Expr::Name(name) = value else {
+        return None;
+    };
+    let mut named = module
+        .iter()
+        .filter(|stmt| word_mentions(slice(source, stmt.range()), name.id.as_str()) > 0);
+    let Some(Stmt::FunctionDef(def)) = named.next() else {
+        return None;
+    };
+    (def.name == name.id
+        && def.decorator_list.is_empty()
+        && named.next().map(|stmt| stmt.range()) == Some(assignment.range())
+        && named.next().is_none())
+    .then_some(def)
+}
+
+/// Whether the hook's first statement gives the name `items` to a list of its
+/// own, so that later writes do not reach the collected list: a value that
+/// does not name the collected list, or a comprehension that only takes items
+/// from it (`items = [item for item in items if ...]`).
+fn rebinds_list(body: &[Stmt], source: &str) -> bool {
+    let first = body.iter().find(|stmt| {
+        !matches!(stmt, Stmt::Expr(node) if matches!(node.value.as_ref(), Expr::Constant(_)))
+    });
+    let Some(Stmt::Assign(assign)) = first else {
+        return false;
+    };
+    let is_list = |expr: &Expr| matches!(expr, Expr::Name(name) if name.id.as_str() == "items");
+    if !matches!(assign.targets.as_slice(), [target] if is_list(target)) {
+        return false;
+    }
+    match word_mentions(slice(source, assign.value.range()), "items") {
+        0 => true,
+        1 => matches!(assign.value.as_ref(), Expr::ListComp(node)
+            if matches!(node.generators.as_slice(), [only] if is_list(&only.iter))),
+        _ => false,
+    }
+}
+
 /// Whether a hook body may write the collected list. It is read as
 /// read-only only when every mention of the list's name in the hook text is
 /// one this pass accounts for: the hook's own parameter, the iterable of a
@@ -901,8 +965,18 @@ impl ModifyItems {
 /// `def` or `lambda`, a `match`, `with` or `try` body, a dunder call) or in a
 /// statement kind this walk does not enter counts as a write (reviewer kill
 /// matrix on #18887, PR comment 7645652843).
-fn writes_list(hook_text: &str, body: &[Stmt], has_list: bool) -> bool {
+fn writes_list(source: &str, hook_text: &str, body: &[Stmt], has_list: bool) -> bool {
     let list = "items";
+    if has_list && rebinds_list(body, source) {
+        // `session.items` still is the collected list.
+        return hook_text.match_indices(list).any(|(at, _)| {
+            hook_text[..at].trim_end().ends_with('.') && {
+                let rest = &hook_text[at + list.len()..];
+                !rest.trim_start().starts_with('(')
+                    && !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+            }
+        });
+    }
     let mentions = word_mentions(hook_text, list);
     let mut accounted = usize::from(has_list); // the hook's own parameter
     for stmt in body {
@@ -1050,10 +1124,23 @@ fn expression_reads(expr: &Expr, list: &str, depth: usize) -> usize {
                     }
                 })
                 .sum();
+            let notifies = matches!(call.func.as_ref(), Expr::Attribute(attribute)
+                if attribute.attr.as_str() == "pytest_deselected");
             let keywords: usize = call
                 .keywords
                 .iter()
-                .map(|keyword| expression_reads(&keyword.value, list, next))
+                .map(|keyword| {
+                    let named = keyword
+                        .arg
+                        .as_ref()
+                        .is_some_and(|name| name.as_str() == list);
+                    let value = if notifies && is_list(&keyword.value) {
+                        1
+                    } else {
+                        expression_reads(&keyword.value, list, next)
+                    };
+                    usize::from(named) + value
+                })
                 .sum();
             func + arguments + keywords
         }

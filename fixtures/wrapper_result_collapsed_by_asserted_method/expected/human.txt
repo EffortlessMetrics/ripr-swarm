@@ -41,6 +41,7 @@ Next: drill into the top finding:
   ripr context --root <cwd>/fixtures/wrapper_result_collapsed_by_asserted_method/input --diff <cwd>/fixtures/wrapper_result_collapsed_by_asserted_method/diff.patch --mode fast --at probe:src_lib.rs:predicate:52a26059
   no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
 Write a test for it:
+  Inputs from the changed code: price = 100
   ripr agent stub --root <cwd>/fixtures/wrapper_result_collapsed_by_asserted_method/input --at src/lib.rs:2 --kind predicate
 
 More:

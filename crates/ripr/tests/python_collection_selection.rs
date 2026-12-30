@@ -457,3 +457,83 @@ fn an_inherited_tests_selection_is_unevaluated() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Python calls the hook the module's name ends up with, and only a write to
+/// the collected list itself removes a test. `pytest_deselected` only notifies.
+#[test]
+fn the_effective_hook_and_its_own_list_decide_the_credit() -> Result<(), String> {
+    let removes = [
+        (
+            "notify-then-clear",
+            "def pytest_collection_modifyitems(config, items):\n    config.hook.pytest_deselected(items=items)\n    items[:] = []\n",
+        ),
+        (
+            "reverse-then-filter",
+            "def pytest_collection_modifyitems(items):\n    items.reverse()\n\n\ndef pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if i.name == 'test_a']\n",
+        ),
+        (
+            "clear-then-rebind",
+            "def pytest_collection_modifyitems(items):\n    items[:] = []\n    items = []\n",
+        ),
+        (
+            "rebind-then-session",
+            "def pytest_collection_modifyitems(session, items):\n    items = []\n    session.items[:] = []\n",
+        ),
+        (
+            "alias-then-rebind",
+            "def pytest_collection_modifyitems(items):\n    keep = items\n    items = []\n    keep[:] = []\n",
+        ),
+        (
+            "later-assignment-clears",
+            "def pytest_collection_modifyitems(items):\n    items.reverse()\n\n\ndef drop(items):\n    items[:] = []\n\n\npytest_collection_modifyitems = drop\n",
+        ),
+        (
+            "later-def-in-if",
+            "def pytest_collection_modifyitems(items):\n    items.reverse()\n\n\nif True:\n\n    def pytest_collection_modifyitems(items):\n        items[:] = []\n",
+        ),
+        (
+            "assigned-name-rebound",
+            "def pytest_collection_modifyitems(items):\n    items.reverse()\n\n\ndef drop(items):\n    items.reverse()\n\n\ndrop = clear\npytest_collection_modifyitems = drop\n",
+        ),
+    ];
+    let keeps = [
+        (
+            "notify-only",
+            "def pytest_collection_modifyitems(config, items):\n    config.hook.pytest_deselected(items=items)\n",
+        ),
+        (
+            "filter-then-reverse",
+            "def pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if i.name == 'test_a']\n\n\ndef pytest_collection_modifyitems(items):\n    items.reverse()\n",
+        ),
+        (
+            "filter-then-assignment",
+            "def pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if i.name == 'test_a']\n\n\ndef reverse(items):\n    items.reverse()\n\n\npytest_collection_modifyitems = reverse\n",
+        ),
+        (
+            "rebind-then-write",
+            "def pytest_collection_modifyitems(items):\n    items = []\n    items[:] = [1]\n",
+        ),
+        (
+            "local-filtered-list",
+            "def pytest_collection_modifyitems(items):\n    items = [i for i in items if i.name == 'test_a']\n    items.sort()\n",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (label, conftest) in removes {
+        let classes = classes_for(&case(label, None, PLAIN, Some(conftest)))?;
+        if classes.iter().any(|class| class == "exposed") {
+            wrong.push(format!("{label}: pytest runs no test, got {classes:?}"));
+        }
+    }
+    for (label, conftest) in keeps {
+        let classes = classes_for(&case(label, None, PLAIN, Some(conftest)))?;
+        if classes != ["exposed"] {
+            wrong.push(format!("{label}: pytest runs the test, got {classes:?}"));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
+}

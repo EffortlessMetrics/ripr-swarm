@@ -1,0 +1,2 @@
+crates/ripr/tests/default_output_link_containment.rs|Command::new|1|default-output-link-containment|#17514: runs the built ripr binary's report writers and `init` in an isolated temporary repository whose output directory is a link; no shell, network, or user-repository mutation.
+crates/ripr/tests/default_output_link_containment.rs|use std::process::Command|1|default-output-link-containment|#17514: imports Command only for the bounded binary invocation described above.
