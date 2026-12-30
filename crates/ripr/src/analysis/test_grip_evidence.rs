@@ -3825,7 +3825,13 @@ fn reach_evidence(
             owner_fn,
             None,
             crate::analysis::classify::ProximityMacros(&rebound),
-            || owner_fn.is_none_or(|owner| context.unseen_reach_names().may_reach_unseen(owner)),
+            || {
+                owner_fn.is_none_or(|owner| {
+                    context
+                        .unseen_reach_names()
+                        .may_be_entered_unseen(owner, context.index)
+                })
+            },
         );
         if shared.state != StageState::No {
             return shared;
