@@ -81,7 +81,7 @@ impl Repo {
         Ok(repo)
     }
 
-    fn run(&self, program: &str, args: &[&str]) -> Result<(), String> {
+    fn run(&self, program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
         let output = Command::new(program)
             .args(args)
             .current_dir(&self.root)
@@ -89,7 +89,7 @@ impl Repo {
             .output()
             .map_err(|e| format!("run {program} {args:?}: {e}"))?;
         if output.status.success() {
-            return Ok(());
+            return Ok(output.stdout);
         }
         Err(format!(
             "{program} {args:?} failed: {}\n{}",
@@ -99,7 +99,7 @@ impl Repo {
     }
 
     fn ripr(&self, args: &[&str]) -> Result<(), String> {
-        self.run(env!("CARGO_BIN_EXE_ripr"), args)
+        self.run(env!("CARGO_BIN_EXE_ripr"), args).map(drop)
     }
 
     fn commit(&self, lib: &str, tests: &str) -> Result<(), String> {
@@ -121,6 +121,7 @@ impl Repo {
                 "change",
             ],
         )
+        .map(drop)
     }
 
     fn gate_check(&self, label: &str) -> Result<(), String> {
@@ -279,5 +280,103 @@ fn a_gap_whose_code_moved_out_of_sight_stays_in_the_baseline() -> Result<(), Str
         assert_eq!(delta["delta"]["resolved"], 0, "{call}: {delta}");
         assert_eq!(entries_of(&updated, GAP_OWNER), 1, "{call}: {updated}");
     }
+    Ok(())
+}
+
+/// Writes `{label}-gate.json`, the gate decision over a whole-workspace gap
+/// ledger of the current tree.
+fn ledger_gate(repo: &Repo, label: &str) -> Result<String, String> {
+    let stdout = repo.run(
+        env!("CARGO_BIN_EXE_ripr"),
+        &["check", "--format", "repo-exposure-json"],
+    )?;
+    let (exposure, ledger, gate) = (
+        repo.path(&format!("{label}-exposure.json")),
+        repo.path(&format!("{label}-ledger.json")),
+        repo.path(&format!("{label}-gate.json")),
+    );
+    fs::write(&exposure, stdout).map_err(|e| e.to_string())?;
+    repo.ripr(&[
+        "reports",
+        "gap-ledger",
+        "--repo-exposure",
+        &exposure,
+        "--out",
+        &ledger,
+        "--out-md",
+        &repo.path("ledger.md"),
+    ])?;
+    repo.ripr(&[
+        "gate",
+        "evaluate",
+        "--gap-ledger",
+        &ledger,
+        "--mode",
+        "visible-only",
+        "--out",
+        &gate,
+        "--out-md",
+        &repo.path("ledger-gate.md"),
+    ])?;
+    Ok(gate)
+}
+
+/// #21191: the gate judges no record of a whole-workspace ledger, so each one
+/// reads `not_applicable`. The baseline made from it was empty, and a reviewed
+/// gap that was still open read as suppressed.
+#[test]
+fn a_whole_workspace_ledger_baselines_its_open_gaps_and_keeps_them_present() -> Result<(), String> {
+    let repo = Repo::with_baselined_gap()?;
+    let diff = |baseline: &str, gate: &str| {
+        repo.ripr(&[
+            "baseline",
+            "diff",
+            "--baseline",
+            &repo.path(baseline),
+            "--current",
+            gate,
+            "--out",
+            &repo.path("delta.json"),
+            "--out-md",
+            &repo.path("delta.md"),
+        ])?;
+        repo.read("delta.json")
+    };
+    let gate = ledger_gate(&repo, "open")?;
+    let reviewed = repo.read("baseline.json")?["entries"]
+        .as_array()
+        .map_or(0, Vec::len);
+    let delta = diff("baseline.json", &gate)?;
+    assert_eq!(delta["delta"]["still_present"], reviewed, "{delta}");
+
+    repo.ripr(&[
+        "baseline",
+        "create",
+        "--from",
+        &gate,
+        "--out",
+        &repo.path("from-ledger.json"),
+    ])?;
+    let created = repo.read("from-ledger.json")?;
+    let entries = created["entries"].as_array().ok_or("no entries")?;
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["path"] == "src/lib.rs" && entry["line"] == 2),
+        "the open gap on `major > 10` is in the baseline: {created}"
+    );
+    let delta = diff("from-ledger.json", &gate)?;
+    assert_eq!(delta["delta"]["still_present"], entries.len(), "{delta}");
+
+    let lib = format!("{}{UNJUDGED}", major_tier("major > 10 /* fixed */"));
+    repo.commit(&lib, &format!("{WEAK_TEST}{EXACT_TEST}{UNJUDGED_TEST}"))?;
+    let gate = ledger_gate(&repo, "fixed")?;
+    let delta = diff("from-ledger.json", &gate)?;
+    assert_eq!(delta["delta"]["resolved"], 1, "{delta}");
+    assert_eq!(
+        delta["delta"]["still_present"],
+        entries.len() - 1,
+        "{delta}"
+    );
     Ok(())
 }
