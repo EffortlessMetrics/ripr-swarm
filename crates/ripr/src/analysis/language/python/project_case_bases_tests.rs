@@ -23,7 +23,7 @@ fn analyze(label: &str, header: &str, files: &[(&str, &str)]) -> Result<Finding,
     analyze_one_line(label, &all, "pkg/tasks.py", 2)
 }
 
-fn expect(
+fn check_class(
     label: &str,
     header: &str,
     files: &[(&str, &str)],
@@ -117,7 +117,7 @@ fn a_class_that_reaches_a_project_test_case_through_an_import_is_collected() -> 
             Vec::new(),
         ),
     ] {
-        expect(label, header, &files, &ExposureClass::Exposed, 1)?;
+        check_class(label, header, &files, &ExposureClass::Exposed, 1)?;
     }
     Ok(())
 }
@@ -183,7 +183,7 @@ fn a_base_not_shown_to_be_a_unittest_case_keeps_the_class_uncollected() -> Resul
             ],
         ),
     ] {
-        expect(label, header, &files, &ExposureClass::NoStaticPath, 0)?;
+        check_class(label, header, &files, &ExposureClass::NoStaticPath, 0)?;
     }
     Ok(())
 }
@@ -213,7 +213,7 @@ fn a_project_base_that_may_change_the_run_earns_no_credit() -> Result<(), String
         ("case-base-assigned", "    assertEqual = print\n"),
     ] {
         let base = BASE.replace("    pass\n", member);
-        expect(
+        check_class(
             label,
             header,
             &[("tests/base.py", &base)],
@@ -222,7 +222,7 @@ fn a_project_base_that_may_change_the_run_earns_no_credit() -> Result<(), String
         )?;
     }
     let mixin = "import unittest\n\n\nclass Checks:\n    def assertEqual(self, first, second):\n        pass\n\n\nclass ProjectTestCase(Checks, unittest.TestCase):\n    pass\n";
-    expect(
+    check_class(
         "case-base-mixin-assert",
         header,
         &[("tests/base.py", mixin)],
