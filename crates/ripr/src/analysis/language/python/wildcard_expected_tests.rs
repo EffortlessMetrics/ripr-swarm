@@ -953,3 +953,31 @@ fn wildcard_shape_requires_inert_test_packages() -> std::io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn wildcard_shape_requires_an_inert_conftest() -> std::io::Result<()> {
+    use super::import_identity::inert_test_directory;
+    let root = tempfile::tempdir()?;
+    let directory = Path::new("tests");
+    let path = directory.join("conftest.py");
+    std::fs::create_dir(root.path().join(directory))?;
+    let mut sources = std::collections::HashMap::new();
+    std::fs::write(root.path().join(&path), "pass\n")?;
+    assert!(!inert_test_directory(root.path(), directory, &sources));
+    for (text, expected) in [
+        ("pass\n", true),
+        ("'Local test configuration.'\n", true),
+        ("import missing_for_21970\n", false),
+        ("def setup_extra(x=missing):\n    pass\n", false),
+        ("# coding: utf-7\npass\n", false),
+    ] {
+        std::fs::write(root.path().join(&path), text)?;
+        sources.insert(path.clone(), text.to_owned());
+        assert_eq!(
+            inert_test_directory(root.path(), directory, &sources),
+            expected,
+            "{text}"
+        );
+    }
+    Ok(())
+}

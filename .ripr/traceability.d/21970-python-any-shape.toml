@@ -13,8 +13,10 @@ tests = [
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_wildcard_shape_needs_the_real_import_and_no_replacing_setup",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::shape_credit_requires_the_same_owner_and_an_executable_test",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::wildcard_shape_requires_inert_test_packages",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::wildcard_shape_requires_an_inert_conftest",
 ]
 fixtures = [
   "fixtures/python_any_changed_key",
+  "fixtures/python_any_conftest_import",
   "fixtures/python_any_repeated_import",
 ]

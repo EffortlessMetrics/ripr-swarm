@@ -287,9 +287,10 @@ one changed raise only (#12952); the general class-only table row stays weak.
    If the pytest configuration may turn warnings into errors, the assertion
    stays weak. A warning while importing either module or a containing
    package can stop collection, even in a function the test never calls.
-   Possible setup effects also withhold this credit. A directory on the
-   test's import path may omit `__init__.py`. An initializer there must be
-   known inert. A literal assignment to a class local alone leaves a
+   Possible setup effects also withhold this credit. The test directory
+   and its ancestors may omit `__init__.py` and `conftest.py`. Either file,
+   if present, must be known inert. Even a plain import in a conftest can
+   fail before the assertion. A literal assignment to a class local alone leaves a
    sibling test's module import intact.
 
    The reading follows the binding. A bare name counts
