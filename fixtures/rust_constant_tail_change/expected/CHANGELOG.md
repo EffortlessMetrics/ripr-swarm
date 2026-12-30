@@ -159,3 +159,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — rust_constant_tail_change (15)
+
+Reason:
+RIPR-SPEC-0197: a changed tail constant names the value both versions return (#21011)
+
+Command:
+`cargo xtask goldens bless rust_constant_tail_change --reason "..."`
+
+Updated:
+- `expected/check.json`

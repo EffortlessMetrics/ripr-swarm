@@ -4508,7 +4508,11 @@ impl RustAdapter {
                             )
                         }),
                         &omitted_gates,
-                    ),
+                    )
+                    .with_renames(&diff_coverage.renames, |path| {
+                        crate::analysis::rust_index::find_file_facts(&index, path)
+                            .map(|facts| facts.data().source.clone())
+                    }),
                 );
             let token = cancellation::current_token();
             let overlay = committed_source::current_overlay();
