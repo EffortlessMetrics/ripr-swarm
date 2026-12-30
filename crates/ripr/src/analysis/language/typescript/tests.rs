@@ -197,6 +197,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
         imports_in_file: Default::default(),
+        masked_file_text: Default::default(),
     }
 }
 
