@@ -390,6 +390,11 @@ export class Wrapped extends Error { constructor(text: string) { super("bad " + 
     ] {
         for (old, new, pin) in [
             ("new Q('bad')", "new P('bad')", None),
+            (
+                "new Q(\n      'bad'\n    )",
+                "new P(\n      'bad'\n    )",
+                None,
+            ),
             ("(new Q('bad'))", "new P('bad')", None),
             ("new Generic<number>('bad')", "new P('bad')", None),
             (
@@ -419,7 +424,21 @@ export class Wrapped extends Error { constructor(text: string) { super("bad " + 
                 asynchronous,
                 body: &format!("{matcher}();"),
             };
-            let report = case.report(&format!("{}{classes}", case.owner()), &case.diff())?;
+            // Only the constructor line changes, including when its argument
+            // is on the next line. A diff must leave that continuation alone.
+            let (before, old_tail) = case
+                .old_throw
+                .split_once('\n')
+                .unwrap_or((case.old_throw, ""));
+            let (after, new_tail) = case
+                .new_throw
+                .split_once('\n')
+                .unwrap_or((case.new_throw, ""));
+            assert_eq!(old_tail, new_tail);
+            let diff = format!(
+                "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -3 +3 @@\n-{before}\n+{after}\n"
+            );
+            let report = case.report(&format!("{}{classes}", case.owner()), &diff)?;
             let finding = &report["findings"][0];
             let context = format!("{old} -> {new}, {matcher}");
             assert_eq!(report["summary"]["findings"], 1, "{context}");

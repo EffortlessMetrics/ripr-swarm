@@ -482,7 +482,11 @@ fn thrown_constructor<'s>(file: &Path, line: &'s str) -> Option<(&'s str, bool)>
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, line, source_type_for(file)).parse();
     if parsed.panicked || !parsed.errors.is_empty() {
-        return None;
+        // A changed line can end at `throw new Q(`. Its class can
+        // rule out an edit, but a fragment never proves a message.
+        let raised = line.trim().strip_prefix("throw ")?.trim_start();
+        let (name, _) = raised.strip_prefix("new ")?.split_once(['(', '<'])?;
+        return Some((name.trim(), false));
     }
     let [Statement::ThrowStatement(raised)] = parsed.program.body.as_slice() else {
         return None;
