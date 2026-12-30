@@ -204,12 +204,14 @@ fn an_input_between_the_constants_is_exposed_and_one_off_both_is_not() -> Result
 }
 
 #[test]
-fn a_negative_ordering_constant_is_credited_where_only_the_new_code_passes() -> Result<(), String> {
+fn a_negative_ordering_constant_is_credited_where_one_version_passes() -> Result<(), String> {
     // Tightening `x > -2` to `x > -1` changes the answer at `-1` alone, from
-    // "a" to "b" (#22299). No literal reader names that input.
+    // "a" to "b" (#22299). No literal reader names that input. A test that
+    // still states "a" there fails on the changed line, so it notices the
+    // edit as well (#21049).
     for (arguments, expected, class) in [
         ("-1", "b", ExposureClass::Exposed),
-        ("-1", "a", ExposureClass::WeaklyExposed),
+        ("-1", "a", ExposureClass::Exposed),
         ("-2", "b", ExposureClass::WeaklyExposed),
         ("0", "a", ExposureClass::WeaklyExposed),
     ] {

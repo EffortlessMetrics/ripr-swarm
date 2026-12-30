@@ -489,9 +489,34 @@ fn lookup_table_entry_is_exposed_when_a_test_looks_up_a_changed_key() -> Result<
     Ok(())
 }
 
-/// Rule 2 negatives: an exact assertion on an unchanged key, a key the test
-/// computes, or a weak matcher keeps the change
-/// `weakly_exposed`; each strong miss names the changed key.
+#[test]
+fn a_key_the_test_computes_is_read_by_running_both_versions() -> Result<(), String> {
+    let plain = "import { fetchUnitPrice } from \"../src/cart\";";
+    for (label, lines) in [
+        (
+            "lookup-variable-key",
+            "  const sku = \"pear\";\n  await expect(fetchUnitPrice(sku)).resolves.toBe(95);",
+        ),
+        (
+            "lookup-template-key",
+            "  await expect(fetchUnitPrice(`pear`)).resolves.toBe(95);",
+        ),
+        (
+            "lookup-member-of-result",
+            "  expect((await fetchUnitPrice(\"pear\")).toFixed(0)).toBe(\"95\");",
+        ),
+    ] {
+        let finding =
+            unit_price_finding(label, &vitest(plain, lines), "  return table[sku] ?? 0;")?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+    }
+    Ok(())
+}
+
+/// Rule 2 negatives: an exact assertion on an unchanged key or a weak matcher
+/// keeps the change `weakly_exposed`; each strong miss names the changed key.
+/// A key the test holds in a `const` is read by running both versions
+/// (#21049, `a_key_the_test_computes_is_read_by_running_both_versions`).
 #[test]
 fn lookup_table_entry_stays_weak_without_a_changed_key_lookup() -> Result<(), String> {
     let plain = "import { fetchUnitPrice } from \"../src/cart\";";
@@ -501,16 +526,8 @@ fn lookup_table_entry_stays_weak_without_a_changed_key_lookup() -> Result<(), St
             "  await expect(fetchUnitPrice(\"apple\")).resolves.toBe(120);",
         ),
         (
-            "lookup-variable-key",
-            "  const sku = \"pear\";\n  await expect(fetchUnitPrice(sku)).resolves.toBe(95);",
-        ),
-        (
             "lookup-weak-matcher",
             "  await expect(fetchUnitPrice(\"pear\")).resolves.toBeGreaterThan(0);",
-        ),
-        (
-            "lookup-template-key",
-            "  await expect(fetchUnitPrice(`pear`)).resolves.toBe(95);",
         ),
         (
             "lookup-self-compare",
@@ -553,14 +570,6 @@ fn lookup_table_entry_stays_weak_without_a_changed_key_lookup() -> Result<(), St
         (
             "lookup-other-key-message",
             "  await expect(fetchUnitPrice(\"apple\")).resolves.toBe(120);",
-        ),
-        (
-            "lookup-variable-key-message",
-            "  const sku = \"pear\";\n  await expect(fetchUnitPrice(sku)).resolves.toBe(95);",
-        ),
-        (
-            "lookup-template-key-message",
-            "  await expect(fetchUnitPrice(`pear`)).resolves.toBe(95);",
         ),
         // A strong exact pin on an unchanged key beside a weak or a
         // non-exact strong assertion on the changed key.
