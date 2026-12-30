@@ -653,12 +653,14 @@ fn a_lookalike_binding_or_receiver_earns_nothing() -> Result<(), String> {
     for (label, test) in [
         (
             "an owner export imported as expect",
-            test_of(&format!("assert.strictEqual(show(3), '3u');\n  {AT_BOUNDARY}"))
-                .replace(
-                    "import { expect, it } from 'vitest';",
-                    "import assert from 'node:assert';\nimport { it } from 'node:test';",
-                )
-                .replace("{ show }", "{ show, pretend as expect }"),
+            test_of(&format!(
+                "assert.strictEqual(show(3), '3u');\n  {AT_BOUNDARY}"
+            ))
+            .replace(
+                "import { expect, it } from 'vitest';",
+                "import assert from 'node:assert';\nimport { it } from 'node:test';",
+            )
+            .replace("{ show }", "{ show, pretend as expect }"),
         ),
         (
             "an owner export imported as it",
