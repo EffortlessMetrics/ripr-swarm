@@ -1,5 +1,7 @@
-//! A plain equality widened to an inclusive comparison differs strictly on
-//! one side. Read the two returns before crediting an exact assertion there.
+//! Read both returns before crediting an assertion on a call that switches
+//! branches. Widening equality changes one strict side. Adding a flag beside
+//! a length test changes only calls where the comparison lets the flag decide.
+use super::super::length_boundary::AddedFlag;
 use super::{Comparison, if_condition, observed_arguments};
 use crate::analysis::language::python as py;
 use py::PythonOwner;
@@ -12,9 +14,52 @@ use py::doctest_eval::{Value, literal};
 use py::related_tests::PythonRelatedCandidate;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 
+enum Edit<'a> {
+    Widened {
+        old: Comparison<'a>,
+        new: Comparison<'a>,
+        direction: &'static str,
+    },
+    Added(AddedFlag),
+}
+
+impl<'a> Edit<'a> {
+    fn read(
+        old: &'a str,
+        new: &'a str,
+        context: (&PythonOwner, &[PythonOwner]),
+        source: &str,
+    ) -> Option<Self> {
+        if let Some(flag) = AddedFlag::read(old, new, context, source) {
+            return Some(Self::Added(flag));
+        }
+        let old = Comparison::parse(old)?;
+        let new = Comparison::parse(new)?;
+        let direction = match (old.op, new.op) {
+            ("==", "<=") => "<",
+            ("==", ">=") => ">",
+            _ => return None,
+        };
+        ((old.left, old.right) == (new.left, new.right)).then_some(Self::Widened {
+            old,
+            new,
+            direction,
+        })
+    }
+
+    fn branches(&self, row: &CallRow) -> (Option<bool>, Option<bool>) {
+        match self {
+            Self::Widened { old, new, .. } => (old.holds(row), new.holds(row)),
+            Self::Added(flag) => flag
+                .branches(row)
+                .map_or((None, None), |(before, after)| (Some(before), Some(after))),
+        }
+    }
+}
+
 pub(super) fn evidence(
     (line, new, old): (usize, &str, &str),
-    owner: &PythonOwner,
+    (owner, owners): (&PythonOwner, &[PythonOwner]),
     source: &str,
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
@@ -24,15 +69,7 @@ pub(super) fn evidence(
     {
         return None;
     }
-    let old = Comparison::parse(if_condition(old)?)?;
-    let new = Comparison::parse(if_condition(new)?)?;
-    let direction = match (old.op, new.op) {
-        ("==", "<=") => "<",
-        ("==", ">=") => ">",
-        _ => return None,
-    };
-    if (old.left, old.right) != (new.left, new.right)
-        || owner.owner_kind != Some(crate::domain::OwnerKind::Function)
+    if owner.owner_kind != Some(crate::domain::OwnerKind::Function)
         || !owner.class_path.is_empty()
         || !owner.decorators.is_empty()
         || owner.term_facts.calls_own_name()
@@ -40,6 +77,12 @@ pub(super) fn evidence(
         return None;
     }
 
+    let edit = Edit::read(
+        if_condition(old)?,
+        if_condition(new)?,
+        (owner, owners),
+        source,
+    )?;
     // Only read a top-level owner whose entire body is the changed header
     // and two direct returns. This also excludes earlier paths and rebindings.
     let mut body = String::new();
@@ -87,12 +130,21 @@ pub(super) fn evidence(
     if rows.is_empty() {
         return None;
     }
-    let discriminator = format!("{} {direction} {}", new.left, new.right);
+    let pin = |row: &CallRow| {
+        let kind = match edit {
+            Edit::Added(_) => Pin::AddedFlag,
+            Edit::Widened { .. } => Pin::Widened,
+        };
+        pinned_value(owner, candidates, focus, row, kind)
+    };
+    let defaults = matches!(edit, Edit::Added(_)).then_some(function.args.as_ref());
+    let returned = |expr, row| return_value(expr, row, defaults);
     let mut witnessed = ObservedCalls::default();
+    let mut flag_inputs = Vec::new();
     let mut unknown = gaps;
     let mut switched = false;
     for row in &rows {
-        let (Some(before), Some(after)) = (old.holds(row), new.holds(row)) else {
+        let (Some(before), Some(after)) = edit.branches(row) else {
             unknown = true;
             continue;
         };
@@ -101,9 +153,9 @@ pub(super) fn evidence(
         }
         switched = true;
         let distinguishes = (|| {
-            let first = return_value(yes, row)?;
-            let second = return_value(no, row)?;
-            let (test, expected) = pinned_value(owner, candidates, focus, row)?;
+            let first = returned(yes, row)?;
+            let second = returned(no, row)?;
+            let (test, expected) = pin(row)?;
             let yes_passes = equal(&first, &expected)?;
             if yes_passes == equal(&second, &expected)? {
                 return Some(false);
@@ -111,7 +163,7 @@ pub(super) fn evidence(
             // The test needs a passing version as well as a failing pin. A
             // preceding failure can mask the pin, and a trailing failure can
             // also make the supposedly passing version fail.
-            let passing = if yes_passes == before { &old } else { &new };
+            let old_passes = yes_passes == before;
             let sibling_passes = |line| {
                 if test.parametrize.is_some() {
                     return false;
@@ -126,9 +178,11 @@ pub(super) fn evidence(
                     return false;
                 }
                 (|| {
-                    let (_, target) = pinned_value(owner, candidates, focus, sibling)?;
-                    let branch = if passing.holds(sibling)? { yes } else { no };
-                    equal(&return_value(branch, sibling)?, &target)
+                    let (_, target) = pin(sibling)?;
+                    let (before, after) = edit.branches(sibling);
+                    let takes_arm = if old_passes { before? } else { after? };
+                    let branch = if takes_arm { yes } else { no };
+                    equal(&returned(branch, sibling)?, &target)
                 })() == Some(true)
             };
             py::range_activation::closed_test_body(
@@ -136,6 +190,8 @@ pub(super) fn evidence(
                 test,
                 row,
                 &rows,
+                (matches!(edit, Edit::Added(_)) && test.framework == py::PythonFramework::Unittest)
+                    .then_some("assertEqual"),
                 |_| false,
                 sibling_passes,
             )
@@ -149,12 +205,40 @@ pub(super) fn evidence(
                     .filter(|other| other.file == row.file && other.line == row.line)
                     .count()
                     == 1;
-                witnessed.record(&row.file, row.line, sole_call.then_some(row.text.as_str()));
+                if sole_call || matches!(edit, Edit::Widened { .. }) {
+                    witnessed.record(&row.file, row.line, sole_call.then_some(row.text.as_str()));
+                    if let Edit::Added(flag) = &edit {
+                        flag_inputs.extend(flag.inputs(row)?);
+                    }
+                }
             }
             Some(false) => {}
             None => unknown = true,
         }
     }
+    let (old, new, direction) = match edit {
+        Edit::Added(flag) => {
+            // Keep the existing result unless an assertion notices the flag.
+            // The unchanged comparison has no new boundary to ask for.
+            crate::analysis::classify::sort_value_facts(&mut flag_inputs);
+            return witnessed.has_locations().then(|| PythonBoundaryEvidence {
+                activation: BoundaryActivation::Observed,
+                discriminator: None,
+                reason: format!(
+                    "A strong return assertion distinguishes the branches because the added `{}` changes the condition for that call",
+                    flag.flag
+                ),
+                observed_calls: witnessed,
+                observed_values: flag_inputs,
+            });
+        }
+        Edit::Widened {
+            old,
+            new,
+            direction,
+        } => (old, new, direction),
+    };
+    let discriminator = format!("{} {direction} {}", new.left, new.right);
     let observed_values = observed_arguments(&rows);
     let (activation, target, reason) = if witnessed.has_locations() {
         (
@@ -191,11 +275,21 @@ pub(super) fn evidence(
     })
 }
 
-fn pinned_value<'a>(
+/// Only a changed sequence input admits a literal `None` argument. Its
+/// length is supplied by the corresponding version of the owner.
+#[derive(Clone, Copy)]
+pub(in super::super) enum Pin {
+    Widened,
+    AddedFlag,
+    ChangedLength,
+}
+
+pub(in super::super) fn pinned_value<'a>(
     owner: &PythonOwner,
     candidates: &[PythonRelatedCandidate<'a>],
     focus: &PythonAssertionFocus,
     row: &CallRow,
+    kind: Pin,
 ) -> Option<(&'a py::PythonTest, Value)> {
     candidates.iter().find_map(|candidate| {
         let test = candidate.test;
@@ -208,6 +302,51 @@ fn pinned_value<'a>(
                 && focus.admits(a)
                 && a.oracle_strength.rank() >= crate::domain::OracleStrength::Strong.rank()
         })?;
+        let names = py::module_value::keep_unshadowed(
+            test,
+            py::related_tests::owner_module_callees(test, owner),
+        );
+        let calls_owner = |call: &ast::ExprCall| {
+            py::oracles::plain_dotted_name(&call.func).is_some_and(|name| names.contains(&name))
+        };
+        if !matches!(kind, Pin::Widened) {
+            // Python normalizes identifiers. A differently spelled binding in
+            // the test module can replace even a plainly imported function.
+            let bound = &test.constant_rebinding;
+            if bound.module_opaque
+                || bound
+                    .module_bound
+                    .iter()
+                    .chain(bound.module_names.iter())
+                    .chain(bound.attributes.iter())
+                    .any(|name| !name.is_ascii())
+                || py::module_value::names_may_differ(&test.body_text)
+            {
+                return None;
+            }
+            // For a length witness require a single literal call in the
+            // equality itself. No projected, discarded or diagnostic call.
+            let expected = py::range_activation::direct_pin(&row.text, test, |value, target| {
+                let Expr::Call(call) = value else { return None };
+                let argument = |expr: &Expr| match expr {
+                    Expr::List(list) => list.elts.iter().all(|x| literal(x).is_some()),
+                    Expr::Tuple(tuple) => tuple.elts.iter().all(|x| literal(x).is_some()),
+                    Expr::Constant(value)
+                        if matches!(kind, Pin::ChangedLength) && value.value.is_none() =>
+                    {
+                        true
+                    }
+                    _ => literal(expr).is_some(),
+                };
+                if !calls_owner(call)
+                    || !py::range_activation::valid_owner_call_with(owner, call, argument)
+                {
+                    return None;
+                }
+                literal(target)
+            })?;
+            return Some((test, expected));
+        }
         let Expr::Compare(cmp) = py::module_value::assertion_expression(assertion)? else {
             return None;
         };
@@ -218,11 +357,7 @@ fn pinned_value<'a>(
             (Expr::Call(call), target) | (target, Expr::Call(call)) => (call, target),
             _ => return None,
         };
-        let names = py::module_value::keep_unshadowed(
-            test,
-            py::related_tests::owner_module_callees(test, owner),
-        );
-        if !py::oracles::plain_dotted_name(&call.func).is_some_and(|name| names.contains(&name))
+        if !calls_owner(call)
             || !py::range_activation::valid_owner_call_with(
                 owner,
                 call,
@@ -272,7 +407,7 @@ fn same_return(left: &Expr, right: &Expr) -> bool {
     }
 }
 
-fn equal(left: &Value, right: &Value) -> Option<bool> {
+pub(in super::super) fn equal(left: &Value, right: &Value) -> Option<bool> {
     // Python compares bools numerically against ints; strings compare by their decoded value.
     match (left, right) {
         (Value::Str(a), Value::Str(b)) => Some(a == b),
@@ -281,11 +416,26 @@ fn equal(left: &Value, right: &Value) -> Option<bool> {
     }
 }
 
-fn return_value(expr: &Expr, row: &CallRow) -> Option<Value> {
+fn return_value(expr: &Expr, row: &CallRow, defaults: Option<&ast::Arguments>) -> Option<Value> {
     let scalar = |expr: &Expr| match expr {
-        Expr::Name(name) => literal(&py::approx_band::parse_expression(
-            &row.bindings.get(name.id.as_str())?.value,
-        )?),
+        Expr::Name(name) => {
+            let binding = row.bindings.get(name.id.as_str())?;
+            // Use the original default expression for a flag witness. Call
+            // rows strip numeric separators, which can turn a name like _1
+            // into 1. The assertion reader checks explicit literal arguments.
+            if let Some(args) = defaults
+                && binding.from_default
+            {
+                let parameter = args
+                    .posonlyargs
+                    .iter()
+                    .chain(&args.args)
+                    .chain(&args.kwonlyargs)
+                    .find(|parameter| parameter.def.arg == name.id)?;
+                return literal(parameter.default.as_deref()?);
+            }
+            literal(&py::approx_band::parse_expression(&binding.value)?)
+        }
         _ => literal(expr),
     };
     let Expr::JoinedStr(joined) = expr else {

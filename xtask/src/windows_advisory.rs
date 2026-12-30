@@ -1279,6 +1279,7 @@ pub(crate) fn parse_log(text: &str) -> RunOutcome {
     let mut observed = CompletionCounts::default();
     let mut subjects = BTreeSet::new();
     let mut nested: Option<usize> = None;
+    let mut split: Option<SplitRow> = None;
     for raw_line in text.lines() {
         let line = strip_ansi(raw_line);
         let trimmed = line.trim();
@@ -1313,6 +1314,17 @@ pub(crate) fn parse_log(text: &str) -> RunOutcome {
             outcome
                 .provenance_errors
                 .push("target header inside an unterminated failure block".to_string());
+        }
+        // Libtest writes nothing between a row's separator and its outcome, so
+        // any other harness line means the outcome is not coming. A recovered
+        // row is a complete later row, not the pending row's outcome.
+        if boundary
+            || trimmed == "failures:"
+            || trimmed.starts_with("test ")
+            || trimmed.starts_with("running ")
+            || glued_result_line(trimmed).is_some()
+        {
+            split = None;
         }
         if trimmed.starts_with("test result:") && block.is_some() {
             outcome
@@ -1447,7 +1459,9 @@ pub(crate) fn parse_log(text: &str) -> RunOutcome {
             }
             continue;
         }
-        if nested.is_some() && trimmed.starts_with("test ") {
+        if nested.is_some()
+            && (trimmed.starts_with("test ") || glued_result_line(trimmed).is_some())
+        {
             outcome
                 .provenance_errors
                 .push("test row inside an unowned nested harness".to_string());
@@ -1455,8 +1469,8 @@ pub(crate) fn parse_log(text: &str) -> RunOutcome {
         }
         if current.is_some()
             && announced.is_none()
-            && trimmed.starts_with("test ")
-            && trimmed.contains(" ... ")
+            && (trimmed.starts_with("test ") && trimmed.contains(" ... ")
+                || glued_result_line(trimmed).is_some())
         {
             outcome
                 .provenance_errors
@@ -1482,7 +1496,13 @@ pub(crate) fn parse_log(text: &str) -> RunOutcome {
             }
             continue;
         }
-        if let Some((name, failed)) = test_result_line(trimmed) {
+        let row = test_result_line(trimmed).or_else(|| {
+            let failed = bare_outcome(trimmed)?;
+            let row = split.take()?;
+            outcome.provenance_errors.remove(row.error);
+            Some((row.name, failed))
+        });
+        if let Some((name, failed)) = row {
             if let Some(target) = &current {
                 observed_rows += 1;
                 let subject = TestIdentity {
@@ -1509,6 +1529,12 @@ pub(crate) fn parse_log(text: &str) -> RunOutcome {
         } else if trimmed.starts_with("test ") && trimmed.contains(" ... ") {
             // Libtest's long-running progress notice also begins with `test`,
             // but has no outcome separator and supplies no additional subject.
+            if current.is_some() && announced.is_some() {
+                split = split_row_name(trimmed).map(|name| SplitRow {
+                    name,
+                    error: outcome.provenance_errors.len(),
+                });
+            }
             outcome
                 .provenance_errors
                 .push(format!("unrecognized test outcome: {trimmed}"));
@@ -1695,7 +1721,24 @@ fn observation_label(outcome: &RunOutcome, subject: Option<&TestIdentity>) -> &'
 /// silently dropped every doctest from the observation model — a doctest could
 /// fail in one run and simply be absent from the verdict. The surrounding
 /// `test ` / ` ... ok` shape is specific enough on its own.
+///
+/// A row that follows other text on its line is also a row (#20633): a sibling
+/// child spawned with inherited stdio — cargo `Compiling ...`, a git CRLF
+/// warning, a PowerShell CLIXML document — can end its partial output exactly
+/// where the next libtest row starts, producing
+/// `<noise>test some::path ... ok` on one line. Without recovery the row
+/// silently vanished and the harness totals contradicted the observed
+/// outcomes, refusing the whole sample as incomplete evidence. The recovered
+/// boundary must still carry a test identity ([`plausible_row_name`]), so
+/// prose that merely ends with the outcome shape is not credited to an
+/// invented subject; a row that cannot be recovered still fails closed
+/// through the completion-total checks.
 fn test_result_line(line: &str) -> Option<(String, bool)> {
+    anchored_result_line(line).or_else(|| glued_result_line(line))
+}
+
+/// The anchored whole-line row: the line starts with `test `.
+fn anchored_result_line(line: &str) -> Option<(String, bool)> {
     let rest = line.strip_prefix("test ")?;
     let (name, failed) = if let Some(name) = rest.strip_suffix(" ... FAILED") {
         (name, true)
@@ -1705,6 +1748,76 @@ fn test_result_line(line: &str) -> Option<(String, bool)> {
     };
     let name = name.trim();
     (!name.is_empty()).then(|| (name.to_string(), failed))
+}
+
+/// Recover a row whose `test ` start follows a child's partial output on the
+/// same line. The boundary search runs from the end of the line, so a noise
+/// prefix that itself contains `test ` (cargo `Compiling test-utils ...`)
+/// still resolves to the boundary the outcome belongs to, and a doctest
+/// description containing `test ` falls back to the earlier boundary carrying
+/// the full `file.rs - description` identity.
+fn glued_result_line(line: &str) -> Option<(String, bool)> {
+    let (rest, failed) = if let Some(rest) = line.strip_suffix(" ... FAILED") {
+        (rest, true)
+    } else {
+        let rest = line.strip_suffix(" ... ok")?;
+        (rest, false)
+    };
+    let mut boundary = rest.len();
+    while let Some(position) = rest[..boundary].rfind("test ") {
+        let name = rest[position + "test ".len()..].trim();
+        if plausible_row_name(name) {
+            return Some((name.to_string(), failed));
+        }
+        boundary = position;
+    }
+    None
+}
+
+/// A recovered boundary must carry a test identity, not any word after
+/// `test `. Ordinary rows are `path::to::test`; doctests are
+/// `file.rs - description`. An implausible name rejects the boundary and the
+/// search falls back to the previous `test ` occurrence.
+fn plausible_row_name(name: &str) -> bool {
+    if name.contains("::") {
+        return true;
+    }
+    match name.split_once(" - ") {
+        Some((file, description)) => {
+            file.ends_with(".rs")
+                && !file.is_empty()
+                && !file.contains([' ', ':'])
+                && !description.is_empty()
+        }
+        None => false,
+    }
+}
+
+/// A row whose outcome was pushed to a later line by a child process that
+/// writes to the same log, such as
+/// `test a::b ... error: Unrecognized option` followed by a lone `ok`.
+///
+/// The row is an error until its outcome arrives, and `error` is that entry.
+/// Nothing here trusts the lone word: a child that printed its own `ok` over a
+/// failed test makes the harness totals contradict the observed rows, which is
+/// still incomplete evidence.
+struct SplitRow {
+    name: String,
+    error: usize,
+}
+
+fn split_row_name(line: &str) -> Option<String> {
+    let (name, _) = line.strip_prefix("test ")?.split_once(" ... ")?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn bare_outcome(line: &str) -> Option<bool> {
+    match line {
+        "ok" => Some(false),
+        "FAILED" => Some(true),
+        _ => None,
+    }
 }
 
 /// Admit Cargo test headers, keeping artifact hashes as identity. Absolute
@@ -2791,6 +2904,57 @@ mod tests {
         );
     }
 
+    /// `cargo test --workspace` builds every `test = true` example, and the
+    /// summary requires each built target to have started. An example missing
+    /// from the two unit commands therefore refuses the verdict every night,
+    /// as `cargo_edit_report` did from 2026-12-23.
+    #[test]
+    fn both_unit_runs_name_every_tested_workspace_example() -> Result<(), String> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let read = |path: &str| {
+            std::fs::read_to_string(root.join(path)).map_err(|error| format!("{path}: {error}"))
+        };
+        let workspace = read("Cargo.toml")?;
+        let members = workspace
+            .split_once("members = [")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map(|(members, _)| members)
+            .ok_or("the workspace manifest lists no members")?;
+        let mut examples = Vec::new();
+        for member in members.split('"').skip(1).step_by(2) {
+            let manifest = read(&format!("{member}/Cargo.toml"))?;
+            for table in manifest.split("[[example]]").skip(1) {
+                let table = table.split("\n[").next().unwrap_or(table);
+                if table.lines().any(|line| line.trim() == "test = true") {
+                    let name = table
+                        .lines()
+                        .find_map(|line| line.trim().strip_prefix("name = \"")?.strip_suffix('"'))
+                        .ok_or_else(|| format!("{member}: an example has no name"))?;
+                    examples.push(name.to_string());
+                }
+            }
+        }
+        assert!(
+            examples.iter().any(|name| name == "cargo_edit_report"),
+            "{examples:?}"
+        );
+        let workflow = read(".github/workflows/windows-advisory.yml")?;
+        for run in ["run1", "run2"] {
+            let status = format!("--status target/windows-{run}.status -- cargo test ");
+            let command = workflow
+                .lines()
+                .find(|line| line.contains(&status))
+                .ok_or_else(|| format!("no unit command writes the {run} status"))?;
+            for example in &examples {
+                assert!(
+                    command.contains(&format!("--example {example} ")),
+                    "{run} does not select {example}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// The summarizer's refusal only protects the lane if a reader can see it.
     ///
     /// `run()` prints the rendered verdict and *then* returns an error for
@@ -3524,6 +3688,221 @@ mod tests {
         Ok(())
     }
 
+    /// Shape taken from run 51691319925: a child of another test wrote to the
+    /// inherited stderr between this row's separator and its outcome.
+    #[test]
+    fn a_row_split_by_child_output_keeps_its_own_outcome() -> Result<(), String> {
+        let split = "test run::owned ... error: Unrecognized option: 'x'\n\n";
+        let passed = load_synthetic(&format!(
+            "{XTASK_HEADER}running 2 tests\n{split}ok\ntest last ... ok\n{TWO_PASS}"
+        ))?;
+        assert_eq!(passed.state, RunState::CompletedClean, "{passed:?}");
+        assert!(passed.passed.iter().any(|test| test.name == "run::owned"));
+
+        let failed = parse_log(&format!(
+            "{XTASK_HEADER}running 1 test\n{split}FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+        ));
+        assert!(failed.provenance_errors.is_empty(), "{failed:?}");
+        assert!(failed.failed.iter().any(|test| test.name == "run::owned"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_split_row_without_a_trustworthy_outcome_is_still_refused() {
+        let split = "test run::owned ... error: Unrecognized option: 'x'\n";
+        let one_failed = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+        for (case, log) in [
+            (
+                "no outcome before the summary",
+                format!("{XTASK_HEADER}running 1 test\n{split}{ONE_PASS}"),
+            ),
+            (
+                "another row before the outcome",
+                format!("{XTASK_HEADER}running 2 tests\n{split}test last ... ok\nok\n{TWO_PASS}"),
+            ),
+            (
+                "a child printed ok over a failed test",
+                format!("{XTASK_HEADER}running 1 test\n{split}ok\nFAILED\n{one_failed}"),
+            ),
+            (
+                "a lone outcome with no split row",
+                format!("{XTASK_HEADER}running 1 test\nok\n{ONE_PASS}"),
+            ),
+        ] {
+            let outcome = parse_log(&log);
+            assert!(!outcome.provenance_errors.is_empty(), "{case}: {outcome:?}");
+        }
+    }
+
+    /// #20633, exact sample line from the issue body: a PowerShell CLIXML
+    /// document ends its relayed chunk with no trailing newline exactly where
+    /// the next libtest row starts, so one line carries the document
+    /// terminator, the row and the outcome. The row follows other text on its
+    /// line, but it is still a row — losing it made the harness totals
+    /// contradict the observed outcomes and refused the whole sample.
+    #[test]
+    fn the_clixml_sample_row_glued_after_a_document_is_recovered() {
+        let sample = "<Objs Version=\"1.1.0.1\" ...> ... </Objs>test output::outcome::tests::a_new_seam_with_a_contradicted_test_surfaces_in_the_weak_section ... ok";
+        assert_eq!(
+            test_result_line(sample),
+            Some((
+                "output::outcome::tests::a_new_seam_with_a_contradicted_test_surfaces_in_the_weak_section"
+                    .to_string(),
+                false
+            ))
+        );
+    }
+
+    /// #20633 (12-21/12-23): the xtask unit sample lost rows to a cargo
+    /// `Compiling ...` line and to a git CRLF warning — children spawned with
+    /// inherited stdio whose partial output ends exactly where the row starts.
+    #[test]
+    fn a_cargo_or_git_partial_line_does_not_swallow_the_following_row() {
+        let compiling =
+            "   Compiling ripr v0.1.0 (F:\\code\\Rust\\ripr-swarm\\ripr)test run::owned ... ok";
+        assert_eq!(
+            test_result_line(compiling),
+            Some(("run::owned".to_string(), false))
+        );
+        // Noise that itself contains `test `: the row start is still the
+        // boundary the outcome belongs to.
+        let noisy_compiling = "   Compiling test support v0.1.0 (root)test run::owned ... ok";
+        assert_eq!(
+            test_result_line(noisy_compiling),
+            Some(("run::owned".to_string(), false))
+        );
+        let git_crlf = "warning: in the working copy of 'xtask/src/run.rs', LF will be replaced by CRLF the next time Git touches ittest run::owned ... FAILED";
+        assert_eq!(
+            test_result_line(git_crlf),
+            Some(("run::owned".to_string(), true))
+        );
+    }
+
+    /// A doctest glued after noise keeps its full identity, including a
+    /// description that itself contains `test `: the implausible trailing
+    /// boundary is rejected and the search falls back to the row start.
+    #[test]
+    fn a_glued_doctest_row_keeps_its_full_identity() {
+        let glued = "warning: 1 file changedtest src/lib.rs - assert test eq (line 3) ... ok";
+        assert_eq!(
+            test_result_line(glued),
+            Some(("src/lib.rs - assert test eq (line 3)".to_string(), false))
+        );
+    }
+
+    /// Recovery must not credit an invented subject: a boundary is a row only
+    /// when its name carries a `::` path or a doctest `file.rs - description`
+    /// identity, so prose that merely ends with the outcome shape stays
+    /// unrecognized and the completion totals stay the honesty authority.
+    #[test]
+    fn a_glued_boundary_without_a_test_identity_is_not_credited() {
+        for line in [
+            "the test harness reported ... ok",
+            "warning: test ... ok",
+            "run the test suite ... ok",
+            "todo: write the test ... ok",
+        ] {
+            assert_eq!(test_result_line(line), None, "{line}");
+        }
+    }
+
+    /// The recovered xtask unit sample completes: the glued row is observed
+    /// under its owning target and no completion check contradicts.
+    #[test]
+    fn a_cargo_compiling_glue_does_not_lose_the_xtask_unit_row() -> Result<(), String> {
+        let log = format!(
+            "{XTASK_HEADER}running 2 tests\n   Compiling ripr v0.1.0 (F:\\code\\Rust\\ripr-swarm\\ripr)test run::owned ... ok\ntest last ... ok\n{TWO_PASS}"
+        );
+        let outcome = load_synthetic(&log)?;
+        assert_eq!(outcome.state, RunState::CompletedClean, "{outcome:?}");
+        assert!(outcome.passed.iter().any(|test| test.name == "run::owned"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_git_warning_glue_keeps_the_failed_row_observable() {
+        let log = format!(
+            "{XTASK_HEADER}running 1 test\nwarning: in the working copy of 'xtask/src/run.rs', LF will be replaced by CRLF the next time Git touches ittest run::owned ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+        );
+        let outcome = parse_log(&log);
+        assert!(outcome.provenance_errors.is_empty(), "{outcome:?}");
+        assert!(outcome.failed.iter().any(|test| test.name == "run::owned"));
+    }
+
+    /// Guard parity: a recovered row is subject to the same ownership checks
+    /// as an anchored row. Before the announcement it is flagged (and still
+    /// recorded, like the anchored form); inside an unowned nested harness it
+    /// is refused.
+    #[test]
+    fn a_glued_row_is_subject_to_the_same_ownership_guards() {
+        let early = format!(
+            "{XTASK_HEADER}warning: no replacementtest run::early ... ok\nrunning 1 test\n{ONE_PASS}"
+        );
+        let outcome = parse_log(&early);
+        assert!(
+            outcome
+                .provenance_errors
+                .iter()
+                .any(|error| error == "test row before its owning harness announcement"),
+            "{outcome:?}"
+        );
+        assert!(outcome.passed.iter().any(|test| test.name == "run::early"));
+
+        let nested = format!(
+            "{XTASK_HEADER}running 2 tests\nrunning 1 test\nwarning: no replacementtest required::control ... ok\n{TWO_PASS}"
+        );
+        let outcome = parse_log(&nested);
+        assert!(
+            outcome
+                .provenance_errors
+                .iter()
+                .any(|error| error == "test row inside an unowned nested harness"),
+            "{outcome:?}"
+        );
+        assert!(
+            !outcome
+                .passed
+                .iter()
+                .any(|test| test.name == "required::control")
+        );
+    }
+
+    /// A recovered row is a complete later row, not the pending split row's
+    /// outcome: it must clear the pending split, or the lone `ok` a child
+    /// pushed to the next line would credit the wrong row.
+    #[test]
+    fn a_glued_row_is_not_a_pending_split_rows_outcome() {
+        let split = "test run::owned ... error: Unrecognized option: 'x'\n";
+        let log = format!(
+            "{XTASK_HEADER}running 2 tests\n{split}warning: no replacementtest last::row ... ok\nok\n{TWO_PASS}"
+        );
+        let outcome = parse_log(&log);
+        assert!(!outcome.provenance_errors.is_empty(), "{outcome:?}");
+        assert!(!outcome.passed.iter().any(|test| test.name == "run::owned"));
+        assert!(outcome.passed.iter().any(|test| test.name == "last::row"));
+    }
+
+    /// Capture parity: inside an open failure block a glued row is block
+    /// text, not an observation. The summary-line error matches the
+    /// no-glue failure-section shape (the block still being open at the
+    /// summary); what matters here is that nothing was credited.
+    #[test]
+    fn a_glued_row_inside_a_failure_block_is_captured_text_not_an_observation() {
+        let log = format!(
+            "{XTASK_HEADER}running 1 test\ntest a::aborts ... FAILED\nfailures:\n---- a::aborts stdout ----\nwarning: no replacementtest other::row ... ok\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+        );
+        let outcome = parse_log(&log);
+        assert!(!outcome.passed.iter().any(|test| test.name == "other::row"));
+        let aborts = TestIdentity {
+            target: target("src/main.rs", "xtask-1111111111111111"),
+            name: "a::aborts".to_string(),
+        };
+        assert_eq!(
+            outcome.reasons.get(&aborts).map(String::as_str),
+            Some("warning: no replacementtest other::row ... ok"),
+        );
+    }
+
     #[test]
     fn a_nonempty_nested_harness_cannot_supply_owning_target_evidence() -> Result<(), String> {
         let log = format!(
@@ -4233,7 +4612,7 @@ mod tests {
                 .any(|line| line.contains("RIPR_TEST_SERVER_PATH"))
         );
         assert!(lines.iter().any(|line| {
-            line.contains("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a")
+            line.contains("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9")
         }));
         for forbidden in ["gh release", "vsce publish", "ovsx publish", "secrets."] {
             assert!(

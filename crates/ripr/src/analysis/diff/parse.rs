@@ -19,6 +19,9 @@ mod stream;
 #[cfg(test)]
 mod differential_tests;
 
+#[cfg(test)]
+mod prefix_free_tests;
+
 #[cfg(kani)]
 mod hunk_kani;
 
@@ -165,6 +168,8 @@ pub(crate) struct ParsedDiff {
     pub(crate) renamed_file_count: usize,
     pub(crate) pure_rename_file_count: usize,
     pub(crate) pure_rename_paths: Vec<PathBuf>,
+    /// #21350: the old and the new path of every renamed file, pure or edited.
+    pub(crate) renames: Vec<(PathBuf, PathBuf)>,
     /// #15121: destinations of `copy from`/`copy to` sections, pure or
     /// edited. A copy leaves its source in place, so every line of the
     /// destination is new code the patch does not carry; the diff intake
@@ -355,7 +360,8 @@ mod parser_state {
         parse_rename_to_path, source_line_text,
     };
     use crate::analysis::diff::path::parse_prefixless_binary_path;
-    use crate::analysis::diff::side_prefix::MnemonicSides;
+    use crate::analysis::diff::path::{parse_one_name_marker_pair, parse_unstripped_path};
+    use crate::analysis::diff::side_prefix::{MnemonicSides, NoPrefixSides};
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
@@ -444,6 +450,13 @@ mod parser_state {
         /// #15103: this section's sides use git's mnemonic prefixes; its
         /// header and path markers are read respelled as `a/` and `b/`.
         section_mnemonic_sides: Option<MnemonicSides>,
+        /// #20919: this section was written without side prefixes over an
+        /// `a/` or `b/` directory; its markers are read with prefixes added.
+        section_noprefix_sides: Option<NoPrefixSides>,
+        /// The name on the section's `rename from` or `copy from` line.
+        section_moved_from: Option<String>,
+        /// The section's latest `--- ` line, paired with its `+++ ` line.
+        section_old_marker: Option<String>,
         deletion_section: bool,
         deletion_counted: bool,
         deleted_file_count: usize,
@@ -483,6 +496,7 @@ mod parser_state {
         pure_rename_counted: bool,
         pure_rename_file_count: usize,
         pure_rename_paths: Vec<PathBuf>,
+        renames: Vec<(PathBuf, PathBuf)>,
         copy_from_path: Option<PathBuf>,
         copy_destination_paths: Vec<PathBuf>,
         /// Set while an n-way (`@@@`) hunk body is being skipped. Cleared at the
@@ -623,6 +637,10 @@ mod parser_state {
 
         pub(super) fn pure_rename_paths(&self) -> Vec<PathBuf> {
             self.pure_rename_paths.clone()
+        }
+
+        pub(super) fn renames(&self) -> Vec<(PathBuf, PathBuf)> {
+            self.renames.clone()
         }
 
         pub(super) fn copy_destination_paths(&self) -> Vec<PathBuf> {
@@ -791,6 +809,22 @@ mod parser_state {
                 self.pure_rename_section = value == Some(100);
                 return self.rename_section;
             }
+            if let Some(name) = raw
+                .strip_prefix("rename from ")
+                .or_else(|| raw.strip_prefix("copy from "))
+            {
+                self.section_moved_from = Some(name.to_owned());
+            }
+            if let Some(name) = raw
+                .strip_prefix("rename to ")
+                .or_else(|| raw.strip_prefix("copy to "))
+            {
+                self.section_noprefix_sides = self
+                    .section_git_header
+                    .as_deref()
+                    .zip(self.section_moved_from.as_deref())
+                    .and_then(|(header, old)| NoPrefixSides::of_moved(header, old, name));
+            }
             if raw.starts_with("rename from ") {
                 self.rename_from_path = parse_rename_from_path(raw);
                 return true;
@@ -811,6 +845,9 @@ mod parser_state {
                 if self.rename_section && !self.rename_counted && valid_rename_pair {
                     self.renamed_file_count = self.renamed_file_count.saturating_add(1);
                     self.rename_counted = true;
+                    if let Some(old) = self.rename_from_path.clone() {
+                        self.renames.push((old, path.clone()));
+                    }
                     if self.pure_rename_section && !self.pure_rename_counted {
                         self.pure_rename_file_count = self.pure_rename_file_count.saturating_add(1);
                         self.pure_rename_paths.push(path.clone());
@@ -1132,16 +1169,23 @@ mod parser_state {
             let respelled = self
                 .section_mnemonic_sides
                 .as_ref()
-                .map(|sides| sides.canonical_marker(raw).into_owned());
+                .map(|sides| sides.canonical_marker(raw).into_owned())
+                .or_else(|| {
+                    self.section_noprefix_sides
+                        .as_ref()
+                        .map(|sides| sides.canonical_marker(raw).into_owned())
+                });
             let raw = respelled.as_deref().unwrap_or(raw);
             // The section's new-path marker ends its marker pair: a later
             // plain section in the same stream names its own paths.
             if raw.starts_with("+++ ") {
                 self.section_mnemonic_sides = None;
+                self.section_noprefix_sides = None;
             }
             if parse_old_path_marker(raw) {
                 self.saw_old_path_marker = true;
                 self.section_old_path = parse_old_path_for_confinement(raw);
+                self.section_old_marker = Some(raw.to_owned());
                 self.submodule_new_file = raw == "--- /dev/null";
                 self.record_deleted_file_if_ready();
                 if self.submodule_section
@@ -1155,7 +1199,17 @@ mod parser_state {
                 return true;
             }
 
-            let Some(path) = parse_new_path_marker(raw) else {
+            // A `diff --git` section is decided by its header instead.
+            let one_name = self
+                .section_old_marker
+                .as_deref()
+                .filter(|_| self.saw_old_path_marker && self.section_git_header.is_none())
+                .and_then(|old| parse_one_name_marker_pair(old, raw));
+            if one_name.is_some() {
+                self.section_old_path = one_name.clone();
+            }
+
+            let Some(path) = one_name.or_else(|| parse_new_path_marker(raw)) else {
                 if self.saw_old_path_marker && is_dev_null_new_path_marker(raw) {
                     if self.symlink_section
                         && let Some(old) = self.section_old_path.clone()
@@ -1259,6 +1313,11 @@ mod parser_state {
                 .map_or(raw, MnemonicSides::canonical_header);
             self.section_old_path = parse_git_old_path(header);
             self.section_git_header = header.starts_with("diff --git ").then(|| header.to_owned());
+            self.section_noprefix_sides = NoPrefixSides::of_header(raw);
+            if let Some(sides) = &self.section_noprefix_sides {
+                self.section_old_path = parse_unstripped_path(sides.old_token());
+            }
+            self.section_moved_from = None;
             self.section_index_old_blob = None;
             self.deletion_section = false;
             self.deletion_counted = false;

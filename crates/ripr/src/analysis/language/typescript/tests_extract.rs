@@ -1,11 +1,21 @@
 //! Test extraction for the TypeScript preview adapter.
 
+use super::angular_test_bed::ModuleSetups;
 use super::registration_tables::{
     Enumeration, TableUses, TableValue, Truthiness, bind_pattern, condition_name, iterated,
     may_exit_early, may_leave_loop, object_enumeration, pattern_fits, pattern_throws, table_value,
     truthiness,
 };
 use super::*;
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "policy:6453-activation-projection: shared witness integration follows in #6391"
+    )
+)]
+pub(super) mod activation;
 
 #[path = "tests_extract_inline_loader.rs"]
 mod inline_loader;
@@ -14,6 +24,7 @@ mod inline_loader;
 mod hook_identity;
 #[path = "local_registration.rs"]
 mod local_registration;
+use super::declaration_bindings::DeclarationBindings;
 use hook_identity::HookCalls;
 
 mod wrapped_callee;
@@ -140,13 +151,12 @@ pub(crate) fn try_extract_tests_with_expansion(
     // ordinary import reader links it. No line moves.
     // #20704: a call bound in a `describe` body or at file level is copied into
     // the tests that read it, on the line that opens each test.
+    // #21890: a tagged-template table and a `describe.each` table become the
+    // array table of the tests they run.
+    let table_forms = super::table_forms::may_hold_table_form(source);
     let suite_values = super::suite_value::may_bind_suite_value(source);
-    let hoisted = if suite_values || source.contains("require(") {
+    let hoisted = if table_forms || suite_values || source.contains("require(") {
         match parse_on_worker(file, source, move |file, source, allocator| {
-            let ret = Parser::new(allocator, source, source_type_for(file)).parse();
-            if !ret.errors.is_empty() {
-                return None;
-            }
             // A rewrite that fails to parse degrades to the source before it.
             let parses = |text: &String| {
                 Parser::new(allocator, text, source_type_for(file))
@@ -154,21 +164,32 @@ pub(crate) fn try_extract_tests_with_expansion(
                     .errors
                     .is_empty()
             };
-            let copied = suite_values
-                .then(|| super::suite_value::copy_suite_values_into_tests(&ret.program, source))
-                .flatten()
-                .filter(parses);
-            if !source.contains("require(") {
-                return copied;
-            }
-            let hoisted = match &copied {
-                Some(copied) => {
-                    let ret = Parser::new(allocator, copied, source_type_for(file)).parse();
-                    super::inline_require::hoist_inline_requires(&ret.program, copied)
+            let mut tabled: Option<super::table_forms::Rewritten> = None;
+            if table_forms {
+                for step in [
+                    super::table_forms::tagged_tables_as_arrays,
+                    super::table_forms::suite_tables_as_test_tables,
+                ] {
+                    let text = tabled
+                        .as_ref()
+                        .map_or(source, |tabled| tabled.text.as_str());
+                    let ret = Parser::new(allocator, text, source_type_for(file)).parse();
+                    if !ret.errors.is_empty() {
+                        return None;
+                    }
+                    let next = step(&ret.program, text).filter(|next| parses(&next.text));
+                    tabled = match (tabled, next) {
+                        (Some(tabled), Some(next)) => Some(tabled.then(next)),
+                        (tabled, next) => next.or(tabled),
+                    };
                 }
-                None => super::inline_require::hoist_inline_requires(&ret.program, source),
-            };
-            hoisted.filter(parses).or(copied)
+            }
+            let source = tabled
+                .as_ref()
+                .map_or(source, |tabled| tabled.text.as_str());
+            let hoisted = hoist_suite_values_and_requires(file, source, allocator, suite_values)
+                .or_else(|| tabled.as_ref().map(|tabled| tabled.text.clone()))?;
+            Some((tabled, hoisted))
         }) {
             Err(reason) if super::parse::is_worker_failure(&reason) => return Err(reason),
             Ok(hoisted) => hoisted,
@@ -177,14 +198,27 @@ pub(crate) fn try_extract_tests_with_expansion(
     } else {
         None
     };
-    let Some(hoisted) = hoisted else {
+    let Some((tabled, hoisted)) = hoisted else {
         return try_extract_tests_without_hoisting(file, source);
     };
     let mut extraction = try_extract_tests_without_hoisting(file, &hoisted)?;
     if extraction.0.is_empty() {
         return try_extract_tests_without_hoisting(file, source);
     }
-    keep_offsets_within_original_prefix(&mut extraction.0, source, &hoisted);
+    let read = tabled
+        .as_ref()
+        .map_or(source, |tabled| tabled.text.as_str());
+    keep_offsets_within_original_prefix(&mut extraction.0, read, &hoisted);
+    if let Some(tabled) = &tabled {
+        let tests = extraction.0.iter_mut();
+        for assertion in tests.flat_map(|test| test.assertions.iter_mut()) {
+            let len = assertion.observed_expression.as_deref().map_or(0, str::len);
+            assertion.observed_start = assertion
+                .observed_start
+                .and_then(|start| tabled.original_offset(start as usize, len))
+                .and_then(|start| u32::try_from(start).ok());
+        }
+    }
     // The tests' `body_text` is cut from the rewritten source, so the
     // whole-file passes must walk that source, as after helper inlining.
     if extraction.2.is_none() {
@@ -196,6 +230,46 @@ pub(crate) fn try_extract_tests_with_expansion(
         });
     }
     Ok(extraction)
+}
+
+/// `source` with suite values copied into their tests and in-body `require`
+/// calls hoisted, when either applies.
+fn hoist_suite_values_and_requires(
+    file: &Path,
+    source: &str,
+    allocator: &Allocator,
+    suite_values: bool,
+) -> Option<String> {
+    let requires = source.contains("require(");
+    if !suite_values && !requires {
+        return None;
+    }
+    // A rewrite that fails to parse degrades to the source before it.
+    let parses = |text: &String| {
+        Parser::new(allocator, text, source_type_for(file))
+            .parse()
+            .errors
+            .is_empty()
+    };
+    let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+    if !ret.errors.is_empty() {
+        return None;
+    }
+    let copied = suite_values
+        .then(|| super::suite_value::copy_suite_values_into_tests(&ret.program, source))
+        .flatten()
+        .filter(parses);
+    if !requires {
+        return copied;
+    }
+    let hoisted = match &copied {
+        Some(copied) => {
+            let ret = Parser::new(allocator, copied, source_type_for(file)).parse();
+            super::inline_require::hoist_inline_requires(&ret.program, copied)
+        }
+        None => super::inline_require::hoist_inline_requires(&ret.program, source),
+    };
+    hoisted.filter(parses).or(copied)
 }
 
 fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extraction, String> {
@@ -333,7 +407,15 @@ fn extract_tests_expanding_suite_factories(
         let mut tests = Vec::new();
         let admission = TypeScriptAdmissionContext::of_program(&ret.program, &imports, file);
         let hook_calls = HookCalls::of_program(&ret.program, &imports, &admission);
+        // A Vitest whole-row factory supplies a TestContext only while the
+        // imported runner is intact at the source position. Skip its lexical
+        // index for files without the factory name or a named Vitest root.
+        let bound_vitest = (imports.iter().any(|import| {
+            import.source == "vitest" && matches!(import.imported.as_deref(), Some("test" | "it"))
+        }) && source.contains("for"))
+        .then(|| std::rc::Rc::new(DeclarationBindings::of_program(&ret.program, &admission)));
         let mut scope = TestScope {
+            bound_vitest,
             assertion_bindings: TypeScriptAssertionBindings::from_program(
                 &ret.program.body,
                 &imports,
@@ -344,6 +426,7 @@ fn extract_tests_expanding_suite_factories(
             .with_unused_callbacks(&ret.program, source),
             admission,
             hook_calls,
+            module_setups: std::rc::Rc::new(ModuleSetups::of_program(&ret.program, &imports)),
             tap_arguments: super::tap::RegistrationArguments::of_program(&ret.program),
             implementation_tables: super::implementation_tables::ImplementationTables::of_program(
                 &ret.program.body,
@@ -508,7 +591,8 @@ fn extract_tests_expanding_suite_factories(
                 test.identity_helpers_in_file = helpers.clone();
             }
         }
-        let mut member_only = default_member_only_locals(&imports, &code);
+        let mut member_only =
+            default_member_only_locals(&imports, &code, (source, source_type_for(file)));
         member_only.extend(namespace_member_call_locals(
             &imports,
             &code,
@@ -554,6 +638,17 @@ fn extract_tests_expanding_suite_factories(
                 test.default_member_only_locals_in_file = member_only.clone();
             }
         }
+        // #17571: a render outside every test body (a hook, a helper, module
+        // scope) can put text on screen that no test body shows, and an
+        // enclosing scope can rebind `screen` or `render`.
+        if super::rtl_screen_query::renders_outside_test_bodies(source, &tests)
+            || super::rtl_screen_query::testing_library_names_rebound(&ret.program, source)
+            || super::rtl_screen_query::unknown_code_outside_tests(&ret.program.body)
+        {
+            for test in &mut tests {
+                test.screen_query_unsafe_in_file = true;
+            }
+        }
         let rewritten = rewritten_identifier_names(&code);
         if !rewritten.is_empty() {
             let rewritten: Shared<_> = rewritten.into();
@@ -568,12 +663,26 @@ fn extract_tests_expanding_suite_factories(
                 test.member_replacements_in_file = replacements.clone();
             }
         }
+        // Only a module-table write reads a key from a `const` (#21706).
+        let table_keys = if source.contains("require.cache[") {
+            super::function_replacement::sole_string_consts(&ret.program)
+        } else {
+            Default::default()
+        };
         let function_replacements =
-            super::function_replacement::replaced_function_member_names(source);
+            super::function_replacement::replaced_function_member_names(source, &table_keys);
         if !function_replacements.is_empty() {
             let function_replacements: Shared<_> = function_replacements.into();
             for test in &mut tests {
                 test.function_replacements_in_file = function_replacements.clone();
+            }
+        }
+        let harmless_spies =
+            super::method_replacement_guard::harmless_spy_members(&ret.program, source);
+        if !harmless_spies.is_empty() {
+            let harmless_spies: Shared<_> = harmless_spies.into();
+            for test in &mut tests {
+                test.harmless_spies_in_file = harmless_spies.clone();
             }
         }
         if super::inline_require::file_binds_require(&ret.program) {
@@ -1263,6 +1372,8 @@ fn string_value(expression: &Expression<'_>) -> Option<String> {
 /// skip gates read, so both spellings of a registration decide identically.
 pub(crate) struct RegistrationScope {
     context: TypeScriptAdmissionContext,
+    bound_vitest: Option<std::rc::Rc<DeclarationBindings>>,
+    module_setups: std::rc::Rc<ModuleSetups>,
     names: RegistrationNames,
     unshadowed_undefined: bool,
     /// The object-row table loop this list is the body of (#11196).
@@ -1278,6 +1389,8 @@ impl RegistrationScope {
                 .clone()
                 .filter(|row_loop| row_loop.applies_at(scope.levels.len())),
             context: scope.admission.registration_context(),
+            bound_vitest: scope.bound_vitest.clone(),
+            module_setups: scope.module_setups.clone(),
             names: RegistrationNames::new(
                 scope
                     .levels
@@ -1335,7 +1448,10 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             &mut level,
             &mut sites,
             scope.admission.block_functions_are_lexical,
-            &scope.hook_calls,
+            HookFacts {
+                calls: &scope.hook_calls,
+                setups: &scope.module_setups,
+            },
             &mut untrusted_hook_entries,
         );
         // A namespace pick declares a name in this scope. Resolve it
@@ -1429,6 +1545,32 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
     // skip it on every pass, so each later registration in this list is
     // indexed for reach without credit.
     let first_exit = statements.iter().position(may_exit_early);
+    // #21749: a hook that calls a skip ends every test of this list.
+    scope
+        .skipping_functions
+        .push(super::runtime_skip::declared_skipping_functions(statements));
+    let skipping_hook =
+        super::runtime_skip::skipping_hook(statements, &scope.skipping_functions, &|hook| {
+            scope
+                .levels
+                .iter()
+                .flatten()
+                .any(|(name, _, phase)| name == hook && *phase == Phase::Declaration)
+                || imports.iter().any(|import| {
+                    import.local == hook
+                        && !TEST_RUNNER_MODULES.contains(&import.source.as_str())
+                        && import.source != "mocha"
+                })
+        });
+    if let Some(guard) = skipping_hook {
+        scope.guards.push(guard.to_string());
+    }
+    let rowless_tables = super::runtime_skip::declared_empty_tables(
+        statements,
+        &scope.rowless_tables,
+        source.text(),
+    );
+    scope.rowless_tables.push(rowless_tables);
     let mut exit_guarded = false;
     let unshadowed_undefined = !scope
         .levels
@@ -1538,6 +1680,14 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
         } {
             // #10629: a `describe.skipIf(cond)` / `describe.runIf(cond)` suite
             // is indexed under its factory call as the guard, like an `if`.
+            // #21749: so is a `describe.each(table)` suite without a known row.
+            let guard = guard.or_else(|| {
+                super::runtime_skip::rowless_table(
+                    statement_call(stmt)?,
+                    &scope.rowless_tables,
+                    source.text(),
+                )
+            });
             let guarded = guard.is_some();
             if let Some(guard) = guard {
                 scope.guards.push(guard);
@@ -1752,7 +1902,24 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                 alias_guard = scope
                     .admission
                     .conditional_alias_guard(call)
-                    .map(str::to_owned);
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        super::runtime_skip::rowless_table(
+                            call,
+                            &scope.rowless_tables,
+                            source.text(),
+                        )
+                    })
+                    .or_else(|| {
+                        let skips = call
+                            .arguments
+                            .iter()
+                            .any(|argument| super::runtime_skip::skip_calls(argument).any())
+                            || referenced_callback_function(call, &functions, source).is_some_and(
+                                |function| super::runtime_skip::function_skip_calls(function).any(),
+                            );
+                        skips.then(|| super::runtime_skip::SKIPPED_IN_BODY.to_string())
+                    });
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
             // shadow every enclosing binding of the same name.
@@ -1819,6 +1986,11 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
     if exit_guarded {
         scope.guards.pop();
     }
+    if skipping_hook.is_some() {
+        scope.guards.pop();
+    }
+    scope.rowless_tables.pop();
+    scope.skipping_functions.pop();
     scope.tables.pop();
     scope.iterables.pop();
     scope.registration_levels.pop();
@@ -1952,13 +2124,21 @@ fn member_use_in_text(text: &str, name: &str) -> bool {
 }
 
 /// Modules whose `beforeEach`/`beforeAll` run before every test in scope.
-const TEST_RUNNER_MODULES: [&str; 4] = ["vitest", "@jest/globals", "bun:test", "node:test"];
+const TEST_RUNNER_MODULES: [&str; 5] = [
+    "vitest",
+    "@jest/globals",
+    "bun:test",
+    "node:test",
+    "ubqtest",
+];
 
 /// The enclosing scopes of the statements being walked.
 #[derive(Default)]
 pub(crate) struct TestScope {
     /// The callable identity captured at each hook registration.
     hook_calls: HookCalls,
+    /// What the file's testing modules may replace.
+    module_setups: std::rc::Rc<ModuleSetups>,
     /// Describe names, outermost first.
     describe_names: Vec<String>,
     /// Name bindings of the file and each enclosing describe, outermost first.
@@ -1983,6 +2163,7 @@ pub(crate) struct TestScope {
     /// The file's imported assertion-library bindings (`node:assert`, chai;
     /// #4547), credited in every test body.
     assertion_bindings: TypeScriptAssertionBindings,
+    bound_vitest: Option<std::rc::Rc<DeclarationBindings>>,
     /// File-wide facts for each test's assertion admission (#5524).
     admission: TypeScriptAdmissionContext,
     /// The unevaluated `if` conditions the statements being walked sit
@@ -2011,6 +2192,12 @@ pub(crate) struct TestScope {
     file_has_focus: bool,
     /// How many enclosing suites of the statements being walked are focused.
     focused_suites: usize,
+    /// Per statement list being walked: the names it declares, and whether
+    /// each is a parameter table that may hold no row (#21749).
+    rowless_tables: Vec<Vec<(String, bool)>>,
+    /// Per statement list being walked: the functions it declares, and whether
+    /// each calls a skip when a runner calls it (#21749).
+    skipping_functions: Vec<Vec<(String, bool)>>,
 }
 
 /// One binding a scope-level statement makes, and when it runs.
@@ -2134,6 +2321,13 @@ impl TestScope {
     }
 }
 
+/// What the file says about its hooks, for [`collect_scope_bindings`].
+#[derive(Clone, Copy)]
+struct HookFacts<'a> {
+    calls: &'a HookCalls,
+    setups: &'a ModuleSetups,
+}
+
 /// Record the names one scope-level statement binds for every test in the
 /// scope: declarations, assignments made by a `beforeEach`/`beforeAll` hook,
 /// and, as ambiguous, writes made by any other callback at this level (a
@@ -2147,7 +2341,7 @@ fn collect_scope_bindings(
     out: &mut Vec<ScopeEntry>,
     sites: &mut Vec<usize>,
     block_functions_are_lexical: bool,
-    hook_calls: &HookCalls,
+    hooks: HookFacts<'_>,
     untrusted_hook_entries: &mut Vec<usize>,
 ) {
     match stmt {
@@ -2229,7 +2423,7 @@ fn collect_scope_bindings(
                         &mut locals,
                         &mut Vec::new(),
                         block_functions_are_lexical,
-                        hook_calls,
+                        hooks,
                         &mut Vec::new(),
                     );
                 }
@@ -2247,14 +2441,9 @@ fn collect_scope_bindings(
                 );
                 let mut writes = Vec::new();
                 let mut returned = false;
-                // NestJS testing modules this callback compiles (#18085). The
-                // file-wide import scan runs only for a callback that compiles
-                // one, so a file with many hooks is not rescanned per hook.
-                let mut modules = super::nest_testing_module::testing_modules(body);
-                if !modules.is_empty() && !super::nest_testing_module::imports_nest_testing(source)
-                {
-                    modules.clear();
-                }
+                // Testing modules and component fixtures this callback makes
+                // (#18085, #22401).
+                let modules = super::nest_testing_module::testing_modules(body, hooks.setups);
                 for inner in body {
                     // Only a runner hook's writes are recorded; any other
                     // callback's writes stay unrecorded, so they withhold.
@@ -2266,6 +2455,7 @@ fn collect_scope_bindings(
                         &mut writes,
                         &mut callback_sites,
                         &modules,
+                        hooks.setups,
                     );
                     if phase != Phase::Interleaved {
                         sites.extend(callback_sites);
@@ -2301,7 +2491,7 @@ fn collect_scope_bindings(
                     .collect();
                 let start = out.len();
                 out.extend(writes);
-                if phase != Phase::Interleaved && !hook_calls.contains(call) {
+                if phase != Phase::Interleaved && !hooks.calls.contains(call) {
                     untrusted_hook_entries.extend(start..out.len());
                 }
                 out.extend(
@@ -2325,6 +2515,7 @@ fn collect_hook_assignment(
     out: &mut Vec<(String, ScopeValue)>,
     sites: &mut Vec<usize>,
     modules: &[super::nest_testing_module::TestingModule],
+    setups: &ModuleSetups,
 ) {
     match stmt {
         Statement::BlockStatement(block) => {
@@ -2334,7 +2525,7 @@ fn collect_hook_assignment(
             collect_registration_scope_names(&block.body, &mut locals, true);
             let mut writes = Vec::new();
             for inner in &block.body {
-                collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[]);
+                collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[], setups);
             }
             out.extend(
                 writes
@@ -2372,11 +2563,14 @@ fn collect_hook_assignment(
                 sites.push(target.span.start as usize);
                 // A NestJS testing module's `get(X)` hands back its `X`
                 // instance, like `new X()` (#18085).
-                let value =
-                    match super::nest_testing_module::resolved_class(&assignment.right, modules) {
-                        Some(class) => ScopeValue::Constructed(class),
-                        None => constructed_value(&assignment.right),
-                    };
+                let value = match super::nest_testing_module::resolved_class(
+                    &assignment.right,
+                    modules,
+                    setups,
+                ) {
+                    Some(class) => ScopeValue::Constructed(class),
+                    None => constructed_value(&assignment.right),
+                };
                 out.push((target.name.to_string(), value));
                 return;
             }
@@ -2386,7 +2580,7 @@ fn collect_hook_assignment(
                     .iter()
                     .any(|argument| function_body_statements_from_argument(argument).is_some())
             {
-                collect_callback_call_writes(call, source, out);
+                collect_callback_call_writes(call, source, out, setups);
                 return;
             }
         }
@@ -2421,6 +2615,7 @@ fn collect_callback_call_writes(
     call: &oxc_ast::ast::CallExpression<'_>,
     source: &str,
     out: &mut Vec<(String, ScopeValue)>,
+    setups: &ModuleSetups,
 ) {
     // One string-literal walk of the call serves every textual slice of it.
     let mut strings = StringLiteralSpans::default();
@@ -2460,7 +2655,7 @@ fn collect_callback_call_writes(
         for inner in body {
             // Every write leaves here as ambiguous, so a testing-module class
             // read from the callback could not be used.
-            collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[]);
+            collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[], setups);
         }
         out.extend(
             writes
@@ -2774,17 +2969,28 @@ pub(crate) const NON_LITERAL_LOAD: &str = "*";
 /// `local.member(` (one pair per distinct called member; axios `utils.merge`
 /// beside `utils.extend`, #6653). Any other use (assignment, `spyOn`, alias,
 /// argument) withholds every pair of that local, wherever it sits in the file.
-fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(String, String)> {
+fn default_member_only_locals(
+    imports: &[TypeScriptImport],
+    code: &str,
+    (source, source_type): (&str, SourceType),
+) -> Vec<(String, String)> {
     if file_is_opaque(code) {
         return Vec::new();
     }
     let ident = |ch: char| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch);
     let mut pairs = Vec::new();
+    // `code` keeps the text of strings, whose brackets group nothing. Read
+    // once, for the first member the file does not call.
+    let unquoted = std::cell::LazyCell::new(|| {
+        byte_preserving_code_mask_for_source_type(source, source_type)
+            .filter(|unquoted| unquoted.len() == code.len())
+    });
     for import in imports
         .iter()
         .filter(|import| !import.namespace && import.imported.as_deref() == Some("default"))
     {
         let mut members: Vec<String> = Vec::new();
+        let mut reads: Vec<String> = Vec::new();
         let mut clean = true;
         for at in word_occurrences(code, &import.local) {
             let before = code[..at].trim_end();
@@ -2804,6 +3010,16 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
             let called = after.zip(name.as_ref()).is_some_and(|(after, name)| {
                 !name.is_empty() && after[name.len()..].starts_with('(')
             });
+            if !before.ends_with('.')
+                && !called
+                && let Some(read) = member_value_read(
+                    after.and_then(|after| unquoted.as_ref()?.get(code.len() - after.len()..)),
+                    name.as_deref(),
+                )
+            {
+                reads.push(read);
+                continue;
+            }
             if before.ends_with('.') || !called {
                 clean = false;
                 break;
@@ -2817,7 +3033,11 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
                 }
             }
         }
-        if clean {
+        // A member passed as a value (`.map(utils.toJSONObject)`, #21212)
+        // hands over the function, never the object, so it is allowed when
+        // the file also calls that member: the call keeps the pair and its
+        // sibling check, and the read names no member the pairs leave out.
+        if clean && reads.iter().all(|read| members.contains(read)) {
             pairs.extend(
                 members
                     .into_iter()
@@ -2826,6 +3046,71 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
         }
     }
     pairs
+}
+
+/// The member `local.name` reads as a whole value: an argument, element,
+/// property value or statement end follows it (`,` `)` `]` `}` `;`), so
+/// nothing writes, indexes or calls through it. A write through parentheses
+/// (`(u.merge) = fake`) or by a destructuring target (`[u.merge] = [fake]`,
+/// `({ a: u.merge } = ..)`) reads as none. `after` is code without the text of
+/// strings.
+fn member_value_read(after: Option<&str>, name: Option<&str>) -> Option<String> {
+    let (after, name) = after.zip(name)?;
+    if name.is_empty() {
+        return None;
+    }
+    let tail = after[name.len()..].trim_start();
+    if !tail.starts_with([',', ')', ']', '}', ';']) {
+        return None;
+    }
+    (!stands_in_a_target(tail)).then(|| name.to_string())
+}
+
+/// Whether a group around this point is an assignment or loop target: its
+/// `)`, `]` or `}` is followed by `=` (not `==` or `=>`), another assignment
+/// operator, `of` or `in`. The statement ends at a `;` outside every group
+/// opened since; one inside a nested function body does not end it.
+fn stands_in_a_target(tail: &str) -> bool {
+    let ident = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    let mut depth = 0_usize;
+    for (at, ch) in tail.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth > 0 => depth -= 1,
+            ')' | ']' | '}' => {
+                let next = tail[at + ch.len_utf8()..].trim_start();
+                let words: &[&str] = if ch == ')' {
+                    // `(u.merge) as any = fake`
+                    &["of", "in", "as", "satisfies"]
+                } else {
+                    &["of", "in"]
+                };
+                let word = words.iter().any(|word| {
+                    next.strip_prefix(word)
+                        .is_some_and(|rest| !rest.starts_with(ident))
+                });
+                if word || starts_with_a_write(next) {
+                    return true;
+                }
+            }
+            ';' if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `= x`, `||= x` or `! = x`, but no comparison and no arrow.
+fn starts_with_a_write(next: &str) -> bool {
+    let assigns =
+        |text: &str| text.starts_with('=') && !text.starts_with("==") && !text.starts_with("=>");
+    assigns(next)
+        || ["&&=", "||=", "??="]
+            .iter()
+            .any(|operator| next.starts_with(operator))
+        || next
+            .strip_prefix('!')
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace) && assigns(rest.trim_start()))
 }
 
 /// `(local, member)` for each member the file directly calls
@@ -4514,8 +4799,10 @@ pub(crate) fn test_from_statement<'s, 'a>(
         barrel_namespace_members_in_file: Default::default(),
         barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
+        screen_query_unsafe_in_file: false,
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        harmless_spies_in_file: Default::default(),
         require_rebound_in_file: false,
         testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
@@ -4528,9 +4815,11 @@ pub(crate) fn test_from_statement<'s, 'a>(
         setup_hook_bodies: Vec::new(),
         conditional_registration: None,
     };
-    if referenced.is_none() {
+    if referenced.is_none()
+        && let Some(registration) = registration
+    {
         test.testing_module_receivers =
-            body_testing_module_receivers(call, source, &test.body_text);
+            body_testing_module_receivers(call, &registration.module_setups, &test.body_text);
     }
     if source_type_for(file).is_typescript() {
         erased_signature::filter(&mut test, call, referenced);
@@ -4544,7 +4833,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
 /// redeclaration) may hold another object at the call, so it is dropped.
 fn body_testing_module_receivers(
     call: &oxc_ast::ast::CallExpression<'_>,
-    source: &str,
+    setups: &ModuleSetups,
     body_text: &str,
 ) -> Vec<(String, String)> {
     let mut callbacks = call.arguments.iter().filter_map(|argument| {
@@ -4553,7 +4842,7 @@ fn body_testing_module_receivers(
     let (Some((callback, statements)), None) = (callbacks.next(), callbacks.next()) else {
         return Vec::new();
     };
-    let receivers = super::nest_testing_module::body_receivers(callback, statements, source);
+    let receivers = super::nest_testing_module::body_receivers(callback, statements, setups);
     if receivers.is_empty() {
         return Vec::new();
     }
@@ -4994,8 +5283,23 @@ fn test_name_and_assertions_from_registration(
     } else {
         None
     };
-    let vitest_for =
-        deno.is_none() && call_callee_is_active_for_declaration(call, TestDeclarationRoot::Test);
+    let resolved_vitest_for = registration.is_some_and(|scope| {
+        scope.bound_vitest.as_deref().is_some_and(|bindings| {
+            bound_vitest_for(call, &scope.context, bindings).is_some_and(|factory| {
+                !for_table_is_empty(factory)
+                    && declaration_options_are_active_with_undefined(
+                        call,
+                        scope.unshadowed_undefined,
+                    )
+                    && scope
+                        .context
+                        .registration_is_known_in(call, false, &scope.names)
+            })
+        })
+    });
+    let vitest_for = deno.is_none()
+        && (call_callee_is_active_for_declaration(call, TestDeclarationRoot::Test)
+            || resolved_vitest_for);
     if deno.is_none()
         && !call_callee_is_active_declaration(call, TestDeclarationRoot::Test)
         && !call_callee_is_active_each_declaration(call, TestDeclarationRoot::Test)
@@ -5026,10 +5330,16 @@ fn test_name_and_assertions_from_registration(
     // `node:test` / AVA-style contexts end a running test as skipped or todo
     // when the body calls `t.skip()` / `t.todo()` (RIPR-SPEC-0243 rule 17):
     // the run passes however the later assertions would have gone, so the
-    // test registers no discriminator. Textual and fail-closed: any call of
-    // those methods on the callback's first parameter withdraws the test,
-    // exactly like a `.skip` registration.
-    if let Some(context) = test_callback_receiver_name(callback)
+    // test registers no discriminator. A call the syntax tree shows keeps the
+    // test indexed without credit (#21749, `runtime_skip`), so that no repair
+    // offers an assertion the test already makes. This textual check
+    // withdraws the test for a callback that reader does not see
+    // (`Deno.test({ fn(t) { .. } })`).
+    if !call
+        .arguments
+        .iter()
+        .any(|argument| super::runtime_skip::skip_calls(argument).context)
+        && let Some(context) = test_callback_receiver_name(callback)
         && body_calls_context_skip(
             source
                 .get(call.span.start as usize..call.span.end as usize)
@@ -5087,14 +5397,21 @@ fn test_name_and_assertions_from_registration(
                 || super::related_tests::local_identifier_declared_in_test_body(call_text, name)
         });
     let bindings = if tap_registration {
-        bindings.without_ambient_expect()
+        bindings.for_tap_registration()
     } else {
         bindings
     };
 
     if vitest_for {
-        return vitest_for_assertions(call, callback, call_text, source, &bindings)
-            .map(|assertions| (name, assertions));
+        return vitest_for_assertions(
+            call,
+            callback,
+            call_text,
+            source,
+            &bindings,
+            resolved_vitest_for,
+        )
+        .map(|assertions| (name, assertions));
     }
     // RIPR-SPEC-0243 rule 3: Vitest's `test("x", ({ expect }) => ...)`
     // destructures the runner `expect` from the test context, unless the body
@@ -5159,9 +5476,9 @@ fn test_name_and_assertions_from_registration(
 ///
 /// Vitest passes the row whole as the callback's first argument and the
 /// running `TestContext` as its second ([`for_test_context`]). A named
-/// context is accepted only while the body never mentions it: a
-/// `ctx.skip()` ends the test as skipped, so the test is withdrawn like a
-/// `.skip` registration, and other context uses are not read; a context destructured as
+/// context with one direct synchronous equality matcher can supply its own
+/// `expect` binding. Other context uses, including `ctx.skip()`, leave the
+/// registration unindexed. A context destructured as
 /// exactly `{ expect }` supplies the runner `expect` unless the body
 /// re-declares it. The first-parameter context rules of `test("x", (t) =>
 /// ...)` never apply here: the first parameter is the row.
@@ -5171,22 +5488,20 @@ fn vitest_for_assertions(
     call_text: &str,
     source: &SourceText<'_>,
     bindings: &TypeScriptAssertionBindings,
+    resolved_vitest_for: bool,
 ) -> Option<Vec<TypeScriptAssertion>> {
     let bindings = match super::table_rows::for_test_context(callback)? {
         super::table_rows::ForTestContext::Absent => bindings.clone(),
         super::table_rows::ForTestContext::Named(context) => {
-            // Any use of the named context (`ctx.skip()`, an alias of
-            // `ctx.skip`, `ctx.expect`, passing `ctx` on) is not read, so
-            // the registration stays disclosed rather than credited.
-            let masked = mask_comments_and_strings_text(&call_text_without_callback_params(
-                call_text, call, callback,
-            ));
-            if body_calls_context_skip(call_text, &context)
-                || !super::mock_payload_guard::identifier_offsets(&masked, &context).is_empty()
-            {
-                return None;
+            match super::vitest_context::reference_count(callback, &context) {
+                0 => bindings.clone(),
+                1 if resolved_vitest_for
+                    && super::vitest_context::sole_matcher(callback, &context) =>
+                {
+                    bindings.clone().with_vitest_for_context(context)
+                }
+                _ => return None,
             }
-            bindings.clone()
         }
         super::table_rows::ForTestContext::DestructuredExpect => {
             if super::table_rows::callback_writes_row(callback, |name| name == "expect")
@@ -5662,20 +5977,23 @@ fn declaration_options_are_active_with_undefined(
     call: &oxc_ast::ast::CallExpression<'_>,
     unshadowed_undefined: bool,
 ) -> bool {
-    call.arguments
-        .iter()
-        .take(3)
-        .all(|argument| match argument {
-            oxc_ast::ast::Argument::ObjectExpression(options) => {
+    call.arguments.iter().take(3).all(|argument| {
+        match argument
+            .as_expression()
+            .map(Expression::get_inner_expression)
+        {
+            Some(Expression::ObjectExpression(options)) => {
                 options.properties.iter().all(|property| {
                     declaration_option_property_is_active(property, unshadowed_undefined)
                 })
             }
             _ => true,
-        })
+        }
+    })
 }
 
-fn declaration_option_property_is_active(
+/// Also the reader of an assertion's own `{ skip, todo }` options (#21841).
+pub(super) fn declaration_option_property_is_active(
     property: &ObjectPropertyKind<'_>,
     unshadowed_undefined: bool,
 ) -> bool {
@@ -5691,6 +6009,10 @@ fn declaration_option_property_is_active(
         PropertyKey::StringLiteral(literal) => literal.value.as_str(),
         _ => return false,
     };
+    // `{ __proto__: { skip: true } }` inherits the option.
+    if key == "__proto__" {
+        return false;
+    }
     if !matches!(key, "skip" | "todo" | "fails" | "expectFailure") {
         return true;
     }
@@ -5745,14 +6067,38 @@ fn for_declaration_callee<'a, 'b>(
     call: &'b oxc_ast::ast::CallExpression<'a>,
     root: TestDeclarationRoot,
 ) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
+    for_factory_with_root(call, |receiver| {
+        expression_is_active_declaration(receiver, root)
+    })
+}
+
+fn bound_vitest_for<'a, 'b>(
+    call: &'b oxc_ast::ast::CallExpression<'a>,
+    context: &TypeScriptAdmissionContext,
+    bindings: &DeclarationBindings,
+) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
+    for_factory_with_root(call, |receiver| {
+        matches!(receiver, Expression::Identifier(name)
+            if context.root_is_vitest_test(name.name.as_str()))
+            && bindings.active_file_binding(receiver, TestDeclarationRoot::Test)
+    })
+}
+
+fn for_factory_with_root<'a, 'b>(
+    call: &'b oxc_ast::ast::CallExpression<'a>,
+    accepts: impl FnOnce(&Expression<'a>) -> bool,
+) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
     let Expression::CallExpression(for_call) = &call.callee else {
         return None;
     };
     let Expression::StaticMemberExpression(member) = &for_call.callee else {
         return None;
     };
-    (member.property.name.as_str() == "for"
-        && expression_is_active_declaration(&member.object, root))
+    (!call.optional
+        && !for_call.optional
+        && !member.optional
+        && member.property.name.as_str() == "for"
+        && accepts(&member.object))
     .then_some(for_call)
 }
 
@@ -6567,6 +6913,11 @@ pub(crate) fn qualified_test_name(describe_stack: &[String], name: &str) -> Stri
     parts.join(" ")
 }
 
+/// The disclosed shape of a registration whose `test` / `it` comes from a
+/// module ripr does not read as a test runner (#21703).
+pub(super) const UNMODELLED_RUNNER_IMPORT_SHAPE: &str =
+    "test/it imported from a module ripr does not read as a test runner";
+
 /// Detect test registrations that the syntax-first extractor silently drops
 /// from a recognized test file that parses cleanly.
 ///
@@ -7030,9 +7381,23 @@ impl UnextractedTestFinder<'_> {
         call: &oxc_ast::ast::CallExpression<'_>,
         root: TestDeclarationRoot,
     ) -> bool {
-        for_declaration_callee(call, root).is_some_and(|for_call| {
+        self.for_factory(call, root).is_some_and(|for_call| {
             !for_table_is_empty(for_call)
                 && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined())
+        })
+    }
+
+    fn for_factory<'a, 'b>(
+        &self,
+        call: &'b oxc_ast::ast::CallExpression<'a>,
+        root: TestDeclarationRoot,
+    ) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
+        for_declaration_callee(call, root).or_else(|| {
+            if root == TestDeclarationRoot::Test {
+                bound_vitest_for(call, &self.admission, &self.bindings)
+            } else {
+                None
+            }
         })
     }
 
@@ -7346,7 +7711,7 @@ impl UnextractedTestFinder<'_> {
             .into_iter()
             .any(|root| {
                 each_declaration_callee(call, root).is_some_and(each_table_is_empty)
-                    || for_declaration_callee(call, root).is_some_and(for_table_is_empty)
+                    || self.for_factory(call, root).is_some_and(for_table_is_empty)
             })
         {
             for argument in &call.arguments {
@@ -7467,6 +7832,11 @@ impl UnextractedTestFinder<'_> {
                 let shape = if self.call_is_active_for_declaration(call, TestDeclarationRoot::Test)
                 {
                     "test.for registration"
+                } else if !runner_alias
+                    && callee_root_name(&call.callee)
+                        .is_some_and(|root| self.admission.name_bound_by_unmodelled_package(root))
+                {
+                    UNMODELLED_RUNNER_IMPORT_SHAPE
                 } else {
                     match call.arguments.first() {
                         Some(Argument::TemplateLiteral(_)) => "template-literal title",
@@ -8379,8 +8749,17 @@ pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
     // holds; a source that names no member may replace any method (#19707).
     let assigned = super::instance_assign_guard::instance_assign_writes(source);
     names.extend(assigned.named);
+    // `Object.defineProperty(Cart, 'm', ..)` and `Reflect.set(Cart, 'm', ..)`
+    // replace a static method, in a hook as well (#22263). The entry keeps
+    // the target, `Cart.m`: `loaded_module_prototype_writes` reads it.
+    names.extend(super::instance_assign_guard::literal_key_writes(source));
     if prototype.dynamic || assigned.dynamic {
         names.push(MEMBER_REPLACEMENT_PROTOTYPE.to_string());
+    }
+    // Getter and object-method guards read the other marker (#21703).
+    if ubq_replaces_an_unnamed_member(source) {
+        names.push(MEMBER_REPLACEMENT_PROTOTYPE.to_string());
+        names.push(MEMBER_REPLACEMENT_ANY.to_string());
     }
     names.sort();
     names.dedup();
@@ -8452,6 +8831,10 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
                 continue;
             }
             let rest = &source[idx + word.len()..];
+            // `import { spyOn } from "ubqtest"` calls nothing.
+            if word == "spyOn" && is_plain_import_specifier(rest) {
+                continue;
+            }
             if word == "mock" && mock_mention_replaces_nothing(source, idx, rest, local_mock) {
                 continue;
             }
@@ -8543,6 +8926,42 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
         }
     }
     names.into_iter().collect()
+}
+
+/// Whether the text after a name shows it as an unrenamed specifier of an
+/// `import { .. } from` list.
+fn is_plain_import_specifier(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    rest.starts_with([',', '}'])
+        && rest.split_once('}').is_some_and(|(list, after)| {
+            !list.contains(['(', ')', '{', ';', '=', ':']) && after.trim_start().starts_with("from")
+        })
+}
+
+/// Whether a file that names `ubqtest` uses ubq's `spyOn` or `stub` in a form
+/// that does not say which member it replaces (#21703): under another name
+/// (`spyOn as watch`), as a value, with type arguments, or with a key that is
+/// no string literal.
+pub(super) fn ubq_replaces_an_unnamed_member(source: &str) -> bool {
+    source.contains("ubqtest")
+        && ["spyOn", "stub"].into_iter().any(|word| {
+            source.match_indices(word).any(|(idx, _)| {
+                let rest = &source[idx + word.len()..];
+                if source[..idx]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_javascript_identifier_char)
+                    || rest.starts_with(is_javascript_identifier_char)
+                    || is_plain_import_specifier(rest)
+                {
+                    return false;
+                }
+                !rest.trim_start().strip_prefix('(').is_some_and(|args| {
+                    super::classifier::balanced_close_offset(args)
+                        .is_some_and(|end| second_argument_literal(&args[..end]).is_some())
+                })
+            })
+        })
 }
 
 /// Jest/Vitest mock-function state a test reads (`fn.mock.calls[0]`): a

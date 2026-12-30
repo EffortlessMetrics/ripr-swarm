@@ -281,7 +281,7 @@ pub(crate) fn ts_returned_literal_already_expected(
     expected_seen
         && accounted
             .iter()
-            .all(|file| owner_named_only_in_checks(file, owner, root))
+            .all(|file| owner_named_only_in_checks(file, owner, root, &[]))
         && no_other_source_names_owner(owner, &accounted, sources)
         && accounted.iter().all(|file| {
             super::imported_recorders::imports_no_recorder(
@@ -458,7 +458,7 @@ fn no_other_source_names_owner(
 /// `true` when `text` loads a path discovery never reads: one with a pruned
 /// directory or a generated name. An alias prefix is not resolved, so
 /// `@/build/safe`, `#build/safe` and `lib/build/safe` all count.
-fn loads_an_undiscovered_path(text: &str) -> bool {
+pub(crate) fn loads_an_undiscovered_path(text: &str) -> bool {
     text.match_indices(['\'', '"', '`']).any(|(at, quote)| {
         let (Some(before), Some(after)) = (text.get(..at), text.get(at + quote.len()..)) else {
             return true;
@@ -480,7 +480,7 @@ fn loads_an_undiscovered_path(text: &str) -> bool {
 /// Mentions of `name` in plain re-exports: a member of an `export { .. }
 /// from ..` list that keeps the name, and the path of that list or of an
 /// `export * from ..` (`./isPromise.js` for a file named after its export).
-fn plain_reexport_mentions(text: &str, name: &str) -> usize {
+pub(super) fn plain_reexport_mentions(text: &str, name: &str) -> usize {
     let in_path = |after: &str| {
         let Some(rest) = after.trim_start().strip_prefix("from") else {
             return 0;
@@ -510,6 +510,72 @@ fn plain_reexport_mentions(text: &str, name: &str) -> usize {
         .sum();
     let stars: usize = text.split("export *").skip(1).map(in_path).sum();
     lists + stars
+}
+
+/// Whether every value the workspace reads from a call of `owner` reaches one
+/// of `checks` and nothing else: the owner's module names it once and hands it
+/// out under its own name only, each related test calls the owner itself, and
+/// no other line of a related test file or another source names it. The checks
+/// may use the matcher words `allowed` of [`UNREAD_CHECK_WORDS`].
+pub(super) fn owner_result_reaches_only<'a>(
+    owner: &'a TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'a>],
+    checks: impl Fn(&TypeScriptRelatedCandidate<'a>, &TypeScriptAssertion) -> bool,
+    allowed: &[&str],
+    sources: &std::collections::HashMap<PathBuf, String>,
+    alias_map: Option<&TsAliasMap>,
+    root: &Path,
+) -> bool {
+    let Some(module) = snapshot_text(root, &owner.file) else {
+        return false;
+    };
+    if module.contains("export default")
+        || module.contains("export =")
+        || module.contains(&format!("module.exports = {}", owner.name))
+        || !owner_named_once_in_code(owner, &module)
+        || quotes_the_name(&module, &owner.name)
+    {
+        return false;
+    }
+    let mut accounted: Vec<AccountedFile<'a>> = Vec::new();
+    for candidate in candidates {
+        if !matches!(
+            candidate.relation,
+            TypeScriptRelationKind::DirectOwnerCall
+                | TypeScriptRelationKind::ImportAliasOwnerCall
+                | TypeScriptRelationKind::ImportedOwnerCall
+                | TypeScriptRelationKind::ReExportChainFollowed
+        ) || local_identifier_declared_in_test_body(&candidate.test.body_text, &owner.name)
+        {
+            return false;
+        }
+        let names = ts_owner_call_names(candidate, owner, alias_map, Some(root));
+        let checked = candidate
+            .test
+            .assertions
+            .iter()
+            .filter(|assertion| checks(candidate, assertion));
+        match accounted
+            .iter_mut()
+            .find(|file| file.test.file == candidate.test.file)
+        {
+            Some(file) => {
+                file.names.extend(names);
+                file.checks.extend(checked);
+            }
+            None => accounted.push(AccountedFile {
+                test: candidate.test,
+                names,
+                checks: checked.collect(),
+            }),
+        }
+    }
+    accounted.iter().any(|file| !file.checks.is_empty())
+        && accounted
+            .iter()
+            .all(|file| owner_named_only_in_checks(file, owner, root, allowed))
+        && no_other_source_names_owner(owner, &accounted, sources)
+        && !super::discovery::workspace_may_hold_component_sources(root)
 }
 
 /// One test file and the assertions judged in it.
@@ -573,6 +639,7 @@ fn owner_named_only_in_checks(
     file: &AccountedFile<'_>,
     owner: &TypeScriptOwner,
     root: &Path,
+    allowed: &[&str],
 ) -> bool {
     let Some(source) = snapshot_text(root, &file.test.file) else {
         return false;
@@ -581,6 +648,7 @@ fn owner_named_only_in_checks(
     if masked.lines().count() != source.lines().count()
         || UNREAD_CHECK_WORDS
             .iter()
+            .filter(|word| !allowed.contains(word))
             .any(|word| super::classifier::word_occurrences(&masked, word) > 0)
         // An escape can spell any name.
         || source.contains("\\u")

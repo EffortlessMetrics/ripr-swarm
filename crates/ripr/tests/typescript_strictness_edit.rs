@@ -1,0 +1,694 @@
+//! RIPR-SPEC-0027 / #20481: an edit that only makes an equality strict or loose
+//! is tested only by an input that one of the two versions accepts.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// What the report says about one edit of the first line of `isBlank`.
+#[derive(Debug, PartialEq)]
+struct Reading {
+    exposed: bool,
+    /// The missing check it names, when it names one.
+    missing: Option<String>,
+    /// The assertion of a finished repair, when it has one.
+    repair: Option<String>,
+}
+
+/// Read `if (<old>) {` becoming `if (<new>) {` in `isBlank(<signature>)`, which
+/// runs the line `above` first and returns 1 inside the block and 2 after it.
+fn read_after(
+    above: &str,
+    signature: &str,
+    old: &str,
+    new: &str,
+    checks: &[&str],
+) -> Result<Reading, String> {
+    read_edit(
+        &format!("export function isBlank({signature}): number {{\n  {above}\n"),
+        &format!("  if ({old}) {{\n"),
+        &format!("  if ({new}) {{\n"),
+        "    return 1;\n  }\n  return 2;\n}\n",
+        checks,
+    )
+}
+
+/// Read the line `old` becoming `new` between the lines `before` and `after`.
+/// `checks` are the body lines of the one test.
+fn read_edit(
+    before: &str,
+    old: &str,
+    new: &str,
+    after: &str,
+    checks: &[&str],
+) -> Result<Reading, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-strictness-edit-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(
+        root,
+        "package.json",
+        r#"{"type":"module","scripts":{"test":"vitest run"},"devDependencies":{"vitest":"*"}}"#,
+    )?;
+    write_file(root, "src/m.ts", &format!("{before}{new}{after}"))?;
+    let checks: String = checks.iter().map(|check| format!("  {check}\n")).collect();
+    write_file(
+        root,
+        "test/m.test.ts",
+        &format!(
+            "import {{ expect, it }} from 'vitest';\nimport {{ isBlank }} from '../src/m';\nit('reads', () => {{\n{checks}}});\n"
+        ),
+    )?;
+    let context: String = before.lines().map(|line| format!(" {line}\n")).collect();
+    let count = before.lines().count() + 1;
+    write_file(
+        root,
+        "change.diff",
+        &format!(
+            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,{count} +1,{count} @@\n{context}-{old}+{new}"
+        ),
+    )?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    let report: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
+        format!(
+            "ripr check exited {}: {error}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })?;
+    let [finding] = report["findings"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    else {
+        return Err(format!("expected one finding: {report}"));
+    };
+    let exposed = match finding["classification"].as_str() {
+        Some("exposed") => true,
+        Some("weakly_exposed") => false,
+        _ => return Err(format!("the test must reach the change: {finding}")),
+    };
+    let ready = finding["preview_actionability"]["repair_packet_ready"] == true;
+    Ok(Reading {
+        exposed,
+        missing: finding["missing_discriminators"][0]["value"]
+            .as_str()
+            .map(str::to_string),
+        repair: ready
+            .then(|| finding["typescript_repair_packet"]["assertion_shape"].as_str())
+            .flatten()
+            .map(str::to_string),
+    })
+}
+
+fn read(signature: &str, old: &str, new: &str, checks: &[&str]) -> Result<Reading, String> {
+    read_after("", signature, old, new, checks)
+}
+
+fn weak(missing: Option<&str>) -> Reading {
+    Reading {
+        exposed: false,
+        missing: missing.map(str::to_string),
+        repair: None,
+    }
+}
+
+#[test]
+fn a_strictness_edit_needs_an_input_only_one_equality_accepts() -> Result<(), String> {
+    let at_null = "expect(isBlank(null)).toBe(1);";
+    let at_a = "expect(isBlank('a')).toBe(2);";
+    let open = "d?: unknown";
+    // Both versions pass these tests.
+    for (signature, old, new, checks, missing) in [
+        (
+            open,
+            "d == null",
+            "d === null",
+            vec![at_null, at_a],
+            Some("d == undefined"),
+        ),
+        (
+            open,
+            "d != null",
+            "d !== null",
+            vec!["expect(isBlank(null)).toBe(2);"],
+            Some("d == undefined"),
+        ),
+        (
+            open,
+            "d == undefined",
+            "d === undefined",
+            vec!["expect(isBlank(undefined)).toBe(1);", at_a],
+            Some("d == null"),
+        ),
+        (
+            open,
+            "d == 0",
+            "d === 0",
+            vec!["expect(isBlank(0)).toBe(1);"],
+            Some("d == \"0\""),
+        ),
+        // No number, and no plain value, tells these apart.
+        (
+            "d: number",
+            "d == 0",
+            "d === 0",
+            vec!["expect(isBlank(0)).toBe(1);"],
+            None,
+        ),
+        (
+            "d: string",
+            "d == 'a'",
+            "d === 'a'",
+            vec!["expect(isBlank('a')).toBe(1);"],
+            None,
+        ),
+        // The default replaces `undefined`.
+        (
+            "d: unknown = 3",
+            "d == null",
+            "d === null",
+            vec!["expect(isBlank(undefined)).toBe(2);"],
+            None,
+        ),
+    ] {
+        assert_eq!(
+            read(signature, old, new, &checks)?,
+            weak(missing),
+            "{signature}: {old} to {new}"
+        );
+    }
+    // An operand with a space inside it has no base name to follow.
+    let spaced = read(
+        "d?: { x?: unknown }",
+        "d ?.x == null",
+        "d ?.x === null",
+        &["expect(isBlank({ x: null })).toBe(1);"],
+    )?;
+    assert_eq!(spaced, weak(None));
+    // Only one version passes these.
+    for (signature, old, new, check) in [
+        (
+            open,
+            "d == null",
+            "d === null",
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+        (
+            open,
+            "d == null",
+            "d === null",
+            "expect(isBlank()).toBe(2);",
+        ),
+        (
+            open,
+            "d === undefined",
+            "d == undefined",
+            "expect(isBlank(null)).toBe(1);",
+        ),
+        (open, "d == 0", "d === 0", "expect(isBlank('0')).toBe(2);"),
+        (
+            "d: { x?: unknown }",
+            "d.x == null",
+            "d.x === null",
+            "expect(isBlank({ x: undefined })).toBe(2);",
+        ),
+        (
+            "d: { x?: unknown }",
+            "d.x == null",
+            "d.x === null",
+            "expect(isBlank({})).toBe(2);",
+        ),
+        (
+            "d?: { x?: unknown }",
+            "d?.x == null",
+            "d?.x === null",
+            "expect(isBlank({})).toBe(2);",
+        ),
+        (
+            "d: { x?: unknown } = {}",
+            "d.x == null",
+            "d.x === null",
+            "expect(isBlank()).toBe(2);",
+        ),
+    ] {
+        let reading = read(signature, old, new, &[check])?;
+        assert!(reading.exposed, "{check} for {old} to {new}: {reading:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_that_never_brings_the_input_to_the_line_earns_nothing() -> Result<(), String> {
+    let open = "d?: any, e?: any";
+    // Both versions pass each of these.
+    for (above, old, new, check) in [
+        (
+            "if (d === undefined) return 9;",
+            "d == null",
+            "d === null",
+            "expect(isBlank(undefined)).toBe(9);",
+        ),
+        (
+            "if (d === undefined) return 9;",
+            "d == null",
+            "d === null",
+            "expect(isBlank()).toBe(9);",
+        ),
+        (
+            "if (!d) { return 9; }",
+            "d == 0",
+            "d === 0",
+            "expect(isBlank('')).toBe(9);",
+        ),
+        (
+            "if (typeof d !== 'string') return 9;",
+            "d == 0",
+            "d === 0",
+            "expect(isBlank(false)).toBe(9);",
+        ),
+        (
+            "d = d ?? 5;",
+            "d == null",
+            "d === null",
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+        (
+            "d = String(d);",
+            "d == 0",
+            "d === 0",
+            "expect(isBlank(false)).toBe(2);",
+        ),
+        (
+            "if (d === undefined) d = null;",
+            "d == null",
+            "d === null",
+            "expect(isBlank()).toBe(1);",
+        ),
+        (
+            "if (e) return 4;",
+            "d == null",
+            "d === null",
+            "expect(isBlank(undefined, true)).toBe(4);",
+        ),
+        (
+            "switch (d) { case undefined: return 9; }",
+            "d == null",
+            "d === null",
+            "expect(isBlank()).toBe(9);",
+        ),
+        (
+            "if (e) { return 4; } else",
+            "d == null",
+            "d === null",
+            "expect(isBlank(undefined, true)).toBe(4);",
+        ),
+    ] {
+        let reading = read_after(above, open, old, new, &[check])?;
+        assert!(!reading.exposed, "{above} {check}: {reading:?}");
+        assert_eq!(reading.repair, None, "{above} {check}");
+    }
+    // The same call gets past these, so only one version passes.
+    for (above, check) in [
+        (
+            "if (d === 1) return 9;",
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+        (
+            "if (e) return 4;",
+            "expect(isBlank(undefined, false)).toBe(2);",
+        ),
+        ("if (e) return 4;", "expect(isBlank()).toBe(2);"),
+        (
+            "if (e) { return 4; } else",
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+        (
+            "{ if (e) return 4; }",
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+        (
+            "const seen = [d].length;",
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+    ] {
+        let reading = read_after(above, open, "d == null", "d === null", &[check])?;
+        assert!(reading.exposed, "{above} {check}: {reading:?}");
+    }
+    // A default of `null` turns the omitted argument into the input.
+    let reading = read(
+        "d: unknown = null",
+        "d == undefined",
+        "d === undefined",
+        &["expect(isBlank()).toBe(2);"],
+    )?;
+    assert!(reading.exposed, "{reading:?}");
+    Ok(())
+}
+
+#[test]
+fn defaults_and_object_fields_are_read_as_the_body_sees_them() -> Result<(), String> {
+    let nullish = ("d == null", "d === null");
+    let kind = ("d.kind == null", "d.kind === null");
+    // Both versions pass each of these.
+    for (above, signature, edit, check) in [
+        (
+            "if (m === 'on') return 9;",
+            "d?: any, m = 'on'",
+            nullish,
+            "expect(isBlank()).toBe(9);",
+        ),
+        (
+            "d.kind = 3;",
+            "d: any",
+            kind,
+            "expect(isBlank({})).toBe(2);",
+        ),
+        (
+            "d.kind ??= 3;",
+            "d: any",
+            kind,
+            "expect(isBlank({})).toBe(2);",
+        ),
+        (
+            "Object.assign(d, { kind: 3 });",
+            "d: any",
+            kind,
+            "expect(isBlank({})).toBe(2);",
+        ),
+        (
+            "const p = d; p.kind = 3;",
+            "d: any",
+            kind,
+            "expect(isBlank({})).toBe(2);",
+        ),
+        (
+            "d.reset();",
+            "d: any",
+            kind,
+            "expect(isBlank({ reset() { this.kind = 3; } })).toBe(2);",
+        ),
+        (
+            "if (d.kind === undefined) return 9;",
+            "d: any",
+            kind,
+            "expect(isBlank({})).toBe(9);",
+        ),
+        (
+            "if (!d.kind) return 9;",
+            "d: any",
+            kind,
+            "expect(isBlank({ id: 1 })).toBe(9);",
+        ),
+    ] {
+        let reading = read_after(above, signature, edit.0, edit.1, &[check])?;
+        assert!(!reading.exposed, "{above} {check}: {reading:?}");
+        assert_eq!(reading.repair, None, "{above} {check}");
+    }
+    let reading = read_after(
+        "d.id = 1;",
+        "d: any",
+        "d.id || d.kind == null",
+        "d.id || d.kind === null",
+        &["expect(isBlank({})).toBe(1);"],
+    )?;
+    assert!(!reading.exposed, "{reading:?}");
+    for above in [
+        "e.on = true; if (e.on) return 9;",
+        "Object.assign(e, { on: true }); if (e.on) return 9;",
+    ] {
+        let check = "expect(isBlank(undefined, { on: false })).toBe(9);";
+        let reading = read_after(above, "d: any, e: any", nullish.0, nullish.1, &[check])?;
+        assert!(!reading.exposed, "{above}: {reading:?}");
+    }
+    for write in [
+        "(d.kind) = 3;",
+        "d.kind! = 3;",
+        "(d.kind as any) = 3;",
+        "arguments[0].kind = 3;",
+    ] {
+        let check = "expect(isBlank({})).toBe(2);";
+        let reading = read_after(write, "d: any", kind.0, kind.1, &[check])?;
+        assert!(!reading.exposed, "{write}: {reading:?}");
+    }
+    let reading = read(
+        "d: any, e?: any",
+        "e ? d == null : false",
+        "e ? d === null : false",
+        &["expect(isBlank(undefined, false)).toBe(2);"],
+    )?;
+    assert!(!reading.exposed, "{reading:?}");
+    // Only one version passes each of these.
+    for (above, signature, edit, check) in [
+        (
+            "if (e.on) return 9;",
+            "d: any, e: any",
+            nullish,
+            "expect(isBlank(undefined, { on: false })).toBe(2);",
+        ),
+        (
+            "if (m !== 'on') return 9;",
+            "d?: any, m = 'on'",
+            nullish,
+            "expect(isBlank()).toBe(2);",
+        ),
+        (
+            "if (!d) return 9;",
+            "d: any",
+            kind,
+            "expect(isBlank({ id: 1 })).toBe(2);",
+        ),
+        (
+            "if (d.id === 2) return 9;",
+            "d: any",
+            kind,
+            "expect(isBlank({ id: 1 })).toBe(2);",
+        ),
+        (
+            "const { id } = d;",
+            "d: any",
+            kind,
+            "expect(isBlank({ kind: undefined })).toBe(2);",
+        ),
+        (
+            "",
+            "d: string | null",
+            nullish,
+            "expect(isBlank(undefined as any)).toBe(2);",
+        ),
+    ] {
+        let reading = read_after(above, signature, edit.0, edit.1, &[check])?;
+        assert!(reading.exposed, "{above} {check}: {reading:?}");
+    }
+    let reading = read_edit(
+        "",
+        "export const isBlank = (d: unknown) => d == null ? 1 : 2;\n",
+        "export const isBlank = (d: unknown) => d === null ? 1 : 2;\n",
+        "",
+        &["expect(isBlank(undefined)).toBe(2);"],
+    )?;
+    assert!(reading.exposed, "{reading:?}");
+    // No input is named when an earlier line answers for it or replaces it.
+    for (above, edit) in [
+        ("if (d.kind === undefined) return 9;", kind),
+        ("if (typeof d.kind === 'undefined') return 9;", kind),
+        ("d = d ?? 5;", nullish),
+    ] {
+        let reading = read_after(
+            above,
+            "d: any",
+            edit.0,
+            edit.1,
+            &["expect(isBlank('a')).toBe(2);"],
+        )?;
+        assert_eq!(reading, weak(None), "{above}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_joined_condition_must_let_the_input_decide() -> Result<(), String> {
+    let at_null = "expect(isBlank(null)).toBe(2);";
+    let reading = read(
+        "d?: unknown",
+        "d == null || d === 1",
+        "d === null || d === 1",
+        &["expect(isBlank()).toBe(2);"],
+    )?;
+    assert!(reading.exposed, "{reading:?}");
+    // The default of the other parameter is its value.
+    let reading = read(
+        "d?: unknown, on = 1",
+        "on === 1 && d == null",
+        "on === 1 && d === null",
+        &["expect(isBlank()).toBe(2);"],
+    )?;
+    assert!(reading.exposed, "{reading:?}");
+    let blank = ("d === '' || d == undefined", "d === '' || d === undefined");
+    let reading = read("d: unknown", blank.0, blank.1, &[at_null])?;
+    assert!(reading.exposed, "{reading:?}");
+    let reading = read(
+        "d: unknown",
+        blank.0,
+        blank.1,
+        &[
+            "expect(isBlank(undefined)).toBe(1);",
+            "expect(isBlank('')).toBe(1);",
+        ],
+    )?;
+    assert_eq!(reading, weak(Some("d == null")));
+    // `null` already takes the first clause, so both versions return 1.
+    let reading = read(
+        "d: unknown",
+        "d === null || d == undefined",
+        "d === null || d === undefined",
+        &["expect(isBlank(null)).toBe(1);"],
+    )?;
+    assert_eq!(reading, weak(None));
+    Ok(())
+}
+
+#[test]
+fn a_write_through_a_cast_or_parentheses_is_a_write() -> Result<(), String> {
+    let edit = ("d == null", "d === null");
+    let at_undefined = "expect(isBlank(undefined)).toBe(2);";
+    // Both versions pass each of these: the comparison never sees `undefined`.
+    for above in [
+        "(d as string) = d?.trim() ?? '';",
+        "(d as any) ??= 3;",
+        "(d satisfies any) = 3;",
+        "(<any>d)++;",
+        "d! = 5;",
+        "(d!) = 3;",
+        "(d)++;",
+        "--(d);",
+        "[(d)] = [3];",
+        "({ x: (d) } = { x: 3 });",
+        "for ((d) of [3]) {}",
+        "(/* a */ d /* b */)++;",
+        "[(/* a */ d /* b */), e] = [3, 4];",
+        "const set = () => { (d as any) = 3; }; set();",
+    ] {
+        let reading = read_after(above, "d?: any, e?: any", edit.0, edit.1, &[at_undefined])?;
+        assert_eq!(reading, weak(None), "{above}");
+    }
+    // The same for a field, for another value an exit reads, and for one
+    // another clause reads.
+    let field = ("d.kind == null", "d.kind === null");
+    let at_empty = "expect(isBlank({})).toBe(2);";
+    for (above, (old, new), check) in [
+        ("(d.kind)++;", field, at_empty),
+        ("--(d.kind as number);", field, at_empty),
+        ("d.kind!++;", field, at_empty),
+        ("(/* a */ d.kind /* b */)++;", field, at_empty),
+        ("((d.kind)) = 3;", field, at_empty),
+        ("(d.kind!) = 3;", field, at_empty),
+        ("[(d.kind)] = [3];", field, at_empty),
+        ("for ((d.kind) of [3]) {}", field, at_empty),
+        (
+            "(e.n as number)++; if (e.n === 1) return 9;",
+            edit,
+            "expect(isBlank(undefined, { n: 0 })).toBe(9);",
+        ),
+        (
+            "(/* a */ e /* b */)++; if (e === 1) return 9;",
+            edit,
+            "expect(isBlank(undefined, 0)).toBe(9);",
+        ),
+        (
+            "(e as any) = 5; if (e > 2) return 9;",
+            edit,
+            "expect(isBlank(undefined, 1)).toBe(9);",
+        ),
+        (
+            "(e as any) = 1;",
+            ("e || d == null", "e || d === null"),
+            "expect(isBlank(undefined, 0)).toBe(1);",
+        ),
+    ] {
+        let reading = read_after(above, "d?: any, e?: any", old, new, &[check])?;
+        assert!(!reading.exposed, "{above} {check}: {reading:?}");
+        assert_eq!(reading.repair, None, "{above} {check}");
+    }
+    // Reads through the same spellings, and writes to anything no condition
+    // reads, keep the credit.
+    for above in [
+        "const kept = (d as any);",
+        "(globalThis as any).last = (d);",
+        "let count = 0; (count)++;",
+        "(e as any).seen = 1;",
+        "['a'].forEach((x) => (e[x] = 1));",
+        "Math.max(e.n++, 1);",
+    ] {
+        let check = "expect(isBlank(undefined, { n: 0 })).toBe(2);";
+        let reading = read_after(above, "d?: any, e?: any", edit.0, edit.1, &[check])?;
+        assert!(reading.exposed, "{above}: {reading:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_repair_never_repeats_a_call_both_versions_answer_alike() -> Result<(), String> {
+    let edit = ("d == null", "d === null");
+    let loose = read(
+        "d: unknown",
+        edit.0,
+        edit.1,
+        &["expect(isBlank('a')).toBeTruthy();"],
+    )?;
+    assert_eq!(loose, weak(Some("d == undefined")));
+    let guarded = read_after(
+        "if (!d) return 9;",
+        "d: unknown",
+        edit.0,
+        edit.1,
+        &["expect(isBlank(undefined)).toBeGreaterThan(0);"],
+    )?;
+    assert_eq!(guarded, weak(None));
+    // The control: a comparison edit still gets its finished repair.
+    let control = read(
+        "d: number",
+        "d > 3",
+        "d >= 3",
+        &["expect(isBlank(5)).toBe(1);"],
+    )?;
+    assert_eq!(
+        control.repair.as_deref(),
+        Some("expect(isBlank(3)).toBe(expected)")
+    );
+    Ok(())
+}

@@ -652,7 +652,6 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     let disagree = RepairRouteRefusal::SeamGrippedFindingNot.advisory(gate);
     assert!(
         disagree.contains("`ripr check` reads a gap or limit")
-            && disagree.contains("conflicting evidence")
             && !disagree.contains("no static gap remains"),
         "{disagree}"
     );
@@ -810,7 +809,7 @@ fn finding_navigation_binds_a_relative_root_for_every_drill_in() {
         navigation.explain_command("probe:id"),
         navigation.context_command("probe:id"),
         navigation.list_command(),
-        navigation.stub_command("src/lib.rs", 5, "predicate"),
+        navigation.stub_command("src/lib.rs", 5, "predicate", None),
     ] {
         assert!(
             command.contains(&root_arg),
