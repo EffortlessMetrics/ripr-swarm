@@ -128,67 +128,6 @@ fn an_unclassified_line_behind_the_program_names_the_limit_too() -> Result<(), S
     Ok(())
 }
 
-/// A test elsewhere whose name holds the owner's name is no test of the
-/// owner; one beside the owner may be, so its gap stays.
-#[test]
-fn a_test_only_named_like_the_code_does_not_hide_the_limit() -> Result<(), String> {
-    let library = LIB.replace("double_it", "record");
-    let named = "    #[test]\n    fn scrolling_past_a_record_stops() {\n        assert_eq!(\"a\".len(), 1);\n    }\n";
-    let program = format!("{HARNESS}{NAMED}");
-    let elsewhere = check(
-        "named_elsewhere",
-        &[
-            ("src/lib.rs", format!("{library}\nmod other;\n")),
-            (
-                "src/other.rs",
-                format!("#[cfg(test)]\nmod tests {{\n{named}}}\n"),
-            ),
-            ("tests/lib.rs", program.clone()),
-        ],
-    )?;
-    assert!(limited(&elsewhere), "{elsewhere:?}");
-    let beside = check(
-        "named_beside",
-        &[
-            (
-                "src/lib.rs",
-                format!("{library}\n#[cfg(test)]\nmod tests {{\n{named}}}\n"),
-            ),
-            ("tests/lib.rs", program),
-        ],
-    )?;
-    assert!(!limited(&beside), "{beside:?}");
-    let in_test_module = check(
-        "named_in_test_module",
-        &[
-            (
-                "src/lib.rs",
-                format!("{library}\n#[cfg(test)]\nmod tests;\n"),
-            ),
-            ("src/tests.rs", named.to_string()),
-            ("tests/lib.rs", format!("{HARNESS}{NAMED}")),
-        ],
-    )?;
-    assert!(!limited(&in_test_module), "{in_test_module:?}");
-    Ok(())
-}
-
-/// The sixth line is a `const` outside any function.
-#[test]
-fn a_constant_behind_the_program_names_the_limit_too() -> Result<(), String> {
-    let library =
-        "pub fn run(x: u32) -> u32 {\n    x + BASE\n}\n\n// The start.\nconst BASE: u32 = 4 * 3;\n";
-    let found = check(
-        "constant",
-        &[
-            ("src/lib.rs", library.to_string()),
-            ("tests/lib.rs", format!("{HARNESS}{NAMED}")),
-        ],
-    )?;
-    assert!(limited(&found), "{found:?}");
-    Ok(())
-}
-
 #[test]
 fn a_mention_of_the_program_that_is_not_code_names_no_limit() -> Result<(), String> {
     for (name, text) in [

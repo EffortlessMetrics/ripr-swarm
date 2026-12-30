@@ -2685,11 +2685,8 @@ fn apply_rust_no_static_path_limit(
         apply_rust_reach_limit_beyond_owner_named(finding, probe, transitive_reach);
         // #21363: a test named `mul_size_hints` says nothing about the
         // `size_hint` of another type.
-        if finding.static_limit_kind.is_none()
-            && !apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions)
-            && named_like_the_owner_elsewhere(finding)
-        {
-            apply_rust_program_limit(finding, probe, index, property_macro_mentions);
+        if finding.static_limit_kind.is_none() {
+            apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions);
         }
         return;
     }
@@ -2702,11 +2699,7 @@ fn apply_rust_no_static_path_limit(
         return;
     }
     if needs_owner_named_trait_limit(finding) || needs_untested_trait_method_limit(finding) {
-        if !apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions)
-            && named_like_the_owner_elsewhere(finding)
-        {
-            apply_rust_program_limit(finding, probe, index, property_macro_mentions);
-        }
+        apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions);
         return;
     }
     if needs_mixed_macro_reach_limit(finding) {
@@ -2831,45 +2824,6 @@ fn apply_rust_untraced_use_limit(
 ) -> bool {
     apply_rust_trait_value_limit(finding, probe, index, packages)
         || apply_rust_program_limit(finding, probe, index, packages)
-}
-
-/// Whether every test that only shares the owner's name is in another file
-/// (#21526). `scrolling_the_log_stops_short_of_the_newest_line` says nothing
-/// about a `HttpMetrics::new` elsewhere. A test beside the owner that is named
-/// after it may well be the owner's own, so its gap stays.
-fn named_like_the_owner_elsewhere(finding: &Finding) -> bool {
-    finding
-        .related_tests
-        .iter()
-        .filter(|test| test.relation_reason == Some(crate::domain::RelationReason::OwnerNamedTest))
-        .all(|test| !is_beside(&finding.probe.location.file, &test.file))
-}
-
-/// Whether `test` is the file `changed`, or a test module of it: `tests.rs`
-/// in the directory of the module that `changed` is.
-fn is_beside(changed: &Path, test: &Path) -> bool {
-    if changed.ends_with(test) || test.ends_with(changed) {
-        return true;
-    }
-    let is_directory_root = matches!(
-        changed.file_name().and_then(|name| name.to_str()),
-        Some("mod.rs" | "lib.rs" | "main.rs")
-    );
-    let directory = if is_directory_root {
-        changed.parent().map(Path::to_path_buf)
-    } else {
-        Some(changed.with_extension(""))
-    };
-    test.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("test"))
-        && test
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .zip(directory)
-            .is_some_and(|(parent, directory)| {
-                directory.ends_with(parent) || parent.ends_with(&directory)
-            })
 }
 
 /// Names the package's own program that its tests run (#21323). Returns whether
