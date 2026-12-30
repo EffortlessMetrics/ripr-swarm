@@ -2754,6 +2754,15 @@ fn apply_rust_no_static_path_limit(
     } else if let Some(witness) = transitive_reach.macro_reach_witness(&owner_name) {
         replace_witnessed_no_path_infection_summary(finding);
         apply_rust_macro_reach_limit(finding, &owner_name, &witness);
+    } else if oracles::apply_unresolved_property_macro_limit(
+        finding,
+        &owner_name,
+        &probe.location.file,
+        property_macro_mentions,
+    ) {
+        replace_witnessed_no_path_infection_summary(finding);
+        // #11544: unresolved macro reach is not a ruled-out path.
+        classifier::withhold_property_macro_no_path_as_unknown(finding);
     } else if let Some(limit) = find_subprocess_binary_test(
         index,
         &probe.location.file,
@@ -2769,15 +2778,6 @@ fn apply_rust_no_static_path_limit(
         } else {
             limit.record(finding);
         }
-    } else if oracles::apply_unresolved_property_macro_limit(
-        finding,
-        &owner_name,
-        &probe.location.file,
-        property_macro_mentions,
-    ) {
-        replace_witnessed_no_path_infection_summary(finding);
-        // #11544: unresolved macro reach is not a ruled-out path.
-        classifier::withhold_property_macro_no_path_as_unknown(finding);
     } else if let Some(witness) = transitive_reach.deep_transitive_witness(&owner_name) {
         // Last: a chain past five hops never displaces a shallower or more
         // specific witness (#8047).
