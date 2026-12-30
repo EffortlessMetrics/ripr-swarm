@@ -123,6 +123,57 @@ pub(in crate::analysis) fn unpaired_return_gate(
 /// separates the old and new comparison (`assert!(!thr(101))`). The input and
 /// the asserted call are one text, so a bare call or a far pin elsewhere
 /// cannot lend either side.
+/// #20914: a moved comparison constant (`CAP` from 10 to 12 beside `n > CAP`
+/// to `n >= CAP`) pairs when one test holds an admitted discriminating
+/// oracle on an owner call whose literal input separates the two versions
+/// when each side is read with its own constant (`assert!(!over(11))`).
+pub(in crate::analysis) fn moved_constant_oracle_pairs(
+    moved: &super::MovedConstant,
+    view: &Probe,
+    owner: &FunctionSummary,
+    tests: &[&TestSummary],
+    index: &RustIndex,
+    admitted: impl Fn(&TestSummary, &OracleFact) -> bool,
+    pinned: impl Fn(&TestSummary, &OracleFact) -> Option<Vec<usize>>,
+) -> bool {
+    tests.iter().any(|test| {
+        let sole = sole_owner_call(test, &owner.name);
+        test.assertions.iter().any(|assertion| {
+            if (test.start_line..=test.end_line).contains(&assertion.line)
+                && admitted(test, assertion)
+                && super::call_identity::boundary_owner_calls_resolve(
+                    index,
+                    owner,
+                    test,
+                    &assertion.text,
+                    assertion.line,
+                )
+                && !compared_operands_mask_owner_call(test, owner, assertion, index)
+                && moved.assertion_call_separates_in_test(
+                    view,
+                    owner,
+                    test,
+                    &assertion.text,
+                    assertion.line,
+                    false,
+                )
+            {
+                return true;
+            }
+            sole.as_ref().is_some_and(|(call, line, reads)| {
+                pinned(test, assertion).is_some_and(|pin_lines| {
+                    !reads.is_empty()
+                        && reads.iter().all(|read| pin_lines.contains(read))
+                        && pin_lines.iter().all(|pin| pin > line)
+                }) && super::call_identity::boundary_owner_calls_resolve(
+                    index, owner, test, call, *line,
+                ) && !compared_operands_mask_owner_call(test, owner, assertion, index)
+                    && moved.assertion_call_separates_in_test(view, owner, test, call, *line, true)
+            })
+        })
+    })
+}
+
 pub(in crate::analysis) fn threshold_move_oracle_pairs(
     view: &Probe,
     owner: &FunctionSummary,
@@ -985,6 +1036,32 @@ fn asserted_result_operands(
 /// reading of what an operand may hold. A for-bound name may hold the owner's
 /// output (it fails closed in `expected_reaches_owner`), which is no reason
 /// to skip an operand that folds the owner's value away (#19523).
+/// Whether the assertion's compared operands fold the owner's call result to a
+/// constant so the oracle does not observe the boundary (#19523, #20914).
+fn compared_operands_mask_owner_call(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    assertion: &OracleFact,
+    index: &RustIndex,
+) -> bool {
+    let scope = super::argument_fold::FoldScope::of_test(test, index);
+    let calls_resolve = |text: &str, line: usize| {
+        super::call_identity::boundary_owner_calls_resolve(index, owner, test, text, line)
+    };
+    let operands = pairing_assertion_subject_text(assertion, &owner.name, test);
+    let qualified = test.body.contains(&format!("::{}", owner.name))
+        && calls_resolve(&operands, assertion.line)
+        && calls_resolve(&test.body, test.start_line);
+    let bound = if test.body.contains(['*', '&', '%', '|']) {
+        folded_operand::result_bindings(&test.body, &owner.name, qualified, scope)
+    } else {
+        folded_operand::Bindings::default()
+    };
+    compared_assertion_operands(&assertion.text)
+        .iter()
+        .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name, &bound))
+}
+
 fn compared_assertion_operands(assertion_text: &str) -> Vec<String> {
     match assertion_comparison_operands(assertion_text) {
         Some(compared) => compared.iter().map(|operand| operand.to_string()).collect(),
