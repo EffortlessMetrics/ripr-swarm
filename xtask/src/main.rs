@@ -15610,7 +15610,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 18] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 19] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
@@ -15664,6 +15664,10 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         "crates/ripr/src/analysis/language/rust/partial_test_tier.rs",
         // #21323: tests that run the program; no role is decided.
         "crates/ripr/src/analysis/language/rust/program_tests.rs",
+        // #21363, #21495: names a test that holds a value of the changed
+        // type; test files are left out of the code that makes such values.
+        // No role is decided.
+        "crates/ripr/src/analysis/language/rust/trait_value_tests.rs",
     ];
 
     /// #20854: an expected value moves only when the diff changes a production

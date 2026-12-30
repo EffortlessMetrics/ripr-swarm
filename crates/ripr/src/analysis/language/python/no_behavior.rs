@@ -1083,6 +1083,13 @@ pub(super) type DefSignatureSkeleton = (
     Option<String>,                // **kwargs name
 );
 
+/// Whether a one-line `def` / `async def` header names a parameter default.
+pub(crate) fn def_line_has_parameter_default(line: &str) -> bool {
+    def_signature_skeleton(line).is_some_and(|(_, _, _, _, params, _, _)| {
+        params.iter().any(|(_, default)| default.is_some())
+    })
+}
+
 pub(super) fn def_signature_skeleton(line: &str) -> Option<DefSignatureSkeleton> {
     let trimmed = line.trim_start();
     if !(trimmed.starts_with("def ") || trimmed.starts_with("async def ")) {
