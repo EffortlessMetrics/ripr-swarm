@@ -421,6 +421,7 @@ fn evidence_lines_emits_typescript_test_runner_when_framework_detected() {
         package_root: Some(PathBuf::from(".")),
         workspace_root: Some(PathBuf::from(".")),
         framework_hint: Some(TsFramework::Ava),
+        node_test_from_typings_only: false,
         runner_hint: None,
         test_script_rejects_file_arg: false,
         own_manifest_framework: Some(TsFramework::Ava),
@@ -443,6 +444,7 @@ fn evidence_lines_no_typescript_test_runner_when_no_framework() {
         package_root: None,
         workspace_root: None,
         framework_hint: None,
+        node_test_from_typings_only: false,
         runner_hint: None,
         test_script_rejects_file_arg: false,
         own_manifest_framework: None,
@@ -841,6 +843,7 @@ fn make_discovery(
         package_root: package_root.map(PathBuf::from),
         workspace_root: package_root.map(PathBuf::from),
         framework_hint,
+        node_test_from_typings_only: false,
         runner_hint,
         test_script_rejects_file_arg: false,
         own_manifest_framework: None,
@@ -1098,6 +1101,8 @@ fn verify_command_normalizes_backslash_separators() {
     );
 }
 
+// The POSIX form; a Windows host is covered by the `_on` tests below.
+#[cfg(not(windows))]
 #[test]
 fn verify_command_hostile_filename_is_shell_quoted() {
     // Security: a file name containing shell metacharacters is legal on
@@ -1113,6 +1118,8 @@ fn verify_command_hostile_filename_is_shell_quoted() {
     );
 }
 
+// The POSIX form; a Windows host is covered by the `_on` tests below.
+#[cfg(not(windows))]
 #[test]
 fn verify_command_filename_with_space_is_shell_quoted() {
     let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
@@ -1123,6 +1130,8 @@ fn verify_command_filename_with_space_is_shell_quoted() {
     );
 }
 
+// The POSIX form; a Windows host is covered by the `_on` tests below.
+#[cfg(not(windows))]
 #[test]
 fn verify_command_filename_with_single_quote_is_escaped() {
     let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
@@ -1132,6 +1141,75 @@ fn verify_command_filename_with_single_quote_is_escaped() {
         Some("npx --no-install jest --coverage=false 'tests/o'\\''brien.test.ts'".to_string()),
         "embedded single quote must be escaped POSIX-style"
     );
+}
+
+#[test]
+fn verify_command_quotes_the_test_path_for_the_host_shell() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    for file in [
+        "src/routes/+page.test.ts",
+        "app/(auth)/login.test.ts",
+        "packages/@scope/x.test.ts",
+        "src/my tests/a.test.ts",
+        "tests/a&b.test.ts",
+    ] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), true),
+            Some(format!("npx --no-install vitest run \"{file}\"")),
+            "cmd.exe passes single quotes through: {file}"
+        );
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), false),
+            Some(format!("npx --no-install vitest run '{file}'"))
+        );
+    }
+}
+
+#[test]
+fn verify_command_keeps_an_apostrophe_literal_in_the_windows_form() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    let file = Path::new("tests/o'brien.test.ts");
+    assert_eq!(
+        verify_command_for_discovery_on(&discovery, file, true),
+        Some("npx --no-install vitest run \"tests/o'brien.test.ts\"".to_string())
+    );
+    assert_eq!(
+        verify_command_for_discovery_on(&discovery, file, false),
+        Some("npx --no-install vitest run 'tests/o'\\''brien.test.ts'".to_string())
+    );
+}
+
+#[test]
+fn verify_command_is_withheld_on_windows_for_a_path_double_quotes_would_expand() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    for file in [
+        "tests/x$(evil-cmd).test.ts",
+        "tests/a`b.test.ts",
+        "tests/%PATH%.test.ts",
+        "tests/a\u{201d};calc;\u{201c}.test.ts",
+        "tests/a\u{201e}b.test.ts",
+    ] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), true),
+            None,
+            "{file}"
+        );
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), false),
+            Some(format!("npx --no-install vitest run '{file}'"))
+        );
+    }
+}
+
+#[test]
+fn verify_command_plain_filename_stays_unquoted_on_both_hosts() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    for windows in [false, true] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new("tests/math.test.ts"), windows),
+            Some("npx --no-install vitest run tests/math.test.ts".to_string())
+        );
+    }
 }
 
 #[test]
@@ -1662,6 +1740,7 @@ fn route_discovery(
         package_root: package_root.map(PathBuf::from),
         workspace_root: package_root.map(PathBuf::from),
         framework_hint: own_manifest_framework,
+        node_test_from_typings_only: false,
         runner_hint: Some(TsRunner::Npm),
         test_script_rejects_file_arg: !own_test_script_runs_file,
         own_manifest_framework,
@@ -1906,6 +1985,53 @@ fn own_testing_facts_come_from_the_packages_own_evidence() {
     assert_eq!(discovery.own_manifest_framework, None);
     assert_eq!(discovery.own_config_framework, None);
     assert!(discovery.own_test_script_runs_file);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn node_typings_name_the_runner_only_of_a_file_that_names_node_test() {
+    let root = unique_test_dir("node-typings");
+    let _ = fs::create_dir_all(root.join("pkg"));
+    let file = root.join("pkg/src/x.test.ts");
+    let typings = r#""devDependencies":{"@types/node":"^22.0.0"}"#;
+    for (scripts, held_by_typings_only) in [
+        ("", true),
+        (r#","scripts":{"test":"tsc --noEmit"}"#, true),
+        (r#","scripts":{"test":"node --test"}"#, false),
+        (
+            r#","scripts":{"test":"node --import tsx --test test/*.ts"}"#,
+            false,
+        ),
+        (r#","scripts":{"test":"tsx --test"}"#, false),
+        (r#","scripts":{"test":"tsc && node run.mjs"}"#, false),
+    ] {
+        let _ = fs::write(
+            root.join("pkg/package.json"),
+            format!(r#"{{"name":"pkg",{typings}{scripts}}}"#),
+        );
+        let discovery = resolve_package_discovery(&file, &root);
+        assert_eq!(discovery.framework_hint, Some(TsFramework::NodeTest));
+        assert_eq!(
+            discovery.clone().for_test_file(true),
+            discovery,
+            "a file that names node:test keeps the hint: {scripts}"
+        );
+        let other = discovery.clone().for_test_file(false);
+        if held_by_typings_only {
+            assert_eq!(other.framework_hint, None, "{scripts}");
+            assert_eq!(other.confidence, TsPackageConfidence::Low, "{scripts}");
+            assert_eq!(
+                other.limitations,
+                vec![
+                    TsPackageLimitation::FrameworkHintMissing,
+                    TsPackageLimitation::RunnerHintMissing
+                ],
+                "{scripts}"
+            );
+        } else {
+            assert_eq!(other, discovery, "{scripts}");
+        }
+    }
     let _ = fs::remove_dir_all(&root);
 }
 

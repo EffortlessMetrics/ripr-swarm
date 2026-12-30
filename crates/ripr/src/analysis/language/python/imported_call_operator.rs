@@ -367,7 +367,7 @@ fn operator_text(operator: ast::Operator) -> &'static str {
 
 /// Whether two expressions are the same tree, wherever they sit in their
 /// files: the debug text with its source ranges removed.
-fn same_expression(left: &Expr, right: &Expr) -> bool {
+pub(super) fn same_expression(left: &Expr, right: &Expr) -> bool {
     structure(left) == structure(right)
 }
 

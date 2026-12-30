@@ -161,8 +161,11 @@ reached the caller.
   rejected by the CLI's shared unknown-value builder, `explain --format
   json`, a value flag missing its value or given an empty one (#11979,
   #14859), a required flag left out (#14877), two flags that cannot be used
-  together (#14925), a malformed number caught by the CLI's shared numeric readers
-  (#11979), a `context` selector
+  together (#14925; `check` handles its own: a diff-source conflict such as
+  `--worktree --committed` writes its refusal envelope with `analysis_failed`
+  under `--json`, and conflicting output formats leave stdout empty), a
+  malformed number caught by the CLI's shared numeric readers (#11979), a
+  `context` selector
   miss or ambiguity, an argv-named input that cannot be used (`receipt check`
   receipt or `--ledger`, `cache status --root`, and a missing or
   non-directory `--root` on `agent card|start|stub|status|review-summary|repair|receipt`,
@@ -381,7 +384,7 @@ reached the caller.
   | `no_eligible_seam` | 3 | `not_started` | bare `repair`: no seam is eligible |
   | `several_eligible_seams` | 3 | `needs_selection` | bare `repair`: choose from the printed list |
   | `repair_needs_item` | 3 | `needs_selection` | bare `repair` binds no seam by itself |
-  | `start_refused_uncommitted_target` | 3 | `not_started` | the focused test file has uncommitted changes |
+  | `start_refused_uncommitted_target` | 3 | `not_started` | the focused test file has uncommitted changes; `agent repair --phase before` keeps exit `2` with the same lines |
   | `start_refused_dirty_premise` | 3 | `not_started` | tracked files outside the repair's allowed edit surface (usually production source, or a test file other than the focused one) have uncommitted changes; commit or restore them, then rerun the printed start. `agent repair --phase before` keeps exit `2` with the same lines (#15265) |
   | `build_output_not_ignored` | 3 | `not_started` | Cargo's build directory is not Git-ignored, so a Rust repair cannot start; `agent repair --phase before` keeps exit `2` with the same lines. Only the admission and pre-write checks are this typed hold: an ignore flip found later, at attempt publication, is an operational failure (exit `2`, no code line) that warns shared workflow files may already have been rewritten |
   | `no_test_route` | 2 | `not_started` | no test file or module ripr can safely edit |

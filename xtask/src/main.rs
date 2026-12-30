@@ -15580,7 +15580,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 16] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 17] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
@@ -15599,6 +15599,10 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // #5577: a gated trait's syntax in a test-file helper counts for any
         // type, like a test's; in production code only for types it names.
         "crates/ripr/src/analysis/test_grip_evidence/reach_limit.rs",
+        // #20645: an error a test file builds is not a second production
+        // source of the error a guard returns. The layout authority stays
+        // `is_test_file` and the module decides no role of its own.
+        "crates/ripr/src/analysis/test_grip_evidence/error_guard_pin.rs",
         // #4775: consulted unchanged lexical-fallback files that live under
         // `tests/**` are test evidence even when the lexical scanner extracted
         // no TestFact. The layout authority stays `is_test_file`; this module
@@ -23481,6 +23485,16 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
 
     if matches!(
         path,
+        "benchmarks/mutation_spot_check/replay_stryker.py"
+            | "benchmarks/mutation_spot_check/test_replay_stryker.py"
+    ) {
+        return Some(
+            "The Stryker survivor replay edits a throwaway copy of a pinned package and runs that package's own Vitest; it is stdlib-only and runs only in the dispatch-only TypeScript mutation workflow, and the Rust-owned mutation_spot_check tests own the limitation reasons it reports (#17470).",
+        );
+    }
+
+    if matches!(
+        path,
         "tools/python/installed-wheel-identity/verify_installed_wheel.py"
             | "tools/python/installed-wheel-identity/test_verify.py"
     ) {
@@ -23514,6 +23528,18 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     {
         return Some(
             "Exact-head merge guard runs from an agent session at merge time with only gh and stdlib Python; its fake-API tests are executed by the Rust-owned guarded_merge_selftest (#11781).",
+        );
+    }
+
+    if matches!(
+        path,
+        "fixtures/effect-corpus/runtime/replay.mjs"
+            | "fixtures/effect-corpus/runtime/harness.test.mjs"
+            | "fixtures/effect-corpus/runtime/static-contract.test.mjs"
+            | "fixtures/effect-corpus/runtime/test-support.mjs"
+    ) {
+        return Some(
+            "The opt-in Effect semantic corpus replays pinned Vitest runtimes and challenges its Node subprocess instrument. These four Node modules never run during ordinary analysis; Rust-owned fixture contracts retain their required inputs.",
         );
     }
 

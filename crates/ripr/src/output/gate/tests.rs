@@ -1,4 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
+use super::baseline_match::baseline_index_from_value;
 use super::*;
 use crate::testing::fixture_workspace::{HermeticGateFixture, hermetic_gate_fixture_root};
 use sha2::{Digest, Sha256};
@@ -2653,7 +2654,10 @@ fn gate_baseline_index_reads_all_canonical_gap_identity_shapes() {
         "gap:suppressed-direct",
     ] {
         assert!(
-            index.identities.contains(expected),
+            index
+                .entries
+                .iter()
+                .any(|entry| entry.canonical_gap_id.as_deref() == Some(expected)),
             "expected baseline identity {expected}"
         );
     }
@@ -4582,6 +4586,7 @@ fn given_candidate_without_any_identity_then_baseline_identity_uses_path_line_cl
         gap_id: None,
         gap_kind: None,
         canonical_gap_id: None,
+        check_gap_id: None,
         seam_id: None,
         gap_state: None,
         static_class: Some("weakly_gripped".to_string()),

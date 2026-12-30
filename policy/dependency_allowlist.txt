@@ -87,6 +87,9 @@ fixtures/python_installed_package_unique_name_exposed/input/svc/*/pyproject.toml
 fixtures/python_no_config_repair_gap/input/pyproject.toml|fixture_input|analysis-fixtures|Python no-config repair-routing fixture needs a project marker as analyzed input.
 fixtures/python_empty_sink_module_comparison/input/pyproject.toml|fixture_input|analysis-fixtures|Python empty-token module comparison honesty control needs the original project marker as analyzed input (#7526).
 fixtures/python_operator_method_helper_reach/input/pyproject.toml|fixture_input|analysis-fixtures|Python operator-method helper-reach honesty control needs a dependency-free project marker as analyzed input (#17472).
+fixtures/python_operand_or_never_evaluated/input/pyproject.toml|fixture_input|analysis-fixtures|Python skipped-operand honesty fixture needs a dependency-free project marker as analyzed input (#18855).
+fixtures/python_operand_and_added_true/input/pyproject.toml|fixture_input|analysis-fixtures|Python unchanged-operand honesty fixture needs a dependency-free project marker as analyzed input (#18855).
+fixtures/python_operand_and_added_false/input/pyproject.toml|fixture_input|analysis-fixtures|Python operand-activation control needs a dependency-free project marker as analyzed input (#18855).
 fixtures/python_empty_sink_observed_short_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python genuine short-function observation control needs the original project marker as analyzed input (#7526).
 fixtures/python_empty_sink_unrelated_short_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python unrelated short-function oracle honesty control needs the original project marker as analyzed input (#7526).
 fixtures/python_environment_membership_member_no_credit/input/pyproject.toml|fixture_input|analysis-fixtures|Python environment membership honesty case needs a dependency-free project marker as analyzed input (#17643).

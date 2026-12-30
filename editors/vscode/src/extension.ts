@@ -161,11 +161,12 @@ export async function handleWorkspaceFoldersChanged(
 }
 
 const NO_ANALYZABLE_PROJECT_LOG =
-  'ripr: no analyzable project marker in the workspace (Cargo.toml, ripr.toml, a Python project file, tsconfig.json, jsconfig.json, deno.json, or deno.jsonc); staying idle.';
+  'ripr: no analyzable project marker in the workspace (Cargo.toml, ripr.toml, a Python project file, tsconfig.json, jsconfig.json, deno.json, or deno.jsonc); staying idle. Run ripr: Restart Server to start anyway.';
 
 /** Activation-only gate (#5315): skip server download/start when nothing is analyzable. */
 export async function startServerOnActivationIfAnalyzable(
-  currentController: Pick<RiprClientController, 'start'> | undefined,
+  currentController: (Pick<RiprClientController, 'start'>
+    & Partial<Pick<RiprClientController, 'showNoAnalyzableProject'>>) | undefined,
   output: vscode.LogOutputChannel,
   folders: readonly vscode.WorkspaceFolder[] = vscode.workspace.workspaceFolders ?? []
 ): Promise<void> {
@@ -177,6 +178,7 @@ export async function startServerOnActivationIfAnalyzable(
   });
   if (!hasProject) {
     output.appendLine(NO_ANALYZABLE_PROJECT_LOG);
+    await currentController?.showNoAnalyzableProject?.();
     return;
   }
   await startServerOnce(currentController);
@@ -287,27 +289,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentRepairCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentRepairCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentPacketCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentPacketCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentBriefCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentBriefCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAfterSnapshotCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAfterSnapshotCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentVerifyCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentVerifyCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentReceiptCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentReceiptCommand')
     ),
     vscode.commands.registerCommand('ripr.openRelatedTest', async (target?: RiprRelatedTestTarget) =>
       controller?.openRelatedTest(target)

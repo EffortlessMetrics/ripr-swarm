@@ -1433,6 +1433,7 @@ fn withheld_unknown_finding_gets_a_passive_file_marker_under_the_actionable_prof
 /// reached by a pytest loop with an exact-value assertion: a preview
 /// `weakly_exposed` finding with related tests but no resolved missing
 /// discriminator and no named static limit (the humanize shape, #17414).
+#[cfg(feature = "lang-python")]
 fn python_weak_boundary_fixture_root(name: &str) -> Result<FixtureRoot, String> {
     let fixture = unique_fixture_root(name)?;
     let package = fixture.path.join("src").join("sizes");
@@ -1479,6 +1480,7 @@ fn python_weak_boundary_fixture_root(name: &str) -> Result<FixtureRoot, String> 
 /// not resolve the exact missing check must not be labelled a "static
 /// limitation" in hover while the same hover lists its related tests. The
 /// hover goes through the real `ripr lsp --stdio` refresh and hover path.
+#[cfg(feature = "lang-python")]
 #[test]
 fn hover_does_not_call_an_unresolved_discriminator_a_static_limitation() -> Result<(), String> {
     let fixture = python_weak_boundary_fixture_root("hover-fix-instruction")?;

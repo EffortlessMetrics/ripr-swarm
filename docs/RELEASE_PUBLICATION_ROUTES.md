@@ -157,6 +157,34 @@ replaces an asset or retries a write. See
 [the live transport](RELEASE_GITHUB_TRANSACTION.md#live-transport) for the
 writes and the receipt. The crates.io leg is a separate command.
 
+## Completion record
+
+When a writer's last fresh read shows its whole transaction public and exact,
+the same process records that result on the authorization issue. The control
+token posts one `completed_exact` consumption record that names every
+authorized channel, this run, its event envelope and its tag object. The writer
+receipt is written first, so a failed recording never loses the publication
+evidence.
+
+- Only completion is recorded. A stopped, refused or uncertain publication
+  leaves the state at `execution_started`, and a rerun of the same run may
+  resume it. Closing such an authorization as `failed_terminal` ends every
+  resume, so it stays an owner decision made with
+  [`render-consumption`](RELEASE_AUTHORIZATION.md#consumption-records).
+- The admission is read again before the POST. The POST is sent at most once
+  per runner. The durable state is then read back and must be `completed_exact`,
+  with this run's start unchanged and the exact record visible once.
+- A recorded authorization is `verify_only`: no later run or rerun of it is
+  admitted as a writer.
+- `publication-completion-receipt.json` identifies the comment. The writer
+  exits nonzero when the result cannot be confirmed, although the publication
+  is complete. Read the issue first. If no completed record is there, rerun the
+  failed job: the writer finds everything public, writes nothing and records
+  the result. The packet must still be valid at that time. After it expires,
+  the owner posts the record by hand.
+- A rerun that wrote nothing still reports `publication_performed`, because an
+  earlier attempt of the run may have written.
+
 ## Publication workflow
 
 [`release-publication.yml`](../.github/workflows/release-publication.yml) is the
@@ -181,8 +209,9 @@ its blob, so any edit to it needs a fresh authorization.
    channel writer: `release-authority publish-github` for the two GitHub routes
    (adding `RIPR_GITHUB_RELEASE_TOKEN`) or `release-authority publish-crates-io`
    (adding `CARGO_REGISTRY_TOKEN`). Each writer takes the same arguments as the
-   start command. A writer exits 0 only on a complete publication; the GitHub
-   writer's receipt is `<out>/github-publication-receipt.json`.
+   start command. A writer exits 0 only on a complete publication whose
+   [result is recorded](#completion-record); the GitHub writer's receipt is
+   `<out>/github-publication-receipt.json`.
 
 The workflow is a **no-publication canary**: the start and writer steps carry a
 literal `if: false`. A literal condition is fixed when GitHub parses the file,

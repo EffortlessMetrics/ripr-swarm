@@ -85,11 +85,8 @@ impl VerifiedWorkflowEvent {
         let runner = RunnerFacts::read()?;
         let reader = LiveReader::new();
         let triggering_actor = runner.live_attempt(&reader)?;
-        let policy_text = std::fs::read_to_string(POLICY_PATH)
-            .map_err(|error| format!("read {POLICY_PATH}: {error}"))?;
-        let policy = AuthorizerPolicy::parse(&policy_text)?;
         let git = Git::new(Path::new("."));
-        let durable = observe_durable(&inputs, &git, &remote, &reader, policy, policy_text)?;
+        let durable = live_durable(&inputs, &remote, &reader, &git)?;
         let packet = durable.packet().ok_or_else(|| {
             format!(
                 "workflow record is not a live authorization: {}",
@@ -256,6 +253,19 @@ impl VerifiedWorkflowEvent {
             .packet()
             .ok_or_else(|| "no live workflow authorization".into())
     }
+}
+
+/// The live record, tag and complete comment index of one authorization.
+fn live_durable(
+    inputs: &RecordInputs,
+    remote: &str,
+    reader: &LiveReader,
+    git: &Git,
+) -> Result<Durable, String> {
+    let policy_text = std::fs::read_to_string(POLICY_PATH)
+        .map_err(|error| format!("read {POLICY_PATH}: {error}"))?;
+    let policy = AuthorizerPolicy::parse(&policy_text)?;
+    observe_durable(inputs, git, remote, reader, policy, policy_text)
 }
 
 /// Reuse the consumption owner for record authenticity and schema. A valid
@@ -435,6 +445,13 @@ fn run_with_inputs(args: &[String], action: InputAction) -> Result<(), String> {
         InputAction::PublishGithub => github_publish::RECEIPT,
         InputAction::PublishCratesIo => "crates-io-publication-receipt.json",
     };
+    if matches!(
+        action,
+        InputAction::PublishGithub | InputAction::PublishCratesIo
+    ) {
+        // A refused or incomplete writer must not leave an earlier completion.
+        with_current_receipt(&out, journal::COMPLETION_RECEIPT, || Ok(()))?;
+    }
     with_current_receipt(&out, receipt_name, || {
         use super::super::publication_inputs::{VerifiedShipInputs, read_input};
 
@@ -472,7 +489,7 @@ fn run_with_inputs(args: &[String], action: InputAction) -> Result<(), String> {
                         )?;
                         finish(&out, receipt_name, &receipt, Outcome::Admitted, true, false)?;
                         return if complete {
-                            Ok(())
+                            record_completion(&mut admitted, route, &inputs, &git, &receipt, &out)
                         } else {
                             Err(
                                 "the GitHub release transaction did not complete; see the receipt"
@@ -507,7 +524,7 @@ fn run_with_inputs(args: &[String], action: InputAction) -> Result<(), String> {
                         crate::write_report_in(&out, receipt_name, &text)?;
                         println!("Wrote {}/{receipt_name}", out.display());
                         return if complete {
-                            Ok(())
+                            record_completion(&mut admitted, route, &inputs, &git, &receipt, &out)
                         } else {
                             Err(format!(
                                 "crates.io publication did not complete: {}",
@@ -538,6 +555,36 @@ fn run_with_inputs(args: &[String], action: InputAction) -> Result<(), String> {
         };
         println!("Read-only input inspection; no execution start or publication was performed.");
         finish(&out, receipt_name, &receipt, Outcome::Admitted, true, false)
+    })
+}
+
+/// The writer's own receipt is already on disk. Post the completed result to
+/// the authorization issue, so the packet cannot be resumed or replayed.
+fn record_completion(
+    admitted: &mut VerifiedWorkflowEvent,
+    route: route::PublicationRoute,
+    inputs: &super::super::publication_inputs::VerifiedShipInputs,
+    git: &Git,
+    publication: &serde_json::Value,
+    out: &Path,
+) -> Result<(), String> {
+    with_current_receipt(out, journal::COMPLETION_RECEIPT, || {
+        let receipt = journal::record_completion(admitted, route, inputs, git, publication)
+            .map_err(|error| {
+                format!(
+                    "the publication is complete and must not be repeated, but its result is not \
+                     confirmed on the authorization issue: {error}. Read that issue; if no \
+                     completed record is there, rerun this failed job"
+                )
+            })?;
+        finish(
+            out,
+            journal::COMPLETION_RECEIPT,
+            &receipt,
+            Outcome::Admitted,
+            true,
+            false,
+        )
     })
 }
 

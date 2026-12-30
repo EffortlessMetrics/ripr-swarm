@@ -121,7 +121,7 @@ pub(crate) fn why_not_actionable(file: &Path, condition: &str) -> Option<String>
 /// Any quoted relative path that resolves to the file counts, with or
 /// without its extension, so a load this pass cannot rule out keeps the
 /// file's reading.
-fn loaded_by_another_file(normalized: &str, sources: &HashMap<PathBuf, String>) -> bool {
+pub(super) fn loaded_by_another_file(normalized: &str, sources: &HashMap<PathBuf, String>) -> bool {
     let file_name = normalized.rsplit('/').next().unwrap_or(normalized);
     let stem = file_name
         .rsplit_once('.')

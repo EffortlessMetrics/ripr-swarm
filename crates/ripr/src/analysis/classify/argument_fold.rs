@@ -17,10 +17,10 @@ use super::value_transfer::{
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::FunctionSummary;
 use crate::analysis::rust_index::{RustIndex, TestSummary};
-use crate::analysis::syntax::parse_clean_source_file;
+use crate::analysis::syntax::{parse_clean_source_file, parse_clean_source_file_memoized};
 use crate::analysis::value_resolution::{NamedConstant, named_constant};
 use ra_ap_syntax::{
-    AstNode,
+    AstNode, SyntaxNode,
     ast::{self, HasName},
 };
 
@@ -38,14 +38,71 @@ pub(super) struct FoldScope<'a> {
     pub(super) index: Option<&'a RustIndex>,
 }
 
-/// The integer that the constant `name` of the file `owner` lives in holds.
+/// The integer that the constant `name` holds which `owner` reads: one that
+/// its own module declares, as any other may be imported from elsewhere.
 pub(super) fn constant_of_owner(
     index: &RustIndex,
     owner: &FunctionSummary,
     name: &str,
 ) -> Option<String> {
     let source = &index.files().get(&owner.file)?.data().source;
+    if !declared_beside(source, owner, name) {
+        return None;
+    }
     named_constant(source, name).value().map(str::to_string)
+}
+
+/// Whether `source` declares the constant `name` in the module that holds
+/// `owner`, or in the `impl` block that does.
+pub(super) fn declared_beside(source: &str, owner: &FunctionSummary, name: &str) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return false;
+    };
+    let file = parse.tree();
+    let line_of = |at: usize| {
+        source
+            .get(..at)
+            .map_or(0, |above| above.matches('\n').count() + 1)
+    };
+    let function = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .find(|function| {
+            let line = function
+                .fn_token()
+                .map_or(0, |token| line_of(usize::from(token.text_range().start())));
+            (owner.start_line..=owner.end_line).contains(&line)
+                && function
+                    .name()
+                    .is_some_and(|own| own.text() == owner.name.as_str())
+        });
+    function.is_some_and(|function| {
+        file.syntax()
+            .descendants()
+            .filter(|node| {
+                let own = ast::Const::cast(node.clone())
+                    .and_then(|item| item.name())
+                    .or_else(|| ast::Static::cast(node.clone())?.name());
+                own.is_some_and(|own| own.text() == name)
+            })
+            .filter_map(|item| item.parent())
+            .any(|scope| {
+                let around = function.syntax().ancestors().skip(1);
+                let holds = |node: &SyntaxNode| {
+                    ast::SourceFile::can_cast(node.kind())
+                        || ast::ItemList::can_cast(node.kind())
+                        || ast::AssocItemList::can_cast(node.kind())
+                };
+                let mut around = around.filter(holds);
+                let first = around.next();
+                let of_the_block = first
+                    .as_ref()
+                    .is_some_and(|node| ast::AssocItemList::can_cast(node.kind()));
+                first.as_ref() == Some(&scope)
+                    || (of_the_block && around.next().as_ref() == Some(&scope))
+            })
+    })
 }
 
 impl<'a> FoldScope<'a> {

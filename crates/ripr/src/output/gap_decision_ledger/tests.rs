@@ -4624,6 +4624,50 @@ fn duplicate_gap_ledger_seam_identity_is_rejected() -> Result<(), String> {
     Ok(())
 }
 
+/// #20367: two gaps in one function can share a canonical gap id. Each names
+/// its own seam at its own line, so they are two rows, not a conflict.
+#[test]
+fn gaps_sharing_a_canonical_id_on_two_lines_are_not_a_conflict() -> Result<(), String> {
+    let row = |seam: Option<&str>, line: Option<u64>| {
+        serde_json::json!({
+            "canonical_gap_id": "gap:shared",
+            "seam_id": seam,
+            "anchor": { "file": "src/lib.rs", "line": line },
+        })
+    };
+    let verdict = |rows: Vec<serde_json::Value>| -> Result<Result<(), Vec<String>>, String> {
+        let source = serde_json::json!({ "gap_records": rows });
+        Ok(validate_gap_record_seam_identities(
+            &parse_gap_records_json(&source.to_string())?,
+        ))
+    };
+    assert_eq!(
+        verdict(vec![row(Some("a"), Some(3)), row(Some("b"), Some(5))])?,
+        Ok(())
+    );
+    for (name, rows) in [
+        (
+            "one anchor, two seams",
+            vec![row(Some("a"), Some(3)), row(Some("b"), Some(3))],
+        ),
+        (
+            "one seam, two anchors",
+            vec![row(Some("a"), Some(3)), row(Some("a"), Some(5))],
+        ),
+        (
+            "a row with no seam",
+            vec![row(Some("a"), Some(3)), row(None, Some(5))],
+        ),
+        (
+            "a row with no line",
+            vec![row(Some("a"), Some(3)), row(Some("b"), None)],
+        ),
+    ] {
+        assert!(verdict(rows)?.is_err(), "{name} must be refused");
+    }
+    Ok(())
+}
+
 #[test]
 fn parse_gap_record_source_json_preserves_report_metadata() -> Result<(), String> {
     let value = serde_json::json!({

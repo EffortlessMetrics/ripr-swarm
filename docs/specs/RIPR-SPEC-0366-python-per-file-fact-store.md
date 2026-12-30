@@ -37,8 +37,12 @@ Policy impact:
 - Register this spec in `policy/doc-artifacts.toml` (via
   `policy/doc-artifacts.d/`) and `.ripr/traceability.d/`.
 - Adds a new cache layer, `python-file-facts/{schema_version}/`, under the
-  seam-cache base. The envelope schema version bumps on any change to a
-  serialized fact spelling.
+  seam-cache base. The envelope schema version moves when the part read
+  across builds changes (the framing, the leading `analyzer_version` field
+  or the directory layout). A fact-field change needs no bump: the entry
+  file name and the envelope both bind the build identity (#20594). A
+  packaged crate patched after packaging keeps its identity, so such a patch
+  that changes a fact field bumps the version.
 
 ## Problem
 

@@ -24450,6 +24450,67 @@ fn given_direct_owner_alias_when_a_local_function_shadows_it_then_owner_gets_no_
     Ok(())
 }
 
+/// #14619, #20678: a free function that shares the associated owner's name
+/// is not the owner. Called with equal arguments, through its alias, by a
+/// module path or bare, it must not close the owner's equality boundary. The
+/// direct `Rival::total(10, 9)` call is off the boundary, so the gap stays
+/// until the owner itself is called on it.
+#[test]
+fn same_named_free_function_equality_leaves_the_associated_owner_boundary_missing()
+-> Result<(), String> {
+    for (second_assertion, missing_boundary) in [
+        ("assert_eq!(dt(7, 7), 8);", true),
+        ("assert_eq!(crate::total(7, 7), 8);", true),
+        ("assert_eq!(super::total(7, 7), 8);", true),
+        ("assert_eq!(Rival::total(9, 9), 777);", false),
+    ] {
+        let source = format!(
+            r#"
+pub struct Rival;
+impl Rival {{
+    pub fn total(amount: i32, threshold: i32) -> i32 {{
+        if amount >= threshold {{ 777 }} else {{ 0 }}
+    }}
+}}
+pub fn total(amount: i32, _threshold: i32) -> i32 {{ amount + 1 }}
+
+#[cfg(test)]
+mod tests {{
+    use crate::total as dt;
+    use crate::Rival;
+
+    #[test]
+    fn mixed() {{
+        assert_eq!(Rival::total(10, 9), 777);
+        {second_assertion}
+        let _ = dt(1, 2);
+    }}
+}}
+"#
+        );
+        let root = alias_workspace_with_files("alias_boundary", &[("src/lib.rs", &source)])?;
+        let evidence =
+            evidence_for_alias_seam(&root, &[PathBuf::from("src/lib.rs")], "src/lib.rs")?;
+        assert_eq!(
+            direct_owner_call_tests(&evidence),
+            ["mixed"],
+            "{second_assertion}"
+        );
+        let missing: Vec<_> = evidence
+            .missing_discriminators
+            .iter()
+            .map(|fact| fact.value.as_str())
+            .collect();
+        let expected: &[&str] = if missing_boundary {
+            &["threshold (equality boundary)"]
+        } else {
+            &[]
+        };
+        assert_eq!(missing, expected, "{second_assertion}");
+    }
+    Ok(())
+}
+
 #[test]
 fn given_direct_owner_alias_when_a_free_and_an_associated_owner_share_the_name_then_associated_takes_no_value()
 -> Result<(), String> {
@@ -25779,11 +25840,15 @@ fn given_direct_owner_alias_when_a_sibling_module_declares_the_alias_name_then_o
 #[test]
 fn given_direct_owner_alias_when_the_test_module_declares_the_alias_name_then_owner_gets_no_related_test()
 -> Result<(), String> {
-    // #14508 review, mirror-image control for the enclosing-module case: the
+    // #14508 review, mirror-image outcome for the enclosing-module case: the
     // `use` is at the crate root and `fn dt` is inside `mod tests`, so the
     // innermost binding is the local function and the import must not credit
     // the owner. The shape compiles (the two `dt` items are in different
     // modules).
+    //
+    // This pins the withheld outcome, not `local_function_shadows_call`
+    // (#14570): `mod tests` has no import of `dt` at all, so the import-scope
+    // filter withholds first and the test passes with that guard forced off.
     let lib = "pub fn owner(amount: i32) -> i32 {\n    if amount >= 100 { amount - 10 } else { amount }\n}\n\nuse crate::owner as dt;\n\n#[cfg(test)]\nmod tests {\n    fn dt(_amount: i32) -> i32 { 0 }\n\n    #[test]\n    fn shadowed() {\n        assert_eq!(dt(100), 0);\n    }\n}\n";
     let root = alias_workspace_with_files("lib_proptest", &[("src/lib.rs", lib)])?;
     let files = [PathBuf::from("src/lib.rs")];
@@ -26735,6 +26800,9 @@ fn given_direct_owner_alias_when_a_macro_input_or_a_body_import_rebinds_it_then_
         "use crate::fakes::*;\n    assert_eq!(dt(100), 0);",
         "use crate::fakes::{self, *};\n    assert_eq!(dt(100), 0);",
         "use crate::fakes::{other as dt}; assert_eq!(dt(100), 0);",
+        // #19458: a body-local macro's rules are expanded at `imp!()`.
+        "macro_rules! imp { () => { use crate::fakes::other as dt; }; }\n    imp!();\n    assert_eq!(dt(100), 0);",
+        "macro_rules! imp { () => { use crate::fakes::*; }; }\n    imp!();\n    assert_eq!(dt(100), 0);",
     ] {
         let tests_src = format!(
             "use lib_proptest::owner as dt;\n\n#[test]\nfn rebound() {{\n    {rebound}\n}}\n\n#[test]\nfn genuine() {{\n    assert_eq!(dt(100), 90);\n}}\n"

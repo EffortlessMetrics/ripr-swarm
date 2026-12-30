@@ -769,7 +769,7 @@ pub(super) fn owner_calls<'a>(test: &'a PythonTest, owner: &PythonOwner) -> Vec<
 /// a module-qualified name for a function; a local bound to its class for a
 /// method, and the imported class itself for a classmethod or staticmethod
 /// (rule 9, #7634).
-fn owner_call_names(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
+pub(super) fn owner_call_names(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
     let mut names = Vec::new();
     if is_method_owner(owner) {
         if let Some((class, _)) = owner.qualified_name.rsplit_once('.') {
@@ -897,7 +897,7 @@ fn owner_call_arguments<'a>(
 }
 
 /// Fixtures that never capture what the owner prints.
-const NON_CAPTURING_FIXTURES: [&str; 6] = [
+pub(super) const NON_CAPTURING_FIXTURES: [&str; 6] = [
     "tmp_path",
     "tmp_path_factory",
     "tmpdir",

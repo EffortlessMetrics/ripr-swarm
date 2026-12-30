@@ -461,11 +461,17 @@ impl PointerReturnChange {
         // #19705: byte literals are read as their `u8` integers on both
         // versions, and at each call in [`Self::refuses_call`].
         let reads_chars = char_literal::takes_char(owner.body.as_str());
+        let current: SourceText = read_quoted_literals(owner.body.as_str(), reads_chars)
+            .map_or_else(|| owner.body.clone(), Into::into);
+        let after = read_quoted_literals(after, reads_chars).unwrap_or_else(|| after.to_string());
+        // `'a'` is read as `97u32`, which the owner may spell elsewhere too.
+        if current.matches(after.as_str()).count() != 1 {
+            return None;
+        }
         Some(Self {
-            current: read_quoted_literals(owner.body.as_str(), reads_chars)
-                .map_or_else(|| owner.body.clone(), Into::into),
+            current,
             before: read_quoted_literals(before, reads_chars).unwrap_or_else(|| before.to_string()),
-            after: read_quoted_literals(after, reads_chars).unwrap_or_else(|| after.to_string()),
+            after,
             baseline: OnceLock::new(),
             reads_chars,
             integer_names_trusted,
@@ -1561,7 +1567,7 @@ pub(in crate::analysis) fn asserted_operand_collapses_change(
     after: &str,
     test: &TestSummary,
     oracle_text: &str,
-    rebind_a_read_name: &dyn Fn() -> bool,
+    rebind_a_read_name: &dyn Fn(bool) -> bool,
 ) -> bool {
     // #20202: the text fold reads one integer-typed operand that spells the
     // call; the evaluated reading also reads a `let` the operand names, a cast
@@ -3634,11 +3640,6 @@ mod branch_index;
 mod branch_line;
 mod byte_literal;
 mod call_wrapper_peel;
-mod changed_condition;
-mod char_literal;
-pub(in crate::analysis) use changed_condition::{
-    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
-};
 mod const_argument;
 mod constructor_receiver;
 mod enum_cast_receiver;
@@ -3670,6 +3671,12 @@ pub(in crate::analysis) use operand_change::{
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 pub(in crate::analysis) use zero_factor::every_call_zeroes_a_factor_of_the_product;
+
+mod changed_condition;
+mod char_literal;
+pub(in crate::analysis) use changed_condition::{
+    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
+};
 
 #[cfg(test)]
 mod fold_plan;

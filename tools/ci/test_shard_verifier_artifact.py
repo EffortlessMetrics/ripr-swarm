@@ -370,5 +370,69 @@ else:
             with self.assertRaises(ValueError): MODULE.select(pages,self.expected,'proof',self.run)
 
 
+class PackedLink(unittest.TestCase):
+    def test_real_build_script_limits_link_arg_to_opted_in_linux_tests(self):
+        # Compile just the Cargo build script. No workspace or CLI build.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            driver = root / "build-script"
+            subprocess.run(["rustc", "--edition=2024", ROOT / "crates/ripr/build.rs", "-o", driver],
+                           check=True, timeout=30)
+            env = dict(PATH=os.environ["PATH"], CARGO_MANIFEST_DIR=str(root),
+                       TARGET="x86_64-unknown-linux-gnu", PROFILE="debug", RIPR_PACKED_TESTS_ROOT=str(root))
+
+            def flags(**changes):
+                out = subprocess.check_output([driver], cwd=root, text=True, env={**env, **changes}, timeout=5)
+                self.assertIn("cargo:rerun-if-env-changed=RIPR_PACKED_TESTS_ROOT", out.splitlines())
+                return [line for line in out.splitlines() if "rustc-link-arg" in line]
+
+            self.assertEqual(flags(), [])  # package without test targets
+            (root / "tests").mkdir()
+            self.assertEqual(flags(), [])
+            (root / "tests/.ignored.rs").touch()
+            self.assertEqual(flags(), [])
+            (root / "tests/integration.rs").write_text("#[test] fn present() {}")
+            self.assertEqual(flags(), ["cargo:rustc-link-arg-tests=-Wl,-s"])
+            self.assertEqual(flags(RIPR_PACKED_TESTS_ROOT=""), [])
+            self.assertEqual(flags(RIPR_PACKED_TESTS_ROOT=str(root / "nested")), [])
+            self.assertEqual(flags(TARGET="aarch64-apple-darwin"), [])
+            self.assertEqual(flags(PROFILE="release"), [])
+
+    def test_shard_link_setting_yields_to_the_test_profile_and_debug_overrides(self):
+        import textwrap
+        source = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()
+        before, marker, rest = source.partition("      - name: Select link settings for the integration tests\n")
+        self.assertTrue(marker)
+        self.assertIn("      - uses: actions/checkout@", before)
+        self.assertIn("      - name: Restore landed dependency seed", rest)
+        self.assertEqual(source.count("RIPR_PACKED_TESTS_ROOT"), 1)
+        start = "        run: |\n          python3 -I - <<'PY'\n"
+        self.assertTrue(rest.startswith(start))
+        script = textwrap.dedent(rest[len(start):].split("\n          PY\n", 1)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            out = root / "env"
+
+            def setting(profile="debug=0", **overrides):
+                (root / "Cargo.toml").write_text("[profile.test]\n" + profile + "\n")
+                out.write_text("existing=1\n")
+                env = {k: v for k, v in os.environ.items() if not k.startswith("CARGO_PROFILE_") and k != "RIPR_PACKED_TESTS_ROOT"}
+                subprocess.run([sys.executable, "-I", "-"], input=script, cwd=root, text=True, check=True,
+                               env={**env, **overrides, "GITHUB_ENV": str(out)}, timeout=10)
+                return out.read_text().splitlines()
+
+            self.assertEqual(setting(), ["existing=1", f"RIPR_PACKED_TESTS_ROOT={root / 'crates/ripr'}"])
+            for profile in ("", 'debug="line-tables-only"', 'debug=0\nstrip="symbols"', 'debug=0\nstrip="none"'):
+                self.assertEqual(setting(profile), ["existing=1"])
+            self.assertEqual(setting(CARGO_PROFILE_TEST_DEBUG="line-tables-only"), ["existing=1"])
+            self.assertEqual(setting(CARGO_PROFILE_TEST_STRIP="none"), ["existing=1"])
+            inherited = str(root / "crates/ripr")
+            for key in ("CARGO_PROFILE_TEST_DEBUG", "CARGO_PROFILE_TEST_STRIP"):
+                lines = setting(RIPR_PACKED_TESTS_ROOT=inherited, **{key: ""})
+                effective = {"RIPR_PACKED_TESTS_ROOT": inherited}
+                effective.update(line.split("=", 1) for line in lines)
+                self.assertEqual(effective, {"existing": "1", "RIPR_PACKED_TESTS_ROOT": ""})
+
+
 if __name__ == '__main__':
     unittest.main()

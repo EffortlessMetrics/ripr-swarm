@@ -297,9 +297,8 @@ is enforced and verified. Never emit unconditional/skipped required success or
 allow cheap admission to authorize a direct merge. Recheck current review and
 eligibility before G's final required result; unchanged H can acquire a blocker.
 
-Start native canaries with build concurrency 1, one-entry landing, squash and
-all entries required to pass. These are bootstrap settings, not a universal
-throughput ceiling. Merge limits do not batch builds. Tune from measured first-G
+The queue (ruleset `main`) builds up to 5 entries, squashes and requires all
+entries to pass. Merge limits do not batch builds. Tune from measured first-G
 pass rate, invalidations, queue age, capacity and cost per accepted change.
 
 On December 5, 2026, the owner authorized setting the build depth to 5, down

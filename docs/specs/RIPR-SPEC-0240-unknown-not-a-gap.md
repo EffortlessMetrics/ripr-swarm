@@ -1254,6 +1254,14 @@ the name, so a refusal on them never fronts for the owner in the disclosed
 "Not credited" note and never ranks ahead of the refusal that does call it. Method and
 associated-function owners keep the name-based reading.
 
+The same identity bounds the refusal scope. A refused assertion that calls only
+such a namesake is not the changed owner's refused context: it does not make the
+observe stage read `rust_assertion_context_unestablished`, it is not the
+"Not credited" note even when no assertion calls the owner, and it neither keeps
+nor withholds the gap through the analyzer-limit refusal scope. Its test row keeps
+its own refusal tag. A refused assertion that calls no `parse` at all keeps its
+reading.
+
 ### A TypeScript workspace walk cut short at its source cap or entry backstop (#11767)
 
 TypeScript discovery counts at most `RIPR_TS_MAX_WORKSPACE_FILES` candidate

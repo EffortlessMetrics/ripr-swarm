@@ -323,6 +323,23 @@ fn an_unclosed_attribute_keeps_the_plain_call_reading() {
     assert_eq!(call_names(&calls), vec!["before", "derive"]);
 }
 
+/// A generic list that opens the line has no room for `::` before it. It is
+/// no turbofish, and later calls on the line are still read.
+#[test]
+fn a_generic_list_at_the_start_of_a_line_is_no_turbofish() {
+    for line in ["<T>(value) + total(1)", "x<T>(value) + total(1)"] {
+        assert_eq!(
+            call_names(&extract_call_facts(line, 1)),
+            ["total"],
+            "{line}"
+        );
+    }
+    assert_eq!(turbofish_start("f::<T>", 6), Some(1));
+    assert_eq!(turbofish_start("::<T>", 5), Some(0));
+    assert_eq!(turbofish_start(":<T>", 4), None);
+    assert_eq!(turbofish_start("<T>", 3), None);
+}
+
 #[test]
 fn call_extraction_recognizes_turbofish_function_calls() {
     let calls = extract_call_facts(

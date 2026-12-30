@@ -200,7 +200,8 @@ pub(crate) struct TsAliasMap {
     nested_configs: u64,
     /// The config files whose alias settings this map states exactly: the
     /// selected config and the bases its `extends` chain followed, minus any
-    /// base whose own `paths` a later config replaced. Lexically normalized.
+    /// base whose own `paths` a later config replaced. Root-relative and
+    /// lexically normalized.
     /// A sibling such as `tsconfig.spec.json` or the unselected
     /// `jsconfig.json` is never here (#12760). Includes the configs of every
     /// entry in `referenced_projects`.
@@ -562,7 +563,8 @@ impl TsAliasMap {
     /// the unselected `jsconfig.json` (#12760).
     pub(crate) fn models_config(&self, path: &Path) -> bool {
         self.tsconfig_loaded
-            && normalize_lexically(path).is_some_and(|path| self.modeled_configs.contains(&path))
+            && root_relative(&self.root, path)
+                .is_some_and(|path| self.modeled_configs.contains(&path))
     }
 
     /// `true` when a `baseUrl` is in effect for this config or a project it
@@ -1259,7 +1261,7 @@ fn merge_compiler_options(
                     .is_some_and(|declared| declared.config == *effective)
             })
         })
-        .filter_map(|(config, _)| normalize_lexically(&config))
+        .filter_map(|(config, _)| root_relative(root, &config))
         .collect();
     Ok(MergedCompilerOptions {
         directory_index,
@@ -1405,14 +1407,14 @@ fn merge_chain_level(
 }
 
 /// The config file a relative `extends` target names, when it is a regular
-/// (non-symlink) file lexically inside `root`. Package-name targets and
-/// anything else return `None`.
+/// (non-symlink) file lexically inside `root`, spelled as a join onto `root`
+/// so the capped reader accepts it under a relative root such as `.`.
+/// Package-name targets and anything else return `None`.
 fn extends_target_path(root: &Path, config_dir: &Path, target: &str) -> Option<PathBuf> {
     if !target.starts_with("./") && !target.starts_with("../") {
         return None;
     }
-    let named = normalize_lexically(&config_dir.join(target))?;
-    let root = normalize_lexically(root)?;
+    let named = root_relative(root, &config_dir.join(target))?;
     // `tsc` appends `.json` to a target that does not end in it and uses
     // that file when it exists, else the target as written.
     let candidates = if named.to_string_lossy().ends_with(".json") {
@@ -1427,17 +1429,28 @@ fn extends_target_path(root: &Path, config_dir: &Path, target: &str) -> Option<P
     // a second spelling stand in for the file `tsc` would read.
     let chosen = candidates
         .into_iter()
-        .find(|candidate| std::fs::symlink_metadata(candidate).is_ok())?;
-    regular_file_without_symlinks(&root, &chosen).then_some(chosen)
+        .find(|candidate| std::fs::symlink_metadata(root.join(candidate)).is_ok())?;
+    regular_file_without_symlinks(root, &chosen).then(|| root.join(chosen))
 }
 
-/// `true` when `path` lies lexically inside `root`, every component below
-/// `root` (directories included) is not a symlink, and the last one is a
-/// regular file, so the read cannot leave the workspace.
-fn regular_file_without_symlinks(root: &Path, path: &Path) -> bool {
-    let Ok(below) = path.strip_prefix(root) else {
-        return false;
-    };
+/// `path` relative to `root`, with `.` and `..` applied lexically; `None`
+/// when it leaves `root`. Only the part below `root` is normalized, so any
+/// spelling of the root works: normalizing the whole path dropped the `.` a
+/// run from the repository root uses, and the result was no longer under it.
+fn root_relative(root: &Path, path: &Path) -> Option<PathBuf> {
+    if let Some(below) = path.strip_prefix(root).ok().and_then(normalize_lexically) {
+        return Some(below);
+    }
+    // A path that climbs out of `root` and names its way back in.
+    let path = normalize_lexically(path)?;
+    let root = normalize_lexically(root)?;
+    path.strip_prefix(&root).ok().map(Path::to_path_buf)
+}
+
+/// `true` when every component of the normalized, root-relative `below`
+/// (directories included) is not a symlink under `root`, and the last one is
+/// a regular file, so the read cannot leave the workspace.
+fn regular_file_without_symlinks(root: &Path, below: &Path) -> bool {
     let mut current = root.to_path_buf();
     let mut components = below.components().peekable();
     while let Some(part) = components.next() {
@@ -1548,8 +1561,7 @@ fn referenced_sibling_configs(
     if items.len() > MAX_REFERENCES {
         return Err(unsupported());
     }
-    let root = normalize_lexically(root).ok_or_else(unsupported)?;
-    let config_path = normalize_lexically(config_path).ok_or_else(unsupported)?;
+    let config_path = root_relative(root, config_path).ok_or_else(unsupported)?;
     let config_dir = config_path.parent().ok_or_else(unsupported)?;
     let mut siblings: Vec<PathBuf> = Vec::new();
     for item in items {
@@ -1557,17 +1569,21 @@ fn referenced_sibling_configs(
             .get("path")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(unsupported)?;
-        let named = normalize_lexically(&config_dir.join(path)).ok_or_else(unsupported)?;
+        let named =
+            root_relative(root, &root.join(config_dir).join(path)).ok_or_else(unsupported)?;
         let target = if path.ends_with(".json") {
             named
         } else {
             named.join("tsconfig.json")
         };
-        if target == config_path || !regular_file_without_symlinks(&root, &target) {
+        if target == config_path || !regular_file_without_symlinks(root, &target) {
             return Err(unsupported());
         }
-        if target.parent() == Some(config_dir) && !siblings.contains(&target) {
-            siblings.push(target);
+        if target.parent() == Some(config_dir) {
+            let sibling = root.join(target);
+            if !siblings.contains(&sibling) {
+                siblings.push(sibling);
+            }
         }
     }
     Ok(siblings)
@@ -1618,16 +1634,12 @@ fn compile_project(
     let anchor = if raw_is_rooted {
         None
     } else {
-        normalize_lexically(&declaring_dir.join(&raw_base_url))
-            .zip(normalize_lexically(root))
-            .and_then(|(anchor, root)| {
-                anchor.strip_prefix(&root).ok().map(|rel| {
-                    rel.components()
-                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                        .collect::<Vec<_>>()
-                        .join("/")
-                })
-            })
+        root_relative(root, &declaring_dir.join(&raw_base_url)).map(|rel| {
+            rel.components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
     };
     let base_url_absolute = anchor.is_none();
     let (config_dir, base_url) = match anchor {
@@ -2040,7 +2052,7 @@ pub(crate) fn nested_configs_fingerprint(root: &Path, files: &[PathBuf]) -> Opti
                 .and_then(|references| referenced_sibling_configs(root, &path, &references).ok())
                 .unwrap_or_default();
             for sibling in siblings {
-                sibling.hash(&mut hasher);
+                root_relative(root, &sibling).hash(&mut hasher);
                 match read_config_capped(root, &sibling) {
                     Ok(sibling_text) => {
                         sibling_text.hash(&mut hasher);
@@ -2066,7 +2078,12 @@ fn hash_merged_chain(
     use std::hash::Hash;
     match merge_compiler_options(root, path, text, &mut Vec::new(), 0) {
         Ok(merged) => {
-            merged.base_url.hash(hasher);
+            // Root-relative, so one tree gives one digest under any spelling
+            // of its root.
+            merged
+                .base_url
+                .map(|(dir, raw)| (root_relative(root, &dir), raw))
+                .hash(hasher);
             merged.directory_index.hash(hasher);
             merged.extensionless_search_unknown.hash(hasher);
             // A map's fallback listings move its answers without touching
@@ -2078,7 +2095,7 @@ fn hash_merged_chain(
             // The declaring config anchors the templates when no `baseUrl`
             // is in effect (#12760).
             let (declared_in, entries) = match merged.paths {
-                Some(declared) => (Some(declared.config), declared.entries),
+                Some(declared) => (root_relative(root, &declared.config), declared.entries),
                 None => (None, HashMap::new()),
             };
             declared_in.hash(hasher);

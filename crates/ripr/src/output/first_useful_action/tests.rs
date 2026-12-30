@@ -2936,3 +2936,18 @@ fn unavailable_package_selects_refresh_for_the_original_gap() -> Result<(), Stri
     assert!(report["commands"]["verify"].is_null());
     Ok(())
 }
+
+/// A backtick in a command does not close the code span it is shown in.
+#[test]
+fn a_backtick_in_a_command_stays_inside_its_code_span() {
+    let command = "pytest 'a` ![x](https://example.com)'";
+    let mut report = build_first_useful_action_report(bare_input());
+    report.commands.repair = Some(command.to_string());
+    report.commands.verify = Some(command.to_string());
+    let markdown = render_first_useful_action_markdown(&report);
+    assert_eq!(
+        markdown.matches(&format!("``{command}``")).count(),
+        2,
+        "{markdown}"
+    );
+}

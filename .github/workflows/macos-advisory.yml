@@ -65,7 +65,7 @@ concurrency:
 jobs:
   macos-advisory:
     name: macos-advisory-${{ matrix.check }}
-    if: (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'macos-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && ((github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'macos-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')))
     runs-on: macos-15
     # 60 minutes for both checks: since 30 Nov the cold library test build has
     # run past 37 minutes on three of four nightlies, and clippy ran past its
@@ -225,7 +225,7 @@ jobs:
   macos-advisory-lib-tests:
     name: macos-advisory-lib-tests
     needs: macos-advisory
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'macos-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'macos-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')))
     runs-on: macos-15
     timeout-minutes: 40
 

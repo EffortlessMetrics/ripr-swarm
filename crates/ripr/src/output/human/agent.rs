@@ -1793,9 +1793,17 @@ fn gap_row(
 /// The agent `stop=` line for a static limit whose producer named the
 /// unresolved edge: the shared human-surface action from
 /// [`crate::output::next_step::analyzer_limitation_guidance`], collapsed to
-/// one field (#17221). `None` keeps the generic co-located-test route.
+/// one field (#17221). An owner exposed to another language carries its
+/// producer's step, which sends the reader to that language's tests instead of
+/// a same-language one (#21046). `None` keeps the generic co-located-test route.
 fn unresolved_edge_stop(finding: &Finding) -> Option<String> {
-    let guidance = crate::output::next_step::analyzer_limitation_guidance(finding)?;
+    let guidance =
+        crate::output::next_step::analyzer_limitation_guidance(finding).or_else(|| {
+            (finding.static_limit_kind
+                == Some(crate::domain::StaticLimitKind::CrossLanguageOracleVisibilityUnresolved))
+            .then(|| finding.recommended_next_step.clone())
+            .flatten()
+        })?;
     Some(format!(
         "stop={}; static advisory, not runtime proof",
         field(guidance.trim_end_matches('.'))

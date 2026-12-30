@@ -304,7 +304,7 @@ Package check:
 
 ```bash
 cargo package -p ripr --list
-cargo publish -p ripr --dry-run
+cargo xtask publish-dry-run
 ```
 
 The current test suite covers:

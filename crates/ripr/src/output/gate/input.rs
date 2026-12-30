@@ -1,3 +1,4 @@
+use super::baseline_match::{BaselineIndex, baseline_index_from_value};
 use super::model::*;
 use super::{display_path, read_json_value_with_display, resolve_root_path, string_field};
 use crate::output::gap_decision_ledger::{self, GapRecord};
@@ -723,93 +724,5 @@ fn baseline_document_defect(value: &Value, current_root: &str) -> Option<String>
                 .collect::<Vec<_>>()
                 .join(", ")
         ))
-    }
-}
-
-pub(super) fn baseline_index_from_value(value: &Value) -> BaselineIndex {
-    let mut index = BaselineIndex::default();
-    for item in value
-        .get("entries")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        collect_identity(&mut index.identities, item.get("canonical_gap_id"));
-        collect_identity(
-            &mut index.identities,
-            item.pointer("/identity/canonical_gap_id"),
-        );
-        collect_identity(&mut index.identities, item.pointer("/identity/seam_id"));
-        collect_identity(&mut index.identities, item.pointer("/identity/source_id"));
-        collect_identity(&mut index.identities, item.pointer("/identity/id"));
-        collect_identity(&mut index.identities, item.pointer("/identity/dedupe_key"));
-        // Same lookup and precedence as `ripr baseline diff` (issue #1964).
-        let entry_canonical = crate::output::baseline_delta::canonical_gap_id_from_value(item);
-        match (
-            item.pointer("/identity/fallback")
-                .and_then(Value::as_str)
-                .filter(|text| !text.is_empty()),
-            entry_canonical.as_deref(),
-        ) {
-            // Canonical-bearing entry: the fallback is compatibility
-            // evidence only and cannot join on its own (issue #1964).
-            (Some(fallback), Some(canonical)) => {
-                index
-                    .fallback_canonical
-                    .entry(fallback.to_string())
-                    .or_default()
-                    .insert(canonical.to_string());
-            }
-            _ => collect_identity(&mut index.identities, item.pointer("/identity/fallback")),
-        }
-        collect_identity(
-            &mut index.identities,
-            item.pointer("/evidence_record/canonical_gap_id"),
-        );
-    }
-    for item in value
-        .get("decisions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        collect_identity(&mut index.identities, item.get("canonical_gap_id"));
-        collect_identity(
-            &mut index.identities,
-            item.pointer("/identity/canonical_gap_id"),
-        );
-        collect_identity(
-            &mut index.identities,
-            item.pointer("/evidence_record/canonical_gap_id"),
-        );
-        collect_identity(&mut index.identities, item.get("seam_id"));
-        collect_identity(&mut index.identities, item.get("source_id"));
-    }
-    for collection in ["comments", "summary_only", "suppressed"] {
-        for item in value
-            .get(collection)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            collect_identity(&mut index.identities, item.get("canonical_gap_id"));
-            collect_identity(
-                &mut index.identities,
-                item.pointer("/identity/canonical_gap_id"),
-            );
-            collect_identity(
-                &mut index.identities,
-                item.pointer("/evidence_record/canonical_gap_id"),
-            );
-            collect_identity(&mut index.identities, item.get("seam_id"));
-            collect_identity(&mut index.identities, item.get("id"));
-            collect_identity(&mut index.identities, item.get("dedupe_key"));
-        }
-    }
-    index
-}
-fn collect_identity(identities: &mut BTreeSet<String>, value: Option<&Value>) {
-    if let Some(text) = value.and_then(Value::as_str).filter(|t| !t.is_empty()) {
-        identities.insert(text.to_string());
     }
 }

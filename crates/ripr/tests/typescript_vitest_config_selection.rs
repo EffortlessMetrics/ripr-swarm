@@ -1,0 +1,433 @@
+//! #17986: a Vitest test file the project's Vitest config leaves out never
+//! runs, so its tests earn no credit.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+const OWNER: &str = "export function price(qty: number): number {\n  return qty * 6;\n}\n";
+
+const DIFF: &str = "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,3 +1,3 @@\n export function price(qty: number): number {\n-  return qty * 5;\n+  return qty * 6;\n }\n";
+
+const MANIFEST: &str = r#"{"name":"probe","type":"module","scripts":{"test":"vitest run"}}"#;
+
+const VITEST: &str = "import { it, expect } from \"vitest\";\n";
+
+/// What `ripr check` reads for the changed return.
+struct Reading {
+    class: String,
+    names_selection: bool,
+}
+
+/// One project. `files` are (path, text) pairs written beside the owner
+/// `src/m.ts`; the pinning test is written to `test_file` under `header`.
+fn read(files: &[(&str, &str)], test_file: &str, header: &str) -> Result<Reading, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = std::env::temp_dir();
+    fs::create_dir_all(&parent).map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    let root = parent.join(format!(
+        "ripr-vitest-config-selection-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(root, "src/m.ts", OWNER)?;
+    for (path, text) in files {
+        write_file(root, path, text)?;
+    }
+    let depth = test_file.matches('/').count();
+    let owner = if depth == 0 {
+        "./src/m".to_string()
+    } else {
+        format!("{}src/m", "../".repeat(depth))
+    };
+    write_file(
+        root,
+        test_file,
+        &format!(
+            "{header}import {{ price }} from \"{owner}\";\nit(\"p\", () => {{\n  expect(price(2)).toBe(10);\n}});\n"
+        ),
+    )?;
+    write_file(root, "change.diff", DIFF)?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ripr check exited {}:\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let report: Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("missing findings: {report}"))?;
+    assert_eq!(findings.len(), 1, "one changed line: {report}");
+    let finding = findings.first().ok_or("missing finding")?;
+    // Fixture construction: the changed statement is the return on line 2,
+    // and the pinning test is related to it.
+    assert_eq!(finding["probe"]["file"], "src/m.ts", "{finding}");
+    assert_eq!(finding["probe"]["line"], 2, "{finding}");
+    assert!(finding.to_string().contains(test_file), "{finding}");
+    let class = finding["classification"]
+        .as_str()
+        .ok_or_else(|| format!("missing class: {finding}"))?;
+    Ok(Reading {
+        class: class.to_string(),
+        names_selection: finding
+            .to_string()
+            .contains("outside what the project's Vitest config runs"),
+    })
+}
+
+fn config(test: &str) -> String {
+    format!("export default {{ test: {test} }};\n")
+}
+
+#[test]
+fn a_file_the_config_leaves_out_earns_no_credit() -> Result<(), String> {
+    for (config_file, test, test_file) in [
+        (
+            "vitest.config.ts",
+            r#"{ exclude: ["test/m.test.ts", "**/node_modules/**"] }"#,
+            "test/m.test.ts",
+        ),
+        (
+            "vitest.config.ts",
+            r#"{ exclude: ["**/m.test.ts"] }"#,
+            "test/m.test.ts",
+        ),
+        (
+            "vitest.config.mts",
+            r#"{ include: ["unit/**/*.test.ts"] }"#,
+            "test/m.test.ts",
+        ),
+        (
+            "vite.config.ts",
+            r#"{ include: ["**/*.{test,spec}.ts"], exclude: ["test/**"] }"#,
+            "test/m.spec.ts",
+        ),
+        // Vitest's default include does not name a plain file under `test/`.
+        ("vitest.config.ts", "{ globals: false }", "test/m.ts"),
+        ("vitest.config.ts", "{ globals: false }", "__tests__/m.ts"),
+    ] {
+        let reading = read(
+            &[("package.json", MANIFEST), (config_file, &config(test))],
+            test_file,
+            VITEST,
+        )?;
+        assert_ne!(reading.class, "exposed", "{config_file} {test} {test_file}");
+        assert!(
+            reading.names_selection,
+            "{config_file} {test} {test_file}: {}",
+            reading.class
+        );
+    }
+    // The `defineConfig` spelling reads the same.
+    let reading = read(
+        &[
+            ("package.json", MANIFEST),
+            (
+                "vitest.config.ts",
+                "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { exclude: [\"test/m.test.ts\"] } });\n",
+            ),
+        ],
+        "test/m.test.ts",
+        VITEST,
+    )?;
+    assert_ne!(reading.class, "exposed");
+    assert!(reading.names_selection);
+    Ok(())
+}
+
+#[test]
+fn a_file_the_config_runs_keeps_its_credit() -> Result<(), String> {
+    for (test, test_file) in [
+        (r#"{ exclude: ["test/other.test.ts"] }"#, "test/m.test.ts"),
+        (r#"{ exclude: ["m.test.ts"] }"#, "test/m.test.ts"),
+        (r#"{ include: ["test/**/*.test.ts"] }"#, "test/m.test.ts"),
+        (
+            r#"{ include: ["**/*.{test,spec}.ts"], exclude: ["e2e/**"] }"#,
+            "test/m.spec.ts",
+        ),
+        ("{ globals: false }", "test/m.test.ts"),
+    ] {
+        let reading = read(
+            &[
+                ("package.json", MANIFEST),
+                ("vitest.config.ts", &config(test)),
+            ],
+            test_file,
+            VITEST,
+        )?;
+        assert_eq!(reading.class, "exposed", "{test} {test_file}");
+        assert!(!reading.names_selection, "{test} {test_file}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_config_or_command_this_rule_does_not_read_keeps_the_reading() -> Result<(), String> {
+    let exclude = config(r#"{ exclude: ["test/m.test.ts"] }"#);
+    let cases: Vec<(&str, Vec<(&str, String)>)> = vec![
+        ("no config", vec![("package.json", MANIFEST.to_string())]),
+        (
+            "a spread",
+            vec![(
+                "vitest.config.ts",
+                "const base = {};\nexport default { ...base, test: { exclude: [\"test/m.test.ts\"] } };\n".to_string(),
+            )],
+        ),
+        (
+            "mergeConfig",
+            vec![(
+                "vitest.config.ts",
+                "import { mergeConfig } from \"vitest/config\";\nexport default mergeConfig({}, { test: { exclude: [\"test/m.test.ts\"] } });\n".to_string(),
+            )],
+        ),
+        (
+            "a function config",
+            vec![(
+                "vitest.config.ts",
+                "export default () => ({ test: { exclude: [\"test/m.test.ts\"] } });\n".to_string(),
+            )],
+        ),
+        (
+            "projects",
+            vec![(
+                "vitest.config.ts",
+                config(r#"{ projects: ["packages/*"], exclude: ["test/m.test.ts"] }"#),
+            )],
+        ),
+        (
+            "a moved root",
+            vec![(
+                "vitest.config.ts",
+                config(r#"{ root: "app", exclude: ["test/m.test.ts"] }"#),
+            )],
+        ),
+        (
+            "a negated pattern",
+            vec![(
+                "vitest.config.ts",
+                config(r#"{ exclude: ["test/**", "!test/m.test.ts"] }"#),
+            )],
+        ),
+        (
+            "a non-literal entry",
+            vec![(
+                "vitest.config.ts",
+                config(r#"{ exclude: [process.env.SKIP ?? "test/m.test.ts"] }"#),
+            )],
+        ),
+        (
+            "a script with a file filter",
+            vec![
+                ("vitest.config.ts", exclude.clone()),
+                (
+                    "package.json",
+                    r#"{"scripts":{"test":"vitest run test/m.test.ts"}}"#.to_string(),
+                ),
+            ],
+        ),
+        (
+            "a script that names another config",
+            vec![
+                ("vitest.config.ts", exclude.clone()),
+                (
+                    "package.json",
+                    r#"{"scripts":{"test":"vitest run","all":"vitest run --config all.config.ts"}}"#
+                        .to_string(),
+                ),
+            ],
+        ),
+        (
+            "a script that changes directory first",
+            vec![
+                ("vitest.config.ts", exclude.clone()),
+                (
+                    "package.json",
+                    r#"{"scripts":{"test":"cd app && vitest run"}}"#.to_string(),
+                ),
+            ],
+        ),
+        (
+            "no script that runs vitest",
+            vec![
+                ("vitest.config.ts", exclude.clone()),
+                ("package.json", r#"{"scripts":{"lint":"eslint ."}}"#.to_string()),
+            ],
+        ),
+        (
+            "a second config file",
+            vec![
+                ("vitest.config.ts", exclude.clone()),
+                ("vitest.e2e.config.ts", config("{}")),
+            ],
+        ),
+        (
+            "a workspace file",
+            vec![
+                ("vitest.config.ts", exclude.clone()),
+                ("vitest.workspace.ts", "export default [\".\"];\n".to_string()),
+            ],
+        ),
+        (
+            "a selected file that loads the excluded one",
+            vec![
+                ("vitest.config.ts", exclude.clone()),
+                ("test/all.test.ts", "import \"./m.test\";\n".to_string()),
+            ],
+        ),
+    ];
+    for (why, files) in cases {
+        // The plain script beside the config is always present, so each
+        // case is refused for the reason it names and not for a missing
+        // script.
+        let mut files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (*path, text.as_str()))
+            .collect();
+        if !files.iter().any(|(path, _)| *path == "package.json") {
+            files.push(("package.json", MANIFEST));
+        }
+        let reading = read(&files, "test/m.test.ts", VITEST)?;
+        assert_eq!(reading.class, "exposed", "{why}");
+        assert!(!reading.names_selection, "{why}");
+    }
+    // A file that does not import `vitest` may be run by another command.
+    let reading = read(
+        &[("package.json", MANIFEST), ("vitest.config.ts", &exclude)],
+        "test/m.test.ts",
+        "",
+    )?;
+    assert!(!reading.names_selection);
+    Ok(())
+}
+
+/// A second, selected test that only calls the owner must not lend the
+/// excluded file's assertion.
+#[test]
+fn a_selected_smoke_test_does_not_lend_the_excluded_assertion() -> Result<(), String> {
+    let reading = read(
+        &[
+            ("package.json", MANIFEST),
+            (
+                "vitest.config.ts",
+                &config(r#"{ exclude: ["test/m.test.ts"] }"#),
+            ),
+            (
+                "test/smoke.test.ts",
+                "import { it } from \"vitest\";\nimport { price } from \"../src/m\";\nit(\"runs\", () => {\n  price(2);\n});\n",
+            ),
+        ],
+        "test/m.test.ts",
+        VITEST,
+    )?;
+    assert_ne!(reading.class, "exposed");
+    Ok(())
+}
+
+/// Vitest's root is the directory it is started in, and it looks for its
+/// config from there upward. A script above a nested config never reads it;
+/// a script below a config reads its patterns relative to another directory
+/// (review on #20223).
+#[test]
+fn only_a_script_beside_the_config_withdraws() -> Result<(), String> {
+    let nested = config(r#"{ exclude: ["test/m.test.ts"] }"#);
+    let rooted = config(r#"{ exclude: ["packages/a/test/m.test.ts"] }"#);
+    let test_file = "packages/a/test/m.test.ts";
+    for (why, files, withdrawn) in [
+        (
+            "script beside a nested config",
+            vec![
+                ("packages/a/vitest.config.ts", nested.as_str()),
+                ("packages/a/package.json", MANIFEST),
+            ],
+            true,
+        ),
+        (
+            "script above a nested config",
+            vec![
+                ("packages/a/vitest.config.ts", nested.as_str()),
+                ("package.json", MANIFEST),
+            ],
+            false,
+        ),
+        (
+            "scripts beside and above a nested config",
+            vec![
+                ("packages/a/vitest.config.ts", nested.as_str()),
+                ("packages/a/package.json", MANIFEST),
+                ("package.json", MANIFEST),
+            ],
+            false,
+        ),
+        (
+            "script beside a root config",
+            vec![
+                ("vitest.config.ts", rooted.as_str()),
+                ("package.json", MANIFEST),
+            ],
+            true,
+        ),
+        (
+            "script below a root config",
+            vec![
+                ("vitest.config.ts", rooted.as_str()),
+                ("packages/a/package.json", MANIFEST),
+            ],
+            false,
+        ),
+        (
+            "scripts beside and below a root config",
+            vec![
+                ("vitest.config.ts", rooted.as_str()),
+                ("package.json", MANIFEST),
+                ("packages/a/package.json", MANIFEST),
+            ],
+            false,
+        ),
+    ] {
+        let reading = read(&files, test_file, VITEST)?;
+        assert_eq!(reading.names_selection, withdrawn, "{why}");
+        assert_eq!(
+            reading.class != "exposed",
+            withdrawn,
+            "{why}: {}",
+            reading.class
+        );
+    }
+    Ok(())
+}

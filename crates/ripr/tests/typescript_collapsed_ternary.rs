@@ -100,6 +100,13 @@ fn check_report(label: &str, owner: &str, diff: &str, test: &str) -> Result<Valu
     let workspace = Workspace(root);
     let root = &workspace.0;
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    // A resolvable runner, so a finding that keeps a target shape reaches a
+    // complete repair packet and the tests below can see that it does not.
+    write_file(
+        root,
+        "package.json",
+        "{\"name\":\"demo\",\"devDependencies\":{\"vitest\":\"^3\"}}\n",
+    )?;
     write_file(root, "src/lib.ts", owner)?;
     write_file(root, "tests/lib.test.ts", test)?;
     write_file(root, "change.diff", diff)?;
@@ -333,7 +340,7 @@ fn a_ternary_rewritten_as_a_guard_is_not_reported_as_a_removed_arm() -> Result<(
     let test = test_file("parseFilename", &[("parseFilename('/a/b.ts')", "'b.ts'")]);
     let report = check_report("moved-arm", owner, diff, &test)?;
     let text = report.to_string();
-    if text.contains("collapses the conditional") || text.contains("removed arm") {
+    if text.contains("collapses the conditional") || text.contains("-branch arm and drops") {
         return Err(format!("a finding still claims a removed arm: {text}"));
     }
     // The guard's own `return undefined;` line is another finding (#20152);
@@ -374,6 +381,86 @@ fn a_collapse_beside_a_replacement_in_another_function_keeps_its_advice() -> Res
     }
     if text.contains("also changes other lines in this file") {
         return Err(format!("the multi-line wording printed: {text}"));
+    }
+    Ok(())
+}
+
+/// Fails when a finding of `report` on `expression` offers a repair packet.
+/// The related test's call is the only shape ripr could borrow, and it gives
+/// the same value on both versions (#20257).
+fn no_repair_packet(label: &str, report: &Value, expression: &str) -> Result<(), String> {
+    let finding = report["findings"]
+        .as_array()
+        .and_then(|findings| {
+            findings.iter().find(|finding| {
+                finding["probe"]["expression"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(expression))
+            })
+        })
+        .ok_or_else(|| format!("{label}: no finding for `{expression}`: {report}"))?;
+    if finding["classification"] != "weakly_exposed" {
+        return Err(format!("{label}: the credit is not withheld: {finding}"));
+    }
+    if finding["typescript_preview_card"]["repair_packet_ready"] != false
+        || finding.to_string().contains("complete_repair_packet")
+    {
+        return Err(format!("{label}: a repair packet is offered: {finding}"));
+    }
+    if finding["missing_discriminators"]
+        .as_array()
+        .is_none_or(|named| !named.is_empty())
+    {
+        return Err(format!("{label}: a target check is named: {finding}"));
+    }
+    // The generic step asks for an input that "flips" the line, which may not
+    // exist when the arm only moved.
+    let step = "Look for an input on which the old and the new code return different results";
+    for (field, text) in [
+        ("next step", &finding["recommended_next_step"]),
+        (
+            "card shape",
+            &finding["typescript_preview_card"]["suggested_assertion_shape"],
+        ),
+    ] {
+        if !text.as_str().is_some_and(|text| text.starts_with(step)) {
+            return Err(format!("{label}: unexpected {field}: {text}"));
+        }
+    }
+    Ok(())
+}
+
+/// #20257: the packet used to be complete and to suggest the call the related
+/// test already makes, for the moved arm and for the plain one-line collapse.
+#[test]
+fn a_withheld_collapse_offers_no_repair_packet() -> Result<(), String> {
+    let moved = "export function parseFilename(input: string): string | undefined {\n  const matches = input.match(/\\/([^/]+)$/);\n  if (!matches || matches[1] === \"..\") {\n    return undefined;\n  }\n  return matches[1];\n}\n";
+    let moved_diff = "diff --git a/src/lib.ts b/src/lib.ts\n--- a/src/lib.ts\n+++ b/src/lib.ts\n@@ -1,4 +1,7 @@\n export function parseFilename(input: string): string | undefined {\n   const matches = input.match(/\\/([^/]+)$/);\n-  return matches ? matches[1] : undefined;\n+  if (!matches || matches[1] === \"..\") {\n+    return undefined;\n+  }\n+  return matches[1];\n }\n";
+    let test = test_file("parseFilename", &[("parseFilename('/a/b.ts')", "'b.ts'")]);
+    let report = check_report("moved-packet", moved, moved_diff, &test)?;
+    no_repair_packet("moved arm", &report, "return matches[1]")?;
+
+    let line_diff = "diff --git a/src/lib.ts b/src/lib.ts\n--- a/src/lib.ts\n+++ b/src/lib.ts\n@@ -1,3 +1,3 @@\n export function joinProto(input: string, proto?: string): string {\n-  return proto ? proto + input : input;\n+  return input;\n }\n";
+    let test = test_file("joinProto", &[("joinProto('b')", "'b'")]);
+    let report = check_report("line-packet", JOIN, line_diff, &test)?;
+    no_repair_packet("one-line collapse", &report, "return input")
+}
+
+/// #20257: the dropped arm moved into a callee changed in the same diff, so
+/// `joinProto('b', 'p')` returns the same value on both versions. The advice
+/// speaks about the changed line and says when the asked-for case is no use.
+#[test]
+fn a_collapse_whose_arm_moved_to_a_callee_does_not_claim_the_arm_is_gone() -> Result<(), String> {
+    let owner = "function clean(input: string, proto?: string): string {\n  return proto ? proto + input : input;\n}\nexport function joinProto(input: string, proto?: string): string {\n  input = clean(input, proto);\n  return input;\n}\n";
+    let diff = "diff --git a/src/lib.ts b/src/lib.ts\n--- a/src/lib.ts\n+++ b/src/lib.ts\n@@ -1,7 +1,7 @@\n function clean(input: string, proto?: string): string {\n-  return input;\n+  return proto ? proto + input : input;\n }\n export function joinProto(input: string, proto?: string): string {\n   input = clean(input, proto);\n-  return proto ? proto + input : input;\n+  return input;\n }\n";
+    let test = test_file("joinProto", &[("joinProto('b')", "'b'")]);
+    let text = check_report("arm-in-callee", owner, diff, &test)?.to_string();
+    if !text.contains("collapses the conditional") || !text.contains("another change in this diff")
+    {
+        return Err(format!("the line-level advice is missing: {text}"));
+    }
+    if text.contains("passes on both versions") {
+        return Err(format!("the advice still claims the arm is gone: {text}"));
     }
     Ok(())
 }

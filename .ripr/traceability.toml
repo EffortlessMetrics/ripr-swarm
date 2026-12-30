@@ -5836,7 +5836,10 @@ tests = [
   "crates/ripr/tests/ripr_check_action.rs::a_base_that_looks_like_an_option_is_refused_before_git_or_ripr_run",
   "crates/ripr/tests/ripr_check_action.rs::a_push_to_another_branch_compares_with_the_fetched_default_branch",
   "crates/ripr/tests/ripr_check_action.rs::a_push_to_the_default_branch_compares_with_the_commit_before_the_push",
-  "crates/ripr/tests/ripr_check_action.rs::a_first_push_to_the_default_branch_leaves_the_base_to_ripr",
+  "crates/ripr/tests/ripr_check_action.rs::a_run_with_no_push_on_the_default_branch_compares_with_it_by_name",
+  "crates/ripr/tests/ripr_check_action.rs::a_stale_main_beside_the_default_branch_is_not_the_base",
+  "crates/ripr/tests/ripr_check_action.rs::a_configured_base_ref_is_left_to_ripr_on_the_default_branch",
+  "crates/ripr/tests/ripr_check_action.rs::a_full_branch_ref_base_is_fetched_as_its_remote_branch",
   "crates/ripr/tests/ripr_check_action.rs::the_failure_reason_keeps_the_fix_hint_and_drops_progress_lines",
   "crates/ripr/tests/ripr_check_action.rs::the_action_silences_progress_without_a_flag_a_pinned_release_may_lack",
 ]
@@ -6511,6 +6514,8 @@ spec = "docs/specs/RIPR-SPEC-0047-editor-gap-projection.md"
 tests = [
   "crates/ripr/src/lsp/diagnostics.rs::tests::append_gap_record_diagnostics_reads_default_ledger",
   "crates/ripr/src/lsp/diagnostics.rs::tests::append_gap_record_diagnostics_fails_closed_for_invalid_artifacts",
+  "editors/vscode/test/suite/extension.test.ts::openRelatedTest accepts module test files only when TypeScript is enabled",
+  "editors/vscode/test/suite/extension.test.ts::openRelatedTest rejects stale, disabled, non-workspace, and unsupported targets",
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
@@ -6518,6 +6523,8 @@ fixtures = [
 ]
 code = [
   "crates/ripr/src/lsp/diagnostics.rs",
+  "crates/ripr/src/lsp/actions.rs",
+  "editors/vscode/src/client.ts",
   "xtask/src/main.rs",
 ]
 outputs = [
@@ -12046,6 +12053,7 @@ id = "RIPR-SPEC-0122"
 name = "bounded human check output"
 spec = "docs/specs/RIPR-SPEC-0122-bounded-human-check-output.md"
 tests = [
+  "crates/ripr/tests/boundary_weak_oracle_owning_test.rs::boundary_wording_needs_the_weak_oracle_on_the_boundary_test",
   "crates/ripr/src/app/tests/typescript_no_path_repair_start.rs::function_owner_line_repeats_the_inspection_step",
   "crates/ripr/src/app/tests/typescript_no_path_repair_start.rs::owners_with_another_next_step_keep_the_general_line",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::removed_lines_name_their_static_evidence",
@@ -13396,6 +13404,9 @@ tests = [
   "crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_rewrite_of_a_clean_source_refreshes_in_every_language",
   "crates/ripr/src/lsp/watched_source_drift/tests.rs::declared_handwritten_and_excluded_script_paths_follow_configuration",
   "crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_rewrite_of_a_declared_handwritten_source_refreshes",
+  "crates/ripr/src/lsp/watched_source_drift/tests.rs::deleted_open_documents_drift_and_present_ones_do_not",
+  "crates/ripr/src/lsp/state/tests.rs::a_document_is_paused_while_its_file_is_missing",
+  "crates/ripr/tests/lsp_lifecycle.rs::deleting_and_restoring_an_open_file_retracts_and_restores_its_findings",
 ]
 fixtures = []
 code = [
@@ -16207,6 +16218,8 @@ tests = [
   "crates/ripr/tests/predicate_assert_run_context.rs::an_unguarded_bare_assert_keeps_its_credit",
   "crates/ripr/tests/predicate_assert_run_context.rs::a_bare_assert_in_a_branch_on_the_owner_result_keeps_its_reading",
   "crates/ripr/tests/predicate_assert_run_context.rs::a_branch_held_bare_assert_after_an_earlier_return_is_not_credited",
+  "crates/ripr/tests/predicate_assert_run_context.rs::an_exit_that_cannot_skip_the_branch_keeps_its_bare_assert",
+  "crates/ripr/tests/predicate_assert_run_context.rs::an_exit_that_can_skip_the_branch_withholds_its_bare_assert",
   "crates/ripr/tests/member_reexport_owner_call.rs::the_owner_crate_spelling_is_noticed",
   "crates/ripr/tests/member_reexport_owner_call.rs::a_call_through_the_member_item_reexport_is_noticed",
   "crates/ripr/tests/member_reexport_owner_call.rs::a_bare_call_imported_from_the_member_reexport_is_noticed",
@@ -21672,6 +21685,8 @@ tests = [
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_receiver_call_of_the_same_name_does_not_front_for_the_owner",
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_real_conditional_owner_call_still_outranks_the_limit_refusal",
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_spaced_or_module_qualified_owner_call_still_counts_as_the_owner",
+  "crates/ripr/tests/refusal_note_owner_identity.rs::a_namesake_only_refusal_supplies_neither_the_reason_nor_the_note",
+  "crates/ripr/tests/refusal_note_owner_identity.rs::a_conditional_owner_call_still_supplies_the_refused_context",
   "crates/ripr/tests/unpolled_future_limit.rs::a_dropped_unpolled_future_is_a_named_limit_not_reach",
   "crates/ripr/tests/unpolled_future_limit.rs::other_dropped_shapes_are_named_too",
   "crates/ripr/tests/unpolled_future_limit.rs::an_awaited_call_in_a_tokio_test_keeps_its_reading",

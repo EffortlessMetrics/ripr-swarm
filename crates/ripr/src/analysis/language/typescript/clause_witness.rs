@@ -690,7 +690,9 @@ impl CallFacts<'_> {
         }) {
             return None;
         }
-        parse_literal(self.arguments.get(index)?.trim())
+        let argument = self.arguments.get(index)?.trim();
+        parse_literal(argument)
+            .or_else(|| super::string_argument::literal_string_value(argument).map(Literal::Text))
     }
 }
 

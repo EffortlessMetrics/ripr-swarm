@@ -14,7 +14,8 @@
 //! make no call other than a builtin (`len`, `dict`, ...) or the construction
 //! of a module class that defines no method, and name nothing the module
 //! imports, defines as a function or assigns at module level. A module with a
-//! star import records no class at all.
+//! star import records no method, and only the classes written after it, whose
+//! names it cannot rebind.
 
 use super::module_constants::visit_exprs_in_statements;
 use rustpython_parser::ast::{Expr, Stmt};
@@ -25,6 +26,10 @@ use rustpython_parser::ast::{Expr, Stmt};
 pub(super) struct TestModuleClass {
     pub(super) name: String,
     pub(super) methods: Vec<String>,
+    /// Attributes whose store runs code of the class
+    /// ([`intercepted_attributes`]).
+    #[serde(default)]
+    pub(super) intercepted: Vec<String>,
 }
 
 impl TestModuleClass {
@@ -36,11 +41,14 @@ impl TestModuleClass {
 /// The plain module-level classes in `statements` (see the module docs).
 pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> {
     let mut classes = Vec::new();
-    let Some(delegate_names) = module_delegate_names(statements) else {
-        return classes;
-    };
+    let delegate_names = module_delegate_names(statements);
+    // Whatever an earlier statement bound, a class after it takes the name.
+    let after_star = statements
+        .iter()
+        .rposition(has_star_import)
+        .map_or(statements, |index| &statements[index + 1..]);
     let inert = inert_module_classes(statements);
-    for statement in statements {
+    for statement in after_star {
         let Stmt::ClassDef(class) = statement else {
             continue;
         };
@@ -52,7 +60,7 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
         if !class.decorator_list.is_empty()
             || !class.keywords.is_empty()
             || !only_object_base
-            || module_binds_name_elsewhere(statements, name, statement)
+            || module_binds_name_elsewhere(after_star, name, statement)
         {
             continue;
         }
@@ -71,23 +79,70 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
             .collect();
         // One method that may reach the owner (directly, or through `self`)
         // makes every method of the class a possible path to it.
-        let methods = if defined
-            .iter()
-            .any(|(_, body)| may_delegate(body, &delegate_names, &inert))
-        {
-            Vec::new()
-        } else {
-            defined
-                .iter()
-                .map(|(method, _)| method.to_string())
-                .collect()
+        let methods = match &delegate_names {
+            Some(delegate_names)
+                if !defined
+                    .iter()
+                    .any(|(_, body)| may_delegate(body, delegate_names, &inert)) =>
+            {
+                defined
+                    .iter()
+                    .map(|(method, _)| method.to_string())
+                    .collect()
+            }
+            _ => Vec::new(),
         };
         classes.push(TestModuleClass {
             name: name.to_string(),
             methods,
+            intercepted: intercepted_attributes(&class.body),
         });
     }
     classes
+}
+
+/// Whether `statement` is or holds `from x import *`.
+fn has_star_import(statement: &Stmt) -> bool {
+    let mut star = false;
+    super::module_constants::visit_statements(std::slice::from_ref(statement), &mut |inner| {
+        star |= matches!(inner, Stmt::ImportFrom(import)
+            if import.names.iter().any(|alias| alias.name.as_str() == "*"));
+    });
+    star
+}
+
+/// The attributes whose store on an instance runs code of the class: a
+/// property (its setter may raise), a name the class body binds to a call
+/// (which may build a descriptor), or `*` when the class defines
+/// `__setattr__` or `__setitem__`.
+pub(super) fn intercepted_attributes(members: &[Stmt]) -> Vec<String> {
+    let mut names = Vec::new();
+    for member in members {
+        match member {
+            Stmt::FunctionDef(function) => {
+                if matches!(function.name.as_str(), "__setattr__" | "__setitem__") {
+                    names.push("*".to_string());
+                } else if !function.decorator_list.is_empty() {
+                    names.push(function.name.to_string());
+                }
+            }
+            Stmt::Assign(assign) if !matches!(*assign.value, Expr::Constant(_)) => {
+                for target in &assign.targets {
+                    assigned_names(target, &mut names);
+                }
+            }
+            Stmt::AnnAssign(assign)
+                if assign
+                    .value
+                    .as_ref()
+                    .is_some_and(|value| !matches!(**value, Expr::Constant(_))) =>
+            {
+                assigned_names(&assign.target, &mut names);
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 /// The module-level names a method body could reach the owner through: every

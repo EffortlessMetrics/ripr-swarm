@@ -110,6 +110,17 @@ pub(crate) fn working_tree_untracked_message(
     paths: &[String],
     display: impl Fn(&str) -> String,
 ) -> Option<String> {
+    working_tree_untracked_message_then(paths, display, "re-run `ripr check`")
+}
+
+/// [`working_tree_untracked_message`] with the surface's own last step: the
+/// editor refreshes instead of re-running `ripr check` (#20388). The fact and
+/// the staging remedy stay one sentence with one owner.
+pub(crate) fn working_tree_untracked_message_then(
+    paths: &[String],
+    display: impl Fn(&str) -> String,
+    then: &str,
+) -> Option<String> {
     if paths.is_empty() {
         return None;
     }
@@ -117,7 +128,7 @@ pub(crate) fn working_tree_untracked_message(
     Some(format!(
         "Untracked files ({listing}) are not in the working-tree diff, which covers tracked \
          files only, so their behavior was not analyzed; run `git add -N <path>` (intent-to-add) \
-         or stage them, then re-run `ripr check`."
+         or stage them, then {then}."
     ))
 }
 

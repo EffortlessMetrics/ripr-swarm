@@ -542,6 +542,38 @@ fn namespace_member_calls_are_recorded_only_for_a_member_only_local() {
         );
         assert_eq!(pairs(&source), Vec::new(), "{label}");
     }
+    // #20570: a string literal that spells the local is not a use of it.
+    for (label, line) in [
+        ("single-quoted literal", "expect(id).toContain('lib');"),
+        ("double-quoted literal", "const sep = \"lib\";"),
+        ("template text", "const text = `lib`;"),
+        ("computed key of another object", "host['lib'] = 1;"),
+    ] {
+        let source = format!(
+            "import * as lib from '../src';\ntest('t', () => {{\n  expect(lib.a(1)).toBe(1);\n  {line}\n}});\n"
+        );
+        assert_eq!(pairs(&source), vec![pair("a")], "{label}");
+    }
+    // A template interpolation is code, and a JSX file is read unmasked.
+    assert_eq!(
+        pairs(
+            "import * as lib from '../src';\ntest('t', () => {\n  expect(lib.a(1)).toBe(1);\n  const text = `${lib}`;\n});\n"
+        ),
+        Vec::new(),
+        "interpolated bare use"
+    );
+    let jsx_pairs: Vec<(String, String)> = extract_tests(
+        Path::new("test/d.test.tsx"),
+        "import * as lib from '../src';\ntest('t', () => {\n  expect(lib.a(1)).toBe(1);\n  const sep = 'lib';\n});\n",
+    )
+    .first()
+    .map(|test| test.namespace_member_calls_in_file().cloned().collect())
+    .unwrap_or_default();
+    assert_eq!(
+        jsx_pairs,
+        Vec::new(),
+        "a JSX file keeps the unmasked search"
+    );
     // A default import keeps its own stricter rule and is never listed here.
     assert_eq!(
         pairs("import lib from '../src';\ntest('t', () => {\n  expect(lib.a(1)).toBe(1);\n});\n"),

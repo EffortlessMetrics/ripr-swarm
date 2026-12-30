@@ -2221,15 +2221,17 @@ fn read_workflow_file(path: &Path) -> Result<Option<(Vec<u8>, WorkflowFileIdenti
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(format!(
-                "open {} failed: {error}; check the path exists and you can read it, then rerun",
-                path.display()
+                "open {} failed: {detail}; check the path exists and you can read it, then rerun",
+                path.display(),
+                detail = crate::bounded_input::read_failure_detail(&error)
             ));
         }
     };
     let before = file.metadata().map_err(|error| {
         format!(
-            "inspect {} failed: {error}; check the path exists and you can read it, then rerun",
-            path.display()
+            "inspect {} failed: {detail}; check the path exists and you can read it, then rerun",
+            path.display(),
+            detail = crate::bounded_input::read_failure_detail(&error)
         )
     })?;
     if before.len() > crate::edit_cage::MAX_CAPTURE_FILE_BYTES {
@@ -2244,8 +2246,9 @@ fn read_workflow_file(path: &Path) -> Result<Option<(Vec<u8>, WorkflowFileIdenti
         .read_to_end(&mut bytes)
         .map_err(|error| {
             format!(
-                "read {} failed: {error}; check the path exists and you can read it, then rerun",
-                path.display()
+                "read {} failed: {detail}; check the path exists and you can read it, then rerun",
+                path.display(),
+                detail = crate::bounded_input::read_failure_detail(&error)
             )
         })?;
     if bytes.len() as u64 > crate::edit_cage::MAX_CAPTURE_FILE_BYTES {
@@ -2354,8 +2357,9 @@ impl SharedWorkflowArtifacts {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
                     return Err(format!(
-                        "inspect {} failed: {error}; check the path exists and you can read it, then rerun",
-                        path.display()
+                        "inspect {} failed: {detail}; check the path exists and you can read it, then rerun",
+                        path.display(),
+                        detail = crate::bounded_input::read_failure_detail(&error)
                     ));
                 }
             }
@@ -3122,8 +3126,9 @@ fn run_agent_repair_phase(
             let caller_root = root.clone();
             let root = root.canonicalize().map_err(|error| {
                 format!(
-                    "canonicalize agent repair root {} failed: {error}; pass an existing directory as --root",
-                    root.display()
+                    "agent repair root {} cannot be resolved ({detail}); pass an existing directory as --root",
+                    root.display(),
+                    detail = crate::bounded_input::read_failure_detail(&error)
                 )
             })?;
             if let Some(id) = attempt_id.as_deref() {
@@ -4109,6 +4114,7 @@ fn run_agent_repair_phase(
                                     &attempt,
                                     &cage_policy,
                                     prior_refusals,
+                                    RefusedEdit::Judged,
                                 ) {
                                     refusal.narrate(line);
                                 }
@@ -4121,6 +4127,7 @@ fn run_agent_repair_phase(
                                     &attempt,
                                     &cage_policy,
                                     prior_refusals,
+                                    RefusedEdit::NoneMade,
                                 ) {
                                     refusal.narrate(line);
                                 }
@@ -5289,7 +5296,14 @@ fn focused_result_recovery_lines(
         && prior_refusals.saturating_add(1)
             >= crate::app::repair_attempt::REPAIR_ATTEMPT_AFTER_REFUSAL_BUDGET
     {
-        return repair_after_no_movement_lines(root, store, attempt, policy, prior_refusals);
+        return repair_after_no_movement_lines(
+            root,
+            store,
+            attempt,
+            policy,
+            prior_refusals,
+            RefusedEdit::Judged,
+        );
     }
     use crate::agent::loop_commands::{bound_root, shell_arg};
     let root_arg = shell_arg(&bound_root(&root.to_string_lossy()));
@@ -5313,6 +5327,17 @@ fn no_movement_refusal_code(prior_refusals: u32) -> crate::app::task_first::Repa
     }
 }
 
+/// Whether the after phase that was refused had an edit to judge (#15266).
+/// A refusal with nothing changed since the before phase still counts toward
+/// the retry budget, but its narration must not speak of edits that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RefusedEdit {
+    /// The repository is exactly as the before phase left it.
+    NoneMade,
+    /// An edit or a supplied result was judged and refused.
+    Judged,
+}
+
 /// Recovery for the verify authority's no-movement refusal. The policy was
 /// already validated from this attempt's retained packet; the compatibility
 /// packet can belong to a later attempt and is never recovery authority.
@@ -5322,6 +5347,7 @@ fn repair_after_no_movement_lines(
     attempt: &crate::app::repair_attempt::ResolvedRepairAttempt,
     policy: &crate::edit_cage::EditCagePolicy,
     prior_refusals: u32,
+    refused: RefusedEdit,
 ) -> Vec<String> {
     use crate::agent::loop_commands::{bound_root, shell_arg};
 
@@ -5352,9 +5378,14 @@ fn repair_after_no_movement_lines(
                 "attempt `{}` recorded after-phase refusal {this_refusal} and spent the {budget}-refusal retry budget for this attempt; its next after phase refuses without running.",
                 attempt.attempt_id.as_str()
             ),
-            format!(
-                "to recover: set the failed edits aside, then start a new attempt with `{restart}` while the gap still exists."
-            ),
+            match refused {
+                RefusedEdit::Judged => format!(
+                    "to recover: set the failed edits aside, then start a new attempt with `{restart}` while the gap still exists."
+                ),
+                RefusedEdit::NoneMade => format!(
+                    "to recover: the repository is as the before phase left it, so there is nothing to set aside; start a new attempt with `{restart}` while the gap still exists, and make the test edit before running its after phase."
+                ),
+            },
             format!(
                 "inspect the recorded refusals with `ripr agent status --root {root_arg}{store_flag} --attempt {attempt_arg}`."
             ),
@@ -5365,9 +5396,14 @@ fn repair_after_no_movement_lines(
         attempt.attempt_id.as_str()
     )];
     if this_refusal > 1 {
-        lines.push(format!(
-            "this is after-phase refusal {this_refusal} of the {budget}-refusal retry budget for this attempt: earlier edits did not move the gap, so the discriminator may be wrong. Re-read the recorded refusals in the attempt manifest and the selected seam before editing again; at refusal {budget} the after phase stops and requires a new attempt."
-        ));
+        lines.push(match refused {
+            RefusedEdit::Judged => format!(
+                "this is after-phase refusal {this_refusal} of the {budget}-refusal retry budget for this attempt: earlier edits did not move the gap, so the discriminator may be wrong. Re-read the recorded refusals in the attempt manifest and the selected seam before editing again; at refusal {budget} the after phase stops and requires a new attempt."
+            ),
+            RefusedEdit::NoneMade => format!(
+                "this is after-phase refusal {this_refusal} of the {budget}-refusal retry budget for this attempt, and the repository is as the before phase left it: an after phase run without a test edit in place still counts. Make the edit first; at refusal {budget} the after phase stops and requires a new attempt."
+            ),
+        });
     }
     lines.extend([
         format!("to recover: {edit}, then rerun the after phase."),

@@ -889,6 +889,7 @@ pub(crate) fn spot_check_synthetic_repo(repo: &SyntheticRepo<'_>) -> Result<Repo
         mutant_set_sha256: mutant_set_sha256(sources),
         metrics: json!({"mutants_total": mutants_total}),
         records: scored.records,
+        feature_disabled: None,
         pilot: Err("ripr pilot is not run for synthetic-diff repos".to_string()),
         synthetic: Some(json!({
             "agreement_method": AGREEMENT_METHOD,

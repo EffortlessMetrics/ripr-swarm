@@ -22,7 +22,7 @@ permissions:
 jobs:
   cargo-deny:
     name: cargo-deny
-    if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready')))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -78,7 +78,7 @@ jobs:
   deny-tracker:
     name: Reconcile the deny-red tracker
     needs: cargo-deny
-    if: always() && github.event_name == 'schedule' && (github.event_name != 'pull_request' || (github.event.action == 'labeled' && github.event.label.name == 'merge-ready')) && github.ref == 'refs/heads/main' && github.repository == 'EffortlessMetrics/ripr-swarm' && (needs.cargo-deny.result == 'success' || needs.cargo-deny.result == 'failure')
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always() && github.event_name == 'schedule' && (github.event_name != 'pull_request' || (github.event.action == 'labeled' && github.event.label.name == 'merge-ready')) && github.ref == 'refs/heads/main' && github.repository == 'EffortlessMetrics/ripr-swarm' && (needs.cargo-deny.result == 'success' || needs.cargo-deny.result == 'failure'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -109,7 +109,7 @@ jobs:
 
   dependency-review:
     name: dependency-review
-    if: (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.base_sha != '' || inputs.head_sha != '')))
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && ((github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.base_sha != '' || inputs.head_sha != ''))))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

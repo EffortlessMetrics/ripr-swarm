@@ -1,6 +1,6 @@
 use super::super::gap_decision_ledger::GapRepairRoute;
 use crate::domain::{CanonicalDelta, DeltaAttribution};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -220,6 +220,9 @@ pub(super) struct GateDecision {
     pub(super) gap_id: Option<String>,
     pub(super) gap_kind: Option<String>,
     pub(super) canonical_gap_id: Option<String>,
+    /// See [`GateCandidate::check_gap_id`]. Rendered so `ripr baseline diff`
+    /// and `update` join the same entries the gate did.
+    pub(super) check_gap_id: Option<String>,
     pub(super) seam_id: Option<String>,
     pub(super) gap_state: Option<String>,
     pub(super) source_id: String,
@@ -350,6 +353,9 @@ pub(super) struct GateCandidate {
     pub(super) gap_id: Option<String>,
     pub(super) gap_kind: Option<String>,
     pub(super) canonical_gap_id: Option<String>,
+    /// The id `ripr check` prints for this Rust gap, when the review card
+    /// carries the seam it is minted from (#20363).
+    pub(super) check_gap_id: Option<String>,
     pub(super) seam_id: Option<String>,
     pub(super) gap_state: Option<String>,
     pub(super) static_class: Option<String>,
@@ -405,7 +411,7 @@ pub(super) struct GateReasonContext<'a> {
     pub(super) mode: GateMode,
     pub(super) decision: &'a str,
     pub(super) eligible: bool,
-    pub(super) is_baseline_new: bool,
+    pub(super) baseline_match: &'a super::baseline_match::BaselineMatch,
     pub(super) recommendation_calibration: &'a CalibrationEvidence,
     pub(super) mutation_calibration: &'a CalibrationEvidence,
     pub(super) acknowledgement_label: Option<&'a str>,
@@ -418,16 +424,4 @@ pub(super) struct GateReasonContext<'a> {
 pub(super) struct CalibrationIndex {
     pub(super) by_source_id: BTreeMap<String, CalibrationEvidence>,
     pub(super) by_seam_id: BTreeMap<String, CalibrationEvidence>,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct BaselineIndex {
-    pub(super) identities: BTreeSet<String>,
-    /// Fallback `path:line:class` selectors of entries that also carry a
-    /// canonical gap id, mapped to those canonical ids (issue #1964). A
-    /// fallback join through one of these is accepted only when the shared
-    /// divergence rule (`baseline_delta::canonical_identity_divergence`)
-    /// finds no canonical disagreement. Entries without a canonical id keep
-    /// their fallback in `identities` (legacy compatibility window).
-    pub(super) fallback_canonical: BTreeMap<String, BTreeSet<String>>,
 }
