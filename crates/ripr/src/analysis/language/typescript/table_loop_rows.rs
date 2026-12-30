@@ -24,10 +24,166 @@ use super::*;
 /// Whether a loop body block holds control flow the row substitution cannot
 /// linearize. Parsed blocks are judged on their syntax tree (#12572); text
 /// that does not parse keeps the raw-word backstop.
-fn loop_block_has_disallowed_control_flow(body: &str) -> bool {
+/// Whether a callback or loop body holds control flow row substitution cannot
+/// linearize (`if`, `?:`, `&&`/`||`, early exit, inner loops). Shared with
+/// inline `test.each` / `it.each` row reading (#22013, #9533).
+pub(crate) fn callback_body_has_disallowed_control_flow(body: &str) -> bool {
     match loop_block_disallowed_on_parse(body) {
         Some(found) => found,
         None => loop_block_disallowed_raw_fallback(body),
+    }
+}
+
+/// Whether a callback body guards on one of the plain row parameters (`if (q
+/// > 10)`, ternary/`&&`/`||` tests on `q`, and the like). Unconditional
+/// `return expect(...)` and expression-bodied arrows without such a guard stay
+/// substitutable (#22013); this is narrower than
+/// [`callback_body_has_disallowed_control_flow`], which loop tables keep for
+/// every `if` / early exit.
+pub(crate) fn substitution_body_guards_on_row_parameter(body: &str, params: &[String]) -> bool {
+    if params.is_empty() {
+        return false;
+    }
+    let names: std::collections::HashSet<String> = params.iter().cloned().collect();
+    if body.trim().starts_with('{') {
+        substitution_block_guards_on_row_parameter(body, &names)
+    } else {
+        substitution_expression_guards_on_row_parameter(body, &names)
+    }
+}
+
+fn substitution_block_guards_on_row_parameter(
+    body: &str,
+    params: &std::collections::HashSet<String>,
+) -> bool {
+    let wrapped = format!("async function __ripr_each_body() {body}");
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, &wrapped, oxc_span::SourceType::ts()).parse();
+    if parsed.panicked || !parsed.errors.is_empty() {
+        return false;
+    }
+    let Some(oxc_ast::ast::Statement::FunctionDeclaration(function)) = parsed.program.body.first()
+    else {
+        return false;
+    };
+    let Some(block_body) = function.body.as_ref() else {
+        return false;
+    };
+    let mut finder = RowParameterGuardFinder {
+        params,
+        found: false,
+    };
+    for stmt in &block_body.statements {
+        oxc_ast_visit::Visit::visit_statement(&mut finder, stmt);
+    }
+    finder.found
+}
+
+fn substitution_expression_guards_on_row_parameter(
+    body: &str,
+    params: &std::collections::HashSet<String>,
+) -> bool {
+    let wrapped = format!("async function __ripr_each_body() {{ return {body}; }}");
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, &wrapped, oxc_span::SourceType::ts()).parse();
+    if parsed.panicked || !parsed.errors.is_empty() {
+        return false;
+    }
+    let Some(oxc_ast::ast::Statement::FunctionDeclaration(function)) = parsed.program.body.first()
+    else {
+        return false;
+    };
+    let Some(body) = function.body.as_ref() else {
+        return false;
+    };
+    let [oxc_ast::ast::Statement::ReturnStatement(ret)] = body.statements.as_slice() else {
+        return false;
+    };
+    let Some(expr) = ret.argument.as_ref() else {
+        return false;
+    };
+    let mut finder = RowParameterGuardFinder {
+        params,
+        found: false,
+    };
+    oxc_ast_visit::Visit::visit_expression(&mut finder, expr);
+    finder.found
+}
+
+struct RowParameterGuardFinder<'a> {
+    params: &'a std::collections::HashSet<String>,
+    found: bool,
+}
+
+impl<'a> RowParameterGuardFinder<'a> {
+    fn condition_references_row_parameter(&mut self, expr: &Expression<'_>) {
+        let mut refs = RowParameterRefFinder {
+            params: self.params,
+            found: false,
+        };
+        oxc_ast_visit::Visit::visit_expression(&mut refs, expr);
+        if refs.found {
+            self.found = true;
+        }
+    }
+}
+
+struct RowParameterRefFinder<'a> {
+    params: &'a std::collections::HashSet<String>,
+    found: bool,
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for RowParameterRefFinder<'a> {
+    fn visit_identifier_reference(&mut self, name: &oxc_ast::ast::IdentifierReference<'a>) {
+        if self.params.contains(name.name.as_str()) {
+            self.found = true;
+        }
+    }
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for RowParameterGuardFinder<'a> {
+    fn visit_if_statement(&mut self, stmt: &oxc_ast::ast::IfStatement<'a>) {
+        self.condition_references_row_parameter(&stmt.test);
+        oxc_ast_visit::walk::walk_if_statement(self, stmt);
+    }
+
+    fn visit_switch_statement(&mut self, stmt: &oxc_ast::ast::SwitchStatement<'a>) {
+        self.condition_references_row_parameter(&stmt.discriminant);
+        oxc_ast_visit::walk::walk_switch_statement(self, stmt);
+    }
+
+    fn visit_while_statement(&mut self, stmt: &oxc_ast::ast::WhileStatement<'a>) {
+        self.condition_references_row_parameter(&stmt.test);
+        oxc_ast_visit::walk::walk_while_statement(self, stmt);
+    }
+
+    fn visit_do_while_statement(&mut self, stmt: &oxc_ast::ast::DoWhileStatement<'a>) {
+        self.condition_references_row_parameter(&stmt.test);
+        oxc_ast_visit::walk::walk_do_while_statement(self, stmt);
+    }
+
+    fn visit_for_statement(&mut self, stmt: &oxc_ast::ast::ForStatement<'a>) {
+        if let Some(test) = &stmt.test {
+            self.condition_references_row_parameter(test);
+        }
+        oxc_ast_visit::walk::walk_for_statement(self, stmt);
+    }
+
+    fn visit_conditional_expression(&mut self, expr: &oxc_ast::ast::ConditionalExpression<'a>) {
+        self.condition_references_row_parameter(&expr.test);
+        oxc_ast_visit::walk::walk_conditional_expression(self, expr);
+    }
+
+    fn visit_logical_expression(&mut self, expr: &oxc_ast::ast::LogicalExpression<'a>) {
+        if matches!(
+            expr.operator,
+            oxc_ast::ast::LogicalOperator::And
+                | oxc_ast::ast::LogicalOperator::Or
+                | oxc_ast::ast::LogicalOperator::Coalesce
+        ) {
+            self.condition_references_row_parameter(&expr.left);
+        }
+        oxc_ast_visit::walk::walk_logical_expression(self, expr);
     }
 }
 
@@ -319,7 +475,7 @@ pub(crate) fn table_loop_assertions(
     let body = text.get(block.span.start as usize..block.span.end as usize)?;
     if !body.is_ascii()
         || !super::table_rows::block_text_is_inert(body)
-        || loop_block_has_disallowed_control_flow(body)
+        || callback_body_has_disallowed_control_flow(body)
         || params
             .iter()
             .any(|param| local_identifier_declared_in_test_body(body, param))
