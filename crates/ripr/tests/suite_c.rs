@@ -26,6 +26,8 @@ mod call_built_input_owner_call_site;
 mod caller_loop_selector_limit;
 #[path = "capabilities_command.rs"]
 mod capabilities_command;
+#[path = "capacity_change_21272.rs"]
+mod capacity_change_21272;
 #[path = "capped_findings_review_scope.rs"]
 mod capped_findings_review_scope;
 #[path = "causal_delta_fixture.rs"]
