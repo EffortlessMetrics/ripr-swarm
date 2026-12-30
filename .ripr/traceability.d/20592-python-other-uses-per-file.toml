@@ -1,0 +1,7 @@
+# A file is parsed once for all the changed functions it names (#20592).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/language/python/other_uses/tests.rs::a_file_is_parsed_once_for_all_the_functions_it_names",
+  "crates/ripr/src/analysis/language/python/other_uses/tests.rs::answers_of_several_files_add_up",
+]

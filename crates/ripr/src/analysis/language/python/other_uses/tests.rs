@@ -1,6 +1,8 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 
-use super::{MENTION_READS, Mentions, Modules, is_test_file, mark_other_uses, used_otherwise};
+use super::{
+    FileAnswers, MENTION_READS, Mentions, Modules, is_test_file, mark_other_uses, used_otherwise,
+};
 use crate::analysis::language::python::admission::mentions_word;
 use crate::analysis::language::python::module_parse::uncached_module_parses;
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
@@ -363,4 +365,66 @@ fn many_functions_read_each_file_once() {
         .map(|owner| owner.name.as_str())
         .collect();
     assert_eq!(used, ["g"]);
+}
+
+/// Two functions in 300 files: the parse memo holds fewer files, so asking
+/// function by function parsed every file twice.
+#[test]
+fn a_file_is_parsed_once_for_all_the_functions_it_names() -> Result<(), String> {
+    let core = "def f(n):\n    return n\n\n\ndef g(n):\n    return n\n";
+    let mut sources: HashMap<PathBuf, String> = (0..300)
+        .map(|index| {
+            let source = format!(
+                "from core import f, g\n\n\ndef run{index}():\n    return f({index}) + g(1)\n"
+            );
+            (PathBuf::from(format!("app{index}.py")), source)
+        })
+        .collect();
+    sources.insert(PathBuf::from("core.py"), core.to_string());
+    let mut owners = extract_owners(Path::new("core.py"), core);
+    let parses = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .map_err(|error| error.to_string())?
+        .install(|| {
+            let before = uncached_module_parses();
+            mark_other_uses(
+                &mut owners,
+                std::iter::once(Path::new("core.py")),
+                &sources,
+                &[],
+            );
+            uncached_module_parses() - before
+        });
+    assert!(owners.iter().all(|owner| !owner.used_otherwise));
+    assert!(
+        (sources.len()..sources.len() + 10).contains(&parses),
+        "{parses} parses of {} files",
+        sources.len()
+    );
+    Ok(())
+}
+
+/// The second answer leaves out `raises(Error, f, ...)`: a function with only
+/// such a use has the first answer and not the second, whatever other files say.
+#[test]
+fn answers_of_several_files_add_up() {
+    let ask = |files: &[(bool, bool)]| {
+        let uses = FileAnswers::default();
+        for &(otherwise, beyond_raises) in files {
+            uses.ask(|raises_are_read| {
+                if raises_are_read {
+                    beyond_raises
+                } else {
+                    otherwise
+                }
+            });
+        }
+        (uses.otherwise.into_inner(), uses.beyond_raises.into_inner())
+    };
+    assert_eq!(ask(&[]), (false, false));
+    assert_eq!(ask(&[(false, false), (false, false)]), (false, false));
+    assert_eq!(ask(&[(true, false), (false, false)]), (true, false));
+    assert_eq!(ask(&[(true, false), (true, true)]), (true, true));
+    assert_eq!(ask(&[(true, true), (true, false)]), (true, true));
 }

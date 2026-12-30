@@ -18,8 +18,10 @@ use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Sets `used_otherwise` and `used_beyond_raises` on each top-level function of a changed file.
 pub(super) fn mark_other_uses<'c>(
@@ -44,25 +46,66 @@ pub(super) fn mark_other_uses<'c>(
     }
     let mentions = Mentions::of(&names, sources);
     let modules = Modules::of(sources);
-    // Each function's answer parses the files that name it, and depends on no
-    // other function's.
+    // One task per file, for every function it names: a file is parsed once, and
+    // the files of a function with a common name spread over the cores. The
+    // largest files start first, so none is left for the end.
+    let mut files: HashMap<&Path, (&str, Vec<usize>)> = HashMap::new();
+    for (index, owner) in owners.iter().enumerate() {
+        if asked(owner) {
+            for (path, source) in mentions.files(&owner.name) {
+                let entry = files.entry(path).or_insert_with(|| (source, Vec::new()));
+                entry.1.push(index);
+            }
+        }
+    }
+    let mut files: Vec<(&Path, (&str, Vec<usize>))> = files.into_iter().collect();
+    files.sort_by_key(|(path, (source, _))| (Reverse(source.len()), *path));
+    let answers: Vec<FileAnswers> = owners.iter().map(|_| FileAnswers::default()).collect();
     let token = crate::analysis::cancellation::current_token();
-    owners
-        .par_iter_mut()
-        .filter(|owner| asked(owner))
-        .for_each(|owner| {
+    let read_owners: &[PythonOwner] = owners;
+    files
+        .par_iter()
+        .with_max_len(1)
+        .for_each(|(path, (source, named))| {
             crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
-                let used = |raises_are_read: bool| {
-                    mentions.files(&owner.name).any(|(path, source)| {
+                for &index in named {
+                    let owner = &read_owners[index];
+                    answers[index].ask(|raises_are_read| {
                         used_otherwise(path, source, owner, tests, &modules, raises_are_read)
-                    })
-                };
-                let otherwise = used(false);
-                let beyond_raises = otherwise && used(true);
-                owner.used_otherwise = otherwise;
-                owner.used_beyond_raises = beyond_raises;
+                    });
+                }
             });
         });
+    for (owner, uses) in owners.iter_mut().zip(answers) {
+        if asked(owner) {
+            owner.used_otherwise = uses.otherwise.into_inner();
+            owner.used_beyond_raises = uses.beyond_raises.into_inner();
+        }
+    }
+}
+
+/// What the files read so far say about one function. Both answers are "does
+/// any file", so the order in which the files are read cannot change them.
+#[derive(Default)]
+struct FileAnswers {
+    otherwise: AtomicBool,
+    beyond_raises: AtomicBool,
+}
+
+impl FileAnswers {
+    /// Adds the answers of one file. `used(true)` leaves out some of the uses
+    /// `used(false)` counts, so it holds only where that one does.
+    fn ask(&self, used: impl Fn(bool) -> bool) {
+        if self.beyond_raises.load(Ordering::Relaxed)
+            || !self.otherwise.load(Ordering::Relaxed) && !used(false)
+        {
+            return;
+        }
+        self.otherwise.store(true, Ordering::Relaxed);
+        if used(true) {
+            self.beyond_raises.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 #[cfg(test)]
