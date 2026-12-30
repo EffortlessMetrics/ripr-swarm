@@ -277,6 +277,7 @@ fn a_test_file_that_changes_its_environment_is_not_read() {
         "describe('x', () => { const n = 1; it('y', () => {}); });",
         "const rows = [{ n: 1, pick: vi.fn() }, { n: String(2), pick: () => patch() }];",
         "const row = (n) => ({ n });\nconst rows = [row(1)];",
+        "import '@testing-library/jest-dom'; const URL = 'x'; const rows = [URL, String(1)];",
         "describe('x', () => { const pick = vi.fn(); it.each([1, 2])('y %s', () => { patch(); }); });",
     ] {
         let line = 5 + setup.matches('\n').count();
@@ -308,6 +309,13 @@ fn a_test_file_that_changes_its_environment_is_not_read() {
         "const hoisted = vi.hoisted(() => patch());",
         "if (patch) { patch(); }",
         "class Rows { static all = patch(); }",
+        "import 'lib/patch';",
+        "const Math = { random: () => patch() }; const rows = [Math.random()];",
+        "describe('x', () => { const rows = [String(1)]; it('y', () => {}); }); function String() { patch(); }",
+        "import { Map } from './map'; describe('x', () => { const rows = [new Map()]; });",
+        "import { describe } from './suite'; describe('x', () => {});",
+        "import { test } from 'lib/test'; test('x', () => {});",
+        "const vi = { fn: () => patch() }; const rows = [vi.fn()];",
     ] {
         assert!(run_file(component, &test(setup), 5).is_err(), "{setup}");
     }
@@ -342,8 +350,6 @@ fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
         run(&shared, HEAD, "import { patch } from './patch';\n"),
         unknown
     );
-    // `lib/patch` may be an alias of a project file.
-    assert_eq!(run(&shared, HEAD, "import 'lib/patch';\n"), unknown);
     assert_eq!(
         run(
             &shared,

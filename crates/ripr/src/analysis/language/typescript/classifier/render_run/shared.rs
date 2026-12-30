@@ -187,7 +187,7 @@ fn only_the_test_file_sees(
 
 /// Whether an import path names a library and no file of the project. Another
 /// path without a dot may be an alias of a project file.
-fn from_library(from: &str) -> bool {
+pub(super) fn from_library(from: &str) -> bool {
     READERS.contains(&from)
         || ["@testing-library/", "node:", "react-dom/", "react/"]
             .iter()
