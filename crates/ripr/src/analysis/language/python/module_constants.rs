@@ -3207,10 +3207,10 @@ fn expr_mentions_class_attribute_unsafely(
                     unsafe_mention = true;
                 }
             }
-            Expr::Call(call) => {
-                if call_getattr_or_setattr_class_attribute(call, class_name, attribute) {
-                    unsafe_mention = true;
-                }
+            Expr::Call(call)
+                if call_getattr_or_setattr_class_attribute(call, class_name, attribute) =>
+            {
+                unsafe_mention = true;
             }
             _ => {}
         }
