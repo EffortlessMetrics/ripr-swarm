@@ -62,7 +62,7 @@ not count either, in the spellings listed here:
 
 The related-test graph refuses one call of the function itself: with type
 arguments and over several lines (`create<State>(` with the arguments below),
-unless an assertion reads its result directly or through one constant.
+unless ripr can read an assertion on its result, as in `expect(create<State>(..))`.
 A TypeScript test file that imports the function and makes such a call counts
 too, and the finding names it (#22899).
 
