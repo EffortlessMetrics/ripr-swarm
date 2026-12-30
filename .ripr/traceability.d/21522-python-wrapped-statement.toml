@@ -1,0 +1,14 @@
+# Wholly added Python statements with equivalent evidence (#21522).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_wrapped_statement.rs::wrapped_condition_reports_the_whole_header_once",
+  "crates/ripr/tests/python_wrapped_statement.rs::adjacent_statements_keep_their_own_behavior_and_identity",
+  "crates/ripr/tests/python_wrapped_statement.rs::lexical_joins_keep_comments_and_string_contents_distinct",
+  "crates/ripr/tests/python_wrapped_statement.rs::partial_edits_and_shared_lines_do_not_collapse",
+  "crates/ripr/tests/python_wrapped_statement.rs::different_verdict_or_oracle_evidence_keeps_each_fragment",
+  "crates/ripr/src/analysis/language/python/wrapped_statement/tests.rs::different_evidence_blocks_an_equal_verdict",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/wrapped_statement.rs",
+]

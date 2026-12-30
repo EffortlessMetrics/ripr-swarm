@@ -18,13 +18,14 @@ pub(crate) use context_packet::render_context_packet_dto;
 #[cfg(test)]
 pub(crate) use report::FindingsBudgetSource;
 pub use report::render;
+pub(crate) use report::typescript_repair_packet_value;
 pub(crate) use report::{
     CHECK_FINDINGS_BYTES_ENV, FINDINGS_BOUND_RUN_STATUS, check_findings_byte_budget,
     render_with_config,
 };
-pub(crate) use terse::render_terse;
 #[cfg(test)]
-pub(crate) use terse::restore_related_test_rows;
+pub(crate) use terse::restore_terse_row_tables;
+pub(crate) use terse::{render_terse, restore_terse_document};
 
 pub(crate) use formatter::{array_field, escape, escape_into, field, float_field, number_field};
 

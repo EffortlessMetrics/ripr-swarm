@@ -1475,6 +1475,7 @@ fn head_binding_rejects_mismatched_head() -> Result<(), String> {
 #[test]
 fn failure_advice_is_state_specific() {
     let report = |cross_ref, fingerprint: Option<&str>, rewrite_passes| ReceiptCheckReport {
+        verify_status: "passed".to_string(),
         message: String::new(),
         cross_ref,
         receipt_path: "stale.json".to_string(),

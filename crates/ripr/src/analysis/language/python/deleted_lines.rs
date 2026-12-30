@@ -48,6 +48,8 @@ struct PendingDeleted {
 /// What the old side of one changed file says about its removed lines.
 pub(super) struct OldSideRanges<'a> {
     pub(super) docstrings: &'a [RangeInclusive<usize>],
+    /// Removed string data, including a value replaced by a docstring (#21928).
+    pub(super) literal_edits: &'a BTreeMap<usize, super::multiline_separator::LiteralEdit>,
     pub(super) imports: &'a [RangeInclusive<usize>],
     /// Bodies of `if TYPE_CHECKING:` in the old file: they never ran, so a
     /// line deleted from one deleted no behavior (#14156).
@@ -93,17 +95,7 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
         changed.added_lines.len(),
         |line| paired.contains(&line),
     );
-    // Removed headers an added header replaced: the owner they open lives on.
-    let re_headed: BTreeSet<usize> = counterparts
-        .iter()
-        .filter(|(added_line, _)| {
-            changed
-                .added_lines
-                .iter()
-                .any(|added| added.line == **added_line && is_python_declaration_line(&added.text))
-        })
-        .map(|(_, removed)| removed.line)
-        .collect();
+    let re_headed = re_headed_lines(changed, counterparts);
     let mut ids: BTreeMap<String, usize> = BTreeMap::new();
     for finding in findings {
         *ids.entry(base_probe_id(&finding.probe.id.0).to_string())
@@ -495,10 +487,16 @@ pub(super) fn guard_names_only_parameters(condition: &str, parameters: &[String]
 /// import, lone bracket or declaration. A removed `def`, `class` or decorator
 /// deletes or re-shapes an owner, which this record does not describe.
 fn is_removed_behavior_line(removed: &ChangedLine, old_side: &OldSideRanges<'_>) -> bool {
-    !line_is_in_ranges(removed.line, old_side.docstrings)
-        && !line_is_in_ranges(removed.line, old_side.imports)
-        && !line_is_in_ranges(removed.line, old_side.type_checking_only)
-        && !is_python_import_line(&removed.text)
+    if line_is_in_ranges(removed.line, old_side.docstrings)
+        || line_is_in_ranges(removed.line, old_side.imports)
+        || line_is_in_ranges(removed.line, old_side.type_checking_only)
+    {
+        return false;
+    }
+    if old_side.literal_edits.contains_key(&removed.line) {
+        return true;
+    }
+    !is_python_import_line(&removed.text)
         && !is_python_no_behavior_line_at(
             &removed.text,
             old_side
@@ -522,7 +520,8 @@ fn is_removed_record_line(removed: &ChangedLine, old_side: &OldSideRanges<'_>) -
 /// rather than an owner reshape (#18097); `decorated_owner` keeps only one
 /// whose function lives on.
 fn is_removed_decorator_line(removed: &ChangedLine, old_side: &OldSideRanges<'_>) -> bool {
-    is_decorator_text(&removed.text)
+    !old_side.literal_edits.contains_key(&removed.line)
+        && is_decorator_text(&removed.text)
         && !line_is_in_ranges(removed.line, old_side.docstrings)
         && !line_is_in_ranges(removed.line, old_side.type_checking_only)
         && old_side
@@ -551,7 +550,7 @@ fn is_decorator_text(text: &str) -> bool {
 fn decorated_owner<'a>(
     changed: &ChangedFile,
     removed: &ChangedLine,
-    re_headed: &BTreeSet<usize>,
+    re_headed: &BTreeMap<usize, usize>,
     fragments: &BTreeSet<usize>,
     owners: &'a [PythonOwner],
 ) -> Option<&'a PythonOwner> {
@@ -574,7 +573,7 @@ fn decorated_owner<'a>(
         {
             continue;
         }
-        if is_python_declaration_line(&next.text) && re_headed.contains(&next.line) {
+        if is_python_declaration_line(&next.text) && re_headed.contains_key(&next.line) {
             break;
         }
         return None;
@@ -608,7 +607,7 @@ fn decorated_owner<'a>(
 fn deleted_line_owner<'a>(
     changed: &ChangedFile,
     removed: &ChangedLine,
-    re_headed: &BTreeSet<usize>,
+    re_headed: &BTreeMap<usize, usize>,
     statement_indent: &BTreeMap<usize, usize>,
     new_source: NewSource<'_>,
     owners: &'a [PythonOwner],
@@ -617,8 +616,16 @@ fn deleted_line_owner<'a>(
         .get(&removed.line)
         .copied()
         .unwrap_or_else(|| indent_width(&removed.text));
-    if lost_its_owner(changed, removed, indent, re_headed, statement_indent) {
-        return None;
+    match removed_scope(changed, removed, indent, re_headed, statement_indent) {
+        RemovedScope::Kept => {}
+        // The new header stands where the block was, so the deletion can sit
+        // at or before the first line of the owner that held it.
+        RemovedScope::ReHeaded(header) => {
+            if let Some(owner) = scope_owner(changed, header, owners) {
+                return Some(owner);
+            }
+        }
+        RemovedScope::Deleted => return None,
     }
     let at = removed.new_side_line;
     let before = at.checked_sub(1).filter(|&line| line > 0);
@@ -661,7 +668,76 @@ fn deleted_line_owner<'a>(
         .find(|owner| owner.name == MODULE_OWNER && normalized_path(&owner.file) == file)
 }
 
-/// Whether the `def` or `class` that enclosed `removed` was deleted with it.
+/// What became of the `def` or `class` header that enclosed a removed line.
+enum RemovedScope {
+    /// No removed header encloses the line.
+    Kept,
+    /// An added header, at this new-side line, replaced it.
+    ReHeaded(usize),
+    /// It was deleted with the line.
+    Deleted,
+}
+
+/// Removed `def` and `class` lines an added header line replaced, with the
+/// new-side line of that header: the owner they open lives on. The diff's
+/// pairing says so, or the header is the only removed and the only added one
+/// with its name and indent and both stand in one block of the diff, as when a
+/// formatter joins a wrapped header and the pairing puts another line beside
+/// it.
+fn re_headed_lines(
+    changed: &ChangedFile,
+    counterparts: &BTreeMap<usize, &ChangedLine>,
+) -> BTreeMap<usize, usize> {
+    let mut found: BTreeMap<usize, usize> = BTreeMap::new();
+    let added = headers_by_name(&changed.added_lines);
+    let is_added = |line: usize| changed.added_lines.iter().any(|added| added.line == line);
+    for (name, removed) in headers_by_name(&changed.removed_lines) {
+        if let ([removed], Some([added])) =
+            (removed.as_slice(), added.get(&name).map(Vec::as_slice))
+            && removed.new_side_line <= added.line
+            && (removed.new_side_line..added.line).all(is_added)
+        {
+            found.insert(removed.line, added.line);
+        }
+    }
+    for (added_line, removed) in counterparts {
+        if changed
+            .added_lines
+            .iter()
+            .any(|added| added.line == *added_line && is_python_declaration_line(&added.text))
+        {
+            found.insert(removed.line, *added_line);
+        }
+    }
+    found
+}
+
+fn headers_by_name(lines: &[ChangedLine]) -> BTreeMap<String, Vec<&ChangedLine>> {
+    let mut by_name: BTreeMap<String, Vec<&ChangedLine>> = BTreeMap::new();
+    for line in lines {
+        if let Some(name) = header_name(&line.text) {
+            by_name.entry(name).or_default().push(line);
+        }
+    }
+    by_name
+}
+
+/// The indent, keyword and name a `def` or `class` line starts with.
+fn header_name(text: &str) -> Option<String> {
+    let trimmed = text.trim_start();
+    let name_at = ["async def ", "def ", "class "]
+        .iter()
+        .find_map(|keyword| trimmed.strip_prefix(keyword))?
+        .trim_start();
+    let name = name_at
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .next()
+        .filter(|name| !name.is_empty())?;
+    let kind = trimmed.split_whitespace().next()?;
+    Some(format!("{} {kind} {name}", indent_width(text)))
+}
+
+/// What became of the `def` or `class` that enclosed `removed`.
 /// The walk goes back through the removed lines in old-file order while they
 /// stay contiguous there (an added line interrupting the block takes no old
 /// line, and the diff parser gives the lines after it a new coordinate), and
@@ -670,13 +746,13 @@ fn deleted_line_owner<'a>(
 /// is a removed header an added header pairs with, as when only its
 /// annotations changed. Continuation lines of a statement say nothing about
 /// nesting and are passed over.
-fn lost_its_owner(
+fn removed_scope(
     changed: &ChangedFile,
     removed: &ChangedLine,
     indent: usize,
-    re_headed: &BTreeSet<usize>,
+    re_headed: &BTreeMap<usize, usize>,
     statement_indent: &BTreeMap<usize, usize>,
-) -> bool {
+) -> RemovedScope {
     let by_old_line: BTreeMap<usize, &ChangedLine> = changed
         .removed_lines
         .iter()
@@ -689,7 +765,7 @@ fn lost_its_owner(
             .checked_sub(1)
             .and_then(|line| by_old_line.get(&line))
         else {
-            return false;
+            return RemovedScope::Kept;
         };
         old_line = previous.line;
         if statement_indent.contains_key(&previous.line) {
@@ -702,12 +778,16 @@ fn lost_its_owner(
         let previous_indent = indent_width(&previous.text);
         if previous_indent < threshold {
             if is_python_declaration_line(&previous.text) {
-                return !re_headed.contains(&previous.line);
+                return re_headed
+                    .get(&previous.line)
+                    .map_or(RemovedScope::Deleted, |added| {
+                        RemovedScope::ReHeaded(*added)
+                    });
             }
             threshold = previous_indent;
         }
     }
-    false
+    RemovedScope::Kept
 }
 
 /// A line that closes a bracket opened above it, so its indent says nothing
