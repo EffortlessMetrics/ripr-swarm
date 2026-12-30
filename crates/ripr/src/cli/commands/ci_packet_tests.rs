@@ -1017,7 +1017,7 @@ fn ripr_to_refuses_a_planted_leaf_link_and_truncates_a_regular_file() -> Result<
 #[test]
 fn copy_refuses_a_planted_destination_link() -> Result<(), String> {
     let (base, root, sentinel) = link_scratch("copy")?;
-    let mut run = recording_run(&root);
+    let run = recording_run(&root);
     fs::write(root.join("target/ripr/reports/src.json"), "NEW").map_err(|e| e.to_string())?;
     // Positive control.
     run.copy(

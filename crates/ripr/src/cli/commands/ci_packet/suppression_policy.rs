@@ -146,6 +146,7 @@ pub(super) fn write_settings(
     root: &Path,
     policy: Option<&AppliedSuppressionPolicy>,
     applied: bool,
+    quiet: bool,
 ) -> Result<(), String> {
     std::fs::create_dir_all(root.join(REPORTS)).map_err(|err| {
         format!("cannot create {REPORTS}: {err}; check you can write under target/ripr, then rerun")
@@ -165,7 +166,7 @@ pub(super) fn write_settings(
     crate::output::file_write::write(&root.join(SETTINGS_RELATIVE), json.as_bytes()).map_err(
         |err| format!("cannot write {SETTINGS_RELATIVE}: {err}; check you can write under target/ripr, then rerun"),
     )?;
-    if let Some(selected) = policy {
+    if !quiet && let Some(selected) = policy {
         if applied {
             println!(
                 "ripr: {COMMAND}: applying suppression policy {} (from {})",

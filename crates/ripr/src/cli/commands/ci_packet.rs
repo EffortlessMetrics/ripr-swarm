@@ -452,7 +452,12 @@ impl PacketRun {
         if !self.packet_materialized || self.suppression_policy_applied {
             return Ok(());
         }
-        suppression_policy::write_settings(&self.root, self.suppression_policy.as_ref(), false)?;
+        suppression_policy::write_settings(
+            &self.root,
+            self.suppression_policy.as_ref(),
+            false,
+            false,
+        )?;
         self.suppression_settings_written = true;
         Ok(())
     }
@@ -460,7 +465,7 @@ impl PacketRun {
     fn push_suppression_policy(&mut self, argv: &mut Vec<String>) -> StageResult {
         if let Some(policy) = &self.suppression_policy {
             if !self.suppression_policy_applied && !self.suppression_settings_written {
-                suppression_policy::write_settings(&self.root, Some(policy), false)?;
+                suppression_policy::write_settings(&self.root, Some(policy), false, true)?;
                 self.suppression_settings_written = true;
             }
             suppression_policy::append_suppression_policy(argv, policy);
@@ -469,7 +474,7 @@ impl PacketRun {
     }
 
     fn complete_suppression_policy_handoff(&mut self, args: &[String]) -> StageResult {
-        if self.suppression_policy_applied || self.suppression_policy.is_none() {
+        if self.suppression_policy_applied {
             return Ok(());
         }
         let forwarded = args
@@ -478,13 +483,21 @@ impl PacketRun {
         if !forwarded {
             return Ok(());
         }
-        let policy = self.suppression_policy.as_ref().ok_or_else(|| {
-            format!("{COMMAND}: internal error: missing suppression policy after argv forwarding")
-        })?;
-        suppression_policy::write_settings(&self.root, Some(policy), true)?;
+        let Some(policy) = self.suppression_policy.as_ref() else {
+            return Ok(());
+        };
+        suppression_policy::write_settings(&self.root, Some(policy), true, false)?;
         self.suppression_policy_applied = true;
         self.suppression_settings_written = true;
         Ok(())
+    }
+
+    fn resume_workflow_commands(token: &str) {
+        // The marker starts its own line even when the child's last line had
+        // no newline; a marker glued to that line would leave every later
+        // command of the step unread.
+        println!("\n::{token}::");
+        let _ = std::io::stdout().flush();
     }
 }
 
@@ -746,18 +759,22 @@ impl PacketRun {
             command.env(name, value);
         }
         let shown = format!("ripr {}", args.join(" "));
-        let mut child = OwnedProcess::spawn(command).map_err(|err| {
-            format!("`{shown}` could not run: {err}; check that command is installed and on PATH")
-        })?;
-        self.complete_suppression_policy_handoff(args)?;
-        // The marker starts its own line even when the child's last line had
-        // no newline; a marker glued to that line would leave every later
-        // command of the step unread.
-        println!("\n::{token}::");
+        let mut child = match OwnedProcess::spawn(command) {
+            Ok(child) => child,
+            Err(err) => {
+                Self::resume_workflow_commands(&token);
+                return Err(format!(
+                    "`{shown}` could not run: {err}; check that command is installed and on PATH"
+                ));
+            }
+        };
+        let handoff = self.complete_suppression_policy_handoff(args);
         let status = child.wait().map_err(|err| {
             format!("`{shown}` could not run: {err}; check that command is installed and on PATH")
-        })?;
-        Ok(status.code())
+        });
+        Self::resume_workflow_commands(&token);
+        handoff?;
+        status.map(|value| value.code())
     }
 
     fn all_stages(&mut self) {

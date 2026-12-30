@@ -2310,6 +2310,19 @@ fn reports_ci_packet_applies_config_suppression_and_clears_gate() -> Result<(), 
     let gate = read_json(&root.join(GATE_JSON))?;
     assert_ne!(gate["status"], "blocked", "{gate}");
     assert_eq!(gate["summary"]["blocking"], 0, "{gate}");
+    let transcript = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&packet.stdout),
+        String::from_utf8_lossy(&packet.stderr)
+    );
+    assert!(
+        transcript.contains("applying suppression policy"),
+        "{transcript}"
+    );
+    assert!(
+        !transcript.contains("no check, review-comments or diff SARIF step ran"),
+        "{transcript}"
+    );
     Ok(())
 }
 
@@ -2402,6 +2415,13 @@ fn reports_ci_packet_diff_sarif_destination_failure_keeps_applied_false() -> Res
         settings.pointer("/suppression_policy/applied"),
         Some(&Value::Bool(false)),
         "{settings}"
+    );
+    assert_eq!(
+        transcript
+            .matches("no check, review-comments or diff SARIF step ran")
+            .count(),
+        1,
+        "diagnostic must appear once at finalization: {transcript}"
     );
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
