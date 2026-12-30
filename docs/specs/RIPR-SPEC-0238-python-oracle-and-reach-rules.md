@@ -408,7 +408,8 @@ one changed raise only (#12952); the general class-only table row stays weak.
    module constant (#21881). A column gives one pattern for each row, and a row
    that tells the messages apart keeps the credit; so does a table where
    another `raise` carries the old text, since one row may reach the changed
-   one. A cell that is `None` or computed leaves the assertion unread.
+   one. A cell that is `None` or computed leaves the assertion unread, and so
+   does a test that reads the caught error after the block.
    A literal pattern that matches NEITHER message
    cannot pass against the changed raise before or after the edit. The
    related test is taken to pass before the edit, so the exception it

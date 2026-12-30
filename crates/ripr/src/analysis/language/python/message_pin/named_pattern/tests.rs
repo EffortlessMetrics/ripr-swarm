@@ -43,6 +43,13 @@ fn table(rows: &str, body: &str) -> String {
     format!("@pytest.mark.parametrize(\"x, want\", [{rows}])\ndef test_check(x, want):\n{body}")
 }
 
+/// A module constant that fits both messages, and a check of the caught error.
+fn reads_again(check: &str) -> String {
+    format!(
+        "WANT = \"bad\"\n\n\ndef test_check():\n    with pytest.raises(ValueError, match=WANT) as error:\n        check(-1)\n    {check}\n"
+    )
+}
+
 const RAISES: &str = "    with pytest.raises(ValueError, match=want):\n        check(x)\n";
 
 #[test]
@@ -82,6 +89,10 @@ fn a_named_pattern_that_may_tell_the_messages_apart_is_no_gap() -> Result<(), St
         format!("def test_check():\n    want = \"bad\"\n    want = \"bad v\"\n{call}"),
         format!("def test_check():\n    want = pattern()\n{call}"),
         // The error is read again.
+        reads_again("assert \"value\" in str(error.value)"),
+        reads_again("assert str(error.value).endswith(\"value\")"),
+        reads_again("assert error.match(\"value\")"),
+        reads_again("text = str(error.value)\n    assert \"value\" in text"),
         table(
             "(-1, \"bad\")",
             &(RAISES.replace("want):", "want) as error:")

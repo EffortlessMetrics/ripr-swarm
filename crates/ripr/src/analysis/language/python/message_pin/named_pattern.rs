@@ -11,7 +11,7 @@ use super::super::test_local_literal::{
     body_keeps_parameter, test_local_value, test_module_constant,
 };
 use super::super::{PythonAssertion, PythonTest};
-use super::{is_strong_error_variant, literal_pattern_text, pattern_argument};
+use super::{is_strong_error_variant, literal_pattern_text, pattern_argument, several_arguments};
 use rustpython_parser::ast::{Expr, Mod, Stmt};
 use std::path::Path;
 
@@ -45,6 +45,10 @@ fn message_patterns(test: &PythonTest, assertion: &PythonAssertion) -> Option<Ve
     let Expr::Name(name) = &argument else {
         return Some(vec![literal_pattern_text(&argument, escaped)?]);
     };
+    // Another line may tell the messages apart (`"positive" in str(e.value)`).
+    if several_arguments::reads_caught_exception(&test.body_text) {
+        return None;
+    }
     let mut patterns = Vec::new();
     for value in values_of(test, assertion, name.id.as_str())? {
         let pattern = literal_pattern_text(&expression(&value)?, escaped)?;
