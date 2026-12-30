@@ -286,6 +286,7 @@ fn screen_with_test_ids(selected: &Finding, hidden: &[Finding]) -> String {
             finding_id: finding.id.clone(),
             decision: StubRouteDecision::SeamStub {
                 seam_id: format!("seam-{}", finding.id),
+                was: None,
             },
         })
         .collect();
