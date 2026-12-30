@@ -1,0 +1,13 @@
+# #21629: a literal compared with that same literal does not stop rule 18 from
+# reading the other assertions.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/self_comparing_assertion_tests.rs::ts_literal_compared_with_literal_does_not_credit_a_discarded_call",
+  "crates/ripr/src/analysis/language/typescript/self_comparing_assertion_tests.rs::ts_lone_literal_assertion_beside_a_discarded_call_is_not_exposed",
+  "crates/ripr/src/analysis/language/typescript/self_comparing_assertion_tests.rs::ts_literal_on_one_side_of_the_owner_result_stays_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs::is_same_literal_equality",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs::ts_returned_expression_unexercised",
+]

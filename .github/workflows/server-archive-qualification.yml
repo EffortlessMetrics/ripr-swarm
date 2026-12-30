@@ -280,6 +280,26 @@ jobs:
             exit 1
           fi
 
+      # Headers show what the binary asks for; this shows that a system at the
+      # floor is enough. Amazon Linux 2023 has glibc 2.34 for both architectures.
+      - name: Start the extracted Linux binary at the glibc floor
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+          FLOOR_IMAGE: public.ecr.aws/amazonlinux/amazonlinux:2023
+        run: |
+          set -euo pipefail
+          floor_glibc="$(docker run --rm "${FLOOR_IMAGE}" getconf GNU_LIBC_VERSION)"
+          test "${floor_glibc}" = "glibc 2.34"
+          at_floor=(docker run --rm --network none -v "${PWD}/extracted:/payload:ro" -v "${PWD}/fixtures/boundary_gap:/fixture:ro" "${FLOOR_IMAGE}" "/payload/${EXECUTABLE}")
+          floor_version="$("${at_floor[@]}" --version)"
+          test "${floor_version}" = "$("extracted/${EXECUTABLE}" --version)"
+          "${at_floor[@]}" check --root /fixture/input --diff /fixture/diff.patch --format json > floor-report.json
+          findings="$(jq '.findings | length' floor-report.json)"
+          test "${findings}" -gt 0
+          echo "${floor_version} found ${findings} findings on ${floor_glibc}"
+
       - name: Verify archive checksum and extraction
         if: runner.os == 'Windows'
         shell: pwsh
@@ -313,21 +333,49 @@ jobs:
           $candidateHead = (& git rev-parse HEAD).Trim()
           if ($versionExit -ne 0 -or $versionOutput -ne "ripr $expectedBinaryVersion ($candidateHead)") { throw "archive binary version check failed" }
 
+      # Runner images carry the Visual C++ runtime, so a binary that needs it
+      # starts here and prints nothing on a stock Windows machine (#20837).
+      # Server Core has no such runtime, no Rust toolchain and no git.
+      - name: Start the extracted Windows binary without the Visual C++ runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+          CLEAN_IMAGE: mcr.microsoft.com/windows/servercore:ltsc2025
+        run: |
+          docker run --rm $env:CLEAN_IMAGE cmd /c "if exist %SystemRoot%\System32\vcruntime140.dll exit 3"
+          if ($LASTEXITCODE -ne 0) { throw "clean image is unavailable or carries the Visual C++ runtime: exit $LASTEXITCODE" }
+          $payload = (Resolve-Path extracted).Path
+          # Container paths sit on the system drive, which has the same letter there.
+          $payloadMount = "$env:SystemDrive\payload"
+          $fixtureMount = "$env:SystemDrive\fixture"
+          $expectedVersion = & "extracted\$env:EXECUTABLE" --version
+          $cleanVersion = docker run --rm -v "${payload}:${payloadMount}:ro" $env:CLEAN_IMAGE "$payloadMount\$env:EXECUTABLE" --version
+          $cleanExit = $LASTEXITCODE
+          if ($cleanExit -ne 0 -or -not $cleanVersion -or $cleanVersion -ne $expectedVersion) { throw "archive binary does not start without the Visual C++ runtime: exit $cleanExit, output '$cleanVersion'" }
+          $fixture = (Resolve-Path fixtures/boundary_gap).Path
+          $report = docker run --rm -v "${payload}:${payloadMount}:ro" -v "${fixture}:${fixtureMount}:ro" $env:CLEAN_IMAGE "$payloadMount\$env:EXECUTABLE" check --root "$fixtureMount\input" --diff "$fixtureMount\diff.patch" --format json
+          $checkExit = $LASTEXITCODE
+          $findings = @(($report | Out-String | ConvertFrom-Json).findings)
+          if ($checkExit -ne 0 -or $findings.Count -eq 0) { throw "archive binary found nothing in the fixture: exit $checkExit" }
+          "clean Windows start: $cleanVersion, $($findings.Count) findings"
+
       - name: Upload qualified server artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ripr-server-qualification-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
       - name: Upload final native payload identity
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ripr-final-native-payload-${{ matrix.target }}
           path: |
             target/ripr/distribution/v*/${{ matrix.target }}/payload-identity.json
             target/ripr/distribution/v*/${{ matrix.target }}/payload-identity.md
             target/ripr/distribution/v*/${{ matrix.target }}/producer-build.json
+            target/ripr/distribution/v*/${{ matrix.target }}/native-closure.json
           if-no-files-found: error
 
       - name: Record exact build inputs
@@ -391,7 +439,7 @@ jobs:
           } | ConvertTo-Json -Depth 7 | Set-Content -Encoding utf8 "build-identity/$env:TARGET.json"
 
       - name: Upload exact build identity
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ripr-server-build-identity-${{ matrix.target }}
           path: build-identity/${{ matrix.target }}.json
@@ -623,7 +671,7 @@ jobs:
           } > dist/server-archive-qualification-receipt.md
 
       - name: Upload qualification manifest and receipt
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ripr-server-qualification-manifest
           path: |
@@ -653,7 +701,7 @@ jobs:
 
       - name: Retain managed-download composition evidence
         if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ripr-packaged-managed-download-rehearsal
           path: |
@@ -722,7 +770,7 @@ jobs:
 
       - name: Upload terminal receipt
         if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ripr-server-terminal-qualification-receipt
           path: terminal-receipt/*

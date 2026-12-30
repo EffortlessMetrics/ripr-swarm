@@ -390,8 +390,11 @@ fn selection<'a>(seams: &'a [ClassifiedSeam]) -> AgentBriefSelection<'a> {
         omitted_by_cap: 0,
         omitted_by_policy: 0,
         withheld_changed_gaps: Vec::new(),
+        fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     }
 }
 
@@ -1373,8 +1376,11 @@ fn review_comments_suppresses_repo_actionable_fallback() -> Result<(), String> {
         omitted_by_cap: 0,
         omitted_by_policy: 0,
         withheld_changed_gaps: Vec::new(),
+        fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
 
     let rendered = render_review_comments_json(
@@ -3035,8 +3041,11 @@ fn review_comments_pr_guidance_fixtures_pin_required_cases() -> Result<(), Strin
         omitted_by_cap: 0,
         omitted_by_policy: 0,
         withheld_changed_gaps: Vec::new(),
+        fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
     assert_json_fixture(
         "configured-off",
@@ -3067,8 +3076,11 @@ fn review_comments_scope_discloses_strongly_gripped_policy_omissions() -> Result
         omitted_by_cap: 0,
         omitted_by_policy,
         withheld_changed_gaps: Vec::new(),
+        fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
     let strong = render_value_with_selection(&working_set, &selection(3, 2))?;
     assert_eq!(strong["analysis_scope"]["omitted_by_policy"], 3);
@@ -3094,12 +3106,104 @@ fn review_comments_scope_discloses_strongly_gripped_policy_omissions() -> Result
         crate::output::baseline_delta::absence_not_evaluated_reason(
             &crate::output::baseline_delta::PreparedAnalysisScope::new(Some(&scope)),
             Some("src/pricing.rs"),
+            None,
         )
     };
     let all_strong = render_value_with_selection(&working_set, &selection(2, 2))?;
     assert_eq!(reason(&all_strong), None);
     assert!(reason(&strong).is_some_and(|r| r.contains("`omitted_by_policy` > 0")));
     assert!(reason(&none).is_some_and(|r| r.contains("`omitted_by_policy` > 0")));
+    Ok(())
+}
+
+/// #21190: the functions holding the other policy omissions are listed, and
+/// left out when there are none or too many to list.
+#[test]
+fn review_comments_scope_lists_functions_with_unresolved_omissions() -> Result<(), String> {
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/pricing.rs", 88)]);
+    let listed = |count: usize| {
+        let selection = AgentBriefSelection {
+            requested: 10,
+            returned: 0,
+            default: 10,
+            hard_cap: 10,
+            top_seams: Vec::new(),
+            warnings: Vec::new(),
+            omitted_by_cap: 0,
+            omitted_by_policy: count,
+            withheld_changed_gaps: Vec::new(),
+            omitted_static_limited: count,
+            omitted_strongly_gripped: 0,
+            fully_judged_changed_functions: Vec::new(),
+            omitted_unresolved_owners: (0..count)
+                .map(|index| (format!("src/pricing.rs::f{index}"), 1))
+                .collect(),
+            omitted_unresolved_new_owners: ["src/pricing.rs::f1".to_string()].into(),
+        };
+        render_value_with_selection(&working_set, &selection).map(|document| {
+            let scope = &document["analysis_scope"];
+            scope
+                .get("unresolved_omitted_seams_by_owner")
+                .map(|owners| {
+                    (
+                        owners.clone(),
+                        scope["unresolved_omitted_new_owners"].clone(),
+                    )
+                })
+        })
+    };
+    assert_eq!(listed(0)?, None);
+    assert_eq!(
+        listed(2)?,
+        Some((
+            json!({"src/pricing.rs::f0": 1, "src/pricing.rs::f1": 1}),
+            json!(["src/pricing.rs::f1"])
+        ))
+    );
+    assert_eq!(listed(super::MAX_UNRESOLVED_OMISSION_OWNERS + 1)?, None);
+    Ok(())
+}
+
+/// #20321: the changed functions with no unjudged seam are named only beside
+/// a static-limited count, and test functions are left out.
+#[test]
+fn review_comments_scope_names_fully_judged_changed_functions() -> Result<(), String> {
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/pricing.rs", 88)]);
+    let function = |file: &str| crate::app::agent_brief::AgentBriefJudgedFunction {
+        file: file.to_string(),
+        start_line: 80,
+        end_line: 95,
+        owner: format!("{file}::discount"),
+    };
+    let scope = |unjudged, functions| -> Result<Value, String> {
+        let mut selection = selection(&[]);
+        selection.omitted_by_policy = 3;
+        selection.omitted_static_limited = unjudged;
+        selection.fully_judged_changed_functions = functions;
+        Ok(render_value_with_selection(&working_set, &selection)?["analysis_scope"].clone())
+    };
+    let functions = || vec![function("src/pricing.rs"), function("tests/pricing.rs")];
+    assert_eq!(
+        scope(1, functions())?["fully_judged_changed_functions"],
+        json!([{
+            "file": "src/pricing.rs",
+            "owner": "src/pricing.rs::discount",
+            "start_line": 80,
+            "end_line": 95
+        }])
+    );
+    for silent in [
+        scope(0, functions())?,
+        scope(1, Vec::new())?,
+        scope(1, vec![function("tests/pricing.rs")])?,
+    ] {
+        assert!(
+            silent.get("fully_judged_changed_functions").is_none(),
+            "{silent}"
+        );
+    }
     Ok(())
 }
 
@@ -4039,21 +4143,99 @@ fn review_card_prefers_a_weak_value_test_over_a_different_arm_pin() -> Result<()
     Err("expected a working-set card".to_string())
 }
 
-/// #17806: the cap can hide a changed-line seam only when the last seam it
-/// kept is itself on a changed line (or a retention overflow happened).
+/// #17806, #21204: the cap can hide a seam a card would place on a changed
+/// line only when the last seam it kept has a reason such a seam can have
+/// (changed line, changed function, edited related test), a retention
+/// overflow happened, or a changed line sits in a nested function.
 #[test]
 fn cap_omission_names_whether_a_changed_line_seam_can_be_missing() {
     let seams = vec![classified(10), classified(20)];
+    let plain =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/lib.rs", 10)]);
     let mut on_changed = selection(&seams);
     on_changed.omitted_by_cap = 3;
-    assert!(cap_may_omit_changed_line_seams(&on_changed));
+    assert!(cap_may_omit_changed_line_seams(&on_changed, &plain));
 
-    let mut context_last = selection(&seams);
-    context_last.omitted_by_cap = 3;
-    if let Some(last) = context_last.top_seams.last_mut() {
-        last.why_now.reason = AgentBriefWhyNowReason::SameFileSeam;
+    let with_last = |reason, confidence| {
+        let mut kept = selection(&seams);
+        kept.omitted_by_cap = 3;
+        if let Some(last) = kept.top_seams.last_mut() {
+            last.why_now.reason = reason;
+            last.why_now.confidence = confidence;
+        }
+        kept
+    };
+    // A seam in a function the diff edits is placed on that function's
+    // changed line, under either of these reasons (#21204).
+    for (reason, confidence) in [
+        (
+            AgentBriefWhyNowReason::ChangedOwnerFunction,
+            AgentBriefWhyNowConfidence::High,
+        ),
+        (
+            AgentBriefWhyNowReason::ChangedTestForRelatedSeam,
+            AgentBriefWhyNowConfidence::High,
+        ),
+    ] {
+        assert!(
+            cap_may_omit_changed_line_seams(&with_last(reason, confidence), &plain),
+            "{reason:?}"
+        );
     }
-    assert!(!cap_may_omit_changed_line_seams(&context_last));
+    // Every later reason ranks below all of them, so nothing placed was cut.
+    for (reason, confidence) in [
+        (
+            AgentBriefWhyNowReason::ChangedAssertionNearRelatedTest,
+            AgentBriefWhyNowConfidence::Medium,
+        ),
+        (
+            AgentBriefWhyNowReason::ChangedTestForRelatedSeam,
+            AgentBriefWhyNowConfidence::Medium,
+        ),
+        (
+            AgentBriefWhyNowReason::SameFileSeam,
+            AgentBriefWhyNowConfidence::Low,
+        ),
+    ] {
+        assert!(
+            !cap_may_omit_changed_line_seams(&with_last(reason, confidence), &plain),
+            "{reason:?}"
+        );
+    }
+    let context_last = with_last(
+        AgentBriefWhyNowReason::SameFileSeam,
+        AgentBriefWhyNowConfidence::Low,
+    );
+
+    // A changed line in a nested function: the outer function's seams are
+    // placed on it under any reason, so the reading stays conservative. The
+    // same line owned by its only enclosing function, or in a test file, does
+    // not.
+    let owner = |file: &str, name: &str| AgentBriefChangedOwner::new(file, 10, name);
+    let nested = plain
+        .clone()
+        .with_changed_owners(vec![owner("src/lib.rs", "outer::inner")])
+        .with_enclosing_owners(vec![
+            owner("src/lib.rs", "outer"),
+            owner("src/lib.rs", "outer::inner"),
+        ]);
+    assert!(cap_may_omit_changed_line_seams(&context_last, &nested));
+    let flat = plain
+        .clone()
+        .with_changed_owners(vec![owner("src/lib.rs", "outer")])
+        .with_enclosing_owners(vec![owner("src/lib.rs", "outer")]);
+    assert!(!cap_may_omit_changed_line_seams(&context_last, &flat));
+    let nested_test = plain
+        .clone()
+        .with_changed_owners(vec![owner("tests/it.rs", "outer::inner")])
+        .with_enclosing_owners(vec![
+            owner("tests/it.rs", "outer"),
+            owner("tests/it.rs", "outer::inner"),
+        ]);
+    assert!(!cap_may_omit_changed_line_seams(
+        &context_last,
+        &nested_test
+    ));
 
     // Discriminating alternates: a retention overflow or nothing kept stays
     // conservative.
@@ -4061,9 +4243,9 @@ fn cap_omission_names_whether_a_changed_line_seam_can_be_missing() {
     overflow
         .warnings
         .push(crate::app::agent_brief::RETENTION_OVERFLOW_WARNING.to_string());
-    assert!(cap_may_omit_changed_line_seams(&overflow));
+    assert!(cap_may_omit_changed_line_seams(&overflow, &plain));
     let empty: Vec<ClassifiedSeam> = Vec::new();
-    assert!(cap_may_omit_changed_line_seams(&selection(&empty)));
+    assert!(cap_may_omit_changed_line_seams(&selection(&empty), &plain));
 }
 
 #[test]

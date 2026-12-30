@@ -46,7 +46,7 @@ Evidence
   - discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches error variant: raise ValueError("retries must not be negative") (line 3)
   - related test tests/test_shop.py:6 test_invalid uses strong exact error variant oracle: pytest.raises(ValueError, match="invalid literal"); misses: no assertion pins `message "retries must not be negative"`
-  - related test tests/test_shop.py:11 test_valid uses no oracle
+  - related test tests/test_shop.py:11 test_valid uses exact value oracle, not graded against this probe: assert check(3) == 3; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
   - A strong Python oracle reaches `check`, but every strong related error assertion expects a literal message pattern (`invalid literal`) that none of the messages `check` raises matches, and its body passes another call's result as an argument, which is evaluated first and can raise the expected error itself, so the assertion is not established to observe this function. Pass literal arguments, and match a message this function raises

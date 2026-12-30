@@ -222,6 +222,14 @@ tool ran to completion, so this is a notification, not a refusal
 alert with no source location). A healthy run emits no `invocations` and is
 byte-identical to before.
 
+A file the pass read that changes before the pass finishes is the same
+incomplete result (#20747). Every seam's evidence is withdrawn, and the same
+`producer_failure` entry says so in its `detail` and names the first changed
+file. The repo badge refuses it as it refuses a failed warm. Creating, renaming
+or deleting a file the pass did not read withdraws nothing: when only directory
+metadata moved, each source is compared again by content, resolved location and
+package.
+
 A seam cut alone is disclosed the same way in standard SARIF fields (#17411):
 `tool.driver.notifications[]` declares `repo_seam_limit_applied`, and
 `runs[0].invocations[0]` (`executionSuccessful: true`) carries one
@@ -230,6 +238,14 @@ repo-exposure repair route. When the evidence pass also failed, its
 `seam_evidence_limited` entries follow in the same invocation. Warning, not
 error: the run executed and its results are valid, matching the diff-scoped
 incomplete-analysis notification (#17337).
+
+The diff-first language entries (`typescript_diff_first`, `python_diff_first`)
+reach SARIF too (#20511): the same categories in
+`runs[0].properties.limitations[]`, and one warning-level entry per language
+under `tool.driver.notifications[].id = "language_diff_first"`. `run_status`
+stays `complete`, as in JSON. Without them a Python root uploads a run that
+code scanning shows as clean. A root that holds Rust source carries neither
+entry.
 
 `ripr agent status` (the pilot withheld-every-seam stop) reads the retained
 pilot `repo-exposure.json` by `limitations[]` category as well as `run_status`.

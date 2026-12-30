@@ -110,10 +110,13 @@ pub(crate) fn row_behavior(row: &Value) -> String {
 
 /// A gap record the gap-ledger route did not render as a card, for a reason
 /// that leaves the finding open: no repair card or route, ineligible for a
-/// PR comment, or past the cap. A duplicate of a rendered card, and a
-/// record already suppressed, waived or resolved, are not open findings.
+/// PR comment, or past the cap. A duplicate of a rendered card, a record
+/// already suppressed, waived or resolved, and a change the tests are read
+/// as already observing (`exposed`, #20330) are not open findings.
 fn withheld_gap_record(row: &Value) -> bool {
     row.get("gap_id").is_some_and(Value::is_string)
+        && row["gap_state"] != crate::domain::EvidenceState::AlreadyObserved.as_str()
+        && row["finding"]["classification"] != "exposed"
         && !matches!(
             row["reason"].as_str(),
             Some("duplicate_dedupe_fingerprint" | "policy_state_not_commentable")
@@ -164,6 +167,9 @@ pub(crate) fn limitation_label(row: &Value) -> String {
         let exposure = crate::output::gap_vocabulary::present_exposure_class(class);
         format!("{exposure} in {owner}")
     } else if row["reason"] != "static_limitation" && withheld_gap_record(row) {
+        if let Some(label) = finding_label(&row["finding"]) {
+            return label;
+        }
         // The row's message is a ledger token, not a sentence.
         "No repair card for this finding; see the gap ledger".to_owned()
     } else {
@@ -172,6 +178,24 @@ pub(crate) fn limitation_label(row: &Value) -> String {
             .unwrap_or("Static evidence is limited")
             .to_owned()
     }
+}
+
+/// The class, changed line and possible miss of a withheld preview finding
+/// (#20331). Its parts are bounded by the ledger producer; renderers keep it
+/// inside a code span or escape it.
+fn finding_label(finding: &Value) -> Option<String> {
+    let class = finding["classification"].as_str()?;
+    let mut label = crate::output::gap_vocabulary::present_exposure_class(class);
+    if let Some(owner) = finding["owner"].as_str() {
+        label.push_str(&format!(" in {owner}"));
+    }
+    if let Some(changed) = finding["changed"].as_str() {
+        label.push_str(&format!(": `{changed}`"));
+    }
+    if let Some(may_miss) = finding["may_miss"].as_str() {
+        label.push_str(&format!(" - {may_miss}"));
+    }
+    Some(label)
 }
 
 pub(crate) fn has_unplaced_limitation(report: &Value) -> bool {
@@ -191,11 +215,30 @@ pub(crate) fn bounded_report(report: &Value) -> bool {
         || cap_may_hide_changed_lines(scope)
 }
 
+/// How many findings the item limit left out of the report altogether, when
+/// one of them may sit on a changed line (#20325). `None` when there is none
+/// or the count is unreadable. The flag says the count is a minimum: the
+/// analysis also stopped before evaluating every seam.
+pub(super) fn cap_omitted_findings(report: &Value) -> Option<(u64, bool)> {
+    let scope = &report["analysis_scope"];
+    let count = scope["cap_omitted_seams"]
+        .as_u64()
+        .filter(|count| *count > 0 && cap_may_hide_changed_lines(scope))?;
+    let minimum = ["budget_stopped_seams", "unevaluated_seams"]
+        .iter()
+        .any(|key| {
+            scope
+                .get(*key)
+                .is_some_and(|value| value.as_u64() != Some(0))
+        });
+    Some((count, minimum))
+}
+
 /// A cap that dropped seams hides something from a pull-request reader only
 /// when a dropped seam can sit on a changed line (#17806). The producer says
 /// so explicitly; a document without that statement keeps the conservative
 /// reading that any cap omission may.
-fn cap_may_hide_changed_lines(scope: &Value) -> bool {
+pub(crate) fn cap_may_hide_changed_lines(scope: &Value) -> bool {
     scope
         .get("cap_omitted_seams")
         .is_some_and(|v| v.as_u64() != Some(0))

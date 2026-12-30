@@ -186,6 +186,16 @@ Baseline diff treats a nonzero `budget_stopped_seams` like
 `unevaluated_seams`: absence is not resolution. A caller abort or deadline
 during the stage still ends the attempt.
 
+The guidance lists at most ten seams. `analysis_scope.cap_omitted_seams`
+counts the ranked seams the cap dropped, and
+`cap_omitted_seams_may_include_changed_lines` says whether one of them may be
+a seam that would be placed on a changed line: its own line changed, or
+another line of its function did. `false` is a guarantee; `true` is
+conservative. The gate judges only the listed seams, so it treats a
+nonzero or malformed count as a warning, unless that statement is `false`, and
+`calibrated-gate` blocks on it (#21204). In the other modes the dropped seams
+are still unjudged: the warning is a disclosure, not a decision about them.
+
 The diff is the committed `--base`/`--head` range, but owners, tests and
 evidence are read from the files on disk. After diff discovery the command
 compares the tracked files under `--root` with the resolved `head_sha`
@@ -204,8 +214,15 @@ unchanged. A `--head` that never resolved to a commit id is left as the
 receipt already shows it. A CI checkout of a pull request's merge ref with
 `--head` naming the pull request's head commit is such a difference whenever
 the base has moved; the generated workflow checks out the head commit.
-Readers of `base_sha` and `head_sha` alone (the gate's `producer_subject`,
-`pr-ledger record`, the PR summary comment) do not yet act on the limitation.
+Readers of `base_sha` and `head_sha` carry the limitation through (#19107).
+The gate's `producer_subject` keeps the shas, which name the diff range, and
+adds `worktree_limitation` plus a decision warning, so the status is not
+`pass`. `pr-ledger record` adds the same warning to its record, from the gate
+decision or from the guidance document. The PR summary comment's last line
+says the evidence was read from a working tree that differs from the head
+commit (or was not confirmed to match it) instead of calling it evidence for
+that commit. A receipt with a `null` `reusable_cache_identity` and neither
+limitation reads as `worktree_head_unverified`.
 
 A propagated `DeadlineExceeded` finalizes the run receipt as `limited_timeout`
 with the active phase. An ordinary source error remains `failed`, even if a

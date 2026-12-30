@@ -71,9 +71,32 @@ impl<'a> WholeValueFieldPin<'a> {
         {
             return false;
         }
-        if !super::oracle_kind_matches_seam_kind(SeamKind::FieldConstruction, &oracle.kind) {
-            return false;
-        }
+        super::oracle_kind_matches_seam_kind(SeamKind::FieldConstruction, &oracle.kind)
+            && self.read(index, |pin, foreign| {
+                pin.admits(test, oracle, index, foreign, syntax)
+            })
+    }
+
+    /// Whether `oracle` pins this owner's own result to a value of the field
+    /// the owner provably does not compute, so the test fails on the code as
+    /// it stands and naming the field earns nothing.
+    pub(super) fn contradicts(
+        &self,
+        test: &TestSummary,
+        oracle: &OracleFact,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        self.read(index, |pin, foreign| {
+            pin.pins_uncomputed_field(test, oracle, index, foreign, syntax)
+        })
+    }
+
+    fn read(
+        &self,
+        index: &RustIndex,
+        ask: impl FnOnce(&OwnerReturnPin, &dyn Fn(&std::path::Path, &str) -> bool) -> bool,
+    ) -> bool {
         let context = ProbeContext::new(
             &self.probe,
             Some(self.owner),
@@ -82,16 +105,10 @@ impl<'a> WholeValueFieldPin<'a> {
             index,
             false,
         );
-        self.pin.admits(
-            test,
-            oracle,
-            index,
-            &|file, name| {
-                index.files().get(file).is_none_or(|facts| {
-                    context.test_file_imports_foreign_callee_name(file, &facts.source, name)
-                })
-            },
-            syntax,
-        )
+        ask(&self.pin, &|file, name| {
+            index.files().get(file).is_none_or(|facts| {
+                context.test_file_imports_foreign_callee_name(file, &facts.source, name)
+            })
+        })
     }
 }
