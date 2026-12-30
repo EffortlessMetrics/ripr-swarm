@@ -4,6 +4,10 @@
 //! Controls: a function something calls, a test that invokes a macro ripr
 //! cannot see through, and a tail with no value to pin keep the refusal.
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,7 +40,7 @@ impl Repo {
         extra: &[(&str, &str)],
     ) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_temp_dir().join(format!(
             "ripr-uncalled-start-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
