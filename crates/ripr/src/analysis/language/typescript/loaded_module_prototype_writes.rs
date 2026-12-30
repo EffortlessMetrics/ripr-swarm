@@ -74,6 +74,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -430,9 +431,8 @@ fn find_loaded_writes(
         snapshot.read(&needed, workers);
         if hop > 0 {
             for file in frontier {
-                if !entries.contains_key(&file) {
-                    let of_file = static_entries(snapshot, statics, file);
-                    entries.insert(file, of_file);
+                if let Entry::Vacant(entry) = entries.entry(file) {
+                    entry.insert(static_entries(snapshot, statics, file));
                 }
             }
         }
