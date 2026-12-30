@@ -117,9 +117,22 @@ fn omission_payload_change_invalidates_unchanged_on_both_pull_paths() -> Result<
     );
 
     let second = commit(harness.service.inner(), bounded_workspace(&uri, 3, &budget))?;
+    // The served membership is unchanged; the omission disclosure's counts
+    // changed (1 of 2 -> 2 of 3), which must still invalidate `unchanged`.
+    let regular = |served: Vec<tower_lsp_server::ls_types::Diagnostic>| {
+        served
+            .into_iter()
+            .filter(|diagnostic| {
+                diagnostic.code
+                    != Some(tower_lsp_server::ls_types::NumberOrString::String(
+                        crate::lsp::diagnostic_catalog::DIAGNOSTIC_BUDGET_OMITTED_CODE.to_string(),
+                    ))
+            })
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        first.served_diagnostics_for_uri(&uri),
-        second.served_diagnostics_for_uri(&uri)
+        regular(first.served_diagnostics_for_uri(&uri)),
+        regular(second.served_diagnostics_for_uri(&uri))
     );
     assert_eq!(
         applied_result(stored_selection(&first)?)?.snapshot_profile_budget_identity,
@@ -294,7 +307,21 @@ fn omission_profile_only_and_unavailable_controls_have_no_marker() -> Result<(),
     let items = document["items"]
         .as_array()
         .ok_or("fallback items missing")?;
-    assert_eq!(items.len(), 2);
+    // The unavailable budget serves a bounded subset, not the batch
+    // unfiltered: with a zero-item cap no regular diagnostic is served, only
+    // the one in-band unavailable disclosure (which carries a governed
+    // diagnostic id like any published diagnostic).
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0]["code"],
+        serde_json::json!("ripr-diagnostic-budget-omitted"),
+        "the served item must be the unavailable disclosure: {items:?}"
+    );
+    assert_eq!(
+        items[0]["data"]["delivery_unavailable"],
+        serde_json::json!(true),
+        "the disclosure must be typed as a delivery limitation: {items:?}"
+    );
     assert!(
         items
             .iter()
@@ -343,13 +370,21 @@ fn omission_actual_push_document_and_workspace_payload_parity() -> Result<(), St
         let outcome = async {
             let uri = parity_uri("wire.rs")?;
             let mut previous = Vec::new();
-            for (budget, count, expected_selected, expected_scope, expected_reason) in [
+            for (
+                budget,
+                count,
+                expected_selected,
+                expected_scope,
+                expected_reason,
+                expected_disclosure,
+            ) in [
                 (
                     DiagnosticBudget::default(),
                     51,
                     50,
                     "document",
                     Some("document_item_limit"),
+                    true,
                 ),
                 (
                     DiagnosticBudget {
@@ -361,6 +396,7 @@ fn omission_actual_push_document_and_workspace_payload_parity() -> Result<(), St
                     1,
                     "workspace",
                     Some("workspace_item_limit"),
+                    true,
                 ),
                 (
                     DiagnosticBudget {
@@ -368,9 +404,10 @@ fn omission_actual_push_document_and_workspace_payload_parity() -> Result<(), St
                         ..Default::default()
                     },
                     2,
-                    1,
+                    0,
                     "workspace",
                     Some("serialized_byte_limit"),
+                    false,
                 ),
                 (
                     DiagnosticBudget {
@@ -382,9 +419,10 @@ fn omission_actual_push_document_and_workspace_payload_parity() -> Result<(), St
                     0,
                     "workspace",
                     Some("workspace_item_limit"),
+                    true,
                 ),
-                (DiagnosticBudget::default(), 1, 1, "document", None),
-                (DiagnosticBudget::default(), 0, 0, "document", None),
+                (DiagnosticBudget::default(), 1, 1, "document", None, false),
+                (DiagnosticBudget::default(), 0, 0, "document", None, false),
             ] {
                 let mut fixture = bounded_workspace(&uri, count, &budget);
                 let workspace_limited = budget.max_items_per_workspace_response <= 2;
@@ -521,7 +559,8 @@ fn omission_actual_push_document_and_workspace_payload_parity() -> Result<(), St
                 let push_items = &publication["params"]["diagnostics"];
                 assert_eq!(
                     push_items.as_array().map(Vec::len),
-                    Some(expected_selected + usize::from(count > expected_selected))
+                    Some(expected_selected + usize::from(expected_disclosure)),
+                    "push payload size (selected + in-band disclosure)"
                 );
                 assert_eq!(
                     document["items"], *push_items,
@@ -555,6 +594,12 @@ fn omission_actual_push_document_and_workspace_payload_parity() -> Result<(), St
                             .iter()
                             .all(|item| item["data"]["diagnostic_id"].is_string())
                     );
+                    continue;
+                }
+                if !expected_disclosure {
+                    // A byte budget below the fixed disclosure size serves no
+                    // in-band item; the log channel carries the limitation.
+                    assert_eq!(push_items.as_array().map(Vec::len), Some(0));
                     continue;
                 }
                 let marker = &push_items[expected_selected];
