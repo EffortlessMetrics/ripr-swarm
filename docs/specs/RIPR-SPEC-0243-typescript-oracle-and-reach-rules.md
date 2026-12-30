@@ -3621,7 +3621,17 @@ plain form in seven places:
    old and new threshold put on opposite sides of the comparison (`20`), and
    the expected value is one of the two arms. An argument outside that
    interval, an expected value equal to neither arm, a wrapped call and
-   equal arms keep the old reading.
+   equal arms keep the old reading. A `return` or `throw` inside a loop above
+   the conditional, or between that loop and the conditional
+   (`hit = true; break;` and then `if (hit) return 400;`), may end the call
+   first (#21365), so neither this rule nor the changed arm above credits the
+   call then, unless the expected value is a constant that exit cannot give
+   (`return 400` above, `900` expected). An exit whose value the text does
+   not show, a `throw` in an owner with a `catch`, and a `break` or
+   `continue` to a label whose statement holds the changed line may give any
+   value. The same holds for a string
+   argument whose length equals the number a changed `.length` comparison
+   names.
 5. A message that is one template literal with interpolations (`not a
    count: ${text}` becoming `not a number: ${text}`, the same expressions
    in both) is read as fixed text around holes. An anchored `toThrow`
