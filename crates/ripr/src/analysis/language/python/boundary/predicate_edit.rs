@@ -235,7 +235,7 @@ pub(in crate::analysis::language::python) fn observed_call_gap(
     owner: &PythonOwner,
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    owner_source: &str,
+    owner_source: Option<&str>,
     paths_enumerated: impl FnOnce() -> bool,
 ) -> Option<PythonBoundaryEvidence> {
     let (_, new, old) = change;
@@ -274,7 +274,7 @@ pub(in crate::analysis::language::python) fn whole_condition_gap(
     change: (usize, &str, &str),
     owner: &PythonOwner,
     candidates: &[PythonRelatedCandidate<'_>],
-    owner_source: &str,
+    owner_source: Option<&str>,
 ) -> Option<PythonBoundaryEvidence> {
     let (_, new, old) = change;
     // The truthiness-swap rule read a plain swap already, and its refusals
@@ -309,13 +309,21 @@ pub(in crate::analysis::language::python) fn whole_condition_gap(
 /// it. `is_stable_parameter` gives up on any `for` or comprehension in the
 /// body; neither changes the value unless a statement or a walrus binds the
 /// name (#23015).
-fn holds_call_value<'a>(owner: &'a PythonOwner, source: &str) -> impl Fn(&str) -> bool + use<'a> {
-    let walrus = source
-        .lines()
-        .skip(owner.start_line.saturating_sub(1))
-        .take(owner.end_line.saturating_sub(owner.start_line) + 1)
-        .any(|line| line.contains(":="));
-    move |name| !walrus && owner.term_facts.body_binding_count(name) == Some(0)
+fn holds_call_value<'a>(
+    owner: &'a PythonOwner,
+    source: Option<&str>,
+) -> impl Fn(&str) -> bool + use<'a> {
+    let walrus = source.is_none_or(|source| {
+        source
+            .lines()
+            .skip(owner.start_line.saturating_sub(1))
+            .take(owner.end_line.saturating_sub(owner.start_line) + 1)
+            .any(|line| line.contains(":="))
+    });
+    move |name| {
+        owner.term_facts.is_stable_parameter(name)
+            || !walrus && owner.term_facts.body_binding_count(name) == Some(0)
+    }
 }
 
 /// The exclusion both readings share: a plain function, every one of `calls`

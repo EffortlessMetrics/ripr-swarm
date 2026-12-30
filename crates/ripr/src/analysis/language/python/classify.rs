@@ -2297,7 +2297,7 @@ fn classify_change_for_owner_inner<'a>(
                             owner,
                             &related_candidates,
                             &focus,
-                            owner_source?,
+                            owner_source,
                             || {
                                 super::constant_arithmetic::owner_paths_enumerated(
                                     owner,
@@ -2316,7 +2316,7 @@ fn classify_change_for_owner_inner<'a>(
                     (line, line_text, old_line_text?),
                     owner,
                     &related_candidates,
-                    owner_source?,
+                    owner_source,
                 )
                 .filter(|_| {
                     super::constant_arithmetic::owner_paths_enumerated(
