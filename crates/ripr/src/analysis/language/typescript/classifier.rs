@@ -10,6 +10,7 @@ mod changed_constant;
 #[cfg(test)]
 mod field_read_tests;
 mod owner_mentions;
+mod render_run;
 mod unseen_change;
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
@@ -15185,11 +15186,12 @@ fn classify_resolved_owner_once(
     // keeps the remedy that names it.
     let is_constant = matches!(owner.owner_kind, OwnerKind::ModuleFunction)
         && super::probe_shape::module_scalar_constant_literal(line_text).is_some();
-    let tested_caller_unknown = static_limit.is_none()
-        && matches!(verdict.class, ExposureClass::WeaklyExposed)
-        && (ladder_exposed || returned_expression_unexercised || literal_already_expected)
+    let callers_are_tested = static_limit.is_none()
         && !is_constant
         && (!context.tested_callers.is_empty() || context.cross_module_fan_in_limited);
+    let mut tested_caller_unknown = callers_are_tested
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && (ladder_exposed || returned_expression_unexercised || literal_already_expected);
     if tested_caller_unknown {
         verdict.class = ExposureClass::StaticUnknown;
         verdict.observe_state = StageState::Unknown;
@@ -15235,6 +15237,28 @@ fn classify_resolved_owner_once(
         verdict.observe_state = StageState::Weak;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![unseen];
+    }
+    if matches!(verdict.class, ExposureClass::Exposed)
+        && let Some(missing) = ts_render_unseen(&post_ladder_context)
+    {
+        if callers_are_tested {
+            // A test of a caller may notice what these tests do not.
+            tested_caller_unknown = true;
+            verdict.class = ExposureClass::StaticUnknown;
+            verdict.observe_state = StageState::Unknown;
+            verdict.discriminate_state = StageState::Unknown;
+            verdict.missing = vec![ts_tested_caller_summary(
+                &owner.name,
+                &context.tested_callers,
+                &missing,
+            )];
+        } else {
+            verdict.class = ExposureClass::WeaklyExposed;
+            verdict.discriminate_state = StageState::Weak;
+            verdict.missing = vec![missing];
+            verdict.next_step = Some(ts_render_unseen_next_step(owner));
+            verdict.input_not_shown = true;
+        }
     }
     // #9874: credit only an exact retry/count witness. All other counted
     // loop shapes continue through the rule 8 abstention below.
@@ -18734,6 +18758,53 @@ fn ts_const_literal_binding(callback: &str, masked: &str, name: &str) -> Option<
                 && digits.matches('.').count() <= 1
         };
     (array || primitive).then(|| initializer.to_string())
+}
+
+fn ts_render_unseen_next_step(owner: &TypeScriptOwner) -> String {
+    format!(
+        "Render `{}` in a test with props for which the old and the new code show something different, and assert what differs.",
+        owner.name
+    )
+}
+
+/// RIPR-SPEC-0471 rule 1 (#17571): every related test renders the component
+/// and passes on both versions of the changed line, so none notices the
+/// change. One test that cannot be worked out keeps the verdict.
+fn ts_render_unseen(context: &TsPostLadderContext<'_>) -> Option<String> {
+    if !context.single_line_replacement {
+        return None;
+    }
+    let mut tests: Vec<&TypeScriptTest> = Vec::new();
+    for candidate in context.candidates {
+        if !tests.iter().any(|test| std::ptr::eq(*test, candidate.test)) {
+            tests.push(candidate.test);
+        }
+    }
+    let outcomes = render_run::outcomes(
+        context.workspace_root?,
+        &context.owner.file,
+        (context.line, context.old_line_text?, context.line_text),
+        &tests,
+    )?;
+    let unseen = outcomes
+        .iter()
+        .all(|outcome| outcome.passes_before && outcome.passes_after);
+    unseen.then(|| {
+        let names: Vec<String> = tests
+            .iter()
+            .take(MAX_LISTED_ENTRY_NAMES)
+            .map(|test| format!("`{}`", test.name))
+            .collect();
+        format!(
+            "No related test notices the change to `{}`: with the props that {} use{}, the old and the new code give every assertion the same answer.",
+            context.owner.name,
+            match tests.len().saturating_sub(names.len()) {
+                0 => names.join(", "),
+                more => format!("{} and {more} more", names.join(", ")),
+            },
+            if tests.len() == 1 { "s" } else { "" },
+        )
+    })
 }
 
 /// #18263: `Some` when the changed line edits one arm of a JSX ternary over
