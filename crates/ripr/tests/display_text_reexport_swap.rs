@@ -244,7 +244,7 @@ fn honest_display_twin(imports: &str, body: &str, label: &str) -> Result<(), Str
         .ok_or("shape fixture: no OLD line")?;
     let (old_line, new_line) = (line.replace("OLD", OLD), line.replace("OLD", NEW));
     let patch = format!(
-        "diff --git a/src/shape.rs b/src/shape.rs\n--- a/src/shape.rs\n+++ b/src/shape.rs\n@@ -{},{old_lines} +{at},{new_lines} @@\n-{old_body}\n+{new_body}\n",
+        "diff --git a/src/shape.rs b/src/shape.rs\n--- a/src/shape.rs\n+++ b/src/shape.rs\n@@ -{at},{old_lines} +{at},{new_lines} @@\n-{old_body}\n+{new_body}\n",
         at = at + 1,
         old_lines = old_line.lines().count(),
         new_lines = new_line.lines().count(),
