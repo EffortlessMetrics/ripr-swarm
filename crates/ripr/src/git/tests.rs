@@ -1585,11 +1585,31 @@ fn deadline_kills_pipe_inheriting_descendants_without_blocking_the_reader() -> R
     Ok(())
 }
 
-/// #21208 / #20786: a pipe-holding descendant must not make a timed-out call
-/// wait for it to finish. The collector returns within the deadline plus the
-/// short post-kill drain. Since #20786 the shared git spawn also sweeps
-/// descendants on timeout, so the three-second helper must not live long
-/// enough to create its marker.
+/// Start a three-second helper that writes `marker` when it ends, re-parented
+/// away from the owned primary so #20786 parent-chain sweeps do not reap it.
+#[cfg(unix)]
+fn spawn_detached_pipe_holding_helper_script() -> &'static str {
+    // Double-fork plus `setsid()` orphans the sleeper so #20786 parent-chain
+    // sweeps do not reap it, while it keeps the inherited pipe descriptors.
+    r#"marker="$1"
+python3 -c 'import os,sys,time
+if os.fork():
+    sys.exit(0)
+os.setsid()
+if os.fork():
+    sys.exit(0)
+time.sleep(3)
+open(sys.argv[1],"w").close()' "$marker"
+wait"#
+}
+
+/// #21208: a descendant that outlives the kill and holds the output pipes
+/// must not make a timed-out call wait for it. The descendant creates the
+/// marker when it ends, three seconds in: a collector that waits for the pipes
+/// to close returns after the marker exists. The marker must then appear, or
+/// no descendant outlived the kill and the fixture proved nothing. Since
+/// #20786 the helper starts in its own session so it still outlives the group
+/// kill while wrapper-style descendants in the same group are swept.
 #[cfg(unix)]
 #[test]
 fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
@@ -1599,12 +1619,14 @@ fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
     let started = Instant::now();
     let dir = tempfile::tempdir().map_err(|err| format!("create marker dir: {err}"))?;
     let marker = dir.path().join("descendant-ended");
-    let mut command = unix_sh_command(["-c", "(sleep 3; : > \"$1\") & wait", "sh"]);
+    let mut command = unix_sh_command(["-c", spawn_detached_pipe_holding_helper_script(), "sh"]);
     command.arg(&marker);
     let result = collect_output_with_optional_deadline_and_limit(
         command,
         // One second, not a few tens of milliseconds: it gives `sh` room to
-        // fork the subshell before the kill on a stalled runner.
+        // fork the subshell before the kill on a stalled runner. The old
+        // five-second wait still fails here, since the pipes close at about
+        // three seconds, inside it.
         Some(Duration::from_secs(1)),
         64 * 1024,
         "pipe-holding-descendant-test",
@@ -1628,9 +1650,12 @@ fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
             "the timed-out call returned only after its pipe-holding descendant ended".to_string(),
         );
     }
-    std::thread::sleep(Duration::from_secs(4));
-    if marker.exists() {
-        return Err("pipe-holding descendant outlived the timeout tree kill (#20786)".to_string());
+    let waited = Instant::now();
+    while !marker.exists() {
+        if waited.elapsed() > Duration::from_secs(30) {
+            return Err("no descendant outlived the timeout kill to create the marker".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
     Ok(())
 }
