@@ -2714,9 +2714,7 @@ fn related_test_relation_by_name(
 /// Whether a request of the test's Django client leads to the owner
 /// (`django_routes.rs`, #22527).
 fn requests_django_view(test: &PythonTest, owner: &PythonOwner) -> bool {
-    test.django_views
-        .iter()
-        .any(|(file, view)| *file == owner.file && *view == owner.qualified_name)
+    test.django_requests.lead_to(owner)
 }
 
 /// Whether a same-file value helper the test calls (`value_helpers.rs`,
@@ -3734,7 +3732,8 @@ fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bo
 
 /// [`body_calls_owner`] for a test, except that a method owner's bare
 /// `.name(` match does not count when every such call runs on an instance of
-/// a class the test module defines with its own `name` (#17644).
+/// a class the test module defines with its own `name` (#17644), or is a Django
+/// test client request that another relation reads (#22567).
 fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonOwner) -> bool {
     if !body_calls_owner(&test.body_text, owner) {
         return false;
@@ -3743,7 +3742,10 @@ fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonO
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     );
-    if !is_method || !method_calls_only_on_test_module_classes(test, &owner.name) {
+    if !is_method
+        || !method_calls_only_on_test_module_classes(test, &owner.name)
+            && !test.django_requests.spell_only_requests(owner)
+    {
         return true;
     }
     contains_call_name(&test.body_text, &owner.name)

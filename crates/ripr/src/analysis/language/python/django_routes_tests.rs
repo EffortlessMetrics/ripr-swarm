@@ -48,17 +48,21 @@ impl Project {
         if tests.is_empty() {
             return Err(format!("no test read in:\n{source}"));
         }
-        django_routes::attach_django_views(&mut tests, &BTreeSet::from([views_file]), &sources);
+        django_routes::attach_django_requests(&mut tests, &BTreeSet::from([views_file]), &sources);
         let owners = extract_owners(
             views_file,
             sources.get(views_file).ok_or("the views file is missing")?,
         );
         let mut found: Vec<String> = tests
             .iter()
-            .flat_map(|test| test.django_views.iter().map(|(_, view)| view.clone()))
+            .flat_map(|test| {
+                test.django_requests
+                    .views
+                    .iter()
+                    .map(|(_, view)| view.clone())
+            })
             .collect();
-        // A method's name (`get`) is also spelled by the request itself, which
-        // an older relation reads first; a function shows this one.
+        // The methods of a class view have their own test below.
         for owner in &owners {
             if owner.owner_kind == Some(OwnerKind::Function) {
                 let related = related_test_candidates(owner, &tests)
@@ -265,5 +269,114 @@ fn no_url_table_or_another_one_links_nothing() -> Result<(), String> {
         let request = format!("self.client.get(\"{other}\")");
         assert!(Project::new().request(&request)?.is_empty(), "{other}");
     }
+    Ok(())
+}
+
+/// How a test in a `TestCase` with this body relates to the method `owner` of
+/// `views`, which `urls` routes.
+fn relation(
+    views: &str,
+    urls: &str,
+    owner: &str,
+    body: &str,
+) -> Result<Option<PythonRelationKind>, String> {
+    let test_file = Path::new("shop/tests/test_views.py");
+    let views_file = Path::new("shop/views.py");
+    let project = Project::new()
+        .with("shop/views.py", views)
+        .with("shop/urls.py", urls);
+    let source = case("", body);
+    let mut tests = extract_tests(test_file, &source);
+    let mut sources = project.files;
+    sources.insert(test_file.to_path_buf(), source);
+    django_routes::attach_django_requests(&mut tests, &BTreeSet::from([views_file]), &sources);
+    let owners = extract_owners(views_file, views);
+    let owner = owners
+        .iter()
+        .find(|found| found.qualified_name == owner)
+        .ok_or("the method is missing")?;
+    Ok(related_test_candidates(owner, &tests)
+        .first()
+        .map(|candidate| candidate.relation))
+}
+
+const CLASSES: &str = "from django.views import View\n\n\ndef index(request):\n    return 1\n\n\nclass Order(View):\n    def get(self, request, n):\n        return n\n\n\nclass Price(View):\n    def get(self, request, n):\n        return n + 1\n";
+const ROUTED: &str = "from django.urls import path\nfrom shop import views\n\nurlpatterns = [\n    path(\"\", views.index),\n    path(\"order/<int:n>/\", views.Order.as_view()),\n    path(\"price/<int:n>/\", views.Price.as_view()),\n]\n";
+
+#[test]
+fn a_request_is_no_call_of_every_view_method_of_its_verb() -> Result<(), String> {
+    let order = "r = self.client.get(\"/shop/order/3/\")";
+    // The request that leads to the view, and requests that lead elsewhere:
+    // another class, a function, no route.
+    for (body, expected) in [
+        (order, Some(PythonRelationKind::DjangoViewRequest)),
+        ("r = self.client.get(\"/shop/price/3/\")", None),
+        ("r = self.client.get(\"/shop/\")", None),
+        ("r = self.client.get(\"/shop/none/3/\")", None),
+    ] {
+        assert_eq!(
+            relation(CLASSES, ROUTED, "Order.get", body)?,
+            expected,
+            "{body}"
+        );
+    }
+    // A call of the method itself keeps its relation, also beside a request.
+    for body in [
+        "r = Order().get(make(), 3)".to_string(),
+        format!("{order}\n        r = Order().get(make(), 3)"),
+    ] {
+        assert_eq!(
+            relation(CLASSES, ROUTED, "Order.get", &body)?,
+            Some(PythonRelationKind::SyntacticCall),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_request_that_may_run_the_method_keeps_the_name_match() -> Result<(), String> {
+    let price = "r = self.client.get(\"/shop/price/3/\")";
+    let kept = Some(PythonRelationKind::SyntacticCall);
+    for body in [
+        // The URL, a redirect or an option is not known.
+        "r = self.client.get(self.missing)",
+        "r = self.client.get(\"/shop/price/3/\", follow=True)",
+        "r = self.client.get(\"/shop/price/3/\", **OPTIONS)",
+        // Another object's `get`.
+        "r = self.client.get(\"/shop/price/3/\")\n        self.key.get(1)",
+    ] {
+        assert_eq!(
+            relation(CLASSES, ROUTED, "Order.get", body)?,
+            kept,
+            "{body}"
+        );
+    }
+    for views in [
+        // A subclass, a base that is not known, and a view that calls a view.
+        CLASSES.replace("Price(View)", "Price(Order)"),
+        CLASSES.replace("Price(View)", "Price(make_base())"),
+        CLASSES.replace("Price(View)", "Price(Unknown)"),
+        CLASSES.replace("return n + 1", "return Order.as_view()(request, n=n)"),
+        CLASSES.replace("return n + 1", "return Order().get(request, n)"),
+    ] {
+        assert_eq!(
+            relation(&views, ROUTED, "Order.get", price)?,
+            kept,
+            "{views}"
+        );
+    }
+    // An entry that is not read may lead to the view.
+    let unread = ROUTED.replace(
+        "urlpatterns = [",
+        "urlpatterns = [\n    re_path(\"^p\", other),",
+    );
+    assert_eq!(relation(CLASSES, &unread, "Order.get", price)?, kept);
+    // Reading the request and calling the base are no other view.
+    let plain = CLASSES.replace(
+        "return n + 1",
+        "return super().get(request, n) + request.GET.get(\"tax\")",
+    );
+    assert_eq!(relation(&plain, ROUTED, "Order.get", price)?, None);
     Ok(())
 }

@@ -1191,8 +1191,16 @@ route of that name to one view. A test file that mentions `ROOT_URLCONF` or
 `exposed`: the finding lists the test and reads `static_unknown`, with
 `missing_import_graph` when no other limit applies, because the response is not
 compared with the change.
-A class view keeps the older relation of its method name (`self.client.get(...)`
-spells `get`), which is read first.
+A request also spells the method of a class view (`self.client.get(...)` spells
+`get`). It is no call of that method (#22567) when every call of the name in the
+test is a request whose outcome is known: it leads to the view, which gives the
+relation above, or to another view or no route. The other view must not be able
+to run the method: its class and bases are read, down to classes of `django` or
+`rest_framework`, and do not include the method's class, and its code neither
+mentions `as_view` nor calls a method named like a request verb, apart from
+`super()` and the data of `request`. A request with `follow=` or `**options`, an
+unread URL, or a call of the name on any other object keeps the older relation
+by name.
 
 A top-level `click.command` or `click.group` function that no test calls is
 related, with the weak `cli_runner_invoke` relation, to a test that passes it
