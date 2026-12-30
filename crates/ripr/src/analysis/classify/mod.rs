@@ -131,6 +131,8 @@ mod uncalled_chain;
 mod unpolled_future;
 mod untouched_comparison;
 pub(in crate::analysis) use untouched_comparison::ChangedWrite;
+#[cfg(test)]
+mod early_exit_format_literal_brace_tests;
 mod value_transfer;
 mod variant_field_pattern;
 mod written_field_read;
