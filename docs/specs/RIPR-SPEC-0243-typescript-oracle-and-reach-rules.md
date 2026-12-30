@@ -1953,6 +1953,30 @@ shared with Mocha setup-body admission. Existing duplicate-hook/race summaries,
 receiver rebinding and scope resolution retain their independent limits; filtering
 an ineligible hook cannot erase those summaries or add oracle credit.
 
+A receiver built in a setup hook keeps its identity while the test file only reads
+it (#22386). Handing it to a call (`start(users)`), a member read in any spelling
+(`users['repo']`, `(users as any).repo`), a word in a string and an object key of
+that name are reads; a key inside a call named `extend` may be a fixture and is a
+declaration. The receiver is withheld when the syntax tree shows another
+declaration or parameter of the name, a write to it that is not the recorded hook
+write, a write to one of its members by a key that is not written out
+(`users[key] = fake`), a write through its class or prototype, or a listed call that
+may put methods on it: a call named like a mutating call of `Object`, `Reflect` or
+lodash (`assign`, `set`, `merge`), whatever object it is called on, any call on the
+lodash, Sinon or testdouble object, ts-mockito's `spy(users)`,
+`spyOnAllFunctions(users)`, and `spyOn(users, name)`. A write to one named member, or
+a spy on one, withholds only the tests of that member, also when the any-name marker
+hides the file's names. So does a call or `new` of any other function whose first
+argument is the receiver and whose second is the member's name as a plain string
+(`s(users, 'save')`) or an object literal that gives the member a value other than a
+literal (`patch(users, { save: fake })`), unless it is one that only reads, such as
+`expect`, `get`, `hasOwn` or `toHaveBeenCalledWith`. These withhold only the tests
+whose text has the receiver's name, in a comment or string as well. A bracket write whose object has no name
+(`vi.mocked(users)['save'] = fake`) counts for every receiver that the test mentions.
+A written member is not reached through another method of the class either.
+A function that replaces methods on an object it is handed in any other form is not
+read, the same as for a receiver built in the test body.
+
 Candidates come from the first non-empty tier:
 
 1. **Owner-call relations**, over all tests with no package filter:
