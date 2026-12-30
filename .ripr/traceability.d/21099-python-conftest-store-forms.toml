@@ -1,0 +1,18 @@
+# RIPR-SPEC-0238: attribute stores in other forms around a test (#21099).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_store_that_other_code_can_read_keeps_the_limit",
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_store_in_a_hook_away_from_the_owner_keeps_the_credit",
+]
+fixtures = [
+  "fixtures/python_conftest_local_import_store_replaces_owner",
+  "fixtures/python_conftest_local_import_store_out_of_reach_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_conftest_local_import_store_replaces_owner",
+  "fixtures/python_conftest_local_import_store_out_of_reach_control",
+]

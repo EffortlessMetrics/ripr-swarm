@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- A clean dev or test build of `ripr` is no longer recompiled when `HEAD` moves without changing a build input (crate sources, manifests, lockfile, `.cargo`, `ripr-contract`). It keeps the commit it was built at; release builds and builds with uncommitted input edits still follow `HEAD`. A commit that touches no `ripr` input used to cost a full rebuild of the `ripr` unit (about 200 s on 4 CPUs) (#19433).

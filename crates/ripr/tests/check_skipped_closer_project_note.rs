@@ -97,6 +97,7 @@ fn check_stderr(cwd: &Path, extra_args: &[&str]) -> Result<String, String> {
 
 const NOTE: &str = "is a Python project (pyproject.toml)";
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn a_run_inside_a_python_package_below_a_rust_root_names_the_package() -> Result<(), String> {
     let (_guard, root) = materialize(&[])?;
@@ -133,6 +134,9 @@ fn an_inherited_rust_only_language_list_is_named_instead_of_a_root() -> Result<(
     let (_guard, root) = materialize(&[("ripr.toml", "[languages]\nenabled = [\"rust\"]\n")])?;
     let stderr = check_stderr(&root.join("py/pkg"), &[])?;
     assert!(stderr.contains(NOTE), "{stderr}");
+    if cfg!(not(feature = "lang-python")) {
+        return assert_names_missing_feature(&stderr, "lang-python");
+    }
     assert!(!stderr.contains("Pass `--root"), "{stderr}");
     assert!(stderr.contains("`[languages] enabled`"), "{stderr}");
     Ok(())
@@ -140,6 +144,7 @@ fn an_inherited_rust_only_language_list_is_named_instead_of_a_root() -> Result<(
 
 /// #17722 review: a pnpm workspace whose members live outside the directories
 /// JavaScript detection reads is not offered; the package itself is.
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn a_pnpm_workspace_detection_skips_offers_the_package_instead() -> Result<(), String> {
     let (_guard, root) = materialize(&[
@@ -158,4 +163,28 @@ fn a_pnpm_workspace_detection_skips_offers_the_package_instead() -> Result<(), S
     assert!(stderr.contains("Pass `--root .` to analyze `"), "{stderr}");
     assert!(!stderr.contains("--root ../.."), "{stderr}");
     Ok(())
+}
+
+/// A build without a language's adapter cannot analyze it at any root, so the
+/// note names the missing Cargo feature and offers neither a `--root` nor the
+/// language list.
+fn assert_names_missing_feature(stderr: &str, feature: &str) -> Result<(), String> {
+    let named = stderr.contains(&format!("built without Cargo feature `{feature}`"));
+    let misdirected = stderr.contains("Pass `--root") || stderr.contains("`[languages] enabled`");
+    if named && !misdirected {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected only the missing `{feature}`; got:\n{stderr}"
+        ))
+    }
+}
+
+#[cfg(not(feature = "lang-python"))]
+#[test]
+fn a_build_without_python_names_its_missing_feature() -> Result<(), String> {
+    let (_guard, root) = materialize(&[])?;
+    let stderr = check_stderr(&root.join("py/pkg/src/pkg"), &[])?;
+    assert!(stderr.contains(NOTE), "{stderr}");
+    assert_names_missing_feature(&stderr, "lang-python")
 }
