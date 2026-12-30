@@ -108,8 +108,7 @@ pub(super) fn arm_gap_beside_raising_calls(
         related_candidates,
         focus,
         every_path_is_read,
-        None,
-        None,
+        ArmReading::default(),
     )
 }
 
@@ -133,8 +132,10 @@ pub(super) fn one_test_guarded_arm_gap(
         candidates,
         focus,
         &|| false,
-        None,
-        Some(rows),
+        ArmReading {
+            old_side_parameters: None,
+            read_rows: Some(rows),
+        },
     )
     .filter(|gap| !gap.passage_not_established())
 }
@@ -305,8 +306,10 @@ pub(super) fn python_old_side_guarded_arm_gap(
         related_candidates,
         focus,
         every_path_is_read,
-        Some(parameters),
-        None,
+        ArmReading {
+            old_side_parameters: Some(parameters),
+            read_rows: None,
+        },
     )
 }
 
@@ -342,6 +345,15 @@ pub(super) fn parameter_only_guard(condition: &str, parameters: &[String]) -> Op
     (!kept.is_empty()).then(|| kept.join(" and "))
 }
 
+/// What a caller of [`guarded_arm_gap`] already settled about the reading.
+#[derive(Default)]
+struct ArmReading<'a> {
+    /// The parameters a condition may name, when the line is an old one.
+    old_side_parameters: Option<&'a [String]>,
+    /// Call rows read by the caller, in place of the strong candidates' ones.
+    read_rows: Option<Vec<CallRow>>,
+}
+
 fn guarded_arm_gap(
     owner: &PythonOwner,
     owner_source: &str,
@@ -349,9 +361,12 @@ fn guarded_arm_gap(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
     every_path_is_read: &dyn Fn() -> bool,
-    old_side_parameters: Option<&[String]>,
-    read_rows: Option<Vec<CallRow>>,
+    reading: ArmReading<'_>,
 ) -> Option<GuardedArmGap> {
+    let ArmReading {
+        old_side_parameters,
+        read_rows,
+    } = reading;
     let GuardWalk {
         conditions,
         else_chains,
