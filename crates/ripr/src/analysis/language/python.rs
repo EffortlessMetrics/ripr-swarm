@@ -38,11 +38,13 @@ mod example_files;
 mod except_clause;
 mod fact_serde;
 mod fact_store;
+mod shared_list;
 pub(crate) use fact_store::PythonFileFactStore;
 mod multiline_separator;
 mod teardown;
 mod workspace_reach;
 mod wrapped_statement;
+use crate::analysis::committed_source::exists_at;
 use crate::analysis::workspace::{
     changed_source_files_absent_from_worktree, limitations_for_absent_changed_files,
 };
@@ -64,7 +66,7 @@ use crate::domain::{
 };
 use bounded_read::{
     PYTHON_MAX_WORKSPACE_FILES_ENV, PythonDiffWalkLimits, WorkspaceFileSelection,
-    read_workspace_sources_capped,
+    read_diff_sources_capped,
 };
 use multiline_separator::LiteralEdit;
 use rayon::prelude::*;
@@ -460,6 +462,8 @@ mod owner_method_result;
 mod owner_reentry;
 mod owner_result_field;
 mod owner_substitution;
+#[cfg(test)]
+mod owners_import_sharing_tests;
 mod owners_tests;
 mod package_aliases;
 mod param_fixtures;
@@ -472,6 +476,7 @@ mod property_read;
 mod raised_local;
 mod raised_message;
 mod reexports;
+mod reindented_lines;
 mod related_tests;
 mod replaced_checks;
 mod repo;
@@ -738,7 +743,7 @@ struct PythonOwner {
     end_line: usize,
     owner_kind: Option<OwnerKind>,
     decorators: Vec<String>,
-    imports: Vec<PythonImport>,
+    imports: shared_list::SharedList<PythonImport>,
     cli_receiver_names: Vec<String>,
     route_paths: Vec<String>,
     /// Lowercase HTTP verbs each `route_paths` entry accepts, index-aligned;
@@ -797,7 +802,8 @@ struct PythonOwner {
     /// test that imports the name from one of them (and from no module that
     /// may be this owner's) exercises that definition instead. Empty until
     /// the workspace pass fills it.
-    rival_definition_modules: Vec<String>,
+    #[serde(with = "related_tests::rival_definition_modules::serde_impl")]
+    rival_definition_modules: related_tests::RivalDefinitionModules,
     /// Whether some file uses this top-level function in a way the caller walk
     /// does not follow, such as `REG = {"f": f}` (`other_uses.rs`, #20411).
     /// Only filled for the functions of a changed file.
@@ -1997,9 +2003,14 @@ impl PythonAdapter {
                 refused_files = admission.discovered.len() - admission.kept.len();
             }
         }
-        let workspace_read = read_workspace_sources_capped(
+        let changed_sources: Vec<&Path> = changed_files
+            .iter()
+            .map(|changed| changed.path.as_path())
+            .collect();
+        let workspace_read = read_diff_sources_capped(
             &options.root,
             &workspace_files,
+            &changed_sources,
             walk_limits.max_file_read_bytes,
             walk_limits.max_workspace_read_bytes,
         );
@@ -2201,7 +2212,7 @@ impl PythonAdapter {
             &exported_mixin_tests,
             // A module that exists but was not read still makes the name
             // ambiguous.
-            |path| workspace_read.sources.contains_key(path) || options.root.join(path).exists(),
+            |path| workspace_read.sources.contains_key(path) || exists_at(&options.root.join(path)),
         );
         // Before every reader of the test list: a class that no runner
         // collects contributes no test (#17880).
@@ -2221,12 +2232,13 @@ impl PythonAdapter {
         package_aliases::apply_package_import_aliases(
             &mut all_tests,
             &workspace_read.sources,
-            |path| options.root.join(path).exists(),
+            |path| exists_at(&options.root.join(path)),
         );
         // A chain conftest that exists but was never read (capped, excluded or
         // unreadable) cannot be ruled out.
         let unreadable_conftest = |conftest: &Path| {
-            !workspace_read.sources.contains_key(conftest) && options.root.join(conftest).is_file()
+            !workspace_read.sources.contains_key(conftest)
+                && crate::analysis::committed_source::is_file_at(&options.root.join(conftest))
         };
         fixture_substitution::apply_fixture_substitution(
             &mut all_tests,
@@ -2277,7 +2289,7 @@ impl PythonAdapter {
                 .map_or(&workspace_files, |admission| &admission.discovered)
                 .iter()
                 .filter(|file| !is_test_file(file)),
-            |path| options.root.join(path).exists(),
+            |path| exists_at(&options.root.join(path)),
         );
         // An absolute project-relative name is followed only when no other
         // file yields it, which a capped inventory cannot show: without the
@@ -2316,7 +2328,7 @@ impl PythonAdapter {
         related_tests::apply_project_module_names_with(
             &mut all_owners,
             &mut project_names,
-            |path| options.root.join(path).exists(),
+            |path| exists_at(&options.root.join(path)),
         );
         // Test-local helper modules are found by path as well (#13706); every
         // discovered file counts, test files included.
@@ -2422,6 +2434,7 @@ impl PythonAdapter {
                 .iter()
                 .map(|(file, err)| (normalized_path(file), err.reason()))
                 .collect(),
+            &changed_paths,
             "Raise RIPR_PYTHON_MAX_FILE_READ_BYTES and/or RIPR_PYTHON_MAX_WORKSPACE_READ_BYTES, then re-run the analysis.",
         )?);
 
@@ -3178,6 +3191,29 @@ impl PythonAdapter {
                                 .as_deref()
                                 .is_none_or(|ranges| line_is_in_ranges(removed.line, ranges))
                         }),
+                    multiline_string_boundary_abstain: workspace_read
+                        .sources
+                        .get(&changed.path)
+                        .is_some_and(|source| {
+                            no_behavior::boundary_readers_abstain_multiline_string(
+                                source,
+                                added.line,
+                                old_source.as_deref(),
+                                old_line.map(|removed| removed.line),
+                            )
+                        }),
+                    multiline_string_return_literal_interior: workspace_read
+                        .sources
+                        .get(&changed.path)
+                        .is_some_and(|source| {
+                            no_behavior::multiline_string_return_literal_interior(
+                                source,
+                                added.line,
+                                old_source.as_deref(),
+                                old_line.map(|removed| removed.line),
+                            )
+                            .unwrap_or(false)
+                        }),
                     old_line_in_docstring: old_line.is_some_and(|removed| {
                         line_is_in_ranges(removed.line, &old_docstring_ranges)
                     }),
@@ -3437,6 +3473,20 @@ impl PythonAdapter {
                     &doctest_prompts,
                 );
                 publish_production_finding(&mut findings, finding);
+            }
+            // #21333: a line the diff only re-indented is not the change.
+            if let (Some(new_source), Some(old_source)) = (
+                workspace_read.sources.get(&changed.path),
+                old_source.as_deref(),
+            ) {
+                reindented_lines::drop_reindented_line_findings(
+                    changed,
+                    new_source,
+                    old_source,
+                    &counterparts,
+                    &mut findings,
+                    file_start,
+                );
             }
         }
         new_function_test::place_each(
@@ -3708,6 +3758,9 @@ mod literal_fixture_tests;
 mod param_fixture_tests;
 
 #[cfg(test)]
+mod case_keywords_tests;
+
+#[cfg(test)]
 mod dunder_class_method_relation_tests;
 #[cfg(test)]
 mod dunder_entry_tests;
@@ -3791,6 +3844,8 @@ mod trailing_comment_tests;
 mod value_helper_tests;
 
 #[cfg(test)]
+mod boundary_multiline_string_tests;
+#[cfg(test)]
 mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
@@ -3818,6 +3873,9 @@ mod new_declaration_tests;
 
 #[cfg(test)]
 mod python_tests;
+
+#[cfg(test)]
+mod long_line_cost_tests;
 
 #[cfg(test)]
 mod class_identity_tests;
