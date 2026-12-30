@@ -111,6 +111,70 @@ pub(super) fn helpers_read_whole(
     )
 }
 
+/// The plain functions of a test file that nothing in it can run (#22204):
+/// one `def` at module level without a decorator, whose name the file spells
+/// nowhere else, not even in a comment or a string, and which neither pytest
+/// nor unittest collects or calls by its name. Such a body passes no input to
+/// the code under test from this file. Another file may still import and call
+/// it; the caller asks for that (`reads_its_helpers_whole`).
+///
+/// Not seen: a project whose `python_functions` setting collects the name as a
+/// test.
+pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<String> {
+    let mut dead = BTreeSet::new();
+    // A file that finds its own names at run time may call any of them.
+    const DYNAMIC: [&str; 9] = [
+        "globals(",
+        "locals(",
+        "vars(",
+        "dir(",
+        "exec(",
+        "eval(",
+        "sys.modules",
+        "inspect",
+        "import *",
+    ];
+    if DYNAMIC.iter().any(|needle| source.contains(needle))
+        || file_rebinds_dynamically(source, body)
+    {
+        return dead;
+    }
+    // Names pytest or unittest runs without a call in the file.
+    let run_by_name = |name: &str| {
+        let lower = name.to_ascii_lowercase();
+        ["test", "pytest_", "setup", "teardown", "load_tests", "__"]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+    };
+    let candidates: Vec<&str> = body
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::FunctionDef(function)
+                if function.decorator_list.is_empty() && !run_by_name(function.name.as_str()) =>
+            {
+                Some(function.name.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    if candidates.is_empty() {
+        return dead;
+    }
+    let mut spelled: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for word in source.split(|ch: char| !word_char(ch)) {
+        if candidates.contains(&word) {
+            *spelled.entry(word).or_default() += 1;
+        }
+    }
+    dead.extend(
+        spelled
+            .into_iter()
+            .filter(|(_, times)| *times == 1)
+            .map(|(name, _)| name.to_string()),
+    );
+    dead
+}
+
 struct Pass {
     source: String,
     /// Whether the code written into a test may itself call a helper.
