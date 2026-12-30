@@ -3510,6 +3510,11 @@ pub(crate) enum WorktreeCommitMatch {
 /// compared, as in [`working_tree_has_tracked_changes`]. `commit` must be a
 /// resolved object id; anything else is `Unverified` without spawning git, so
 /// an unresolved revision can never be read as an option or as a match.
+///
+/// `deadline` is the time the caller has left. The comparison waits no longer
+/// than that, and never longer than [`WORKING_TREE_PROBE_DEADLINE`]. With no
+/// time left git is not started. A comparison that ran out of time is
+/// `Unverified` (#19107).
 pub(crate) fn worktree_tracked_content_matches_commit(
     root: &Path,
     commit: &str,
@@ -3519,6 +3524,11 @@ pub(crate) fn worktree_tracked_content_matches_commit(
         matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
     if !is_object_id {
         return WorktreeCommitMatch::Unverified(format!("`{commit}` is not a resolved commit id"));
+    }
+    if deadline.is_some_and(|left| left.is_zero()) {
+        return WorktreeCommitMatch::Unverified(
+            "the comparison ran out of time: no time was left in this run".to_string(),
+        );
     }
     let result = crate::git::run_git_output_with_deadline(
         root,
@@ -3538,7 +3548,9 @@ pub(crate) fn worktree_tracked_content_matches_commit(
             "--",
             ".",
         ],
-        deadline.or(Some(WORKING_TREE_PROBE_DEADLINE)),
+        Some(deadline.map_or(WORKING_TREE_PROBE_DEADLINE, |left| {
+            left.min(WORKING_TREE_PROBE_DEADLINE)
+        })),
     );
     match result {
         Ok(out) => match out.status.code() {
@@ -3558,6 +3570,9 @@ pub(crate) fn worktree_tracked_content_matches_commit(
                 ))
             }
         },
+        Err(err) if err.is_git_invocation_timeout() => {
+            WorktreeCommitMatch::Unverified(format!("the comparison ran out of time: {err}"))
+        }
         Err(err) => WorktreeCommitMatch::Unverified(format!("git could not be run: {err}")),
     }
 }

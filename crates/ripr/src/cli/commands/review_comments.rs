@@ -501,21 +501,19 @@ fn load_check_output_suppressed_findings(
 }
 
 /// Records on the receipt what the working-tree comparison found (#19023) and
-/// returns the warning for stderr and the guidance document. A revision that
-/// never resolved to a commit id has no commit to compare with, and the
-/// receipt already shows it unresolved, so that case adds nothing.
+/// returns the warning for stderr and the guidance document. A `--head` that
+/// never resolved to a commit id has no commit to compare with, so nothing
+/// showed that the files read are that revision: it is recorded as not
+/// verified like any other comparison without an answer (#19107).
 fn disclose_worktree_head_state(
     receipt: &mut ReviewCommentsReceiptRun,
     state: analysis::WorktreeCommitMatch,
 ) -> Option<String> {
-    let head_is_resolved = matches!(receipt.head_sha.len(), 40 | 64)
-        && receipt
-            .head_sha
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit());
     match state {
-        analysis::WorktreeCommitMatch::Matches => None,
-        analysis::WorktreeCommitMatch::Unverified(_) if !head_is_resolved => None,
+        analysis::WorktreeCommitMatch::Matches => {
+            receipt.worktree_matches_head();
+            None
+        }
         analysis::WorktreeCommitMatch::Differs => {
             receipt.worktree_differs_from_head();
             Some(format!(
@@ -872,8 +870,14 @@ fn review_comments_with_admission(
     // #19023: the diff is the committed range, but owners, tests and evidence
     // are read from the files on disk. When those are not the head commit the
     // run goes on, and every surface says the guidance is not bound to it.
-    let worktree_head_state =
-        analysis::worktree_tracked_content_matches_commit(&input.root, &receipt.head_sha, None);
+    // #19107: the comparison waits no longer than what is left of this run's
+    // `--timeout-ms`. With nothing left it does not answer, which reads as
+    // not verified, never as a match.
+    let worktree_head_state = analysis::worktree_tracked_content_matches_commit(
+        &input.root,
+        &receipt.head_sha,
+        cancellation.remaining_budget(),
+    );
     let worktree_head_warning = disclose_worktree_head_state(&mut receipt, worktree_head_state);
     if let Some(warning) = &worktree_head_warning {
         eprintln!("ripr: warning: {warning}");
