@@ -284,6 +284,24 @@ fn text_is_bounded_when_built_and_when_copied() {
     assert_eq!(run(&module_with(&few), "1, 2"), Some(text("k")));
 }
 
+/// A name the module declares is not the global of that name, and a lone
+/// surrogate has no text here.
+#[test]
+fn a_literal_that_is_not_what_it_looks_like_gives_no_value() {
+    let body = "export function f(a) { return a }";
+    for head in [
+        "const t = Infinity; const Infinity = 100;",
+        "const Infinity = [1]; const t = Infinity;",
+        "const t = NaN; const NaN = 1;",
+    ] {
+        assert_eq!(run(&format!("{head}\n{body}"), "1"), None, "{head}");
+    }
+    let unread = format!("const Infinity = [1];\n{body}");
+    assert_eq!(run(&unread, "1"), Some(Value::Number(1.0)));
+    assert_eq!(run(body, "`\\uD800`"), None);
+    assert_eq!(run(body, "'\\uD800'"), None);
+}
+
 /// Node throws when loading a module that reads a `const` before it.
 #[test]
 fn a_constant_is_not_readable_before_its_declaration() {

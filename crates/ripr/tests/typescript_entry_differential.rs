@@ -635,3 +635,95 @@ fn a_runner_setting_that_may_stop_the_test_earns_nothing() -> Result<(), String>
     }
     Ok(())
 }
+
+/// Names and statements that look like the ones read and are not.
+#[test]
+fn a_lookalike_binding_or_receiver_earns_nothing() -> Result<(), String> {
+    let new = format!(
+        "{}export const input = 3;\nexport function pretend() {{ return {{ toBe() {{}} }}; }}\n",
+        added()
+    );
+    let old = format!(
+        "{}export const input = 3;\nexport function pretend() {{ return {{ toBe() {{}} }}; }}\n",
+        OLD
+    );
+    let after = format!("expect(show(3)).toBe('3u');\n  {AT_BOUNDARY}");
+    let findings = helper_findings(&old, &new, &test_of(&after))?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    for (label, test) in [
+        (
+            "an owner export imported as expect",
+            test_of(&format!("assert.strictEqual(show(3), '3u');\n  {AT_BOUNDARY}"))
+                .replace(
+                    "import { expect, it } from 'vitest';",
+                    "import assert from 'node:assert';\nimport { it } from 'node:test';",
+                )
+                .replace("{ show }", "{ show, pretend as expect }"),
+        ),
+        (
+            "an owner export imported as it",
+            test_of(&after)
+                .replace("{ expect, it }", "{ expect }")
+                .replace("{ show }", "{ show, pretend as it }"),
+        ),
+        (
+            "an owner export imported as Infinity",
+            test_of("expect(show(Infinity)).toBe('InfinityH');")
+                .replace("{ show }", "{ show, input as Infinity }"),
+        ),
+        (
+            "another runner name imported as it",
+            test_of(&after).replace("{ expect, it }", "{ expect, vitest as it }"),
+        ),
+        (
+            "a member of the assert object",
+            test_of(
+                "assert.strictEqual(show(3), '3u');\n  assert.no.strictEqual(show(100), '1H');",
+            )
+            .replace(
+                "import { expect, it } from 'vitest';",
+                "import assert from 'node:assert';\nimport { it } from 'node:test';",
+            ),
+        ),
+    ] {
+        // The ladder names its own unknown when it reads no oracle.
+        let findings = helper_findings(&old, &new, &test)?;
+        assert!(!findings.is_empty(), "{label}: no finding");
+        assert!(
+            findings
+                .iter()
+                .all(|(_, class, evaluated)| class != "exposed" && !evaluated),
+            "{label}: {findings:?}"
+        );
+    }
+    // A default export reads its name where it stands.
+    let body = "const later = () => 1;\n";
+    let export = "export default later;\n";
+    let ordered = (
+        format!("{OLD}{body}{export}"),
+        format!("{}{body}{export}", added()),
+    );
+    let findings = helper_findings(&ordered.0, &ordered.1, &test_of(AT_BOUNDARY))?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    for tail in [format!("{export}{body}"), export.to_string()] {
+        let (old, new) = (format!("{OLD}{tail}"), format!("{}{tail}", added()));
+        let findings = helper_findings(&old, &new, &test_of(AT_BOUNDARY))?;
+        withheld(&tail, &findings);
+    }
+    Ok(())
+}
+
+/// Callbacks of two files can start at the same offset.
+#[test]
+fn a_failing_assertion_in_one_file_does_not_silence_another() -> Result<(), String> {
+    let failing = test_of("expect(show(3)).toBe('4u');");
+    let change = diff(OLD, &added());
+    let findings = findings_in(
+        &change,
+        &added(),
+        &test_of(AT_BOUNDARY),
+        &[("tests/a.test.ts", &failing)],
+    )?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    Ok(())
+}

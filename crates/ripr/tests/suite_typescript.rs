@@ -78,6 +78,8 @@ mod typescript_effect_literal_pair;
 mod typescript_effect_owner_result_alias;
 #[path = "typescript_effect_unrelated_state_assertion.rs"]
 mod typescript_effect_unrelated_state_assertion;
+#[path = "typescript_entry_differential.rs"]
+mod typescript_entry_differential;
 #[path = "typescript_environment_conditional_assertion.rs"]
 mod typescript_environment_conditional_assertion;
 #[path = "typescript_equal_partial_expected.rs"]
