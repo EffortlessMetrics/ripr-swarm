@@ -103,6 +103,83 @@ fn one_input_the_divisors_round_differently_keeps_the_change_exposed() -> Result
 }
 
 #[test]
+fn a_helper_read_into_its_tests_hides_no_input() -> Result<(), String> {
+    // `months(31)` is 1 with both divisors, `months(137)` is not.
+    let parts = [
+        "{verify} => def verify(days, want):\n    assert months(days) == want\n\n\n",
+        "{outer} => def outer(days, want):\n    verify(days, want)\n\n\n",
+        "{alike} => def test_months():\n    verify(31, 1)\n",
+        "{method} => class TestMonths:\n    def verify(self):\n        assert months(31) == 1\n\n",
+    ];
+    let weak = [
+        "{verify}{alike}",
+        "{verify}{outer}def test_months():\n    outer(31, 1)\n",
+        "{method}    def test_months(self):\n        self.verify()\n",
+        // A decorated test, or one with a parameter, names no other helper.
+        "{verify}@pytest.mark.slow\n{alike}",
+        "{verify}def test_path(tmp_path):\n    assert tmp_path\n\n\n{alike}",
+        "{method}    @pytest.mark.slow\n    def test_months(self):\n        self.verify()\n",
+    ];
+    let exposed = [
+        "{verify}def test_months():\n    verify(137, 5)\n",
+        // Calls that stay, and code outside the tests, may pass any input.
+        "{verify}{alike}\n\ndef test_loop():\n    for days in DAYS:\n        verify(*days)\n",
+        "{verify}{alike}\n\nverify(137, 5)\n",
+        "{verify}{alike}\n\nBIG = months(137)\n",
+        // Nothing here calls it, but a framework or another file may.
+        "{verify}def test_months():\n    assert months(31) == 1\n",
+    ];
+    let weak = weak.map(|tests| (tests, ExposureClass::WeaklyExposed));
+    let exposed = exposed.map(|tests| (tests, ExposureClass::Exposed));
+    for (tests, want) in weak.into_iter().chain(exposed) {
+        let mut tests = format!("from src.lib import months\n\n\n{tests}");
+        for (name, text) in parts.iter().filter_map(|part| part.split_once(" => ")) {
+            tests = tests.replace(name, text);
+        }
+        let finding = classify_edit(MONTHS, 2, "    return round(days / 30.4)", &tests)?;
+        assert_eq!(finding.class, want, "{tests}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_helper_another_test_file_may_call_keeps_the_credit() -> Result<(), String> {
+    let first = "from src.lib import months\n\n\ndef verify(days, want):\n    assert months(days) == want\n\n\ndef test_months():\n    verify(31, 1)\n";
+    let new_source = MONTHS.replace("30.5", "30.4");
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let reach = [
+        "from tests.test_lib import verify",
+        "from .test_lib import verify",
+        "from tests import test_lib",
+        "import tests.test_lib as lib",
+        "from test_lib import verify",
+        "from tests.util import verify",
+        "try:\n    from .test_lib import verify\nexcept ImportError:\n    pass",
+        "def run():\n    from tests.test_lib import verify\n    verify(137, 5)",
+    ];
+    let apart = ["from shared.checks import verify", "import json"];
+    let reach = reach.map(|import| (import, ExposureClass::Exposed));
+    let apart = apart.map(|import| (import, ExposureClass::WeaklyExposed));
+    for (import, want) in reach.into_iter().chain(apart) {
+        let second = format!("{import}\n\n\ndef test_other():\n    verify(137, 5)\n");
+        let mut tests = extract_tests(Path::new("tests/test_lib.py"), first);
+        tests.extend(extract_tests(Path::new("tests/test_more.py"), &second));
+        let finding = classify_change_with_source(
+            Path::new("src/lib.py"),
+            2,
+            "    return round(days / 30.4)",
+            Some("    return round(days / 30.5)"),
+            &owners,
+            &tests,
+            Some(&new_source),
+        )
+        .ok_or("the change should classify")?;
+        assert_eq!(finding.class, want, "{import}");
+    }
+    Ok(())
+}
+
+#[test]
 fn an_assigned_value_both_versions_compute_alike_is_not_exposed() -> Result<(), String> {
     let finding = classify_edit(
         "def months(days):\n    n = round(days / 30.5)\n    return n\n",
@@ -131,6 +208,103 @@ fn integer_and_two_parameter_arithmetic_is_evaluated_per_call() -> Result<(), St
         "from src.lib import scale\n\n\ndef test_scale():\n    assert scale(0, 5) == 0\n    assert scale(1, 5) == 3\n",
     )?;
     assert_eq!(differ.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+const PRETTY_SIZE: &str = "def pretty_size(size: int) -> str:\n    if size < 1024:\n        return f\"{size} bytes\"\n    elif size < 1024**2:\n        return f\"{round(size / 1024, 2)} KB\"\n    else:\n        return f\"{round(size / 1024 / 1024, 2)} MB\"\n";
+
+fn classify_pretty_size(rows: &str) -> Result<Finding, String> {
+    classify_edit(
+        PRETTY_SIZE,
+        7,
+        "        return f\"{round(size / 1024 / 1024, 0)} MB\"",
+        &format!(
+            "import pytest\nfrom src.lib import pretty_size\n\n\n@pytest.mark.parametrize(\"size,expected\", {rows})\ndef test_pretty_size(size, expected):\n    assert pretty_size(size) == expected\n"
+        ),
+    )
+}
+
+#[test]
+fn an_input_every_interpolated_round_count_computes_alike_is_not_exposed() -> Result<(), String> {
+    // The mealie shape from #16973: `1024*1024` is exactly one megabyte,
+    // where both digit counts render `1.0 MB`; an input just above one
+    // megabyte would discriminate them.
+    let finding =
+        classify_pretty_size("[(1, \"1 bytes\"), (1024, \"1.0 KB\"), (1024*1024, \"1.0 MB\")]")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.ripr.infect.state, StageState::Weak);
+    Ok(())
+}
+
+#[test]
+fn an_input_the_interpolated_round_counts_split_keeps_exposed() -> Result<(), String> {
+    let finding = classify_pretty_size(
+        "[(1, \"1 bytes\"), (1024, \"1.0 KB\"), (1024*1024, \"1.0 MB\"), (1024*1024 + 5243, \"1.0 MB\")]",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert_eq!(finding.ripr.infect.state, StageState::Yes);
+    Ok(())
+}
+
+#[test]
+fn a_two_argument_round_over_arithmetic_is_evaluated_per_call() -> Result<(), String> {
+    let finding = classify_edit(
+        "def scale(x):\n    return round(x / 100, 2)\n",
+        2,
+        "    return round(x / 100, 0)",
+        "from src.lib import scale\n\n\ndef test_scale():\n    assert scale(0) == 0.0\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|fact| fact.value.contains("such as `1`")),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    Ok(())
+}
+
+#[test]
+fn interpolation_shapes_the_rule_cannot_decide_keep_exposed() -> Result<(), String> {
+    for (source, new_line, assertion) in [
+        // A negative digit count is outside the bounded two-argument round
+        // model.
+        (
+            "def scale(x):\n    return round(x * 100, -1)\n",
+            "    return round(x * 100, -2)",
+            "    assert scale(0) == 0\n",
+        ),
+        // A float digit count raises in Python rather than indexing as its
+        // integral value.
+        (
+            "def scale(x):\n    return round(x / 100, 2)\n",
+            "    return round(x / 100, 2.0)",
+            "    assert scale(0) == 0.0\n",
+        ),
+        // Two replacement fields can concatenate ambiguously.
+        (
+            "def scale(x):\n    return f\"{round(x / 100, 2)}-{x}\"\n",
+            "    return f\"{round(x / 100, 0)}-{x}\"",
+            "    assert scale(0) == \"0.0-0\"\n",
+        ),
+        // A format spec or conversion is user formatting, not plain `str`.
+        (
+            "def scale(x):\n    return f\"{round(x / 100, 2):.2f}\"\n",
+            "    return f\"{round(x / 100, 0):.2f}\"",
+            "    assert scale(0) == \"0.00\"\n",
+        ),
+    ] {
+        let finding = classify_edit(
+            source,
+            2,
+            new_line,
+            &format!("from src.lib import scale\n\n\ndef test_scale():\n{assertion}"),
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{source}");
+    }
     Ok(())
 }
 
@@ -314,6 +488,34 @@ fn a_test_reaching_the_owner_another_way_keeps_the_exposed_verdict() -> Result<(
     )
     .ok_or_else(|| "a literal change should classify".to_string())?;
     assert_eq!(finding.class, ExposureClass::Exposed);
+
+    // The package gives the function another name (#20411).
+    let source = "def months(days):\n    return round(days / 30.4)\n";
+    let owners = extract_owners(Path::new("pkg/core.py"), source);
+    for (called, class) in [
+        ("label(137) == 4", ExposureClass::Exposed),
+        ("label is not None", ExposureClass::WeaklyExposed),
+    ] {
+        let mut tests = extract_tests(
+            Path::new("tests/test_core.py"),
+            "from pkg.core import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+        );
+        tests.extend(extract_tests(
+            Path::new("tests/test_label.py"),
+            &format!("from pkg import label\n\n\ndef test_label():\n    assert {called}\n"),
+        ));
+        let finding = classify_change_with_source(
+            Path::new("pkg/core.py"),
+            2,
+            "    return round(days / 30.4)",
+            Some("    return round(days / 30.5)"),
+            &owners,
+            &tests,
+            Some(source),
+        )
+        .ok_or_else(|| "a literal change should classify".to_string())?;
+        assert_eq!(finding.class, class, "{called}");
+    }
 
     // A source-module caller the caller walk leaves unfollowed (#18927): it
     // sits past the walk's caller bound, and its test passes the separating
@@ -899,6 +1101,17 @@ class C:
             "value",
         ]
     );
+    Ok(())
+}
+
+/// `def cost(price)` beside another module's `def price()` names no function.
+#[test]
+fn names_outside_leaves_out_the_parameters_of_a_selected_function() -> Result<(), String> {
+    let source = "def cost(price, *rest, qty=LIMIT, **more):\n    return price\n\ndef test_cost(price):\n    pass\n";
+    let names = names_outside_read(source, |_| true)?;
+    assert_eq!(names, vec!["LIMIT", "price"]);
+    let names = names_outside_read(source, |name| name == "cost")?;
+    assert_eq!(names, vec!["LIMIT", "price", "test_cost"]);
     Ok(())
 }
 

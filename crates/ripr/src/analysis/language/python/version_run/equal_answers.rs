@@ -13,17 +13,23 @@
 //! The reading runs each call the tests make on both versions. It speaks only
 //! when it has read every one of them: a call it cannot run, an argument it
 //! cannot read, or one call with two answers leaves the credit as it is.
+//!
+//! It also needs an input that does tell the versions apart, or that no call
+//! came to the changed line. `a * b` made `b * a` has none: there is nothing
+//! for a test to notice, and an exact assertion on the result keeps its credit.
 
-use super::super::constant_arithmetic::{RunOwnersAndTests, owner_paths_enumerated};
+use super::super::boundary::integer_equivalent_rewrite;
+use super::super::constant_arithmetic::{RunOwnersAndTests, method_paths_enumerated};
 use super::super::module_constants::{body_bound_names, visit_exprs_in_statements};
 use super::super::module_parse::parse_module_shared;
 use super::super::owner_result_field::dedent;
 use super::super::related_tests::PythonRelatedCandidate;
 use super::super::term_activation::PythonTermEvidence;
 use super::super::{PythonOwner, PythonTest};
-use super::telling_input::{Arguments, telling_input};
-use super::witness::{Spellings, Subject, may_replace, rows, spellings, with_versions};
-use super::{BTreeSet, Module, Names, Run, Value, WitnessSite, bind, walk_expr};
+use super::methods::{Arguments, Given};
+use super::telling_input::telling_input;
+use super::witness::{Spellings, may_replace, rows, spellings, with_versions};
+use super::{BTreeMap, BTreeSet, Module, Names, Run, Value, WitnessSite, bind, walk_expr};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
@@ -40,7 +46,7 @@ pub(in super::super) fn equal_answers(
     candidates: &[PythonRelatedCandidate<'_>],
     run: RunOwnersAndTests<'_>,
 ) -> Option<PythonTermEvidence> {
-    let (_, all_tests) = run;
+    let (owners, all_tests) = run;
     let tests: Vec<&PythonTest> = all_tests
         .iter()
         .filter(|test| {
@@ -50,43 +56,37 @@ pub(in super::super) fn equal_answers(
         })
         .collect();
     let new_line = site.source.lines().nth(site.line.checked_sub(1)?)?;
-    let (seen, telling) = with_versions(owner, site, |old, new| {
-        let mut reader = Reader {
-            owner,
-            old,
-            new,
-            read: BTreeSet::new(),
-            changeable: BTreeSet::new(),
-            seen: Vec::new(),
-            given: Vec::new(),
-        };
-        for test in &tests {
-            reader.test(test)?;
-        }
-        // Another test may give a name the runs read another value.
-        let replaced = |name: &String| tests.iter().any(|test| may_replace(test, name));
-        // Or change the list or dict it holds in place.
-        let changed = |name: &String| {
-            tests.iter().any(|test| {
-                test.constant_rebinding.setup_may_change(name) || test.body_text.contains(name)
+    // `x >= 3` made `x > 2`: the boundary rule asks for the bound to be pinned.
+    if integer_equivalent_rewrite(new_line, site.old_line_text) {
+        return None;
+    }
+    let (seen, telling, idle) = with_versions(owner, site, |old, new| {
+        let calls = tests.iter().map(|test| (*test, owner));
+        let (seen, given) = answers_alike(owner, (old, new), calls, owners)?;
+        // The line of a parameter's default stands in no statement.
+        let in_body = |module: &Module<'_>| {
+            module.changed(owner).is_some_and(|function| {
+                function.body.first().is_some_and(|first| {
+                    usize::from(first.range().start()) <= module.changed_line.start
+                })
             })
         };
-        if reader.seen.is_empty()
-            || reader.read.iter().any(replaced)
-            || reader.changeable.iter().any(changed)
-        {
-            return None;
-        }
-        let telling = telling_input(
-            owner,
-            (old, new),
-            &reader.given,
-            &[site.old_line_text, new_line],
-        );
-        Some((reader.seen, telling))
+        let idle = [old, new]
+            .iter()
+            .all(|module| in_body(module) && !module.ran_change.get());
+        let telling = telling_input(owner, (old, new), &given, &[site.old_line_text, new_line]);
+        // Without an input that tells the versions apart, the edit may change
+        // no result, unless no call came to it.
+        let shown = match telling {
+            Some(telling) => telling.shown,
+            None if idle => None,
+            None => return None,
+        };
+        Some((seen, shown, idle))
     })?;
     // The calls read are all there are.
-    if !owner_paths_enumerated(owner, Some(site.source), candidates, run) {
+    let built = (!owner.class_path.is_empty()).then_some(owner.class_path.as_str());
+    if !method_paths_enumerated(owner, Some(site.source), candidates, run, built) {
         return None;
     }
     let shown = seen
@@ -97,31 +97,95 @@ pub(in super::super) fn equal_answers(
     let mut observed_values = seen;
     crate::analysis::classify::sort_value_facts(&mut observed_values);
     observed_values.dedup();
-    let next = telling
-        .as_ref()
-        .map(|input| format!("; {}", input.results))
-        .unwrap_or_default();
+    let (discriminator, next) = match telling {
+        Some((input, results)) => (Some(input), format!("; {results}")),
+        None => (None, String::new()),
+    };
+    let (reason, infection) = if idle {
+        (
+            "no related call runs the changed line, so each returns the same value with the old line and with the new one",
+            "Related tests call the changed function, but no call runs the changed line.",
+        )
+    } else {
+        (
+            "every related call returns the same value with the old line and with the new one",
+            "Related tests reach the changed line, but every related call returns the same value with the old line and with the new one.",
+        )
+    };
     Some(PythonTermEvidence {
-        discriminator: telling.map(|input| input.input),
+        discriminator,
         observed_values,
-        reason: format!(
-            "every related call returns the same value with the old line and with the new one{shown}{next}"
-        ),
-        infection: "Related tests reach the changed line, but every related call returns the same value with the old line and with the new one.".to_string(),
+        reason: format!("{reason}{shown}{next}"),
+        infection: infection.to_string(),
     })
+}
+
+/// Whether each call the tests make of a function that only hands its
+/// arguments on to `owner` (#21491) can be run and gets one answer from both
+/// versions. Such calls tell nothing about the changed line.
+pub(in super::super) fn forwarded_answers_alike(
+    owner: &PythonOwner,
+    site: WitnessSite<'_>,
+    forwarded: &[PythonRelatedCandidate<'_>],
+    owners: &[PythonOwner],
+) -> bool {
+    with_versions(owner, site, |old, new| {
+        let calls = forwarded
+            .iter()
+            .filter_map(|candidate| Some((candidate.test, candidate.forwarder?.owner)));
+        answers_alike(owner, (old, new), calls, owners)
+    })
+    .is_some()
+}
+
+/// The calls each test makes of the function beside it, which runs `owner`
+/// with its arguments, when every one gets one answer from both versions.
+fn answers_alike<'t>(
+    owner: &PythonOwner,
+    (old, new): (&Module<'_>, &Module<'_>),
+    calls: impl Iterator<Item = (&'t PythonTest, &'t PythonOwner)> + Clone,
+    owners: &[PythonOwner],
+) -> Option<(Vec<ValueFact>, Vec<Given>)> {
+    let mut reader = Reader {
+        owner,
+        called: owner,
+        old,
+        new,
+        read: BTreeSet::new(),
+        seen: Vec::new(),
+        given: Vec::new(),
+    };
+    for (test, called) in calls.clone() {
+        reader.called = called;
+        reader.test(test)?;
+    }
+    // Another test, or another module (`demo.LIMIT = 3`), may give a name
+    // the runs read another value.
+    let module = owners
+        .iter()
+        .find(|module| module.is_module_owner() && module.file == owner.file)?;
+    let replaced = |name: &String| {
+        module.foreign_writes.may_rebind(name, &owner.file)
+            || calls.clone().any(|(test, _)| may_replace(test, name))
+    };
+    if reader.seen.is_empty() || reader.read.iter().any(replaced) {
+        return None;
+    }
+    Some((reader.seen, reader.given))
 }
 
 struct Reader<'r, 'a> {
     owner: &'r PythonOwner,
+    /// The function the tests call: the owner, or one that hands its
+    /// arguments on to it.
+    called: &'r PythonOwner,
     old: &'r Module<'a>,
     new: &'r Module<'a>,
     /// The names of either module, and of the tests, the runs read.
     read: BTreeSet<String>,
-    /// The ones of these that hold a list or dict.
-    changeable: BTreeSet<String>,
     seen: Vec<ValueFact>,
     /// The arguments of each call.
-    given: Vec<Arguments>,
+    given: Vec<Given>,
 }
 
 /// One test whose body is read statement by statement.
@@ -133,6 +197,8 @@ struct Body<'b> {
     only_compares: bool,
     /// Where the calls start that stand alone on one side of `==`.
     compared: BTreeSet<usize>,
+    /// The constructions behind the locals that hold a method's object.
+    objects: BTreeMap<String, ast::ExprCall>,
     /// The owner calls read so far.
     calls: usize,
 }
@@ -144,36 +210,39 @@ impl Reader<'_, '_> {
         // A doctest or an unreadable test keeps the credit only when it may
         // call the owner.
         let named = |name: &str| super::super::admission::mentions_word(&text, name);
-        if !named(&self.owner.name)
+        if !named(&self.called.name)
             && !test
                 .imports
                 .iter()
-                .any(|import| import.imported == self.owner.name && named(&import.alias))
+                .any(|import| import.imported == self.called.name && named(&import.alias))
         {
             return Some(());
         }
-        let spelled = spellings(self.owner, test)?;
+        let spelled = spellings(self.called, test)?;
         let parsed = parse_module_shared(&test.file, &text).ok()?;
         let Mod::Module(module) = parsed.as_ref() else {
             return None;
         };
-        let [Stmt::FunctionDef(function)] = module.body.as_slice() else {
-            return None;
+        let statements = match module.body.as_slice() {
+            [Stmt::FunctionDef(function)] => &function.body,
+            [Stmt::AsyncFunctionDef(function)] => &function.body,
+            _ => return None,
         };
-        let bound = body_bound_names(&function.body)?;
+        let bound = body_bound_names(statements)?;
         if bound
             .iter()
             .any(|name| spelled.names.contains(name) || spelled.modules.contains(name))
         {
             return None;
         }
-        let expected = self.calls_in(&function.body, &spelled)?;
+        let expected = self.calls_in(statements, &spelled)?;
         let mut body = Body {
             test,
             text: &text,
             spelled: &spelled,
-            only_compares: only_compares(&function.body, self.owner, &spelled),
-            compared: compared(&function.body),
+            only_compares: only_compares(statements, self.called, &spelled),
+            compared: compared(statements),
+            objects: self.objects(statements, &bound, &spelled)?,
             calls: 0,
         };
         let mut rows = rows(test, MAX_CALLS + 1);
@@ -182,9 +251,9 @@ impl Reader<'_, '_> {
         }
         if !body.only_compares {
             rows.iter_mut()
-                .for_each(|row| row.retain(|_, value| !holds_container(value)));
+                .for_each(|row| row.retain(|_, value| !value.holds_container()));
         }
-        self.block(&function.body, &mut body, &mut rows)?;
+        self.block(statements, &mut body, &mut rows)?;
         (body.calls == expected).then_some(())
     }
 
@@ -233,10 +302,11 @@ impl Reader<'_, '_> {
     fn names_owner(&self, call: &ast::ExprCall, spelled: &Spellings) -> bool {
         match call.func.as_ref() {
             Expr::Name(name) => {
-                name.id.as_str() == self.owner.name
-                    || spelled.names.iter().any(|known| known == name.id.as_str())
+                name.id.as_str() == self.called.name
+                    || self.owner.class_path.is_empty()
+                        && spelled.names.iter().any(|known| known == name.id.as_str())
             }
-            Expr::Attribute(method) => method.attr.as_str() == self.owner.name,
+            Expr::Attribute(method) => method.attr.as_str() == self.called.name,
             _ => false,
         }
     }
@@ -260,7 +330,7 @@ impl Reader<'_, '_> {
                         };
                         for item in items {
                             let mut row = row.clone();
-                            if holds_container(&item) && !within.only_compares {
+                            if item.holds_container() && !within.only_compares {
                                 return None;
                             }
                             bind(&each.target, item, &mut row)?;
@@ -302,7 +372,7 @@ impl Reader<'_, '_> {
                     for row in rows.iter_mut() {
                         let value = self
                             .value(&assign.value, row)
-                            .filter(|value| within.only_compares || !holds_container(value));
+                            .filter(|value| within.only_compares || !value.holds_container());
                         for target in &assign.targets {
                             forget_target(target, std::slice::from_mut(row));
                             if let Some(value) = &value {
@@ -331,7 +401,7 @@ impl Reader<'_, '_> {
     /// The value of a test's own expression, without the owner.
     fn value(&mut self, expression: &Expr, names: &Names) -> Option<Value> {
         let nothing = Module::read("", &[]);
-        let mut run = Run::new(&nothing, None);
+        let mut run = Run::new(&nothing);
         let value = run.value(expression, names)?;
         self.read.extend(run.read);
         Some(value)
@@ -359,44 +429,155 @@ impl Reader<'_, '_> {
         Some(())
     }
 
+    /// The arguments of one call, in the names of `row`.
+    fn arguments(&mut self, call: &ast::ExprCall, row: &Names) -> Option<Arguments> {
+        let mut positional = Vec::new();
+        for argument in &call.args {
+            // `f(*args)` with a table's row passes the values of the row.
+            let Expr::Starred(spread) = argument else {
+                positional.push(self.value(argument, row)?);
+                continue;
+            };
+            let (Value::List(items) | Value::Tuple(items)) = self.value(&spread.value, row)? else {
+                return None;
+            };
+            positional.extend(items);
+        }
+        let mut keywords = Vec::new();
+        for keyword in &call.keywords {
+            let value = self.value(&keyword.value, row)?;
+            if let Some(name) = &keyword.arg {
+                keywords.push((name.to_string(), value));
+                continue;
+            }
+            let Value::Dict(entries) = value else {
+                return None;
+            };
+            for (name, value) in entries {
+                let Value::Str(name) = name else {
+                    return None;
+                };
+                keywords.push((name, value));
+            }
+        }
+        Some((positional, keywords))
+    }
+
+    /// The locals `cart = Cart(1000)` that are bound once and used for nothing
+    /// but calls of the changed method, whose arguments no later statement
+    /// changes. `None` when the object may be reached another way.
+    fn objects(
+        &self,
+        body: &[Stmt],
+        bound: &[String],
+        spelled: &Spellings,
+    ) -> Option<BTreeMap<String, ast::ExprCall>> {
+        let mut objects = BTreeMap::new();
+        if self.owner.class_path.is_empty() {
+            return Some(objects);
+        }
+        let times = |name: &str| bound.iter().filter(|known| *known == name).count();
+        let subject = spelled.subject(self.called);
+        let mut settled: BTreeSet<&str> = BTreeSet::new();
+        for statement in body {
+            let Stmt::Assign(assign) = statement else {
+                continue;
+            };
+            let [Expr::Name(target)] = assign.targets.as_slice() else {
+                continue;
+            };
+            let target = target.id.as_str();
+            if let Expr::Call(built) = assign.value.as_ref()
+                && subject.is_called(built, &Names::new())
+            {
+                let mut fixed = times(target) == 1;
+                walk_expr(&assign.value, &mut |part| {
+                    if let Expr::Name(name) = part {
+                        let name = name.id.as_str();
+                        fixed &= times(name) == 0 || times(name) == 1 && settled.contains(name);
+                    }
+                });
+                if fixed {
+                    objects.insert(target.to_string(), built.clone());
+                }
+            }
+            settled.insert(target);
+        }
+        let mut mentions: BTreeMap<String, usize> = BTreeMap::new();
+        let mut calls: BTreeMap<String, usize> = BTreeMap::new();
+        visit_exprs_in_statements(body, &mut |part| {
+            let count = |of: &Expr, counts: &mut BTreeMap<String, usize>| {
+                if let Expr::Name(name) = of
+                    && objects.contains_key(name.id.as_str())
+                {
+                    *counts.entry(name.id.to_string()).or_default() += 1;
+                }
+            };
+            count(part, &mut mentions);
+            if let Expr::Call(call) = part
+                && let Expr::Attribute(method) = call.func.as_ref()
+                && method.attr.as_str() == self.owner.name
+            {
+                count(&method.value, &mut calls);
+            }
+        });
+        // One mention is the assignment.
+        let only_calls = mentions
+            .iter()
+            .all(|(name, times)| *times == calls.get(name).copied().unwrap_or(0) + 1);
+        only_calls.then_some(objects)
+    }
+
     /// `None` when the call has two answers or none that is read.
     fn call(&mut self, call: &ast::ExprCall, within: &Body<'_>, row: &Names) -> Option<()> {
-        let (old, new) = (
-            within.spelled.subject(self.owner, self.old),
-            within.spelled.subject(self.owner, self.new),
-        );
-        if !old.is_called(call, row) {
+        let object = if self.owner.class_path.is_empty() {
+            None
+        } else {
+            let Expr::Attribute(method) = call.func.as_ref() else {
+                return None;
+            };
+            let built = match method.value.as_ref() {
+                Expr::Call(built) => built,
+                Expr::Name(object) if !row.contains_key(object.id.as_str()) => {
+                    within.objects.get(object.id.as_str())?
+                }
+                _ => return None,
+            };
+            Some(built)
+        };
+        // A method's class, or the function.
+        let subject = within.spelled.subject(self.called);
+        if !subject.is_called(object.unwrap_or(call), row) {
             return None;
         }
-        let positional = call
-            .args
-            .iter()
-            .map(|argument| self.value(argument, row))
-            .collect::<Option<Vec<_>>>()?;
-        let keywords = call
-            .keywords
-            .iter()
-            .map(|keyword| {
-                Some((
-                    keyword.arg.as_ref()?.to_string(),
-                    self.value(&keyword.value, row)?,
-                ))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let mut answer = |subject: Subject<'_, '_>| {
-            let (value, read, changeable) = subject.answer(positional.clone(), keywords.clone())?;
+        let object = match object {
+            Some(object) => Some(self.arguments(object, row)?),
+            None => None,
+        };
+        let mut given = Given {
+            object,
+            call: self.arguments(call, row)?,
+        };
+        // A forwarder may name the parameters it hands on otherwise.
+        for (name, _) in &mut given.call.1 {
+            let at = |parameter: &super::super::PythonParameter| parameter.name == *name;
+            if let Some(at) = self.called.parameters.iter().position(at) {
+                name.clone_from(&self.owner.parameters.get(at)?.name);
+            }
+        }
+        let mut answer = |module: &Module<'_>| {
+            let (value, read) = module.answer(self.owner, &given)?;
             self.read.extend(read);
-            self.changeable.extend(changeable);
             Some(value)
         };
-        let (old, new) = (answer(old)?, answer(new)?);
+        let (old, new) = (answer(self.old)?, answer(self.new)?);
         let at = usize::from(call.range().start());
         let alike = if within.compared.contains(&at) {
             // `2` and `2.0` are one value to `==`, and so are two lists.
             old.equals(&new)?
         } else {
             // One version may give a list the caller holds, the other a copy.
-            same(&old, &new) && (within.only_compares || !holds_container(&new))
+            same(&old, &new) && (within.only_compares || !new.holds_container())
         };
         if !alike {
             return None;
@@ -404,27 +585,15 @@ impl Reader<'_, '_> {
         let line = within.text.get(..at)?.matches('\n').count() + within.test.line;
         let written = within.text.get(at..usize::from(call.range().end()))?;
         let text = written.split_whitespace().collect::<Vec<_>>().join(" ");
-        let given = positional
-            .iter()
-            .map(Value::repr)
-            .chain(
-                keywords
-                    .iter()
-                    .map(|(name, value)| value.repr().map(|value| format!("{name}={value}"))),
-            )
-            .collect::<Option<Vec<_>>>()
-            .map_or_else(
-                || text.clone(),
-                |given| format!("{}({})", self.owner.name, given.join(", ")),
-            );
-        self.given.push((positional, keywords));
+        let shown = given.text(self.owner).unwrap_or_else(|| text.clone());
+        self.given.push(given);
         self.seen.push(ValueFact {
             file: Some(within.test.file.clone()),
             line,
             text,
             value: match new.repr() {
-                Some(value) => format!("{given} == {value}"),
-                None => given,
+                Some(value) => format!("{shown} == {value}"),
+                None => shown,
             },
             context: ValueContext::FunctionArgument,
         });
@@ -458,15 +627,6 @@ fn same(left: &Value, right: &Value) -> bool {
                     .zip(right)
                     .all(|(left, right)| same(&left.0, &right.0) && same(&left.1, &right.1))
         }
-        _ => false,
-    }
-}
-
-/// Whether the value is or holds something a test could change.
-fn holds_container(value: &Value) -> bool {
-    match value {
-        Value::List(_) | Value::Dict(_) => true,
-        Value::Tuple(items) => items.iter().any(holds_container),
         _ => false,
     }
 }
@@ -578,4 +738,4 @@ fn forget_target(target: &Expr, rows: &mut [Names]) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

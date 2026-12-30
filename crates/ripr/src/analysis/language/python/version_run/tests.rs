@@ -65,6 +65,22 @@ const EXPRESSIONS: &[(&str, &str)] = &[
     ("max([1, 3, 2])", "3"),
     ("sum([1, 2, 3])", "6"),
     ("sorted([3, 1, 2])", "[1, 2, 3]"),
+    (r#"max(["a", "bbb", "ccc"], key=len)"#, "'bbb'"),
+    (r#"min(["bb", "a", "c"], key=len)"#, "'a'"),
+    (
+        r#"sorted(["bb", "a", "cc"], key=len, reverse=True)"#,
+        "['bb', 'cc', 'a']",
+    ),
+    ("sorted([1, 3, 2], reverse=True)", "[3, 2, 1]"),
+    (
+        "sorted([(1, 2), (0, 3)], key=lambda pair: pair[1])",
+        "[(1, 2), (0, 3)]",
+    ),
+    ("max([], default=0)", "0"),
+    ("max([4], default=0)", "4"),
+    ("min((n for n in [3, -5] if n > 0), default=None)", "3"),
+    ("max(1, -3, key=abs)", "-3"),
+    ("sorted([2, 1], key=None)", "[1, 2]"),
     (r#"list("ab")"#, "['a', 'b']"),
     ("tuple([1, 2])", "(1, 2)"),
     (r#"any([0, "", 3])"#, "True"),
@@ -153,6 +169,10 @@ const UNREAD_EXPRESSIONS: &[&str] = &[
     "1 // 0",
     r#""abc"[5]"#,
     r#"{"a": 1}["b"]"#,
+    "[1] in {1, 2}",
+    "1 in {1, [2]}",
+    "([1],) in {1: 2}",
+    "{1: 2}.get([1])",
     r#"1 < "a""#,
     r#""a" + 1"#,
     r#"int("x")"#,
@@ -337,9 +357,7 @@ fn answer(body: &str) -> Option<String> {
         return None;
     };
     let module = Module::read(&source, &tree.body);
-    Run::new(&module, None)
-        .call("f", Vec::new(), Vec::new())?
-        .repr()
+    Run::new(&module).call("f", Vec::new(), Vec::new())?.repr()
 }
 
 fn wrong<'r>(rows: impl IntoIterator<Item = (String, Option<&'r str>)>) -> Vec<String> {

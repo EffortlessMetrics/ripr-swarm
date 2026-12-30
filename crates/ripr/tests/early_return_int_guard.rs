@@ -512,13 +512,6 @@ fn controls() -> Vec<Row> {
         "helper(n) as u8",
         "assert_eq!(calc(3), 300);",
     ));
-    rows.push(row(
-        "str_return",
-        "pub fn calc(n: i32) -> &'static str",
-        &[("n < 10", "\"a\"/\"b\"")],
-        "\"c\"",
-        "assert_eq!(calc(3), \"a\");",
-    ));
     for (name, assertion) in [
         ("assert_comparison", "assert!(calc(3) != false);"),
         ("assert_ne", "assert_ne!(calc(3), false);"),
@@ -731,6 +724,127 @@ fn a_guard_the_integer_arguments_take_is_exposed_in_both_pin_directions() -> Res
         }
     }
     assert!(missed.is_empty(), "not exposed: {missed:#?}");
+    Ok(())
+}
+
+/// #20724: a text owner `name(n: u64) -> R` whose guard `n == 0` returns the
+/// `before/after` payloads.
+fn text(name: &'static str, returns: &str, payloads: &str, asserts: &str) -> Row {
+    row(
+        name,
+        &format!("pub fn label(n: u64) -> {returns}"),
+        &[("n == 0", payloads)],
+        "build(n)",
+        asserts,
+    )
+}
+
+const PIN: &str = "assert_eq!(label(0), \"0sec\");";
+
+#[test]
+fn a_changed_owned_text_return_is_exposed_by_its_exact_pin() -> Result<(), String> {
+    let owned = "\"0s\".to_string()/\"0sec\".to_string()";
+    let mut missed = Vec::new();
+    for row in [
+        text("to_string", "String", owned, PIN),
+        text("old_pin", "String", owned, "assert_eq!(label(0), \"0s\");"),
+        text(
+            "owned_pin",
+            "String",
+            owned,
+            "assert_eq!(label(0), \"0sec\".to_string());",
+        ),
+        text(
+            "from",
+            "String",
+            "String::from(\"0s\")/String::from(\"0sec\")",
+            PIN,
+        ),
+        text(
+            "to_owned",
+            "String",
+            "\"0s\".to_owned()/\"0sec\".to_owned()",
+            PIN,
+        ),
+        text("into", "String", "\"0s\".into()/\"0sec\".into()", PIN),
+        text("new", "String", "String::new()/\"0sec\".to_string()", PIN),
+        text("static_str", "&'static str", "\"0s\"/\"0sec\"", PIN),
+        row(
+            "str_owner",
+            "pub fn label(name: &str) -> String",
+            &[("name.is_empty()", owned)],
+            "name.to_uppercase()",
+            "assert_eq!(label(\"\"), \"0sec\");",
+        ),
+    ] {
+        let class = class_of(&row)?;
+        if class != Some(ExposureClass::Exposed) {
+            missed.push(format!("{}: {class:?}", row.name));
+        }
+    }
+    assert!(missed.is_empty(), "not exposed: {missed:#?}");
+    Ok(())
+}
+
+#[test]
+fn a_changed_owned_text_return_stays_weak_without_a_separating_pin() -> Result<(), String> {
+    let owned = "\"0s\".to_string()/\"0sec\".to_string()";
+    let mut rows = vec![
+        text(
+            "guard_not_taken",
+            "String",
+            owned,
+            "assert_eq!(label(3), \"0sec\");",
+        ),
+        text(
+            "same_text",
+            "String",
+            "\"0sec\".to_string()/String::from(\"0sec\")",
+            PIN,
+        ),
+        text(
+            "pin_of_neither",
+            "String",
+            owned,
+            "assert_ne!(label(0), \"x\");",
+        ),
+        text(
+            "length_pin",
+            "String",
+            owned,
+            "assert_eq!(label(0).is_empty(), false);",
+        ),
+        text(
+            "changed_through_a_call",
+            "String",
+            "\"0s\".to_lowercase()/\"0sec\".to_lowercase()",
+            PIN,
+        ),
+        row(
+            "another_exit_with_the_same_text",
+            "pub fn label(n: u64) -> String",
+            &[("n == 0", owned)],
+            "if n > 2 { \"0sec\".to_string() } else { n.to_string() }",
+            "assert_eq!(label(3), \"0sec\");",
+        ),
+    ];
+    for (name, binding) in [
+        ("rebound_string", "pub type String = Text;\n"),
+        ("imported_string", "use crate::text::String;\n"),
+        ("glob_import", "use crate::text::*;\n"),
+    ] {
+        let mut row = text(name, "String", owned, PIN);
+        row.extra.push_str(binding);
+        rows.push(row);
+    }
+    let mut credited = Vec::new();
+    for row in rows {
+        let class = class_of(&row)?;
+        if class == Some(ExposureClass::Exposed) {
+            credited.push(row.name);
+        }
+    }
+    assert!(credited.is_empty(), "exposed: {credited:#?}");
     Ok(())
 }
 

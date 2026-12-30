@@ -44,24 +44,24 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `label`"},
-        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary."},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed condition, but no strong related test call activates the edited `and`/`or` operand."},
         "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
-        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
         "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
         {"stage":"infect","state":"weak","confidence":"low"},
         {"stage":"propagate","state":"weak","confidence":"low"},
-        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `label`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if n == 1 and unit != \"K\": (line 2)", "related test tests/test_label.py:4 test_label uses strong exact value oracle: assert label(5) == \"5B\"", "source function argument value n = 5 at line 5", "missing discriminator (n == 1) != (n == 1 and unit != \"K\"): Every strong related call gives `n == 1` and `n == 1 and unit != \"K\"` the same truth value, so no observed input selects a different branch"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `label`", "infection weak: Related tests reach the changed condition, but no strong related test call activates the edited `and`/`or` operand.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if n == 1 and unit != \"K\": (line 2)", "related test tests/test_label.py:4 test_label uses strong exact value oracle: assert label(5) == \"5B\"", "source function argument value n = 5 at line 5", "missing discriminator call `label` with inputs where `unit != \"K\"` is false and every other operand is true: the change at line 2 only touches the operand `unit != \"K\"`, and every strong related call lets an operand before `unit != \"K\"` decide the `and` chain, so `unit != \"K\"` is never evaluated"],
       "flow_sinks": [
         {"kind":"unknown","text":"if n == 1 and unit != \"K\":","line":2}
       ],
-      "evidence": ["owner: label", "owner_kind: function", "missing_discriminator: (n == 1) != (n == 1 and unit != \"K\")", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_label.py", "suggested_test_name: test_label", "suggested_test_node_id: tests/test_label.py::test_label", "suggested_verify_command: python -m pytest tests/test_label.py::test_label", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_label)", "test_verify_command: python -m pytest tests/test_label.py::test_label (test_label)", "related_test_relation: syntactic_call (test_label)", "test_oracle: exact_value strong (test_label)"],
-      "missing": ["A strong Python oracle reaches `label`, but static evidence does not place a related test input at the changed predicate boundary `(n == 1) != (n == 1 and unit != \"K\")`. Every strong related call gives `n == 1` and `n == 1 and unit != \"K\"` the same truth value, so no observed input selects a different branch."],
+      "evidence": ["owner: label", "owner_kind: function", "missing_discriminator: call `label` with inputs where `unit != \"K\"` is false and every other operand is true", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_label.py", "suggested_test_name: test_label", "suggested_test_node_id: tests/test_label.py::test_label", "suggested_verify_command: python -m pytest tests/test_label.py::test_label", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_label)", "test_verify_command: python -m pytest tests/test_label.py::test_label (test_label)", "related_test_relation: syntactic_call (test_label)", "test_oracle: exact_value strong (test_label)"],
+      "missing": ["A strong Python oracle reaches `label`, but the edit only touches the operand `unit != \"K\"`, and every strong related call lets an operand before `unit != \"K\"` decide the `and` chain, so `unit != \"K\"` is never evaluated; static evidence cannot confirm the edit is discriminated. Add a test: call `label` with inputs where `unit != \"K\"` is false and every other operand is true."],
       "assertion_texts": {
         "5": "assert label(5) == \"5B\""
       },
@@ -75,8 +75,8 @@
         ],
         "missing_discriminators": [
           {
-            "value": "(n == 1) != (n == 1 and unit != \"K\")",
-            "reason": "Every strong related call gives `n == 1` and `n == 1 and unit != \"K\"` the same truth value, so no observed input selects a different branch",
+            "value": "call `label` with inputs where `unit != \"K\"` is false and every other operand is true",
+            "reason": "the change at line 2 only touches the operand `unit != \"K\"`, and every strong related call lets an operand before `unit != \"K\"` decide the `and` chain, so `unit != \"K\"` is never evaluated",
             "flow_sink": {"kind":"unknown","text":"if n == 1 and unit != \"K\":","line":2}
           }
         ]
@@ -90,8 +90,8 @@
       ],
       "missing_discriminators": [
         {
-          "value": "(n == 1) != (n == 1 and unit != \"K\")",
-          "reason": "Every strong related call gives `n == 1` and `n == 1 and unit != \"K\"` the same truth value, so no observed input selects a different branch",
+          "value": "call `label` with inputs where `unit != \"K\"` is false and every other operand is true",
+          "reason": "the change at line 2 only touches the operand `unit != \"K\"`, and every strong related call lets an operand before `unit != \"K\"` decide the `and` chain, so `unit != \"K\"` is never evaluated",
           "flow_sink": {"kind":"unknown","text":"if n == 1 and unit != \"K\":","line":2}
         }
       ],
@@ -124,9 +124,9 @@
         "changed_owner": "label",
         "changed_behavior": "predicate_boundary changed at src/fx/core.py:2: `if n == 1 and unit != \"K\":`",
         "current_test_evidence": "tests/test_label.py:4 test_label currently has oracle_strength=strong, oracle_kind=exact_value: assert label(5) == \"5B\"",
-        "missing_discriminator": "(n == 1) != (n == 1 and unit != \"K\")",
-        "recommended_test_shape": "Strengthen the existing pytest boundary assertion for `(n == 1) != (n == 1 and unit != \"K\")`.",
-        "suggested_assertion": "Assert the owner result or effect at the boundary `(n == 1) != (n == 1 and unit != \"K\")`.",
+        "missing_discriminator": "call `label` with inputs where `unit != \"K\"` is false and every other operand is true",
+        "recommended_test_shape": "Strengthen the existing pytest boundary assertion for `call `label` with inputs where `unit != \"K\"` is false and every other operand is true`.",
+        "suggested_assertion": "Assert the owner result or effect at the boundary `call `label` with inputs where `unit != \"K\"` is false and every other operand is true`.",
         "suggested_location": {
           "test_file": "tests/test_label.py",
           "test_name": "test_label",
@@ -147,8 +147,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `(n == 1) != (n == 1 and unit != \"K\")`.",
-      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `(n == 1) != (n == 1 and unit != \"K\")`.",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `call `label` with inputs where `unit != \"K\"` is false and every other operand is true`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `call `label` with inputs where `unit != \"K\"` is false and every other operand is true`.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",

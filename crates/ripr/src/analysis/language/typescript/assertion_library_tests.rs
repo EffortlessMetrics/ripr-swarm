@@ -241,8 +241,8 @@ it('totals', function () {
     );
     assert_oracle(
         &assertions[1],
-        OracleKind::SmokeOnly,
-        OracleStrength::Smoke,
+        OracleKind::ExactValue,
+        OracleStrength::Strong,
         "assert.isTrue(...)",
     );
     assert_oracle(
@@ -297,7 +297,7 @@ it('totals', () => {
                 OracleKind::ExactValue,
                 "expect(...).to.eql(...)".to_string()
             ),
-            (OracleKind::SmokeOnly, "expect(...).to.be.true".to_string()),
+            (OracleKind::ExactValue, "expect(...).to.be.true".to_string()),
             (
                 OracleKind::BroadError,
                 "expect(...).to.throw(...)".to_string()
@@ -428,6 +428,96 @@ it('totals', () => {
     );
 }
 
+/// Vitest exports chai's TDD `assert` (`declare const assert: Chai.Assert`),
+/// so `import { assert } from "vitest"` reads like chai's own (#20504; the
+/// jshttp/content-type suites, where 279 caught Stryker mutants read weak).
+#[test]
+fn vitest_assert_import_is_chai_assert() {
+    let assertions = only_assertions(
+        "src/parse.spec.ts",
+        r#"
+import { describe, it, assert } from "vitest";
+import { assert as check } from "vitest";
+
+it("parses", () => {
+  assert.deepEqual(parse("text/html"), { type: "text/html" });
+  assert.strictEqual(format(input), "text/html");
+  assert.equal(count(input), 1);
+  check.deepEqual(parse(""), { type: "" });
+});
+"#,
+    );
+    assert_eq!(assertions.len(), 4, "{assertions:?}");
+    assert_oracle(
+        &assertions[0],
+        OracleKind::ExactValue,
+        OracleStrength::Strong,
+        "assert.deepEqual(...)",
+    );
+    assert_oracle(
+        &assertions[1],
+        OracleKind::ExactValue,
+        OracleStrength::Strong,
+        "assert.strictEqual(...)",
+    );
+    // chai's `assert.equal` is loose `==`, as on chai's own import.
+    assert_oracle(
+        &assertions[2],
+        OracleKind::RelationalCheck,
+        OracleStrength::Weak,
+        "assert.equal(...)",
+    );
+    assert_oracle(
+        &assertions[3],
+        OracleKind::ExactValue,
+        OracleStrength::Strong,
+        "check.deepEqual(...)",
+    );
+}
+
+/// Negative: only a value import of Vitest's own `assert` export binds. A
+/// type-only import, a re-export, another runner module, a namespace member
+/// and a test-body redeclaration reach no chai assert.
+#[test]
+fn vitest_assert_needs_an_actual_value_import_of_that_export() {
+    for (label, header, body) in [
+        (
+            "type-only declaration",
+            "import type { assert } from \"vitest\";",
+            "assert.deepEqual(parse(\"\"), {});",
+        ),
+        (
+            "type-only specifier",
+            "import { type assert, it } from \"vitest\";",
+            "assert.deepEqual(parse(\"\"), {});",
+        ),
+        (
+            "re-export only",
+            "export { assert } from \"vitest\";",
+            "assert.deepEqual(parse(\"\"), {});",
+        ),
+        (
+            "jest globals",
+            "import { assert } from \"@jest/globals\";",
+            "assert.deepEqual(parse(\"\"), {});",
+        ),
+        (
+            "another export under the name",
+            "import { expectTypeOf as assert } from \"vitest\";",
+            "assert.deepEqual(parse(\"\"), {});",
+        ),
+        (
+            "redeclared in the test body",
+            "import { assert } from \"vitest\";",
+            "const assert = { deepEqual() {} }; assert.deepEqual(parse(\"\"), {});",
+        ),
+    ] {
+        let source = format!("{header}\n\nit(\"parses\", () => {{\n  {body}\n}});\n");
+        let assertions = only_assertions("src/parse.spec.ts", &source);
+        assert!(assertions.is_empty(), "{label}: {assertions:?}");
+    }
+}
+
 /// Negative: Jest's `expect` keeps its own mapping, and chai chain syntax on
 /// it (a `TypeError` at run time) is not credited.
 #[test]
@@ -503,8 +593,8 @@ it('totals', () => {
                 "expect(...).to.deep.equal(...)".to_string()
             ),
             (
-                OracleKind::SmokeOnly,
-                OracleStrength::Smoke,
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
                 "expect(...).to.be.true".to_string()
             ),
             (
@@ -662,6 +752,11 @@ fn advice_names_jest_matchers_only_for_jest_style_assertions() {
         (
             "jest negated matcher",
             "import { expect, it } from 'vitest'\nit('s', () => { expect(score(1)).not.toBe(0) })\n",
+            true,
+        ),
+        (
+            "jest awaited rejection matcher",
+            "import { expect, it } from 'vitest'\nit('s', async () => { await expect(score(1)).rejects.toThrow() })\n",
             true,
         ),
         (
@@ -1840,6 +1935,53 @@ test.run();
     for assertion in &assertions[3..] {
         assert_eq!(assertion.oracle_kind, OracleKind::SmokeOnly);
         assert_eq!(assertion.oracle_strength, OracleStrength::Smoke);
+    }
+}
+
+/// The names and assertion counts of a uvu file with `body` below its imports.
+fn uvu_tests(body: &str) -> Vec<(String, usize)> {
+    let source = format!(
+        "import {{ suite, test }} from 'uvu';\nimport * as a from 'uvu/assert';\nimport {{ f }} from '../src';\n{body}\n"
+    );
+    extract_tests(Path::new("test/index.js"), &source)
+        .into_iter()
+        .map(|test| (test.name.clone(), test.assertions.len()))
+        .collect()
+}
+
+#[test]
+fn a_uvu_suite_registers_like_the_test_import() {
+    let tests = uvu_tests(
+        "const same = (x, y) => a.is(f(x), y);\nconst Dates = suite('Date');\nDates('flat', () => { a.is(f(1), 2); });\nDates.run();\nconst Sets = suite('Set');\nSets('flat', () => { a.is(f(2), 4); a.is(f(3), 6); });\nSets.run();\ntest('other', () => { a.is(f(4), 8); });\ntest.run();",
+    );
+    let counts: Vec<usize> = tests.iter().map(|(_, count)| *count).collect();
+    assert_eq!(counts, [1, 2, 1], "{tests:?}");
+}
+
+#[test]
+fn a_uvu_suite_needs_its_own_run_after_the_test() {
+    let check = "Dates('flat', () => { a.is(f(1), 2); });";
+    for body in [
+        format!("const Dates = suite('Date');\n{check}"),
+        format!("const Dates = suite('Date');\nDates.run();\n{check}"),
+        format!("const Dates = suite('Date');\n{check}\ntest.run();"),
+        format!(
+            "const Dates = suite('Date');\n{check}\nDates.only('b', () => {{}});\nDates.run();"
+        ),
+        format!("const Dates = suite('Date');\nif (flag) {{ {check} }}\nDates.run();"),
+        format!(
+            "const make = (n) => (t, fn) => {{}};\nconst Dates = make('Date');\n{check}\nDates.run();"
+        ),
+        format!("let Dates = suite('Date');\n{check}\nDates.run();"),
+        format!(
+            "function late() {{ Dates.only('b', () => {{}}); }}\nconst Dates = suite('Date');\n{check}\nDates.run();"
+        ),
+    ] {
+        let tests = uvu_tests(&body);
+        assert!(
+            tests.iter().all(|(_, count)| *count == 0),
+            "{body} {tests:?}"
+        );
     }
 }
 
