@@ -93,6 +93,7 @@ fn empty_finding_shell(class: ExposureClass, probe: Probe) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
