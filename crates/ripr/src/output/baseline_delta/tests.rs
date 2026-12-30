@@ -14,8 +14,8 @@ fn canonical_identity_divergence_matrix_is_pinned_for_gate_and_delta() {
 
 use super::{
     BaselineDeltaInput, PreparedAnalysisScope, absence_not_evaluated_reason,
-    build_baseline_delta_report, render_baseline_delta_json, render_baseline_delta_markdown,
-    reported_gap_absence_not_evaluated_reason,
+    build_baseline_delta_report, is_open_ledger_gap, render_baseline_delta_json,
+    render_baseline_delta_markdown, reported_gap_absence_not_evaluated_reason,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
