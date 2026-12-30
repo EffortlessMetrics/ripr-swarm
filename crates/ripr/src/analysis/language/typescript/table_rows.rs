@@ -1380,17 +1380,32 @@ pub(crate) fn reparse_row_assertions(
         bindings,
         returns_to_runner,
     )?;
-    if assertions.len() != original_assertions.len() {
-        return None;
-    }
-    for (assertion, source) in assertions.iter_mut().zip(original_assertions.iter()) {
-        assertion.observed_start = source.observed_start;
-        assertion.observed_file_len = source
-            .observed_expression
-            .as_ref()
-            .map(|expression| expression.len() as u32);
+    if assertions.len() == original_assertions.len() {
+        for (assertion, source) in assertions.iter_mut().zip(original_assertions.iter()) {
+            carry_row_observed_offsets(assertion, source);
+        }
+    } else {
+        // Optional-parameter tables substitute one `if` / `else` arm at a time,
+        // so the rewritten callback can hold fewer assertions than the source.
+        for assertion in &mut assertions {
+            let Some(source) = original_assertions
+                .iter()
+                .find(|other| other.line == assertion.line)
+            else {
+                return None;
+            };
+            carry_row_observed_offsets(assertion, source);
+        }
     }
     Some(assertions)
+}
+
+fn carry_row_observed_offsets(assertion: &mut TypeScriptAssertion, source: &TypeScriptAssertion) {
+    assertion.observed_start = source.observed_start;
+    assertion.observed_file_len = source
+        .observed_expression
+        .as_ref()
+        .map(|expression| expression.len() as u32);
 }
 
 fn parse_row_callback_assertions(
