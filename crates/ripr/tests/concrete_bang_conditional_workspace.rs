@@ -125,11 +125,8 @@ fn class_for_diff(
     family: ProbeFamily,
     expression_needle: &str,
 ) -> Result<ExposureClass, String> {
-    let findings = TempRepo::create(
-        &lib(after_fn, assertions),
-        &fn_diff(before_fn, after_fn),
-    )?
-    .findings()?;
+    let findings =
+        TempRepo::create(&lib(after_fn, assertions), &fn_diff(before_fn, after_fn))?.findings()?;
     let mut on_probe = findings.iter().filter(|finding| {
         finding.probe.family == family && finding.probe.expression.contains(expression_needle)
     });
@@ -167,7 +164,11 @@ fn assert_matches_twin(
     label: &str,
     class: fn(&str) -> Result<ExposureClass, String>,
 ) -> Result<(), String> {
-    assert_eq!(class(bang)?, class(twin)?, "{label}: twins must match\nbang: {bang}\ntwin: {twin}");
+    assert_eq!(
+        class(bang)?,
+        class(twin)?,
+        "{label}: twins must match\nbang: {bang}\ntwin: {twin}"
+    );
     Ok(())
 }
 
