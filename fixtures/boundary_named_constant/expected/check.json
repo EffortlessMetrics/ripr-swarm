@@ -3,7 +3,7 @@
   "tool": "ripr",
   "mode": "fast",
   "root": "fixtures/boundary_named_constant/input",
-  "summary": {"changed_rust_files":1,"probes":3,"findings":3,"exposed":2,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":1,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "summary": {"changed_rust_files":1,"probes":3,"findings":3,"exposed":3,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:78762eb6a780c061ae196e5de20499a54f28ef14069a178c31fbe574215b531b","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":6,"candidate_line_count":3,"probe_count":3,"finding_count":3},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -338,9 +338,9 @@
         "normalized_discriminator": "amount==free_shipping"
 
       },
-      "classification": "infection_unknown",
-      "severity": "warning",
-      "confidence": 0.66,
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 1.00,
       "probe": {
         "id": "probe:src_lib.rs:predicate:70700926",
         "family": "predicate",
@@ -350,25 +350,25 @@
         "expression": "amount >= FREE_SHIPPING"
        },
       "ripr": {
-        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach shipping: shipping_boundary"},
-        "infect": {"state":"unknown","confidence":"low","summary":"Predicate compares against constant FREE_SHIPPING; ripr cannot see its value statically or match it to a related test input (a same-file integer const, a matching literal input, or an argument naming FREE_SHIPPING would resolve it), so activation/infection is unknown"},
-        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: 0"},
-        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+        "reach": {"state":"yes","confidence":"medium","summary":"`shipping_boundary` calls `shipping`"},
+        "infect": {"state":"yes","confidence":"medium","summary":"The test's input runs the changed line"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"The changed line changes what `shipping` gives this test"},
+        "observe": {"state":"yes","confidence":"medium","summary":"`assert_eq!(shipping(5_000), 0);` compares it to an exact value"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"`assert_eq!(shipping(5_000), 0);` holds with the change and fails with the line put back"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
-        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"medium"},
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach shipping: shipping_boundary", "infection unknown: Predicate compares against constant FREE_SHIPPING; ripr cannot see its value statically or match it to a related test input (a same-file integer const, a matching literal input, or an argument naming FREE_SHIPPING would resolve it), so activation/infection is unknown", "propagation yes: Changed behavior appears to influence returned value: 0", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: 0 (line 31)", "related test tests/pricing.rs:17 shipping_boundary uses strong exact value oracle: assert_eq!(shipping(1_000), 500);", "related test tests/pricing.rs:17 shipping_boundary uses strong exact value oracle: assert_eq!(shipping(5_000), 0);", "source assertion argument value 500 at line 18", "source function argument value amount = 1_000 at line 18", "source assertion argument value 0 at line 19", "source function argument value amount = 5_000 at line 19"],
+      "evidence_path": ["reach yes: `shipping_boundary` calls `shipping`", "infection yes: The test's input runs the changed line", "propagation yes: The changed line changes what `shipping` gives this test", "observation yes: `assert_eq!(shipping(5_000), 0);` compares it to an exact value", "discriminator yes: `assert_eq!(shipping(5_000), 0);` holds with the change and fails with the line put back", "local flow reaches returned value: 0 (line 31)", "related test tests/pricing.rs:17 shipping_boundary uses strong exact value oracle: assert_eq!(shipping(1_000), 500);", "related test tests/pricing.rs:17 shipping_boundary uses strong exact value oracle: assert_eq!(shipping(5_000), 0);", "source assertion argument value 500 at line 18", "source function argument value amount = 1_000 at line 18", "source assertion argument value 0 at line 19", "source function argument value amount = 5_000 at line 19"],
       "flow_sinks": [
         {"kind":"return_value","text":"0","line":31}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: 0", "Predicate compares against constant FREE_SHIPPING; ripr cannot see its value statically or match it to a related test input (a same-file integer const, a matching literal input, or an argument naming FREE_SHIPPING would resolve it), so activation/infection is unknown", "Related tests appear to reach shipping: shipping_boundary", "Strong oracle found: exact value or pattern assertion"],
-      "missing": ["No detected boundary input for the changed predicate", "Predicate compares against constant FREE_SHIPPING; ripr cannot see its value statically or match it to a related test input (a same-file integer const, a matching literal input, or an argument naming FREE_SHIPPING would resolve it), so activation/infection is unknown"],
+      "evidence": ["The changed line changes what `shipping` gives this test", "The test's input runs the changed line", "`assert_eq!(shipping(5_000), 0);` compares it to an exact value", "`assert_eq!(shipping(5_000), 0);` holds with the change and fails with the line put back", "`shipping_boundary` calls `shipping`"],
+      "missing": [],
       "assertion_texts": {
         "18": "assert_eq!(shipping(1_000), 500);",
         "19": "assert_eq!(shipping(5_000), 0);"
@@ -446,11 +446,11 @@
           "relation_confidence": "high"
         }
       ],
-      "stop_reasons": ["infection_evidence_unknown"],
+      "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
-      "suggested_next_action": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
       "language": "rust",
       "source_currentness": "candidate_current"
     }

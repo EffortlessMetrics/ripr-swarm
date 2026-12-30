@@ -29,7 +29,7 @@ the exact pin observes its value. Both match-arm findings read `exposed`.
 ```expected-classes
 probe:src_lib.rs:match_arm:e53b387b -> exposed
 probe:src_lib.rs:match_arm:62281e17 -> exposed
-probe:src_lib.rs:return_value:979473eb -> weakly_exposed
+probe:src_lib.rs:return_value:979473eb -> exposed
 ```
 
 ## Must Not

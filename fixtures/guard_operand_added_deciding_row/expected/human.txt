@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/guard_operand_added_deciding_row/input
 
-Summary: 2 changed behaviors checked on 1 candidate line: 1 appear noticed by tests, 1 unclear
+Summary: 2 changed behaviors checked on 1 candidate line: 2 appear noticed by tests. No test gap
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file, 2 changed lines
@@ -20,30 +20,25 @@ Analysis outcome: findings below (analysis complete)
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 Start here:
-  State: no gap selected for repair
-  Safe next action: none for this change; a test appears to notice it. 1 other finding did not read as noticed; see below. This is a static reading of the code, not a test run
+  State: no test gap found
+  Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run
   File: ./src/lib.rs:2
   Static exposure: exposed (severity: info, confidence 1.00)
-  Gap ID (for scripts): gap:rust:src/lib.rs:is_even:return_value:return_value:n!=0_n%2==0
+  Gap ID (for scripts): gap:rust:src/lib.rs:is_even:predicate_boundary:predicate:n!=0_n%2==0
   Changed behavior: n != 0 && n % 2 == 0
   Related test: tests/even.rs:4 even_and_zero
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    - reach yes: Related tests appear to reach is_even: even_and_zero
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 11 more detail line(s) in --format human-full
+    - reach yes: `even_and_zero` calls `is_even`
+    - infection yes: The test's input runs the changed line
+    - 10 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/guard_operand_added_deciding_row/input --diff <cwd>/fixtures/guard_operand_added_deciding_row/diff.patch --mode fast probe:src_lib.rs:return_value:c992489b
-  ripr context --root <cwd>/fixtures/guard_operand_added_deciding_row/input --diff <cwd>/fixtures/guard_operand_added_deciding_row/diff.patch --mode fast --at probe:src_lib.rs:return_value:c992489b
+  ripr explain --root <cwd>/fixtures/guard_operand_added_deciding_row/input --diff <cwd>/fixtures/guard_operand_added_deciding_row/diff.patch --mode fast probe:src_lib.rs:predicate:22800016
+  ripr context --root <cwd>/fixtures/guard_operand_added_deciding_row/input --diff <cwd>/fixtures/guard_operand_added_deciding_row/diff.patch --mode fast --at probe:src_lib.rs:predicate:22800016
   no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:2 (unknown: infection unclear); kind: predicate; reason: No detected boundary input for the changed predicate
-      Finding id: probe:src_lib.rs:predicate:22800016
-      If no existing test covers it, start one:
-        ripr agent stub --root <cwd>/fixtures/guard_operand_added_deciding_row/input --seam-id 57359518da1e39e4 --was true
-  Hidden classes:
-    unknown: infection unclear = ripr could not tell what input makes the change take effect
+  Not listed: 1 the tests appear to notice
   More: rerun with --format human-full (full evidence) or --format json (machine data)

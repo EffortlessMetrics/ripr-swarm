@@ -25,7 +25,7 @@ owner call's value does not reach the compared operand.
 
 ```expected-classes
 probe:src_lib.rs:predicate:63b83c61 -> exposed
-probe:src_lib.rs:return_value:23a22a72 -> weakly_exposed
+probe:src_lib.rs:return_value:23a22a72 -> exposed
 ```
 
 ## Must Not

@@ -26,7 +26,7 @@ match-arm findings read `exposed`.
 ```expected-classes
 probe:src_lib.rs:match_arm:9bb7ce4e -> exposed
 probe:src_lib.rs:match_arm:a1a2fadc -> exposed
-probe:src_lib.rs:return_value:6922967d -> weakly_exposed
+probe:src_lib.rs:return_value:6922967d -> exposed
 ```
 
 ## Must Not
