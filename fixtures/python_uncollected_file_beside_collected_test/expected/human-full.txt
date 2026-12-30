@@ -48,10 +48,10 @@ Evidence
   - related test tests/test_parser.py:4 test_parse_strips_names uses exact value oracle, not graded against this probe: assert parse(" a=1, b=2") == {"a": "1", "b": "2"}; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - No related Python test calls `split_fields` directly; the related tests reach it only through helper calls (for example `test_parse_strips_names`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `split_fields` with an exact-value assertion
+  - No related Python test calls `split_fields` directly; the related tests reach it only through helper calls (for example `test_parse_strips_names`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `split_fields` with an exact-value assertion only if none does
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_uncollected_file_beside_collected_test/input --diff <cwd>/fixtures/python_uncollected_file_beside_collected_test/diff.patch --mode fast probe:parser.py:python_preview:daf34cad
   ripr context --root <cwd>/fixtures/python_uncollected_file_beside_collected_test/input --diff <cwd>/fixtures/python_uncollected_file_beside_collected_test/diff.patch --mode fast --at probe:parser.py:python_preview:daf34cad
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
