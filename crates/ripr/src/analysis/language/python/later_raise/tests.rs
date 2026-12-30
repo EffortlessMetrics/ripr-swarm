@@ -4,7 +4,7 @@
 
 use super::super::classify::classify_change_with_source;
 use super::super::owners_tests::{extract_owners, extract_tests};
-use super::{LineIndex, no_raise_can_follow};
+use super::no_raise_can_follow;
 use crate::domain::{ExposureClass, Finding};
 use std::path::Path;
 
@@ -148,37 +148,6 @@ fn an_unpacking_target_can_raise() -> Result<(), String> {
     let finding = classify(spread, 5, "    ) = (1,)", tests)?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
-}
-
-/// The line of an offset as the earlier reading counted it: the line breaks
-/// before the offset, from the top of the text.
-fn counted_line(source: &str, offset: usize) -> usize {
-    source
-        .get(..offset)
-        .map_or(0, |head| head.matches('\n').count())
-        + 1
-}
-
-#[test]
-fn the_line_index_agrees_with_counting_from_the_top() {
-    for source in [
-        "",
-        "\n",
-        "x = 1",
-        "a\n\nb\r\nc\n",
-        "s = 'é\u{1F600}'\n# \u{4e2d}\n\n\ndef f():\n    return 1\n",
-        TOTAL,
-    ] {
-        let lines = LineIndex::new(source);
-        // Every byte offset, the ones inside a character and past the end too.
-        for offset in 0..=source.len() + 3 {
-            assert_eq!(
-                lines.line_of(offset),
-                counted_line(source, offset),
-                "{source:?} at {offset}"
-            );
-        }
-    }
 }
 
 #[test]
