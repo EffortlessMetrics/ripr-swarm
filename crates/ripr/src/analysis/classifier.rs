@@ -1742,26 +1742,33 @@ pub(in crate::analysis) fn withhold_property_macro_no_path_as_unknown(finding: &
     }
 }
 
-/// #5316: a definite `no_static_path` claims the indexed related-test search
-/// found no path. When unchanged test files were excluded from the index,
-/// that search never ran there, so the honest class is `static_unknown` with
-/// reach abstention. Only bare `no_static_path` without a witness limitation
-/// is rewritten; a named transitive, macro or facade limit keeps its class.
-pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
-    finding: &mut Finding,
-    scope_note: &str,
-) {
-    if finding.class != ExposureClass::NoStaticPath
-        || finding.static_limit_kind.is_some()
-        || finding.oracle_related_tests().next().is_some()
-    {
-        return;
-    }
-    finding.class = ExposureClass::StaticUnknown;
+/// A smoke test linked only by file or name cannot establish reach.
+/// If the primary index shows no entry to the owner, missing files
+/// leave the answer open in both directions. Reuse the same bounded
+/// caller check as a complete run, before searching for witnesses.
+pub(in crate::analysis) fn unrevealed_without_indexed_entry(
+    finding: &Finding,
+    index: &RustIndex,
+    candidates: &RelatedTestCandidateIndex,
+) -> bool {
+    finding.class == ExposureClass::ReachableUnrevealed
+        && finding.ripr.reach.state == StageState::Weak
+        && finding.static_limit_kind.is_none()
+        && finding.related_tests.iter().any(|test| {
+            test.relation_reason.is_some_and(|reason| {
+                reason != RelationReason::SeamCalleeCall
+                    && !relation_establishes_reach(reason, true)
+            })
+        })
+        && resolve_owner_function(&finding.probe, index).is_some_and(|owner| {
+            !candidates
+                .unseen_reach_names()
+                .may_be_entered_unseen(owner, index)
+        })
+}
+
+fn clear_unsearched_no_path(finding: &mut Finding, reach_summary: &str) {
     let unknown = |summary: &str| StageEvidence::new(StageState::Unknown, Confidence::Low, summary);
-    let reach_summary = format!(
-        "ripr did not search unchanged test files for a path to the changed owner ({scope_note}), so reach is not established"
-    );
     let mut stale: Vec<String> = Vec::new();
     if finding
         .ripr
@@ -1772,11 +1779,16 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
             .ripr
             .infect
             .summary
+            .starts_with("No reachable tests were found")
+        || finding
+            .ripr
+            .infect
+            .summary
             .starts_with("No statically reachable test path was found")
     {
         stale.push(finding.ripr.infect.summary.clone());
         finding.ripr.infect =
-            unknown("Not established: tests in unindexed files may exercise this change");
+            unknown("Not established: a test may exercise this change through an unindexed file");
     }
     let ruled_out = |stage: &StageEvidence| {
         stage.state == StageState::No
@@ -1801,11 +1813,11 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
     for (stage, summary) in [
         (
             &mut finding.ripr.reveal.observe,
-            "Not established: whether a test in an unindexed file observes this change",
+            "An unindexed caller or test may observe this change",
         ),
         (
             &mut finding.ripr.reveal.discriminate,
-            "Not established: whether a test in an unindexed file discriminates this change",
+            "A test may discriminate this change through an unindexed file",
         ),
     ] {
         if ruled_out(stage) {
@@ -1815,7 +1827,27 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
     finding
         .evidence
         .retain(|line| !stale.contains(line) && !line.contains("No static test path"));
-    finding.ripr.reach = unknown(&reach_summary);
+    finding.ripr.reach = unknown(reach_summary);
+    // Undo only the miss assigned by the no-path class. An assertion-free
+    // proximity row has its own unestablished call (#18012), even when
+    // another test may reach the owner through an omitted file.
+    for test in &mut finding.related_tests {
+        test.miss = test
+            .miss
+            .filter(|miss| *miss != RelatedTestMiss::NoCallPath);
+    }
+}
+
+/// Withhold a conclusion in either direction. Weak proximity and the
+/// original related-test rows stay visible when a caller may be missing.
+pub(in crate::analysis) fn withhold_unsearched_reach(finding: &mut Finding, reach_summary: &str) {
+    if finding.class == ExposureClass::NoStaticPath {
+        clear_unsearched_no_path(finding, reach_summary);
+    }
+    finding.class = ExposureClass::StaticUnknown;
+    finding
+        .evidence
+        .push(format!("partial_index_reach: {reach_summary}"));
     let ripr = &finding.ripr;
     finding.confidence = finding.confidence.min(confidence_score(
         &ripr.reach,
@@ -1831,6 +1863,25 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
             StopReason::StaticProbeUnknown | StopReason::MacroReachUnresolved
         )
     });
+}
+
+/// #5316, #21975: a test or a caller can be outside the index. Preserve
+/// named transitive, macro and facade witnesses.
+pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
+    finding: &mut Finding,
+    scope_note: &str,
+) {
+    let unsupported = match finding.class {
+        ExposureClass::NoStaticPath => finding.oracle_related_tests().next().is_none(),
+        ExposureClass::ReachableUnrevealed => finding.ripr.reach.state == StageState::Weak,
+        _ => false,
+    };
+    if !unsupported || finding.static_limit_kind.is_some() {
+        return;
+    }
+    let reach_summary =
+        format!("ripr could not rule out a path through unindexed files ({scope_note})");
+    withhold_unsearched_reach(finding, &reach_summary);
     finding.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
     if !finding
         .stop_reasons
@@ -1840,33 +1891,21 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
             .stop_reasons
             .push(StopReason::TransitiveReachUnresolved);
     }
-    finding.missing = vec![format!(
-        "partial index reach abstains: {scope_note}; unchanged test files were not searched"
-    )];
+    finding.missing = vec![format!("partial index reach abstains: {scope_note}")];
     finding.activation.missing_discriminators.clear();
     finding.recommended_next_step = Some(format!(
-        "This run did not index every test file ({scope_note}). Inspect tests in unindexed files, or rerun with a broader mode or with default test recall, before treating this as a missing test."
+        "Reach is not established. This run omitted files that may contain callers or tests ({scope_note}). Inspect omitted files or rerun with a broader mode and default test recall before treating this as a missing test."
     ));
-    finding
-        .evidence
-        .push(format!("partial_index_reach: {scope_note}"));
     finding.evidence.extend([
         format!(
             "{LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX}changed owner in an indexed production file"
         ),
-        format!(
-            "{LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX}tests in unindexed files that were not searched"
-        ),
+        format!("{LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX}callers or tests in unindexed files"),
         format!("{LIMITATION_ANALYZER_ROUTE_PREFIX}analysis/workspace/select"),
         format!(
-            "{LIMITATION_NON_CLAIM_PREFIX}no missing test is established; reach in excluded test files is not searched"
+            "{LIMITATION_NON_CLAIM_PREFIX}excluded files may connect a test to the changed owner"
         ),
     ]);
-    for test in &mut finding.related_tests {
-        test.miss = test
-            .miss
-            .filter(|miss| *miss != RelatedTestMiss::NoCallPath);
-    }
 }
 
 /// Most definition sites a clash message lists before summarising the rest.
