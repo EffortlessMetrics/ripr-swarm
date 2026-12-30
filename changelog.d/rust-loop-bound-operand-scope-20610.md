@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust `infection_unknown` wording no longer claims a boundary operand is bound by a loop when the changed comparison sits outside that loop's body or `while let` condition, including when a later plain `let` reuses the loop variable's name (#20610).

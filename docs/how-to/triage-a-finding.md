@@ -97,9 +97,8 @@ already supplies the discriminator.
   can name its owner and reason, and has a bounded review or expiry date.
 
 Do not suppress a finding merely to improve a badge. Suppressed findings remain
-in detailed reports. `badge-json`, and `ripr check` with `--suppression-policy`,
-count them as suppressed rather than as gaps; the `repo-badge-*` gap counts do
-not apply `exposure_gap` entries.
+in detailed reports. The badges, `repo-exposure-summary-json`, and `ripr check`
+with `--suppression-policy` count them as suppressed rather than as gaps.
 
 ## 4. Add a durable suppression
 

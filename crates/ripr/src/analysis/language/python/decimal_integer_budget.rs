@@ -271,7 +271,7 @@ fn scan_numeric_token(bytes: &[u8], start: usize) -> NumericToken {
             plain_decimal_digits: None,
         };
     }
-    if matches!(bytes.get(index), Some(b'e' | b'E')) {
+    if exponent_starts(bytes, index) {
         let end = skip_exponent(bytes, index + 1);
         return NumericToken {
             consumed: end - start,
@@ -372,6 +372,16 @@ fn skip_exponent(bytes: &[u8], mut index: usize) -> usize {
         }
     }
     index
+}
+
+/// An `e` that digits follow, with or without a sign, as the lexer decides:
+/// in `999else 2` the digits are an integer in front of a keyword.
+fn exponent_starts(bytes: &[u8], index: usize) -> bool {
+    matches!(bytes.get(index), Some(b'e' | b'E'))
+        && match bytes.get(index + 1) {
+            Some(b'+' | b'-') => next_is_digit(bytes, index + 2),
+            _ => next_is_digit(bytes, index + 1),
+        }
 }
 
 fn next_is_digit(bytes: &[u8], index: usize) -> bool {

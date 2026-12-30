@@ -1,17 +1,13 @@
 use super::{
-    Pass, PassFindings, Plan, Target, compiled_since, dep_info_sources, file_gate, group_areas,
-    lib_test_pass_args, other_target_args, pass_findings, staging_covers_all_targets,
-    staging_wanted,
+    Pass, PassFindings, Plan, compiled_since, dep_info_sources, file_gate, group_areas,
+    integration_tests, lib_test_pass_args, other_target_args, pass_findings, staging_wanted,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-fn target(kind: &str, test: bool) -> Target {
-    Target {
-        kinds: vec![kind.to_string()],
-        test,
-    }
+fn target(kind: &str, test: bool) -> serde_json::Value {
+    serde_json::json!({"name": kind, "kind": [kind], "test": test})
 }
 
 /// One Cargo JSON line for an error diagnostic at `file` bytes `start..end`.
@@ -141,32 +137,75 @@ fn staging_is_offered_only_for_the_target_shape_it_covers() {
         target("test", true),
         target("custom-build", false),
     ];
-    assert!(staging_covers_all_targets(&covered));
-    // Each of these adds or removes a unit the staged calls do not match.
+    assert_eq!(
+        integration_tests(&covered, ""),
+        Some(vec!["test".to_string()])
+    );
     for odd in [
-        target("bench", true),
-        target("example", true),
-        target("bin", false),
-        target("lib", false),
+        target("bench", false),
+        serde_json::json!({"name":"extra","kind":["example"],"test":true}),
+        serde_json::json!({"name":"extra","kind":["bin"],"test":false}),
+        serde_json::json!({"name":"extra","kind":["lib"],"test":false}),
         target("proc-macro", true),
+        target("test", true),
+        serde_json::json!({"name":"extra","kind":["lib", "cdylib"],"test":true}),
+        serde_json::json!({"name":"extra","kind":["test"],"test":true,"required-features":["x"]}),
+        serde_json::json!({"name":"extra","kind":["test"]}),
+        serde_json::json!({"name":"extra","kind":["test",null],"test":true}),
+        serde_json::json!({"name":"extra","kind":["test"],"test":"false"}),
+        serde_json::json!({"kind":["test"],"test":true}),
+        serde_json::json!({"name":"*","kind":["test"],"test":true}),
+        serde_json::json!({"name":"--lib","kind":["test"],"test":true}),
     ] {
         let mut targets = covered.to_vec();
         targets.push(odd.clone());
-        assert!(!staging_covers_all_targets(&targets), "{odd:?}");
+        assert_eq!(integration_tests(&targets, ""), None, "{odd:?}");
     }
-    assert!(!staging_covers_all_targets(&covered[1..]), "no library");
-    assert!(
-        !staging_covers_all_targets(&[target("lib", true), target("bin", true)]),
-        "`--test '*'` matches nothing without an integration test"
+    for i in [0, 1, 3] {
+        let mut targets = covered.to_vec();
+        targets.remove(i);
+        assert_eq!(
+            integration_tests(&targets, ""),
+            None,
+            "missing {}",
+            covered[i]
+        );
+    }
+}
+
+#[test]
+fn suite_members_are_omitted_only_with_matching_manifest_evidence() {
+    let manifest = r#"test = [{ name = "member", test = false }]"#;
+    let targets = [
+        target("lib", true),
+        target("bin", true),
+        serde_json::json!({"name":"suite_one","kind":["test"],"test":true}),
+        serde_json::json!({"name":"member","kind":["test"],"test":false}),
+    ];
+    assert_eq!(
+        integration_tests(&targets, manifest),
+        Some(vec!["suite_one".to_string()])
     );
-    let two_kinds = Target {
-        kinds: vec!["lib".to_string(), "cdylib".to_string()],
-        test: true,
-    };
-    assert!(!staging_covers_all_targets(&[
-        two_kinds,
-        target("test", true)
-    ]));
+    assert_eq!(integration_tests(&targets[..3], manifest), None);
+    let mut changed = targets.clone();
+    changed[3]["test"] = serde_json::json!(true);
+    assert_eq!(integration_tests(&changed, manifest), None);
+    for unsupported in [
+        "",
+        "[invalid",
+        r#"test = [{ name = "member", test = true }]"#,
+        r#"test = [{ name = "other", test = false }]"#,
+        r#"test = [{name = "member", test = false}, {name = "missing"}]"#,
+        r#"test = [{name = "member", test = false}, {name = "member", test = false}]"#,
+        r#"test = [{ name = "member", test = false, bench = true }]"#,
+        "test = [{ name = 'member', test = false }]\nexample = [{ name = 'show', bench = true }]",
+    ] {
+        assert_eq!(
+            integration_tests(&targets, unsupported),
+            None,
+            "{unsupported}"
+        );
+    }
 }
 
 #[test]
@@ -190,6 +229,7 @@ fn groups_are_disjoint_cover_every_area_and_balance_by_size() {
 #[test]
 fn each_pass_skips_exactly_the_other_groups_and_keeps_usage_lints_on() {
     let plan = Plan {
+        integration_tests: vec!["ordinary".to_string(), "suite_one".to_string()],
         groups: vec![
             vec!["lsp".to_string()],
             vec!["output".to_string(), "cli".to_string()],
@@ -220,12 +260,10 @@ fn each_pass_skips_exactly_the_other_groups_and_keeps_usage_lints_on() {
         // `ripr_lib_tests` would switch the crate's usage lints off.
         assert!(!args.iter().any(|arg| arg == "ripr_lib_tests"), "{text}");
     }
-    let [built, bin_tests] = other_target_args(root);
-    assert!(
-        built
-            .join(" ")
-            .ends_with("-p ripr --lib --bins --examples --test * -- -D warnings")
-    );
+    let [built, bin_tests] = other_target_args(root, &plan);
+    assert!(built.join(" ").ends_with(
+        "-p ripr --lib --bins --examples --test ordinary --test suite_one -- -D warnings"
+    ));
     assert!(
         bin_tests
             .join(" ")
@@ -811,6 +849,7 @@ fn the_pass_file_list_is_the_fresh_dependency_file_less_skipped_gates() -> Resul
             .unwrap_or_default()
     ));
     let plan = Plan {
+        integration_tests: vec!["ordinary".to_string(), "suite_one".to_string()],
         groups: vec![vec!["lsp".to_string()], vec!["output".to_string()]],
         gates: [(GATED.to_string(), "lsp".to_string())]
             .into_iter()

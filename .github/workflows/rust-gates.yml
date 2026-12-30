@@ -1206,6 +1206,13 @@ jobs:
           # 60 s to reach analysis_timeout instead of refusing in under a
           # second. Raise both together only with a deliberate CI-cost change.
           RIPR_REVIEW_GUIDANCE_MAX_INDEX_FILES: "1200"
+          # Do not start the base and head snapshots on a tree this large. In
+          # every sampled run since November 2026 both reached their 120 s limit
+          # and gave nothing: over four minutes a run (#16627). They already
+          # timed out at 4,021 files. A 3,501-file tree finished in 50 s, so a
+          # tree that small still gets its snapshots, and a stored result is
+          # used at any size.
+          RIPR_PILOT_MAX_COLD_FILES: "5000"
           # Raised from the 2000 default as the PR #3592 decision artifact, then
           # to 3500 for #3532 (3,060-line capability diff), then to 4500 for
           # #3674 (#3555 PR C, 4,321-line review-hardened capability diff),

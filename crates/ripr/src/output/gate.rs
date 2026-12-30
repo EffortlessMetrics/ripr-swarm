@@ -212,12 +212,6 @@ pub(crate) fn build_gate_decision_report_for(
         "agent_receipt",
         &mut warnings,
     );
-    warn_for_optional_json(
-        &input.root,
-        input.mutation_calibration.as_ref(),
-        "mutation_calibration",
-        &mut warnings,
-    );
 
     let recommendation_calibration =
         read_recommendation_calibration(input, &mut warnings, &mut consumed);
@@ -371,7 +365,7 @@ pub(crate) fn build_gate_decision_report_for(
     // Issue #9301 F2: disclose which files the candidate source analyzed. A
     // diff-scoped review-comments document evaluates only the changed files,
     // so a baseline entry elsewhere is not evidence of resolution.
-    let analysis_scope = if config_errors.is_empty() {
+    let mut analysis_scope = if config_errors.is_empty() {
         match gap_ledger.as_ref() {
             Some(records) => {
                 let mut scope = crate::output::review_comments::gap_ledger_analysis_scope_json(
@@ -387,6 +381,7 @@ pub(crate) fn build_gate_decision_report_for(
                     "parser_declined_files",
                     "absent_changed_files",
                     super::review_comments::CONFIG_EXCLUDED_FILES,
+                    super::review_comments::GITATTRIBUTES_EXCLUDED_FILES,
                     super::review_comments::CONFIG_CHANGED_FILES,
                     "excluded_languages",
                     "diff_review_file_counts",
@@ -431,6 +426,14 @@ pub(crate) fn build_gate_decision_report_for(
     } else {
         None
     };
+    // Cap omissions are disclosed from the guidance document itself and must
+    // warn even when baseline or other inputs left `config_errors` nonempty
+    // (#21622). When a gap ledger is present it already supplies gate
+    // candidates; render-cap omissions in the accompanying guidance artifact
+    // are display-only and must not count as unjudged seams (#21622).
+    if gap_ledger.is_none() && pr_guidance.is_object() {
+        disclose_cap_omitted_seams_from_guidance_suppressed(&mut analysis_scope, &pr_guidance);
+    }
     // #14082: a changed file the parser declined yields no seams, and a seam
     // withheld as a static limitation never becomes a candidate, so zero
     // candidates from either is not a clean result. The warnings keep the
@@ -840,6 +843,55 @@ fn read_baseline(
     consumed: &mut input::ConsumedInputHashes,
 ) -> BaselineIndex {
     input::read_baseline_impl(input, warnings, config_errors, consumed)
+}
+
+/// Counts `suppressed[]` cards the review renderer dropped past its cap (#21622).
+fn count_summary_cap_suppressed(pr_guidance: &Value) -> u64 {
+    let count = pr_guidance
+        .get("suppressed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("reason").and_then(Value::as_str) == Some("summary_cap"))
+        .count();
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+/// When the producer did not record `cap_omitted_seams` but the guidance
+/// document lists cap-suppressed cards, disclose the count on the scope the
+/// gate reports and warns from (#21622). Never overrides an existing
+/// `cap_omitted_seams` key, so scope and `suppressed[]` cannot double-count.
+fn disclose_cap_omitted_seams_from_guidance_suppressed(
+    analysis_scope: &mut Option<Value>,
+    pr_guidance: &Value,
+) {
+    let count = count_summary_cap_suppressed(pr_guidance);
+    if count == 0 {
+        return;
+    }
+    match analysis_scope {
+        Some(scope) if scope.get("cap_omitted_seams").is_some() => {}
+        Some(scope) => {
+            if let Some(object) = scope.as_object_mut() {
+                object.insert("cap_omitted_seams".to_string(), Value::Number(count.into()));
+                if !object.contains_key("cap_omitted_seams_may_include_changed_lines") {
+                    object.insert(
+                        "cap_omitted_seams_may_include_changed_lines".to_string(),
+                        Value::Bool(true),
+                    );
+                }
+            }
+        }
+        None => {
+            let mut object = serde_json::Map::new();
+            object.insert("cap_omitted_seams".to_string(), Value::Number(count.into()));
+            object.insert(
+                "cap_omitted_seams_may_include_changed_lines".to_string(),
+                Value::Bool(true),
+            );
+            *analysis_scope = Some(Value::Object(object));
+        }
+    }
 }
 
 fn candidates_from_pr_guidance(value: &Value) -> Vec<GateCandidate> {
@@ -2733,6 +2785,8 @@ fn display_path(path: &Path) -> String {
     }
 }
 
+#[cfg(test)]
+mod summary_cap_warning_tests;
 #[cfg(test)]
 mod tests;
 

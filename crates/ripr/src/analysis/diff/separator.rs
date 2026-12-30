@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod literal_lines;
 
 /// Lines read back from a changed line to find the bracket it sits in.
-const MAX_LINES_BACK: usize = 200;
+pub(crate) const MAX_LINES_BACK: usize = 200;
 
 /// Words that can stand before a parenthesis that is no call.
 const KEYWORDS: [&str; 20] = [
@@ -108,7 +108,7 @@ pub(crate) fn separator_only_lines(
 }
 
 /// Whether the texts are equal except for one comma at the end of one.
-fn differ_by_one_comma(old: &str, new: &str) -> bool {
+pub(crate) fn differ_by_one_comma(old: &str, new: &str) -> bool {
     let (old, new) = (old.trim_end(), new.trim_end());
     let element = match (old.strip_suffix(','), new.strip_suffix(',')) {
         (Some(element), None) if element == new => element,

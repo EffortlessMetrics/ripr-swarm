@@ -149,6 +149,17 @@ fn long_decimal_digits_in_fstring_literal_text_are_not_integer_literals() -> Che
 }
 
 #[test]
+fn a_keyword_right_after_the_digits_is_no_exponent() -> Check {
+    let nines = "9".repeat(MAX_PYTHON_DECIMAL_INTEGER_DIGITS + 1);
+    assert_refused(
+        "integer in front of else",
+        &format!("VALUE = 1 if {nines}else 2\n"),
+    )?;
+    assert_admitted("exponent", &format!("VALUE = {nines}e4\n"))?;
+    assert_admitted("signed exponent", &format!("VALUE = {nines}E-4300\n"))
+}
+
+#[test]
 fn trailing_dot_float_imaginary_forms_do_not_trip_the_integer_budget() -> Check {
     let digits = MAX_PYTHON_DECIMAL_INTEGER_DIGITS + 500;
     let nines = "9".repeat(digits);
