@@ -128,49 +128,52 @@ fn init_py_relative_star_import_resolves_to_its_package() {
 }
 
 #[test]
-fn literal_module_prefix_reads_concat_and_fstring_starts() {
-    let parse = |source: &str| -> Expr {
-        super::super::source_facts::parse_module_result(
+fn literal_module_prefix_reads_concat_and_fstring_starts() -> Result<(), String> {
+    let parse = |source: &str| -> Result<Expr, String> {
+        let module = super::super::source_facts::parse_module_result(
             std::path::Path::new("prefix.py"),
             &format!("VALUE = {source}\n"),
-        )
-        .ok()
-        .and_then(|module| match module {
-            rustpython_parser::ast::Mod::Module(module) => module.body.into_iter().next(),
-            _ => None,
-        })
-        .and_then(|stmt| match stmt {
-            rustpython_parser::ast::Stmt::Assign(assign) => Some(assign.value.as_ref().clone()),
-            _ => None,
-        })
-        .expect("assignment expression")
+        )?;
+        let stmt = match module {
+            rustpython_parser::ast::Mod::Module(module) => module
+                .body
+                .into_iter()
+                .next()
+                .ok_or_else(|| "expected one statement".to_string())?,
+            _ => return Err("expected module".to_string()),
+        };
+        match stmt {
+            rustpython_parser::ast::Stmt::Assign(assign) => Ok(assign.value.as_ref().clone()),
+            _ => Err("assignment expression".to_string()),
+        }
     };
     assert_eq!(
-        literal_module_prefix(&parse("\"tests.\" + name")),
+        literal_module_prefix(&parse("\"tests.\" + name")?),
         Some("tests.".to_string())
     );
     assert_eq!(
-        literal_module_prefix(&parse("f\"tests.{name}\"")),
+        literal_module_prefix(&parse("f\"tests.{name}\"")?),
         Some("tests.".to_string())
     );
     assert_eq!(
-        literal_module_prefix(&parse("\"tests.{}\".format(name)")),
+        literal_module_prefix(&parse("\"tests.{}\".format(name)")?),
         Some("tests.".to_string())
     );
     assert_eq!(
-        literal_module_prefix(&parse("\"tests.test_%s\" % name")),
+        literal_module_prefix(&parse("\"tests.test_%s\" % name")?),
         Some("tests.test_".to_string())
     );
     assert_eq!(
-        literal_module_prefix(&parse("\"tests.test_\" + name")),
+        literal_module_prefix(&parse("\"tests.test_\" + name")?),
         Some("tests.test_".to_string())
     );
     assert_eq!(
-        literal_module_prefix(&parse("f\"shop.{name}\"")),
+        literal_module_prefix(&parse("f\"shop.{name}\"")?),
         Some("shop.".to_string())
     );
-    assert_eq!(literal_module_prefix(&parse("name")), None);
-    assert_eq!(literal_module_prefix(&parse("\"tests.test_items\"")), None);
+    assert_eq!(literal_module_prefix(&parse("name")?), None);
+    assert_eq!(literal_module_prefix(&parse("\"tests.test_items\"")?), None);
+    Ok(())
 }
 
 #[test]
