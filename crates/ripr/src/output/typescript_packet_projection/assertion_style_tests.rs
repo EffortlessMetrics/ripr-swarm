@@ -2,7 +2,10 @@
 //! assertion style (#17346).
 
 use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert, NodeTestContext};
-use super::{is_rejection_assertion, respell, respell_rejection, style_of_assertion};
+use super::{
+    RelatedCheck, is_rejection_assertion, oracle_text_reads_structure, respell, respell_awaited,
+    respell_beside, respell_rejection, style_of_assertion,
+};
 
 #[test]
 fn node_assert_spells_the_value_and_throw_shapes() {
@@ -293,4 +296,312 @@ fn only_a_rejection_assertion_waits() {
     ] {
         assert!(!is_rejection_assertion(sync), "{sync}");
     }
+}
+
+#[test]
+fn an_async_owner_is_awaited_in_every_style() {
+    let pending = |value: &str| match value {
+        "load(50)" | "p" => Some(true),
+        "result" | "result.total" => Some(false),
+        _ => None,
+    };
+    let awaited = |shape: &str, style| respell_awaited(shape, style, None, pending);
+    for (style, spelled) in [
+        (Matcher, "expect(await load(50)).toBe(expected)"),
+        (NodeAssert, "assert.strictEqual(await load(50), expected)"),
+        (
+            NodeTestContext,
+            "t.assert.strictEqual(await load(50), expected)",
+        ),
+        (Ava, "t.is(await load(50), expected)"),
+        (Chai, "expect(await load(50)).to.equal(expected)"),
+    ] {
+        assert_eq!(
+            awaited("expect(load(50)).toBe(expected)", style).as_deref(),
+            Some(spelled)
+        );
+    }
+    assert_eq!(
+        awaited("expect(p).toBe(expected)", Matcher).as_deref(),
+        Some("expect(await p).toBe(expected)")
+    );
+    // A local that holds the settled value is not awaited again.
+    assert_eq!(
+        awaited("expect(result).toBe(expected)", Matcher).as_deref(),
+        Some("expect(result).toBe(expected)")
+    );
+    assert_eq!(
+        awaited("expect(() => load(50)).toThrow(TypeError)", Matcher).as_deref(),
+        Some("await expect(() => load(50)).rejects.toThrow(TypeError)")
+    );
+    // The related assertion already waits.
+    assert_eq!(
+        awaited("expect(await load(50)).toBe(expected)", NodeAssert).as_deref(),
+        Some("assert.strictEqual(await load(50), expected)")
+    );
+    // An object is never identical to a literal, so a test that compares
+    // structures keeps its own check.
+    for (style, oracle, spelled) in [
+        (
+            Matcher,
+            "expect(load(50)).toEqual({ id: 1 })",
+            "expect(await load(50)).toEqual(expected)",
+        ),
+        (
+            Matcher,
+            "expect(load(50)).toStrictEqual([1])",
+            "expect(await load(50)).toStrictEqual(expected)",
+        ),
+        (
+            Matcher,
+            "await expect(load(50)).resolves.toMatchObject({ id: 1 })",
+            "expect(await load(50)).toEqual(expected)",
+        ),
+        (
+            Matcher,
+            "await expect(load(50)).resolves.toHaveProperty('id', 1)",
+            "expect(await load(50)).toEqual(expected)",
+        ),
+        (
+            NodeAssert,
+            "assert.partialDeepStrictEqual(await load(50), { id: 1 })",
+            "assert.deepStrictEqual(await load(50), expected)",
+        ),
+        (
+            Ava,
+            "t.like(await load(50), { id: 1 })",
+            "t.deepEqual(await load(50), expected)",
+        ),
+        (
+            NodeAssert,
+            "assert.deepStrictEqual(load(50), [1])",
+            "assert.deepStrictEqual(await load(50), expected)",
+        ),
+        (
+            NodeTestContext,
+            "t.assert.deepEqual(load(50), [1])",
+            "t.assert.deepStrictEqual(await load(50), expected)",
+        ),
+        (
+            Ava,
+            "t.deepEqual(load(50), [1])",
+            "t.deepEqual(await load(50), expected)",
+        ),
+        (
+            Chai,
+            "expect(load(50)).to.deep.equal([1])",
+            "expect(await load(50)).to.deep.equal(expected)",
+        ),
+        (
+            Chai,
+            "expect(load(50)).to.eql([1])",
+            "expect(await load(50)).to.deep.equal(expected)",
+        ),
+        (
+            Matcher,
+            "expect(load(50)).toBe('ok')",
+            "expect(await load(50)).toBe(expected)",
+        ),
+    ] {
+        assert_eq!(
+            respell_awaited(
+                "expect(load(50)).toBe(expected)",
+                style,
+                Some(RelatedCheck {
+                    text: oracle,
+                    expected: None,
+                    reads_a_structure: false
+                }),
+                pending
+            )
+            .as_deref(),
+            Some(spelled),
+            "{oracle}"
+        );
+    }
+    // No awaited form is known to be right, so none is offered.
+    for (shape, style) in [
+        ("expect(JSON.stringify(load(50))).toBe(expected)", Matcher),
+        ("expect(() => load(50)).toThrow(TypeError)", Chai),
+        ("expect(await load(50)).toThrow(TypeError)", Matcher),
+        ("expect(await render(load(50))).toBe(expected)", Matcher),
+    ] {
+        assert_eq!(awaited(shape, style), None, "{shape}");
+    }
+}
+
+#[test]
+fn a_structure_is_compared_as_one() {
+    let shape = "expect(mk(1)).toBe(expected)";
+    for (style, text, expected, spelled) in [
+        (
+            Matcher,
+            "expect(...).toHaveLength(...)",
+            Some("2"),
+            "expect(mk(1)).toEqual(expected)",
+        ),
+        (
+            Matcher,
+            "expect(...).toMatchObject(...)",
+            Some("{ a: 1 }"),
+            "expect(mk(1)).toEqual(expected)",
+        ),
+        (
+            Matcher,
+            "expect(...).toStrictEqual(...)",
+            Some("wanted"),
+            "expect(mk(1)).toStrictEqual(expected)",
+        ),
+        (
+            Matcher,
+            "expect(...).toEqual(...)",
+            None,
+            "expect(mk(1)).toEqual(expected)",
+        ),
+        (
+            NodeAssert,
+            "assert.deepStrictEqual(...)",
+            Some("[1, 2]"),
+            "assert.deepStrictEqual(mk(1), expected)",
+        ),
+        (
+            Ava,
+            "t.deepEqual(...)",
+            Some("{ a: 1, b: 2 }"),
+            "t.deepEqual(mk(1), expected)",
+        ),
+        (
+            Chai,
+            "expect(...).to.eql(...)",
+            Some("[1]"),
+            "expect(mk(1)).to.deep.equal(expected)",
+        ),
+        (
+            Chai,
+            "expect(...).to.contain(...)",
+            Some("1"),
+            "expect(mk(1)).to.deep.equal(expected)",
+        ),
+        (
+            Chai,
+            "expect(...).to.includes(...)",
+            Some("1"),
+            "expect(mk(1)).to.deep.equal(expected)",
+        ),
+        (
+            Chai,
+            "expect(...).contains(...)",
+            Some("1"),
+            "expect(mk(1)).to.deep.equal(expected)",
+        ),
+        // `===` holds for no `NaN`, so Chai keeps its own deep check.
+        (
+            Chai,
+            "expect(...).to.eql(...)",
+            Some("0"),
+            "expect(mk(1)).to.deep.equal(expected)",
+        ),
+        (
+            Chai,
+            "expect(...).to.equal(...)",
+            Some("0"),
+            "expect(mk(1)).to.equal(expected)",
+        ),
+        // A primitive has no structure, whatever the matcher.
+        (
+            Matcher,
+            "expect(...).toEqual(...)",
+            Some("3"),
+            "expect(mk(1)).toBe(expected)",
+        ),
+        (
+            Matcher,
+            "expect(...).toStrictEqual(...)",
+            Some("'a, b'"),
+            "expect(mk(1)).toBe(expected)",
+        ),
+        (
+            NodeAssert,
+            "assert.deepStrictEqual(...)",
+            Some("-3"),
+            "assert.strictEqual(mk(1), expected)",
+        ),
+        (
+            Matcher,
+            "expect(...).toBe(...)",
+            Some("3"),
+            "expect(mk(1)).toBe(expected)",
+        ),
+    ] {
+        let check = RelatedCheck {
+            text,
+            expected,
+            reads_a_structure: false,
+        };
+        assert_eq!(
+            respell_beside(shape, style, Some(check)),
+            spelled,
+            "{text} {expected:?}"
+        );
+    }
+    assert_eq!(respell_beside(shape, Matcher, None), shape);
+    for literal in ["1_000", "0x2", "10n", "-.5"] {
+        let check = RelatedCheck {
+            text: "assert.deepEqual(...)",
+            expected: Some(literal),
+            reads_a_structure: false,
+        };
+        assert_eq!(
+            respell_beside(shape, NodeAssert, Some(check)),
+            "assert.strictEqual(mk(1), expected)",
+            "{literal}"
+        );
+    }
+    let loose = RelatedCheck {
+        text: "assert.deepEqual(...)",
+        expected: Some("+2"),
+        reads_a_structure: false,
+    };
+    assert_eq!(
+        respell_beside(shape, NodeAssert, Some(loose)),
+        "assert.deepStrictEqual(mk(1), expected)"
+    );
+    // The changed `return` builds an array, whatever the test checks.
+    for (style, spelled) in [
+        (Matcher, "expect(mk(1)).toEqual(expected)"),
+        (NodeAssert, "assert.deepStrictEqual(mk(1), expected)"),
+        (Ava, "t.deepEqual(mk(1), expected)"),
+        (Chai, "expect(mk(1)).to.deep.equal(expected)"),
+    ] {
+        let check = RelatedCheck {
+            text: "expect(...).toBeInstanceOf(...)",
+            expected: None,
+            reads_a_structure: true,
+        };
+        assert_eq!(respell_beside(shape, style, Some(check)), spelled);
+    }
+    // A throw check compares no value.
+    let throws = "expect(() => mk(1)).toThrow(TypeError)";
+    let check = RelatedCheck {
+        text: "expect(...).toEqual(...)",
+        expected: Some("[1]"),
+        reads_a_structure: true,
+    };
+    assert_eq!(respell_beside(throws, Matcher, Some(check)), throws);
+}
+
+#[test]
+fn oracle_text_reads_structure_recognizes_structural_matchers() {
+    for text in [
+        "expect(...).toContain(...)",
+        "expect(...).toMatchObject(...)",
+        "expect(...).toHaveProperty(...)",
+        "expect(...).toStrictEqual(...)",
+        "assert.deepStrictEqual(...)",
+        "t.deepEqual(...)",
+        "expect(...).to.deep.equal(...)",
+    ] {
+        assert!(oracle_text_reads_structure(text), "{text}");
+    }
+    assert!(!oracle_text_reads_structure("expect(...).toBe(...)"));
 }

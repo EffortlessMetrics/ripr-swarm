@@ -2,9 +2,10 @@ use crate::agent::loop_commands::display_path;
 use crate::analysis_outcome::AnalysisOutcome;
 use crate::app::Mode;
 use crate::app::agent_brief::{
-    AgentBriefResolvedWorkingSet, AgentBriefSelection, AgentBriefWhyNowReason,
+    AgentBriefResolvedWorkingSet, AgentBriefSelection, AgentBriefWhyNowConfidence,
+    AgentBriefWhyNowReason,
 };
-use crate::app::causal_projection::CausalDeltaArtifact;
+use crate::app::causal_projection::{CausalDeltaArtifact, CausalDeltaSubject};
 use crate::config::RiprConfig;
 use crate::output::agent_seam_packets;
 use crate::output::evidence_record::cross_language_test_target_unresolved;
@@ -15,6 +16,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod config_scope;
 pub(crate) mod digest;
 mod guidance;
 mod markdown;
@@ -24,6 +26,10 @@ mod render;
 mod scope;
 mod suppression;
 
+pub(crate) use config_scope::{
+    CONFIG_CHANGED_FILES, CONFIG_EXCLUDED_FILES, GITATTRIBUTES_EXCLUDED_FILES, ReviewConfigScope,
+    config_scope_warnings,
+};
 pub(crate) use scope::ReviewCommentsAnalysisScope;
 use scope::ReviewPlacement;
 pub(crate) use suppression::{
@@ -56,6 +62,9 @@ pub(crate) const PACKAGE_ROOT_RECOVERY: &str =
 pub(crate) const REVIEW_COMMENTS_SCHEMA_VERSION: &str = "0.1";
 pub(crate) const DEFAULT_REVIEW_MAX_INLINE_COMMENTS: usize = 3;
 pub(crate) const DEFAULT_REVIEW_MAX_SUMMARY_ITEMS: usize = 10;
+/// Owner functions listed in `unresolved_omitted_seams_by_owner`. Above this
+/// the key is left out.
+const MAX_UNRESOLVED_OMISSION_OWNERS: usize = 1000;
 
 // Closed selection-reason vocabulary (SPEC-0068). No free-text reason outside this set
 // may ship on the working-set selection path without amending the spec.
@@ -98,6 +107,9 @@ pub(crate) fn render_review_comments_json(
     render_review_comments_json_with_scope(&context, working_set, selection, &analysis_scope, None)
 }
 
+/// [`render_review_comments_json_for_subject`] for a caller that has only
+/// revision names: they are resolved here, at render time.
+#[cfg(test)]
 pub(crate) fn render_review_comments_json_with_scope(
     context: &ReviewCommentsRenderContext<'_>,
     working_set: &AgentBriefResolvedWorkingSet,
@@ -105,8 +117,30 @@ pub(crate) fn render_review_comments_json_with_scope(
     analysis_scope: &ReviewCommentsAnalysisScope,
     analysis_outcome: Option<&AnalysisOutcome>,
 ) -> Result<String, String> {
+    let subject = CausalDeltaSubject::resolve(context.root, context.base, context.head);
+    render_review_comments_json_for_subject(
+        context,
+        working_set,
+        selection,
+        analysis_scope,
+        analysis_outcome,
+        subject.as_ref(),
+    )
+}
+
+/// Render the guidance document. `causal_subject` names the commits the run
+/// analyzed, resolved once when the run started (#18667): the workspace
+/// canonical delta is applied only when it records those commits.
+pub(crate) fn render_review_comments_json_for_subject(
+    context: &ReviewCommentsRenderContext<'_>,
+    working_set: &AgentBriefResolvedWorkingSet,
+    selection: &AgentBriefSelection<'_>,
+    analysis_scope: &ReviewCommentsAnalysisScope,
+    analysis_outcome: Option<&AnalysisOutcome>,
+    causal_subject: Option<&CausalDeltaSubject>,
+) -> Result<String, String> {
     let (causal_projection, causal_projection_warning) =
-        load_causal_projection_for_review(context.root, context.base, context.head);
+        load_causal_projection_for_review(context.root, causal_subject);
     let mut comments = Vec::new();
     let mut summary_only = Vec::new();
     let mut suppressed = Vec::new();
@@ -269,7 +303,7 @@ pub(crate) fn render_review_comments_json_with_scope(
     // Emitted only with a nonzero cap so other documents stay byte-stable.
     if selection.omitted_by_cap > 0 {
         scope_json["cap_omitted_seams_may_include_changed_lines"] =
-            json!(cap_may_omit_changed_line_seams(selection));
+            json!(cap_may_omit_changed_line_seams(selection, working_set));
     }
     scope_json["omitted_by_policy"] = json!(selection.omitted_by_policy);
     // #14082: the part of the policy omissions ripr could not judge. Emitted
@@ -302,6 +336,15 @@ pub(crate) fn render_review_comments_json_with_scope(
     // it is the only policy omission. Emitted only when nonzero.
     if selection.omitted_strongly_gripped > 0 {
         scope_json["strongly_gripped_omitted_seams"] = json!(selection.omitted_strongly_gripped);
+    }
+    // #21190: which functions hold the other policy omissions, so baseline
+    // diff can resolve an absent entry in any other function. Left out when
+    // there are too many to list; baseline diff then resolves nothing.
+    let owners = &selection.omitted_unresolved_owners;
+    if !owners.is_empty() && owners.len() <= MAX_UNRESOLVED_OMISSION_OWNERS {
+        scope_json["unresolved_omitted_seams_by_owner"] = json!(owners);
+        scope_json["unresolved_omitted_new_owners"] =
+            json!(selection.omitted_unresolved_new_owners);
     }
     let value = json!({
         "schema_version": REVIEW_COMMENTS_SCHEMA_VERSION,
@@ -399,6 +442,10 @@ pub(crate) fn gap_ledger_analysis_outcome(ledger: &Value) -> Option<Value> {
 /// `analysis_outcome` projection (#17926). The ledger records are the whole
 /// result of the analysis that wrote them, so a summary reader can tell a
 /// finished PR ledger with no records from an analysis that did not finish.
+///
+/// The revisions are resolved here, at render time. A `review-comments` run
+/// uses [`render_gap_record_review_comments_json_for_subject`] with the
+/// commits it resolved when it started.
 pub(crate) fn render_gap_record_review_comments_json_with_outcome(
     root: &Path,
     base: &str,
@@ -408,8 +455,73 @@ pub(crate) fn render_gap_record_review_comments_json_with_outcome(
     records: &[GapRecord],
     analysis_outcome: Option<&Value>,
 ) -> Result<String, String> {
+    let subject = CausalDeltaSubject::resolve(root, base, head);
+    render_gap_record_review_comments_json_bound(
+        &GapRecordReviewInput {
+            root,
+            base,
+            head,
+            mode,
+            gap_ledger_path,
+            records,
+            analysis_outcome,
+        },
+        subject.as_ref(),
+    )
+}
+
+/// The gap-ledger guidance document for a `review-comments` run.
+/// `causal_subject` names the commits the run resolved once when it started
+/// (#18667): the workspace canonical delta is applied only when it records
+/// those commits. `context` supplies the root, revision names and mode.
+pub(crate) fn render_gap_record_review_comments_json_for_subject(
+    context: &ReviewCommentsRenderContext<'_>,
+    gap_ledger_path: &str,
+    records: &[GapRecord],
+    analysis_outcome: Option<&Value>,
+    causal_subject: Option<&CausalDeltaSubject>,
+) -> Result<String, String> {
+    render_gap_record_review_comments_json_bound(
+        &GapRecordReviewInput {
+            root: context.root,
+            base: context.base,
+            head: context.head,
+            mode: context.mode,
+            gap_ledger_path,
+            records,
+            analysis_outcome,
+        },
+        causal_subject,
+    )
+}
+
+/// What one gap-ledger guidance render reads, apart from the commits its
+/// canonical delta must record.
+struct GapRecordReviewInput<'a> {
+    root: &'a Path,
+    base: &'a str,
+    head: &'a str,
+    mode: &'a Mode,
+    gap_ledger_path: &'a str,
+    records: &'a [GapRecord],
+    analysis_outcome: Option<&'a Value>,
+}
+
+fn render_gap_record_review_comments_json_bound(
+    input: &GapRecordReviewInput<'_>,
+    causal_subject: Option<&CausalDeltaSubject>,
+) -> Result<String, String> {
+    let GapRecordReviewInput {
+        root,
+        base,
+        head,
+        mode,
+        gap_ledger_path,
+        records,
+        analysis_outcome,
+    } = *input;
     let (causal_projection, causal_projection_warning) =
-        load_causal_projection_for_review(root, base, head);
+        load_causal_projection_for_review(root, causal_subject);
     let mut comments = Vec::new();
     let mut summary_only = Vec::new();
     let mut suppressed = Vec::new();
@@ -516,15 +628,15 @@ pub(crate) fn render_gap_record_review_comments_json_with_outcome(
     super::json::render_pretty(&value, "gap-ledger review comments")
 }
 
-/// Bind the workspace canonical delta to this run's base and head, resolved
-/// the way the run receipt resolves them (#18061).
+/// Bind the workspace canonical delta to the commits this run analyzes
+/// (#18061). The caller resolves them once and passes them in; resolving the
+/// revision names again here could name a later commit than the one the
+/// guidance was built from (#18667).
 fn load_causal_projection_for_review(
     root: &Path,
-    base: &str,
-    head: &str,
+    subject: Option<&CausalDeltaSubject>,
 ) -> (Option<CausalDeltaArtifact>, Option<String>) {
-    let subject = crate::app::causal_projection::CausalDeltaSubject::resolve(root, base, head);
-    CausalDeltaArtifact::load_optional(root, subject.as_ref())
+    CausalDeltaArtifact::load_optional(root, subject)
 }
 
 #[cfg(test)]
@@ -595,6 +707,7 @@ pub(crate) fn render_review_comments_markdown_from_json(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn render_gap_record_review_comments_markdown(
     root: &Path,
     base: &str,
@@ -670,24 +783,58 @@ pub(crate) fn gap_ledger_analysis_scope_json(
 
 pub(crate) const LLM_PROMPT_VERIFY_SENTENCE: &str = "Verify with ripr agent verify.";
 
-/// Whether the brief cap can have dropped a seam on a changed line (#17806).
-/// The selection ranks explicit and changed-line seams ahead of every other
-/// why-now reason, and a cap or retention drop removes only seams ranked at
-/// or below the last one kept. So when the last kept seam is not on a changed
-/// line, no changed-line seam was dropped. A retention overflow, or a
-/// selection with nothing kept, keeps the conservative reading.
-fn cap_may_omit_changed_line_seams(selection: &AgentBriefSelection<'_>) -> bool {
+/// Whether the brief cap can have dropped a seam that a card would place on
+/// a changed line (#17806, #21204): a seam on a changed line, or one in a
+/// function the diff edits, which is placed on that function's changed line.
+/// Only placed cards can block the gate, so this is also whether the cap can
+/// hide a blocking candidate.
+///
+/// The selection ranks explicit, changed-line, changed-function and
+/// edited-related-test seams ahead of every other why-now reason, and a seam
+/// in an edited function always gets one of those reasons. A cap or retention
+/// drop removes only seams ranked at or below the last one kept. So when the
+/// last kept seam has a later reason, no such seam was dropped. A retention
+/// overflow, a selection with nothing kept, or a changed line inside a nested
+/// function (whose outer function's seams are placed too, under any reason)
+/// keeps the conservative reading.
+fn cap_may_omit_changed_line_seams(
+    selection: &AgentBriefSelection<'_>,
+    working_set: &AgentBriefResolvedWorkingSet,
+) -> bool {
     selection
         .warnings
         .iter()
         .any(|warning| warning == crate::app::agent_brief::RETENTION_OVERFLOW_WARNING)
+        || outer_function_spans_a_change(working_set)
         || selection.top_seams.last().is_none_or(|last| {
             matches!(
-                last.why_now.reason,
-                AgentBriefWhyNowReason::ExplicitSeamId
-                    | AgentBriefWhyNowReason::ChangedLineIntersectsSeam
+                (last.why_now.reason, last.why_now.confidence),
+                (
+                    AgentBriefWhyNowReason::ExplicitSeamId
+                        | AgentBriefWhyNowReason::ChangedLineIntersectsSeam
+                        | AgentBriefWhyNowReason::ChangedOwnerFunction,
+                    _
+                ) | (
+                    AgentBriefWhyNowReason::ChangedTestForRelatedSeam,
+                    AgentBriefWhyNowConfidence::High
+                )
             )
         })
+}
+
+/// Whether a changed line sits in a function nested inside another one. The
+/// outer function is then not the line's owner, so its seams get no
+/// changed-function reason, yet `placement_for` still places them on that
+/// line (`same_file_changed_line`).
+fn outer_function_spans_a_change(working_set: &AgentBriefResolvedWorkingSet) -> bool {
+    working_set.enclosing_owners.iter().any(|enclosing| {
+        !placement::is_test_like_path(&enclosing.file)
+            && !working_set.changed_owners.iter().any(|owner| {
+                owner.file == enclosing.file
+                    && owner.line == enclosing.line
+                    && owner.owner == enclosing.owner
+            })
+    })
 }
 
 #[cfg(test)]

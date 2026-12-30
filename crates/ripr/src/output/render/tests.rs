@@ -511,6 +511,7 @@ fn finding_routes_carry_a_stub_command_only_where_the_screen_prints_one() -> Res
         finding_id: finding.id.clone(),
         decision: crate::app::test_stub::StubRouteDecision::SeamStub {
             seam_id: "seam-stub".to_string(),
+            was: None,
         },
     };
     let navigation = FindingNavigation::legacy().with_stub_routes(vec![stub(&finding)]);
@@ -865,12 +866,19 @@ fn happy_path_passes() {
 }
 
 use super::REPO_RIPR_BADGE_SOURCE_REPORT;
-use super::attach_repo_badge_projection;
+use super::{RepoBadgeScan, attach_repo_badge_projection};
 
 /// A root that does not exist, so the repo badge finds no preview-language
 /// files (#18309) and these projection tests keep their Rust-only meaning.
 fn no_preview_root() -> &'static Path {
     Path::new("/nonexistent-ripr-badge-root-18309")
+}
+
+fn seam_capped(limit: &crate::analysis::SeamLimitInfo) -> RepoBadgeScan {
+    RepoBadgeScan {
+        limit_info: Some(limit.clone()),
+        ..RepoBadgeScan::default()
+    }
 }
 use super::render_native_badge_with_persisted_source_report;
 use crate::output::badge;
@@ -893,7 +901,7 @@ fn repo_badge_projects_limited_when_the_seam_cap_truncates_the_scan() -> Result<
     };
     attach_repo_badge_projection(
         &mut summary,
-        Some(&limit),
+        &seam_capped(&limit),
         Some(REPO_RIPR_BADGE_SOURCE_REPORT),
         no_preview_root(),
     );
@@ -952,7 +960,7 @@ fn repo_badge_full_scan_projection_carries_no_seam_limit_warning() -> Result<(),
     );
     attach_repo_badge_projection(
         &mut summary,
-        None,
+        &RepoBadgeScan::default(),
         Some(REPO_RIPR_BADGE_SOURCE_REPORT),
         no_preview_root(),
     );
@@ -1074,11 +1082,11 @@ fn repo_badge_seam_cap_warning_stays_singular_on_persist_retry() -> Result<(), S
     };
     attach_repo_badge_projection(
         &mut summary,
-        Some(&limit),
+        &seam_capped(&limit),
         Some(REPO_RIPR_BADGE_SOURCE_REPORT),
         no_preview_root(),
     );
-    attach_repo_badge_projection(&mut summary, Some(&limit), None, no_preview_root());
+    attach_repo_badge_projection(&mut summary, &seam_capped(&limit), None, no_preview_root());
     assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
     Ok(())
 }
@@ -1137,7 +1145,12 @@ fn persisted_source_report_helper_degrades_on_write_failure() -> Result<(), Stri
         &blocker,
         "reports/repo-ripr-badge.json",
         |summary, source| {
-            attach_repo_badge_projection(summary, None, source, no_preview_root());
+            attach_repo_badge_projection(
+                summary,
+                &RepoBadgeScan::default(),
+                source,
+                no_preview_root(),
+            );
         },
     );
 
