@@ -120,7 +120,7 @@ fn extend_installs_default_plugin_reached_by_prototype_method() -> Result<(), St
     let class = finding["classification"]
         .as_str()
         .ok_or("missing classification")?;
-    assert_ne!(class, "no_static_path", "finding: {finding}",);
+    assert_ne!(class, "no_static_path", "finding: {finding}");
     for text in advice_texts(&finding) {
         assert!(!text.contains("default("), "bogus advice: {text}");
     }
