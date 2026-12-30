@@ -70,6 +70,8 @@ mod backslash_file_name_repair_route;
 mod badge_json_schema;
 #[path = "base_owner_cfg_gates.rs"]
 mod base_owner_cfg_gates;
+#[path = "baseline_edited_by_change.rs"]
+mod baseline_edited_by_change;
 #[path = "baseline_owner_opt_out.rs"]
 mod baseline_owner_opt_out;
 #[path = "baseline_update_config_error.rs"]

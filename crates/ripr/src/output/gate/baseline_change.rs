@@ -8,9 +8,7 @@
 //! the file is used as given and the decision says so.
 
 use super::baseline_match::{BaselineEntry, BaselineIndex, baseline_index_from_value};
-use super::input::BASELINE_IDENTITY_ARRAYS;
 use super::model::*;
-use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -51,32 +49,22 @@ pub(crate) struct BaselineChange {
     pub(crate) detail: String,
 }
 
-/// The index of `baseline`, less every identity the base revision's copy does
-/// not carry.
+/// Drop from `baseline` every identity the base revision's copy does not carry.
 pub(super) fn honor_base_identities(
     root: &Path,
-    path: &Path,
+    path: Option<&Path>,
     range: Option<&GateProducerSubject>,
-    baseline: &Value,
-) -> (BaselineIndex, BaselineComparison) {
+    baseline: &mut BaselineIndex,
+) -> BaselineComparison {
+    let Some(path) = path.filter(|_| !baseline.entries.is_empty()) else {
+        return BaselineComparison::NotIndexed;
+    };
     let base = match base_copy(root, path, range) {
         Ok(base) => base,
-        Err(why) => {
-            return (
-                baseline_index_from_value(baseline),
-                BaselineComparison::NotChecked(why),
-            );
-        }
+        Err(why) => return BaselineComparison::NotChecked(why),
     };
-    let mut entries = Vec::new();
-    for field in BASELINE_IDENTITY_ARRAYS {
-        let items = baseline.get(field).and_then(Value::as_array);
-        for item in items.into_iter().flatten() {
-            entries.extend(index_of(field, item).entries);
-        }
-    }
+    let entries = std::mem::take(&mut baseline.entries);
     let kept = base.carried.keep(&entries);
-    let mut honored = BaselineIndex::default();
     let mut dropped = Vec::new();
     let mut not_honored = Vec::new();
     for (entry, kept) in entries.iter().zip(&kept) {
@@ -85,7 +73,7 @@ pub(super) fn honor_base_identities(
         }
         dropped.extend(Dropped::between(entry, kept));
         if kept.has_identity() {
-            honored.entries.push(kept.clone());
+            baseline.entries.push(kept.clone());
         }
     }
     let mut removed_on_base = Vec::new();
@@ -96,14 +84,13 @@ pub(super) fn honor_base_identities(
             }
         }
     }
-    let comparison = BaselineComparison::Compared {
+    BaselineComparison::Compared {
         base: base.revision,
         base_has_file: base.has_file,
         not_honored,
         dropped,
         removed_on_base,
-    };
-    (honored, comparison)
+    }
 }
 
 fn add_once(names: &mut Vec<String>, name: String) {
@@ -509,12 +496,6 @@ fn tree_entry(
     })
 }
 
-fn index_of(field: &str, item: &Value) -> BaselineIndex {
-    let mut document = Map::new();
-    document.insert(field.to_string(), Value::Array(vec![item.clone()]));
-    baseline_index_from_value(&Value::Object(document))
-}
-
 /// What a copy of the baseline lets the gate join, looked up per identity.
 #[derive(Clone, Debug, Default)]
 struct Carried {
@@ -590,11 +571,12 @@ impl Carried {
                     holders.unnamed || gap.as_ref().is_some_and(|gap| holders.gaps.contains(gap))
                 })
             };
-            kept[at] = BaselineEntry {
-                selectors: entry.selectors.iter().filter(joins).cloned().collect(),
-                fallback: entry.fallback.as_ref().filter(joins).cloned(),
-                canonical_gap_id: gap,
-            };
+            let selectors = entry.selectors.iter().filter(joins).cloned().collect();
+            let fallback = entry.fallback.as_ref().filter(joins).cloned();
+            kept[at].clone_from(entry);
+            kept[at].selectors = selectors;
+            kept[at].fallback = fallback;
+            kept[at].canonical_gap_id = gap;
         }
         kept
     }

@@ -217,12 +217,12 @@ pub(crate) fn build_gate_decision_report_for(
     let recommendation_calibration =
         read_recommendation_calibration(input, &mut warnings, &mut consumed);
     let mutation_calibration = read_mutation_calibration(input, &mut warnings, &mut consumed);
-    let (baseline, baseline_comparison) = read_baseline(
-        input,
+    let mut baseline = read_baseline(input, &mut warnings, &mut config_errors, &mut consumed);
+    let baseline_comparison = baseline_change::honor_base_identities(
+        &input.root,
+        input.baseline.as_deref(),
         producer_subject_from_pr_guidance(&pr_guidance).as_ref(),
-        &mut warnings,
-        &mut config_errors,
-        &mut consumed,
+        &mut baseline,
     );
     if *guidance_origin == GuidanceOrigin::EarlierCommand {
         warnings.extend(other_commit_guidance_warning(input, &pr_guidance));
@@ -540,6 +540,17 @@ pub(crate) fn build_gate_decision_report_for(
         })
         .collect::<Vec<_>>();
     decisions.sort_by(|left, right| left.id.cmp(&right.id));
+    // #21193: say which baseline entries this change could not use to waive
+    // its own gaps, or that the comparison was not possible.
+    let baseline_change = input.baseline.as_ref().and_then(|path| {
+        baseline_change::disclose(
+            baseline_comparison,
+            &display_path(path),
+            policy.acknowledgement_labels.first().map(String::as_str),
+            &mut decisions,
+            &mut warnings,
+        )
+    });
     // DISCLOSE-FIRST (issue #1934, RIPR-SPEC-0014 § Baseline Comparison):
     // every fallback-only baseline match is a reviewable compatibility event.
     // Blocking stays suppressed during the compatibility window, but the
@@ -560,17 +571,6 @@ pub(crate) fn build_gate_decision_report_for(
             ));
         }
     }
-    // #21193: say which baseline entries this change could not use to waive
-    // its own gaps, or that the comparison was not possible.
-    let baseline_change = input.baseline.as_ref().and_then(|path| {
-        baseline_change::disclose(
-            baseline_comparison,
-            &display_path(path),
-            policy.acknowledgement_labels.first().map(String::as_str),
-            &mut decisions,
-            &mut warnings,
-        )
-    });
     let summary = summarize_decisions(&decisions);
     let new_unsuppressed = compute_new_unsuppressed(
         &decisions,
@@ -861,12 +861,11 @@ fn read_mutation_calibration(
 
 fn read_baseline(
     input: &GateEvaluateInput,
-    range: Option<&GateProducerSubject>,
     warnings: &mut Vec<String>,
     config_errors: &mut Vec<String>,
     consumed: &mut input::ConsumedInputHashes,
-) -> (BaselineIndex, baseline_change::BaselineComparison) {
-    input::read_baseline_impl(input, range, warnings, config_errors, consumed)
+) -> BaselineIndex {
+    input::read_baseline_impl(input, warnings, config_errors, consumed)
 }
 
 /// Counts `suppressed[]` cards the review renderer dropped past its cap (#21622).
