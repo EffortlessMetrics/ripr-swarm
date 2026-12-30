@@ -2676,14 +2676,20 @@ pub(super) fn opaque_decorated_caller_limit(
             let mut matched = false;
             let mut crossed: Option<&PythonOwner> = None;
             for (name, earlier) in &frontier {
-                if enclosing_function_shadows_bare_name(caller, name, owners) {
+                let follows = caller.module_callees.iter().any(|callee| callee == name);
+                let opaque = caller.opaque_callees.iter().any(|callee| callee == name);
+                // The shadow check walks every owner, and it can only drop a
+                // caller that names `name`: ask it for those alone (#20592).
+                if !(follows || opaque)
+                    || enclosing_function_shadows_bare_name(caller, name, owners)
+                {
                     continue;
                 }
-                if caller.module_callees.iter().any(|callee| callee == name) {
+                if follows {
                     matched = true;
                     crossed = crossed.or(*earlier);
                 }
-                if caller.opaque_callees.iter().any(|callee| callee == name) {
+                if opaque {
                     matched = true;
                     crossed = crossed.or(Some(earlier.unwrap_or(caller)));
                 }
