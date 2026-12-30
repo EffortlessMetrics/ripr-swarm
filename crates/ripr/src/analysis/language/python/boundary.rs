@@ -914,12 +914,18 @@ fn boundary_evidence_from_test_calls(
                 ),
             });
         }
-        if read_some_input {
-            // Literal defaults (for example `low=None, high=None` on `words()`)
-            // resolve, but default bindings stay out of `observed_values`. Judge
-            // the boundary in the main loop instead of keeping a strong oracle
-            // with `Unresolved` when equal operands have no ordering (#22186).
-        } else {
+        let operands_resolve = operands.as_ref().is_some_and(|(left, right)| {
+            rows.iter().any(|row| {
+                let resolves =
+                    |operand: &str| resolve_gate_operand(operand, row, &constants).is_some();
+                resolves(left) && resolves(right)
+            })
+        });
+        if !(read_some_input && operands_resolve) {
+            // List-shaped inputs keep `Unresolved` so loop-selector and identity
+            // rules judge them. Only resolved compared operands (for example
+            // `low=None, high=None` defaults) enter the main boundary loop when
+            // defaults stay out of `observed_values` (#22186).
             return Some(PythonBoundaryEvidence {
                 activation: BoundaryActivation::Unresolved,
                 observed_calls: Default::default(),
