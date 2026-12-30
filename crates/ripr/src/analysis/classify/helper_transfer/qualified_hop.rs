@@ -70,7 +70,7 @@ pub(super) fn qualified_free_hop(
         return None;
     }
     let source = index.files().get(&caller.file)?.source.to_string();
-    let resolved = resolve_qualifier(&qualifier, &caller_module, &source)?;
+    let resolved = resolve_qualifier(&qualifier, &caller_module, &source, caller.start_line)?;
     if resolved != callee_module {
         return None;
     }
@@ -185,6 +185,7 @@ fn resolve_qualifier(
     qualifier: &[String],
     caller_module: &[String],
     caller_source: &str,
+    caller_line: usize,
 ) -> Option<Vec<String>> {
     let mut segments = qualifier.iter().map(String::as_str).peekable();
     let mut base: Vec<String> = caller_module.to_vec();
@@ -205,7 +206,7 @@ fn resolve_qualifier(
         first => {
             // A bare first segment names a child module of this module only
             // when no import may bind the name to something else.
-            if first.starts_with("r#") || namespace_may_rebind(caller_source, first) {
+            if first.starts_with("r#") || namespace_may_rebind(caller_source, first, caller_line) {
                 return None;
             }
         }
@@ -221,7 +222,13 @@ fn resolve_qualifier(
 
 /// Conservatively refuse imports, aliases, generic parameters and block-local
 /// declarations that can give a bare module segment a different identity.
-pub(super) fn namespace_may_rebind(source: &str, name: &str) -> bool {
+///
+/// An item inside an inline module that does not hold the caller (at
+/// `caller_line`) binds names only there, so the usual
+/// `mod tests { use super::*; }` below the caller is not one. What the
+/// caller's own module takes from such a module needs a `use` of its own,
+/// which is read here.
+pub(super) fn namespace_may_rebind(source: &str, name: &str, caller_line: usize) -> bool {
     use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
     if call_identity::source_may_splice_items(source, true) {
         return true;
@@ -229,7 +236,15 @@ pub(super) fn namespace_may_rebind(source: &str, name: &str) -> bool {
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
         return true;
     };
+    let caller = line_range(source, caller_line);
     parse.tree().syntax().descendants().any(|item| {
+        if (ast::Use::can_cast(item.kind())
+            || ast::ExternCrate::can_cast(item.kind())
+            || ast::AnyHasName::can_cast(item.kind()))
+            && in_module_without(&item, &caller)
+        {
+            return false;
+        }
         if ast::Use::can_cast(item.kind()) || ast::ExternCrate::can_cast(item.kind()) {
             return item.descendants_with_tokens().any(|element| {
                 element.kind() == SyntaxKind::STAR
@@ -257,6 +272,32 @@ pub(super) fn namespace_may_rebind(source: &str, name: &str) -> bool {
                 })
             })
     })
+}
+
+/// The bytes of the 1-based `line` with its line break. The range of a line
+/// past the end starts and ends after the source.
+fn line_range(source: &str, line: usize) -> std::ops::Range<usize> {
+    let mut start = 0;
+    for (at, text) in source.split_inclusive('\n').enumerate() {
+        if at + 1 == line {
+            return start..start + text.len();
+        }
+        start += text.len();
+    }
+    source.len() + 1..source.len() + 1
+}
+
+/// Whether an inline module around `item` ends before `line` or starts after
+/// it. Offsets alone, since this runs for every name in the file.
+fn in_module_without(item: &ra_ap_syntax::SyntaxNode, line: &std::ops::Range<usize>) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    item.ancestors()
+        .skip(1)
+        .filter(|node| ast::Module::can_cast(node.kind()))
+        .any(|module| {
+            let range = module.text_range();
+            usize::from(range.start()) >= line.end || usize::from(range.end()) < line.start
+        })
 }
 
 #[cfg(test)]
