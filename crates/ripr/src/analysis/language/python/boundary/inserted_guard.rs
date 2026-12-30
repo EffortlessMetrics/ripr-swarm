@@ -223,7 +223,7 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Whether an old line picks a value or a path by comparing, as a guard does.
-fn chooses(text: &str) -> bool {
+pub(in crate::analysis::language::python) fn chooses(text: &str) -> bool {
     text.contains(['<', '>'])
         || text.contains(" if ")
         || text.starts_with("if ")

@@ -44,9 +44,9 @@ fn body(
     let old: Vec<ChangedLine> = removed
         .iter()
         .map(|text| ChangedLine {
-            line: 90,
+            line: header,
             text: (*text).to_string(),
-            new_side_line: 90,
+            new_side_line: header,
         })
         .collect();
     Ok(inserted_arm_body(
@@ -84,6 +84,14 @@ fn an_arm_that_held_old_code_or_has_another_arm_is_not_an_insertion() -> Result<
             format!("def f(val):\n    y = 1\n    if not val:\n        y = 2\n{tail}    return y\n");
         assert_eq!(body(&source, 3, &[3, 4, 5, 6], &[])?, None, "{tail}");
     }
+    // An old line that chose by a value ran for inputs the header turns away.
+    for old in ["    y = 2 if val == 1 else 1", "    if val == 1:"] {
+        assert_eq!(body(wrapped, 3, &[3, 4], &[old])?, None, "{old}");
+    }
+    assert_eq!(
+        body(wrapped, 3, &[3, 4], &["    # only if needed"])?,
+        Some(4)
+    );
     // A new owner had no behavior to keep.
     assert_eq!(body(wrapped, 3, &[1, 2, 3, 4, 5], &[])?, None);
     // Only a branch header opens an arm.

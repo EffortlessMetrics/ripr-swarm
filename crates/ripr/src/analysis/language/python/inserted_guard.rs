@@ -26,7 +26,8 @@ use std::collections::BTreeSet;
 /// whole arm. `replaces` says whether an added line stands in for an old one.
 ///
 /// `None` when any line of the arm existed before (an `if` wrapped around old
-/// code stops that code for the inputs that fail it), when an `if` has an
+/// code stops that code for the inputs that fail it), when the edit removed a
+/// line of the owner that already chose by a value, when an `if` has an
 /// `elif` or `else` arm, which runs for exactly those inputs, when the owner
 /// itself is new, so it had no earlier behavior to keep, or when the arm
 /// changes the owner without running ([`changes_owner_scope`]).
@@ -55,6 +56,18 @@ pub(super) fn inserted_arm_body(
     };
     let owner_line = lines.line(owner.start_line.checked_sub(1)?)?;
     if !inserted(header.line, &header.text) || inserted(owner.start_line, owner_line) {
+        return None;
+    }
+    // Old code of the owner that already chose by a value may have run for the
+    // inputs the new condition turns away: `x if n >= 10 else 0` spelled out
+    // as `if n > 10:` differs at 10, which never enters the arm.
+    let chose_before = removed.iter().any(|old| {
+        let text = old.text.trim();
+        (owner.start_line..=owner.end_line + 1).contains(&old.new_side_line)
+            && !text.starts_with('#')
+            && super::boundary::inserted_guard::chooses(text)
+    });
+    if chose_before {
         return None;
     }
     for index in header.line..lines.len() {
