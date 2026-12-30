@@ -39,10 +39,7 @@ where
         let after = read(owner.source, owner.start_line, change.line)?;
         if let Some(old) = change.old {
             let (source, line) = old_file(old, None)?;
-            // The write went to another ref, or other members showed it.
-            if read(source, 1, line)? != after {
-                return None;
-            }
+            return on_both_sides(read(source, 1, line)?, after);
         }
         return Some(after);
     }
@@ -60,6 +57,25 @@ where
         &target,
         true,
     )?;
+    on_both_sides(before, after)
+}
+
+/// The effect of a write that both versions of the file hold, or `None` when
+/// it went to another ref or ran from other members. A member can read the ref
+/// in one version alone (`open.value = true` made `= !open.value`): a test that
+/// uses it later may see the write.
+fn on_both_sides(mut before: EffectScope, mut after: EffectScope) -> Option<EffectScope> {
+    if let (EffectScope::LaterRead { scope: old, .. }, EffectScope::LaterRead { scope: new, .. }) =
+        (&mut before, &mut after)
+    {
+        for (old, new) in [
+            (&mut old.shown, &mut new.shown),
+            (&mut old.shown_on_assign, &mut new.shown_on_assign),
+        ] {
+            old.extend(new.iter().cloned());
+            new.extend(old.iter().cloned());
+        }
+    }
     (before == after).then_some(after)
 }
 
@@ -699,8 +715,8 @@ fn later_read<'p>(
     };
     // A name shows the write when it is the ref, a `computed` whose getter
     // reads a name that shows it, or a function that does, itself or in a
-    // function it calls. A `computed` that names the ref only in its setter
-    // shows nothing, and neither does a function that only overwrites it.
+    // function it calls. A function that only overwrites the ref shows nothing.
+    // A setter shows what it reads only to whoever writes the `computed`.
     let is_function =
         |name: &str| unit(name).is_some_and(|unit| matches!(unit.value, UnitValue::Function));
     let refs = || shown.iter().filter(|name| is_ref(name)).cloned();
@@ -709,10 +725,16 @@ fn later_read<'p>(
         _ => unit.span,
     };
     let showing = grow(refs(), &units, |unit, showing| {
-        uses.within(reader(unit)).any(|found| {
-            showing.contains(&found.name) && !(found.overwrites && is_ref(&found.name))
-        })
+        reads_in(&uses, &units, reader(unit), showing, &mut Vec::new())
     });
+    let shows_on_assign: BTreeSet<String> = units
+        .iter()
+        .filter(|unit| {
+            setter_span(unit)
+                .is_some_and(|span| reads_in(&uses, &units, span, &showing, &mut Vec::new()))
+        })
+        .map(|unit| unit.name.clone())
+        .collect();
     // A name whose value holds what the write left: it returns a name that
     // does, and writes none of them on the way.
     let answering = grow(refs(), &units, |unit, answering| {
@@ -730,6 +752,7 @@ fn later_read<'p>(
     });
     let scope = LaterRead {
         shown: keys_of(&|name| showing.contains(name)),
+        shown_on_assign: keys_of(&|name| shows_on_assign.contains(name)),
         deferring: keys_of(&|name| deferring.contains(name)),
         calls: keys_of(&|name| runs.contains_key(name)),
         assigns: keys_of(&|name| setters.contains(name)),
@@ -749,6 +772,37 @@ fn later_read<'p>(
         key: readable.clone(),
         runner: runner.clone(),
         scope,
+    })
+}
+
+fn setter_span(unit: &Unit<'_>) -> Option<Span> {
+    match &unit.value {
+        UnitValue::Derived { setter, .. } => setter.as_ref().map(|setter| setter.span),
+        _ => None,
+    }
+}
+
+/// Whether the code in `span` reads a name in `showing`, itself or in a setter
+/// it runs. Overwriting the ref reads nothing. `followed` holds the setters
+/// already looked into.
+fn reads_in(
+    uses: &OwnerUses,
+    units: &[Unit<'_>],
+    span: Span,
+    showing: &BTreeSet<String>,
+    followed: &mut Vec<Span>,
+) -> bool {
+    uses.within(span).any(|found| {
+        let unit = units.iter().find(|unit| unit.name == found.name);
+        let is_ref = unit.is_some_and(|unit| matches!(unit.value, UnitValue::Ref));
+        showing.contains(&found.name) && !(found.overwrites && is_ref)
+            || found.kind == UseKind::Assign
+                && unit.and_then(setter_span).is_some_and(|span| {
+                    !followed.contains(&span) && {
+                        followed.push(span);
+                        reads_in(uses, units, span, showing, followed)
+                    }
+                })
     })
 }
 
@@ -876,6 +930,8 @@ pub(crate) struct LaterRead {
     calls: BTreeSet<String>,
     /// Assigning to `.value` of one of these runs the write.
     assigns: BTreeSet<String>,
+    /// Assigning to `.value` of one of these reads the ref.
+    shown_on_assign: BTreeSet<String>,
 }
 
 impl LaterRead {
@@ -897,10 +953,10 @@ impl LaterRead {
             return None;
         }
         Some(run.is_some_and(|run| {
-            order
-                .iter()
-                .skip(run + 1)
-                .any(|used| self.shown.contains(used.key()))
+            order.iter().skip(run + 1).any(|used| {
+                self.shown.contains(used.key())
+                    || matches!(used, MemberUse::Assign(key) if self.shown_on_assign.contains(key))
+            })
         }))
     }
 }
@@ -1067,7 +1123,7 @@ impl<'a> Visit<'a> for OrderReader<'_, '_> {
 
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
         let name = name.name.as_str();
-        if self.binder.owners.iter().any(|owner| owner == name) {
+        if is_owner_root(self.binder.owners, name) {
             self.at_base();
         }
         self.refused |= self.locals.iter().any(|(_, local)| local == name);
@@ -1099,10 +1155,10 @@ impl<'a> Visit<'a> for OrderReader<'_, '_> {
 pub(crate) fn names_owner_outside_tests(
     file: &Path,
     source: &str,
-    owner_names: &[&str],
+    owner_names: &[String],
     tests: &[&super::super::TypeScriptTest],
 ) -> bool {
-    let owners: Vec<String> = owner_names.iter().map(|name| (*name).to_string()).collect();
+    let owners = owner_names.to_vec();
     let bodies: Vec<String> = tests.iter().map(|test| test.body_text.clone()).collect();
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
@@ -1140,6 +1196,6 @@ impl<'a> Visit<'a> for OutsideUse<'_> {
     }
 
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
-        self.found |= self.owners.iter().any(|owner| owner == name.name.as_str());
+        self.found |= is_owner_root(self.owners, name.name.as_str());
     }
 }

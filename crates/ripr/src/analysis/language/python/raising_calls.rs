@@ -81,20 +81,22 @@ impl ExpectedRaises {
             collect_raises_blocks(&body, &owner.name, &mut |callee_end, callable_start| {
                 let offset = callee_end.or(callable_start).unwrap_or_default();
                 let line = test.line + source.line_for_offset(offset) - 1;
-                let callable_call = callable_start.and_then(|_| {
-                    test.assertions
-                        .iter()
-                        .filter(|assertion| assertion.line == line)
-                        .find_map(|assertion| assertion.callable_call.clone())
-                });
-                if callable_start.is_some() && callable_call.is_none() {
-                    return;
+                let mut record = |callable_call| {
+                    calls.push(ExpectedRaise {
+                        file: test.file.clone(),
+                        line,
+                        callable_call,
+                    });
+                };
+                if callable_start.is_none() {
+                    return record(None);
                 }
-                calls.push(ExpectedRaise {
-                    file: test.file.clone(),
-                    line,
-                    callable_call,
-                });
+                // `;` can join several such checks on the line.
+                test.assertions
+                    .iter()
+                    .filter(|assertion| assertion.line == line && assertion.text.contains("aises"))
+                    .filter_map(|assertion| assertion.callable_call.clone())
+                    .for_each(|call| record(Some(call)));
             });
         }
         (!calls.is_empty()).then_some(Self { calls })

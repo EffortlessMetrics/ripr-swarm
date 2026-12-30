@@ -18,6 +18,11 @@
 //! - The heading `Write a test for it:` says `If no existing test covers it,
 //!   start one:` when the screen's own `State:` line says ripr cannot tell or
 //!   could not confirm that a test reaches the code (#21212).
+//! - A `Next step` no longer ends with `no actionable repair packet is
+//!   emitted`, alone or `until verify, receipt, and edit-boundary fields are
+//!   available`; the line is wrapped again without those words.
+//! - A `Related test` line whose assertion ripr could not tie to the change is
+//!   followed by the step that settles it (#21212).
 //!
 //! Every rewritten number is checked against the numbers on the same line, so
 //! a line with an unexpected shape is left as written and still reads as
@@ -47,6 +52,10 @@ const LOOK_FIRST: [&str; 2] = [
 ];
 const TEST_HEADING: &str = "Write a test for it:";
 const LOOK_FIRST_HEADING: &str = "If no existing test covers it, start one:";
+const UNCONFIRMED: &str = " could not confirm that this assertion observes the changed behavior)";
+const SETTLE_STEP: &str = "  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change";
+/// How the gate writes the line of a test-file citation.
+const MASKED_LINE: &str = ":<line>";
 const LOWER_PRIORITY: &str = ", lower-priority candidate)";
 
 /// `expected` in the compact wording. A golden that already has it comes back
@@ -77,6 +86,11 @@ pub(super) fn compact(expected: &str) -> String {
             index += 1;
             continue;
         }
+        if let Some((step, used)) = compact_next_step(&lines[index..]) {
+            out.push(step);
+            index += used;
+            continue;
+        }
         index += 1;
         out.push(
             compact_summary(line)
@@ -85,9 +99,85 @@ pub(super) fn compact(expected: &str) -> String {
                 .or_else(|| compact_hidden_row(line))
                 .unwrap_or_else(|| line.to_string()),
         );
+        if line.starts_with("  Related test")
+            && line.ends_with(UNCONFIRMED)
+            && lines.get(index) != Some(&SETTLE_STEP)
+        {
+            out.push(SETTLE_STEP.to_string());
+        }
     }
     let text = out.join("\n");
     super::hidden_block::compact(&text).unwrap_or(text)
+}
+
+/// The `Next step` at the start of `lines` without its closing refusal, wrapped
+/// as the renderer wraps it, and the number of old lines it replaces.
+fn compact_next_step(lines: &[&str]) -> Option<(String, usize)> {
+    const REFUSAL: &str = " no actionable repair packet is emitted";
+    const NO_CAUSE: &str = " until verify, receipt, and edit-boundary fields are available";
+    const LINE_BUDGET: usize = 180;
+    const WRAP_COLUMN: usize = 100;
+    let prefix = ["  Next step: ", "  Next step — "]
+        .into_iter()
+        .find(|prefix| lines.first().is_some_and(|line| line.starts_with(prefix)))?;
+    let used = 1 + lines[1..]
+        .iter()
+        .take_while(|line| line.starts_with("    "))
+        .count();
+    let joined = lines[..used]
+        .iter()
+        .map(|line| line.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = joined.strip_prefix(prefix.trim_start())?;
+    let head = text
+        .strip_suffix(NO_CAUSE)
+        .unwrap_or(text)
+        .strip_suffix(REFUSAL)?;
+    let head = head
+        .strip_suffix(';')
+        .or_else(|| head.strip_suffix(" and"))?;
+    let width = |text: &str| text.chars().count();
+    if width(prefix) + width(head) <= LINE_BUDGET {
+        return Some((format!("{prefix}{head}"), used));
+    }
+    // The gate masks a cited test line (`:<line>`) before this runs, so the
+    // printed width is unknown here. The renderer wraps from the left, so the
+    // golden's own breaks before the cut are the ones it still makes.
+    if head.contains(MASKED_LINE) {
+        let mut words = head.split(' ');
+        let kept: Vec<String> = lines[..used]
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                let text = if index == 0 {
+                    line.strip_prefix(prefix).unwrap_or(line)
+                } else {
+                    line.trim_start()
+                };
+                let count = text.split(' ').count();
+                words.by_ref().take(count).collect::<Vec<_>>().join(" ")
+            })
+            .filter(|line| !line.is_empty())
+            .collect();
+        return Some((format!("{prefix}{}", kept.join("\n    ")), used));
+    }
+    let mut wrapped = prefix.to_string();
+    let (mut column, mut start) = (width(prefix), true);
+    for word in head.split(' ') {
+        if !start && column + 1 + width(word) > WRAP_COLUMN {
+            wrapped.push_str("\n    ");
+            (column, start) = (4, true);
+        }
+        if !start {
+            wrapped.push(' ');
+            column += 1;
+        }
+        wrapped.push_str(word);
+        column += width(word);
+        start = false;
+    }
+    Some((wrapped, used))
 }
 
 fn compact_summary(line: &str) -> Option<String> {

@@ -63,6 +63,7 @@ fn a_call_whose_guard_comparison_raises_does_not_run_the_arm() -> Result<(), Str
         "    with pytest.raises(TypeError):\n        size_of(4, None)\n",
         "    pytest.raises(TypeError, size_of, 'a', 5)\n",
         "    self.assertRaises(TypeError, size_of, 'a', 5)\n",
+        "    self.assertRaises(TypeError, size_of, 'a', 5); self.assertRaises(TypeError, size_of, None, 5)\n",
         "    self.assertRaisesRegex(TypeError, 'not supported', size_of, 'a', 5)\n",
     ] {
         let body = format!("{raising}    assert size_of(4, 5) == 4\n");

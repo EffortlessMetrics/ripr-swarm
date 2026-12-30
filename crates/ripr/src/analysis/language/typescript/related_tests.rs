@@ -4,10 +4,12 @@ use super::build_output::{BuildOutput, BuildOutputLayouts};
 use super::call_lexer::has_unclosed_quote_or_template;
 use super::tsconfig::{TsAliasMap, config_file_owns_paths};
 use super::*;
+pub(super) use default_spy_modules::default_runner_for_root;
 use std::collections::{BTreeSet, HashMap, HashSet};
 mod default_spy_modules;
 #[cfg(test)]
 mod named_import_tests;
+mod own_default_namespaces;
 
 // ── Re-export index ───────────────────────────────────────────────────────────
 
@@ -57,6 +59,8 @@ pub(crate) struct CrossModuleEntries {
 pub(crate) struct ReExportIndex {
     /// Direct, source-verified receivers of literal default-export spies (#7814).
     default_spy_modules: HashMap<PathBuf, HashMap<String, default_spy_modules::DefaultSpy>>,
+    /// Resolved imports of the test files that replace a `default` (#21730).
+    own_default_imports: HashMap<PathBuf, own_default_namespaces::OwnDefaultImports>,
     /// key: (intermediate_module_norm, exported_name)
     /// value: (original_name, source_module_norm)
     entries: HashMap<(String, String), (String, String)>,
@@ -458,6 +462,7 @@ impl ReExportIndex {
             entry_names_by_module: std::sync::OnceLock::new(),
             class_barrel_locals: std::sync::OnceLock::new(),
             default_spy_modules: HashMap::new(),
+            own_default_imports: HashMap::new(),
             outbound_calls,
             outbound_by_imported: HashMap::new(),
             rename_aliases: HashMap::new(),
@@ -3757,7 +3762,7 @@ pub(crate) fn sort_related_candidates(
 /// share (`src/startOfWeek/index.ts` and `src/startOfWeek/test.ts` share two;
 /// `src/getDefaultOptions/test.ts` shares one). Separators are normalized so
 /// a Windows-shaped path ranks the same as its POSIX form.
-fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
+pub(super) fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
     let owner = normalized_path(owner_file);
     let test = normalized_path(test_file);
     let owner_dirs = owner.rsplit_once('/').map_or("", |(dir, _)| dir);
@@ -4683,7 +4688,7 @@ fn match_pattern_slot(
 /// alias or argument can replace the property first. The test itself must
 /// call `local.property(` with no local or enclosing binding of the name: a
 /// call of another property, or of a shadowing object, runs other code.
-fn object_property_entry_called(
+pub(super) fn object_property_entry_called(
     test: &TypeScriptTest,
     stand_in: &TypeScriptOwner,
     property: &str,
@@ -4991,6 +4996,37 @@ fn class_name_shadowed_in_test(test: &TypeScriptTest, class_name: &str) -> bool 
             .any(|binding| binding.name == class_name)
 }
 
+/// A test may bind `Promise` or replace the method it calls (#22431).
+/// Only the built-in wrapper tells us the type of its result.
+pub(super) fn test_binds_promise(test: &TypeScriptTest, method: &str) -> bool {
+    class_name_shadowed_in_test(test, "Promise")
+        || local_destructured_in_test_body(&test.body_text, "Promise")
+        || test
+            .imports_in_file
+            .iter()
+            .any(|import| import.local == "Promise")
+        || test
+            .written_locals_in_file
+            .iter()
+            .any(|name| name == "Promise")
+        || {
+            // Member writes leave the binding untouched. A computed key
+            // can name either method. Ignore comments, strings and calls.
+            let code = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+            super::tests_extract::identifier_occurrences(&code, "Promise").any(|at| {
+                let path = code[at + "Promise".len()..].trim_start();
+                let matches = path.starts_with('[')
+                    || path.strip_prefix('.').is_some_and(|member| {
+                        member
+                            .trim_start()
+                            .strip_prefix(method)
+                            .is_some_and(|tail| !tail.starts_with(is_javascript_identifier_char))
+                    });
+                matches && super::commonjs_default_class::member_chain_is_assigned(path)
+            })
+        }
+}
+
 pub(crate) fn receiver_owner_call_relation(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
@@ -5196,6 +5232,12 @@ pub(crate) fn method_call_receivers(
     if owner.method_kind != TypeScriptMethodKind::Ordinary
         || test_mocks_owner_module(test, owner, alias_map, workspace_root)
         || super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        || super::loaded_module_prototype_writes::static_member_replaced(
+            test,
+            owner,
+            alias_map,
+            workspace_root,
+        )
     {
         return None;
     }
@@ -6213,7 +6255,14 @@ pub(crate) fn class_method_owner_call_relation(
     }
     // A replaced static (`Cart.make = fake`, `spyOn(Cart, 'make')`) is not
     // the method as written (#15950, #6980).
-    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name) {
+    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        || super::loaded_module_prototype_writes::static_member_replaced(
+            test,
+            owner,
+            alias_map,
+            workspace_root,
+        )
+    {
         return false;
     }
     let class_names = class_names_for_class_method_owner(test, owner, alias_map, workspace_root);
@@ -6965,7 +7014,7 @@ pub(crate) fn root_relative_mock_names_module(source: &str, module: &str) -> boo
 
 /// Fabrication method shapes that replace a spy's observed value (#4103
 /// shape 4).
-const SPY_FABRICATION_SHAPES: [&str; 15] = [
+const SPY_FABRICATION_SHAPES: [&str; 21] = [
     ".mockReturnValue(",
     ".mockImplementation(",
     ".mockResolvedValue(",
@@ -6983,6 +7032,13 @@ const SPY_FABRICATION_SHAPES: [&str; 15] = [
     ".and.throwError(",
     ".and.resolveTo(",
     ".and.rejectWith(",
+    // ubq: `spy.impl = () => 2`, `spy.next.push(() => 3)` (#21703).
+    ".impl =",
+    ".impl=",
+    ".next =",
+    ".next=",
+    ".next.push(",
+    ".next.unshift(",
 ];
 
 /// #4103 shape 4: `true` when the test body spies on the owner name
@@ -7139,11 +7195,23 @@ pub(crate) fn test_fabricates_owner_spy(
     owner: &TypeScriptOwner,
     graph: &ReExportIndex,
 ) -> bool {
+    fabricates_owner_spy_beside(test, owner, &|receiver| {
+        graph.is_other_default_spy(test, owner, receiver)
+    })
+}
+
+/// [`test_fabricates_owner_spy`], where `other_default` names the receivers
+/// whose `default` is the export of another module.
+pub(crate) fn fabricates_owner_spy_beside(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    other_default: &dyn Fn(&str) -> bool,
+) -> bool {
     fabricated_spy(test, &owner.name, |args| {
         owner.exported_as_default
-            && !args.split_once(',').is_some_and(|(receiver, _)| {
-                graph.is_other_default_spy(test, owner, receiver.trim())
-            })
+            && !args
+                .split_once(',')
+                .is_some_and(|(receiver, _)| other_default(receiver.trim()))
     })
 }
 
@@ -7174,6 +7242,14 @@ pub(crate) fn owner_spy_call_fabricated(body: &str, call_start: usize, after_ope
     let Some(close_rel) = spy_call_close_offset(after_open) else {
         return false;
     };
+    // ubq's `spyOn(object, 'name', impl)` runs `impl` instead of the method. In
+    // Jest and Vitest the third argument is the accessor kind (`'get'`).
+    if super::function_replacement::top_level_arguments(&after_open[..close_rel])
+        .get(2)
+        .is_some_and(|third| !third.trim_start().starts_with(['\'', '"', '`']))
+    {
+        return true;
+    }
     let tail = after_open[close_rel + 1..].trim_start();
     let tail = tail.strip_prefix('?').unwrap_or(tail).trim_start();
     if SPY_FABRICATION_SHAPES
@@ -7324,11 +7400,14 @@ fn spy_variable_fabricates(body: &str, variable: &str) -> bool {
 /// Whether the argument list after `spyOn(` names `owner_name` as the spied
 /// method. Only the spyOn call's own argument list is scanned (up to its
 /// matching close paren), so a `.mockReturnValue("...")` chained after the
-/// call can never be mistaken for the spied name. The method name is the LAST
-/// string literal of the argument list — `spyOn(module, 'name')` and
-/// `spyOn(require('path'), 'name')` both put it there. Bounded so an
+/// call can never be mistaken for the spied name. The method name is the
+/// second argument when that is a string literal, whatever strings a third
+/// argument holds; otherwise the last string literal of the list. Bounded so an
 /// unterminated call cannot run away.
 fn spy_call_targets_name(after_open: &str, owner_name: &str) -> bool {
+    if let Some(name) = spied_name_argument(after_open) {
+        return name == owner_name;
+    }
     let bounded: String = after_open.chars().take(500).collect();
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
@@ -7372,6 +7451,25 @@ fn spy_call_targets_name(after_open: &str, owner_name: &str) -> bool {
         .rev()
         .find(|literal| !literal.is_empty())
         .is_some_and(|name| name == owner_name)
+}
+
+/// The second argument of a `spyOn(` call when it is a plain string literal.
+/// A third argument may hold string literals of its own. A list that may hold
+/// a comment is not split: a comma inside the comment would shift the count.
+fn spied_name_argument(after_open: &str) -> Option<&str> {
+    let arguments = &after_open[..spy_call_close_offset(after_open)?];
+    if arguments.contains("/*") || arguments.contains("//") {
+        return None;
+    }
+    let name = super::function_replacement::top_level_arguments(arguments)
+        .get(1)
+        .copied()?
+        .trim();
+    let quote = name
+        .chars()
+        .next()
+        .filter(|ch| matches!(ch, '\'' | '"' | '`'))?;
+    name.strip_prefix(quote)?.strip_suffix(quote)
 }
 
 /// Initializer text of every body-local destructuring that binds the owner
@@ -8257,6 +8355,18 @@ pub(crate) fn default_import_owner_locals<'t>(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Vec<&'t str> {
+    default_import_locals(test, owner, alias_map, workspace_root, false)
+}
+
+/// Shadow-checked direct default imports. A proof that starts from an
+/// import binding also needs the same-name local (#21930).
+pub(super) fn default_import_locals<'t>(
+    test: &'t TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+    include_owner_name: bool,
+) -> Vec<&'t str> {
     if !owner.exported_as_default {
         return Vec::new();
     }
@@ -8265,7 +8375,7 @@ pub(crate) fn default_import_owner_locals<'t>(
         .filter(|import| {
             (!import.namespace || commonjs_default_binding(import, owner))
                 && import.imported.as_deref() == Some("default")
-                && import.local != owner.name
+                && (include_owner_name || import.local != owner.name)
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && (contains_bare_call_in(test, test.execution_body(), &import.local)
                     // #20704: rendering `<Local />` runs the default export.
@@ -9379,7 +9489,7 @@ fn relative_owner_file(
 
 /// Probe the same committed view that supplied the owner. Cache a lookup
 /// only across the current analysis and never treat an I/O error as absence.
-fn import_file_present(root: &Path, path: &Path) -> Option<bool> {
+pub(super) fn import_file_present(root: &Path, path: &Path) -> Option<bool> {
     use crate::analysis::committed_source::{CommittedSourceRead, lookup};
     run_memoized(
         &(root.to_path_buf(), path.to_path_buf()),
@@ -10244,6 +10354,8 @@ struct RunResolverCache {
     /// Per-package alias maps (#12754), keyed by the root map digest and the
     /// owning config directory; `None` is the fail-closed verdict.
     nested_alias_maps: HashMap<((u64, u64), PathBuf), NestedAliasVerdict>,
+    /// What each text says to `owner_mentions/callers.rs`.
+    caller_texts: HashMap<CallerTextKey, std::rc::Rc<super::classifier::CallerText>>,
     /// Per-body shadow indexes (#10925), keyed by the body text itself so a
     /// hit can never answer for different source. Bounded by
     /// `MAX_RUN_SHADOW_INDEXES`; past it bodies fall back to the exact
@@ -10390,6 +10502,16 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
         }
     });
     value
+}
+
+/// The alias map in force, the file, and a hash of its text.
+type CallerTextKey = (Option<(u64, u64)>, PathBuf, u64);
+
+pub(super) fn caller_text_memoized(
+    key: &CallerTextKey,
+    compute: impl FnOnce() -> std::rc::Rc<super::classifier::CallerText>,
+) -> std::rc::Rc<super::classifier::CallerText> {
+    run_memoized(key, |cache| &mut cache.caller_texts, compute)
 }
 
 /// Names with exactly one binding anywhere in a parsed test file. Counting

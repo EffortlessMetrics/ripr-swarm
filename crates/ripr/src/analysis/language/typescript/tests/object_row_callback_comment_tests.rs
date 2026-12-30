@@ -34,7 +34,11 @@ fn quoted_title_finding(label: &str, source: &str) -> Result<Finding, String> {
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/quoted.ts", &[QUOTED_TITLE_LINE])],
+        &[replaced_line(
+            "src/quoted.ts",
+            "  if (1000 < input) {",
+            QUOTED_TITLE_LINE,
+        )],
     );
     let _ = std::fs::remove_dir_all(&root);
     result?

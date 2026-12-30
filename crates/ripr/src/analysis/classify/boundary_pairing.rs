@@ -36,7 +36,12 @@ mod literal_cast;
 /// A whole returned comparison with a sibling gate needs an observed call on
 /// which the old and new Boolean results differ. Read both results from the
 /// same asserted operands so another call cannot lend its input or oracle.
+///
+/// `grouped` also reads a comparison in parentheses, `!(x > 100) || flag`
+/// (#21403). The caller asks that only of a finding that would read `exposed`,
+/// so a gap stays the gap it was.
 pub(in crate::analysis) fn unpaired_return_gate(
+    grouped: bool,
     probe: &Probe,
     owner: &FunctionSummary,
     tests: &[&TestSummary],
@@ -49,8 +54,16 @@ pub(in crate::analysis) fn unpaired_return_gate(
     {
         return None;
     }
-    let after = ShortCircuitTail::parse(&owner.body, &probe.expression)?;
-    let before = after.with_chain(probe.before.as_deref()?)?;
+    let old = probe.before.as_deref()?;
+    let (after, before) = if grouped {
+        let after = ShortCircuitTail::parse_grouped(&owner.body, &probe.expression)?;
+        let before = after.with_grouped_chain(old)?;
+        (after, before)
+    } else {
+        let after = ShortCircuitTail::parse(&owner.body, &probe.expression)?;
+        let before = after.with_chain(old)?;
+        (after, before)
+    };
     let change = after.comparison_gate(&before)?;
     let paired = tests.iter().any(|test| {
         test.assertions.iter().any(|assertion| {

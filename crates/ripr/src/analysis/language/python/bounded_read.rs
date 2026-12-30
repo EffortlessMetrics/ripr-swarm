@@ -463,7 +463,7 @@ pub(super) fn source_matches_capped(path: &Path, expected: &str) -> bool {
     read_source_capped(path, limit as u64, None).is_ok_and(|actual| actual == expected)
 }
 
-fn read_source_capped(
+pub(super) fn read_source_capped(
     path: &Path,
     file_limit: u64,
     budget: Option<&mut u64>,
