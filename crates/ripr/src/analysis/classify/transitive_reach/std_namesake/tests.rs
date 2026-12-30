@@ -12,7 +12,7 @@ fn function(body: &str) -> FunctionSummary {
         start_line: 1,
         end_line: 1,
         body: body.to_string().into(),
-        calls: Vec::new(),
+        calls: SharedFactSlice::empty(),
         returns: Vec::new(),
         literals: SharedFactSlice::empty(),
         source_role: FunctionSourceRole::Production,
