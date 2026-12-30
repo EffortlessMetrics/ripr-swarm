@@ -1599,6 +1599,7 @@ mod tests {
             out: dir.join("out"),
             all_features: false,
             require_native_list_supervision: false,
+            by_target_kind: false,
             producer_id: None,
             plan_digest: None,
         }
