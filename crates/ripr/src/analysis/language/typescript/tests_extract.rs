@@ -6185,9 +6185,40 @@ fn call_callee_is_active_for_declaration(
     })
 }
 
+fn registration_object_is_active(
+    expression: &Expression<'_>,
+    root: TestDeclarationRoot,
+    admission: Option<&super::admission::TypeScriptAdmissionContext>,
+    bindings: Option<&DeclarationBindings>,
+) -> bool {
+    if let Some(admission) = admission
+        && let Expression::Identifier(ident) = expression.get_inner_expression()
+        // An import under its own name (`test`) is not an alias: the plain
+        // reading below keeps naming it when the file reassigns `test.for`.
+        && !root.matches_identifier(ident.name.as_str())
+        && admission.binds_renamed_registration_root(ident.name.as_str(), |member| {
+            root.matches_identifier(member)
+        })
+    {
+        let shadowed =
+            bindings.is_some_and(|bindings| !bindings.active_file_binding(expression, root));
+        return !shadowed;
+    }
+    expression_is_active_declaration(expression, root)
+}
+
 fn each_declaration_callee<'a, 'b>(
     call: &'b oxc_ast::ast::CallExpression<'a>,
     root: TestDeclarationRoot,
+) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
+    each_declaration_callee_with_admission(call, root, None, None)
+}
+
+fn each_declaration_callee_with_admission<'a, 'b>(
+    call: &'b oxc_ast::ast::CallExpression<'a>,
+    root: TestDeclarationRoot,
+    admission: Option<&super::admission::TypeScriptAdmissionContext>,
+    bindings: Option<&DeclarationBindings>,
 ) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
     let Expression::CallExpression(each_call) = &call.callee else {
         return None;
@@ -6196,7 +6227,7 @@ fn each_declaration_callee<'a, 'b>(
         return None;
     };
     (member.property.name.as_str() == "each"
-        && expression_is_active_declaration(&member.object, root))
+        && registration_object_is_active(&member.object, root, admission, bindings))
     .then_some(each_call)
 }
 
@@ -6204,8 +6235,17 @@ fn for_declaration_callee<'a, 'b>(
     call: &'b oxc_ast::ast::CallExpression<'a>,
     root: TestDeclarationRoot,
 ) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
+    for_declaration_callee_with_admission(call, root, None, None)
+}
+
+fn for_declaration_callee_with_admission<'a, 'b>(
+    call: &'b oxc_ast::ast::CallExpression<'a>,
+    root: TestDeclarationRoot,
+    admission: Option<&super::admission::TypeScriptAdmissionContext>,
+    bindings: Option<&DeclarationBindings>,
+) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
     for_factory_with_root(call, |receiver| {
-        expression_is_active_declaration(receiver, root)
+        registration_object_is_active(receiver, root, admission, bindings)
     })
 }
 
@@ -7525,7 +7565,13 @@ impl UnextractedTestFinder<'_> {
         call: &oxc_ast::ast::CallExpression<'_>,
         root: TestDeclarationRoot,
     ) -> bool {
-        each_declaration_callee(call, root).is_some_and(|each_call| {
+        each_declaration_callee_with_admission(
+            call,
+            root,
+            Some(&self.admission),
+            Some(&self.bindings),
+        )
+        .is_some_and(|each_call| {
             !each_table_is_empty(each_call)
                 && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined())
         })
@@ -7547,7 +7593,13 @@ impl UnextractedTestFinder<'_> {
         call: &'b oxc_ast::ast::CallExpression<'a>,
         root: TestDeclarationRoot,
     ) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
-        for_declaration_callee(call, root).or_else(|| {
+        for_declaration_callee_with_admission(
+            call,
+            root,
+            Some(&self.admission),
+            Some(&self.bindings),
+        )
+        .or_else(|| {
             if root == TestDeclarationRoot::Test {
                 bound_vitest_for(call, &self.admission, &self.bindings)
             } else {
@@ -7865,7 +7917,13 @@ impl UnextractedTestFinder<'_> {
         if [TestDeclarationRoot::Test, TestDeclarationRoot::Describe]
             .into_iter()
             .any(|root| {
-                each_declaration_callee(call, root).is_some_and(each_table_is_empty)
+                each_declaration_callee_with_admission(
+                    call,
+                    root,
+                    Some(&self.admission),
+                    Some(&self.bindings),
+                )
+                .is_some_and(each_table_is_empty)
                     || self.for_factory(call, root).is_some_and(for_table_is_empty)
             })
         {

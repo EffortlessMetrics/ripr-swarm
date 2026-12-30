@@ -3328,7 +3328,7 @@ fn candidate_call_rows(
                             for (parameter, argname) in &measured {
                                 row.lengths.extend(
                                     case.get(argname)
-                                        .and_then(|value| length_boundary::display_length(value))
+                                        .and_then(|value| length_boundary::static_length(value))
                                         .map(|length| (parameter.clone(), length)),
                                 );
                             }
@@ -4305,6 +4305,12 @@ mod literals_equal_tests;
 
 #[cfg(test)]
 mod call_line_text_tests;
+
+#[cfg(test)]
+mod length_boundary_static_length_tests;
+
+#[cfg(test)]
+mod length_boundary_unreadable_row_tests;
 
 /// The seed line without a trailing `#` comment. A `#` inside a quoted
 /// string (the `float("-inf")` seed) is not a comment.
