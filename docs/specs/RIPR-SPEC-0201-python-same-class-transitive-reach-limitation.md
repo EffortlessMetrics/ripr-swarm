@@ -447,7 +447,7 @@ read as written below.
 2. `from other.models import Table; Table()`: silent `no_static_path`.
 3. `from src.table import Table` with no construct/call: silent `no_static_path`.
 4. `table._get_padding_width(` in the test: related test; this limitation does not attach.
-5. `requests.post(...)` without constructing `PreparedRequest`: silent `no_static_path` (#4568).
+5. `requests.post(...)` without constructing `PreparedRequest`: `static_unknown` in a diff run, naming the test file (#4568, #21456).
 6. nine-hop `self.` chain beyond the slice 2 caller bound: `static_unknown` in a diff run, naming the test file (#21456).
 6a. `self.parser = Parser()` in a unittest `setUp` (or `from pkg import
     parser`, then `parser.Parser()`) and `self.parser.parse(...)` in the test,
