@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a workspace crate that lists itself among its dev-dependencies (`demo = { path = ".", features = ["builder"] }`, usually to turn its own features on for its tests) keeps the credit of its integration tests. The entry was read as another crate that shadows the library, so a boundary a test checks from both sides read `infection_unknown`. A same-named entry that leads to another package still gives no credit (#21463).

@@ -58,6 +58,8 @@ use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+
+mod runxfail_option;
 use std::sync::Arc;
 
 /// Largest configuration file this pass reads; a bigger one is unevaluated.
@@ -139,16 +141,16 @@ pub(super) fn apply_collection_config(
             test.constant_rebinding.builtin_monkeypatch = false;
         }
         // `--runxfail` runs a condition-free `xfail` row as an ordinary case,
-        // so the cases that leave it out are not the input set: keep the
-        // table unread (#17845 review).
-        if chain.iter().any(|(_, rules)| rules.may_run_xfail())
-            && test
-                .parametrize
-                .as_ref()
-                .is_some_and(|cases| cases.dropped_expected_failures)
+        // so the cases that leave it out may not be every input (#17845
+        // review). The rows that run are still read: without them nothing
+        // shows that no input reaches the edit (#21977).
+        if let Some(cases) = &mut test.parametrize
+            && cases.dropped_expected_failures
+            && chain.iter().any(|(_, rules)| rules.may_run_xfail())
         {
-            test.parametrize = None;
+            cases.may_have_more = true;
         }
+        test.warning_may_fail = chain.iter().any(|(_, rules)| rules.warning_may_fail());
         let file_reason = *file_reasons.entry(collected.clone()).or_insert_with(|| {
             chain
                 .iter()
@@ -580,8 +582,15 @@ impl DirRules {
         self.configs.is_empty() && self.conftest.as_ref().is_none_or(ConftestRules::is_inert)
     }
 
+    fn warning_may_fail(&self) -> bool {
+        self.configs.iter().any(IniRules::warning_may_fail)
+    }
+
     fn may_run_xfail(&self) -> bool {
-        self.configs.iter().any(IniRules::may_run_xfail)
+        self.conftest
+            .as_ref()
+            .is_some_and(|rules| rules.may_set_runxfail)
+            || self.configs.iter().any(IniRules::may_run_xfail)
     }
 
     fn file_exclusion(&self, relative: &str) -> Option<&'static str> {
@@ -608,6 +617,9 @@ struct ConftestRules {
     item_filter: Option<ItemFilter>,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
+    // A hook can set config.option.runxfail. This affects the rows a
+    // parametrized test runs, independently of file collection (#19032).
+    may_set_runxfail: bool,
     unevaluated: bool,
 }
 
@@ -633,11 +645,17 @@ impl ConftestRules {
     }
 
     fn is_inert(&self) -> bool {
-        !self.unevaluated && self.ignore.is_empty() && self.ignore_glob.is_empty()
+        !self.may_set_runxfail
+            && !self.unevaluated
+            && self.ignore.is_empty()
+            && self.ignore_glob.is_empty()
     }
 
     fn parse(source: &str) -> Self {
-        let mut rules = Self::default();
+        let mut rules = Self {
+            may_set_runxfail: runxfail_option::may_be_set(source),
+            ..Self::default()
+        };
         if !source.contains(collection_item_filter::HOOK)
             && !COLLECTION_NAMES.iter().any(|name| source.contains(name))
         {
@@ -689,6 +707,23 @@ impl ConftestRules {
                 let (Some(list), Some(name)) =
                     (string_list(&assign.value), switch_name(&assign.targets[0]))
                 else {
+                    return false;
+                };
+                if branch {
+                    self.slot(name).extend(list);
+                } else {
+                    *self.slot(name) = list;
+                }
+                true
+            }
+            // `collect_ignore: list[str] = [...]` binds the list the same way
+            // (#21212: tox writes `collect_ignore: Final[list[str]] = []`).
+            // The annotation is not evaluated by pytest's collector.
+            Stmt::AnnAssign(assign) if assign.simple => {
+                let (Some(list), Some(name)) = (
+                    assign.value.as_deref().and_then(string_list),
+                    switch_name(&assign.target),
+                ) else {
                     return false;
                 };
                 if branch {
@@ -1195,6 +1230,8 @@ struct IniRules {
     python_functions: Option<Vec<String>>,
     testpaths: Option<Vec<String>>,
     norecursedirs: Option<Vec<String>>,
+    /// `filterwarnings` holds an `error` entry, or `addopts` a `-W`.
+    warnings_filtered: bool,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
     unevaluated: bool,
@@ -1226,6 +1263,11 @@ impl IniRules {
         self.runxfail || self.unevaluated
     }
 
+    /// Whether a warning may fail a test under this section.
+    fn warning_may_fail(&self) -> bool {
+        self.warnings_filtered || self.unevaluated
+    }
+
     fn from_options(options: BTreeMap<String, Option<Vec<String>>>) -> Self {
         let mut rules = Self::default();
         for (key, words) in options {
@@ -1248,6 +1290,14 @@ impl IniRules {
                 }
                 "python_files" => &mut rules.python_files,
                 "python_classes" => &mut rules.python_classes,
+                "filterwarnings" => {
+                    rules.warnings_filtered |= words.is_none_or(|words| {
+                        words
+                            .iter()
+                            .any(|word| word.trim_start().starts_with("error"))
+                    });
+                    continue;
+                }
                 "python_functions" => &mut rules.python_functions,
                 "testpaths" => &mut rules.testpaths,
                 "norecursedirs" => &mut rules.norecursedirs,
@@ -1371,6 +1421,9 @@ impl IniRules {
                 self.unevaluated = true;
             }
         }
+        self.warnings_filtered |= words
+            .iter()
+            .any(|word| word.starts_with("-W") || word.starts_with("--pythonwarnings"));
     }
 
     fn file_exclusion(&self, relative: &str) -> Option<&'static str> {

@@ -15,6 +15,7 @@ import {
   inspectZipArchive,
   listZipCentralDirectoryEntries,
   MANIFEST_MAX_BYTES,
+  probeDownloadedExecutable,
   fetchManifestBytesOverHttps,
   isAllowedHttpsRedirect,
   requestErrorMessage
@@ -25,6 +26,7 @@ import {
   ManagedServerInstallRequest,
   readManagedServerInstallation
 } from '../../src/managedServerInstall';
+import { SERVER_START_TIMEOUT_MS } from '../../src/lspCompatibility';
 import { classifyDownloadFailureKind } from '../../src/serverResolver';
 
 interface FixtureRoute {
@@ -155,6 +157,22 @@ function run(command: string, args: string[]): Promise<void> {
 }
 
 suite('VS Code download hardening (#11477 item 5)', () => {
+  test('a downloaded server that is slow to start is given the start limit and named as slow (#20660)', async function (this: Mocha.Context) {
+    assert.ok(SERVER_START_TIMEOUT_MS >= 10_000);
+    if (process.platform === 'win32') {
+      this.skip();
+    }
+    const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'ripr-slow-probe-'));
+    try {
+      const executable = path.join(directory, 'ripr');
+      await fs.promises.writeFile(executable, '#!/bin/sh\nsleep 1\necho "ripr 9.9.9"\n', { mode: 0o755 });
+      assert.strictEqual(await probeDownloadedExecutable(executable), 'ripr 9.9.9');
+      await assert.rejects(probeDownloadedExecutable(executable, 100), /did not answer --version within 0\.1 s/);
+    } finally {
+      await fs.promises.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   let previousCa: typeof https.globalAgent.options.ca;
   let tls: { readonly key: Buffer; readonly cert: Buffer };
 

@@ -510,6 +510,7 @@ fn write_agent_start_with_report(
         )
     })?;
 
+    prepare_agent_brief_workflow_dir(&input.root, &mut selection);
     let agent_brief_json = output::agent_brief::render_agent_brief_json(
         &input.root,
         &input.mode,
@@ -544,13 +545,50 @@ fn write_agent_start_with_report(
     })
 }
 
+/// `agent brief --out` must not replace the patch or a file that scopes the
+/// brief. Each input is anchored the way the brief reads it.
+fn refuse_brief_out_naming_input(options: &AgentBriefOptions) -> Result<(), String> {
+    let Some(out) = &options.out else {
+        return Ok(());
+    };
+    let out = resolve_agent_document_out_path(&options.root, out)?;
+    let (flag, inputs) = match &options.working_set {
+        // A patch that cannot be read is named by the brief's own refusal.
+        crate::cli::agent::AgentBriefWorkingSet::Diff(diff) => (
+            "--diff",
+            crate::cli::commands_agent_support::validate_agent_brief_diff_path(&options.root, diff)
+                .into_iter()
+                .collect(),
+        ),
+        crate::cli::agent::AgentBriefWorkingSet::Files(files) => (
+            "--files",
+            files
+                .iter()
+                .map(|file| resolve_agent_document_out_path(&options.root, file))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        _ => return Ok(()),
+    };
+    inputs.iter().try_for_each(|input| {
+        super::refuse_output_naming_input(
+            "agent brief",
+            &[("--out", &out)],
+            &[(flag, Some(input.as_path()))],
+        )
+    })
+}
+
 fn run_agent_brief(options: AgentBriefOptions) -> Result<(), String> {
     let json = options.json;
-    match render_agent_brief(&options) {
-        Ok(rendered) => {
-            println!("{rendered}");
-            Ok(())
-        }
+    let rendered = refuse_brief_out_naming_input(&options)
+        .map_err(CoreError::from)
+        .and_then(|()| render_agent_brief(&options));
+    match rendered {
+        Ok(rendered) => write_agent_document(
+            &options.root,
+            options.out.as_deref(),
+            &format!("{rendered}\n"),
+        ),
         // #7331: a `--json` brief that fails after argv parsing writes the
         // shared refusal envelope (keyed with the agent brief schema
         // version) before the prose error reaches stderr.
@@ -634,6 +672,7 @@ fn render_agent_brief(options: &AgentBriefOptions) -> Result<String, CoreError> 
     route_preview_only_empty_brief(&input.root, &config, &working_set, &mut selection);
     add_agent_brief_provenance_warning(&input.root, &mut selection);
     crate::app::agent_brief::attach_agent_brief_arm_results(&input.root, &mut selection);
+    prepare_agent_brief_workflow_dir(&input.root, &mut selection);
     let render = if options.line_ranges {
         output::agent_brief::render_agent_brief_line_ranges_json
     } else {
@@ -785,6 +824,40 @@ fn add_agent_brief_provenance_warning(root: &Path, selection: &mut AgentBriefSel
     }
 }
 
+/// Create the directory the brief's `next` redirects write into, so each
+/// printed command can be pasted first in a fresh checkout as one plain
+/// command: no shell's redirect creates parent directories, and a `mkdir -p
+/// &&` prefix does not run on cmd.exe or Windows PowerShell (#20656). A brief
+/// with no seam prints no commands and creates nothing. A directory that
+/// cannot be created, or that a link would place outside the root, is a brief
+/// warning and not a refusal.
+fn prepare_agent_brief_workflow_dir(root: &Path, selection: &mut AgentBriefSelection<'_>) {
+    if selection.top_seams.is_empty() {
+        return;
+    }
+    let artifact = Path::new(crate::agent::loop_commands::WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT);
+    let Some(relative) = artifact.parent() else {
+        return;
+    };
+    let dir = root.join(relative);
+    // An existing directory needs nothing created, whatever its path
+    // resolves through: the printed redirects already work.
+    if dir.is_dir() {
+        return;
+    }
+    let created = crate::atomic_file::ensure_path_within_root(
+        root,
+        &dir,
+        "the agent brief workflow directory",
+    )
+    .and_then(|()| std::fs::create_dir_all(&dir).map_err(|error| error.to_string()));
+    if let Err(error) = created {
+        selection.warnings.push(format!(
+            "could not create target/ripr/workflow under the analyzed root: {error}. Create that directory before running the `next` commands that redirect into it."
+        ));
+    }
+}
+
 fn run_agent_packet(options: AgentPacketOptions) -> Result<(), CommandError> {
     let json = options.json;
     // #7331 review: the root check is below argv parsing, so a `--json`
@@ -795,11 +868,23 @@ fn run_agent_packet(options: AgentPacketOptions) -> Result<(), CommandError> {
         let message = refuse_agent_packet(&options, error, json).unwrap_or_else(|failure| failure);
         return Err(CommandError::Failure(message));
     }
-    match render_agent_packet(&options) {
-        Ok(rendered) => {
-            print!("{rendered}");
-            Ok(())
-        }
+    // The ledger is read as typed; `--out` is anchored to the root.
+    let guard = match &options.out {
+        Some(out) => resolve_agent_document_out_path(&options.root, out).and_then(|out| {
+            super::refuse_output_naming_input(
+                "agent packet",
+                &[("--out", &out)],
+                &[("--gap-ledger", options.gap_ledger.as_deref())],
+            )
+        }),
+        None => Ok(()),
+    };
+    let rendered = guard
+        .map_err(CoreError::from)
+        .and_then(|()| render_agent_packet(&options));
+    match rendered {
+        Ok(rendered) => write_agent_document(&options.root, options.out.as_deref(), &rendered)
+            .map_err(CommandError::Failure),
         // #7331: a `--json` packet that fails after argv parsing writes the
         // shared refusal envelope (keyed with the packet schema version)
         // before the prose error reaches stderr. This is the exact step
@@ -1232,8 +1317,20 @@ fn render_agent_packet_for_seam_with_report(
 }
 
 fn run_agent_verify(options: AgentVerifyOptions) -> Result<(), AgentVerifyError> {
+    if let Some(out) = &options.out {
+        // `--out` can now replace a file, so it must not replace the evidence
+        // it compares. Both sides are anchored the way they are read.
+        let out = resolve_agent_document_out_path(&options.root, out)?;
+        let before = resolve_agent_document_out_path(&options.root, &options.before)?;
+        let after = resolve_agent_document_out_path(&options.root, &options.after)?;
+        super::refuse_output_naming_input(
+            "agent verify",
+            &[("--out", &out)],
+            &[("--before", Some(&before)), ("--after", Some(&after))],
+        )?;
+    }
     let rendered = render_agent_verify(&options)?;
-    print!("{rendered}");
+    write_agent_document(&options.root, options.out.as_deref(), &rendered)?;
     Ok(())
 }
 
@@ -1622,14 +1719,21 @@ fn run_agent_receipt_for_attempt(
             custody,
         )?;
     }
-    match options.out {
+    write_agent_document(&options.root, options.out.as_deref(), &rendered)?;
+    Ok(())
+}
+
+/// Deliver one agent-loop document: to `--out`, creating its directory, or to
+/// stdout. A shell redirect cannot create the directory, so a command that is
+/// printed to be pasted names `--out` instead (#20525).
+fn write_agent_document(root: &Path, out: Option<&Path>, document: &str) -> Result<(), String> {
+    match out {
         Some(path) => {
-            let path = resolve_agent_receipt_out_path(&options.root, &path)?;
-            super::write_text_file(&path, &rendered)?;
-            Ok(())
+            let path = resolve_agent_document_out_path(root, path)?;
+            super::write_text_file(&path, document)
         }
         None => {
-            print!("{rendered}");
+            print!("{document}");
             Ok(())
         }
     }
@@ -1675,15 +1779,15 @@ fn parent_dir_follows_symlink(path: &Path) -> bool {
     false
 }
 
-/// Anchor a relative `agent receipt --out` at the resolved `--root` (issue
-/// #3967): the product renders `--out` relative next to an absolute
+/// Anchor a relative `--out` of an agent-loop document at the resolved
+/// `--root` (issue #3967): the product renders `--out` relative next to an absolute
 /// `--root`, so resolving it at the paste-site process CWD wrote genuine
 /// receipts outside the selected root. An absolute `--out` passes through;
 /// a relative one joins `--root`, resolved against the process working
 /// directory exactly as `--root` itself resolves (mirrors the input-side
 /// `validate_agent_receipt_artifact_path` root join and the #3872 redirect
 /// anchor rule). Sibling `--out` surfaces keep their own contracts.
-fn resolve_agent_receipt_out_path(root: &Path, out: &Path) -> Result<PathBuf, String> {
+fn resolve_agent_document_out_path(root: &Path, out: &Path) -> Result<PathBuf, String> {
     if out.is_absolute() {
         return Ok(out.to_path_buf());
     }
@@ -1691,7 +1795,11 @@ fn resolve_agent_receipt_out_path(root: &Path, out: &Path) -> Result<PathBuf, St
         root.to_path_buf()
     } else {
         std::env::current_dir()
-            .map_err(|err| format!("resolve agent receipt --out root failed: {err}; pass an --out path whose directory exists"))?
+            .map_err(|err| {
+                format!(
+                    "resolve --out root failed: {err}; pass an --out path whose directory exists"
+                )
+            })?
             .join(root)
     };
     Ok(base.join(out))
@@ -4083,6 +4191,7 @@ fn run_agent_repair_phase(
                 // requires this gap open before and `exposed` after.
                 gap_id: gap_bound.then(|| attempt.seam_id.clone()),
                 json: true,
+                out: None,
             };
 
             let verify_json = root.join("target/ripr/workflow/agent-verify.json");
@@ -4763,12 +4872,13 @@ fn run_agent_repair_phase(
                     store: store_ref,
                 },
             )?;
-            let rendered = std::fs::read_to_string(&receipt_path).map_err(|error| {
-                format!(
-                    "read verification receipt {} failed: {error}",
-                    crate::output::path::human_path(&receipt_path)
-                )
-            })?;
+            let rendered =
+                crate::bounded_input::read_regular_input(&receipt_path).map_err(|error| {
+                    format!(
+                        "read verification receipt {} failed: {error}",
+                        crate::output::path::human_path(&receipt_path)
+                    )
+                })?;
             if json {
                 print!("{rendered}");
             } else {
@@ -4956,7 +5066,7 @@ fn repair_after_summary_lines(
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
     ended: Option<&OpenAttemptEnd>,
 ) -> Vec<String> {
-    match std::fs::read_to_string(receipt_path) {
+    match crate::bounded_input::read_regular_input(receipt_path) {
         Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run, ended),
         Err(error) => vec![format!(
             "could not read {} to summarize the result: {error}",
@@ -6124,6 +6234,18 @@ fn before_phase_summary(
             Some(name) => lines.push(format!(
                 "  edit one test file: {test_file} (suggested test `{name}`); leave production code unchanged"
             )),
+            // #22006: the packet names no test to edit, only the one beside
+            // which the new test goes.
+            None if text("/language") == Some("python")
+                && text("/repair_route/related_test").is_some() =>
+            {
+                let beside = crate::terminal_text::single_line(
+                    text("/repair_route/related_test").unwrap_or_default(),
+                );
+                lines.push(format!(
+                    "  add one new test beside `{beside}` in {test_file}; leave production code and existing tests unchanged"
+                ));
+            }
             None => lines.push(format!(
                 "  edit one test file: {test_file}; leave production code unchanged"
             )),

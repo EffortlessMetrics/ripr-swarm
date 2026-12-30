@@ -2,9 +2,9 @@
 
 use super::super::{
     AnalysisAbortKind, AnalysisFailureKind, Backend, DiagnosticDeliveryOutcome, MessageType,
-    RefreshAttemptOutcome, RefreshLogSummary, RefreshRequest, analysis_error_was_cancellation,
-    cancellation_outcome, compute_delivery_selection, delivered_diagnostics_for_uri,
-    empty_scope_marker_payload, file_uris_match, lens_view_identity,
+    RefreshAttemptOutcome, RefreshLogSummary, RefreshRequest, WorkspaceAnalysisFailure,
+    analysis_error_was_cancellation, cancellation_outcome, compute_delivery_selection,
+    delivered_diagnostics_for_uri, empty_scope_marker_payload, file_uris_match, lens_view_identity,
     push_budget_omission_disclosure, push_budget_unavailable_log_message,
     push_budget_zero_selection_log_message, quarantine_for_pending_from_state,
     quarantine_from_state, quarantine_restored_log_message, quarantine_withdrawal_log_message,
@@ -141,12 +141,7 @@ impl RefreshExecution<'_> {
                     let cancelled = analysis_error_was_cancellation(&request.cancellation);
                     if self.refresh_request_is_current(request) && !cancelled {
                         backend
-                            .report_refresh_failure_after(
-                                request,
-                                err.message,
-                                started.elapsed(),
-                                err.kind,
-                            )
+                            .report_refresh_failure_after(request, err, started.elapsed())
                             .await;
                         return RefreshAttemptOutcome::Failed;
                     }
@@ -167,9 +162,11 @@ impl RefreshExecution<'_> {
                         backend
                             .report_refresh_failure_after(
                                 request,
-                                format!("analysis task failed: {err}"),
+                                WorkspaceAnalysisFailure::new(
+                                    AnalysisFailureKind::TaskFailure,
+                                    format!("analysis task failed: {err}"),
+                                ),
                                 started.elapsed(),
-                                AnalysisFailureKind::TaskFailure,
                             )
                             .await;
                         return RefreshAttemptOutcome::Failed;
@@ -192,9 +189,11 @@ impl RefreshExecution<'_> {
             backend
                 .report_refresh_failure_after(
                     request,
-                    "diagnostic projection escaped the selected workspace root".to_string(),
+                    WorkspaceAnalysisFailure::new(
+                        AnalysisFailureKind::RootProjection,
+                        "diagnostic projection escaped the selected workspace root",
+                    ),
                     started.elapsed(),
-                    AnalysisFailureKind::RootProjection,
                 )
                 .await;
             return RefreshAttemptOutcome::Failed;
@@ -216,9 +215,11 @@ impl RefreshExecution<'_> {
             backend
                 .report_refresh_failure_after(
                     request,
-                    "diagnostic snapshot was inconsistent with publish batches".to_string(),
+                    WorkspaceAnalysisFailure::new(
+                        AnalysisFailureKind::AnalysisError,
+                        "diagnostic snapshot was inconsistent with publish batches",
+                    ),
                     started.elapsed(),
-                    AnalysisFailureKind::AnalysisError,
                 )
                 .await;
             return RefreshAttemptOutcome::Failed;
@@ -482,9 +483,11 @@ impl RefreshExecution<'_> {
             backend
                 .report_refresh_failure_after(
                     request,
-                    "could not commit the completed diagnostic snapshot".to_string(),
+                    WorkspaceAnalysisFailure::new(
+                        AnalysisFailureKind::SnapshotCommitFailure,
+                        "could not commit the completed diagnostic snapshot",
+                    ),
                     started.elapsed(),
-                    AnalysisFailureKind::SnapshotCommitFailure,
                 )
                 .await;
             return RefreshAttemptOutcome::Failed;

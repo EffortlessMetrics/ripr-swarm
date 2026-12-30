@@ -2475,6 +2475,27 @@ fn owner_call_gap_does_not_hide_the_stub_route() {
     assert!(!reason.contains("--kind predicate"), "{reason}");
 }
 
+/// #20589: the refusal itself names the missing test link in plain words, not
+/// by the producer's two codes.
+#[test]
+fn route_not_ready_reason_names_the_missing_test_link_plainly() {
+    use crate::analysis::seams::SeamGripClass;
+    let entry = gate_entry(SeamGripClass::ActivationUnknown, Vec::new());
+    let missing = [
+        "producer-owned test symbol".to_string(),
+        "direct owner relationship".to_string(),
+    ];
+    let root = RefusalRoot::named(Path::new("/repo"));
+    let reason = route_not_ready_reason(&entry, "repair route not ready", &missing, root);
+    assert!(
+        reason.starts_with(
+            "repair route not ready (missing evidence: a test that calls this code directly)"
+        ) && !reason.contains("producer-owned")
+            && !reason.contains("owner relationship"),
+        "{reason}"
+    );
+}
+
 /// #11466: an opaque seam with no related test still names why the path is
 /// unresolved from the reach summary (trait dispatch, macro), without
 /// leaking ripr's own "no gap is reported" tail.
