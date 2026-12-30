@@ -34,6 +34,8 @@ mod typescript_alias_scan_nesting_budget;
 mod typescript_argument_boundary;
 #[path = "typescript_argument_shape_guard.rs"]
 mod typescript_argument_shape_guard;
+#[path = "typescript_asserted_binding.rs"]
+mod typescript_asserted_binding;
 #[path = "typescript_ava_serial_registration.rs"]
 mod typescript_ava_serial_registration;
 #[path = "typescript_ava_snapshot.rs"]

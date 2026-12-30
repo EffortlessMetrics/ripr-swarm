@@ -587,6 +587,7 @@ test = [
   { name = "typescript_alias_scan_nesting_budget", path = "tests/typescript_alias_scan_nesting_budget.rs", test = false },
   { name = "typescript_argument_boundary", path = "tests/typescript_argument_boundary.rs", test = false },
   { name = "typescript_argument_shape_guard", path = "tests/typescript_argument_shape_guard.rs", test = false },
+  { name = "typescript_asserted_binding", path = "tests/typescript_asserted_binding.rs", test = false },
   { name = "typescript_ava_serial_registration", path = "tests/typescript_ava_serial_registration.rs", test = false },
   { name = "typescript_ava_snapshot", path = "tests/typescript_ava_snapshot.rs", test = false },
   { name = "typescript_block_comment_line_structure", path = "tests/typescript_block_comment_line_structure.rs", test = false },
