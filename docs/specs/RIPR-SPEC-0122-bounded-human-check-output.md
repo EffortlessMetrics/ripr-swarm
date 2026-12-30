@@ -187,11 +187,17 @@ pointer names languages that are off, one line names each of them
 (`1 changed TypeScript file and 1 changed Python file`), and with more than one
 off language a single `[languages] enabled = [...]` block after all notes
 enables every one of them (#15288). A limitation from an enabled adapter
-whose run was unavailable or invalid keeps its own pointer line. The static-limited `State:` line reads `ripr cannot tell from reading
+whose run was unavailable or invalid keeps its own pointer line. `Limitation:` lines that name
+a file print above those that only count items across the project (#20297).
+The static-limited `State:` line reads `ripr cannot tell from reading
 the code whether tests would notice this` (for a missing path without a named
 limit see #21212 below), and the internal noun "observable
 sink" never appears (`something a test can check (a return value or side
-effect)`). The canonical gap id is labelled `Gap ID (for scripts)`; because the id
+effect)`). A Python, TypeScript or JavaScript finding of an unknown class
+(`static_unknown`, `infection_unknown` or `propagation_unknown`) gets the same
+line with ` (preview language, advisory only)` behind it (#21212); every other
+preview finding reads `preview language, advisory only`. The state id stays
+`preview_limited`. The canonical gap id is labelled `Gap ID (for scripts)`; because the id
 embeds a slug of the changed expression, the human and GitHub renderings cap
 it at 240 characters and end a cut id with `… (truncated; full id in --format
 json)` (display only, #13660: JSON and agent output keep the full id, and a
@@ -2010,7 +2016,9 @@ differs from the previous printed row's, an `owner=NAME` line, the function the
 changed line belongs to (the explain grammar's `owner=`), so the row is
 identified without the JSON document. `stop=` rows without `missing=` are
 analyzer limits, not gaps. Records that carry a discriminator print
-first, so the cap drops the least actionable rows. The `next=ripr explain`
+first, so the cap drops the least actionable rows. The dropped rows are named by
+`FILE:LINE`, unconfirmed gaps (`unconfirmed_gaps=`) on one `+N more` line and
+the other limited findings on another (#21275). The `next=ripr explain`
 drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
 names what ripr could not establish, never a runtime outcome or a value to
 assert.

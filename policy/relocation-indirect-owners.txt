@@ -14,6 +14,7 @@ crates/ripr/src/agent/loop_commands_tests.rs
 crates/ripr/src/analysis/classifier/evidence/tuple_match/derived_admission/return_boundary_tests.rs
 crates/ripr/src/analysis/classifier/evidence/tuple_match_derived.rs
 crates/ripr/src/analysis/classifier/evidence/tuple_match_derived_tests.rs
+crates/ripr/src/analysis/classify/helper_transfer/receiver_value/old_side_tests.rs
 crates/ripr/src/analysis/classify/owner_prelude_tests.rs
 crates/ripr/src/analysis/facts/build/streamed_source_bytes_tests.rs
 crates/ripr/src/analysis/facts/build/uninserted_facts_tests.rs
@@ -29,11 +30,14 @@ crates/ripr/src/analysis/language/python/environment_default_tests.rs
 crates/ripr/src/analysis/language/python/module_parse_tests.rs
 crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies_tests.rs
 crates/ripr/src/analysis/language/python/python_identity_review_controls_tests.rs
+crates/ripr/src/analysis/language/python/route_client/hands_over_tests.rs
+crates/ripr/src/analysis/language/python/same_class_callees/nested_class_tests.rs
 crates/ripr/src/analysis/language/python/table_reads_tests.rs
 crates/ripr/src/analysis/language/python/transitive_reach/cross_module_dispatch_table.rs
 crates/ripr/src/analysis/language/python/unrelated_patch/tests.rs
 crates/ripr/src/analysis/language/rust/injected_classify_panic_tests.rs
 crates/ripr/src/analysis/language/typescript/decorated_entries_tests.rs
+crates/ripr/src/analysis/language/typescript/extend_plugin_reach/tests.rs
 crates/ripr/src/analysis/language/typescript/literal_mask_tests.rs
 crates/ripr/src/analysis/language/typescript/local_registration.rs
 crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs
@@ -235,6 +239,7 @@ crates/ripr/src/output/agent_seam_packets_tests.rs
 crates/ripr/src/output/baseline_whole_check/tests.rs
 crates/ripr/src/output/gap_source_subject/shared.rs
 crates/ripr/src/output/human/agent_suppression_policy_tests.rs
+crates/ripr/src/output/pilot/diff_only_coverage_tests.rs
 crates/ripr/src/output/pr_inline_comment_publish_plan/context_transition_regression_tests.rs
 crates/ripr/src/output/review_comments/digest/classification_tests.rs
 crates/ripr/src/output/review_comments/digest/unread_files_tests.rs
