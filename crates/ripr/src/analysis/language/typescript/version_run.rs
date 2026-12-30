@@ -38,6 +38,8 @@ mod facts;
 mod interpreter;
 mod modules;
 #[cfg(test)]
+mod noticed_tests;
+#[cfg(test)]
 mod order_tests;
 mod pattern;
 mod test_scope;
@@ -332,6 +334,134 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
     })
     .ok()
     .flatten()
+}
+
+/// The first assertion, by its file and its place there, that passes on the new
+/// version and fails on the old one, with the built-in globals its reading
+/// used. Each `Observed` holds an equality and its expected side in `computed`.
+///
+/// This answer grants credit, so every doubt ends the reading of one
+/// assertion: a test that may not run it, a file that replaces a module, a
+/// value that is no plain data (#22921).
+pub(super) fn assertion_that_notices(
+    owner: OwnerVersions,
+    files: Vec<ObservingFile>,
+) -> Option<(usize, usize, BTreeSet<&'static str>)> {
+    let observed: usize = files.iter().map(|file| file.observed.len()).sum();
+    if !(1..=MAX_ASSERTIONS).contains(&observed)
+        || owner.new_source.len() > MAX_SOURCE
+        || files.iter().any(|file| file.source.len() > MAX_SOURCE)
+    {
+        return None;
+    }
+    let path = owner.file.clone();
+    let source = owner.new_source.clone();
+    parse_on_worker(&path, &source, move |_, _, allocator| {
+        budget::start();
+        for (at, file) in files.iter().enumerate() {
+            for (place, observed) in file.observed.iter().enumerate() {
+                let read = notices(&owner, file, observed, allocator);
+                if !budget::is_left() {
+                    return None;
+                }
+                if let Some(globals) = read {
+                    return Some((at, place, globals));
+                }
+            }
+        }
+        None
+    })
+    .ok()
+    .flatten()
+}
+
+/// The built-in globals read on the way when `observed` tells the versions
+/// apart. Each assertion gets versions of its own, so that nothing a reading
+/// left half done reaches the next one.
+fn notices(
+    owner: &OwnerVersions,
+    file: &ObservingFile,
+    observed: &Observed,
+    allocator: &Allocator,
+) -> Option<BTreeSet<&'static str>> {
+    let named = owner.class.as_ref().unwrap_or(&owner.name);
+    let test = test_scope::TestFile::read(file, named, allocator)?;
+    if !test.mocks_nothing() {
+        return None;
+    }
+    let name = (owner.class.as_deref(), owner.name.as_str());
+    let (path, load) = (owner.file.as_path(), &owner.load);
+    let mut old = Version::read(
+        path,
+        &owner.old_source,
+        name,
+        &owner.old_line,
+        load,
+        allocator,
+    )?;
+    let mut new = Version::read(
+        path,
+        &owner.new_source,
+        name,
+        &owner.new_line,
+        load,
+        allocator,
+    )?;
+    old.runs_like(&mut new);
+    let both = observed.with_expected()?;
+    let before = outcomes(&test, &both, observed.by_content, &mut old, load, allocator)?;
+    let after = outcomes(&test, &both, observed.by_content, &mut new, load, allocator)?;
+    let passes_now = !after.is_empty() && after.iter().all(|row| row.passes);
+    let failed_before = before.iter().any(|row| row.fails);
+    (passes_now && failed_before)
+        .then(|| old.run.globals.union(&new.run.globals).copied().collect())
+}
+
+/// What an equality says for one row. Neither holds when the two values are
+/// alike for some matchers alone.
+struct Outcome {
+    passes: bool,
+    fails: bool,
+}
+
+/// The outcome of the equality in `both` on one version, once for each row it
+/// runs under. `None` unless the test is sure to run it.
+fn outcomes<'a>(
+    test: &test_scope::TestFile<'a>,
+    both: &Observed,
+    by_content: bool,
+    version: &mut Version<'a>,
+    load: &Load,
+    allocator: &'a Allocator,
+) -> Option<Vec<Outcome>> {
+    test.link(version, load, allocator)?;
+    let from = version.run.next_frame();
+    let mut rows = Vec::new();
+    for pair in test.values(both, version, allocator)? {
+        let Value::Arr(pair) = pair else {
+            return None;
+        };
+        let [seen, expected] = &pair[..] else {
+            return None;
+        };
+        if !seen.is_plain_data() || !expected.is_plain_data() {
+            return None;
+        }
+        rows.push(Outcome {
+            passes: if by_content {
+                seen.same_content(expected)
+            } else {
+                seen.same(expected) && !expected.has_identity()
+            },
+            fails: seen.always_differs(expected),
+        });
+    }
+    test.leaves_alone(&version.run, from)?;
+    let is_sure = !version.run.unsure
+        && !version.run.owner_calls.is_empty()
+        && !version.run.shared_holds_more
+        && version.keeps_shared();
+    is_sure.then_some(rows)
 }
 
 /// Whether the owner returns different values on the two versions when it is

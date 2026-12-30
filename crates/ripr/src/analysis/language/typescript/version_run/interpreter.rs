@@ -91,6 +91,8 @@ pub(super) struct Run<'a> {
     pub(super) changed_ran: bool,
     /// Whether a loop statement ran. The credit reading leaves loops out.
     pub(super) looped: bool,
+    /// The reading went on where the test may not.
+    pub(super) unsure: bool,
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
     /// Module or test `const`s that hold an array or an object.
@@ -124,6 +126,7 @@ impl<'a> Run<'a> {
             outer_calls: 0,
             symbols: 0,
             looped: false,
+            unsure: false,
             owner_calls: Vec::new(),
             owner_receivers: Vec::new(),
             thrown: None,

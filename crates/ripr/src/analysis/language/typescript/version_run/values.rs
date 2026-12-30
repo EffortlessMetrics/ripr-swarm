@@ -692,6 +692,19 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Whether the value holds only what a test can write as a literal, so
+    /// `same_content` and `always_differs` are both exact for it.
+    pub(super) fn is_plain_data(&self) -> bool {
+        match self {
+            Value::Undefined | Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) => true,
+            Value::Arr(items) => items.iter().all(Value::is_plain_data),
+            Value::Obj(members) => members
+                .iter()
+                .all(|(name, member)| !name.starts_with(SYMBOL_KEY) && member.is_plain_data()),
+            _ => false,
+        }
+    }
+
     /// The same value for a matcher that compares content: the order in
     /// which an object got its members does not count.
     pub(super) fn same_content(&self, other: &Self) -> bool {

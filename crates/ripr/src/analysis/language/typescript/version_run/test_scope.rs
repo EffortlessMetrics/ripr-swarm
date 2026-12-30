@@ -23,6 +23,8 @@ enum Scope<'a> {
     Rows(Rows<'a>),
     /// The code below runs when the value is truthy, or when it is not.
     When(&'a Expression<'a>, bool),
+    /// ripr does not know that the code below runs to its end.
+    Unsure,
 }
 
 struct Rows<'a> {
@@ -236,6 +238,8 @@ impl<'a> TestFile<'a> {
             }
             if let Some(test) = leaves_when(statement) {
                 scopes.push(Scope::When(test, false));
+            } else if !always_goes_on(statement) {
+                scopes.push(Scope::Unsure);
             }
         }
         None
@@ -314,6 +318,11 @@ impl<'a> TestFile<'a> {
         scopes: &mut Scopes<'a>,
     ) -> Option<()> {
         let table = callee.and_then(table_of);
+        if table.is_none_or(|(_, kind)| kind == RowKind::Spread)
+            && !callee.is_some_and(runs_its_body)
+        {
+            scopes.push(Scope::Unsure);
+        }
         let test = callee.is_some_and(is_test).then_some(Scope::Test(body, at));
         if let Some((table, kind)) = table
             && params.rest.is_none()
@@ -438,8 +447,15 @@ fn run_scopes<'a>(
             // A condition that cannot be read leaves the assertion running.
             return match version.run.value(test, frame?) {
                 Some(value) if value.truthy() != *wanted => Some(()),
-                _ => run_scopes(inner, frame, observed, version, values),
+                read => {
+                    version.run.unsure |= read.is_none();
+                    run_scopes(inner, frame, observed, version, values)
+                }
             };
+        }
+        Scope::Unsure => {
+            version.run.unsure = true;
+            return run_scopes(inner, frame, observed, version, values);
         }
         Scope::Rows(rows) => rows,
     };
@@ -466,6 +482,7 @@ fn run_scopes<'a>(
         }
         // The assertion may not read the row at all.
         _ => {
+            version.run.unsure = true;
             let names = rows.names.iter().flat_map(|name| unread(name)).collect();
             let frame = version.run.frame(frame, true, names);
             return run_scopes(inner, Some(frame), observed, version, values);
@@ -551,6 +568,37 @@ pub(super) fn is_test(callee: &Expression<'_>) -> bool {
             .as_member_expression()
             .is_some_and(|member| is_test(member.object())),
     }
+}
+
+/// Whether `callee` runs its callback as a plain test or group: `it`,
+/// `describe.only`, `test.each(table)`; not `it.fails` or `it.skipIf(old)`.
+fn runs_its_body(callee: &Expression<'_>) -> bool {
+    match callee {
+        Expression::Identifier(name) => matches!(
+            name.name.as_str(),
+            "it" | "test" | "specify" | "describe" | "suite" | "context"
+        ),
+        Expression::CallExpression(call) => {
+            table_of(callee).is_some() && runs_its_body(&call.callee)
+        }
+        Expression::StaticMemberExpression(member) => {
+            matches!(
+                member.property.name.as_str(),
+                "only" | "each" | "concurrent" | "sequential" | "describe" | "it" | "test"
+            ) && runs_its_body(&member.object)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the code after `statement` runs once the statement has. A loop or
+/// a branch may leave the test.
+fn always_goes_on(statement: &Statement<'_>) -> bool {
+    matches!(
+        statement,
+        Statement::ExpressionStatement(_) | Statement::EmptyStatement(_)
+    ) || statement.is_declaration()
+        || statement.is_module_declaration()
 }
 
 /// The condition under which `if (..) return;` ends the code after it.

@@ -14231,6 +14231,28 @@ fn classify_resolved_owner_once(
                     key_change: key_change.as_ref(),
                 },
             ));
+    // #22921: the text rules above know few of the ways in which a test writes
+    // its inputs. For a finding they leave open, both versions run on what the
+    // tests write, and an equality that holds on the changed code alone
+    // notices the edit.
+    let noticed_by =
+        (strong_oracle_present && !observation_confirmed && context.single_line_replacement)
+            .then(|| {
+                unseen_change::ts_test_that_notices(
+                    &replaced_line,
+                    owner,
+                    related_candidates,
+                    alias_map,
+                    workspace_root,
+                    &context.changed_paths,
+                )
+            })
+            .flatten();
+    let observation_confirmed = observation_confirmed || noticed_by.is_some();
+    let boundary_witnessed = boundary_witnessed || noticed_by.is_some();
+    let recursive_boundary_unresolved = recursive_boundary_unresolved && noticed_by.is_none();
+    let assertion_gap = assertion_gap.filter(|_| noticed_by.is_none());
+    let separating_observer = separating_observer.or(noticed_by);
 
     // #18936, #20427, #20428, #20429: the last question for a credited
     // finding. Both versions of a small function are run on the inputs the
