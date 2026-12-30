@@ -1,5 +1,5 @@
 //! #21660, #21662, #21671, #21686, #21788, #21789, #21819, #21900, #21946, #22839,
-//! #22869, #22892: an exact check kept `exposed` where both versions return one value as
+//! #22869, #22892, #22920: an exact check kept `exposed` where both versions return one value as
 //! soon as the changed function took an enum, an array, a `Box`, a trait object, a
 //! 128-bit number, a `Duration` or a type parameter, looped, asserted, called a
 //! method of its type, left early with `?`, or declared a constant or a function of
@@ -15,6 +15,8 @@ use std::process::Command;
 
 const KIND: &str = "#[derive(Debug, Clone, Copy, PartialEq)]\npub enum Kind {\n    Low,\n    High,\n    Set(i32),\n    Wide { by: i32 },\n}\n";
 const PAIR: &str = "#[derive(Debug, Clone, PartialEq, Default)]\npub struct Pair {\n    pub a: i32,\n    pub b: i32,\n}\n";
+
+const USES: &str = "use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};";
 
 /// The items before the owner `F`, its text, the test that sees no
 /// change and the one that does.
@@ -971,6 +973,61 @@ pub fn F(left: Pair, right: Pair) -> i32 {
         "assert_eq!(F([1, 1]), 4);",
         "assert_eq!(F([1, 2]), 5);",
     ),
+    // Sets, maps, queues, and rounding (#22920).
+    (
+        USES,
+        "pub fn F(all: &[u32]) -> usize {
+    all.iter().collect::<HashSet<_>>().len() «*|+» 2
+}",
+        "assert_eq!(F(&[1, 5, 5]), 4);",
+        "assert_eq!(F(&[1, 5, 6]), 5);",
+    ),
+    (
+        USES,
+        "pub fn F(all: &[&str]) -> usize {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for one in all {
+        *counts.entry(one).or_insert(0) += 1;
+    }
+    counts.len() «*|+» 2
+}",
+        "assert_eq!(F(&[\"a\", \"b\", \"a\"]), 4);",
+        "assert_eq!(F(&[\"a\"]), 3);",
+    ),
+    (
+        USES,
+        "pub fn F(all: &[i32]) -> Option<i32> {
+    let mut queue: VecDeque<i32> = all.iter().copied().collect();
+    queue.pop_«back|front»()
+}",
+        "assert_eq!(F(&[1]), Some(1));",
+        "assert_eq!(F(&[1, 2]), Some(1));",
+    ),
+    (
+        USES,
+        "pub fn F(all: &[i32]) -> Vec<i32> {
+    let set: BTreeSet<i32> = all.iter().copied().collect();
+    set.into_iter()«|.rev()».collect()
+}",
+        "assert_eq!(F(&[4, 4]), [4]);",
+        "assert_eq!(F(&[1, 4]), [4, 1]);",
+    ),
+    (
+        USES,
+        "pub fn F(prices: &HashMap<String, i32>, name: &str) -> i32 {
+    prices[name] «*|+» 2
+}",
+        "assert_eq!(F(&HashMap::from([(\"a\".to_string(), 2)]), \"a\"), 4);",
+        "assert_eq!(F(&HashMap::from([(\"a\".to_string(), 3)]), \"a\"), 5);",
+    ),
+    (
+        "",
+        "pub fn F(price: f64) -> f64 {
+    (price * 100.0).«round|floor»() / 100.0
+}",
+        "assert_eq!(F(1.25), 1.25);",
+        "assert_eq!(F(0.129), 0.12);",
+    ),
 ];
 
 /// `text` with one side of its `«old|new»`.
@@ -1206,6 +1263,42 @@ pub fn check(count: i32) -> Result<i32, Refusal> {{
             format!("use app::{{Refusal, check}};\n\n#[test]\nfn refuses() {{\n    {check}\n}}\n");
         let files = [
             ("src/lib.rs".to_string(), library("+ 7"), library("* 2")),
+            ("tests/checks.rs".to_string(), test.clone(), test),
+        ];
+        let findings = findings(name, &files)?;
+        let classes: Vec<&str> = findings.iter().filter_map(class).collect();
+        assert!(
+            !classes.is_empty() && classes.contains(&"exposed") == is_credited,
+            "{name}: {classes:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #22920: `T: Add`, asked from a test file of its own.
+#[test]
+fn operators_of_a_type_parameter_are_read() -> Result<(), String> {
+    for (name, check, is_credited) in [
+        ("sum-alike", "assert_eq!(total(1, 0), 1);", false),
+        ("sum-apart", "assert_eq!(total(1, 2), 3);", true),
+    ] {
+        let library = |sum: &str| {
+            format!(
+                "use std::ops::Add;
+
+pub fn total<T: Add<Output = T> + Copy>(a: T, b: T) -> T {{
+    {sum}
+}}
+"
+            )
+        };
+        let test = format!("use app::total;\n\n#[test]\nfn adds() {{\n    {check}\n}}\n");
+        let files = [
+            (
+                "src/lib.rs".to_string(),
+                library("a + b + b"),
+                library("a + b"),
+            ),
             ("tests/checks.rs".to_string(), test.clone(), test),
         ];
         let findings = findings(name, &files)?;

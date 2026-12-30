@@ -498,6 +498,7 @@ pub(super) fn bounded(
             | "ToString" | "Hash" | "Send" | "Sync" | "std::fmt::Debug" | "std::fmt::Display"
             | "fmt::Debug" | "fmt::Display" | "std::hash::Hash" => {}
             lifetime if lifetime.starts_with('\'') => {}
+            operator if is_an_operator(operator) => {}
             of => match named(&format!("dyn {of}")) {
                 Some(declared) if object.is_none() => object = Some(declared),
                 _ => return Declared::Other,
@@ -517,4 +518,16 @@ pub(super) fn bounded(
     } else {
         Declared::Any
     }
+}
+
+/// `Add<Output=T>`: a number that is passed has its operators.
+fn is_an_operator(bound: &str) -> bool {
+    let bound = bound
+        .trim_start_matches("std::")
+        .trim_start_matches("core::")
+        .trim_start_matches("ops::");
+    let name = bound.split('<').next().unwrap_or_default();
+    ["Add", "Sub", "Mul", "Div", "Rem", "Neg"]
+        .iter()
+        .any(|operator| name.strip_suffix("Assign").unwrap_or(name) == *operator)
 }

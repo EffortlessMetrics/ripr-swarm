@@ -14,6 +14,7 @@
 //! owner's value unread.
 
 use super::agreement::{Seeds, combinations};
+use super::containers::{Kind, constructor, write_entry};
 use super::early_exits::take_out;
 use super::float::{Float, Width};
 use super::formatting::formatted;
@@ -82,8 +83,9 @@ pub(super) enum Declared {
     /// `std::time::Duration`. A type of that name from another crate is built by
     /// calls that no reading knows.
     Duration,
-    /// A set, a map or a queue, which holds other values than it was given, or
-    /// in another order.
+    /// A set or a map, by its key and value.
+    Keyed(Kind, Box<Declared>, Box<Declared>),
+    /// A heap or a set in another order, which is not read.
     Collection,
     /// A struct whose fields are read, or an enum.
     Record(Rc<Shape>),
@@ -454,6 +456,7 @@ impl Declared {
             Self::List(element) | Self::Array(element, _) | Self::Maybe(element) => {
                 !matches!(**element, Self::Outcome(_)) && element.is_typed()
             }
+            Self::Keyed(kind, key, value) => key.is_typed() && (!kind.is_map() || value.is_typed()),
             Self::Tuple(parts) => parts.iter().all(Self::is_typed),
             Self::Outcome(_) | Self::Collection | Self::Other => false,
         }
@@ -538,9 +541,19 @@ impl Declared {
                     (Some("Duration"), None) => Self::Duration,
                     (Some("Option"), Some(payload)) => Self::Maybe(payload),
                     (Some("Result"), Some(payload)) => Self::Outcome(payload),
-                    (Some("Vec"), Some(payload)) => Self::List(payload),
+                    (Some("Vec" | "VecDeque"), Some(payload)) => Self::List(payload),
                     (Some("Box" | "Rc" | "Arc"), Some(payload)) => *payload,
                     (Some("Cow"), _) if text.ends_with("str>") => Self::Text,
+                    (Some(name), Some(key)) if let Some(kind) = Kind::named(name) => {
+                        let value = || {
+                            let argument = segment.generic_arg_list()?.generic_args().nth(1)?;
+                            let ast::GenericArg::TypeArg(argument) = argument else {
+                                return None;
+                            };
+                            Some(Self::read(&argument.ty()?, named))
+                        };
+                        Self::Keyed(kind, key, Box::new(value().unwrap_or(Self::Other)))
+                    }
                     (
                         Some(
                             "HashSet" | "BTreeSet" | "HashMap" | "BTreeMap" | "VecDeque"
@@ -584,6 +597,20 @@ impl Declared {
                 return self.held(super::std_values::all_or_first(&values)?, whole);
             }
             (Self::Float(width), Operand::Float(value)) => Operand::Float(value.held(*width)?),
+            // `collect()` into a set or a map.
+            (Self::Keyed(kind, ..), Operand::Vector(values)) => {
+                return self.held(Operand::Keyed(kind.of(&values)?), whole);
+            }
+            (Self::Keyed(kind, key, value), Operand::Keyed(entries)) => {
+                Operand::Keyed(entries.held_as(*kind, |held, is_key| {
+                    if is_key { key } else { value }.held(held, whole)
+                })?)
+            }
+            (Self::Keyed(..), _) | (_, Operand::Keyed(_))
+                if !matches!(self, Self::Any | Self::Other) =>
+            {
+                return None;
+            }
             (Self::Record(shape), value) => shape.hold(value, whole)?,
             (Self::Object(shapes), value) => shapes
                 .iter()
@@ -686,6 +713,19 @@ impl Declared {
                 let choices: Vec<_> = parts.iter().map(|part| part.samples(seeds)).collect();
                 combinations(&choices).map(Operand::List).collect()
             }
+            Self::Keyed(kind, key, value) => {
+                let entry = if kind.is_map() {
+                    Self::Tuple(vec![key.as_ref().clone(), value.as_ref().clone()])
+                } else {
+                    key.as_ref().clone()
+                };
+                let entries = entry.samples(seeds);
+                let runs = (1..=3).flat_map(|length| entries.windows(length));
+                std::iter::once([].as_slice())
+                    .chain(runs)
+                    .filter_map(|entries| kind.of(entries).map(Operand::Keyed))
+                    .collect()
+            }
             Self::Record(shape) => shape.samples(seeds),
             Self::Object(shapes) => shapes
                 .iter()
@@ -718,6 +758,7 @@ impl Declared {
             Self::Text => Some(Operand::Text(String::new())),
             Self::Duration => super::durations::constant("Duration::ZERO"),
             Self::List(_) => Some(Operand::Vector(Vec::new())),
+            Self::Keyed(kind, ..) => kind.of(&[]).map(Operand::Keyed),
             Self::Maybe(_) => Some(Operand::Maybe(None)),
             Self::Record(shape) => shape.default_value(),
             Self::Float(width) => Float::literal(0.0, None)?.held(*width).map(Operand::Float),
@@ -807,7 +848,7 @@ fn run_statements(
                     }
                     continue;
                 }
-                take_out(reading, &given, names);
+                take_out(reading, version, &given, names);
                 let value = reading.eval(&given, version, Scope::Owner(names), 0)?;
                 let value = match binding.ty() {
                     Some(ty) => {
@@ -853,11 +894,15 @@ fn end(
     expr: &ast::Expr,
     names: &mut BTreeMap<String, Operand>,
 ) -> Option<Exit> {
-    // `stack.pop();` on its own is a write.
-    if !matches!(expr, ast::Expr::MethodCallExpr(call)
-        if call.name_ref().is_some_and(|name| name.text() == "pop"))
+    take_out(reading, version, expr, names);
+    // `seen.insert(3);`
+    if let ast::Expr::MethodCallExpr(call) = expr
+        && let Some(value) = reading.exits.taken(call)
     {
-        take_out(reading, expr, names);
+        return Some(Exit::Tail(value));
+    }
+    if let Some(written) = write_entry(reading, version, expr, names) {
+        return written.then_some(Exit::Through);
     }
     if let Some(written) = write(reading, version, expr, names) {
         return written.then_some(Exit::Through);
@@ -870,7 +915,7 @@ fn end(
         ast::Expr::BlockExpr(block) => run(reading, version, block, names),
         ast::Expr::IfExpr(branch) => {
             let mut bound = Bound::new();
-            take_out(reading, &branch.condition()?, names);
+            take_out(reading, version, &branch.condition()?, names);
             let scope = Scope::Owner(names);
             if reading.holds(&branch.condition()?, version, scope, 0, &mut bound)? {
                 let block = ast::Expr::BlockExpr(branch.then_branch()?);
@@ -885,7 +930,7 @@ fn end(
             }
         }
         ast::Expr::MatchExpr(choice) => {
-            take_out(reading, &choice.expr()?, names);
+            take_out(reading, version, &choice.expr()?, names);
             let value = eval(&choice.expr()?, names)?;
             let (chosen, bound) =
                 reading.arm_for(choice, &value, version, Scope::Owner(names), 0)?;
@@ -900,6 +945,7 @@ fn end(
                 )?,
                 values => match eval(&values, names)? {
                     Operand::Vector(values) => values,
+                    Operand::Keyed(entries) => entries.listed()?,
                     _ => return None,
                 },
             };
@@ -920,7 +966,7 @@ fn end(
         ast::Expr::WhileExpr(turns) if turns.label().is_none() => {
             for _ in 0..MAX_TURNS {
                 let mut bound = Bound::new();
-                take_out(reading, &turns.condition()?, names);
+                take_out(reading, version, &turns.condition()?, names);
                 let scope = Scope::Owner(names);
                 if !reading.holds(&turns.condition()?, version, scope, 0, &mut bound)? {
                     return Some(Exit::Through);
@@ -1163,7 +1209,10 @@ fn write(
         }
         ast::Expr::MethodCallExpr(call) => {
             let method = call.name_ref()?.text().to_string();
-            if !matches!(method.as_str(), "push" | "push_str" | "insert" | "clear") {
+            if !matches!(
+                method.as_str(),
+                "push" | "push_back" | "push_front" | "push_str" | "insert" | "clear"
+            ) {
                 return super::reordering::rewrite(reading, version, call, &method, names);
             }
             let read = || {
@@ -1171,7 +1220,11 @@ fn write(
                 let mut arguments = call.arg_list()?.args();
                 let argument = arguments.next();
                 let value = match (method.as_str(), held_at(&place, names)?.clone(), argument) {
-                    ("push", Operand::Vector(mut values), Some(value)) => {
+                    ("push_front", Operand::Vector(mut values), Some(value)) => {
+                        values.insert(0, eval(Some(value), names)?);
+                        Operand::Vector(values)
+                    }
+                    ("push" | "push_back", Operand::Vector(mut values), Some(value)) => {
                         values.push(eval(Some(value), names)?);
                         Operand::Vector(values)
                     }
@@ -1209,7 +1262,7 @@ fn write(
 }
 
 /// `value` in a place that holds `held`: a number keeps the place's type.
-fn typed_like(held: &Operand, value: Operand) -> Option<Operand> {
+pub(super) fn typed_like(held: &Operand, value: Operand) -> Option<Operand> {
     match (held, value) {
         (Operand::Int { ty, .. }, Operand::Int { value, ty: given }) => {
             integer(value, shared_type(*ty, given)?)
@@ -1421,13 +1474,13 @@ pub(super) fn standard_constructor(path: &str, arguments: &[Operand]) -> Option<
         ("Err", [payload]) => Some(Operand::Outcome(Err(Box::new(payload.clone())))),
         ("String::new", []) => Some(Operand::Text(String::new())),
         ("String::from", [text @ Operand::Text(_)]) => Some(text.clone()),
-        ("Vec::new", []) => Some(Operand::Vector(Vec::new())),
+        ("Vec::new" | "VecDeque::new", []) => Some(Operand::Vector(Vec::new())),
         // A box or a counted pointer is held as the value in it.
         ("Box::new" | "Rc::new" | "Arc::new", [held]) => Some(held.clone()),
         ("Cow::Owned" | "Cow::Borrowed" | "Cow::from", [held @ Operand::Text(_)]) => {
             Some(held.clone())
         }
-        _ => None,
+        _ => constructor(path, arguments),
     }
 }
 
@@ -1530,6 +1583,9 @@ pub(super) fn container_method(
 ) -> Option<Operand> {
     let count = |of: usize| integer(i128::try_from(of).ok()?, Some("usize"));
     let maybe = |value: Option<&Operand>| Operand::Maybe(value.cloned().map(Box::new));
+    if let Operand::Keyed(entries) = receiver {
+        return entries.method(name, arguments);
+    }
     match (name, receiver, arguments) {
         ("to_string" | "to_owned" | "as_str" | "as_ref" | "into", Operand::Text(_), []) => {
             Some(receiver.clone())
@@ -1603,14 +1659,16 @@ pub(super) fn container_method(
             Operand::Vector(values) | Operand::List(values),
             [],
         ) => Some(Operand::Vector(values.clone())),
-        ("first", Operand::Vector(values) | Operand::List(values), []) => {
+        ("first" | "front", Operand::Vector(values) | Operand::List(values), []) => {
             Some(maybe(values.first()))
         }
         // A negative index does not compile, so it is not read.
         ("get", Operand::List(values), [Operand::Int { value, .. }]) => {
             Some(maybe(values.get(usize::try_from(*value).ok()?)))
         }
-        ("last", Operand::Vector(values) | Operand::List(values), []) => Some(maybe(values.last())),
+        ("last" | "back", Operand::Vector(values) | Operand::List(values), []) => {
+            Some(maybe(values.last()))
+        }
         ("is_some", Operand::Empty(_), []) => Some(Operand::Bool(false)),
         ("is_none", Operand::Empty(_), []) => Some(Operand::Bool(true)),
         ("unwrap_or_default", Operand::Empty(default), []) => Some(default.as_ref().clone()),

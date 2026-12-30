@@ -823,7 +823,8 @@ impl Seeds {
     pub(super) fn floats(&self, ty: Width) -> Vec<Operand> {
         let whole = self.numbers.iter().filter_map(|value| {
             let value = i32::try_from(*value).ok()?;
-            Some([f64::from(value), f64::from(value) + 0.5])
+            // The last one is no round number after a `* 100.0` either.
+            Some([0.0, 0.5, 0.375_678_9].map(|part| f64::from(value) + part))
         });
         self.decimals
             .iter()

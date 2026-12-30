@@ -1,10 +1,10 @@
 //! #22892: what a body does on its way out or step by step: `text.parse()?`,
 //! `match a { None => return 0, .. }`, `parts.next()?` and `stack.pop()`.
 
-use super::body_owner::{held_at, is_iterator_call, place_in};
-use super::{BTreeMap, Operand, Reading, Scope, plain_name};
+use super::body_owner::{is_iterator_call, place_in};
+use super::{BTreeMap, Operand, Reading, Scope, Version, plain_name};
 use ra_ap_syntax::{
-    AstNode, SyntaxNode, ast,
+    AstNode, SyntaxNode, WalkEvent, ast,
     ast::{HasArgList, HasGenericArgs, HasGenericParams, HasName},
 };
 use std::cell::RefCell;
@@ -177,47 +177,80 @@ pub(super) fn parse_target(call: &ast::MethodCallExpr) -> Option<ast::Type> {
 /// unread.
 pub(super) fn take_out(
     reading: &Reading<'_>,
+    version: Version,
     expr: &ast::Expr,
     names: &mut BTreeMap<String, Operand>,
 ) {
-    let mut taken = reading.exits.taken.borrow_mut();
     let mut nodes = expr.syntax().preorder();
     while let Some(event) = nodes.next() {
-        let ra_ap_syntax::WalkEvent::Enter(node) = event else {
-            continue;
+        // A receiver and the arguments run before their call.
+        let node = match event {
+            WalkEvent::Enter(node) => {
+                if may_not_run(&node) {
+                    nodes.skip_subtree();
+                }
+                continue;
+            }
+            WalkEvent::Leave(node) => node,
         };
-        if may_not_run(&node) {
-            nodes.skip_subtree();
-            continue;
-        }
         let Some(call) = ast::MethodCallExpr::cast(node) else {
             continue;
         };
-        let Some((place, method)) = taking(&call) else {
-            continue;
+        let mut taken = || {
+            if call.generic_arg_list().is_some() {
+                return None;
+            }
+            let arguments = call.arg_list()?.args();
+            let given = arguments
+                .map(|argument| reading.eval(&argument, version, Scope::Owner(names), 0))
+                .collect::<Option<Vec<_>>>();
+            let place = call.receiver()?;
+            let method = call.name_ref()?.text().to_string();
+            let is_iterator = method.starts_with("next") && is_iterator(&place);
+            match (place_in(&place, names)?, method.as_str(), given?) {
+                (Operand::Keyed(entries), "insert" | "remove", given) => {
+                    entries.write(&method, given)
+                }
+                (Operand::Vector(values), "pop" | "pop_back", given) if given.is_empty() => {
+                    Some(Operand::Maybe(values.pop().map(Box::new)))
+                }
+                (Operand::Vector(values), "remove", given) => match given.as_slice() {
+                    [Operand::Int { value: at, .. }] => {
+                        let at = usize::try_from(*at).ok().filter(|at| *at < values.len())?;
+                        Some(values.remove(at))
+                    }
+                    _ => None,
+                },
+                (Operand::Vector(values), "pop_front", given) if given.is_empty() => {
+                    let first = (!values.is_empty()).then(|| values.remove(0));
+                    Some(Operand::Maybe(first.map(Box::new)))
+                }
+                (Operand::Vector(values), "next" | "next_back", given)
+                    if given.is_empty() && is_iterator =>
+                {
+                    let value = if method == "next_back" {
+                        values.pop()
+                    } else {
+                        (!values.is_empty()).then(|| values.remove(0))
+                    };
+                    Some(Operand::Maybe(value.map(Box::new)))
+                }
+                _ => None,
+            }
         };
-        taken.retain(|(node, _)| node != call.syntax());
-        if matches!(held_at(&place, names), Some(Operand::Vector(_)))
-            && (method == "pop" || is_iterator(&place))
-            && let Some(Operand::Vector(values)) = place_in(&place, names)
-        {
-            let value = match method.as_str() {
-                "next" if values.is_empty() => None,
-                "next" => Some(values.remove(0)),
-                _ => values.pop(),
-            };
-            let value = Operand::Maybe(value.map(Box::new));
-            taken.push((call.syntax().clone(), value));
+        if !matches!(
+            call.name_ref().as_ref().map(|name| name.text()),
+            Some("next" | "next_back" | "pop" | "pop_back" | "pop_front" | "insert" | "remove")
+        ) {
+            continue;
+        }
+        let value = taken();
+        let mut kept = reading.exits.taken.borrow_mut();
+        kept.retain(|(node, _)| node != call.syntax());
+        if let Some(value) = value {
+            kept.push((call.syntax().clone(), value));
         }
     }
-}
-
-/// The place and the method of `parts.next()`.
-fn taking(call: &ast::MethodCallExpr) -> Option<(ast::Expr, String)> {
-    let method = call.name_ref()?.text().to_string();
-    let bare = call.arg_list()?.args().next().is_none() && call.generic_arg_list().is_none();
-    (bare && matches!(method.as_str(), "next" | "next_back" | "pop"))
-        .then(|| Some((call.receiver()?, method)))?
 }
 
 /// Whether what is under `node` may be skipped or repeated.

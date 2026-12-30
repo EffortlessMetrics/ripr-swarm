@@ -42,6 +42,7 @@ mod body_owner;
 mod cases;
 mod closures;
 mod constants;
+mod containers;
 mod durations;
 mod early_exits;
 mod file_functions;
@@ -62,6 +63,7 @@ pub(in crate::analysis) use agreement::{
 use body_owner::{BodyOwner, Declared};
 pub(in crate::analysis) use cases::TestCases;
 use constants::Constants;
+use containers::Entries;
 use early_exits::Exits;
 use file_functions::{Calls, FileFunctions};
 use float::Float;
@@ -464,6 +466,8 @@ enum Operand {
     /// A struct literal or a tuple struct: the path that names it and each
     /// field it spells, a tuple struct's by position.
     Record(String, BTreeMap<String, Operand>),
+    /// A set or a map.
+    Keyed(Entries),
     /// A constant or a unit variant, by the path that names it.
     Path(String),
     /// The result of a helper that never reads its argument.
@@ -480,6 +484,7 @@ impl Operand {
             Self::Maybe(Some(held)) | Self::Outcome(Ok(held) | Err(held)) => held.is_read(),
             Self::List(held) | Self::Vector(held) => held.iter().all(Self::is_read),
             Self::Record(_, fields) => fields.values().all(Self::is_read),
+            Self::Keyed(entries) => entries.operands().all(Self::is_read),
             _ => true,
         }
     }
@@ -491,6 +496,7 @@ impl Operand {
             Self::Maybe(Some(held)) | Self::Outcome(Ok(held) | Err(held)) => held.is_rough(),
             Self::List(held) | Self::Vector(held) => held.iter().any(Self::is_rough),
             Self::Record(_, fields) => fields.values().any(Self::is_rough),
+            Self::Keyed(entries) => entries.operands().any(Self::is_rough),
             _ => false,
         }
     }
@@ -519,6 +525,7 @@ impl Operand {
             (Self::List(left), Self::List(right)) | (Self::Vector(left), Self::Vector(right)) => {
                 pairwise(left, right)
             }
+            (Self::Keyed(left), Self::Keyed(right)) => left.same(right),
             (Self::Record(left_name, left), Self::Record(right_name, right)) => {
                 left_name == right_name
                     && left.len() == right.len()
@@ -1056,10 +1063,12 @@ impl Reading<'_> {
                     };
                     return part_read::slice(eval(index.base())?, start, end);
                 }
-                let Operand::Int { value, .. } = eval(index.index())? else {
-                    return None;
-                };
-                element(eval(index.base())?, usize::try_from(value).ok()?)
+                let at = eval(index.index())?;
+                match (eval(index.base())?, at) {
+                    (Operand::Keyed(entries), key) => entries.at(&key),
+                    (of, Operand::Int { value, .. }) => element(of, usize::try_from(value).ok()?),
+                    _ => None,
+                }
             }
             ast::Expr::MethodCallExpr(call) => {
                 if let (Scope::Owner(_), Some(value)) = (scope, self.exits.taken(call)) {

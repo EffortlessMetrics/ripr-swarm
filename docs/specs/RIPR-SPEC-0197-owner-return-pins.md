@@ -7816,6 +7816,14 @@ it settle; where they do not, it is not read. `next()` on a local iterator and `
 take their value out before the rest of the statement is read. A call that may be
 skipped, in a closure, a branch or the right side of `&&`, is not read.
 
+### Sets, maps and queues (#22920)
+
+The run on both versions holds `HashSet`, `BTreeSet`, `HashMap` and `BTreeMap` by their
+keys, and a `VecDeque` as a list. `insert` and `remove` give what std gives, and a
+write through `entry(key).or_insert(value)` or `or_default()` is followed. `HashMap` and
+`HashSet` give several entries in no settled order, so a function that walks through
+them is not read, while counting and looking up are. Other collections are not read.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call
