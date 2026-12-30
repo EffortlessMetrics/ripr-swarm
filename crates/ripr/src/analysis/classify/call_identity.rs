@@ -5969,11 +5969,19 @@ fn ufcs_module_path_names_rival_impl(
     if module.is_empty() {
         return false;
     }
-    let names_rival = rival_paths.iter().any(|path| path.as_slice() == module)
-        || anchored_rest(index, owner, test, module)
-            .is_some_and(|rest| rival_paths.iter().any(|path| path.as_slice() == rest));
-    names_rival
-        && !sibling_forward::sibling_method_forwards_to_owner(index, owner, module, self_type)
+    let rest = anchored_rest(index, owner, test, module);
+    let matched_module = rival_paths.iter().any(|path| path.as_slice() == module);
+    let matched_rest = rest.as_ref().is_some_and(|rest| {
+        rival_paths.iter().any(|path| path.as_slice() == *rest)
+    });
+    if !matched_module && !matched_rest {
+        return false;
+    }
+    let forward_path: &[String] = match &rest {
+        Some(rest) if matched_rest && !rest.is_empty() => &rest[..],
+        _ => module,
+    };
+    !sibling_forward::sibling_method_forwards_to_owner(index, owner, forward_path, self_type)
 }
 
 fn ufcs_call_sites_name_a_rival_impl(
@@ -6048,6 +6056,64 @@ fn assertion_ufcs_path_calls_a_rival_impl(
         }
     }
     line_pins
+}
+
+/// Whether some UFCS call of `name` in `text` names the owner through its
+/// type-path qualifier (`demo::a::C::check`, `crate::r::C::check`, …).
+fn type_path_call_in_text_names_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    text: &str,
+    name: &str,
+    self_type: &str,
+) -> bool {
+    call_sites(text, name, true).into_iter().any(|(qualifier, is_method)| {
+        !is_method
+            && qualifier.as_ref().is_some_and(|segments| {
+                segments
+                    .split_last()
+                    .is_some_and(|(last, module)| {
+                        last == self_type
+                            && type_path_qualifier_names_owner(index, owner, test, module)
+                    })
+            })
+    })
+}
+
+/// Whether `assertion` executes an inherent UFCS call that names the owner
+/// type path (#22216; `demo::a::C::check` behind the crate name).
+pub(in crate::analysis) fn assertion_observes_owner_type_path_call(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    self_type: &str,
+) -> bool {
+    let body_lines: Vec<&str> = test.body.lines().collect();
+    let name = &owner.name;
+    let read_as = assertion
+        .line
+        .checked_sub(test.start_line + 1)
+        .and_then(|offset| body_lines.get(offset))
+        .copied()
+        .unwrap_or(assertion.text.as_ref());
+    if type_path_call_in_text_names_owner(index, owner, test, read_as, name, self_type) {
+        return true;
+    }
+    test.calls
+        .iter()
+        .filter(|call| call.line == assertion.line && call.name == *name)
+        .any(|call| {
+            type_path_call_in_text_names_owner(
+                index,
+                owner,
+                test,
+                call.text.as_ref(),
+                name,
+                self_type,
+            )
+        })
 }
 
 /// Whether `assertion` checks a rival inherent method spelling, not the owner

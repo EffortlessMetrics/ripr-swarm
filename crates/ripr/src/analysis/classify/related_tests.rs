@@ -8573,6 +8573,9 @@ pub(in crate::analysis) fn test_assertion_observes_inherent_owner(
             false,
             Some(assertion),
         ) || assertion_reads_owner_method_result_binding(index, owner, test, assertion, &impl_type)
+            || super::call_identity::assertion_observes_owner_type_path_call(
+                index, owner, test, assertion, &impl_type,
+            )
     })
 }
 
