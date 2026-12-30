@@ -1,6 +1,7 @@
 //! Change classifier for the TypeScript preview adapter.
 
 pub(super) mod added_guard;
+mod added_operand;
 mod blanked_bodies;
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
@@ -14290,16 +14291,30 @@ fn classify_resolved_owner_once(
         && !context.cross_module_fan_in_limited
         && pin_facts.is_empty()
         && lookup_change.is_none();
+    // #22621: a tested input on which only the new version returns the value.
+    let added_operand_seen = strong_oracle_present
+        && context.single_line_replacement
+        && old_line_text.is_some_and(|old| {
+            added_operand::ts_added_operand_is_seen(
+                (old, line_text),
+                owner,
+                related_candidates,
+                alias_map,
+                workspace_root,
+                &returns_expected,
+            )
+        });
     let already_expected = |change: &ReturnedLiteralPin| {
-        ts_returned_literal_already_expected(
-            change,
-            owner,
-            related_candidates,
-            sources.filter(|_| context.collection_member_scan.workspace_read_complete),
-            &context.changed_paths,
-            alias_map,
-            workspace_root,
-        )
+        !added_operand_seen
+            && ts_returned_literal_already_expected(
+                change,
+                owner,
+                related_candidates,
+                sources.filter(|_| context.collection_member_scan.workspace_read_complete),
+                &context.changed_paths,
+                alias_map,
+                workspace_root,
+            )
     };
     let returned_literal_expected = return_pin_applies
         .then(|| returned_literal_pin(owner, line, line_text, old_line_text))
@@ -14452,18 +14467,19 @@ fn classify_resolved_owner_once(
     let new_default_seen = related_candidates.iter().any(|candidate| {
         candidate.relation.uses_oracle() && mock_facts.sees_new_default_in(candidate.test)
     });
-    let unwitnessed_input_class = if strong_oracle_present && !new_default_seen {
-        ts_unwitnessed_input_class_change(
-            old_line_text,
-            line_text,
-            owner,
-            related_candidates,
-            alias_map,
-            workspace_root,
-        )
-    } else {
-        None
-    };
+    let unwitnessed_input_class =
+        if strong_oracle_present && !new_default_seen && !added_operand_seen {
+            ts_unwitnessed_input_class_change(
+                old_line_text,
+                line_text,
+                owner,
+                related_candidates,
+                alias_map,
+                workspace_root,
+            )
+        } else {
+            None
+        };
     // #17555: a changed write to a parameter's field that the owner's return
     // never carries (`cart.dirty = true;` before `return cart.items.length`)
     // is not observed by assertions that only read the owner's result.
