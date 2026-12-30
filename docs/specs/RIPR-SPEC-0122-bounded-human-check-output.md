@@ -99,25 +99,55 @@ Start here:
   One selected finding or safe next action
 Hidden:                                    (only when N > 0)
   N lower-priority finding(s) omitted from default human output [(language identity)].
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
 ```
 
 When the run analyzed `--base HEAD~1` (including the bare check's last-commit
 fallback, #13644), each `rerun with` hint reads
 `--base HEAD~1 --format <format>`, so the rerun reads the same commit (#20454).
 
-The Summary names how many findings were found and how many the reader's
-suppression policy removed (`N found, M suppressed by your settings`),
-disclosing the suppressed remainder; the word is never "shown" and never
-"hidden", because the bounded digest renders exactly one finding and the
-`Hidden:` block below names the rest (#10691). When several checks share one
-edited line (a predicate and a return value on the same line), the Summary
-names the line count the `Counts:` line prints (`2 changed behaviors checked
-on 1 candidate line`) so the number matches the edit (#15313). When every
-finding reads as noticed and `State:` says `no test gap found`, the Summary
-says `No test gap: N listed` instead of `N found`, so the two lines never
-disagree (#15313). `human-full` keeps the
+The Summary prints a number only when it says something the rest of the
+header does not (#20589):
+
+- A class bucket is named only when it is non-zero. The named buckets count
+  the behaviors that are neither suppressed nor withheld by an owner opt-out,
+  so an unnamed bucket is zero.
+- The found count and the count the reader's suppression policy removed
+  (`N found, M suppressed by your settings`) print when something is
+  suppressed or when the found count differs from the behavior count. When
+  every checked behavior is one listed finding and nothing is suppressed, the
+  clause is left out.
+
+The word is never "shown" and never "hidden", because the bounded digest
+renders exactly one finding and the `Hidden:` block below names the rest
+(#10691). When several checks share one edited line (a predicate and a return
+value on the same line), the Summary names the candidate line count (`2
+changed behaviors checked on 1 candidate line`) so the number matches the edit
+(#15313). When every finding reads as noticed and `State:` says `no test gap
+found`, the Summary ends with `No test gap` (followed by `: N listed, M
+suppressed by your settings` when those counts print) instead of `N found`, so
+the two lines never disagree (#15313).
+
+When the selected line leaves a round or square bracket open and the next
+changed lines have findings of their own, `Changed behavior` prints the whole
+statement on one line with its range (`Changed behavior (lines 87-91): if (
+isinstance(src, Set) and chain ):`). The text holds only lines ripr analyzed;
+a statement whose next line has no finding ends with `…`. Only Python,
+TypeScript and JavaScript lines are joined, and only when the brackets of every
+line can be counted: a comment, a regular expression, a template, a prefixed
+or triple-quoted string, an unclosed quote, or a line with `{` or `;` that
+leaves a bracket open keeps the first line as it is (#21212).
+
+When ripr could not confirm that the related test's assertion observes the
+change (`observation_unconfirmed`), the next line says how to settle it: `To
+settle it: run that test, undo only this change and run it again; if only the
+second run fails its assertion, the test already covers the change`. No other
+miss prints it (#21212).
+
+The `Counts:` line gives the size of the diff ripr read: `Counts: 1 changed
+file, 2 changed lines`. It adds `, N candidate lines` when no behavior was
+checked or when there are more candidate lines than behaviors. The behavior
+and finding counts stand in the Summary. `human-full` keeps the
 `N of M finding(s) unsuppressed` form with the stable class tokens, each
 glossed once on a `Terms:` line beneath the Summary.
 
@@ -127,11 +157,10 @@ needs the internal vocabulary: `State: a test gap to inspect or repair`,
 `Analysis outcome: findings below (analysis complete)`, the digest line
 `Static exposure: weak (severity: warning, confidence 0.92)`, the `Hidden:`
 bullets' plain class words, and a summary that names classes in plain words
-(`Summary: 4 changed behaviors checked: 0 appear noticed by tests, 2 partly noticed, 1
-reached but not noticed, 1 no test path. 4 found, 0 suppressed by your
-settings`; with zero changed behaviors, `Summary: 0 changed behaviors checked`, never
+(`Summary: 4 changed behaviors checked: 2 partly noticed, 1 reached but not
+noticed, 1 no test path`; with zero changed behaviors, `Summary: 0 changed behaviors checked`, never
 "nothing to check", because a skipped language makes the run incomplete). The three unknown classes share the one plain word `unclear` and sum
-into a single bucket named only when non-zero. "Partly noticed" and "reached
+into a single bucket. "Partly noticed" and "reached
 but not noticed" both say a test gets to the change, so when a finding in
 either bucket has a reach stage that is not `yes` (or callee-only reach), the
 bucket says how many and what that means for the bucket's word: `2 partly
@@ -159,7 +188,8 @@ pointer names languages that are off, one line names each of them
 off language a single `[languages] enabled = [...]` block after all notes
 enables every one of them (#15288). A limitation from an enabled adapter
 whose run was unavailable or invalid keeps its own pointer line. The static-limited `State:` line reads `ripr cannot tell from reading
-the code whether tests would notice this`, and the internal noun "observable
+the code whether tests would notice this` (for a missing path without a named
+limit see #21212 below), and the internal noun "observable
 sink" never appears (`something a test can check (a return value or side
 effect)`). The canonical gap id is labelled `Gap ID (for scripts)`; because the id
 embeds a slug of the changed expression, the human and GitHub renderings cap
@@ -216,19 +246,42 @@ remainder that does not exist:
   equals the number of findings the listed bullets represent (#8389) — and an omitted set that is entirely
   base-side or entirely unresolved currentness says so (`All N omitted
   finding(s) are base-side evidence, not candidate edit targets.`). Pure
-  lower-priority omitted sets keep the single count clause.
+  lower-priority omitted sets keep the single count clause. In a mixed set,
+  each row that is not a lower-priority candidate names its category after its
+  class (`(weak, base-side)`); a candidate row carries no label (#20589).
+- A removed-code-only run whose `Removed code` block names every removed line
+  prints the count line here without rows and without `Hidden classes:`,
+  because the rows would list the same lines again (#20589). When that block
+  names only the first three lines, the rows and the class glosses print.
+- When any omitted finding is on current code, the block is compact (#21212).
+  The other possible gaps (`weak`, `unrevealed` or `no path` on current code)
+  print one row per file and class, with every line and no kind or reason:
+  `./src/set.rs:972, 999, 1001 (weak)`. Past 12 separate runs of lines, a row
+  gives their span and count instead. At most five rows print, best first in
+  the shared check-JSON priority order. Below the rows, one line says that
+  the `explain` command above, with `FILE:LINE` in place of the finding id,
+  gives the reason; it repeats no flag, so the analyzed range cannot be lost. The `Not listed:` line then counts
+  everything else by kind: possible gaps past the fifth row, changes ripr
+  could not judge, changes the tests appear to notice, old code, and changes
+  ripr could not tie to current code. Every finding in the count line
+  is on a row or in this line; findings that share a line and class print that
+  line once. A finding whose row carries a `Test id` keeps that
+  row, and an omitted set with nothing on current code keeps the rows described
+  below. `human-full`, JSON and SARIF keep every finding.
+- The remainder line (`… and N more omitted finding(s): …`) stands directly
+  under the rows it continues, above the shared stub command and `Hidden
+  classes:`.
 - Byte-identical hidden rows (same location, class, kind, reason and any
   stub sub-block) collapse into one bullet ending ` (xN)`, where `N` is the
   number of findings it stands for (#8389), and same-owner rows group as
   described below (#14299). The count line and the `… and N more`
   continuation keep counting findings, not bullets, so no finding disappears
   from the totals; the twenty-row listing cap counts rows.
-- `N == 0` — the heading is `More:` and the count line is not rendered. The
-  two format pointers still render, unchanged, because they remain useful
-  when nothing was omitted.
+- `N == 0` — there is no heading and no count line. The `More:` line still
+  renders, because the two other views remain useful when nothing was omitted.
 
-The two format-pointer lines are identical in both states, so a consumer
-scraping them does not need to know which heading was used.
+The `More:` line has the same words in both states: under `Hidden:` it is
+indented as part of the block, and otherwise it stands alone.
 
 The block ends with one blank line. A trailing `Note:` after it (an empty
 range caveat, a working-tree or preview-language disclosure) opens directly
@@ -267,7 +320,7 @@ test references and gap folding keep their existing keys.
 
 When the hidden identity list exceeds its 20-row window, its remainder
 line tells readers to set `RIPR_CHECK_FINDINGS_BYTES=0` for all JSON IDs.
-The Machine data line supplies the `--format json` flag once.
+The `More:` line supplies the `--format json` flag once.
 Default check JSON has its own findings-array byte budget; the explicit
 opt-out recovers the full finding set without changing either display cap.
 When that JSON budget engages, it keeps the highest-priority findings
@@ -298,7 +351,7 @@ name lines between members that no member is on (#14682). The fallback shape is
 pinned end to end by `fixtures/hidden_row_span_fallback`. For example:
 
 ```text
-- src/lib.rs:1078-1241 (5 distinct lines) (weak, lower-priority candidate); 7 changed behaviors in `parse_headers_iter_uninit`; kinds: field_construction, call_deletion; reason: …
+- src/lib.rs:1078-1241 (5 distinct lines) (weak); 7 changed behaviors in `parse_headers_iter_uninit`; kinds: field_construction, call_deletion; reason: …
 ```
 
 Members that share line and kind keep the single
@@ -423,7 +476,15 @@ not a confirmed one: the digest, the full render and the `ripr explain`
 render show a configured `warning` for it as `note` (a configured `off`,
 `info` or `note` is kept), and when it is the selected top gap the
 digest's `State:` line reads `a possible test gap (test reach not confirmed)`. The `top_gap` state id and the next action are
-unchanged. The first-run Evidence legend, explicit `--legend` and the
+unchanged. When the selected finding is a Rust `no_static_path` line without a
+named limit, the line reads `a possible test gap (no test path found)` instead
+of "ripr cannot tell" (#21212). Three cases keep other words: a function nothing
+in the workspace calls (`a test gap to inspect or repair`), a workspace without
+Rust tests, and a run that could not read some Rust tests (a changed Rust file it
+failed on, or an unchanged test file it indexed lexically), which keeps "ripr
+cannot tell". The class is unchanged. The state id stays `static_limited` when
+such a line is the only candidate, and `top_gap` when it leads ahead of a gap
+that would otherwise be selected. The first-run Evidence legend, explicit `--legend` and the
 `--format human-full` `Terms:` line describe both reached buckets as linked
 to a test, and say both can rest on a test link ripr could not confirm, with
 the reach stage saying which. Class, counts, JSON, SARIF, GitHub annotations,
@@ -450,7 +511,8 @@ ranks them behind every other `weakly_exposed` or `reachable_unrevealed` gap of
 the same file role and preview tier (those keys still lead, and a marked
 finding's own repair route does not lift it) and ahead of `no_static_path`, the
 unknown classes and `exposed`, and the check-JSON budget and the `Hidden:`
-window use the same order. They stay ahead of `no_static_path` and the unknowns
+window use the same order. (A Rust `no_static_path` finding without a named limit
+leads both, #21212.) They stay ahead of `no_static_path` and the unknowns
 because a TypeScript `no_static_path` reading often named a gap the tests did
 cover on the Stryker corpus, and an unknown names an analyzer limitation with no
 repair route. Class, counts, the JSON `severity` field and gate decisions are
@@ -464,7 +526,8 @@ window, the next detail takes its place, and the `N more detail line(s)` count
 covers only the details not shown. Classification, `--format human-full`
 and the machine formats are unchanged.
 
-Start here ranks a finding with a repair route ahead of one without. For a
+After the rule in "Which gap leads" (#21212), Start here ranks a finding with a
+repair route ahead of one without. For a
 stable finding the route is a recommended next step or suggested verify
 command, and only when the finding is not static-limited: a static-limited
 finding (`no_static_path`, the unknown classes, or a named static limit)
@@ -571,7 +634,10 @@ selector is deterministic:
    so the unknown keeps its lead and its limitation headline. A lone
    production unknown, or one whose decisive sibling covers a
    different owner, is likewise not shadowed.
-3. Non-preview findings outrank preview-language findings.
+3. Non-preview findings outrank preview-language findings. Among non-preview
+   findings, a candidate-current `no_static_path` finding without a named
+   static limit leads (#21212, "Which gap leads" below), with or without a
+   repair route.
 4. Non-exposed findings with repair routes outrank findings without repair
    routes. A static-limited finding counts as having no repair route, matching
    the route the screen prints, and all static-limited findings share one tier
@@ -608,13 +674,52 @@ probe is unknown the selected unknown still yields the `static_limited`
 state. Classification is unchanged; only the selection order moves
 (#9346).
 
+#### Which gap leads
+
+A Rust `no_static_path` finding that is candidate-current and carries no
+`static_limit_kind` is an unexplained missing path: ripr sees no test reach the
+line and names no reason it might have missed one
+(#21212, `output::gap_order::is_unexplained_no_path`). It leads the other findings
+of its file role in `Start here`, the editor's shared lead and the canonical next
+action. It also leads the findings kept under the JSON byte budget and the rows
+kept when the hidden list is cut, which have no file role.
+
+The rule does not take a repair start away. When the selected line has no start
+and the gap it leads ahead of has one, `Start here` prints that start under "ripr
+can start a repair for another gap in this change (<file>:<line>)", beside the
+selected line's own refusal if it has one, the JSON keeps it on that finding's route while the
+byte budget keeps the finding, and `ripr repair` without an id takes it. When the selected line has a start of its
+own (a function nothing calls), that start is the one offered and taken. `ripr pilot`, the agent brief and
+the pull request comments keep their own order (RIPR-SPEC-0237): they rank the
+gaps a repair can start from, so they can name a different line. `--format agent` still
+lists such a line under `limits=`, not as a gap, unless nothing calls the
+function, so its `next=` can name another line too.
+
+The rule is measured. Changed lines of published releases were edited one at a
+time and each package's own tests were run; a line is a real gap when the tests
+still pass with it broken. In the first round (129 Rust releases) 38 of 45
+unexplained lines were real gaps, against 21 of 70 `no_static_path` lines with a
+named limit, 98 of 278 weak lines and 34 of 83 unrevealed ones. The rule was then
+checked on crates not used to find it. It changed the first finding in 107 of 800
+releases, and 69 of those, from 58 crates, could be scored: the new first line
+was a real gap and the old one was not 24 times, the reverse 6 times. The
+line the rule puts first was a real gap in 55 of 69 cases.
+
+Two wider orders were measured and not adopted. Putting every `no_static_path`
+finding first gained 2 of 78 changes on the held-out half and turned 35 of 83
+Rust first screens from "a test gap" into "ripr cannot tell". Putting weak before unrevealed gained nothing. Python and
+JavaScript showed no reliable gain, so preview languages keep their order.
+
 The selected finding's `Next step` is never truncated, because the guidance
 ends with its remedy (#4323). Text within the digest line budget stays on one
 line; longer guidance wraps onto four-space continuation lines.
 
 After the drill-in commands, a selected Rust finding that is not `exposed` and
 whose probe family is `predicate`, `return_value`, `error_path`, or
-`match_arm` gets one more block, `Write a test for it:`, naming
+`match_arm` gets one more block, `Write a test for it:` (or `If no existing
+test covers it, start one:` when the state is `static_limited`, when an
+unexplained missing path in a function the workspace calls leads, or when no test's reach is confirmed, because the text above then says to look at the existing
+tests first, #21212; not when ripr found no tests at all), naming
 `ripr agent stub --root <root> --at <file>:<line> --kind <family>` (#5355,
 #5471), where `<family>` is the finding's probe family. That command
 resolves the finding location to the gap in the same function and prints a
@@ -637,11 +742,54 @@ order and under the label `ripr agent stub` prints for the same stub. The
 line restates that stub: it comes from the stub `check` built to validate the
 route, it is spelled single-line and terminal-safe, and it does not change
 the finding's class, readiness, routes or JSON. A stub that derived no input
-adds no line. Only the `--at` form for the finding's own function carries the
-line: a changed constant routed to a consuming function and the `--seam-id`
-form print the command alone, because `check` does not hold the exact stub
-those commands produce. The line is not shortened, so it stays equal to the
-stub command's own line.
+adds no line. The line accompanies `--at` for the finding's own function
+and the single changed comparison below (#22054). A changed constant
+routed to a consuming function and other `--seam-id` commands still print
+without inputs. The line stays equal to the stub command's own line.
+
+When several comparisons share a line, `check` offers one test if exactly
+one validated choice has a known old side and that choice needs `--was`.
+The command keeps `--seam-id` because `--at` still cannot choose between
+comparisons. Each finding uses its own evidence for the test heading above.
+A hidden row retains its finding ID and asks the reader to check existing
+tests first when coverage is uncertain, unless ripr found no tests.
+Otherwise the list stays in order, including when a whole new guard gives
+several comparisons an old side but only one needs `--was`. The repair
+decision and JSON `stub_command` remain unchanged.
+
+A named input gives the old and the new condition different answers (#21814).
+`check` rebuilds the old function from the diff and reads the condition the
+finding's comparison replaced only when that condition is all that changed in
+the function, token for token:
+
+- the old expression in the same place;
+- `true`/`false` for an operand added to an `&&`/`||` chain;
+- `false` for an added `if`, `else if` or guarded match arm whose branch is
+  new, and `true` when the added condition guards code that ran before. Two
+  guards added together leave it unknown, because the other one still answers;
+- for a changed constant, the consumer's comparison with the old literal,
+  when the consuming function did not change.
+
+Every other constant the function reads must be unchanged as well, through the
+constants and `const fn`s it is made of, its imports and the diff's other files.
+When one of them is declared outside the function's file, the diff must also
+delete no Rust file. These changes are not noticed: a `const fn` that came from
+a deleted file, a constant that an unchanged file re-exports, a re-export in
+another file that now names another `const fn` or module, a new import there
+that shadows a glob, a glob inside braces, and an enum discriminant.
+Otherwise the old condition is unknown: a rewrite such as swapped branches or
+a clamp turned into a guard can give the same result at the value the
+conditions alone would suggest.
+
+When the new boundary does not separate the two, the stub takes a value that
+does, and the printed command names the old condition with
+`--was CONDITION`, on the `--at` and `--seam-id` forms, in every listed
+choice and in the JSON `stub_command`. When the boundary does separate them,
+the command stays as it was. A wholly new function keeps its boundary value; a renamed or
+moved one is not new, and none is taken for new when the diff deletes a Rust
+file or takes a function that is not a test out of one.
+When the diff does not settle the old condition, the line is omitted, because
+the boundary value may pass on both versions.
 
 The check pipeline runs that same `--at` resolver for the selected finding
 before rendering (#5471), with the configuration `ripr agent stub` loads for
@@ -1067,10 +1215,10 @@ literal the owner does not return are refused by name.
 
 | State | Meaning |
 | --- | --- |
-| `top_gap` | A non-preview, non-exposed finding was selected as the first safe repair or inspection candidate. The human action line points at the instruction the digest prints (#14173): `Safe next action: follow the Next step below; this is static advisory evidence only` when the digest carries a `Next step` line, and `Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only` when it carries none. |
+| `top_gap` | A non-preview, non-exposed finding was selected as the first safe repair or inspection candidate. The human action line is the instruction itself (#14173, #20589): when the selected finding's digest carries a `Next step` line, that line (label, text and any wrapped continuation lines, unchanged) is printed directly under `State:` and is not printed again in the digest below; when the digest carries none, the line is `Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only`, or `look at the reason below and the existing tests before adding a test` when the finding is a missing path that leads ahead of a gap (#21212). The static boundary for the first form is the report's opening line and the digest's `Static exposure:` field. |
 | `no_actionable_gap` | Only `exposed` visible findings were selected; the output is not runtime proof or test adequacy. The human lines split this state in two (#14080). When the shared check verification verdict is complete (the decision behind the agent format's `verify=complete`), no finding is suppressed or withheld, and every finding is `exposed`, they read `State: no test gap found` and `Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run`. Otherwise the state reads `no gap selected for repair` (a run whose only findings are removed lines reads `every finding left is on removed code, so ripr suggests no new test`; see Removed-code-only runs, whose action line asks the user to check the removal instead); when some finding left is not a removed line, the action line says none is needed for this change, counts the other findings that did not read as noticed, and ends with the same static-reading sentence. |
 | `preview_limited` | The selected finding is from a preview-language adapter; evidence is advisory until the preview contract explicitly promotes it. |
-| `static_limited` | The selected finding is no-path, unknown, or carries a producer-owned typed static limitation. A typed limitation remains authoritative even when the retained classification is `reachable_unrevealed` or `weakly_exposed`; inspect the named limitation before treating it as repair-ready. When a selected `no_static_path` finding has no typed limitation, review the unresolved static path and existing tests instead. The finding classification does not change. |
+| `static_limited` | The selected finding is no-path (unless it leads ahead of a gap, #21212, "Which gap leads"), unknown, or carries a producer-owned typed static limitation. A typed limitation remains authoritative even when the retained classification is `reachable_unrevealed` or `weakly_exposed`; inspect the named limitation before treating it as repair-ready. When a selected `no_static_path` finding has no typed limitation, review the unresolved static path and existing tests instead. The finding classification does not change. The human action line follows the `top_gap` rule: the digest's own `Next step` line is printed directly under `State:` (#20589); without one, the line is `Safe next action: look at the reason below before adding a test` (or `… at the reason below and the existing tests …` for a `no_static_path` finding with no typed limitation). |
 | `missing_scope` | The run produced no findings because no analysis scope was provided. This empty output is not an all-clear. |
 
 The `preview_limited` safe next action distinguishes repair-packet
@@ -1145,6 +1293,17 @@ completeness, with the shared repair-packet validator as the only authority:
   `ripr agent repair` and `ripr first-pr` will not route it, and names the
   manual step before rerunning `ripr check`. It never asks the operator to
   complete fields they cannot supply.
+- When the action line already says that `ripr first-pr` will not route the
+  finding and gives the reason, the `Next:` block prints `no repair start
+  offered: see the Safe next action above for why and what to do` instead of
+  the same reason again (#20589). A refusal with any reason the action line
+  does not give keeps its full text.
+- A preview `Next step` ends with its instruction. The producer's closing "no
+  actionable repair packet is emitted", alone or "until verify, receipt, and
+  edit-boundary fields are available", is not printed here, because the screen
+  already says that no repair starts (#20589). A closing clause that names
+  another cause, or a sentence of its own, stays, and `human-full`, JSON and
+  SARIF print the whole text.
 
 ### Exhaustive human output
 
@@ -1213,7 +1372,10 @@ whose changed line holds several same-kind seams, none more specific than the
 others (one per comparison in `a < b && c == d`), says the changed line holds
 N spots, names up to three of them (`and N more` beyond that), says ripr will not
 pick one, and sends the reader to the Next step above, instead of claiming no
-spot could be tied to the line (#15157); several binding seams say `ripr repair` needs the ID of
+spot could be tied to the line (#15157). When the test advice above names
+one changed comparison, the refusal explains that multiple spots still
+share the line and points to that test (#22054). Several binding seams
+say `ripr repair` needs the ID of
 the chosen seam without promising a listing; a repair route that is not ready
 says ripr cannot build a repair packet for the finding yet, lists the
 producer-owned missing evidence in plain words (an `incomplete evidence stage: <stage>` code reads as the test evidence that stage still needs, #11025; or says the static evidence is not complete
@@ -1701,9 +1863,8 @@ when no missing discriminator is named, and it suppresses the all-limited
 scores the same shape as a gap. Since #14919 the human check triage and the
 JSON canonical next action read the same predicate: `triage::is_static_limited`
 is false for such a finding, so `Start here` selects it with
-`State: a test gap to inspect or repair`, it ranks by class among the gaps
-(behind every gap whose repair route prints, since the repair gate still
-offers it no start), and the
+`State: a test gap to inspect or repair`, it leads the other gaps as an
+unexplained missing path (#21212), and the
 JSON `canonical_next_action` stops on `top_gap` instead of `static_limited`.
 Every other `no_static_path`, unknown or static-limited finding stays
 a fail-closed limit: an owner some code calls on a path ripr cannot trace may
@@ -1894,7 +2055,7 @@ owner and nothing else; it adds no verdict.
 - `crates/ripr/src/output/human/tests.rs::unconfirmed_reach_finding_renders_at_note_severity` — unsupported reach renders `note` on the digest, full and explain renders; reach `yes` keeps `warning`; configured `off` passes through (#15336).
 - `crates/ripr/src/output/human/tests.rs::unconfirmed_reach_state_and_glossaries_do_not_claim_reach` — possible-gap `State:` words through first-run and repeat legend renders; legend and `human-full` `Terms:` never say these buckets prove reach; machine classes and counts are identical to the confirmed control (#15336).
 - `crates/ripr/src/output/human/tests.rs::untied_strong_oracle_finding_renders_at_note_severity` — a marked weak finding renders `note`; the marker on another class is ignored; configured `off` passes through (#19531).
-- `crates/ripr/src/output/human/triage.rs::start_here_ranks_untied_strong_oracle_behind_other_weak_gaps` — an unmarked weak gap leads a marked one; the marked one still leads `no_static_path`, a static unknown and `exposed`; without the marker path order returns (#19531).
+- `crates/ripr/src/output/human/triage.rs::start_here_ranks_untied_strong_oracle_behind_other_weak_gaps` — an unmarked weak gap leads a marked one; the marked one still leads a limited `no_static_path`, a static unknown and `exposed`; without the marker path order returns (#19531).
 - `crates/ripr/src/output/json/findings_priority.rs::untied_strong_oracle_ranks_behind_other_weak_findings` — budget and `Hidden:` order (#19531).
 - `crates/ripr/src/analysis/language/typescript/tests.rs::untied_strong_oracle_marker_only_on_the_two_untied_readings` — the producer marks the unrecognised-shape and unwitnessed-boundary readings only; a named boundary input, same-value literal inputs and `exposed` stay unmarked (#19531).
 - `fixtures/typescript_vitest_ternary_boundary_off_input` and `fixtures/javascript_boundary_flip_returns_compared_operand` — negative controls: same-value literal inputs and a named comparable boundary keep `warning` and carry no marker; `fixtures/typescript_boundary_operand_arithmetic` and `fixtures/ts_field_update_getter_backed` — positive: `note` with the marker (#19531).
@@ -2001,11 +2162,19 @@ owner and nothing else; it adds no verdict.
 - `crates/ripr/src/output/human/tests.rs::hidden_block_remainder_names_each_unlisted_class_by_position`
 - `crates/ripr/src/output/human/tests.rs::hidden_block_groups_same_owner_class_and_reason_into_one_row`
 - `crates/ripr/src/output/human/tests.rs::hidden_block_window_counts_grouped_rows_and_remainder_findings`
-- `crates/ripr/src/output/human/tests.rs::hidden_block_keeps_stub_route_findings_one_row_each`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_names_gaps_in_one_file_on_one_row`
 - `crates/ripr/src/output/human/tests.rs::hidden_block_keeps_owner_less_rows_apart_and_orders_mixed_rows`
 - `crates/ripr/src/output/human/tests.rs::hidden_block_window_ranks_a_group_by_its_best_member`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::possible_gaps_share_a_row_per_file_and_class_and_the_rest_is_counted`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::gaps_past_the_fifth_row_are_counted`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::old_code_alone_and_a_row_with_a_command_id_keep_their_rows`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::a_row_with_many_separate_lines_gives_the_span_and_the_count`
 - `crates/ripr/src/output/human/triage/tests.rs::check_adapter_alternates_follow_the_shared_priority_not_report_order`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_does_not_rank_an_unprintable_route_as_a_repair_route`
+- `crates/ripr/src/output/human/triage/tests.rs::start_here_leads_with_an_unexplained_no_path_line` (#21212)
+- `crates/ripr/src/output/human/triage/tests.rs::an_unexplained_no_path_lead_keeps_the_run_state_and_yields_to_unread_tests` (#21212)
+- `crates/ripr/tests/check_repair_agree.rs::a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it` (#21212)
+- `crates/ripr/src/output/json/findings_priority/tests.rs::preview_and_base_side_no_path_findings_do_not_lead` (#21212)
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_orders_static_limited_findings_by_evidence_not_class`
 - `crates/ripr/src/output/human/tests.rs::hidden_identity_completeness_requires_unbounded_json`
 - `crates/ripr/src/output/human/tests.rs::hidden_identity_window_discloses_only_a_real_tail`
@@ -2078,11 +2247,11 @@ owner and nothing else; it adds no verdict.
 7. `--format human-full` renders every visible finding body.
 8. `--format repo-exposure-json --base origin/main` emits the repo-scope
    warning.
-9. A run whose findings all fit in the bounded view renders `More:` with the
-   two format pointers and no `Hidden:` heading and no
+9. A run whose findings all fit in the bounded view renders the `More:` line
+   that names the two other formats, and no `Hidden:` heading and no
    `0 lower-priority finding(s) omitted` line.
 10. A run that omitted at least one finding renders `Hidden:` with the non-zero
-    count line above the same two format pointers. When the omitted set includes
+    count line above the same `More:` line. When the omitted set includes
     preview-language or non-Rust identity, that line names the per-language
     counts; a Rust-only remainder stays the count line alone.
 11. `ripr explain <exposed finding> --format agent` prints `done=`; the same

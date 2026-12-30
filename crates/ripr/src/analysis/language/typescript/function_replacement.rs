@@ -114,6 +114,9 @@ pub(crate) fn replaced_function_member_names(
     let mut names = std::collections::BTreeSet::new();
     record_object_assign_writes(source, &mut names);
     record_module_table_and_loader_writes(source, string_consts, &mut names);
+    if super::tests_extract::ubq_replaces_an_unnamed_member(source) {
+        names.insert(FUNCTION_REPLACEMENT_ANY.to_string());
+    }
     let file_reimplements_mocks = source.contains("mockImplementation");
     for word in [
         "stub",
@@ -249,6 +252,19 @@ pub(crate) fn owner_replacement_in_file(
     owner: &TypeScriptOwner,
     graph: &super::ReExportIndex,
 ) -> Option<OwnerReplacement> {
+    owner_replacement_beside(test, owner, &|local| {
+        graph.is_other_default_spy(test, owner, local)
+    })
+}
+
+/// [`owner_replacement_in_file`], where `other_default` names the locals whose
+/// `default` is the export of another module. The note about a replaced owner
+/// (#21730) resolves the import there; credit does not.
+pub(crate) fn owner_replacement_beside(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    other_default: &dyn Fn(&str) -> bool,
+) -> Option<OwnerReplacement> {
     let names_owner =
         |member: &str| member == owner.name || (owner.exported_as_default && member == "default");
     let entries = &test.function_replacements_in_file;
@@ -260,7 +276,7 @@ pub(crate) fn owner_replacement_in_file(
             None => names_owner(entry),
             Some((local, member)) => {
                 (member == "*" || names_owner(member))
-                    && !(member == "default" && graph.is_other_default_spy(test, owner, local))
+                    && !(member == "default" && other_default(local))
                     && (test
                         .imports_in_file
                         .iter()

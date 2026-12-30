@@ -457,7 +457,16 @@ fn typed_choice_decision(
     CommandError::Decision(code.message_with_stderr_line(&message))
 }
 
-fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandError> {
+fn run_facade_repair(options: RepairFacadeOptions) -> Result<(), CommandError> {
+    // The tracked answer cannot change while this one command runs (#21874).
+    // Selection and the start phase share it instead of asking Git again for
+    // every per-seam cache they open.
+    crate::analysis::seam_cache::with_one_answer_per_cache_base(|| {
+        run_facade_repair_uncached(options)
+    })
+}
+
+fn run_facade_repair_uncached(mut options: RepairFacadeOptions) -> Result<(), CommandError> {
     // #8767: same implicit root `ripr check` uses; `--root .` opts out.
     // #12417: where no project anchors the directory the gate refuses instead
     // of retaining it, so the selector never reads an unrelated tree.
