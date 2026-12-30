@@ -7283,7 +7283,17 @@ index (`[..1]`), `bytes`, `as_bytes`, `lines`, `split`, `find` and `rfind`. An
 index or a range past the end has no value, because it may panic on one version
 only. `get(&key)` looks up a key and is not read as a position.
 
-The tests are `crates/ripr/tests/part_read_21523.rs`.
+#### Branches that give one value at the boundary (#22524)
+
+`if n >= 5 { Some(n) } else { Some(5) }` returns `Some(5)` for 5 on either
+side of the changed comparison, so `assert_eq!(part(5), Some(5))` cannot notice
+the change and the finding reads `weakly_exposed`. The same holds for an array,
+whose `len` never depends on the branch, and for a local that the assertion
+reads twice (`let r = part(5); assert_eq!(r * r, 9)` with -3 and 3). When one
+read of the local hides the change and another shows it, as in
+`r.abs() + r`, the credit stays.
+
+The tests for both parts are `crates/ripr/tests/part_read_21523.rs`.
 
 ### An asserted operand that reads the owner's value through other code (#17872)
 
