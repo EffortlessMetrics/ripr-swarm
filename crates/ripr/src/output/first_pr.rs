@@ -626,7 +626,8 @@ fn check_first_pr(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
     // A valid packet can still record a fail-closed state (wrong root, missing,
     // stale or malformed artifacts). `--check` is the gate, so it must not
     // pass such a packet (#7373); write mode still exits 0 because it wrote
-    // the packet it was asked to compose.
+    // the packet it was asked to compose. A finished manual-review packet is
+    // not missing evidence (#21854).
     if packet.get("status").and_then(Value::as_str) == Some("blocked") {
         let state = packet["selected"]["output_state"]
             .as_str()

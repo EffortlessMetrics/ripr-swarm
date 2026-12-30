@@ -5076,6 +5076,13 @@ fn analyze_related_assertions(
             let name = symbol.0.rsplit("::").next()?;
             (!name.is_empty()).then_some(name)
         }),
+        owner_recurses: probe
+            .owner
+            .as_ref()
+            .and_then(|symbol| symbol.0.rsplit("::").next())
+            .is_some_and(|name| {
+                !name.is_empty() && owner_call_name::calls_owner(&probe.expression, name)
+            }),
         arm_selector: arm_selector.filter(|_| matches!(probe.family, ProbeFamily::MatchArm)),
         arm_result_remapped: arm_selector.is_some_and(ArmSelector::result_remapped)
             && matches!(probe.family, ProbeFamily::MatchArm),
@@ -7270,6 +7277,9 @@ struct RevealMatchContext<'a> {
     /// callee observes the owner's returned `Result` — the exact sink for
     /// the value/error families — without any changed-line token overlap.
     owner_callee: Option<&'a str>,
+    /// #20336: the changed expression calls its own owner (`n + cut(n - 1)`),
+    /// so the owner's name in an asserted owner call is also its token.
+    owner_recurses: bool,
     /// RIPR-SPEC-0229: the changed arm's pattern and the owner-call input
     /// position its `match` reads, when established. An assertion whose
     /// compared operand is a direct owner call passing an input that
@@ -7551,6 +7561,8 @@ mod moved_expectation;
 pub(in crate::analysis) use self::moved_expectation::MovedExpectations;
 
 mod owner_selected_expected;
+
+mod owner_call_name;
 
 #[cfg(kani)]
 mod kani_proofs;
@@ -8621,6 +8633,7 @@ fn assertion_matches_probe_detail_with_literals(
         family,
         wrapper_seam,
         owner_callee,
+        owner_recurses,
         arm_selector,
         arm_inputs_readable,
         arm_pattern_pinned,
@@ -8665,9 +8678,18 @@ fn assertion_matches_probe_detail_with_literals(
     });
     let assertion = compared_assertion.as_ref().unwrap_or(assertion);
     let assertion_floats = std::cell::OnceCell::new();
+    // #20336: the owner's own name as the head of the asserted owner call
+    // names the function under test, not the changed expression's same-named
+    // method (`max` calling `.max()`).
+    let names_probe_token = |text: &str, token: &str, floats| {
+        names_token(text, token, floats, changed_floats)
+            && (owner_callee != Some(token)
+                || owner_recurses
+                || owner_call_name::names_owner_outside_its_calls(text, token))
+    };
     let token_match = probe_tokens
         .iter()
-        .any(|token| names_token(&assertion.text, token, &assertion_floats, changed_floats));
+        .any(|token| names_probe_token(&assertion.text, token, &assertion_floats));
     // #5830: the subset of `token_match` that can confirm observation. An
     // owner-scoped token counts only when the assertion is bound to the
     // owner's result: it calls the owner, or names a test `let` bound from
@@ -8681,12 +8703,7 @@ fn assertion_matches_probe_detail_with_literals(
     let confirmation_floats = std::cell::OnceCell::new();
     let confirming_token_match = probe_tokens.iter().any(|token| {
         !(proximity_token_withheld && super::argument_fold::is_const_like(token))
-            && names_token(
-                confirmation_text,
-                token,
-                &confirmation_floats,
-                changed_floats,
-            )
+            && names_probe_token(confirmation_text, token, &confirmation_floats)
             && (owner_bound || !owner_scoped_tokens.contains(token))
             && (!operand_literal_tokens.contains(token)
                 || owner_callee.is_some_and(|owner| {
@@ -9004,6 +9021,7 @@ fn assertion_matches_probe_detail(
             family,
             wrapper_seam: false,
             owner_callee,
+            owner_recurses: false,
             arm_selector: None,
             arm_inputs_readable: false,
             arm_pattern_pinned: false,

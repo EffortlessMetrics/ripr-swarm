@@ -101,23 +101,43 @@ impl AgentLanguages {
     /// languages `enabled` (the effective `[languages].enabled`) turns on.
     /// Nothing covered means Rust, the primary language.
     ///
-    /// The marker scan is shallow. When it finds no Rust and `enabled` does
-    /// not name `rust`, the enabled preview languages count as found too, so a
-    /// repository `ripr init` enabled from its deeper source (#20301) is not
-    /// given the Rust instructions. This trusts the written config: every
-    /// enabled preview language is added, with no check that its source exists.
+    /// The marker scan is shallow. When it finds no Rust but a nested Cargo
+    /// manifest still makes `ripr check` analyze Rust
+    /// ([`crate::domain::enablement_tip_nested_cargo`], for example
+    /// `crates/core/Cargo.toml` with no root manifest), Rust is added to `found`
+    /// when `[languages].enabled` names it (#21849). Stray `.rs` files without a
+    /// crate manifest do not count. When it finds no Rust
+    /// and `enabled` does not name `rust`, the enabled preview languages count
+    /// as found too, so a repository `ripr init` enabled from its deeper source
+    /// (#20301) is not given the Rust instructions. That branch trusts the written
+    /// config: every enabled preview language is added, with no check that its
+    /// source exists.
     pub(super) fn detect(root: &Path, enabled: &[LanguageId]) -> Self {
         let outcome = crate::config::language_detection::detect_languages_with_outcome(root);
         let mut found = outcome.languages;
-        if !found.contains(&LanguageId::Rust) && !enabled.contains(&LanguageId::Rust) {
-            found.extend_from_slice(enabled);
-        }
+        Self::supplement_found_languages(&mut found, root, enabled);
         let mut languages = Self::from_languages(&found, enabled);
         // A partial walk cannot prove a language absent (#16387): keep the
         // block's language choice, but disclose the incomplete scan instead
         // of silently writing instructions for the wrong language set.
         languages.detection_partial = outcome.partial;
         languages
+    }
+
+    fn supplement_found_languages(
+        found: &mut Vec<LanguageId>,
+        root: &Path,
+        enabled: &[LanguageId],
+    ) {
+        if enabled.contains(&LanguageId::Rust)
+            && !found.contains(&LanguageId::Rust)
+            && crate::domain::enablement_tip_nested_cargo(root)
+        {
+            found.insert(0, LanguageId::Rust);
+        }
+        if !found.contains(&LanguageId::Rust) && !enabled.contains(&LanguageId::Rust) {
+            found.extend_from_slice(enabled);
+        }
     }
 
     fn from_languages(found: &[LanguageId], enabled: &[LanguageId]) -> Self {
