@@ -36,7 +36,7 @@ mod verify_command_tests;
 mod dunder_entries;
 mod dunder_protocol;
 pub(super) mod import_time_calls;
-mod imported_module_calls;
+pub(super) mod imported_module_calls;
 #[cfg(test)]
 mod imported_module_calls_tests;
 mod keyword_binds;
@@ -2879,7 +2879,16 @@ pub(super) fn apply_rival_definition_modules(owners: &mut [PythonOwner]) {
 /// import names from (#13880 follow-up).
 #[derive(Default)]
 pub(super) struct RivalDefinitionIndex {
-    modules_by_name: BTreeMap<String, Vec<(PathBuf, Vec<String>)>>,
+    modules_by_name: BTreeMap<String, Vec<FreeFunctionDefinition>>,
+}
+
+struct FreeFunctionDefinition {
+    file: PathBuf,
+    module_paths: Vec<String>,
+    /// The file's code reads an attribute of this name, so the function may
+    /// wrap the method of that name
+    /// (`PythonClassFacts::name_read_as_attribute`).
+    may_wrap_method: bool,
 }
 
 impl RivalDefinitionIndex {
@@ -2896,31 +2905,38 @@ impl RivalDefinitionIndex {
                 continue;
             }
             let defs = self.modules_by_name.entry(owner.name.clone()).or_default();
-            if !defs.iter().any(|(file, _)| *file == owner.file) {
-                defs.push((owner.file.clone(), owner_module_paths(&owner.file)));
+            if !defs.iter().any(|def| def.file == owner.file) {
+                defs.push(FreeFunctionDefinition {
+                    file: owner.file.clone(),
+                    module_paths: owner_module_paths(&owner.file),
+                    may_wrap_method: owner.class_facts.name_read_as_attribute,
+                });
             }
         }
     }
 
     /// Records on each free-function or method owner the module paths of the
-    /// other indexed files defining a free function of its name.
+    /// other indexed files defining a free function of its name. For a method,
+    /// a file whose code reads an attribute of that name is left out: its
+    /// function may call the method (`json.dumps`, #22526).
     pub(super) fn apply(&self, owners: &mut [PythonOwner]) {
         for owner in owners.iter_mut() {
             let Some(defs) = self.modules_by_name.get(&owner.name) else {
                 continue;
             };
-            if !(is_free_function(owner)
-                || matches!(
+            let is_method = !is_free_function(owner);
+            if is_method
+                && !matches!(
                     owner.owner_kind,
                     Some(OwnerKind::Method | OwnerKind::ClassMethod)
-                ))
+                )
             {
                 continue;
             }
             owner.rival_definition_modules = defs
                 .iter()
-                .filter(|(file, _)| *file != owner.file)
-                .flat_map(|(_, paths)| paths.iter().cloned())
+                .filter(|def| def.file != owner.file && !(is_method && def.may_wrap_method))
+                .flat_map(|def| def.module_paths.iter().cloned())
                 .collect();
         }
     }

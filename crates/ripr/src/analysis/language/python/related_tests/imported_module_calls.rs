@@ -5,17 +5,36 @@
 //! `GenerateJsonSchema.bytes_schema`, and text alone cannot tell the two
 //! apart, so every such test was linked to the method.
 
+use super::super::module_constants::visit_exprs_in_statements;
 use super::{
     PythonImport, PythonOwner, PythonTest, is_python_identifier_char,
     line_prefix_looks_like_comment_or_string, owner_module_paths, test_rebinds_import_alias,
 };
 use crate::domain::OwnerKind;
+use rustpython_parser::ast::{Expr, Stmt};
+use std::collections::HashSet;
+
+/// Every attribute name the module's code reads (`encode` in
+/// `Encoder().encode(x)` and in `_default.encode`), whatever the receiver.
+/// Strings and comments are not code, so a docstring example is not a read.
+pub(in crate::analysis::language::python) fn attribute_names_read(
+    statements: &[Stmt],
+) -> HashSet<String> {
+    let mut names = HashSet::new();
+    visit_exprs_in_statements(statements, &mut |expr| {
+        if let Expr::Attribute(attribute) = expr {
+            names.insert(attribute.attr.to_string());
+        }
+    });
+    names
+}
 
 /// Whether the test names the method owner (`.name`) at least once, and only
 /// on modules that define a free function of that name.
 ///
-/// The module must be another workspace file that defines the function
-/// ([`super::RivalDefinitionIndex`]), so a facade that re-exports a bound
+/// The module must be another workspace file that defines the function and
+/// whose code never reads an attribute of that name
+/// ([`super::RivalDefinitionIndex`]), so a function that wraps the method and a facade that re-exports a bound
 /// method (`random.randint`), an unresolved import and an instance imported
 /// under any name keep the relation. So does one mention on any other
 /// receiver, or a receiver name the test binds again.

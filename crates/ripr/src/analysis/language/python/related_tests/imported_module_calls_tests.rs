@@ -44,6 +44,10 @@ fn a_call_on_another_module_does_not_relate_to_the_method() -> Result<(), String
     ] {
         assert_eq!(relation(CORE_FILE, CORE, source)?, None, "{source}");
     }
+    // pydantic's own docstring calls the function; that is not a wrapped call.
+    let documented = "def bytes_schema(size):\n    \"\"\"Example:\n\n    schema = core_schema.bytes_schema(1)\n    \"\"\"\n    return size  # gen.bytes_schema\n";
+    let source = "from core_lib import core_schema\n\ndef test_it():\n    assert core_schema.bytes_schema(1) == 1\n";
+    assert_eq!(relation(CORE_FILE, documented, source)?, None);
     Ok(())
 }
 
@@ -62,6 +66,24 @@ fn every_other_receiver_keeps_the_relation() -> Result<(), String> {
             CORE_FILE,
             CORE,
             "from core_lib import core_schema\n\ndef test_it(gen):\n    assert gen.bytes_schema(1) == core_schema.bytes_schema(1)\n",
+        ),
+        (
+            "the function wraps the method",
+            CORE_FILE,
+            "from app.gen import Generator\n\ndef bytes_schema(size):\n    return Generator().bytes_schema(size)\n",
+            module,
+        ),
+        (
+            "the function calls the method on a module-level instance",
+            CORE_FILE,
+            "from app.gen import Generator\n\n_default = Generator()\n\ndef bytes_schema(size):\n    return _default.bytes_schema(size)\n",
+            module,
+        ),
+        (
+            "a helper of the function calls the method",
+            CORE_FILE,
+            "from app.gen import Generator\n\ndef _build(size):\n    return Generator().bytes_schema(size)\n\ndef bytes_schema(size):\n    return _build(size)\n",
+            module,
         ),
         (
             "the module does not define the function",
