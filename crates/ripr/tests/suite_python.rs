@@ -110,6 +110,8 @@ mod python_receiver_rebound_targets;
 mod python_repair_attempt;
 #[path = "python_repair_route_format_parity.rs"]
 mod python_repair_route_format_parity;
+#[path = "python_result_other_member_credit.rs"]
+mod python_result_other_member_credit;
 #[path = "python_runpy_module_entry.rs"]
 mod python_runpy_module_entry;
 #[path = "python_src_layout_verify_confidence.rs"]
