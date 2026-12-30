@@ -2062,7 +2062,8 @@ fn collect_related_tests<'a>(
                 && inherent_bare_calls_established_on_rival_type(index, owner, test)
                 && (!inherent_calls_established_on_rival_type(index, owner, test)
                     || inherent_non_bare_call_establishes_owner(test, owner, owner_name, index)
-                    || test_body_spells_inherent_owner_method(test, owner_name, owner))
+                    || test_body_names_inherent_owner_method(test, owner_name, owner)
+                    || test_names_call_other_than_owner_method(owner_name, test))
         });
 
         if calls_owner
@@ -2588,9 +2589,13 @@ fn collect_related_tests<'a>(
                 }) {
                     Some(RelationReason::DirectOwnerCall)
                 } else if owner_fn.is_some_and(|owner| {
-                    inherent_calls_established_on_rival_type(index, owner, test)
-                        && !test_body_spells_inherent_owner_method(test, owner_name, owner)
-                        && !helper_owner_reach_signals
+                    should_omit_rival_only_test_relation(
+                        index,
+                        owner,
+                        owner_name,
+                        test,
+                        helper_owner_reach_signals,
+                    )
                 }) {
                     None
                 } else {
@@ -2656,14 +2661,12 @@ fn collect_related_tests<'a>(
             // of those weak signals is present here.
             Some(RelationReason::WeakTokenSubstring)
         };
-        let reason = match helper_value_only.as_deref_mut() {
-            Some(marks)
-                if reason == RelationReason::WeakTokenSubstring && formats_a_helper_value() =>
-            {
+        let reason = match (reason, helper_value_only.as_deref_mut()) {
+            (Some(RelationReason::WeakTokenSubstring), Some(marks)) if formats_a_helper_value() => {
                 marks.push(test);
-                RelationReason::HelperOwnerCall
+                Some(RelationReason::HelperOwnerCall)
             }
-            _ => reason,
+            (reason, _) => reason,
         };
 
         if let Some(reason) = reason {
@@ -8606,11 +8609,9 @@ pub(in crate::analysis) fn method_calls_name_a_rival_receiver(
         })
 }
 
-/// Whether the method call at `method_at` uses a bare local name as its
-/// receiver (`o.record()`), not a field path (`w.m.record()`).
-/// Whether the test body spells the owner's inherent method (`M::record`), not
-/// only a rival receiver call site (#21526).
-fn test_body_spells_inherent_owner_method(
+/// Whether the test body names the owner's inherent method (`M::record`),
+/// including a value-typed fn item, not only a direct call site (#21526).
+fn test_body_names_inherent_owner_method(
     test: &TestSummary,
     owner_name: &str,
     owner: &FunctionSummary,
@@ -8618,8 +8619,45 @@ fn test_body_spells_inherent_owner_method(
     let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
         return false;
     };
-    let qualified = format!("{}::{}", self_ty, owner_name);
+    let impl_type = self_ty.as_str();
+    let qualified = format!("{impl_type}::{owner_name}");
     is_qualified_owner_call(&test.body, &qualified)
+        || inherent_owner_method_token_in_body(&test.body, impl_type, owner_name)
+}
+
+/// `Type::method` at token boundaries anywhere in the body (fn items included).
+fn inherent_owner_method_token_in_body(body: &str, impl_type: &str, method: &str) -> bool {
+    if impl_type.is_empty() || method.is_empty() {
+        return false;
+    }
+    let masked = mask_comments_and_strings(body);
+    let qualified = format!("{impl_type}::{method}");
+    masked
+        .match_indices(&qualified)
+        .any(|(start, _)| ident_boundary(&masked, start, start + qualified.len()))
+}
+
+/// The test invokes a callee whose name is not the owner's method (e.g. `total`,
+/// `go`, or a fn-pointer binding's use site) (#21526).
+fn test_names_call_other_than_owner_method(owner_name: &str, test: &TestSummary) -> bool {
+    test.calls
+        .iter()
+        .any(|call| call.name != owner_name && call.name != test.name)
+}
+
+/// Drop a rival-only related test only when no owner naming or non-rival call
+/// could still reach the method (#21526).
+fn should_omit_rival_only_test_relation(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    owner_name: &str,
+    test: &TestSummary,
+    helper_owner_reach_signals: bool,
+) -> bool {
+    inherent_calls_established_on_rival_type(index, owner, test)
+        && !test_body_names_inherent_owner_method(test, owner_name, owner)
+        && !helper_owner_reach_signals
+        && !test_names_call_other_than_owner_method(owner_name, test)
 }
 
 /// At least one non-bare receiver call of `owner_name` in `test` resolves to

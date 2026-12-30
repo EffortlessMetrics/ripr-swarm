@@ -1077,3 +1077,200 @@ mod rival_total {
     let _ = std::fs::remove_dir_all(root);
     Ok(())
 }
+
+#[test]
+fn rival_bare_plus_fn_item_to_owner_method_keeps_related_test() -> Result<(), String> {
+    let root = temp_root("rival-plus-fn-item")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        r#"pub struct Other;
+impl Other {
+    pub fn record(&self) {}
+}
+pub struct M {
+    n: i32,
+}
+impl M {
+    pub fn new() -> Self {
+        M { n: 0 }
+    }
+    pub fn record(&mut self, k: i32) -> i32 {
+        self.n += k * 2;
+        self.n
+    }
+}
+#[cfg(test)]
+mod rival_fn_item {
+    use super::{M, Other};
+
+    #[test]
+    fn other_plus_fn_item() {
+        let q = Other;
+        q.record();
+        let f: fn(&mut M, i32) -> i32 = M::record;
+        f(&mut M::new(), 2);
+    }
+}
+"#,
+    )?;
+    let mut index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
+    wire_workspace(&mut index, &root);
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "record" && function.id.0.contains("M"))
+        .ok_or("missing M::record")?;
+    let probe = probe_at(
+        owner.file.to_string_lossy().as_ref(),
+        owner.start_line,
+        Some(owner.id.clone()),
+    );
+    let related = find_related_tests(&probe, Some(owner), &index, true, None, None);
+    assert!(
+        related
+            .iter()
+            .any(|(test, _)| test.name == "other_plus_fn_item"),
+        "fn item spelling M::record must keep related test: {related:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn rival_bare_plus_total_without_helper_chain_keeps_related_test() -> Result<(), String> {
+    let root = temp_root("rival-plus-total-no-chain")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        r#"pub struct Other;
+impl Other {
+    pub fn record(&self) {}
+}
+pub struct M {
+    n: i32,
+}
+impl M {
+    pub fn new() -> Self {
+        M { n: 0 }
+    }
+    pub fn record(&mut self, k: i32) -> i32 {
+        self.n += k * 2;
+        self.n
+    }
+}
+pub fn total(k: i32) -> i32 {
+    let mut m = M::new();
+    m.record(k)
+}
+#[cfg(test)]
+mod rival_total_no_chain {
+    use super::{Other, total};
+
+    #[test]
+    fn other_plus_total_no_chain() {
+        let q = Other;
+        q.record();
+        assert_eq!(total(2), 2);
+    }
+}
+"#,
+    )?;
+    let mut index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
+    wire_workspace(&mut index, &root);
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "record" && function.id.0.contains("M"))
+        .ok_or("missing M::record")?;
+    let probe = probe_at(
+        owner.file.to_string_lossy().as_ref(),
+        owner.start_line,
+        Some(owner.id.clone()),
+    );
+    let related = find_related_tests(&probe, Some(owner), &index, true, None, None);
+    assert!(
+        related
+            .iter()
+            .any(|(test, _)| test.name == "other_plus_total_no_chain"),
+        "calling total(2) must keep related test for transitive reach: {related:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn rival_bare_plus_sv_go_keeps_related_test() -> Result<(), String> {
+    let root = temp_root("rival-plus-sv-go")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        r#"pub struct Other;
+impl Other {
+    pub fn record(&self) {}
+}
+pub struct M {
+    n: i32,
+}
+impl M {
+    pub fn new() -> Self {
+        M { n: 0 }
+    }
+    pub fn record(&mut self, k: i32) -> i32 {
+        self.n += k * 2;
+        self.n
+    }
+}
+pub struct Sv {
+    m: M,
+}
+impl Sv {
+    pub fn go(&self, k: i32) -> i32 {
+        let mut m = self.m;
+        m.record(k)
+    }
+}
+#[cfg(test)]
+mod rival_sv_go {
+    use super::{Other, Sv, M};
+
+    #[test]
+    fn other_plus_sv_go() {
+        let q = Other;
+        q.record();
+        assert_eq!(Sv { m: M::new() }.go(2), 2);
+    }
+}
+"#,
+    )?;
+    let mut index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
+    wire_workspace(&mut index, &root);
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "record" && function.id.0.contains("M"))
+        .ok_or("missing M::record")?;
+    let probe = probe_at(
+        owner.file.to_string_lossy().as_ref(),
+        owner.start_line,
+        Some(owner.id.clone()),
+    );
+    let related = find_related_tests(&probe, Some(owner), &index, true, None, None);
+    assert!(
+        related
+            .iter()
+            .any(|(test, _)| test.name == "other_plus_sv_go"),
+        "Sv::go reach must keep related test: {related:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
