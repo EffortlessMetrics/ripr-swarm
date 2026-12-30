@@ -334,9 +334,7 @@ fn find_value_reference_witness(
     owners: &[PythonOwner],
     tests: &[PythonTest],
 ) -> Option<(String, PythonTransitiveWitness)> {
-    if !owner.class_facts.literal_setattr_callback
-        && !super::related_tests::helper_owner_is_unique_top_level_function(owner, owners)
-    {
+    if !owner.class_facts.literal_setattr_callback && !value_name_is_the_owner(owner, owners) {
         return None;
     }
     let mut referrers: Vec<&PythonOwner> = owners
@@ -361,6 +359,15 @@ fn find_value_reference_witness(
         }
     }
     None
+}
+
+/// Whether a loaded value of the owner's name can only be the owner. Here a
+/// module whose bindings cannot be enumerated (a star import, a dynamic
+/// writer) is refused: no call of the name shows which object is held, unlike
+/// the caller relation, which follows such a module for reach (#21238).
+fn value_name_is_the_owner(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
+    super::related_tests::module_bindings_enumerated(owner)
+        && super::related_tests::helper_owner_is_unique_top_level_function(owner, owners)
 }
 
 fn direct_reach_witness(

@@ -324,7 +324,8 @@ RIPR 0: not yet
 | New policy-eligible gaps | 1 |
 | Acknowledged gaps | 1 |
 | Suppressed gaps | 0 |
-| Stale baseline entries | 4 |
+| Past-due review entries | 4 |
+| Baseline entries not confirmed | 2 |
 | Missing metadata entries | 5 |
 
 Top repair route:

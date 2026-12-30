@@ -90,7 +90,7 @@ type TestKey = (PathBuf, usize, String);
 
 /// Macro-rebound answers by module-edge reading and requested name set.
 type MacroReboundMemo = crate::analysis::sync_memo::SyncMemo<
-    BTreeMap<(bool, Vec<String>), Arc<super::activation::ReboundSites>>,
+    BTreeMap<(bool, Vec<String>), Arc<std::sync::OnceLock<Arc<super::activation::ReboundSites>>>>,
 >;
 
 /// One identity per owner and purpose per run, built on first ask. Keyed by
@@ -134,6 +134,19 @@ type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 /// span and whether it uses a rebound integer type name.
 pub(super) type ReboundIntegerUseByOwner =
     BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>;
+
+/// #21901: the macro names the workspace defines, read once per
+/// index. See `owner_pin::single_exit_unwrap::macro_made_name`.
+#[derive(Debug, Default)]
+pub(super) struct MacroDefinitions {
+    /// Every name a `macro_rules!` defines.
+    pub(super) defined: BTreeSet<String>,
+    /// Some macro may define macros `defined` does not list.
+    pub(super) defines_macros: bool,
+    /// Some file holds `#[macro_use] extern crate`, other than of the
+    /// standard crates.
+    pub(super) macro_use_crate: bool,
+}
 
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per
 /// analysis run (the CLI diff pass, an MCP refresh, an LSP analysis), so a
@@ -280,6 +293,8 @@ pub(crate) struct CallIdentityMemos {
     /// #5334: every name some `type NAME` item (alias or associated type)
     /// declares, read once per index for the sole-std-`FromStr` reading.
     type_alias_names: std::sync::OnceLock<std::collections::BTreeSet<String>>,
+    /// #21901: see [`MacroDefinitions`].
+    macro_definitions: std::sync::OnceLock<MacroDefinitions>,
     /// #11613: see [`super::owner_pin::names_after_type_or_as`].
     pub(super) names_after_type_or_as: std::sync::OnceLock<std::collections::BTreeSet<String>>,
     /// Per-key boolean answers that are pure functions of the index sources
@@ -694,6 +709,14 @@ impl CallIdentityMemos {
         *self.memo_flags.get_or_build(&key, compute)
     }
 
+    /// The memoized macro definitions of #21901, built by `build` on first use.
+    pub(super) fn macro_definitions(
+        &self,
+        build: impl FnOnce() -> MacroDefinitions,
+    ) -> &MacroDefinitions {
+        self.macro_definitions.get_or_init(build)
+    }
+
     /// The memoized type-name declaration counts, built by `build` on first use.
     pub(super) fn type_name_counts(
         &self,
@@ -703,33 +726,41 @@ impl CallIdentityMemos {
     }
 
     /// The memoized rebound answer for requested macro set `key`
-    /// (sorted), computed by `compute` outside the lock on first use.
+    /// (sorted), computed by `compute` outside the map lock on first use.
     /// The scan is a pure function of the index sources, which never
     /// change after the build except through producers that
-    /// [`clear`](Self::clear) these memos. Two workers that miss together
-    /// may each scan; the first insert wins and both get the same answer.
+    /// [`clear`](Self::clear) these memos. Workers that miss one key
+    /// together wait for the first to finish its scan rather than each
+    /// walking the corpus (#21592); other keys stay free. The scan runs in
+    /// line and never asks for a rebound answer, so the wait cannot cycle.
     pub(in crate::analysis) fn macro_rebound(
         &self,
         key: (bool, Vec<String>),
         compute: impl FnOnce() -> super::activation::ReboundSites,
     ) -> Arc<super::activation::ReboundSites> {
-        if let Some(found) = self.macro_rebound.borrow().get(&key) {
-            return found.clone();
-        }
-        let computed = Arc::new(compute());
-        #[cfg(test)]
-        self.rebound_scans
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.macro_rebound
-            .borrow_mut()
-            .entry(key)
-            .or_insert(computed)
-            .clone()
+        let known = self.macro_rebound.borrow().get(&key).cloned();
+        let cell = match known {
+            Some(cell) => cell,
+            None => self
+                .macro_rebound
+                .borrow_mut()
+                .entry(key)
+                .or_default()
+                .clone(),
+        };
+        cell.get_or_init(|| {
+            #[cfg(test)]
+            self.rebound_scans
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Arc::new(compute())
+        })
+        .clone()
     }
 
-    /// How many unmemoized rebound scans ran on this index (#10977
-    /// scaling probe). Every repeated probe of one analysis must reuse
-    /// the first scan, so a repeated fixed-set query keeps this at one.
+    /// How many rebound memo entries were filled on this index, by an
+    /// in-line scan or by the priming pass (#10977 scaling probe). Every
+    /// repeated probe of one analysis must reuse the first scan, so a
+    /// repeated fixed-set query keeps this at one.
     #[cfg(test)]
     pub(in crate::analysis) fn rebound_scan_count(&self) -> usize {
         self.rebound_scans
@@ -4149,17 +4180,22 @@ pub(super) fn source_may_splice_items(source: &str, item_position_macros: bool) 
     source_may_splice_items_in(source, item_position_macros, false)
 }
 
-/// [`source_may_splice_items`] for a test target file. With
-/// `native_host_build` (a plain `cargo test` builds the target for the host,
-/// #17399), a macro definition or call that a native host build does not
-/// compile (`#[cfg(target_family = "wasm")]
-/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
-pub(super) fn source_may_splice_items_in(
+fn source_may_splice_flags_discriminator(
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> usize {
+    (usize::from(item_position_macros)) | (usize::from(native_host_build) << 1)
+}
+
+/// The syntax-tree scan behind [`source_may_splice_items_in`].
+fn source_may_splice_items_compute(
     source: &str,
     item_position_macros: bool,
     native_host_build: bool,
 ) -> bool {
     use ra_ap_syntax::{AstNode, ast};
+    #[cfg(test)]
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.set(walks.get() + 1));
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
         return true;
     };
@@ -4191,6 +4227,43 @@ pub(super) fn source_may_splice_items_in(
                         || ast::MacroItems::can_cast(parent.kind())
                 })
     })
+}
+
+/// [`source_may_splice_items`] for a test target file. With
+/// `native_host_build` (a plain `cargo test` builds the target for the host,
+/// #17399), a macro definition or call that a native host build does not
+/// compile (`#[cfg(target_family = "wasm")]
+/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
+pub(super) fn source_may_splice_items_in(
+    source: &str,
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> bool {
+    let discriminator =
+        source_may_splice_flags_discriminator(item_position_macros, native_host_build);
+    crate::analysis::syntax::run_memo::memoize(
+        crate::analysis::syntax::run_memo::Product::SourceMaySpliceItems,
+        discriminator,
+        source,
+        || source_may_splice_items_compute(source, item_position_macros, native_host_build),
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whole-file walks [`source_may_splice_items_compute`] ran on this thread.
+    static SOURCE_MAY_SPLICE_ITEM_WALKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::analysis) fn source_may_splice_item_walks_for_test() -> usize {
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.get())
+}
+
+#[cfg(test)]
+pub(in crate::analysis) fn reset_source_may_splice_item_walks_for_test() {
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.set(0));
 }
 
 /// Whether every segment of the entry's definition module path is bound by
@@ -8915,6 +8988,9 @@ fn qualifier_before(head: &str) -> Option<Vec<String>> {
     segments.reverse();
     Some(segments)
 }
+
+#[cfg(test)]
+mod source_may_splice_tests;
 
 #[cfg(test)]
 mod tests;

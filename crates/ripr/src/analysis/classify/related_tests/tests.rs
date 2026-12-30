@@ -9325,7 +9325,7 @@ fn use_item_rebinds_free_function_head_ignores_parent_globs() {
                     .syntax()
                     .descendants()
                     .find_map(ast::Use::cast)
-                    .map(|item| use_item_rebinds_free_function_head(&item, "fixture"))
+                    .map(|item| use_item_rebinds_free_function_head(&item, "fixture", None))
             })
             .is_some_and(|rebinds| rebinds)
     );
@@ -9337,7 +9337,7 @@ fn use_item_rebinds_free_function_head_ignores_parent_globs() {
                     .syntax()
                     .descendants()
                     .find_map(ast::Use::cast)
-                    .map(|item| use_item_rebinds_free_function_head(&item, "read_as_object"))
+                    .map(|item| use_item_rebinds_free_function_head(&item, "read_as_object", None))
             })
             .is_some_and(|rebinds| !rebinds)
     );

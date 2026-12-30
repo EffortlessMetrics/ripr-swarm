@@ -1,0 +1,17 @@
+# Registers what a test takes from an index that copies a module (#21242) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/tests.rs::a_test_file_may_run_the_owner_under_the_name_its_module_gives_it",
+]
+fixtures = [
+  "fixtures/typescript_barrel_copy_other_name",
+  "fixtures/typescript_barrel_copy_member_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_barrel_copy_other_name",
+  "fixtures/typescript_barrel_copy_member_control",
+]

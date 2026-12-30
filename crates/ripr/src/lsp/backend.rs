@@ -21,7 +21,8 @@ use super::diagnostics::{
     WorkspaceAnalysisFailure, WorkspaceDiagnostics, analysis_pending_diagnostics,
     analysis_pending_withdrawal_diagnostics, delivered_diagnostics_for_uri,
     delivery_omission_diagnostic, empty_scope_marker_payload, is_empty_scope_marker,
-    snapshot_serves_empty_scope_marker, take_all_uris, withdrawn_quarantine_diagnostics,
+    open_untracked_path, paused_document_diagnostics, read_open_untracked_paths,
+    snapshot_serves_empty_scope_marker, take_all_uris,
 };
 use super::hover::{
     NoEvidenceState, UnanalyzedFileCause, classify_unanalyzed_file, unanalyzed_file_hover_route,
@@ -3614,7 +3615,22 @@ impl Backend {
                 root.display()
             ));
         }
-        if let Some((_, reason)) = self.document_quarantine(uri) {
+        let quarantine = self.document_quarantine(uri);
+        // #20388: an open untracked file is not in the diff, and neither
+        // saving nor a refresh alone changes that. An unsaved edit or another
+        // pause reason is named first.
+        if quarantine
+            .as_ref()
+            .is_none_or(|(_, reason)| *reason == DocumentStalenessReason::NoAnalyzedSavedContent)
+            && let Some(snapshot) = self.latest_analysis.lock().ok().and_then(|v| v.clone())
+            && let Some(path) = open_untracked_path(&snapshot, uri)
+        {
+            return markdown_hover(format!(
+                "**ripr** {}",
+                crate::output::analyzed_revisions::open_untracked_file_message(path)
+            ));
+        }
+        if let Some((_, reason)) = quarantine {
             // Only a divergent buffer is fixed by saving; a file with no
             // analyzed saved content needs an analysis run.
             let route = match reason {
@@ -3631,7 +3647,7 @@ impl Backend {
                     unanalyzed_file_hover_route(self.unanalyzed_file_cause(uri))
                 }
                 DocumentStalenessReason::SavedContentNotYetAnalyzed => {
-                    "Saving again cannot change this; the evidence returns when ripr analyzes the saved file. Run `ripr.refresh` if it does not."
+                    "Saving again cannot change this; the evidence returns when ripr analyzes the saved file. Run `ripr: Refresh Full Analysis` (`ripr.refresh`) if it does not."
                 }
                 DocumentStalenessReason::DeletedOnDisk => {
                     "The evidence returns when the file exists again; restore it, or close this editor."
@@ -3907,7 +3923,10 @@ impl Backend {
             .lock()
             .ok()
             .and_then(|value| value.clone())
-            .is_some_and(|snapshot| snapshot_serves_empty_scope_marker(&snapshot));
+            .is_some_and(|snapshot| {
+                snapshot_serves_empty_scope_marker(&snapshot)
+                    || open_untracked_path(&snapshot, uri).is_some()
+            });
         if !marker_snapshot {
             return;
         }
@@ -3928,6 +3947,139 @@ impl Backend {
             self.negotiated_version(version.flatten()),
         )
         .await;
+    }
+
+    pub(super) fn open_document_uris(&self) -> Vec<Uri> {
+        self.quarantine
+            .documents
+            .lock()
+            .map(|documents| documents.open_uris())
+            .unwrap_or_default()
+    }
+
+    /// The open documents Git reports as untracked (#20388), or only `uri`'s
+    /// answer when one is given. Runs off the async runtime. `None` when Git
+    /// could not answer.
+    pub(super) async fn open_untracked_paths(
+        &self,
+        root: &Path,
+        config: &LspAnalysisConfig,
+        uri: Option<&Uri>,
+    ) -> Option<BTreeSet<String>> {
+        let uris = match uri {
+            Some(uri) => vec![uri.clone()],
+            None => self.open_document_uris(),
+        };
+        if uris.is_empty() {
+            return Some(BTreeSet::new());
+        }
+        let root = root.to_path_buf();
+        let config = config.clone();
+        tokio::task::spawn_blocking(move || read_open_untracked_paths(&root, &config, &uris))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// The items a paused document is served against the committed snapshot.
+    pub(super) fn paused_diagnostics_for_uri(
+        &self,
+        uri: &Uri,
+        reason: DocumentStalenessReason,
+    ) -> Vec<Diagnostic> {
+        let snapshot = self.latest_analysis.lock().ok().and_then(|v| v.clone());
+        paused_document_diagnostics(snapshot.as_deref(), uri, reason)
+    }
+
+    /// Publish one open document's current state after its untracked marker
+    /// appeared or went away (#20388). The caller holds the root-transition
+    /// guard. A document paused for another reason keeps what it shows.
+    pub(super) async fn publish_untracked_marker_state(&self, uri: &Uri) {
+        let (reason, raw_version) = self
+            .with_document_state(uri, |state| {
+                let reason = quarantine_from_state(state).map(|(_, reason)| reason);
+                let version = if state.buffer_authority_unknown {
+                    None
+                } else {
+                    state.version
+                };
+                (reason, version)
+            })
+            .unwrap_or((None, None));
+        let items = match reason {
+            Some(reason @ DocumentStalenessReason::NoAnalyzedSavedContent) => {
+                self.paused_diagnostics_for_uri(uri, reason)
+            }
+            Some(_) => return,
+            None => self.committed_served_diagnostics_for_uri(uri),
+        };
+        let version = if items.is_empty() {
+            Self::clear_version()
+        } else {
+            self.negotiated_version(raw_version)
+        };
+        self.publish_diagnostics(uri.clone(), items, version).await;
+    }
+
+    /// Ask Git about a document opened after the committed analysis (#20388).
+    /// The analysis input is unchanged, so no analysis runs: only the
+    /// snapshot's list of open untracked documents gains the entry. Returns
+    /// whether the open needs a refresh after all: the document was marked
+    /// and Git now tracks it, or another refresh is replacing the snapshot
+    /// and may not have seen this document.
+    async fn mark_untracked_on_open(&self, uri: &Uri) -> bool {
+        let Some((snapshot, _)) = self.latest_pull_snapshot() else {
+            return false;
+        };
+        let Some(config) = self.analysis_config() else {
+            return false;
+        };
+        let Some(answer) = self
+            .open_untracked_paths(&snapshot.root, &config, Some(uri))
+            .await
+        else {
+            return false;
+        };
+        let Some(path) = answer.into_iter().next() else {
+            return open_untracked_path(&snapshot, uri).is_some();
+        };
+        {
+            let _transition = self.workspace_root_transition.lock().await;
+            if self.refresh.scheduler.has_active_or_pending() {
+                return true;
+            }
+            if !snapshot.open_untracked_paths.contains(&path) {
+                let mut marked = (*snapshot).clone();
+                marked.open_untracked_paths.insert(path);
+                let marked = Arc::new(marked);
+                let ids = Arc::new(DiagnosticResultIdCache::for_snapshot(Arc::clone(&marked)));
+                let Ok(mut latest) = self.latest_analysis.lock() else {
+                    return false;
+                };
+                let Ok(mut result_ids) = self.diagnostic_result_ids.lock() else {
+                    return false;
+                };
+                if !latest
+                    .as_ref()
+                    .is_some_and(|latest| Arc::ptr_eq(latest, &snapshot))
+                {
+                    return true;
+                }
+                *latest = Some(marked);
+                *result_ids = Some(ids);
+            }
+            if !self.pull_diagnostics_enabled() {
+                self.publish_untracked_marker_state(uri).await;
+                return false;
+            }
+        }
+        // A pull client may have asked for this document before Git answered.
+        if self.diagnostic_refresh_support_enabled() {
+            let _ = self
+                .bounded_client_request(self.client.workspace_diagnostic_refresh())
+                .await;
+        }
+        false
     }
 
     fn last_diagnostics_has_any(&self, uri: &Uri) -> bool {
@@ -4098,7 +4250,7 @@ impl Backend {
         self.disclose_withdrawal_once(uri).await;
         let items = self
             .document_quarantine(uri)
-            .map(|(_, reason)| withdrawn_quarantine_diagnostics(reason))
+            .map(|(_, reason)| self.paused_diagnostics_for_uri(uri, reason))
             .unwrap_or_default();
         if !self.pull_diagnostics_enabled() {
             let version = self.negotiated_version(decision_version);
@@ -5288,7 +5440,7 @@ pub(super) fn refresh_failed_log_message(message: &str, duration: Duration) -> S
 /// The base is a session setting only: `ripr.toml` has no base key (its
 /// `[lsp]` table rejects `base_ref`, and a rejected `ripr.toml` pauses all
 /// analysis), so the route must not name one.
-pub(super) const EMPTY_SCOPE_LSP_RETRY_ROUTE: &str = "Set the analysis base to the revision your change branches from (the `baseRef` initialization option; in VS Code, the `ripr.baseRef` setting) and run ripr.refresh to re-analyze.";
+pub(super) const EMPTY_SCOPE_LSP_RETRY_ROUTE: &str = "Set the analysis base to the revision your change branches from (the `baseRef` initialization option; in VS Code, the `ripr.baseRef` setting) and run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze again.";
 
 /// #12416: the not-all-clear scope sentence for an empty-scope snapshot,
 /// `Some` exactly under the MCP `empty_scope_hint` gate: an empty-scope
@@ -5355,7 +5507,7 @@ fn untracked_scope_disclosure_with(
     let untracked = crate::output::analyzed_revisions::working_tree_untracked_message_then(
         untracked_routed_paths,
         |path| literal(path.chars().filter(|ch| !ch.is_control()).collect()),
-        "run ripr.refresh",
+        "run `ripr: Refresh Full Analysis` (`ripr.refresh`)",
     )?;
     Some(format!("{untracked} This is not an all-clear."))
 }
@@ -5486,12 +5638,11 @@ fn deletion_only_scope_disclosure(
 }
 
 /// The recovery when untracked routed files are the unread input (#20388).
-pub(super) const EMPTY_SCOPE_LSP_UNTRACKED_ROUTE: &str = "Run `git add -N <path>` for the new files (or stage them) and run ripr.refresh to analyze them.";
+pub(super) const EMPTY_SCOPE_LSP_UNTRACKED_ROUTE: &str = "Run `git add -N <path>` for the new files (or stage them) and run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze them.";
 
 /// The recovery for a deletion-only saved diff (#16992): nothing to retry,
 /// the next saved edit to a file ripr reads is analyzed on refresh.
-pub(super) const EMPTY_SCOPE_LSP_DELETION_ROUTE: &str =
-    "Save a change to a file ripr reads and run ripr.refresh to analyze it.";
+pub(super) const EMPTY_SCOPE_LSP_DELETION_ROUTE: &str = "Save a change to a file ripr reads and run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze it.";
 
 pub(super) fn deadline_exceeded_log_message(deadline_ms: u64) -> String {
     format!(
@@ -6679,6 +6830,7 @@ impl LanguageServer for Backend {
             // be the first event advertising a newly persisted example.
             && !self.opened_python_doctest(&uri)
             && self.configuration_failure().is_none()
+            && !self.mark_untracked_on_open(&uri).await
         {
             return;
         }
@@ -7178,7 +7330,11 @@ impl Backend {
                     full_document_diagnostic_report:
                         tower_lsp_server::ls_types::FullDocumentDiagnosticReport {
                             result_id: Some(result_id),
-                            items: withdrawn_quarantine_diagnostics(marker.reason),
+                            items: paused_document_diagnostics(
+                                Some(&snapshot),
+                                &uri,
+                                marker.reason,
+                            ),
                         },
                 })
                 .into(),
@@ -7337,7 +7493,7 @@ impl Backend {
             let diagnostics = if let Some(marker) = quarantine {
                 self.disclose_pull_withdrawal(&snapshot, &uri, &marker)
                     .await;
-                withdrawn_quarantine_diagnostics(marker.reason)
+                paused_document_diagnostics(Some(&snapshot), &uri, marker.reason)
             } else {
                 result_ids.delivered_diagnostics_for_uri(&snapshot, &uri)
             };
@@ -8391,9 +8547,9 @@ pub(super) fn compute_delivery_selection(
         .input_identity_id()
         .unwrap_or_else(|| complete_evidence_identity.clone());
     Arc::new(
-        crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
+        crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate_for_findings(
             &snapshot.diagnostics_by_uri,
-            &crate::lsp::diagnostic_budget::DiagnosticBudget::default(),
+            &snapshot.findings,
             &snapshot_profile_identity,
             &complete_evidence_identity,
         ),
@@ -8723,10 +8879,10 @@ fn quarantine_withdrawal_log_message(path: &Path, reason: DocumentStalenessReaso
             "close other open files, then reopen this file so ripr can track it"
         }
         DocumentStalenessReason::NoAnalyzedSavedContent => {
-            "save the file if it is new, then refresh (`ripr.refresh`)"
+            "save the file if it is new, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)"
         }
         DocumentStalenessReason::SavedContentNotYetAnalyzed => {
-            "they return when ripr analyzes the saved file; run `ripr.refresh` if they do not"
+            "they return when ripr analyzes the saved file; run `ripr: Refresh Full Analysis` (`ripr.refresh`) if they do not"
         }
         DocumentStalenessReason::DeletedOnDisk => {
             "they return when the file exists again; restore it, or close the editor"
@@ -9000,8 +9156,8 @@ fn lsp_recovery_from_availability_report(
         return language.unavailable_adapter_recovery();
     }
     let mut recovery = format!(
-        "add \"{}\" to [languages] enabled in ripr.toml, then restart the language server \
-         so the enabled adapter is read",
+        "add \"{}\" to [languages] enabled in ripr.toml and save it; if this notice \
+         stays, restart the language server",
         language.as_str()
     );
     if let Some(prerequisite) = language.enable_prerequisite() {

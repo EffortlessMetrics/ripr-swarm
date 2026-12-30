@@ -101,6 +101,14 @@ fail closed to a name-only relation even when the path is the owner's), and
 neither the file nor the test body declares, imports, renames or globs `krate`.
 A foreign crate, a shadowing module, a renamed crate and a test module child
 keep the refusal above.
+An annotation of exactly two segments is read by the same rule as a
+crate-qualified constructor of RIPR-SPEC-0197 (#22588): `let x: krate::Type`,
+`&krate::Type` and `krate::Type<..>` type the local when `krate` is a workspace
+library's name, its root shows the workspace's one declaration of `Type` to
+everyone, and nothing in the test's body or module may give `krate` to
+something nearer. The initializer is not read, since the annotation states the
+type. `crate::`, `self::` and `super::` annotations and longer paths keep the
+refusal.
 A bare tuple-constructor head (`Wrap(4).doubled()`) is not the owner's type
 when the owner's `impl` is not a root item of the test's file and that file
 declares its own root `struct`, `enum` or `union` of the name (#18930): a
@@ -202,8 +210,11 @@ not restore the disproven relation.
 Full evidence carries the indexed test target. Compact evidence intentionally
 omits target details and preserves the five stage states and contradiction count.
 Classified full cache generations change with these semantics.
-Persisted entries also bind the producing analyzer's source identity and compiled
-language feature set. Equal numeric generations do not authorize reuse between
+Persisted entries also bind the producing analyzer's source identity, its
+compiled language features and the availability reported by its linked
+`ripr-contract`. Entries written without the linked component must recompute
+because a dependency can enable a language independently of the analyzer.
+Equal numeric generations do not authorize reuse between
 different repair builds or language configurations. Admission checks that identity
 inside file-fact envelopes, classified envelopes, shard manifests and individual
 shards, even if old bytes are copied into a current key's location. A matching
@@ -541,8 +552,8 @@ same holds for `#[macro_use] extern crate alloc;`, gated or not, because the
 manifest must prove the root is the standard crate, so a dependency renamed to
 `core` or `alloc`, an `alloc as std` alias and any other crate keep the
 refusal. A binding site in an integration test, bench or
-example root that Cargo's automatic discovery makes a crate stays in that
-crate, as a binary root's does: no crate can depend on such a target, so a
+example root that Cargo's automatic discovery makes a crate, directly in its
+directory or as `<name>/main.rs` (#22636), stays in that crate, as a binary root's does: no crate can depend on such a target, so a
 wrapper macro there cannot rebind an assertion macro in the library's tests.
 
 ### Constructor-field observation linkage
