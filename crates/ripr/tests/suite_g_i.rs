@@ -104,6 +104,8 @@ mod invisible_change_let_bound_argument;
 mod invisible_change_prose_mentions;
 #[path = "invisible_change_repeated_local_argument.rs"]
 mod invisible_change_repeated_local_argument;
+#[path = "items_of_another_file_21792.rs"]
+mod items_of_another_file_21792;
 #[path = "iterator_adaptor_propagation.rs"]
 mod iterator_adaptor_propagation;
 #[path = "iterator_call_credit.rs"]

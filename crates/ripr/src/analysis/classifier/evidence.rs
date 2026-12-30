@@ -240,14 +240,35 @@ fn ask_the_related_tests(
             rebind_a_read_name: &|_| false,
             returned_value_change: true,
             old_owner,
-            owner_source: context
-                .index
-                .files()
-                .get(&owner.file)
-                .map(|facts| facts.data().source.as_ref()),
+            owner_source: owner_source(context, owner, old_owner.as_deref()),
             owner_file_changed_lines: context.owner_file_changed_lines.as_deref(),
         },
     })
+}
+
+/// The owner's file, with the items of other files that the owner names on
+/// either version (#21792).
+fn owner_source<'a>(
+    context: &'a ProbeContext<'_>,
+    owner: &FunctionSummary,
+    old_owner: Option<&str>,
+) -> Option<&'a str> {
+    let files = context.index.files();
+    let source: &'a str = files.get(&owner.file)?.data().source.as_ref();
+    let with_items = context.owner_source_with_items.get_or_init(|| {
+        let diff = context.changed_files?;
+        crate::analysis::test_grip_evidence::CrateFiles {
+            file: &owner.file,
+            source,
+            changed: context.owner_file_changed_lines.as_deref()?,
+            untouched: &|path| {
+                (!diff.may_change_file(path))
+                    .then(|| Some(files.get(path)?.data().source.as_ref()))?
+            },
+        }
+        .with_carried_items(&[owner.body.as_str(), old_owner.unwrap_or_default()])
+    });
+    Some(with_items.as_deref().unwrap_or(source))
 }
 
 /// Whether the workspace holds code the index does not, where another test may
@@ -3086,11 +3107,7 @@ impl ClassifiedProbeEvidence {
                             rebind_a_read_name: &rebind_a_read_name,
                             returned_value_change: context.tests_agree,
                             old_owner: old_owner.as_deref(),
-                            owner_source: context
-                                .index
-                                .files()
-                                .get(&owner.file)
-                                .map(|facts| facts.data().source.as_ref()),
+                            owner_source: owner_source(context, owner, old_owner.as_deref()),
                             owner_file_changed_lines: context.owner_file_changed_lines.as_deref(),
                         };
                         change.is_some_and(|(before, after)| {

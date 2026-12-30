@@ -7577,6 +7577,29 @@ while another input tells them apart. A test of 5 keeps it.
 
 The tests are `crates/ripr/tests/unchanged_error_21535.rs`.
 
+### An item of another file that the owner names (#21792)
+
+`use crate::limits::GAP;` above `n + GAP` names a constant of another file. For
+the run on both versions, the owner's file is read as if that constant stood in
+it. The same holds for a function without type parameters and for a struct, and
+for the forms `use super::limits::GAP;`, `use crate::limits::*;`, and
+`limits::GAP` under `use crate::limits;` or `mod limits;`.
+
+An item is taken from the other file only when all of these hold; otherwise the
+finding keeps its reading.
+
+- Every module on the way is declared once by a plain `mod name;`, and its file
+  is indexed.
+- The diff changes neither the other file nor the lines that import or declare
+  it, and no module of the crate is added, moved or gated.
+- The other file declares the name once, at its top.
+- What the item itself names belongs to `std`, or can be taken along in the same
+  way without meeting a name of the owner's file.
+
+A renamed import, a re-export and an associated constant are not followed.
+
+The tests are `crates/ripr/tests/items_of_another_file_21792.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

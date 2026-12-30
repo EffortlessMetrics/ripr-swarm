@@ -44,6 +44,7 @@ mod constants;
 mod file_functions;
 mod float;
 mod formatting;
+mod linked_items;
 mod part_read;
 mod receiver;
 mod written;
@@ -56,6 +57,7 @@ pub(in crate::analysis) use cases::TestCases;
 use constants::Constants;
 use file_functions::{Calls, FileFunctions};
 use float::Float;
+pub(in crate::analysis) use linked_items::CrateFiles;
 use receiver::Receiver;
 
 /// Local bindings and wrapper calls nested deeper than this are not read.
