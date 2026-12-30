@@ -317,10 +317,7 @@ pub(super) fn with_callbacks_inlined(
             for statement in polled.statements {
                 let span = match statement {
                     Statement::ExpressionStatement(statement) => statement.expression.span(),
-                    Statement::ReturnStatement(statement) => match statement.argument.as_ref() {
-                        Some(value) => value.span(),
-                        None => return None,
-                    },
+                    Statement::ReturnStatement(statement) => statement.argument.as_ref()?.span(),
                     // A local of the callback can hide one of the test.
                     _ => return None,
                 };
