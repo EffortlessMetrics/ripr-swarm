@@ -110,6 +110,7 @@ fn assert_honest_events(
     events: &[AnalysisProgressEvent],
     scope: AnalysisProgressScope,
     secret: &str,
+    expected_terminal_stages: usize,
 ) {
     assert!(
         !events.is_empty(),
@@ -131,7 +132,7 @@ fn assert_honest_events(
             "progress event leaked private text `{secret}`: {rendered}"
         );
     }
-    assert_eq!(terminal_count(events), 1);
+    assert_eq!(terminal_count(events), expected_terminal_stages);
 }
 
 #[test]
@@ -160,7 +161,7 @@ fn check_progress_reports_real_boundaries_without_invented_totals() -> Result<()
             AnalysisProgressStage::Completed,
         ]
     );
-    assert_honest_events(&events, AnalysisProgressScope::Diff, &secret);
+    assert_honest_events(&events, AnalysisProgressScope::Diff, &secret, 1);
     Ok(())
 }
 
@@ -208,7 +209,7 @@ fn missing_diff_fails_after_loading_input_without_false_completion() -> Result<(
     );
     assert!(!stages(&events).contains(&AnalysisProgressStage::Completed));
     assert!(!stages(&events).contains(&AnalysisProgressStage::BuildingOutput));
-    assert_honest_events(&events, AnalysisProgressScope::Diff, &secret);
+    assert_honest_events(&events, AnalysisProgressScope::Diff, &secret, 1);
     Ok(())
 }
 
@@ -345,6 +346,7 @@ fn repo_scope_uses_the_same_producer_boundaries() -> Result<(), String> {
         &events,
         AnalysisProgressScope::Repo,
         &sample_root().display().to_string(),
+        1,
     );
     Ok(())
 }
@@ -538,7 +540,7 @@ fn repo_inventory_with_progress_reports_the_diff_stage_shape_at_repo_scope() -> 
         return Err("repo inventory must hand terminal completion to the outer owner".to_string());
     };
     assert_eq!(scope, AnalysisProgressScope::Repo);
-    assert_honest_events(&events, AnalysisProgressScope::Repo, "private-root-text");
+    assert_honest_events(&events, AnalysisProgressScope::Repo, "private-root-text", 0);
     Ok(())
 }
 
