@@ -6,6 +6,10 @@
 //! - check never says it found no seam in the finding's file when repair
 //!   lists seams in that file.
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,7 +39,7 @@ impl Repo {
         commit_change: bool,
     ) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_temp_dir().join(format!(
             "ripr-check-repair-agree-ws-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
@@ -81,7 +85,7 @@ impl Repo {
         base_files: &[(&str, &str)],
     ) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_temp_dir().join(format!(
             "ripr-check-repair-agree-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
@@ -2589,7 +2593,7 @@ fn outer_repo(
     dirty_sibling: bool,
 ) -> Result<Repo, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let outer = std::env::temp_dir().join(format!(
+    let outer = fixture_temp_dir().join(format!(
         "ripr-check-repair-agree-outer-{}-{}",
         std::process::id(),
         SEQUENCE.fetch_add(1, Ordering::Relaxed)

@@ -92,6 +92,7 @@ use super::classify::{
     test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
     whole_signature_parameters,
 };
+use super::extract::{delimited_contents_at, delimited_range, split_top_level_commas};
 use super::facts::{CallFact, FunctionImplContext};
 use super::new_test_target::{self, NewTestTargetAdmission};
 use super::resource_cost::{duration_percentiles, latency_trace_enabled, trace_latency_phase};
@@ -8655,15 +8656,13 @@ fn best_oracle(
     }
 }
 
-// --- Argument-extraction helpers, lifted from analysis::classifier and
-// trimmed to the shape this module needs. The classifier originals stay
-// authoritative for diff-scoped findings; copying keeps the seam path
-// from getting tangled in `Probe`-flavored helpers.
-
+// Look up the callee and its delimiters in code only. The shared comma
+// splitter keeps the original arguments for value resolution (#21770).
 fn call_arguments(text: &str, callee: &str) -> Option<Vec<String>> {
-    let start = named_call_open_paren_index(text, callee)?;
-    let inside = delimited_contents_at(text, start)?;
-    Some(split_top_level_commas(&inside))
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let start = named_call_open_paren_index(&masked, callee)?;
+    let inside = delimited_range(&masked, start)?;
+    Some(split_top_level_commas(&text[inside]))
 }
 
 fn named_call_open_paren_index(text: &str, callee: &str) -> Option<usize> {
@@ -8684,82 +8683,6 @@ fn named_call_span(text: &str, callee: &str) -> Option<(usize, usize)> {
         let open = after_name + crate::analysis::extract::turbofish_len(&text[after_name..]);
         text[open..].starts_with('(').then_some((start, open))
     })
-}
-
-fn delimited_contents_at(text: &str, start: usize) -> Option<String> {
-    let bytes = text.as_bytes();
-    let open = *bytes.get(start)?;
-    let close = match open {
-        b'(' => b')',
-        b'[' => b']',
-        b'{' => b'}',
-        _ => return None,
-    };
-    let open = char::from(open);
-    let close = char::from(close);
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut content_start = None;
-    for (offset, ch) in text[start..].char_indices() {
-        let idx = start + offset;
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            c if c == open => {
-                depth += 1;
-                if depth == 1 {
-                    content_start = Some(idx + ch.len_utf8());
-                }
-            }
-            c if c == close => {
-                depth -= 1;
-                if depth == 0 {
-                    let content_start = content_start?;
-                    return text.get(content_start..idx).map(str::to_string);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn split_top_level_commas(input: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    let mut current = String::new();
-    for ch in input.chars() {
-        match ch {
-            '(' | '[' | '{' => {
-                depth += 1;
-                current.push(ch);
-            }
-            ')' | ']' | '}' => {
-                depth -= 1;
-                current.push(ch);
-            }
-            ',' if depth == 0 => {
-                out.push(current.trim().to_string());
-                current.clear();
-            }
-            _ => current.push(ch),
-        }
-    }
-    let trailing = current.trim().to_string();
-    if !trailing.is_empty() {
-        out.push(trailing);
-    }
-    out
 }
 
 /// Extract literal scalar values from a single call argument.
