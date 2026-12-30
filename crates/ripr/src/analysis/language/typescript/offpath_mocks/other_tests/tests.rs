@@ -1,9 +1,10 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 
 use super::{
-    auto_import_module_path, manual_mock_keys, manual_mock_specifiers, page_middleware_names,
-    parse_auto_import_aliases, plugin_component_registrations, preset_index_in_workspace,
-    setup_files_from_bindings, strip_string_literal,
+    auto_import_module_path, bare_module, manual_mock_keys, manual_mock_specifiers,
+    module_keys_for_workspace_files, module_path, page_middleware_names, parse_auto_import_aliases,
+    plugin_component_registrations, preset_index_in_workspace, setup_files_from_bindings,
+    strip_string_literal,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -28,7 +29,7 @@ fn setup_files_follows_a_local_binding() {
     let source =
         "const files = ['./src/start.ts'];\nexport default { test: { setupFiles: files } }\n";
     assert_eq!(
-        setup_files_from_bindings(Path::new("vitest.config.ts"), source),
+        setup_files_from_bindings(source),
         vec!["./src/start.ts".to_string()]
     );
 }
@@ -166,7 +167,46 @@ fn parse_auto_import_aliases_indexes_local_binding_and_later_tuples() {
 fn setup_files_from_bindings_reads_multiline_arrays() {
     let source = "const files = [\n  './src/start.ts',\n  './src/other.ts',\n];\nexport default { test: { setupFiles: files } }\n";
     assert_eq!(
-        setup_files_from_bindings(Path::new("vitest.config.ts"), source),
+        setup_files_from_bindings(source),
         vec!["./src/start.ts".to_string(), "./src/other.ts".to_string()]
     );
+}
+
+#[test]
+fn files_that_share_a_module_path_get_a_key_each() {
+    let files = [
+        "src/help.js",
+        "src/help.ts",
+        "src/one.ts",
+        "src/two/index.ts",
+    ]
+    .map(PathBuf::from);
+    let keys = module_keys_for_workspace_files(&files);
+    let [js, ts, one, _] = files.each_ref().map(|file| keys[file].as_str());
+    assert_ne!(js, ts);
+    assert_eq!([module_path(js), module_path(ts)], ["src/help"; 2]);
+    assert_eq!([bare_module(js), bare_module(ts)], ["src/help"; 2]);
+    assert_eq!(one, "src/one");
+    let mut texts = HashMap::new();
+    for (key, file) in [
+        ("src/__mocks__/help::src/__mocks__/help.js", "help.js"),
+        ("src/__mocks__/help::src/__mocks__/help.ts", "help.ts"),
+    ] {
+        texts.insert(key.to_string(), (PathBuf::from(file), Cow::Borrowed("")));
+    }
+    assert_eq!(manual_mock_keys(&texts, js).len(), 2);
+}
+
+#[test]
+fn setup_files_read_a_typed_binding_and_skip_lists_that_never_close() {
+    let source = "const files: string[] = ['./src/start.ts']\nexport default { test: { setupFiles: files } }\n";
+    assert_eq!(
+        setup_files_from_bindings(source),
+        vec!["./src/start.ts".to_string()]
+    );
+    let open = format!(
+        "{}export default {{ test: {{ setupFiles: files }} }}\n",
+        "const files = ['./src/start.ts'\n".repeat(3_000)
+    );
+    assert!(setup_files_from_bindings(&open).is_empty());
 }

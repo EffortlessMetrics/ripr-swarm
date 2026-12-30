@@ -827,3 +827,68 @@ fn a_wrapper_the_edit_removes_keeps_the_credit() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Two files of one name but for the ending are both read, on every run.
+#[test]
+fn files_that_share_a_name_are_all_read() -> Result<(), String> {
+    const SEES: &str = "import { expect, test } from 'vitest'\nimport { bumped } from '../src/help'\ntest('sees', () => {\n  expect(bumped()).toBe(2)\n})\n";
+    const OTHER: &str =
+        "import { expect, test } from 'vitest'\ntest('other', () => {\n  expect(1).toBe(1)\n})\n";
+    const HELP: &str = "import { useCount } from './m'\nexport const bumped = () => {\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}\n";
+    const PLAIN: &str = "export const bumped = () => 2\n";
+    let test = count_test("  const { bump } = useCount(log)\n  bump()\n");
+    let table: [(&str, &str, &[(&str, &str)]); 5] = [
+        (
+            "weakly_exposed",
+            "neither test file loads it",
+            &[("test/a.test.js", OTHER), ("test/a.test.ts", OTHER)],
+        ),
+        (
+            "exposed",
+            "the .js test",
+            &[
+                ("test/a.test.js", SEES),
+                ("test/a.test.ts", OTHER),
+                ("src/help.ts", HELP),
+            ],
+        ),
+        (
+            "exposed",
+            "the .ts test",
+            &[
+                ("test/a.test.js", OTHER),
+                ("test/a.test.ts", SEES),
+                ("src/help.ts", HELP),
+            ],
+        ),
+        (
+            "exposed",
+            "the .ts helper",
+            &[
+                ("test/a.test.ts", SEES),
+                ("src/help.js", PLAIN),
+                ("src/help.ts", HELP),
+            ],
+        ),
+        (
+            "exposed",
+            "the .js helper",
+            &[
+                ("test/a.test.ts", SEES),
+                ("src/help.js", HELP),
+                ("src/help.ts", PLAIN),
+            ],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (class, case, more) in table {
+        // A pick by hash order changed from run to run.
+        for _ in 0..4 {
+            match findings(COUNT, COUNT_WRITE, "", &test, more)?.as_slice() {
+                [finding] if finding["classification"] == class => {}
+                found => wrong.push(format!("{case}: {found:?}")),
+            }
+        }
+    }
+    wrong.is_empty().then_some(()).ok_or(wrong.join("\n"))
+}

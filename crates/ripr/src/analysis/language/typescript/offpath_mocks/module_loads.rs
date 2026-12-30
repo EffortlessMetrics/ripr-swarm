@@ -35,32 +35,38 @@ const NUXT_MODULES: &[&str] = &["#app", "#imports", "#components", "#build", "vu
 /// Most directory entries read while looking for component files.
 const MAX_ENTRIES: usize = 200_000;
 
-/// Module keys for files whose stem ends with `.spec` and share a basename.
+/// Stands between a module path several files share and the file a key means.
+const FILE_MARK: &str = "::";
+
+/// The key of each file: its module path, and the file after it where another
+/// file has the same module path (`help.js` beside `help.ts`).
 fn module_keys_for_workspace_files(files: &[PathBuf]) -> HashMap<PathBuf, String> {
-    let mut by_base: HashMap<String, usize> = HashMap::new();
+    let mut by_path: HashMap<String, Vec<&PathBuf>> = HashMap::new();
     for file in files {
-        *by_base.entry(normalized_module_path(file)).or_insert(0) += 1;
+        by_path
+            .entry(normalized_module_path(file))
+            .or_default()
+            .push(file);
     }
-    files
-        .iter()
-        .map(|file| {
-            let base = normalized_module_path(file);
-            let key = if by_base.get(&base).copied().unwrap_or(0) > 1 {
-                file.extension()
-                    .and_then(|ext| ext.to_str())
-                    .filter(|_| {
-                        file.file_stem()
-                            .and_then(|stem| stem.to_str())
-                            .is_some_and(|stem| stem.contains(".spec"))
-                    })
-                    .map(|ext| format!("{base}::{ext}"))
-                    .unwrap_or(base)
-            } else {
-                base
-            };
-            (file.clone(), key)
+    by_path
+        .into_iter()
+        .flat_map(|(path, files)| {
+            let shared = files.iter().any(|file| *file != files[0]);
+            files.into_iter().map(move |file| {
+                let key = if shared {
+                    format!("{path}{FILE_MARK}{}", normalized_path(file))
+                } else {
+                    path.clone()
+                };
+                (file.clone(), key)
+            })
         })
         .collect()
+}
+
+/// The module path of `key`, which several files may share.
+fn module_path(key: &str) -> &str {
+    key.split_once(FILE_MARK).map_or(key, |(path, _)| path)
 }
 
 /// Whether a test file other than `read_files` loads the owner's module, or
@@ -99,8 +105,10 @@ pub(crate) fn module_loaded_by_other_tests(
     if is_method {
         // A mock under `__mocks__` stands in for a module the class loads.
         seen.extend(project.in_folder("__mocks__").map(str::to_string));
-        if !seen.insert(owner_module.to_string()) {
-            return true;
+        for owner_key in project.keys_of(owner_module) {
+            if !seen.insert(owner_key) {
+                return true;
+            }
         }
     }
     // A related test may still use a wrapper of the owner it does not import.
@@ -113,7 +121,7 @@ pub(crate) fn module_loaded_by_other_tests(
         };
         seen.extend(
             used.into_iter()
-                .filter(|used| *used != owner_module)
+                .filter(|used| module_path(used) != owner_module)
                 .map(str::to_string),
         );
     }
@@ -132,7 +140,7 @@ pub(crate) fn module_loaded_by_other_tests(
             return true;
         };
         if has_computed_import(source) && !imports_listed_paths(source)
-            || !(is_method && module == owner_module)
+            || !(is_method && module_path(&module) == owner_module)
                 && words(source).any(|word| word == owner_name)
         {
             return true;
@@ -183,7 +191,10 @@ pub(crate) fn module_loaded_by_other_tests(
             }
             next.extend(named.into_iter().map(str::to_string));
         }
-        if next.iter().any(|module| module == owner_module) {
+        if next
+            .iter()
+            .any(|module| module_path(module) == owner_module)
+        {
             return true;
         }
         for next in next {
@@ -311,6 +322,10 @@ struct Project<'a> {
     graph: ModuleGraph<'a>,
     texts: HashMap<String, (PathBuf, Cow<'a, str>)>,
     module_keys: HashMap<PathBuf, String>,
+    /// The keys of the files behind each module path that several share.
+    shared: HashMap<String, Vec<String>>,
+    /// The names each set of configs imports for the code below it.
+    aliases: std::cell::RefCell<HashMap<Vec<PathBuf>, std::rc::Rc<NamedModules>>>,
     manifests: Manifests<'a>,
     /// The modules behind each exported name, and behind each component's own
     /// name in small letters. A default export goes by its file's, like that.
@@ -360,10 +375,21 @@ impl<'a> Project<'a> {
                 .unwrap_or_else(|| normalized_path(&file));
             texts.insert(key, (file, Cow::Owned(text)));
         }
+        let mut shared: HashMap<String, Vec<String>> = HashMap::new();
+        for key in texts.keys() {
+            if let Some((path, _)) = key.split_once(FILE_MARK) {
+                shared
+                    .entry(path.to_string())
+                    .or_default()
+                    .push(key.clone());
+            }
+        }
         Some(Self {
             graph,
             texts,
             module_keys,
+            shared,
+            aliases: std::cell::RefCell::new(HashMap::new()),
             manifests: Manifests {
                 root: inputs.workspace_root,
                 members,
@@ -380,6 +406,14 @@ impl<'a> Project<'a> {
             .unwrap_or_else(|| normalized_module_path(file))
     }
 
+    /// The keys of every file that `path` may mean.
+    fn keys_of(&self, path: &str) -> Vec<String> {
+        match self.shared.get(path) {
+            Some(keys) => keys.clone(),
+            None => vec![path.to_string()],
+        }
+    }
+
     /// The workspace modules `specifier` may name. One that does not resolve
     /// may name each module whose path ends with it (`src/help`), or with what
     /// follows its first segment (`@/help`, `@app/help`).
@@ -393,6 +427,10 @@ impl<'a> Project<'a> {
                 self.graph.inputs.workspace_root,
             ),
         };
+        let shared = resolved.as_ref().and_then(|module| self.shared.get(module));
+        if let Some(keys) = shared {
+            return keys.iter().map(String::as_str).collect();
+        }
         let exact = resolved.and_then(|module| {
             COMPONENT_ENDINGS
                 .iter()
@@ -417,13 +455,15 @@ impl<'a> Project<'a> {
             .keys()
             .map(String::as_str)
             .filter(|module| {
-                [module, bare_module(module)].iter().any(|module| {
-                    ends.iter().any(|end| {
-                        module
-                            .strip_suffix(end.as_str())
-                            .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+                [module_path(module), bare_module(module)]
+                    .iter()
+                    .any(|module| {
+                        ends.iter().any(|end| {
+                            module
+                                .strip_suffix(end.as_str())
+                                .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+                        })
                     })
-                })
             })
             .collect()
     }
@@ -447,7 +487,7 @@ impl<'a> Project<'a> {
             let folder = format!("{folder}/");
             let known = out.len();
             let modules = self.texts.keys().map(String::as_str);
-            out.extend(modules.filter(|module| module.contains(&folder)));
+            out.extend(modules.filter(|module| module_path(module).contains(&folder)));
             if out.len() == known {
                 return None;
             }
@@ -457,10 +497,12 @@ impl<'a> Project<'a> {
 
     /// The modules whose path has the folder `name`, itself in any folder.
     fn in_folder(&self, name: &str) -> impl Iterator<Item = &str> {
-        self.texts
-            .keys()
-            .map(String::as_str)
-            .filter(move |module| module.rsplit('/').skip(1).any(|part| part == name))
+        self.texts.keys().map(String::as_str).filter(move |module| {
+            module_path(module)
+                .rsplit('/')
+                .skip(1)
+                .any(|part| part == name)
+        })
     }
 
     /// The files a test runner config names under `setupFiles`.
@@ -468,7 +510,9 @@ impl<'a> Project<'a> {
         let literal_setup_files = self
             .texts
             .iter()
-            .filter(|(module, _)| module.ends_with(".config") || module.contains("vitest"))
+            .filter(|(module, _)| {
+                module_path(module).ends_with(".config") || module.contains("vitest")
+            })
             .flat_map(|(_, (file, source))| {
                 source
                     .split("setupFiles")
@@ -490,7 +534,7 @@ impl<'a> Project<'a> {
                     .flat_map(|path| self.modules(file, path).into_iter().map(str::to_string))
             });
         let bound_setup_files = self.texts.iter().flat_map(|(_, (file, source))| {
-            setup_files_from_bindings(file, source)
+            setup_files_from_bindings(source)
                 .into_iter()
                 .flat_map(|path| self.modules(file, &path))
                 .map(str::to_string)
@@ -500,29 +544,51 @@ impl<'a> Project<'a> {
 
     /// Aliased names from `unplugin-auto-import`, including preset packages.
     fn config_auto_imported(&self, file: &Path, source: &str) -> Option<Vec<String>> {
-        let mut aliases = self.manifests.config_auto_import_modules(file)?;
-        if let Some(root) = self.manifests.root {
-            for package in self.manifests.workspace_preset_packages(file, root) {
-                let key = normalized_module_path(&package);
-                let text = self
-                    .texts
-                    .get(&key)
-                    .map(|(_, source)| source.clone())
-                    .or_else(|| {
-                        super::super::read_source_text(&root.join(&package)).map(Cow::Owned)
-                    });
-                if let Some(text) = text {
-                    aliases.extend(parse_auto_import_aliases(&text));
-                }
+        let root = self.manifests.root?;
+        let configs = self.manifests.configs_above(file);
+        if configs.is_empty() {
+            return Some(Vec::new());
+        }
+        let known = self.aliases.borrow().get(&configs).cloned();
+        let aliases = known.unwrap_or_else(|| {
+            let read = std::rc::Rc::new(self.config_aliases(root, &configs));
+            self.aliases.borrow_mut().insert(configs, read.clone());
+            read
+        });
+        if aliases.is_empty() {
+            return Some(Vec::new());
+        }
+        let words: HashSet<&str> = words(source).collect();
+        let named = words.into_iter().filter_map(|word| aliases.get(word));
+        Some(
+            named
+                .flatten()
+                .flat_map(|path| self.keys_of(path))
+                .collect(),
+        )
+    }
+
+    /// The names `configs` and the preset packages they load import for the
+    /// code, with the module path of each.
+    fn config_aliases(&self, root: &Path, configs: &[PathBuf]) -> NamedModules {
+        let mut texts: Vec<Cow<'_, str>> = configs
+            .iter()
+            .map(|config| Cow::Owned(self.manifests.text(root, config)))
+            .collect();
+        for package in preset_packages(root, &texts) {
+            let known = self.texts.get(&normalized_module_path(&package));
+            let text = known
+                .map(|(_, source)| source.clone())
+                .or_else(|| super::super::read_source_text(&root.join(&package)).map(Cow::Owned));
+            texts.extend(text);
+        }
+        let mut out = NamedModules::new();
+        for text in &texts {
+            for (name, paths) in parse_auto_import_aliases(text) {
+                out.entry(name).or_default().extend(paths);
             }
         }
-        let mut out = Vec::new();
-        for word in words(source).collect::<HashSet<_>>() {
-            if let Some(targets) = aliases.get(word) {
-                out.extend(targets.clone());
-            }
-        }
-        Some(out)
+        out
     }
 
     /// Vitest manual mocks (`vi.mock` without a factory) under `__mocks__/`.
@@ -546,12 +612,7 @@ impl<'a> Project<'a> {
         let stem = format!("middleware/{name}");
         self.texts
             .keys()
-            .filter(|key| {
-                bare_module(key) == stem
-                    || key
-                        .strip_prefix(&stem)
-                        .is_some_and(|tail| tail.is_empty() || tail.starts_with("::"))
-            })
+            .filter(|key| bare_module(key) == stem)
             .cloned()
             .collect()
     }
@@ -653,6 +714,7 @@ fn is_component(module: &str) -> bool {
 
 /// A module's path without a component extension and a last `index`.
 fn bare_module(module: &str) -> &str {
+    let module = module_path(module);
     let module = [".vue", ".svelte"]
         .iter()
         .find_map(|extension| module.strip_suffix(extension))
@@ -878,48 +940,44 @@ impl Manifests<'_> {
         })
     }
 
-    /// Auto-import alias names from config files and preset packages.
-    fn config_auto_import_modules(&self, file: &Path) -> Option<NamedModules> {
-        let mut out = NamedModules::new();
-        for config in CONFIGS.split(' ') {
-            if let Some(text) = self.text_above(file, config) {
-                out.extend(parse_auto_import_aliases(&text));
-            }
-        }
-        Some(out)
+    /// For each config name, the nearest file above `file` that holds text.
+    fn configs_above(&self, file: &Path) -> Vec<PathBuf> {
+        let Some(root) = self.root else {
+            return Vec::new();
+        };
+        let nearest = |name: &str| {
+            file.ancestors()
+                .skip(1)
+                .map(|folder| folder.join(name))
+                .find(|path| self.holds_text(root, path))
+        };
+        CONFIGS.split(' ').filter_map(nearest).collect()
     }
 
-    fn text_above(&self, file: &Path, name: &str) -> Option<String> {
-        let root = self.root?;
-        file.ancestors().skip(1).find_map(|folder| {
-            let path = folder.join(name);
-            let mut texts = self.texts.borrow_mut();
-            let text = texts.entry(path).or_insert_with_key(|path| {
-                super::super::read_source_text(&root.join(path)).unwrap_or_default()
-            });
-            (!text.is_empty()).then(|| text.clone())
-        })
+    fn holds_text(&self, root: &Path, path: &Path) -> bool {
+        if let Some(text) = self.texts.borrow().get(path) {
+            return !text.is_empty();
+        }
+        !self.text(root, path).is_empty()
     }
 
-    fn workspace_preset_packages(&self, file: &Path, root: &Path) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        for config in CONFIGS.split(' ') {
-            let Some(text) = self.text_above(file, config) else {
-                continue;
-            };
-            for specifier in super::import_specifiers(&text) {
-                if is_relative_specifier(&specifier) {
-                    continue;
-                }
-                if let Some(path) = preset_index_in_workspace(root, &specifier) {
-                    out.push(path);
-                }
-            }
-        }
-        out.sort();
-        out.dedup();
-        out
+    fn text(&self, root: &Path, path: &Path) -> String {
+        let mut texts = self.texts.borrow_mut();
+        let text = texts.entry(path.to_path_buf()).or_insert_with_key(|path| {
+            super::super::read_source_text(&root.join(path)).unwrap_or_default()
+        });
+        text.clone()
     }
+}
+
+/// The entry files of the workspace packages that `configs` import.
+fn preset_packages(root: &Path, configs: &[Cow<'_, str>]) -> std::collections::BTreeSet<PathBuf> {
+    configs
+        .iter()
+        .flat_map(|text| super::import_specifiers(text))
+        .filter(|specifier| !is_relative_specifier(specifier))
+        .filter_map(|specifier| preset_index_in_workspace(root, &specifier))
+        .collect()
 }
 
 /// The preset entry file for a workspace package `name`, when it exists.
@@ -947,70 +1005,53 @@ fn preset_index_in_workspace(root: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-fn setup_files_from_bindings(file: &Path, source: &str) -> Vec<String> {
-    let mut bindings: HashMap<&str, Vec<String>> = HashMap::new();
-    let mut idx = 0;
-    let bytes = source.as_bytes();
-    while idx < bytes.len() {
-        let rest = &source[idx..];
-        let line_start = idx;
-        let line_end = rest.find('\n').map_or(source.len(), |at| idx + at);
-        let line = source[line_start..line_end].trim();
-        idx = if line_end < source.len() {
-            line_end + 1
-        } else {
-            source.len()
-        };
+/// The paths of `const names = ['./a.ts']` lists that a `setupFiles: names`
+/// of the same file uses.
+fn setup_files_from_bindings(source: &str) -> Vec<String> {
+    let used: HashSet<&str> = source
+        .match_indices("setupFiles")
+        .filter_map(|(at, key)| {
+            let value = source[at + key.len()..].trim_start().strip_prefix(':')?;
+            value
+                .trim_start()
+                .split(|ch: char| ch.is_whitespace() || matches!(ch, '}' | ']' | ','))
+                .next()
+        })
+        .filter(|name| !name.is_empty() && !name.starts_with('['))
+        .collect();
+    if used.is_empty() {
+        return Vec::new();
+    }
+    let mut lists: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut at = 0;
+    for line in source.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
         let Some((left, right)) = line.split_once('=') else {
             continue;
         };
-        if !left.contains("const") || !right.contains('[') {
+        let Some((_, name)) = left.split_once("const ") else {
+            continue;
+        };
+        let name = name.split(':').next().unwrap_or_default().trim();
+        if !used.contains(name) {
             continue;
         }
-        let name = left
-            .split_whitespace()
-            .nth_back(0)
-            .filter(|name| name.chars().all(|ch| ch.is_alphanumeric() || ch == '_'));
-        let Some(name) = name else {
+        let Some(open) = right.find('[') else {
             continue;
         };
-        let raw_line = &source[line_start..line_end];
-        let trim_left = raw_line.len().saturating_sub(raw_line.trim_start().len());
-        let Some(bracket_in_line) = line.find('[') else {
-            continue;
-        };
-        let array_start = line_start + trim_left + bracket_in_line;
-        let array_text = collect_bracket_literal(source, array_start);
-        let literals = array_text
+        let paths: Vec<String> = bracket_literal(&source[start + left.len() + 1 + open..])
             .split(['"', '\'', '`'])
             .skip(1)
             .step_by(2)
-            .filter(|path| path.starts_with('.') || path.starts_with('/'))
+            .filter(|path| path.starts_with(['.', '/']))
             .map(str::to_string)
-            .collect::<Vec<_>>();
-        if !literals.is_empty() {
-            bindings.insert(name, literals);
+            .collect();
+        if !paths.is_empty() {
+            lists.insert(name, paths);
         }
     }
-    let mut out = Vec::new();
-    for (at, _) in source.match_indices("setupFiles") {
-        let tail = source[at + "setupFiles".len()..].trim_start();
-        let binding = tail
-            .strip_prefix(':')
-            .map(str::trim_start)
-            .and_then(|name| {
-                name.split(|ch: char| ch.is_whitespace() || matches!(ch, '}' | ']' | ','))
-                    .next()
-            })
-            .filter(|name| !name.is_empty() && !name.starts_with('['));
-        if let Some(name) = binding
-            && let Some(paths) = bindings.get(name)
-        {
-            out.extend(paths.iter().cloned());
-        }
-    }
-    let _ = file;
-    out
+    lists.into_values().flatten().collect()
 }
 
 fn manual_mock_specifiers(source: &str) -> Vec<String> {
@@ -1051,6 +1092,7 @@ fn manual_mock_specifiers(source: &str) -> Vec<String> {
 }
 
 fn manual_mock_keys(texts: &HashMap<String, (PathBuf, Cow<'_, str>)>, module: &str) -> Vec<String> {
+    let module = module_path(module);
     let parent = module.rsplit_once('/').map_or("", |(parent, _)| parent);
     let leaf = module.rsplit('/').next().unwrap_or(module);
     let mock_base = if parent.is_empty() {
@@ -1175,25 +1217,21 @@ fn auto_import_tuple_local(pair: &str) -> Option<String> {
     }
 }
 
-fn collect_bracket_literal(source: &str, open_at: usize) -> String {
-    if !source.as_bytes().get(open_at).is_some_and(|&b| b == b'[') {
-        return String::new();
-    }
+/// Longest list read, in characters: a file may open many it never closes.
+const MAX_LIST: usize = 20_000;
+
+/// The list that `source` starts with, or nothing when it is not closed.
+fn bracket_literal(source: &str) -> &str {
     let mut depth = 0usize;
-    let mut out = String::new();
-    for (offset, ch) in source[open_at..].char_indices() {
-        if ch == '[' {
-            depth += 1;
-        } else if ch == ']' {
-            depth = depth.saturating_sub(1);
-            if depth == 0 {
-                let end = open_at + offset + ch.len_utf8();
-                out.push_str(&source[open_at..end]);
-                break;
-            }
+    for (at, ch) in source.char_indices().take(MAX_LIST) {
+        match ch {
+            '[' => depth += 1,
+            ']' if depth <= 1 => return &source[..=at],
+            ']' => depth -= 1,
+            _ => {}
         }
     }
-    out
+    ""
 }
 
 fn auto_import_module_path(from: &str) -> String {
