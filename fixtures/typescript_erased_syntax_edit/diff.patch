@@ -1,7 +1,7 @@
 diff --git a/src/value.ts b/src/value.ts
 --- a/src/value.ts
 +++ b/src/value.ts
-@@ -1,18 +1,18 @@
+@@ -1,19 +1,19 @@
  export function missing(key: string): unknown {
 -  return undefined as any
 +  return undefined
@@ -19,9 +19,10 @@ diff --git a/src/value.ts b/src/value.ts
  
  export function price(total: number): number {
 -  if (total > 100) {
--    return (total as number) - 10
 +  if (total >= 100) {
-+    return (total as any) - 10
+     const base = total
+-    return (base as number) - 10
++    return (base as any) - 10
    }
    return total
  }

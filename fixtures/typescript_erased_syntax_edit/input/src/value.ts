@@ -12,7 +12,8 @@ export function next(n?: number): number {
 
 export function price(total: number): number {
   if (total >= 100) {
-    return (total as any) - 10
+    const base = total
+    return (base as any) - 10
   }
   return total
 }

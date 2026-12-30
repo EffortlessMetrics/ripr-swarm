@@ -15,20 +15,20 @@
 use super::comment_whitespace_only::reconstruct_old_source;
 use super::parse::{nesting_over_budget, parse_on_worker, source_may_contain_jsx};
 use super::source_type_for;
-use crate::analysis::diff::{ChangedFile, ChangedLine};
+use crate::analysis::diff::ChangedFile;
 use oxc_allocator::{Allocator, TakeIn};
 use oxc_ast::ast::{
     CallExpression, ChainElement, ChainExpression, Class, Decorator, Expression, JSXOpeningElement,
     NewExpression, Program, TSEnumDeclaration, TSModuleDeclaration, TaggedTemplateExpression,
 };
-use oxc_ast_visit::{VisitMut, walk_mut};
+use oxc_ast_visit::{Visit, VisitMut, walk_mut};
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::ContentEq;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 
-/// Most lines tried one by one when the file also holds another change.
-const MAX_LINES_TRIED: usize = 32;
+/// Most changed runs tried when the file also holds another change.
+const MAX_RUNS_TRIED: usize = 32;
 
 /// The changed lines that rewrote only erased syntax.
 #[derive(Debug, Default)]
@@ -37,13 +37,31 @@ pub(super) struct ErasedEdit {
     pub(super) whole_file: bool,
     /// New-side lines of that kind.
     pub(super) added_lines: BTreeSet<usize>,
+    /// Old-side lines of that kind.
+    pub(super) removed_lines: BTreeSet<usize>,
 }
 
-pub(super) fn erased_syntax_edit(
-    changed: &ChangedFile,
-    new_source: &str,
-    counterparts: &BTreeMap<usize, &ChangedLine>,
-) -> ErasedEdit {
+/// One unbroken block of changed lines: where it starts on each side
+/// (0-based) and how many lines it holds there.
+#[derive(Clone, Copy)]
+struct Run {
+    old: usize,
+    removed: usize,
+    new: usize,
+    added: usize,
+}
+
+impl Run {
+    fn old_range(&self) -> std::ops::Range<usize> {
+        self.old..self.old + self.removed
+    }
+
+    fn new_range(&self) -> std::ops::Range<usize> {
+        self.new..self.new + self.added
+    }
+}
+
+pub(super) fn erased_syntax_edit(changed: &ChangedFile, new_source: &str) -> ErasedEdit {
     let typescript = changed
         .path
         .extension()
@@ -60,47 +78,100 @@ pub(super) fn erased_syntax_edit(
     };
     // One line ending on both sides: the rebuilt old version has only `\n`.
     let new_lines: Vec<&str> = new_source.lines().collect();
+    let old_lines: Vec<&str> = old_source.lines().collect();
     let new = joined(&new_lines);
-    let old = joined(&old_source.lines().collect::<Vec<_>>());
+    let old = joined(&old_lines);
     if only_erased_syntax_differs(&changed.path, &old, &new) {
         return ErasedEdit {
             whole_file: true,
             added_lines: changed.added_lines.iter().map(|line| line.line).collect(),
+            removed_lines: changed.removed_lines.iter().map(|line| line.line).collect(),
         };
     }
 
-    // The file holds another change too. A line counts when putting its old
-    // text back leaves the emitted JavaScript as it is.
-    let reverted = |lines: &[(usize, &str)]| {
-        let mut text = new_lines.clone();
-        for (line, old_text) in lines {
-            if let Some(slot) = line.checked_sub(1).and_then(|index| text.get_mut(index)) {
-                *slot = old_text.trim_end_matches('\r');
-            }
+    // The file holds another change too. A run counts when its edit alone is
+    // of this kind both ways: undone inside the new version, and made inside
+    // the old one. One line is not enough, since another line of its run (a
+    // comment delimiter, a `} else {`) can carry the change and never be
+    // probed; the old version catches the same from another run.
+    let erased_only = |runs: &[Run]| {
+        let (mut undone, mut made) = (new_lines.clone(), old_lines.clone());
+        // Last first, so that earlier positions stay put.
+        for run in runs.iter().rev() {
+            let (Some(removed), Some(added)) = (
+                old_lines.get(run.old_range()),
+                new_lines.get(run.new_range()),
+            ) else {
+                return false;
+            };
+            undone.splice(run.new_range(), removed.iter().copied());
+            made.splice(run.old_range(), added.iter().copied());
         }
-        joined(&text)
+        only_erased_syntax_differs(&changed.path, &joined(&undone), &new)
+            && only_erased_syntax_differs(&changed.path, &old, &joined(&made))
     };
-    let erased: Vec<(usize, &str)> = counterparts
-        .iter()
-        .filter(|(line, removed)| {
-            new_lines
-                .get(line.wrapping_sub(1))
-                .is_some_and(|text| *text != removed.text.trim_end_matches('\r'))
-                && (may_hold_erased_syntax(&removed.text)
-                    || may_hold_erased_syntax(new_lines[**line - 1]))
+    let erased: Vec<Run> = changed_runs(changed, old_lines.len(), new_lines.len())
+        .into_iter()
+        .filter(|run| {
+            old_lines
+                .get(run.old_range())
+                .into_iter()
+                .chain(new_lines.get(run.new_range()))
+                .flatten()
+                .any(|line| may_hold_erased_syntax(line))
         })
-        .take(MAX_LINES_TRIED)
-        .map(|(&line, removed)| (line, removed.text.as_str()))
-        .filter(|one| only_erased_syntax_differs(&changed.path, &reverted(&[*one]), &new))
+        .take(MAX_RUNS_TRIED)
+        .filter(|run| erased_only(&[*run]))
         .collect();
-    // Each line alone is not enough: put them all back at once.
-    if erased.is_empty() || !only_erased_syntax_differs(&changed.path, &reverted(&erased), &new) {
+    // Each run alone is not enough: take them all at once.
+    if erased.is_empty() || !erased_only(&erased) {
         return ErasedEdit::default();
     }
     ErasedEdit {
         whole_file: false,
-        added_lines: erased.into_iter().map(|(line, _)| line).collect(),
+        added_lines: erased
+            .iter()
+            .flat_map(Run::new_range)
+            .map(|index| index + 1)
+            .collect(),
+        removed_lines: erased
+            .iter()
+            .flat_map(Run::old_range)
+            .map(|index| index + 1)
+            .collect(),
     }
+}
+
+/// The runs of the diff, in file order. Lines it neither added nor removed
+/// stand in the same order on both sides and end a run.
+fn changed_runs(changed: &ChangedFile, old_len: usize, new_len: usize) -> Vec<Run> {
+    let added: BTreeSet<usize> = changed.added_lines.iter().map(|line| line.line).collect();
+    let removed: BTreeSet<usize> = changed.removed_lines.iter().map(|line| line.line).collect();
+    let (mut old, mut new) = (0, 0);
+    let mut runs = Vec::new();
+    while old < old_len || new < new_len {
+        let mut run = Run {
+            old,
+            removed: 0,
+            new,
+            added: 0,
+        };
+        while old < old_len && removed.contains(&(old + 1)) {
+            old += 1;
+            run.removed += 1;
+        }
+        while new < new_len && added.contains(&(new + 1)) {
+            new += 1;
+            run.added += 1;
+        }
+        if run.removed + run.added > 0 {
+            runs.push(run);
+        } else {
+            old += 1;
+            new += 1;
+        }
+    }
+    runs
 }
 
 fn joined(lines: &[&str]) -> String {
@@ -154,17 +225,28 @@ fn program<'a>(file: &Path, source: &str, allocator: &'a Allocator) -> Option<Pr
 /// Takes the erased syntax out of `program`. `false` when it holds a
 /// decorator, whose metadata reads types.
 fn erase<'a>(program: &mut Program<'a>, allocator: &'a Allocator) -> bool {
-    let mut eraser = Eraser {
-        allocator,
-        decorated: false,
-    };
-    eraser.visit_program(program);
-    !eraser.decorated
+    // Looked for first: the eraser does not enter a namespace.
+    let mut decorators = Decorators { found: false };
+    decorators.visit_program(program);
+    if decorators.found {
+        return false;
+    }
+    Eraser { allocator }.visit_program(program);
+    true
+}
+
+struct Decorators {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for Decorators {
+    fn visit_decorator(&mut self, _: &Decorator<'a>) {
+        self.found = true;
+    }
 }
 
 struct Eraser<'a> {
     allocator: &'a Allocator,
-    decorated: bool,
 }
 
 impl<'a> VisitMut<'a> for Eraser<'a> {
@@ -229,10 +311,6 @@ impl<'a> VisitMut<'a> for Eraser<'a> {
     fn visit_class(&mut self, it: &mut Class<'a>) {
         it.super_type_arguments = None;
         walk_mut::walk_class(self, it);
-    }
-
-    fn visit_decorator(&mut self, _: &mut Decorator<'a>) {
-        self.decorated = true;
     }
 
     // Both emit code from what they hold, so their bodies stay as written.

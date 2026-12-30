@@ -1959,13 +1959,7 @@ impl TypeScriptAdapter {
             // an edit of only these runs as before.
             let erased = source_by_normalized
                 .get(&normalized_path(&changed.path))
-                .map(|source| {
-                    erased_syntax::erased_syntax_edit(
-                        changed,
-                        source,
-                        &changed.aligned_counterparts(),
-                    )
-                })
+                .map(|source| erased_syntax::erased_syntax_edit(changed, source))
                 .unwrap_or_default();
             // Owner-extraction gap detection (#4104-A): a changed line inside
             // an owner shape the extractor does not index produces NO finding
@@ -1986,7 +1980,7 @@ impl TypeScriptAdapter {
                         changed
                             .removed_lines
                             .iter()
-                            .filter(|_| !erased.whole_file)
+                            .filter(|removed| !erased.removed_lines.contains(&removed.line))
                             .map(|removed| removed.new_side_line)
                             .filter(|line| {
                                 inside_private_member_boundary(&private_boundaries, *line)
@@ -2842,7 +2836,9 @@ impl TypeScriptAdapter {
                 &all_owners,
                 &findings,
                 |(line, old_line), text, owner| {
-                    if inside_private_member_boundary(&private_boundaries, line) {
+                    if erased.removed_lines.contains(&old_line)
+                        || inside_private_member_boundary(&private_boundaries, line)
+                    {
                         return None;
                     }
                     // The wrapper's owner lookup is the span check only: the
