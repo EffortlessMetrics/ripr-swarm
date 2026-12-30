@@ -18991,10 +18991,12 @@ side stays `/* expected */` while the concrete input side still emits. The
 typed parts ride the missing-discriminator record as an additive optional
 `drafted_boundary` member (`arguments[]`, `expected` when derived). The draft
 is a static model of the current behavior, not a run result: ripr has not run
-or verified anything, and the developer confirms the expected value before
-relying on the test — the repair-start output prints that note verbatim under
-the drafted assertion. Both members are additive, so `schema_version` stays
-`0.5`.
+or verified anything. `assertion_shape.note` says so beside the literal, and
+what to do when the change is not meant to give that value: stop and report it.
+It is present only for `drafted_static_fold`, and the agent brief and
+`review-comments` carry the same member (#20774). The repair-start output,
+`commands.md` and the editor hover print the note under the drafted assertion.
+The members are additive, so `schema_version` stays `0.5`.
 
 `ripr agent packet --root . --seam-id <id> --json` emits the same
 `agent-seam-packets-json` envelope filtered to one visible seam. It does not

@@ -11,9 +11,10 @@ pub(crate) const FILL_IN_NOTE: &str = "replace each /* ... */ comment with a rea
 
 /// Note printed under a drafted concrete assertion: the values come from
 /// ripr's static model of the current behavior, not from a run, so the
-/// draft must not read as a verified assertion. The phrases are the honesty
-/// contract the repair surfaces keep verbatim.
-pub(crate) const DRAFTED_ASSERTION_NOTE: &str = "drafted from the current behavior; ripr has not run or verified anything, and the developer confirms the expected value before relying on this test";
+/// draft must not read as a verified assertion. An agent that pastes it passes
+/// its test even when the change is wrong, so the note also says what to do
+/// then (#20774). Every surface that shows the draft keeps it verbatim.
+pub(crate) const DRAFTED_ASSERTION_NOTE: &str = "drafted from the current behavior; ripr has not run or verified anything; if the change is not meant to give this value, stop and report it";
 
 pub(crate) fn has_placeholders(text: &str) -> bool {
     text.contains("/*") && text.contains("*/")
@@ -67,6 +68,16 @@ pub(crate) fn push_drafted_terminal_assertion(
     out.push_str("  (");
     out.push_str(DRAFTED_ASSERTION_NOTE);
     out.push_str(")\n");
+}
+
+/// The one note for an assertion that names a value: how to fill in a
+/// placeholder, or what a drafted literal is. `None` for any other text.
+pub(crate) fn assertion_note(text: &str, drafted: bool) -> Option<&'static str> {
+    if has_placeholders(text) {
+        Some(FILL_IN_NOTE)
+    } else {
+        drafted.then_some(DRAFTED_ASSERTION_NOTE)
+    }
 }
 
 /// Append a parenthetical fill-in note when `text` carries `/* ... */`.

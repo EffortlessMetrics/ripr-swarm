@@ -189,6 +189,8 @@ mod markdown {
                 crate::output::placeholder_assertion::fill_in_note_line("  ", assertion)
             {
                 lines.push(note);
+            } else if let Some(note) = &manifest.seam.assertion_note {
+                lines.push(format!("  ({note})"));
             }
         }
         if let Some(file) = &manifest.seam.recommended_test_file {

@@ -3976,7 +3976,7 @@ fn assertion_kind_for(kind: SeamKind) -> AssertionKind {
 
 pub(crate) fn assertion_guidance_json(shape: &AssertionShape) -> serde_json::Value {
     let guidance = shape.guidance();
-    json!({
+    let mut value = json!({
         "state": guidance.state().as_str(),
         "example": guidance.example(),
         "kind": guidance.kind().map(AssertionKind::as_str),
@@ -3984,7 +3984,17 @@ pub(crate) fn assertion_guidance_json(shape: &AssertionShape) -> serde_json::Val
         "observer_kind": guidance.observer_kind().map(ObserverKind::as_str),
         "reason": guidance.reason().map(GuidanceReason::as_str),
         "recovery": guidance.recovery().map(GuidanceRecovery::as_str),
-    })
+    });
+    // #20774: the literal is what the code returns today. Say so beside it, so
+    // a consumer does not have to know what `drafted_static_fold` means.
+    if guidance.basis() == Some(AssertionBasis::DraftedStaticFold)
+        && let Some(note) = guidance
+            .example()
+            .and_then(|example| super::placeholder_assertion::assertion_note(example, true))
+    {
+        value["note"] = json!(note);
+    }
+    value
 }
 
 fn patterns_to_imitate_for(evidence: &TestGripEvidence) -> Vec<ImitationPattern<'_>> {
