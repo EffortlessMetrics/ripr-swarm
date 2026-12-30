@@ -542,8 +542,10 @@ does before file path and line number decide (#21460). A line inside a function
 body comes first. An import, a decorator, a class or function header, a
 module-level or class-level statement and the closing line of a statement come
 after it: they stand above the code they introduce, so they used to win the tie
-and `Start here` named `class Conf(Base):` or an import. The order between
-classes does not change, and a declaration that is the only finding of its class
+and `Start here` named `class Conf(Base):` or an import. So does a line that sets
+the local a changed `raise` below it in the same function shows
+(`msg = "..."` above `raise TypeError(msg)`, #22250): the `raise` names the check
+to write. The order between classes does not change, and a declaration that is the only finding of its class
 still leads.
 A line that also holds code keeps its place (#21952): a header with
 its body on the same line (`def add(x): return x + 1`), a closing line that goes
