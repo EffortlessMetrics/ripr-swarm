@@ -225,7 +225,7 @@ suite('Genuine actionable queue consumer', () => {
         start: async () => undefined, stop: async () => undefined,
         sendRequest: async method => { requests.push(method); throw new Error('queue proof must not use an LSP shortcut'); }
       }),
-      createFileSystemWatcher: () => ({} as vscode.FileSystemWatcher),
+      createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
       readFile: fileReader(reads, override),
       runRipr: async (_command, args) => { cliCalls.push(args.join(' ')); throw new Error('queue proof must not use a CLI shortcut'); },
       writeClipboard: async text => { copies.push(text); }, isWorkspaceTrusted: () => true,

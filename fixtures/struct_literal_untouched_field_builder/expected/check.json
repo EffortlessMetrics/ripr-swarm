@@ -48,7 +48,7 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach build: url_is_kept", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence call effect: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches call effect: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) } (line 22)", "related test tests/builder.rs:4 url_is_kept uses strong exact value oracle: assert_eq!(RequestBuilder::new(\"http://x\").build().url, \"http://x\");", "related test tests/builder.rs:9 explicit_timeout_is_kept uses strong exact value oracle: assert_eq!(request.timeout_ms, 500);", "source assertion argument value \"http://x\" at line 5", "source assertion argument value 500 at line 11"],
+      "evidence_path": ["reach yes: Related tests appear to reach build: url_is_kept", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence call effect: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches call effect: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) } (line 22)", "related test tests/builder.rs:4 url_is_kept uses strong exact value oracle: assert_eq!(RequestBuilder::new(\"http://x\").build().url, \"http://x\");", "related test tests/builder.rs:9 explicit_timeout_is_kept uses no oracle: assert_eq!(request.timeout_ms, 500);", "source assertion argument value \"http://x\" at line 5", "source assertion argument value 500 at line 11"],
       "flow_sinks": [
         {"kind":"call_effect","text":"Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }","line":22}
       ],
@@ -106,13 +106,13 @@
           "name": "explicit_timeout_is_kept",
           "file": "tests/builder.rs",
           "line": 9,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
           "oracle": "assert_eq!(request.timeout_ms, 500);",
           "relation_reason": "weak_token_substring",
           "relation_confidence": "low",
-          "miss": "no_call_path",
-          "why": "no established call path to the changed code; linked by name only"
+          "miss": "assertion_not_observing",
+          "why": "asserts, but not on the changed value"
         }
       ],
       "stop_reasons": [],
@@ -162,7 +162,7 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach build: url_is_kept", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches constructed field: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) } (line 22)", "related test tests/builder.rs:4 url_is_kept uses strong exact value oracle: assert_eq!(RequestBuilder::new(\"http://x\").build().url, \"http://x\");", "related test tests/builder.rs:9 explicit_timeout_is_kept uses strong exact value oracle: assert_eq!(request.timeout_ms, 500);", "source assertion argument value \"http://x\" at line 5", "source assertion argument value 500 at line 11", "missing discriminator Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }: No field-value assertion observes the constructed field: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }"],
+      "evidence_path": ["reach yes: Related tests appear to reach build: url_is_kept", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches constructed field: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) } (line 22)", "related test tests/builder.rs:4 url_is_kept uses strong exact value oracle: assert_eq!(RequestBuilder::new(\"http://x\").build().url, \"http://x\");", "related test tests/builder.rs:9 explicit_timeout_is_kept uses no oracle: assert_eq!(request.timeout_ms, 500);", "source assertion argument value \"http://x\" at line 5", "source assertion argument value 500 at line 11", "missing discriminator Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }: No field-value assertion observes the constructed field: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }"],
       "flow_sinks": [
         {"kind":"struct_field","text":"Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }","line":22}
       ],
@@ -230,13 +230,13 @@
           "name": "explicit_timeout_is_kept",
           "file": "tests/builder.rs",
           "line": 9,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
           "oracle": "assert_eq!(request.timeout_ms, 500);",
           "relation_reason": "weak_token_substring",
           "relation_confidence": "low",
-          "miss": "no_call_path",
-          "why": "no established call path to the changed code; linked by name only"
+          "miss": "assertion_not_observing",
+          "why": "asserts, but not on the changed value"
         }
       ],
       "stop_reasons": [],

@@ -323,13 +323,13 @@ fn holders_at_assertion(
 
 /// One place a value may flow into locals: the source texts and the local
 /// names they may fill.
-struct Store {
-    sources: Vec<String>,
-    targets: Vec<String>,
+pub(super) struct Store {
+    pub(super) sources: Vec<String>,
+    pub(super) targets: Vec<String>,
 }
 
 impl Store {
-    fn of(node: SyntaxNode) -> Option<Self> {
+    pub(super) fn of(node: SyntaxNode) -> Option<Self> {
         let text = |node: &SyntaxNode| node.text().to_string();
         if let Some(statement) = ast::LetStmt::cast(node.clone()) {
             return Some(Self {
@@ -405,14 +405,14 @@ impl Store {
     }
 }
 
-fn is_loop(node: &SyntaxNode) -> bool {
+pub(super) fn is_loop(node: &SyntaxNode) -> bool {
     ast::ForExpr::can_cast(node.kind())
         || ast::WhileExpr::can_cast(node.kind())
         || ast::LoopExpr::can_cast(node.kind())
 }
 
 /// The names an `IdentPat` inside `pattern` binds.
-fn pattern_names(pattern: &SyntaxNode) -> Vec<String> {
+pub(super) fn pattern_names(pattern: &SyntaxNode) -> Vec<String> {
     pattern
         .descendants()
         .filter_map(ast::IdentPat::cast)
@@ -423,7 +423,7 @@ fn pattern_names(pattern: &SyntaxNode) -> Vec<String> {
 
 /// The local a place expression starts from: `r` for `r`, `r.pre`,
 /// `r.items[0]`, `*r` or `r.inner().log`.
-fn root_local(expr: &ast::Expr) -> Option<String> {
+pub(super) fn root_local(expr: &ast::Expr) -> Option<String> {
     let mut expr = expr.clone();
     loop {
         expr = match expr {
@@ -445,7 +445,7 @@ fn root_local(expr: &ast::Expr) -> Option<String> {
 
 /// A Rust identifier character, combining marks included (`a\u{301}r` is one
 /// name), so a decomposed receiver is not split before its mark.
-fn is_ident(ch: char) -> bool {
+pub(super) fn is_ident(ch: char) -> bool {
     ch == '_' || unicode_ident::is_xid_continue(ch)
 }
 
@@ -487,7 +487,7 @@ fn names_holder(text: &str, holders: &BTreeSet<String>) -> bool {
 /// Whether masked `text` holds a call of the owner: `.owner(`, a bare
 /// `owner(`, or `Q::owner(` where `Q` is the owner's type, `Self`, or a
 /// lowercase module segment; each also with a `::<..>` turbofish.
-fn spells_owner_call(text: &str, owner: OwnerName<'_>) -> bool {
+pub(super) fn spells_owner_call(text: &str, owner: OwnerName<'_>) -> bool {
     text.match_indices(owner.name).any(|(start, _)| {
         let before = &text[..start];
         if before.chars().next_back().is_some_and(is_ident) {

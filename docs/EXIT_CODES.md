@@ -23,8 +23,18 @@ after writing its report. Bare `ripr gate` prints help and exits `0`. With
 evaluator flags (for example, `ripr gate --pr-guidance PATH`), it runs
 the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `review-comments`
 and then the same evaluation, with the same exit codes. If `review-comments`
-cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). A changed file in a language ripr does not read is an `advisory` warning in every mode (#21218). When the exit is `0` and a changed file was not judged for one of these reasons, one stderr line names it (#21220). A run that ends before it decides removes the decision report an earlier run left, so the next step cannot read an old result as this one's (#21223). Do not build a CI gate on `check`'s exit code; read
+cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed Rust file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). A changed file in a language ripr does not read is an `advisory` warning in every mode (#21218). When the exit is `0` and a changed file was not judged for one of these reasons, one stderr line names it (#21220). A run that ends before it decides removes the decision report an earlier run left, so the next step cannot read an old result as this one's (#21223). Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
+
+The review behind the gate lists at most ten seams, and the gate judges only
+those. When the cap may have left out seams on changed lines or in changed
+functions, `calibrated-gate` blocks (exit `3`) by the same rule as an unparsed
+file, and an acknowledgement label does not lift that block. The other modes
+exit `0` with a warning, in the report and on stderr, that names how many
+seams got no decision; a gap among them is not judged. Splitting the change
+across functions usually brings each diff under the cap. One changed function
+with more seams than the cap, or a change inside a nested function, cannot be
+judged in full yet, so it stays blocked in `calibrated-gate` (#21204).
 
 ## Why codes 2 and 3?
 
@@ -161,8 +171,11 @@ reached the caller.
   rejected by the CLI's shared unknown-value builder, `explain --format
   json`, a value flag missing its value or given an empty one (#11979,
   #14859), a required flag left out (#14877), two flags that cannot be used
-  together (#14925), a malformed number caught by the CLI's shared numeric readers
-  (#11979), a `context` selector
+  together (#14925; `check` handles its own: a diff-source conflict such as
+  `--worktree --committed` writes its refusal envelope with `analysis_failed`
+  under `--json`, and conflicting output formats leave stdout empty), a
+  malformed number caught by the CLI's shared numeric readers (#11979), a
+  `context` selector
   miss or ambiguity, an argv-named input that cannot be used (`receipt check`
   receipt or `--ledger`, `cache status --root`, and a missing or
   non-directory `--root` on `agent card|start|stub|status|review-summary|repair|receipt`,
@@ -381,7 +394,7 @@ reached the caller.
   | `no_eligible_seam` | 3 | `not_started` | bare `repair`: no seam is eligible |
   | `several_eligible_seams` | 3 | `needs_selection` | bare `repair`: choose from the printed list |
   | `repair_needs_item` | 3 | `needs_selection` | bare `repair` binds no seam by itself |
-  | `start_refused_uncommitted_target` | 3 | `not_started` | the focused test file has uncommitted changes |
+  | `start_refused_uncommitted_target` | 3 | `not_started` | the focused test file has uncommitted changes; `agent repair --phase before` keeps exit `2` with the same lines |
   | `start_refused_dirty_premise` | 3 | `not_started` | tracked files outside the repair's allowed edit surface (usually production source, or a test file other than the focused one) have uncommitted changes; commit or restore them, then rerun the printed start. `agent repair --phase before` keeps exit `2` with the same lines (#15265) |
   | `build_output_not_ignored` | 3 | `not_started` | Cargo's build directory is not Git-ignored, so a Rust repair cannot start; `agent repair --phase before` keeps exit `2` with the same lines. Only the admission and pre-write checks are this typed hold: an ignore flip found later, at attempt publication, is an operational failure (exit `2`, no code line) that warns shared workflow files may already have been rewritten |
   | `no_test_route` | 2 | `not_started` | no test file or module ripr can safely edit |
