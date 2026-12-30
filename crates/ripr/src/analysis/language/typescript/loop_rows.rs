@@ -9,8 +9,6 @@
 //! table — reads as no rows, and the caller keeps treating the arguments as
 //! unreadable.
 
-use super::*;
-
 const MAX_LOOP_ROWS: usize = 32;
 
 /// The destructured names of a loop header and one cell per name for every
@@ -60,7 +58,7 @@ fn is_identifier(text: &str) -> bool {
     text.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$'))
         && text
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .all(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
 }
 
 /// The offset of the bracket closing the one at `open`, in masked text.
@@ -108,8 +106,10 @@ fn whole_word_count(masked: &str, word: &str) -> usize {
         .filter(|(at, _)| {
             let before = masked[..*at].chars().next_back();
             let after = masked[at + word.len()..].chars().next();
-            !before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
-                && !after.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            !before
+                .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
+                && !after
+                    .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
         })
         .count()
 }
@@ -117,7 +117,7 @@ fn whole_word_count(masked: &str, word: &str) -> usize {
 /// The `for (const [..] of <table>) {` loop whose block contains `body_at`,
 /// innermost first, resolved to its literal rows.
 pub(crate) fn ts_enclosing_loop_rows(source: &str, body_text: &str) -> Option<LoopRows> {
-    let masked = ts_mask_literals_and_comments(source);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(source);
     if masked.len() != source.len() {
         return None;
     }
@@ -127,7 +127,7 @@ pub(crate) fn ts_enclosing_loop_rows(source: &str, body_text: &str) -> Option<Lo
         if masked[..at]
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+            .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
         {
             continue;
         }
@@ -184,7 +184,7 @@ pub(crate) fn ts_enclosing_loop_rows(source: &str, body_text: &str) -> Option<Lo
     if masked[..declared_at]
         .chars()
         .next_back()
-        .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
     {
         return None;
     }

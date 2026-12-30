@@ -20,7 +20,7 @@ use super::*;
 const THROW_MATCHERS: [&str; 2] = ["toThrow", "toThrowError"];
 
 fn is_identifier_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '$')
+    crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')
 }
 
 /// `Some(class)` when `line_text` is one `if (<comparison>) throw ...` line:
@@ -28,7 +28,7 @@ fn is_identifier_char(c: char) -> bool {
 /// for any other shape, including a condition joined with `&&`, `||` or
 /// `??` and a throw that sits on a later line.
 fn guarded_throw_class(line_text: &str) -> Option<Option<String>> {
-    let masked = ts_mask_literals_and_comments(line_text);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(line_text);
     // The masked text must line up byte for byte with the original so the
     // class name can be read from the original.
     if masked.len() != line_text.len() {

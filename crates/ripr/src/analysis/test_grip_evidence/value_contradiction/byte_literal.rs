@@ -113,7 +113,7 @@ pub(super) fn read_in_change(
 }
 
 fn is_word(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 fn follows_word(bytes: &[u8], at: usize) -> bool {

@@ -135,7 +135,7 @@ impl LiteralRangeInputs {
 /// Whether `text` spells `name` as a whole word. A string's words count too:
 /// `format!("{n}")` reads `n`.
 fn names_in(text: &str, name: &str) -> bool {
-    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name).any(|(start, _)| {
         !text[..start].chars().next_back().is_some_and(word)
             && !text[start + name.len()..].chars().next().is_some_and(word)

@@ -199,7 +199,9 @@ fn first_computed_load_line(source: &str, keyword: &str) -> Option<usize> {
         let at = from + found;
         from = at + keyword.len();
         let before = source[..at].chars().next_back();
-        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.') {
+        if before
+            .is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$' || c == '.')
+        {
             continue;
         }
         let rest = source[from..].trim_start();

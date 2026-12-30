@@ -52,7 +52,7 @@ fn loop_block_disallowed_on_parse(body: &str) -> Option<bool> {
 }
 
 fn loop_block_disallowed_raw_fallback(body: &str) -> bool {
-    body.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+    body.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
         .any(|word| {
             matches!(
                 word,
@@ -229,7 +229,7 @@ pub(crate) fn table_loop_consts(
 /// as a whole identifier.
 fn contains_code_word(text: &str, word: &str) -> bool {
     let masked = super::tests_extract::mask_comments_and_strings_text(text);
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$';
     masked.match_indices(word).any(|(at, _)| {
         !masked[..at].chars().next_back().is_some_and(is_ident)
             && !masked[at + word.len()..]
@@ -296,10 +296,6 @@ pub(crate) fn table_loop_assertions(
         let Some(oxc_ast::ast::BindingPattern::BindingIdentifier(ident)) = element.as_ref() else {
             return None;
         };
-        // The substitution scanner reads ASCII identifiers only.
-        if !ident.name.is_ascii() {
-            return None;
-        }
         params.push(ident.name.to_string());
     }
     let Expression::Identifier(table_name) = for_of.right.get_inner_expression() else {
@@ -317,7 +313,7 @@ pub(crate) fn table_loop_assertions(
     };
     let text: &str = source;
     let body = text.get(block.span.start as usize..block.span.end as usize)?;
-    if !body.is_ascii()
+    if super::table_rows::has_unicode_space(body)
         || !super::table_rows::block_text_is_inert(body)
         || loop_block_has_disallowed_control_flow(body)
         || params

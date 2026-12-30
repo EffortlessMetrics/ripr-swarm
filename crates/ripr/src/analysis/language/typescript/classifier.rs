@@ -1916,7 +1916,7 @@ fn ts_effect_code_derives_from_owner_result(
     }
     let root_end = code
         .bytes()
-        .position(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$'))
+        .position(|b| !(b.is_ascii_alphanumeric() || !b.is_ascii() || b == b'_' || b == b'$'))
         .unwrap_or(code.len());
     let root = &code[..root_end];
     if !ts_effect_is_bare_identifier(root) {
@@ -2029,9 +2029,9 @@ fn ts_effect_arrow_body(statement: &str) -> Option<&str> {
     let after_params = if let Some(params) = text.strip_prefix('(') {
         &params[ts_effect_matching_close(params)? + 1..]
     } else {
-        let end = text
-            .bytes()
-            .position(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$'))?;
+        let end = text.bytes().position(|b| {
+            !(b.is_ascii_alphanumeric() || !b.is_ascii() || b == b'_' || b == b'$')
+        })?;
         if !ts_effect_is_bare_identifier(&text[..end]) {
             return None;
         }
@@ -8515,7 +8515,7 @@ pub(super) fn observed_local_initializer(
     let ident = observed.trim();
     let ident_bytes = ident.as_bytes();
     let ident_is_bare = !ident_bytes.is_empty()
-        && (ident_bytes[0].is_ascii_alphabetic()
+        && ((ident_bytes[0].is_ascii_alphabetic() || !ident_bytes[0].is_ascii())
             || ident_bytes[0] == b'_'
             || ident_bytes[0] == b'$')
         && ident_bytes.iter().all(|&b| is_ident_byte(b));

@@ -576,7 +576,7 @@ fn record_declarations(source: &str, text: &mut FileText) -> Option<()> {
     }
     let masked = mask_comments_and_strings(source);
     let bytes = masked.as_bytes();
-    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     for (at, _) in masked.match_indices("mod") {
         if at > 0 && ident(bytes[at - 1]) {
             continue;

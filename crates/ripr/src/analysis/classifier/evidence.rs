@@ -5674,7 +5674,9 @@ fn names_stay_in_their_readers(
 ) -> bool {
     let occurrences = |text: &str| {
         mask_comments_and_strings(text)
-            .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+            .split(|character: char| {
+                !crate::analysis::is_name_letter(character) && character != '_'
+            })
             .filter(|token| names.contains(token))
             .count()
     };

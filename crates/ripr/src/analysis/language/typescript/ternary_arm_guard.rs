@@ -244,7 +244,7 @@ fn conditional_parts(line_text: &str) -> Option<ConditionalParts> {
         .trim()
         .trim_end_matches(';')
         .trim();
-    let masked = ts_mask_literals_and_comments(expression);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(expression);
     if masked.len() != expression.len() {
         return None;
     }

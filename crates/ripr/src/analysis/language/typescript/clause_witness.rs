@@ -312,8 +312,9 @@ fn lex_code(text: &str) -> (String, bool) {
         );
         // `value! / 2`: a non-null assertion after a value is not a prefix `!`.
         let non_null = previous == Some(b'!')
-            && before_previous
-                .is_some_and(|before| before.is_ascii_alphanumeric() || b"_$)]".contains(&before))
+            && before_previous.is_some_and(|before| {
+                before.is_ascii_alphanumeric() || !before.is_ascii() || b"_$)]".contains(&before)
+            })
             && !out
                 .iter()
                 .rposition(|byte| *byte == b'!')
@@ -367,8 +368,9 @@ fn ends_in_operator_word(code: &[u8]) -> bool {
     let start = code
         .get(..end)
         .and_then(|head| {
-            head.iter()
-                .rposition(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$')))
+            head.iter().rposition(|byte| {
+                !((byte.is_ascii_alphanumeric() || !byte.is_ascii()) || matches!(byte, b'_' | b'$'))
+            })
         })
         .map_or(0, |before| before + 1);
     // `o.of / 2` reads a property named like a keyword.
@@ -1014,7 +1016,9 @@ fn name_written(source: &str, name: &str, signature_first: bool) -> bool {
     if name.is_empty() {
         return true;
     }
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+    let is_word = |byte: u8| {
+        (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_' || byte == b'$'
+    };
     let bytes = source.as_bytes();
     let mut from = 0usize;
     let mut first = signature_first;
@@ -1085,13 +1089,13 @@ fn starts_with_assignment(text: &str) -> bool {
 
 fn starts_with_word(text: &str, word: &str) -> bool {
     text.strip_prefix(word).is_some_and(|rest| {
-        !rest.starts_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
+        !rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$'))
     })
 }
 
 fn ends_with_word(text: &str, word: &str) -> bool {
     text.strip_suffix(word).is_some_and(|rest| {
-        !rest.ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
+        !rest.ends_with(|ch: char| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$'))
     })
 }
 

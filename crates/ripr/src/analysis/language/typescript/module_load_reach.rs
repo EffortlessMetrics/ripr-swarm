@@ -122,5 +122,5 @@ pub(crate) fn load_call_specifiers(body: &str) -> Vec<(&'static str, String)> {
 }
 
 fn is_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_' || byte == b'$'
 }

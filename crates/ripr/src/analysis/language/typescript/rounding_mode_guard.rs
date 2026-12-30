@@ -51,7 +51,7 @@ fn rounding_calls(line: &str) -> Vec<(usize, &'static str)> {
         if line[..index]
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+            .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
         {
             continue;
         }
@@ -341,8 +341,8 @@ fn class_and_instance_receivers(
             constructs_one_of(before[..opened].trim_end(), &classes).then(String::new)?
         } else {
             let start = before
-                .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$')))
-                .map_or(0, |at| at + 1);
+                .trim_end_matches(super::related_tests::is_javascript_identifier_char)
+                .len();
             let local = &before[start..];
             if before[..start].trim_end().ends_with('.')
                 || !(classes.iter().any(|class| class == local)

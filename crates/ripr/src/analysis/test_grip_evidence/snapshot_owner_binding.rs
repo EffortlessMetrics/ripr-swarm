@@ -470,7 +470,7 @@ fn macro_argument_names(code: &str, name: &str) -> bool {
     // glob-import or re-root a macro (`use foo::bump as dbg;`, `use foo as
     // std;`, `use foo::*;`), so the allowlist is off for the whole body.
     let reads_only = !code
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '#'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '#'))
         .any(|word| word == "use" || word == "extern");
     for (bang, _) in code.match_indices('!') {
         if bytes.get(bang + 1) == Some(&b'=') {
@@ -515,7 +515,7 @@ fn macro_argument_names(code: &str, name: &str) -> bool {
 /// The full macro path ending at the end of `head`, whitespace around `::`
 /// ignored (`my :: dbg` reads as `my::dbg`), so a qualifier is never dropped.
 fn macro_path_before(head: &str) -> String {
-    let is_word = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '#');
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '#');
     let mut rest = head.trim_end();
     let mut segments: Vec<String> = Vec::new();
     let mut leading = false;
@@ -634,13 +634,13 @@ fn squash_whitespace(text: &str) -> String {
     let mut out = String::with_capacity(squashed.len() + 8);
     let mut at = 0;
     while at < chars.len() {
-        if !(chars[at].is_alphanumeric() || chars[at] == '_') {
+        if !(crate::analysis::is_name_letter(chars[at]) || chars[at] == '_') {
             out.push(chars[at]);
             at += 1;
             continue;
         }
         let start = at;
-        while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
+        while at < chars.len() && (crate::analysis::is_name_letter(chars[at]) || chars[at] == '_') {
             at += 1;
         }
         let word: String = chars[start..at].iter().collect();
@@ -936,7 +936,7 @@ fn blank_literals_and_comments(text: &str) -> String {
             continue;
         }
         let word_start =
-            at == 0 || !(chars[at - 1].is_ascii_alphanumeric() || chars[at - 1] == '_');
+            at == 0 || !(crate::analysis::is_name_letter(chars[at - 1]) || chars[at - 1] == '_');
         // `r"`, `br"` and `cr"` raw strings: a `b`/`c` prefix must not leave
         // the raw content to the escape-aware plain-string branch.
         let raw_at = if (ch == 'b' || ch == 'c') && next == Some('r') {
@@ -1090,7 +1090,7 @@ fn binds_by_pattern(statement: &str, name: &str) -> bool {
                 !statement[..at]
                     .chars()
                     .next_back()
-                    .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             })
         })
     {
@@ -1107,7 +1107,7 @@ fn binds_by_pattern(statement: &str, name: &str) -> bool {
         !body[..at]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     }) {
         return true;
     }
@@ -1194,7 +1194,7 @@ fn header_binds(skeleton: &str, name: &str) -> bool {
 fn struct_like_statement(skeleton: &str) -> bool {
     let trimmed = without_attributes(skeleton.trim());
     let first = trimmed
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .next()
         .unwrap_or("");
     !matches!(
@@ -1276,7 +1276,7 @@ fn ends_with_type_like_name(statement: &str) -> bool {
         .trim_end()
         .chars()
         .rev()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
@@ -1298,7 +1298,7 @@ fn in_pattern_position(statement: &str) -> bool {
                     !statement[..*at]
                         .chars()
                         .next_back()
-                        .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                        .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 })
                 .last()
                 .map(|(at, _)| (at, *keyword))
@@ -1328,11 +1328,11 @@ fn initializer_is_owner_call(initializer: &str, owner_name: &str, reach: Binding
         }
         let before_ok = text[..start]
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | ':' | '.' | '&'));
+            .all(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ':' | '.' | '&'));
         let boundary_ok = !text[..start]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         if !before_ok || !boundary_ok || !text[search..].trim_start().starts_with('(') {
             continue;
         }
@@ -1459,14 +1459,14 @@ fn borrows_mutably(statement: &str, name: &str) -> bool {
         let Some(rest) = rest.strip_prefix("mut") else {
             return false;
         };
-        if rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_') {
+        if rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_') {
             return false;
         }
         let rest =
             rest.trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, '(' | '*' | '&'));
         let rest = rest.strip_prefix("r#").unwrap_or(rest);
         rest.strip_prefix(name).is_some_and(|after| {
-            !after.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+            !after.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
         })
     }) || statement.match_indices("addr_of_mut").any(|(at, _)| {
         let rest = statement[at + "addr_of_mut".len()..].trim_start_matches(|ch: char| {
@@ -1474,7 +1474,7 @@ fn borrows_mutably(statement: &str, name: &str) -> bool {
         });
         let rest = rest.strip_prefix("r#").unwrap_or(rest);
         rest.strip_prefix(name).is_some_and(|after| {
-            !after.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+            !after.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
         })
     })
 }
@@ -1486,7 +1486,7 @@ pub(crate) fn text_calls(text: &str, name: &str) -> bool {
             !text[..at]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 && text[at + name.len()..].trim_start().starts_with('(')
         })
 }
@@ -1495,8 +1495,8 @@ fn contains_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(start, _)| {
         let before = text[..start].chars().next_back();
         let after = text[start + word.len()..].chars().next();
-        !before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-            && !after.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        !before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            && !after.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     })
 }
 

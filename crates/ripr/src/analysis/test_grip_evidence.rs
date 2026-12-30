@@ -2143,7 +2143,7 @@ pub(in crate::analysis) fn names_non_plain_drop_type(
     // Masked once per index, read once per type name.
     let masked = masked_index_sources(index);
     let uppercase_words = |text: &str| -> Vec<String> {
-        text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             // A type name outside ASCII (`Ärger`, `Δ`) is a type name too.
             .filter(|word| word.starts_with(|ch: char| ch.is_uppercase() || !ch.is_ascii()))
             .map(str::to_string)
@@ -2192,7 +2192,7 @@ fn returns_generic_or_opaque_type(
     signature: &str,
     index: &RustIndex,
 ) -> bool {
-    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let Some(fn_at) = signature.find("fn ") else {
         return false;
     };
@@ -2309,7 +2309,8 @@ fn enclosing_header_generics(owner: &FunctionSummary, index: &RustIndex) -> Opti
         before.push('\n');
         before.push_str(upto);
     }
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     let mut names = Vec::new();
     for keyword in ["impl", "trait"] {
         for (at, word) in before.match_indices(keyword) {
@@ -2323,7 +2324,8 @@ fn enclosing_header_generics(owner: &FunctionSummary, index: &RustIndex) -> Opti
                 names.extend(generic_parameter_names(header)?.0);
             } else if keyword == "trait" {
                 // `trait Name<T>`: skip the name, then read any generics.
-                let name_end = header.find(|ch: char| !(ch.is_alphanumeric() || ch == '_'));
+                let name_end =
+                    header.find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'));
                 let rest = name_end.map_or("", |end| header[end..].trim_start());
                 if rest.starts_with('<') {
                     names.extend(generic_parameter_names(rest)?.0);
@@ -2348,7 +2350,7 @@ fn generic_type_parameter_names(text: &str) -> Option<(Vec<String>, usize)> {
 }
 
 fn generic_parameter_list(text: &str, include_const: bool) -> Option<(Vec<String>, usize)> {
-    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut depth = 0usize;
     let mut params: Vec<&str> = Vec::new();
     let mut start = 1;
@@ -2399,7 +2401,8 @@ fn generic_parameter_list(text: &str, include_const: bool) -> Option<(Vec<String
 
 /// The names `target` is imported as through `use .. Original as target`.
 fn renamed_from(masked: &str, target: &str) -> Vec<String> {
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     let mut originals = Vec::new();
     for (at, _) in masked.match_indices(target) {
         if part(masked[..at].chars().next_back())
@@ -2457,7 +2460,8 @@ fn renamed_from(masked: &str, target: &str) -> Vec<String> {
 /// closing `}` or `;`), joined. Same-named types in different modules are all
 /// read, since the path that picks one is not resolved.
 fn type_definition_region(masked: &str, name: &str) -> String {
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     let mut regions = String::new();
     for keyword in ["struct", "enum", "union"] {
         for (at, word) in masked.match_indices(keyword) {
@@ -2468,7 +2472,7 @@ fn type_definition_region(masked: &str, name: &str) -> String {
             let rest = rest.trim_start();
             let ident: String = rest
                 .chars()
-                .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                 .collect();
             if ident != name {
                 continue;
@@ -2511,7 +2515,7 @@ fn source_declares_type_alias(source: &str, name: &str) -> bool {
 
 /// [`source_declares_type_alias`] over already-masked source text.
 fn source_declares_type_alias_masked(masked: &str, name: &str) -> bool {
-    let part = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let part = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     masked.match_indices("type").any(|(at, word)| {
         let before = masked[..at].chars().next_back();
         let rest = &masked[at + word.len()..];
@@ -2578,7 +2582,8 @@ fn free_owner_name_is_unique(owner: &FunctionSummary, index: &RustIndex) -> bool
 
 /// How many `<keyword> <name>` item declarations masked source holds.
 fn count_item_declarations(masked: &str, name: &str, keywords: &[&str]) -> usize {
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     keywords
         .iter()
         .map(|keyword| {
@@ -2594,7 +2599,7 @@ fn count_item_declarations(masked: &str, name: &str, keywords: &[&str]) -> usize
                     let ident: String = rest
                         .trim_start()
                         .chars()
-                        .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                         .collect();
                     ident == *name
                 })
@@ -2760,7 +2765,8 @@ fn arm_owner_call_argument(
 /// visibility like `pub(crate)` is skipped by anchoring on the name.
 fn arm_owner_signature(owner: &FunctionSummary) -> Option<(bool, Vec<String>)> {
     let signature = owner.body.lines().next()?;
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     let header = format!("fn {}", owner.name);
     let at = signature
         .match_indices(header.as_str())
@@ -2785,7 +2791,7 @@ fn arm_owner_signature(owner: &FunctionSummary) -> Option<(bool, Vec<String>)> {
         let receiver = name.trim_start_matches('&').trim_start();
         let receiver = match receiver.strip_prefix('\'') {
             Some(lifetime) => lifetime
-                .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+                .trim_start_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
                 .trim_start(),
             None => receiver,
         };
@@ -2806,7 +2812,9 @@ fn arm_owner_signature(owner: &FunctionSummary) -> Option<(bool, Vec<String>)> {
         if !plain_type
             || name.is_empty()
             || name.starts_with(|ch: char| ch.is_ascii_digit())
-            || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+            || !name
+                .chars()
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         {
             return None;
         }
@@ -2853,7 +2861,8 @@ fn arm_call_argument_in_body(
     parameter: usize,
 ) -> Option<String> {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     let mut mentions = masked.match_indices(name).filter(|(at, _)| {
         !part(masked[..*at].chars().next_back()) && !part(masked[at + name.len()..].chars().next())
     });
@@ -2966,7 +2975,11 @@ fn call_statement_admits(masked: &str, start: usize, end: usize, at: usize, clos
         let pattern = &rest[..eq];
         if rest[eq + 1..].starts_with('=')
             || !pattern.chars().all(|ch| {
-                ch.is_alphanumeric() || ch == '_' || ch == ':' || ch == '&' || ch.is_whitespace()
+                crate::analysis::is_name_letter(ch)
+                    || ch == '_'
+                    || ch == ':'
+                    || ch == '&'
+                    || ch.is_whitespace()
             })
         {
             return false;
@@ -3038,7 +3051,7 @@ fn invokes_macro(text: &str) -> bool {
             .trim_end()
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             && text[at + 1..].trim_start().starts_with(['(', '[', '{'])
     })
 }
@@ -3052,9 +3065,9 @@ fn is_simple_call_argument(argument: &str) -> bool {
     let token = token.strip_prefix("mut ").unwrap_or(token).trim();
     is_plain_literal_pattern(token)
         || (token.starts_with(|ch: char| ch.is_alphabetic() || ch == '_')
-            && token
-                .chars()
-                .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.' || ch == ':'))
+            && token.chars().all(|ch| {
+                crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.' || ch == ':'
+            }))
 }
 
 /// The scrutinee and top-level arms (pattern text, 1-based file line) of an
@@ -3082,7 +3095,7 @@ fn whole_body_match_arms(owner: &FunctionSummary) -> Option<(String, Vec<(String
     if scrutinee.is_empty()
         || !scrutinee
             .chars()
-            .all(|ch| ch.is_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     {
         return None;
     }
@@ -3223,7 +3236,7 @@ fn is_struct_literal_expression(expression: &str) -> bool {
         && !path.is_empty()
         && path
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
         && name
             .chars()
             .next()
@@ -3346,7 +3359,7 @@ fn owner_result_locals_with(
             && statement[..at]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         {
             continue;
         }
@@ -3366,7 +3379,7 @@ fn owner_result_locals_with(
             })
             .unwrap_or(bytes.len());
         let names: Vec<String> = pattern[..end]
-            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .filter(|word| {
                 word.starts_with(|ch: char| ch.is_lowercase() || ch == '_')
                     && *word != "_"
@@ -3414,7 +3427,8 @@ fn owner_result_locals_with(
 /// character on either side, so `E::B` is not found in `E::Bad`. A leading
 /// `::` is allowed (`crate::E::B`).
 fn mentions_path(text: &str, path: &str) -> bool {
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     !path.is_empty()
         && text.match_indices(path).any(|(at, _)| {
             !part(text[..at].chars().next_back()) && !part(text[at + path.len()..].chars().next())
@@ -3425,7 +3439,8 @@ fn mentions_path(text: &str, path: &str) -> bool {
 /// before it (a path or method receiver is fine) and `(` or a turbofish after
 /// it, so `undbl(` and `dbl_x(` are not calls of `dbl`.
 fn mentions_owner_call(text: &str, name: &str) -> bool {
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     !name.is_empty()
         && text.match_indices(name).any(|(at, _)| {
             let after = text[at + name.len()..].trim_start();
@@ -3439,7 +3454,9 @@ fn mentions_identifier(operand: &str, name: &str) -> bool {
     operand.match_indices(name).any(|(at, _)| {
         let before = operand[..at].chars().next_back();
         let after = operand[at + name.len()..].chars().next();
-        let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+        let part = |ch: Option<char>| {
+            ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+        };
         !part(before) && !part(after)
     })
 }
@@ -3495,7 +3512,7 @@ fn comparison_pins_value(text: &str, mentions: &dyn Fn(&str) -> bool) -> bool {
                 !masked[..at]
                     .chars()
                     .next_back()
-                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                    .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             }))
         || (masked.contains(">=") && masked.contains("<=") && masked.contains("&&"))
 }
@@ -4669,7 +4686,7 @@ fn line_admits_extra_owner_rows(line: &str) -> bool {
         return false;
     }
     !masked
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| {
             matches!(
                 word,
@@ -4945,7 +4962,7 @@ fn boundary_operand_root_identifier(operand: &str) -> String {
     let operand = operand.trim().trim_start_matches('&').trim();
     operand
         .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
         .collect()
 }
 
@@ -5004,7 +5021,7 @@ fn boundary_loop_source_is_iterator(source: &str) -> bool {
 
 fn loop_binding_contains_boundary_operand(binding: &str, operand: &str) -> bool {
     binding
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .any(|token| token == operand)
 }
 
@@ -5013,8 +5030,8 @@ fn is_boundary_operand_identifier(operand: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    (first == '_' || first.is_ascii_alphabetic())
-        && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+    (first == '_' || first.is_alphabetic())
+        && chars.all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
 }
 
 fn boundary_operand_argument(
@@ -5896,7 +5913,7 @@ fn guarded_boundary_unheld(
 /// owner calls is declined: its call facts share the line text, so which
 /// call a fact's arguments belong to is not known.
 fn single_owner_call<'t>(line: &'t str, name: &str) -> Option<&'t str> {
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut opens = line.match_indices(name).filter(|(at, _)| {
         line[..*at]
             .chars()
@@ -6028,7 +6045,7 @@ fn path_or_receiver_only(text: &str, expr: &str) -> bool {
     text.strip_suffix(expr).is_some_and(|prefix| {
         prefix
             .chars()
-            .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == ':' || ch == '.')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':' || ch == '.')
     })
 }
 
@@ -6038,7 +6055,7 @@ fn path_or_receiver_only(text: &str, expr: &str) -> bool {
 fn assertion_operands(text: &str) -> Option<Vec<String>> {
     let open = text.find("!(")?;
     let name = text[..open]
-        .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .rsplit(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .next()?;
     let operands = match name {
         "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
@@ -6052,7 +6069,7 @@ fn assertion_operands(text: &str) -> Option<Vec<String>> {
 }
 
 fn ident_occurrences<'t>(text: &'t str, name: &'t str) -> impl Iterator<Item = usize> + 't {
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name).filter_map(move |(at, _)| {
         let before = text[..at]
             .chars()
@@ -6077,8 +6094,10 @@ fn stable_local_values(
     argument: &str,
     call: &CallFact,
 ) -> Vec<String> {
-    let identifier =
-        !argument.is_empty() && argument.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+    let identifier = !argument.is_empty()
+        && argument
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     if identifier && !binding_is_stable(indexed.test.body.as_str(), argument) {
         return Vec::new();
     }
@@ -6091,7 +6110,11 @@ fn stable_local_values(
 /// borrow, no assignment, no field or format-string use. Text-level and
 /// deliberately over-cautious: anything unclear is unstable.
 fn binding_is_stable(body: &str, name: &str) -> bool {
-    if name.is_empty() || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+    {
         return false;
     }
     let mut bindings = 0usize;
@@ -6150,7 +6173,7 @@ fn binding_is_stable(body: &str, name: &str) -> bool {
 /// Whether byte `at` of `body` sits in a `let` pattern: after a `let`
 /// keyword and before that statement's binding `=`, across lines.
 fn in_let_pattern(body: &str, at: usize) -> bool {
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     body.match_indices("let").any(|(start, _)| {
         let keyword = body[..start]
             .chars()
@@ -6335,7 +6358,7 @@ fn boundary_identifier_prefix(operand: &str) -> String {
     operand
         .trim()
         .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
         .collect()
 }
 
@@ -7122,7 +7145,7 @@ fn pins_success_payload_only(text: &str) -> bool {
     .iter()
     .any(|token| mentions(token))
         || masked
-            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .any(|word| {
                 matches!(
                     word,
@@ -7739,7 +7762,7 @@ fn guarded_oracle_scrutinee_callee(oracle_text: &str) -> Option<&str> {
     let path = rest[..open].trim();
     let plain = !path.is_empty()
         && path.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == ':'
+            crate::analysis::is_name_letter(character) || character == '_' || character == ':'
         })
         && path.split("::").all(|segment| !segment.is_empty());
     if !plain {
@@ -7905,11 +7928,11 @@ fn record_field_name(field_expression: &str) -> Option<&str> {
     (!candidate.is_empty()
         && candidate
             .chars()
-            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+            .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
         && candidate
             .chars()
             .next()
-            .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic()))
+            .is_some_and(|ch| ch == '_' || ch.is_alphabetic()))
     .then_some(candidate)
 }
 
@@ -7917,14 +7940,14 @@ fn code_contains_member_field(code: &str, field: &str) -> bool {
     let pattern = format!(".{field}");
     code.match_indices(&pattern).any(|(start, _)| {
         let after = code[start + pattern.len()..].chars().next();
-        after.is_none_or(|ch| ch != '_' && !ch.is_ascii_alphanumeric())
+        after.is_none_or(|ch| ch != '_' && !crate::analysis::is_name_letter(ch))
     })
 }
 
 fn code_contains_record_field(code: &str, field: &str) -> bool {
     code.match_indices(field).any(|(start, _)| {
         let before = code[..start].chars().next_back();
-        if before.is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric()) {
+        if before.is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch)) {
             return false;
         }
         let after = code[start + field.len()..].trim_start();
@@ -8676,7 +8699,7 @@ fn named_call_open_paren_index(text: &str, callee: &str) -> Option<usize> {
 fn named_call_span(text: &str, callee: &str) -> Option<(usize, usize)> {
     text.match_indices(callee).find_map(|(start, _)| {
         let before = text[..start].chars().next_back();
-        if before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             return None;
         }
         let after_name = start + callee.len();
@@ -8722,7 +8745,7 @@ fn scalar_values(arg: &str) -> Vec<String> {
     if trimmed.contains("::")
         && trimmed
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == ':')
     {
         return vec![trimmed.to_string()];
     }

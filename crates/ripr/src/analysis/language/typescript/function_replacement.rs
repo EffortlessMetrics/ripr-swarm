@@ -45,7 +45,7 @@ use super::related_tests::{
     awaited_import_binding_before, has_member_call_boundary, is_javascript_identifier_char,
     owner_spy_call_fabricated,
 };
-use super::{TypeScriptOwner, TypeScriptTest, ts_mask_literals_and_comments};
+use super::{TypeScriptOwner, TypeScriptTest};
 
 /// Entry in [`replaced_function_member_names`]: every member of every object
 /// may be replaced (a whole-object stub or a computed member name on a target
@@ -205,7 +205,7 @@ pub(crate) fn replaced_function_member_names(
 /// trailing `as` or `satisfies` type. `[ns][0]` and `[ns].at(0)` read an
 /// element, which may be a module, and `[] && ns` is its right side.
 fn is_array_literal(argument: &str) -> bool {
-    let code = ts_mask_literals_and_comments(argument);
+    let code = super::classifier::ts_mask_keeping_byte_offsets(argument);
     let code = code.trim();
     if !code.starts_with('[') {
         return false;
@@ -455,7 +455,7 @@ fn record_module_table_and_loader_writes(
     // (`const example = "require.cache[id] = stub"`) writes nothing. When
     // the mask cannot keep offsets, the raw text is read, which only
     // withholds.
-    let masked = ts_mask_literals_and_comments(source);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(source);
     let code = if masked.len() == source.len() {
         masked.as_str()
     } else {

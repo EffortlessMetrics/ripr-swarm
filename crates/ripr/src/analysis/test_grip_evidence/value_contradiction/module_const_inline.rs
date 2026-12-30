@@ -316,7 +316,7 @@ fn is_primitive_integer(ty: &str) -> bool {
 }
 
 fn is_word_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_'
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 /// Identifiers written in `masked` that are all upper case (const style).
