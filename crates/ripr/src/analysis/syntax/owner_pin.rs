@@ -8884,7 +8884,7 @@ fn sole_return_guard(function: &ast::Fn) -> Option<String> {
 /// its statement.
 fn is_unwrap_statement(call: &ast::MethodCallExpr) -> bool {
     call.name_ref()
-        .is_some_and(|name| matches!(name.text().as_ref(), "unwrap" | "expect"))
+        .is_some_and(|name| matches!(name.text(), "unwrap" | "expect"))
         && call
             .syntax()
             .parent()
