@@ -81,6 +81,7 @@ struct ModuleFacts {
 pub(crate) fn apply_loaded_module_prototype_writes(
     sources: &HashMap<PathBuf, String>,
     tests: &mut [TypeScriptTest],
+    skip_content_scan_normalized: Option<&std::collections::BTreeSet<String>>,
 ) {
     if tests.is_empty() {
         return;
@@ -97,6 +98,9 @@ pub(crate) fn apply_loaded_module_prototype_writes(
     let mut facts: HashMap<String, ModuleFacts> = HashMap::new();
     let mut writers = false;
     for (file, source) in &by_normalized {
+        if skip_content_scan_normalized.is_some_and(|skip| skip.contains(file.as_str())) {
+            continue;
+        }
         if may_write_prototype(source) {
             let found = module_facts(file, source);
             writers |= !found.prototype_writes.is_empty();

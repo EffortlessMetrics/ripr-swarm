@@ -41,8 +41,9 @@ const YARN_DISTRIBUTION_MARKER: &str = "@yarnpkg/";
 /// distribution evidence (#21585 review).
 const YARN_DISTRIBUTION_MARKER_MIN_OCCURRENCES: usize = 8;
 
-/// Prefix scan for `require`/`import` edges on content-skipped megabyte bundles.
-const ELIGIBLE_BUNDLE_REFERENCE_SCAN_MAX_BYTES: usize = 128 * 1024;
+/// Yarn Berry release distributions embed this runtime shape in minified output.
+const YARN_DISTRIBUTION_PROTO_SNIPPET: &str = "Object.prototype";
+const YARN_DISTRIBUTION_REQUIRE_SNIPPET: &str = "typeof require";
 
 /// Overlap between head and tail import-scan windows so specifiers split on
 /// the byte cap boundary are still visible (#21585 review).
@@ -99,11 +100,17 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
         .filter(|path| yarn_path_candidates.contains(path.as_str()))
         .cloned()
         .collect();
+    let runner_tests = super::runner_test_include::runner_included_test_files(
+        workspace_files,
+        &workspace_read.sources,
+        super::discovery::is_test_file,
+    );
     let eligible_yarn = yarn_bundle_content_skip_eligible(
         &yarn_path_candidates,
         &workspace_read.sources,
         &changed_yarn,
         &declared_handwritten_yarn,
+        &runner_tests,
     );
     if eligible_yarn.is_empty() {
         return (
@@ -114,11 +121,6 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
             },
         );
     }
-    let runner_tests = super::runner_test_include::runner_included_test_files(
-        workspace_files,
-        &workspace_read.sources,
-        super::discovery::is_test_file,
-    );
     let is_test_for_import_scan = |path: &Path| {
         super::discovery::is_test_file(path)
             || runner_tests.contains(normalized_path(path).as_str())
@@ -151,6 +153,7 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
             .iter()
             .filter(|path| !required_yarn.contains(path.as_str()))
             .filter(|path| !super::discovery::is_test_file(Path::new(path.as_str())))
+            .filter(|path| !runner_tests.contains(path.as_str()))
             .cloned()
             .collect()
     };
@@ -188,12 +191,15 @@ fn yarn_bundle_content_skip_eligible(
     sources: &HashMap<PathBuf, String>,
     changed_yarn: &BTreeSet<String>,
     declared_handwritten_yarn: &BTreeSet<String>,
+    runner_test_paths: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     yarn_path_candidates
         .iter()
         .filter(|path| {
             !changed_yarn.contains(path.as_str())
                 && !declared_handwritten_yarn.contains(path.as_str())
+                && !runner_test_paths.contains(path.as_str())
+                && !super::discovery::is_test_file(Path::new(path.as_str()))
         })
         .filter(|path| {
             sources
@@ -208,7 +214,14 @@ fn source_eligible_for_yarn_bundle_content_skip(source: &str) -> bool {
     if source.len() < YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES {
         return false;
     }
-    yarn_distribution_marker_occurrences_in_code(source) >= YARN_DISTRIBUTION_MARKER_MIN_OCCURRENCES
+    yarn_distribution_runtime_shape(source)
+        && yarn_distribution_marker_occurrences_in_code(source)
+            >= YARN_DISTRIBUTION_MARKER_MIN_OCCURRENCES
+}
+
+fn yarn_distribution_runtime_shape(source: &str) -> bool {
+    source.contains(YARN_DISTRIBUTION_PROTO_SNIPPET)
+        && source.contains(YARN_DISTRIBUTION_REQUIRE_SNIPPET)
 }
 
 /// Count `@yarnpkg/` in string and template literals; ignore comments and regex literals.
@@ -373,7 +386,10 @@ fn end_of_regex_literal(source: &str, slash_start: usize) -> Option<usize> {
     while index < source.len() {
         index = source.floor_char_boundary(index);
         if source.as_bytes()[index] == b'\\' {
-            index += source[index..].chars().nth(1).map_or(1, char::len_utf8);
+            index += 1;
+            if index < source.len() {
+                index += source[index..].chars().next().map_or(0, char::len_utf8);
+            }
             continue;
         }
         if source.as_bytes()[index] == b'/' {
@@ -394,17 +410,8 @@ fn end_of_regex_literal(source: &str, slash_start: usize) -> Option<usize> {
     None
 }
 
-fn yarn_reference_scan_slice(source: &str, content_skipped: bool) -> &str {
-    if !content_skipped {
-        return source;
-    }
-    let limit = ELIGIBLE_BUNDLE_REFERENCE_SCAN_MAX_BYTES.min(source.len());
-    let end = source.floor_char_boundary(limit);
-    &source[..end]
-}
-
-fn collect_yarn_reference_specifiers(source: &str, content_skipped: bool) -> Vec<String> {
-    import_specifiers(yarn_reference_scan_slice(source, content_skipped))
+fn collect_yarn_reference_specifiers(source: &str) -> Vec<String> {
+    import_specifiers(source)
 }
 
 fn record_yarn_specifiers_as_imported(
@@ -453,7 +460,7 @@ fn yarn_paths_referenced_by_sources(
                 &mut imported,
                 root,
                 file,
-                &collect_yarn_reference_specifiers(source, true),
+                &collect_yarn_reference_specifiers(source),
                 yarn_paths,
                 alias_map,
             );
@@ -496,7 +503,7 @@ fn expand_yarn_paths_via_commonjs_requires(
     root: &Path,
     sources: &HashMap<PathBuf, String>,
     yarn_paths: &BTreeSet<String>,
-    content_skip_eligible: &BTreeSet<String>,
+    _content_skip_eligible: &BTreeSet<String>,
     alias_map: Option<&TsAliasMap>,
     mut imported: BTreeSet<String>,
 ) -> BTreeSet<String> {
@@ -514,8 +521,7 @@ fn expand_yarn_paths_via_commonjs_requires(
         let Some(source) = sources.get(&file) else {
             continue;
         };
-        let content_skipped = content_skip_eligible.contains(path.as_str());
-        let specifiers = collect_yarn_reference_specifiers(source, content_skipped);
+        let specifiers = collect_yarn_reference_specifiers(source);
         for specifier in specifiers {
             let Some(resolved) =
                 yarn_path_named_by_import(root, &file, &specifier, yarn_paths, alias_map)
@@ -736,8 +742,20 @@ fn yarn_path_named_by_import(
     {
         return Some(path);
     }
-    normalized_relative_import_module(importer, specifier, alias_map, Some(root))
-        .and_then(|module| yarn_path_for_resolved_module(module.as_str(), yarn_paths))
+    if let Some(module) =
+        normalized_relative_import_module(importer, specifier, alias_map, Some(root))
+        && let Some(path) = yarn_path_for_resolved_module(module.as_str(), yarn_paths)
+    {
+        return Some(path);
+    }
+    if let Some(alias_map) = alias_map
+        && specifier.starts_with('#')
+        && let Some(resolved) = alias_map.resolve_subpath_import(importer, specifier)
+    {
+        let module = normalized_path(&resolved);
+        return yarn_path_for_resolved_module(module.as_str(), yarn_paths);
+    }
+    None
 }
 
 fn yarn_path_for_resolved_module(module: &str, yarn_paths: &BTreeSet<String>) -> Option<String> {

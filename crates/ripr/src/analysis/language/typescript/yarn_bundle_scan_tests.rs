@@ -48,6 +48,7 @@ fn large_bundle_source(label: &str) -> String {
     while source.len() < super::YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES + 4_096 {
         source.push_str(quoted_chunk);
     }
+    source.push(';');
     source
 }
 
@@ -868,6 +869,39 @@ fn distribution_shaped_fixture_has_enough_string_markers() -> Result<(), String>
 }
 
 #[test]
+fn block_comment_tokens_do_not_count_as_distribution_markers() -> Result<(), String> {
+    const HANDWRITTEN_RELEASE: &str = ".yarn/releases/price.cjs";
+    let bundle = concat!(
+        "const a=/a\\/\";/ /* TOKENS ",
+        "\"@yarnpkg/a\",\"@yarnpkg/b\",\"@yarnpkg/c\",\"@yarnpkg/d\",",
+        "\"@yarnpkg/e\",\"@yarnpkg/f\",\"@yarnpkg/g\",\"@yarnpkg/h\" ",
+        "*/ const b=/\"/;\n"
+    );
+    let mut padded = bundle.to_string();
+    while padded.len() < super::YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES {
+        padded.push(' ');
+    }
+    let root = ts_unique_tempdir("yarn-comment-token-stub")?;
+    ts_write_file(&root.join(HANDWRITTEN_RELEASE), &padded)?;
+    ts_write_file(&root.join(PRODUCTION), DEFAULT_PRODUCTION)?;
+    ts_write_file(&root.join(PRODUCTION_TEST), DEFAULT_TEST)?;
+    ts_write_file(
+        &root.join("package.json"),
+        "{\"name\":\"yarn-comment-token-fixture\",\"private\":true}\n",
+    )?;
+    let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+    run_diff_in_root(&root, std::slice::from_ref(&production_change))?;
+    let _ = std::fs::remove_dir_all(&root);
+    if last_yarn_bundle_content_skipped_for_test() != 0 {
+        return Err(format!(
+            "comment-only distribution markers must not content-skip, got {} skips",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn regex_literal_markers_do_not_qualify_as_distribution() -> Result<(), String> {
     const HANDWRITTEN_RELEASE: &str = ".yarn/releases/price.cjs";
     let mut bundle =
@@ -1006,12 +1040,26 @@ fn warm_content_skip_does_not_add_parse_jobs_over_no_bundle_control() -> Result<
             last_yarn_bundle_content_skipped_for_test()
         ));
     }
-    let disclosed_skips = last_yarn_bundle_content_skipped_for_test();
-    let skip_job_budget = u64::try_from(disclosed_skips)
-        .map_err(|err| format!("disclosed skip count does not fit in u64: {err}"))?;
-    if jobs_warm_with > jobs_warm_without.saturating_add(skip_job_budget) {
+    if jobs_warm_with != jobs_warm_without {
         return Err(format!(
-            "warm disclosed skips must add at most one parse job per skipped bundle (with={jobs_warm_with}, without={jobs_warm_without}, skips={disclosed_skips})"
+            "warm skipped bundles must not add parse jobs over the no-bundle control (with={jobs_warm_with}, without={jobs_warm_without})"
+        ));
+    }
+    let root_forced = ts_unique_tempdir("yarn-warm-forced-scan")?;
+    write_fixture(&root_forced, DEFAULT_PRODUCTION, DEFAULT_TEST)?;
+    let bundle_touch = changed_with_lines(RELEASE_BUNDLE, &[(3, "var forced = 0;")]);
+    let (_, jobs_warm_forced) = run_diff_in_root(
+        &root_forced,
+        &[
+            production_change,
+            bundle_touch,
+            changed_with_lines(NESTED_PLUGIN, &[(3, "var forced = 0;")]),
+        ],
+    )?;
+    let _ = std::fs::remove_dir_all(&root_forced);
+    if jobs_warm_forced <= jobs_warm_without {
+        return Err(format!(
+            "forcing bundle scan must add parse jobs over absence (forced={jobs_warm_forced}, without={jobs_warm_without})"
         ));
     }
     Ok(())

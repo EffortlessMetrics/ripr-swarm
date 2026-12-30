@@ -1563,6 +1563,7 @@ impl TypeScriptAdapter {
         loaded_module_prototype_writes::apply_loaded_module_prototype_writes(
             &source_cache,
             &mut all_tests,
+            Some(&yarn_bundle_scan_plan.skipped_paths),
         );
 
         let classes = related_tests::ExportedClasses::from_owners(&all_owners);
