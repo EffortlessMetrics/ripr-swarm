@@ -1943,8 +1943,10 @@ impl ClassifiedProbeEvidence {
         // (#6778). Keep this owner walk local to the probe; unused proximity
         // gates still do not build the graph.
         let owner_reach = std::cell::OnceCell::new();
-        // Reveal and pairing ask the same question about the same assertions,
-        // and one answer types every receiver in the text: keep it.
+        // #17875: an assertion whose every owner-named call runs another
+        // type's own method. #21039: it also cannot pair a boundary input
+        // with the oracle. Both ask about the same assertions, and one answer
+        // types every receiver in the text: keep it.
         let other_receiver_reads = std::cell::RefCell::new(BTreeMap::new());
         let reads_other_receiver = |test: &TestSummary, assertion: &OracleFact| {
             let Some(owner) = context.owner_fn else {
@@ -1966,6 +1968,15 @@ impl ClassifiedProbeEvidence {
                 .assertion_reads_other_receiver_method(owner, test, assertion, &text);
             other_receiver_reads.borrow_mut().insert(key, read);
             read
+        };
+        // Such an assertion still pairs when it may compare that method's result
+        // with the owner's.
+        let compares_owner_result = |test: &TestSummary, assertion: &OracleFact| {
+            context.owner_fn.is_none_or(|owner| {
+                owner_reach
+                    .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                    .owner_result_may_reach_assertion(owner, test, assertion)
+            })
         };
         let pushed_path = std::cell::OnceCell::<Option<String>>::new();
         let assigned_path = std::cell::OnceCell::<Option<String>>::new();
@@ -3402,7 +3413,9 @@ impl ClassifiedProbeEvidence {
         // `v.over(10)` on a `V` that has its own `over` runs no part of
         // `S::over`, so its input and its check pair with nothing (#22672).
         let pairing_admitted = |test: &TestSummary, assertion: &OracleFact| {
-            assertion_admitted(test, assertion) && !reads_other_receiver(test, assertion)
+            assertion_admitted(test, assertion)
+                && (!reads_other_receiver(test, assertion)
+                    || compares_owner_result(test, assertion))
         };
         // #9329: the asserting entry's check helper never names the owner,
         // so only the name defeats gate it.

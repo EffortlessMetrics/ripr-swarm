@@ -2592,6 +2592,35 @@ type, because a one-exit tail need not spell a constructor
 3. Every gate of the wrapped comparison applies unchanged, including a pinned
    value neither version returns and a computed expectation.
 
+#### A constructor tail below early-return guards (#20528)
+
+The same-value fold of #8659 peels one shared constructor off both versions
+(`Some(n * 2)` to `Some(n * 3)`) and compares the payloads at the pinned
+input. It reads the same tail below early-return guards:
+
+```rust
+pub fn bump(n: i32) -> Option<i32> {
+    if n > 100 { return None; }
+    Some(n * 2)          // changed to Some(n * 3)
+}
+```
+
+`assert_eq!(bump(0), Some(0))` and `assert_eq!(bump(0).unwrap(), 0)` pass on
+both versions, so neither earns `exposed`; `bump(2)` separates the versions
+and keeps it.
+
+1. Every statement above the tail must be `if <condition> { return <value>; }`
+   with no `else`, and the guards must be the same text in both versions. At
+   any call either a guard returns, and both versions return that one value,
+   or none does and both reach the tail. Equal payloads at a call therefore
+   mean equal owner values there, whatever the guards decide.
+2. The reading only withholds credit. Different payloads say nothing, because
+   a guard may return first; a pin on the guard's own value keeps the reading
+   it had.
+3. A `mut` in the parameter list, or a condition holding a block, macro,
+   closure, assignment, `let` or `.await`, refuses: the condition could
+   change what the tail reads. The owner then keeps its earlier reading.
+
 ### Claims payload pins (#9619)
 
 claims' `assert_ok!(call)` and `assert_some!(call)` evaluate `call` once, panic
@@ -4756,6 +4785,32 @@ single-assertion fallback to a weak observer of the owner's result (#20176): a
 assertion. An observer of anything else, a stronger assertion and a test that
 drops the owner's result gain nothing from it.
 
+### Another type's same-named call lends no boundary input (#21039)
+
+An assertion that the two readings above refuse as an observer (another
+workspace type's own method, #17875, or a number receiver's, #20159) is also
+refused by the same-test boundary pairing of a predicate change. Its call's
+argument never reaches the owner, so it is not a boundary input the test's
+exact owner assertions could pair with. In
+
+```rust
+assert_eq!(real.wrapping_add(9), 10); // the owner, far from the boundary
+assert_eq!(5u32.wrapping_add(5), 10); // u32's method, at the boundary value
+```
+
+the change `x > 5` to `x >= 5` reads `weakly_exposed`, as without the second
+assertion, where it read `exposed`. Both tests pass on both versions. An
+owner call at the boundary (`real.wrapping_add(5)`) still pairs, whatever
+other assertions stand beside it.
+
+The refusal does not apply when a value the owner returned may reach the
+assertion through the test's locals: `let got = m.discount(100);
+assert_eq!(got, f.discount(100));` compares the changed owner with a second
+implementation, so its input pairs. A closure or collection that holds the
+owner's call counts, and so does the owner's result passed to the other type's
+method. `let got = 100;` in its place reads nothing of the owner and stays
+refused.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
@@ -5870,6 +5925,8 @@ assertions. This repair shares the existing callback without that larger migrati
   expected value, `unwrap_or`, `unwrap_err`, `assert_ne!`, other owner,
   discarded unwrap and wrapper- or opposite-exit-binding negatives).
 - One-exit owners (#20377): `crates/ripr/tests/single_exit_unwrap_pin.rs`
+- A constructor tail below early-return guards (#20528):
+  `crates/ripr/tests/guarded_tail_same_value_pin.rs`
   (`Option`, `Result` and `expect` positives; parity with the wrapped twin for
   an input the change cannot affect, a value neither version returns, a
   computed expectation and `is_some`; a workspace `Result`, a custom `unwrap`

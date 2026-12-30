@@ -5,6 +5,7 @@ mod boundary_input_limit;
 mod early_return;
 mod enclosing_arm;
 mod enclosing_if;
+mod error_variant_other_function;
 mod framework_snapshot;
 mod module_extraction;
 pub(super) mod panic_marker;
