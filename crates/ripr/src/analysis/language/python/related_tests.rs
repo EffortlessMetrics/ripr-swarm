@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 mod class_tie;
-pub(super) use class_tie::unrelated_test_file_of_class;
+pub(super) use class_tie::class_no_related_test_names;
 pub(super) mod rival_definition_modules;
 pub(super) use rival_definition_modules::{RivalDefinitionModules, RivalDefinitionsForName};
 

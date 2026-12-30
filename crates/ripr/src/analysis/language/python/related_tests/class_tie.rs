@@ -3,8 +3,8 @@
 //! A `.process(` call relates a test to every class with a `process` method.
 //! When the test's file names neither the owner's class nor its module, the
 //! call may run any of them. Such tests keep their relation, but a test with a
-//! tie is listed first, and when only an unrelated test file has one, the
-//! finding names that file.
+//! tie is listed first. When none has one, the finding says so, and names a
+//! test file that does.
 
 use super::{
     PythonRelatedCandidate, import_source_module_matches_owner, imports_owner_class,
@@ -93,13 +93,13 @@ pub(super) fn list_tied_tests_first(
     }
 }
 
-/// The class and the test file that imports it, when no related test has a
-/// tie to the class. The file with the most tests is named.
-pub(in crate::analysis::language::python) fn unrelated_test_file_of_class<'a>(
+/// The class, and the test file that imports it if there is one, when no
+/// related test has a tie to the class. The file with the most tests is named.
+pub(in crate::analysis::language::python) fn class_no_related_test_names<'a>(
     owner: &'a PythonOwner,
     candidates: &[PythonRelatedCandidate<'_>],
     all_tests: &[PythonTest],
-) -> Option<(&'a str, String)> {
+) -> Option<(&'a str, Option<String>)> {
     let class = called_method_class(owner)?;
     if candidates.is_empty()
         || candidates
@@ -120,9 +120,10 @@ pub(in crate::analysis::language::python) fn unrelated_test_file_of_class<'a>(
             *files.entry(normalized_path(&test.file)).or_default() += 1;
         }
     }
-    let most = files.values().copied().max()?;
-    files
+    let most = files.values().copied().max();
+    let file = files
         .into_iter()
-        .find(|(_, count)| *count == most)
-        .map(|(file, _)| (class, file))
+        .find(|(_, count)| Some(*count) == most)
+        .map(|(file, _)| file);
+    Some((class, file))
 }

@@ -85,10 +85,19 @@ fn a_related_test_that_may_hold_the_class_keeps_its_place() -> Result<(), String
         let missing = finding.missing.first().cloned().unwrap_or_default();
         assert!(!missing.contains("may run another class"), "{missing}");
     }
-    // No test file imports the class: there is none to name.
-    let alone = finding(&[OTHER])?;
-    let missing = alone.missing.first().cloned().unwrap_or_default();
-    assert!(missing.contains("run `test_values`"), "{missing}");
+    Ok(())
+}
+
+#[test]
+fn a_class_no_test_file_imports_is_said_to_be_so() -> Result<(), String> {
+    let finding = finding(&[OTHER])?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        finding.missing.first().map(String::as_str),
+        Some(
+            "`test_values` (libs/a/tests/test_values.py:4) calls a method named `process`, but ripr found no test file that imports `Tool`, so it may run another class, and ripr cannot tell whether it would notice this change. Break the changed line and run the tests; if none fails, add a test that calls `process` on a `Tool`."
+        )
+    );
     Ok(())
 }
 

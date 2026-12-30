@@ -53,12 +53,11 @@ use super::probe_shape::{
 };
 use super::raised_response::raised_literal_credits;
 use super::related_tests::{
-    PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
+    PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo, class_no_related_test_names,
     cross_module_callers_exceed_cap, helper_caller_chain_cut, helper_owner_call_candidates,
     prefer_candidates_passing_changed_parameters, python_method_owner_has_no_bound_test,
     python_repair_placement_for_owner, related_test_candidates, related_tests_for_candidates,
-    sort_related_candidates, unfollowed_method_caller, unrelated_test_file_of_class,
-    verify_command_for_test,
+    sort_related_candidates, unfollowed_method_caller, verify_command_for_test,
 };
 use super::row_miss::{RowMissChange, annotate_row_misses, unconfirmed_strong_row};
 use super::self_container_reader;
@@ -5103,13 +5102,22 @@ fn classify_change_for_owner_inner<'a>(
     if missing.first() == Some(&output_not_observed_missing(owner))
         && let Some(row) = unconfirmed_strong_row(&related, &related_candidates)
     {
-        missing[0] = match unrelated_test_file_of_class(owner, &related_candidates, all_tests) {
+        missing[0] = match class_no_related_test_names(owner, &related_candidates, all_tests) {
             // #22984: `x.process(...)` relates a test of any class with a
             // `process`. Running one of those tests would answer nothing.
-            Some((class, file)) => format!(
+            Some((class, Some(file))) => format!(
                 "The related tests call a method named `{}`, but none of their files imports `{class}`, so they may run another class. `{file}` imports `{class}`, but {}. Break the changed line and run the tests in `{file}`; if they still pass, add an assertion there that fails when the line is wrong.",
                 owner.name,
                 crate::domain::PYTHON_UNCONFIRMED_ORACLE_MARKER,
+            ),
+            Some((class, None)) => format!(
+                "`{}` ({}:{}) calls a method named `{}`, but ripr found no test file that imports `{class}`, so it may run another class, and {}. Break the changed line and run the tests; if none fails, add a test that calls `{}` on a `{class}`.",
+                row.name,
+                super::normalized_path(&row.file),
+                row.line,
+                owner.name,
+                crate::domain::PYTHON_UNCONFIRMED_ORACLE_MARKER,
+                owner.name,
             ),
             None => format!(
                 "A strong Python oracle reaches `{}`, but {}. Break the changed line and run `{}` ({}:{}); if it still passes, check that a test runs `{}`, and add an assertion that fails when the line is wrong.",

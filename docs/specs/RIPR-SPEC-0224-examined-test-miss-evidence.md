@@ -198,7 +198,8 @@ A call such as `x.process(...)` relates a test to every class that has a
 with those whose file or fixture names the class or its module first. When no
 related test does but another test file imports the class, the `missing` line
 says that the related tests may run another class, and names that file as the one
-to run instead of a test of another class (#22984). A test with a fixture ripr
+to run instead of a test of another class (#22984). When ripr finds none
+that imports the class, it says that too, and asks for a test that calls the method on it. A test with a fixture ripr
 did not read counts as naming the class. The rows and the class of the finding
 stay.
 
