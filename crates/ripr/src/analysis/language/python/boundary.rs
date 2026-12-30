@@ -502,20 +502,6 @@ pub(super) fn python_boundary_evidence(
     Some(evidence)
 }
 
-/// Whether the rows of a table passed as `f(*args)` say less than all: another
-/// test runs the owner with inputs the table does not hold (#21949). A gate
-/// that needs every call to miss the changed line decides nothing then.
-pub(super) fn table_rows_are_not_every_call(
-    owner: &PythonOwner,
-    related_candidates: &[PythonRelatedCandidate<'_>],
-    forwarded: &[PythonRelatedCandidate<'_>],
-    focus: &PythonAssertionFocus,
-    run: super::constant_arithmetic::RunOwnersAndTests<'_>,
-) -> bool {
-    passes_table_rows(owner, related_candidates, focus)
-        && setup_side::another_route(owner, related_candidates, forwarded, focus, run).is_some()
-}
-
 /// Whether a strong related test calls the owner with a parametrize row as
 /// its whole argument list.
 fn passes_table_rows(

@@ -2584,34 +2584,24 @@ fn classify_change_for_owner_inner<'a>(
             let forwarded = super::caller_rows::forwarded_caller_candidates(
                 owner, owners, all_tests, source, &focus,
             );
-            if super::boundary::table_rows_are_not_every_call(
-                owner,
-                &related_candidates,
-                &forwarded,
-                &focus,
-                (owners, all_tests),
-            ) {
-                None
-            } else {
-                if !gap.no_input_runs {
-                    other_route = super::boundary::setup_side::another_route(
-                        owner,
-                        &related_candidates,
-                        &forwarded,
-                        &focus,
-                        (owners, all_tests),
-                    )
-                    .or_else(|| super::boundary::setup_side::used_by_its_module(owner, source));
-                }
-                super::forwarder_rows::read_with_forwarded(
-                    Some(gap),
+            if !gap.no_input_runs {
+                other_route = super::boundary::setup_side::another_route(
+                    owner,
                     &related_candidates,
-                    forwarded,
-                    read_guarded_arm,
-                    Option::is_some,
-                    forwarded_tell_nothing,
+                    &forwarded,
+                    &focus,
+                    (owners, all_tests),
                 )
+                .or_else(|| super::boundary::setup_side::used_by_its_module(owner, source));
             }
+            super::forwarder_rows::read_with_forwarded(
+                Some(gap),
+                &related_candidates,
+                forwarded,
+                read_guarded_arm,
+                Option::is_some,
+                forwarded_tell_nothing,
+            )
         }
         (gap, _) => gap,
     };

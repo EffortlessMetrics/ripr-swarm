@@ -3461,82 +3461,99 @@ fn the_withheld_repair_quotes_the_assertion_on_the_boundary() -> Result<(), Stri
     Ok(())
 }
 
+fn asks_for_an_input(found: &Value) -> bool {
+    !found["missing_discriminators"]
+        .as_array()
+        .is_none_or(Vec::is_empty)
+}
+
 /// #21949: the table never enters the changed arm, and another test may do so
-/// by a way that spells no call of the function.
+/// by a way that spells no call of the function. Nothing says which input it
+/// passes (`show(1)` misses the arm too), so the finding stays weak, names that
+/// test and asks for no input.
 #[test]
-fn a_table_is_not_every_call_when_another_test_runs_the_function_by_another_way()
--> Result<(), String> {
+fn a_table_names_another_test_that_runs_the_function_by_another_way() -> Result<(), String> {
     let source = "def pick(size):\n    if size > 5:\n        return \"large\"\n    return \"small\"\n\n\ndef show(size):\n    return \"<\" + pick(size) + \">\"\n\n\ndef same(size):\n    return pick(size)\n";
-    for (name, other, expected) in [
+    for (name, other, has_route) in [
         (
             "a caller",
             "def test_show():\n    assert show(9) == \"<large>\"\n",
-            "exposed",
+            true,
+        ),
+        (
+            "a caller with an input that misses the arm",
+            "def test_show():\n    assert show(1) == \"<small>\"\n",
+            true,
+        ),
+        (
+            "another name, with an input that misses the arm",
+            "def test_small():\n    run = pick\n    assert run(1) == \"small\"\n",
+            true,
         ),
         (
             "a setup hook",
             "class TestBig:\n    def setup_method(self):\n        self.found = pick(9)\n\n    def test_found(self):\n        assert self.found == \"large\"\n",
-            "exposed",
+            true,
         ),
         (
             "a fixture",
             "@pytest.fixture\ndef found():\n    return pick(9)\n\n\ndef test_found(found):\n    assert found == \"large\"\n",
-            "exposed",
+            true,
         ),
         (
             "a helper beside the tests",
             "from tests.helpers import found\n\n\ndef test_found():\n    assert found() == \"large\"\n",
-            "exposed",
+            true,
         ),
         (
             "another name for the function",
             "def test_big():\n    run = pick\n    assert run(9) == \"large\"\n",
-            "exposed",
+            true,
         ),
         (
             "the function handed to another one",
             "def test_big():\n    assert list(map(pick, [9])) == [\"large\"]\n",
-            "exposed",
+            true,
         ),
         (
             "the function handed on through its module",
             "def test_big():\n    import size\n\n    assert list(map(size.pick, [9])) == [\"large\"]\n",
-            "exposed",
+            true,
         ),
         (
             "a keyword of another call",
             "def test_other():\n    assert dict(pick=3) == {\"pick\": 3}\n",
-            "weakly_exposed",
+            false,
         ),
         (
             "a field of another object",
             "def test_other():\n    class Record:\n        pick = 4\n\n    assert Record.pick == 4\n",
-            "weakly_exposed",
+            false,
         ),
         (
             "a field of the function",
             "def test_other():\n    assert pick.__name__ == \"pick\"\n",
-            "weakly_exposed",
+            false,
         ),
         (
             "an import inside a test",
             "def test_small():\n    from size import pick\n\n    assert pick(1) == \"small\"\n",
-            "weakly_exposed",
+            false,
         ),
         (
             "the function named in a string",
             "def test_small():\n    \"\"\"What pick says.\"\"\"\n    assert pick(1) == \"small\"  # not pick\n",
-            "weakly_exposed",
+            false,
         ),
         (
             "a caller nobody checks",
             "def test_show():\n    show(9)\n",
-            "weakly_exposed",
+            false,
         ),
         (
             "a forwarder with an input that misses too",
             "def test_same():\n    assert same(1) == \"small\"\n",
-            "weakly_exposed",
+            false,
         ),
     ] {
         let tests = format!(
@@ -3549,7 +3566,8 @@ fn a_table_is_not_every_call_when_another_test_runs_the_function_by_another_way(
             "        return \"large\"",
             &tests,
         )?;
-        assert_eq!(class(&found), expected, "{name}");
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+        assert_eq!(asks_for_an_input(&found), !has_route, "{name}: {found}");
     }
     Ok(())
 }
@@ -3608,10 +3626,11 @@ fn no_input_is_asked_for_when_another_test_may_already_pass_it() -> Result<(), S
             &tests,
         )?;
         assert_eq!(class(&found), "weakly_exposed", "{name}");
-        let asked = !found["missing_discriminators"]
-            .as_array()
-            .is_none_or(Vec::is_empty);
-        assert_eq!(asked, route.is_none(), "{name}: {found}");
+        assert_eq!(
+            asks_for_an_input(&found),
+            route.is_none(),
+            "{name}: {found}"
+        );
         assert_eq!(
             found
                 .get("python_repair_card")
@@ -3632,47 +3651,47 @@ fn no_input_is_asked_for_when_another_test_may_already_pass_it() -> Result<(), S
 /// #22073 review: pytest puts a test folder without `__init__.py` on the
 /// path, so a helper there is imported by its bare name.
 #[test]
-fn a_table_is_not_every_call_beside_a_helper_imported_by_its_bare_name() -> Result<(), String> {
+fn a_table_names_a_test_beside_a_helper_imported_by_its_bare_name() -> Result<(), String> {
     let source =
         "def pick(size):\n    if size > 5:\n        return \"large\"\n    return \"small\"\n";
     let helper = "from size import pick\n\n\ndef found():\n    return pick(9)\n";
     let check = "def test_found():\n    assert found() == \"large\"\n";
     let by_module = "def test_found():\n    assert helpers.found() == \"large\"\n";
-    for (name, import, other, files, expected) in [
+    for (name, import, other, files, has_route) in [
         (
             "from",
             "from helpers import found",
             check,
             vec![("tests/helpers.py", helper)],
-            "exposed",
+            true,
         ),
         (
             "import",
             "import helpers",
             by_module,
             vec![("tests/helpers.py", helper)],
-            "exposed",
+            true,
         ),
         (
             "unused",
             "from helpers import found",
             "",
             vec![("tests/helpers.py", helper)],
-            "weakly_exposed",
+            false,
         ),
         (
             "a source module that never calls the function",
             "from label import tag",
             "def test_tag():\n    assert tag() == \"tag\"\n",
             vec![("label.py", "def tag():\n    return \"tag\"\n")],
-            "weakly_exposed",
+            false,
         ),
         (
             "not in the tree",
             "import helpers",
             by_module,
             Vec::new(),
-            "weakly_exposed",
+            false,
         ),
     ] {
         let tests = format!("{import}\n\n\n{}\n\n{other}", table("([1], \"small\")", ""));
@@ -3683,7 +3702,8 @@ fn a_table_is_not_every_call_beside_a_helper_imported_by_its_bare_name() -> Resu
             &tests,
             &files,
         )?;
-        assert_eq!(class(&found), expected, "{name}");
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+        assert_eq!(asks_for_an_input(&found), !has_route, "{name}: {found}");
     }
     Ok(())
 }
