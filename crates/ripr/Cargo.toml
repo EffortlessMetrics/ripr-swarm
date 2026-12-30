@@ -239,6 +239,7 @@ test = [
   { name = "helper_name_clash_test_target", path = "tests/helper_name_clash_test_target.rs", test = false },
   { name = "helper_oracle_confirmation", path = "tests/helper_oracle_confirmation.rs", test = false },
   { name = "helper_wrapper_reach", path = "tests/helper_wrapper_reach.rs", test = false },
+  { name = "hidden_explain_shared_line", path = "tests/hidden_explain_shared_line.rs", test = false },
   { name = "hostile_repos", path = "tests/hostile_repos.rs", test = false },
   { name = "human_output_no_route_names", path = "tests/human_output_no_route_names.rs", test = false },
   { name = "immutable_candidate_falsifier", path = "tests/immutable_candidate_falsifier.rs", test = false },
