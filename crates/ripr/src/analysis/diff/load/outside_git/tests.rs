@@ -1,6 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::*;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 #[test]
 fn only_gits_no_repository_answer_counts() {
@@ -40,9 +41,33 @@ impl Drop for Scratch {
     }
 }
 
+fn temp_parent_outside_any_work_tree() -> Result<PathBuf, String> {
+    let inside_repository = |dir: &Path| {
+        Command::new("git")
+            .current_dir(dir)
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+    };
+    for candidate in [
+        Some(std::env::temp_dir()),
+        std::env::var_os("RUNNER_TEMP").map(PathBuf::from),
+        std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("Temp")),
+        Some(PathBuf::from("/tmp")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if candidate.is_dir() && !inside_repository(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err("no temp directory outside a Git work tree".to_string())
+}
+
 fn temp_dir(label: &str) -> Result<Scratch, String> {
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
+    let path = temp_parent_outside_any_work_tree()?.join(format!(
         "ripr-22108-{label}-{}-{}",
         std::process::id(),
         SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
