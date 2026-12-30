@@ -1,0 +1,7 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -5,2 +5,2 @@ def unique(names):
+         if name in seen:
+-            break
++            continue

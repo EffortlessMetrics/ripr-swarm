@@ -10,26 +10,25 @@ use super::super::related_tests::{
 };
 use super::super::test_activation::has_activation_control;
 use super::super::{PythonImport, PythonOwner, PythonTest};
-use super::{BTreeSet, Module, Names, Run, Value};
+use super::{Module, Names, Run, Value};
 use crate::domain::OwnerKind;
-use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::path::Path;
 
 /// Files longer than this are not run.
 const MAX_SOURCE: usize = 400_000;
 
-/// Calls of the owner in a test, answered by one version of its module.
+/// Calls of the owner in a test.
 #[derive(Clone, Copy)]
-pub(super) struct Subject<'m, 'a> {
+pub(super) struct Subject<'m> {
     /// The names the test calls it by.
     names: &'m [String],
     /// The names the test gives its module.
     modules: &'m [String],
     owner: &'m str,
-    module: &'m Module<'a>,
 }
 
-impl<'m, 'a> Subject<'m, 'a> {
+impl Subject<'_> {
     pub(super) fn is_called(&self, call: &ast::ExprCall, names: &Names) -> bool {
         match call.func.as_ref() {
             Expr::Name(name) => {
@@ -45,17 +44,6 @@ impl<'m, 'a> Subject<'m, 'a> {
             _ => false,
         }
     }
-
-    /// The result and the module's names the call read.
-    pub(super) fn answer(
-        &self,
-        positional: Vec<Value>,
-        keywords: Vec<(String, Value)>,
-    ) -> Option<(Value, BTreeSet<String>)> {
-        let mut run = Run::new(self.module);
-        let value = run.call(self.owner, positional, keywords)?;
-        Some((value, run.read))
-    }
 }
 
 /// The changed line and the file it stands in.
@@ -66,16 +54,29 @@ pub(in super::super) struct WitnessSite<'s> {
     pub(in super::super) old_line_text: &'s str,
 }
 
+/// The name a test imports to reach the owner: a method's class.
+pub(super) fn imported_name(owner: &PythonOwner) -> &str {
+    if owner.class_path.is_empty() {
+        &owner.name
+    } else {
+        &owner.class_path
+    }
+}
+
 /// Both versions of the module that holds `owner`, when the changed line stands
-/// in a plain module-level function.
+/// in a plain module-level function, or in a plain method of a plain class.
 pub(super) fn with_versions<R>(
     owner: &PythonOwner,
     site: WitnessSite<'_>,
     read: impl FnOnce(&Module<'_>, &Module<'_>) -> Option<R>,
 ) -> Option<R> {
-    if !matches!(owner.owner_kind, Some(OwnerKind::Function))
-        || !owner.decorators.is_empty()
-        || !owner.class_path.is_empty()
+    let kind = if owner.class_path.is_empty() {
+        OwnerKind::Function
+    } else {
+        OwnerKind::Method
+    };
+    if owner.owner_kind.as_ref() != Some(&kind)
+        || owner.decorators.iter().any(|name| name != "async_def")
         || site.source.len() > MAX_SOURCE
     {
         return None;
@@ -89,17 +90,28 @@ pub(super) fn with_versions<R>(
     else {
         return None;
     };
-    let old = Module::read(&old_source, &old_tree.body);
-    let new = Module::read(site.source, &new_tree.body);
+    let mut old = Module::read(&old_source, &old_tree.body);
+    let mut new = Module::read(site.source, &new_tree.body);
+    old.changed_line = place_of_line(&old_source, site.line)?;
+    new.changed_line = place_of_line(site.source, site.line)?;
     // The changed line is the owner's own: a module may hold another
     // function of the name inside a class.
-    let function = new.functions.get(owner.name.as_str())?;
-    let first = line_at(site.source, usize::from(function.range().start()))?;
-    let last = line_at(site.source, usize::from(function.range().end()))?;
-    if !(first..=last).contains(&site.line) || !old.functions.contains_key(owner.name.as_str()) {
+    let function = new.changed(owner)?;
+    let first = line_at(site.source, usize::from(function.range.start()))?;
+    let last = line_at(site.source, usize::from(function.range.end()))?;
+    if !(first..=last).contains(&site.line) || old.changed(owner).is_none() {
         return None;
     }
     read(&old, &new)
+}
+
+/// The bytes of one line, without its indentation.
+fn place_of_line(source: &str, line: usize) -> Option<std::ops::Range<usize>> {
+    let before = source.split_inclusive('\n').take(line.checked_sub(1)?);
+    let start = before.map(str::len).sum::<usize>();
+    let text = source.get(start..)?.lines().next()?;
+    let indented = start + (text.len() - text.trim_start().len());
+    Some(indented..start + text.trim_end().len())
 }
 
 /// How a test spells the changed function.
@@ -111,16 +123,11 @@ pub(super) struct Spellings {
 }
 
 impl Spellings {
-    pub(super) fn subject<'m, 'a>(
-        &'m self,
-        owner: &'m PythonOwner,
-        module: &'m Module<'a>,
-    ) -> Subject<'m, 'a> {
+    pub(super) fn subject<'m>(&'m self, owner: &'m PythonOwner) -> Subject<'m> {
         Subject {
             names: &self.names,
             modules: &self.modules,
-            owner: &owner.name,
-            module,
+            owner: imported_name(owner),
         }
     }
 }
@@ -134,11 +141,13 @@ pub(super) fn spellings(owner: &PythonOwner, test: &PythonTest) -> Option<Spelli
         || rebinding.opaque
         || rebinding.fixture_substitution
         || rebinding.assigns_attribute(&owner.name)
+        || rebinding.assigns_attribute(imported_name(owner))
         || !test.generated_inputs.is_empty()
-        || !test
-            .decorators
-            .iter()
-            .all(|decorator| decorator.contains("mark.parametrize"))
+        || !test.decorators.iter().all(|decorator| {
+            ["mark.parametrize", "mark.asyncio", "mark.anyio"]
+                .iter()
+                .any(|mark| decorator.contains(mark))
+        })
         || !test
             .fixtures
             .iter()
@@ -211,7 +220,11 @@ pub(super) fn may_replace(test: &PythonTest, name: &str) -> bool {
     let rebinding = &test.constant_rebinding;
     rebinding.assigns_attribute(name)
         || rebinding.module_rebinds(name)
-        || test.imports.iter().any(|import| import.alias == name)
+        || test.imports.iter().any(|import| {
+            // The test's own `import math` is the module the runs read.
+            let same = name == "math" && import.source_module.is_empty() && import.imported == name;
+            import.alias == name && !same
+        })
 }
 
 /// What an import of the owner gives its alias.
@@ -223,7 +236,9 @@ enum Binds {
 
 /// `None` for an import that is not known to load the owner's file.
 fn binds(import: &PythonImport, owner: &PythonOwner, file: &Path) -> Option<Binds> {
-    if import.imported == owner.name && import_source_module_matches_owner(import, owner, file) {
+    if import.imported == imported_name(owner)
+        && import_source_module_matches_owner(import, owner, file)
+    {
         return Some(Binds::Function);
     }
     let module = if import.source_module.is_empty() {

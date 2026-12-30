@@ -1,0 +1,26 @@
+# RIPR-SPEC-0238 rule 37 for sets, merged dicts, bit operators, text layout, `assert` and `try` (#22189).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/version_run/caught.rs",
+  "crates/ripr/src/analysis/language/python/version_run/gathered.rs",
+  "crates/ripr/src/analysis/language/python/version_run/tables.rs",
+  "crates/ripr/src/analysis/language/python/version_run/texts.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/version_run/tests.rs::an_expression_has_pythons_value",
+  "crates/ripr/src/analysis/language/python/version_run/tests.rs::a_body_outside_the_model_returns_nothing",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::a_table_of_the_module_is_read_while_nothing_changes_it",
+  "crates/ripr/src/analysis/language/python/version_run/texts/tests.rs::methods_answer_as_python_does",
+]
+fixtures = [
+  "fixtures/python_seen_items_equal_answers",
+  "fixtures/python_seen_items_one_call_apart",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_seen_items_equal_answers",
+  "fixtures/python_seen_items_one_call_apart",
+]

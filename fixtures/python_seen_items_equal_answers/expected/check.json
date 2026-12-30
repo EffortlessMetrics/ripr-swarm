@@ -1,0 +1,174 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_seen_items_equal_answers/input",
+  "config_path": "<cwd>/fixtures/python_seen_items_equal_answers/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:ddfcd9ef5d1157f6f2ceaeef317ec61e48d5be4fd1d18cd893cf4027a42195a3","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.py:python_preview:806bbd80",
+      "canonical_gap_id": "gap:python:src/lib.py:unique:predicate_boundary:predicate:continue",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/lib.py:unique:predicate_boundary:predicate:continue",
+        "language": "python",
+        "file": "src/lib.py",
+        "owner": "unique",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "continue"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_lib.py:python_preview:806bbd80",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/lib.py",
+        "line": 6,
+        "expression": "            continue",
+        "owner": "python:src/lib.py::unique"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `unique`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed line, but every related call returns the same value with the old line and with the new one."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `unique`", "infection weak: Related tests reach the changed line, but every related call returns the same value with the old line and with the new one.", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: continue (line 6)", "related test tests/test_lib.py:4 test_unique uses strong exact value oracle: assert unique([\"ada\", \"bob\", \"ada\"]) == [\"ada\", \"bob\"]", "source function argument value unique(['ada', 'bob', 'ada']) == ['ada', 'bob'] at line 5", "missing discriminator names == ['ada', 'ada', 'bob', 'ada']: every related call returns the same value with the old line and with the new one (`unique(['ada', 'bob', 'ada']) == ['ada', 'bob']` with both); `unique(['ada', 'ada', 'bob', 'ada'])` returns `['ada']` with the old line and `['ada', 'bob']` with the new one"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"continue","line":6}
+      ],
+      "evidence": ["owner: unique", "owner_kind: function", "missing_discriminator: names == ['ada', 'ada', 'bob', 'ada']", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_unique", "suggested_test_node_id: tests/test_lib.py::test_unique", "suggested_verify_command: python -m pytest tests/test_lib.py::test_unique", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_unique)", "test_verify_command: python -m pytest tests/test_lib.py::test_unique (test_unique)", "related_test_relation: syntactic_call (test_unique)", "test_oracle: exact_value strong (test_unique)"],
+      "missing": ["A strong Python oracle reaches `unique`, but every related call returns the same value with the old line and with the new one (`unique(['ada', 'bob', 'ada']) == ['ada', 'bob']` with both); `unique(['ada', 'ada', 'bob', 'ada'])` returns `['ada']` with the old line and `['ada', 'bob']` with the new one. Add a test input where `names == ['ada', 'ada', 'bob', 'ada']`."],
+      "assertion_texts": {
+        "5": "unique([\"ada\", \"bob\", \"ada\"])"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "unique(['ada', 'bob', 'ada']) == ['ada', 'bob']",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "names == ['ada', 'ada', 'bob', 'ada']",
+            "reason": "every related call returns the same value with the old line and with the new one (`unique(['ada', 'bob', 'ada']) == ['ada', 'bob']` with both); `unique(['ada', 'ada', 'bob', 'ada'])` returns `['ada']` with the old line and `['ada', 'bob']` with the new one",
+            "flow_sink": {"kind":"unknown","text":"continue","line":6}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "unique(['ada', 'bob', 'ada']) == ['ada', 'bob']",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "names == ['ada', 'ada', 'bob', 'ada']",
+          "reason": "every related call returns the same value with the old line and with the new one (`unique(['ada', 'bob', 'ada']) == ['ada', 'bob']` with both); `unique(['ada', 'ada', 'bob', 'ada'])` returns `['ada']` with the old line and `['ada', 'bob']` with the new one",
+          "flow_sink": {"kind":"unknown","text":"continue","line":6}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_unique",
+          "file": "tests/test_lib.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert unique([\"ada\", \"bob\", \"ada\"]) == [\"ada\", \"bob\"]"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_lib.py",
+        "suggested_test_name": "test_unique",
+        "suggested_test_node_id": "tests/test_lib.py::test_unique",
+        "verify_command": "python -m pytest tests/test_lib.py::test_unique",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:src/lib.py:unique:predicate_boundary:predicate:continue",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "unique",
+        "changed_behavior": "predicate_boundary changed at src/lib.py:6: `continue`",
+        "current_test_evidence": "tests/test_lib.py:4 test_unique currently has oracle_strength=strong, oracle_kind=exact_value: assert unique([\"ada\", \"bob\", \"ada\"]) == [\"ada\", \"bob\"]",
+        "missing_discriminator": "names == ['ada', 'ada', 'bob', 'ada']",
+        "recommended_test_shape": "Strengthen the existing pytest boundary assertion for `names == ['ada', 'ada', 'bob', 'ada']`.",
+        "suggested_assertion": "Assert the owner result or effect at the boundary `names == ['ada', 'ada', 'bob', 'ada']`.",
+        "suggested_location": {
+          "test_file": "tests/test_lib.py",
+          "test_name": "test_unique",
+          "pytest_node_id": "tests/test_lib.py::test_unique"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_lib.py::test_unique",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `names == ['ada', 'ada', 'bob', 'ada']`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `names == ['ada', 'ada', 'bob', 'ada']`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "continue",
+      "observed_sink": "assert unique([\"ada\", \"bob\", \"ada\"]) == [\"ada\", \"bob\"]",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/lib.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/lib.py","digest":"sha256:0493b1c3778b9392d3033ea900e111fa34a5b3ad12cd14d37d3da0d8b9486866"},{"path":"tests/test_lib.py","digest":"sha256:1f3c5acdf55add139278501bd4fe2a11831db8e6a534a4deb9936a8360293bd5"}]}
+}
