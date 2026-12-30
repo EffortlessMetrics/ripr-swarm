@@ -56,28 +56,17 @@
         {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `clamp`", "infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm or raises above it, so the changed line never executes under an observed input.", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return top (line 3)", "related test tests/test_lib.py:6 test_clamp uses strong exact value oracle: assert clamp(4, 5) == 4", "source function argument value n = \"a\" at line 8", "source function argument value top = 5 at line 8", "source function argument value n = 4 at line 9", "source function argument value top = 5 at line 9", "missing discriminator n > top: each other strong related test input leaves an enclosing guard (`n > top`) untaken; observed n = \"a\", n = 4; the related call on test line 8 raises before the changed line runs; the changed line never executes under an observed input"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `clamp`", "infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm or raises above it, so the changed line never executes under an observed input.", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return top (line 3)", "related test tests/test_lib.py:6 test_clamp uses strong exact value oracle: assert clamp(4, 5) == 4", "source function argument value n = 4 at line 9", "source function argument value top = 5 at line 9", "missing discriminator n > top: no other strong related test input satisfies `n > top`; observed n values: 4; the related call on test line 8 raises before the changed line runs; the changed line never executes under an observed input"],
       "flow_sinks": [
         {"kind":"return_value","text":"return top","line":3}
       ],
       "evidence": ["owner: clamp", "owner_kind: function", "missing_discriminator: n > top", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_clamp", "suggested_test_node_id: tests/test_lib.py::test_clamp", "suggested_verify_command: python -m pytest tests/test_lib.py::test_clamp", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_clamp)", "test_verify_command: python -m pytest tests/test_lib.py::test_clamp (test_clamp)", "related_test_relation: syntactic_call (test_clamp)", "test_oracle: exact_value strong (test_clamp)"],
       "missing": ["A strong Python oracle reaches `clamp`, but static evidence does not place a related test input inside the guarding arm `n > top`; every observed input leaves the changed line unexecuted (observation_unverified). Add a test input that satisfies the guarding condition."],
       "assertion_texts": {
-        "8": "clamp(\"a\", 5)",
         "9": "assert clamp(4, 5) == 4"
       },
       "activation": {
         "observed_values": [
-          {
-            "line": 8,
-            "value": "n = \"a\"",
-            "context": "function_argument"
-          },
-          {
-            "line": 8,
-            "value": "top = 5",
-            "context": "function_argument"
-          },
           {
             "line": 9,
             "value": "n = 4",
@@ -92,22 +81,12 @@
         "missing_discriminators": [
           {
             "value": "n > top",
-            "reason": "each other strong related test input leaves an enclosing guard (`n > top`) untaken; observed n = \"a\", n = 4; the related call on test line 8 raises before the changed line runs; the changed line never executes under an observed input",
+            "reason": "no other strong related test input satisfies `n > top`; observed n values: 4; the related call on test line 8 raises before the changed line runs; the changed line never executes under an observed input",
             "flow_sink": {"kind":"return_value","text":"return top","line":3}
           }
         ]
       },
       "observed_values": [
-        {
-          "line": 8,
-          "value": "n = \"a\"",
-          "context": "function_argument"
-        },
-        {
-          "line": 8,
-          "value": "top = 5",
-          "context": "function_argument"
-        },
         {
           "line": 9,
           "value": "n = 4",
@@ -122,7 +101,7 @@
       "missing_discriminators": [
         {
           "value": "n > top",
-          "reason": "each other strong related test input leaves an enclosing guard (`n > top`) untaken; observed n = \"a\", n = 4; the related call on test line 8 raises before the changed line runs; the changed line never executes under an observed input",
+          "reason": "no other strong related test input satisfies `n > top`; observed n values: 4; the related call on test line 8 raises before the changed line runs; the changed line never executes under an observed input",
           "flow_sink": {"kind":"return_value","text":"return top","line":3}
         }
       ],
