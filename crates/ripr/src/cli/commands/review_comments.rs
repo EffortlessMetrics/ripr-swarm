@@ -749,6 +749,7 @@ fn review_comments_with_admission(
             mode: &input.mode,
             config: &config,
             suppression: None,
+            check_findings: &[],
         };
         let rendered_json =
             output::review_comments::render_gap_record_review_comments_json_for_subject(
