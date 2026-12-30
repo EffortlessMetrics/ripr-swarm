@@ -367,11 +367,11 @@ pub(crate) fn lead_finding<'a>(
         .iter()
         .copied()
         .reduce(|best, next| if next.0 < best.0 { next } else { best })?;
-    // #21212: a changed field decides which line leads, not which finding of
+    // #21212: the kind of change decides which line leads, not which finding of
     // that line: the first one keeps its test stub and its next step.
     ranked
         .iter()
-        .find(|(rank, _)| rank.without_field_key() == lead.0.without_field_key())
+        .find(|(rank, _)| rank.without_change_kind() == lead.0.without_change_kind())
         .map(|(_, finding)| *finding)
 }
 
@@ -3458,18 +3458,18 @@ struct TriageRank<'a> {
     /// #21460: 1 for a Python line that declares something. It stands above
     /// the code it introduces, so without this key it won the path tie below.
     declares: u8,
-    /// #21212: 0 for a possible gap at a changed field value. Without this key
-    /// the first line of the first file won the tie.
-    not_changed_field: u8,
+    /// #21212: a possible gap at a changed condition, then one at a changed
+    /// field value. Without this key the first line of the first file won.
+    change_kind: u8,
     path: &'a std::path::Path,
     line: usize,
 }
 
 impl TriageRank<'_> {
     /// Equal for two findings of one line that tie on every other key.
-    fn without_field_key(self) -> Self {
+    fn without_change_kind(self) -> Self {
         Self {
-            not_changed_field: 0,
+            change_kind: 0,
             ..self
         }
     }
@@ -3550,7 +3550,7 @@ fn triage_rank<'a>(
         negated_confidence: -(finding.confidence * 100.0) as i32,
         class: class_rank,
         declares: u8::from(python_declaration::is_python_declaration(finding)),
-        not_changed_field: u8::from(!change_kind::is_changed_field_gap(finding)),
+        change_kind: change_kind::change_kind_rank(finding),
         path: finding.probe.location.file.as_path(),
         line: finding.probe.location.line,
     }

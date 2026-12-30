@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
-use super::is_changed_field_gap;
+use super::{CONDITION, FIELD, OTHER, change_kind_rank};
 use crate::config::RiprConfig;
 use crate::domain::{ExposureClass, Finding, ProbeFamily, SourceLocation};
 use crate::output::human::triage::select_human_triage;
@@ -10,8 +10,7 @@ const GAPS: [ExposureClass; 3] = [
     ExposureClass::ReachableUnrevealed,
     ExposureClass::NoStaticPath,
 ];
-const OTHER_KINDS: [ProbeFamily; 7] = [
-    ProbeFamily::Predicate,
+const OTHER_KINDS: [ProbeFamily; 6] = [
     ProbeFamily::ReturnValue,
     ProbeFamily::ErrorPath,
     ProbeFamily::MatchArm,
@@ -37,19 +36,83 @@ fn selected(findings: Vec<Finding>) -> (Option<usize>, usize) {
 }
 
 #[test]
-fn a_changed_field_leads_an_equal_gap_on_an_earlier_line() {
+fn a_condition_leads_then_a_field_then_the_rest() {
+    let condition = ProbeFamily::Predicate;
+    let field = ProbeFamily::FieldConstruction;
     for class in &GAPS {
-        for family in &OTHER_KINDS {
-            let earlier = changed(1, class, family);
-            let field = changed(9, class, &ProbeFamily::FieldConstruction);
-            // The other gap is still in the run, behind the lead.
-            assert_eq!(
-                selected(vec![earlier, field]),
-                (Some(9), 1),
-                "{class:?} {family:?}"
-            );
+        assert_eq!(
+            selected(vec![
+                changed(1, class, &field),
+                changed(9, class, &condition)
+            ]),
+            (Some(9), 1),
+            "{class:?}"
+        );
+        for other in &OTHER_KINDS {
+            for leading in [&condition, &field] {
+                // The other gap is still in the run, behind the lead.
+                assert_eq!(
+                    selected(vec![changed(1, class, other), changed(9, class, leading)]),
+                    (Some(9), 1),
+                    "{class:?} {other:?} {leading:?}"
+                );
+            }
         }
     }
+}
+
+/// #22802 review: a moved boundary is the first test to write, a new label is
+/// close to the last.
+#[test]
+fn a_changed_label_gains_nothing() {
+    let field = |before: Option<&str>, after: &str| {
+        let mut finding = changed(
+            1,
+            &ExposureClass::NoStaticPath,
+            &ProbeFamily::FieldConstruction,
+        );
+        finding.probe.before = before.map(str::to_string);
+        finding.probe.after = Some(after.to_string());
+        change_kind_rank(&finding)
+    };
+    for (before, after) in [
+        (Some("title: \"Old\","), "title: \"New\","),
+        (
+            Some("title: \"Old\".to_string(),"),
+            "title: \"New\".into(),",
+        ),
+        (Some("row.title = \"Old\";"), "row.title = \"New\";"),
+        // A preview language carries no old line.
+        (None, "title: 'New',"),
+        (None, "title: `New`,"),
+        (None, "\"title\": \"New\","),
+    ] {
+        assert_eq!(field(before, after), OTHER, "{after}");
+    }
+    for (before, after) in [
+        (Some("limit: 10,"), "limit: 20,"),
+        (Some("title: name,"), "title: \"New\","),
+        (Some("title: \"Old\","), "title: name,"),
+        (None, "title: `New ${name}`,"),
+        (None, "title: \"New \" + name + \"!\","),
+        (None, "title,"),
+        (None, "return { status: \"ready\", label };"),
+    ] {
+        assert_eq!(field(before, after), FIELD, "{after}");
+    }
+}
+
+/// The Python preview reads a dictionary entry as a condition.
+#[test]
+fn a_python_dictionary_label_is_no_condition() {
+    let rank = |line: &str| {
+        let mut finding = changed(1, &ExposureClass::NoStaticPath, &ProbeFamily::Predicate);
+        finding.probe.after = Some(line.to_string());
+        change_kind_rank(&finding)
+    };
+    assert_eq!(rank("\"title\": \"New\","), OTHER);
+    assert_eq!(rank("if mode == \"new\":"), CONDITION);
+    assert_eq!(rank("if n >= 10:"), CONDITION);
 }
 
 #[test]
@@ -68,7 +131,7 @@ fn the_other_kinds_keep_line_order() {
 #[test]
 fn the_first_finding_of_the_chosen_line_leads() {
     let class = ExposureClass::WeaklyExposed;
-    let elsewhere = changed(1, &class, &ProbeFamily::Predicate);
+    let elsewhere = changed(1, &class, &ProbeFamily::ReturnValue);
     let mut whole_line = changed(9, &class, &ProbeFamily::ErrorPath);
     whole_line.id = "finding:whole-line".to_string();
     let field = changed(9, &class, &ProbeFamily::FieldConstruction);
@@ -95,10 +158,16 @@ fn an_earlier_key_beats_the_kind_of_change() {
 }
 
 #[test]
-fn only_a_possible_gap_counts_as_a_changed_field_gap() {
-    let field = |class: &ExposureClass| changed(1, class, &ProbeFamily::FieldConstruction);
+fn only_a_possible_gap_has_a_kind() {
+    let rank =
+        |class: &ExposureClass, family: &ProbeFamily| change_kind_rank(&changed(1, class, family));
     for class in &GAPS {
-        assert!(is_changed_field_gap(&field(class)), "{class:?}");
+        assert_eq!(rank(class, &ProbeFamily::Predicate), CONDITION, "{class:?}");
+        assert_eq!(
+            rank(class, &ProbeFamily::FieldConstruction),
+            FIELD,
+            "{class:?}"
+        );
     }
     for class in [
         ExposureClass::StaticUnknown,
@@ -106,6 +175,8 @@ fn only_a_possible_gap_counts_as_a_changed_field_gap() {
         ExposureClass::PropagationUnknown,
         ExposureClass::Exposed,
     ] {
-        assert!(!is_changed_field_gap(&field(&class)), "{class:?}");
+        for family in [ProbeFamily::Predicate, ProbeFamily::FieldConstruction] {
+            assert_eq!(rank(&class, &family), OTHER, "{class:?} {family:?}");
+        }
     }
 }
