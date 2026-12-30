@@ -382,6 +382,8 @@ fn bare_throw_packets_distinguish_the_previous_error() -> Result<(), String> {
 export class Q extends P {}
 export class R extends Q {}
 export class Generic<T> extends P {}
+function tag(e: Error) { e.message = "bad " + e.message; return true; }
+export class Tagged extends Error { #tagged = tag(this); }
 export class Wrapped extends Error { constructor(text: string) { super("bad " + text); } }
 "#;
     for (asynchronous, matcher) in [
@@ -407,6 +409,7 @@ export class Wrapped extends Error { constructor(text: string) { super("bad " + 
             ("new Q('worse')", "new P('bad')", Some("'bad'")),
             ("new Q('bad input here')", "new Q('bad input')", None),
             ("new Wrapped('worse')", "new Wrapped('bad')", None),
+            ("new Tagged('worse')", "new Tagged('bad')", None),
             (
                 "new TypeError('worse')",
                 "new TypeError('bad')",

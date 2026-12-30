@@ -768,7 +768,7 @@ impl ErrorChangeFacts {
         }
         let (old, old_literal) = thrown_constructor(&owner.file, lines.0)?;
         // A class matcher uses instanceof. Walk only named, same-file bases.
-        // Any member or opaque declaration rules out assuming the constructor
+        // A nonempty or opaque declaration rules out assuming the constructor
         // passes a literal through, even when the class itself would match.
         let mut seen = std::collections::HashSet::new();
         let mut root = old;
@@ -777,7 +777,7 @@ impl ErrorChangeFacts {
             let Some(fact) = index.local_class_heritage(&owner.file, root) else {
                 break;
             };
-            plain &= !fact.opaque && fact.members.is_empty();
+            plain &= !fact.opaque && fact.empty_body;
             root = &fact.base;
         }
         if !seen.contains(class) {
