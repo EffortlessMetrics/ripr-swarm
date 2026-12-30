@@ -217,6 +217,7 @@ struct StoredFacts {
     owner_foreign_writes: Interned<ForeignWrites>,
     owner_module_objects: Interned<Arc<Vec<String>>>,
     owner_module_rebound_names: Interned<Arc<Vec<String>>>,
+    owner_opaque_rebound_names: Interned<Arc<Vec<String>>>,
     owner_module_constants: Interned<Vec<PythonModuleConstant>>,
 }
 
@@ -385,6 +386,12 @@ impl StoredFacts {
                 .iter_mut()
                 .map(|owner| std::mem::take(&mut owner.class_facts.module_rebound_names)),
         );
+        let owner_opaque_rebound_names = Interned::intern(
+            facts
+                .owners
+                .iter_mut()
+                .map(|owner| std::mem::take(&mut owner.class_facts.opaque_module_rebound_names)),
+        );
         let owner_module_constants = Interned::intern(
             facts
                 .owners
@@ -401,6 +408,7 @@ impl StoredFacts {
             owner_foreign_writes,
             owner_module_objects,
             owner_module_rebound_names,
+            owner_opaque_rebound_names,
             owner_module_constants,
         }
     }
@@ -418,31 +426,38 @@ impl StoredFacts {
             owner_foreign_writes,
             owner_module_objects,
             owner_module_rebound_names,
+            owner_opaque_rebound_names,
             owner_module_constants,
         } = self;
         let owner_imports = owner_imports.expand(facts.owners.len())?;
         let owner_foreign_writes = owner_foreign_writes.expand(facts.owners.len())?;
         let owner_module_objects = owner_module_objects.expand(facts.owners.len())?;
         let owner_module_rebound_names = owner_module_rebound_names.expand(facts.owners.len())?;
+        let owner_opaque_rebound_names = owner_opaque_rebound_names.expand(facts.owners.len())?;
         let owner_module_constants = owner_module_constants.expand(facts.owners.len())?;
         let test_imports = test_imports.expand(facts.tests.len())?;
         let test_rebindings = test_rebindings.expand(facts.tests.len())?;
         let rebinding_modules = rebinding_modules.expand(facts.tests.len())?;
         let test_value_helpers = test_value_helpers.expand(facts.tests.len())?;
-        for (((((owner, imports), foreign_writes), module_objects), rebound_names), constants) in
-            facts
-                .owners
-                .iter_mut()
-                .zip(owner_imports)
-                .zip(owner_foreign_writes)
-                .zip(owner_module_objects)
-                .zip(owner_module_rebound_names)
-                .zip(owner_module_constants)
+        let owner_rebound_names = owner_module_rebound_names
+            .into_iter()
+            .zip(owner_opaque_rebound_names);
+        for (((((owner, imports), foreign_writes), module_objects), rebound), constants) in facts
+            .owners
+            .iter_mut()
+            .zip(owner_imports)
+            .zip(owner_foreign_writes)
+            .zip(owner_module_objects)
+            .zip(owner_rebound_names)
+            .zip(owner_module_constants)
         {
             owner.imports = super::shared_list::SharedList::from(imports);
             owner.foreign_writes = foreign_writes;
             owner.class_facts.module_objects = module_objects;
-            owner.class_facts.module_rebound_names = rebound_names;
+            (
+                owner.class_facts.module_rebound_names,
+                owner.class_facts.opaque_module_rebound_names,
+            ) = rebound;
             owner.module_constants = constants;
         }
         for ((((test, imports), mut rebinding), lists), value_helpers) in facts

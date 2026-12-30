@@ -255,18 +255,18 @@ pub(super) fn finding_hover_response_among(
 /// The removed findings among `others` that name an old-file line, as a
 /// bounded list. `None` when there are none, so an ordinary hover is unchanged.
 fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
-    let removed: Vec<(usize, &Finding)> = others
+    let removed: Vec<(String, &Finding)> = others
         .iter()
         .filter(|finding| finding.source_currentness.is_base_side())
-        .filter_map(|finding| finding.base_line.map(|line| (line, *finding)))
+        .filter_map(|finding| finding.old_line_text().map(|old| (old, *finding)))
         .collect();
     if removed.is_empty() {
         return None;
     }
     let mut lines = vec!["## Other removed code at this position".to_string()];
-    for (line, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
+    for (old, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
         lines.push(format!(
-            "- old line {line}: {} ({}, finding {})",
+            "- {old}: {} ({}, finding {})",
             code_span(&finding.probe.expression),
             code_span(finding.class.as_str()),
             code_span(&finding.id)
