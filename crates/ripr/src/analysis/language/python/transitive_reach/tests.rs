@@ -1625,3 +1625,57 @@ fn shadowed_aliases_and_unused_chains_stay_silent() -> Result<(), String> {
     }
     Ok(())
 }
+
+fn bound_method_finding(body: &str, tests: &str) -> Result<Finding, String> {
+    let source = format!(
+        "def apply(fn, v):\n    return fn(v)\n\n\nclass Codec:\n    def __init__(self, m):\n        self.m = m\n\n    def _revive(self, v):\n        return self.m == v\n\n{body}"
+    );
+    conv_finding(&source, tests, "        return self.m == v")
+}
+
+const CODEC_TEST: &str = "from pkg.conv import Codec\n\n\ndef test_codec():\n    assert Codec(\"a\").run(\"a\") is True\n";
+
+/// #21718: `self._revive` handed on as a value may be run by whatever holds it.
+#[test]
+fn a_method_handed_on_as_a_value_names_limitation() -> Result<(), String> {
+    for body in [
+        "    def run(self, v):\n        return apply(self._revive, v)\n",
+        "    def run(self, v):\n        return json.loads(v, object_hook=self._revive)\n",
+        "    def run(self, v):\n        hook = self._revive\n        return apply(hook, v)\n",
+        "    def run(this, v):\n        return apply(this._revive, v)\n",
+        "    def run(self, v):\n        return self._table()[\"a\"](v)\n\n    def _table(self):\n        return {\"a\": self._revive}\n",
+        "    def run(self, v):\n        return apply(self._first, v)\n\n    def _first(self, v):\n        return self._revive(v)\n",
+    ] {
+        let finding = bound_method_finding(body, CODEC_TEST)?;
+        assert_eq!(
+            finding.static_limit_kind,
+            Some(StaticLimitKind::PythonTransitiveReachUnresolved),
+            "{body}"
+        );
+        assert_named_limitation(&finding);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_attribute_that_hands_no_method_on_stays_silent() -> Result<(), String> {
+    for body in [
+        "    def run(self, v):\n        return self._revive is None\n",
+        "    def run(self, v):\n        self._revive\n        return v\n",
+        "    def run(self, v):\n        return apply(v._revive, v)\n",
+        "    def run(self, v):\n        self = v\n        return apply(self._revive, v)\n",
+        "    def run(self, v):\n        return (lambda self: apply(self._revive, v))(v)\n",
+        "    def run(self, v):\n        # self._revive\n        return apply(\"self._revive\", v)\n",
+        "    @staticmethod\n    def run(v):\n        return apply(v._revive, v)\n",
+    ] {
+        let finding = bound_method_finding(body, CODEC_TEST)?;
+        assert_eq!(finding.static_limit_kind, None, "{body}");
+        assert_silent(&finding);
+    }
+    // No test builds the class.
+    assert_silent(&bound_method_finding(
+        "    def run(self, v):\n        return apply(self._revive, v)\n",
+        "from pkg.conv import apply\n\n\ndef test_apply():\n    assert apply(len, \"a\") == 1\n",
+    )?);
+    Ok(())
+}
