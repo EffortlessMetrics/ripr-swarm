@@ -450,6 +450,14 @@ pub(crate) use comparison_edit_guard::*;
 pub(crate) use custom_matcher_guard::*;
 pub(crate) use decorated_entries::*;
 pub(crate) use discovery::*;
+
+/// Whether a reading asks if a file of this name exists: a component file, a
+/// runner's configuration or a tool's.
+pub(crate) fn presence_input(name: &str) -> bool {
+    is_component_source_path(name)
+        || vitest_config_selection::is_runner_config_name(name)
+        || gap_reach::is_tool_config(name)
+}
 pub(crate) use dropped_operand_guard::*;
 pub(crate) use dropped_term_guard::*;
 pub(crate) use dropped_term_reach::*;
