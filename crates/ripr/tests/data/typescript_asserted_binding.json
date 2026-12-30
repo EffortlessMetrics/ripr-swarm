@@ -180,5 +180,13 @@
   "new": "x + 4",
   "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nconst cases = [1, 2].map((x) => [x, fee(x)]);\nif (cases[0][1] !== 4) throw new Error(\"fee\");\nit.each(cases)(\"c %i\", (x, want) => {\n  expect(fee(x)).toBe(want);\n});\n",
   "class": "exposed"
+ },
+ {
+  "name": "a weak check beside it",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"same\", () => {\n  fee(2);\n  const first = fee(1);\n  expect(fee(1)).toBe(first);\n});\nit(\"defined\", () => {\n  expect(fee(3)).toBeDefined();\n});\n",
+  "class": "weakly_exposed"
  }
 ]
