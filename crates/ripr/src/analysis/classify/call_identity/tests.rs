@@ -363,6 +363,10 @@ fn strings(segments: &[&str]) -> Vec<String> {
 fn index(files: &[(&str, &str)]) -> RustIndex {
     let mut index = RustIndex::default();
     index.package_names.insert("modules".to_string());
+    // Integration-style fixtures name the library `modules` but import it as
+    // `discount_lib` (and `other_dep` for ambiguity controls).
+    index.package_names.insert("discount_lib".to_string());
+    index.package_names.insert("other_dep".to_string());
     for (path, text) in files {
         let facts = summarize_file(PathBuf::from(path), (*text).to_string());
         index.extend_functions(facts.functions.iter().cloned());

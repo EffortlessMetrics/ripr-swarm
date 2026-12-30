@@ -8296,6 +8296,8 @@ fn test_local_rival_use_does_not_credit_the_production_owner() -> Result<(), Str
     const PROD: &str = "pub fn discounted_total(amount: i32, threshold: i32) -> i32 {\n    if amount >= threshold { amount - 10 } else { amount }\n}\n";
     let relation = |test_source: &str| -> Result<Vec<(String, RelationReason)>, String> {
         let mut index = RustIndex::default();
+        index.package_names.insert("discount_lib".to_string());
+        index.package_names.insert("other_dep".to_string());
         for (path, source) in [("src/lib.rs", PROD), ("tests/boundary.rs", test_source)] {
             let facts =
                 crate::analysis::syntax::ra::summarize_file_with_parser(Path::new(path), source)
