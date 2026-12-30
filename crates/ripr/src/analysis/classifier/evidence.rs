@@ -1700,6 +1700,11 @@ impl ClassifiedProbeEvidence {
                 return None;
             }
             let graded = crate::analysis::classify::equality_twin::graded_as_assert_eq(assertion)?;
+            if crate::analysis::classify::equality_twin::names_a_local_of_two_blocks(
+                assertion, &test.body,
+            ) {
+                return None;
+            }
             // Only for a test whose call is known to tell the versions apart.
             // Where the condition is not read (`x > 0.5`), an `assert_eq!` may be
             // credited for a call that shows nothing, and this form is not. New
