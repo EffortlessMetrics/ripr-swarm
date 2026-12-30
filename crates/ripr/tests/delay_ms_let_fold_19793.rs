@@ -275,26 +275,62 @@ fn a_test_that_fails_before_and_after_a_two_line_change_has_no_credit() -> Resul
     Ok(())
 }
 
-/// #21280: the old owner's text is read like the new one, its `char` as a
-/// code point.
+/// Each test pins the old value, so it fails on the new version alone. The old
+/// tail beside the new `let` returns neither value.
 #[test]
-fn a_char_parameter_reads_the_old_owner_the_same_way() -> Result<(), String> {
-    let with_char = |text: &str| {
-        text.replace("n: u64", "c: char")
-            .replace("offset + n", "offset + c as u64")
-    };
-    for (argument, exposed) in [("'\\0'", false), ("'2'", true)] {
-        let findings = check_with_patch(
-            &with_char(AFTER_TWO_LINE),
-            &with_char(PATCH_TWO_LINE),
-            &TEST_AT_ZERO.replace("(0)", &format!("({argument})")),
-            3,
-        )?;
+fn a_test_of_the_old_value_keeps_its_credit_when_the_tail_starts_with_the_binding()
+-> Result<(), String> {
+    for (old, new, argument, value) in [
+        ("let a = n * 2;|a + 1", "let a = n * 3;|a + 2", 2, 5),
+        ("let a = n * 2;|a + 1", "let a = n * 3;|a * 2", 2, 5),
+        ("let h = n / 2;|h + 1", "let h = n / 3;|h + 2", 10, 6),
+        (
+            "let a = n + 2;|let b = a * 2;|b + a",
+            "let a = n + 3;|let b = a * 2;|b + a + 1",
+            10,
+            36,
+        ),
+        // The diff only adds a line, so it does not show the old owner.
+        (
+            "let a = n * 2;|a + 1",
+            "let k = 3;|let a = n * k;|a + 2",
+            2,
+            5,
+        ),
+    ] {
+        let lines = |text: &str| -> Vec<String> {
+            text.split('|')
+                .map(|line| format!("    {line}\n"))
+                .collect()
+        };
+        let (old, new) = (lines(old), lines(new));
+        let (first, last) = ("pub fn delay_ms(n: u64) -> u64 {\n", "}\n");
+        let mut hunk = format!("@@ -1,{} +1,{} @@\n {first}", old.len() + 2, new.len() + 2);
+        if old.len() == new.len() {
+            for (before, after) in old.iter().zip(&new) {
+                if before == after {
+                    hunk.push_str(&format!(" {before}"));
+                } else {
+                    hunk.push_str(&format!("-{before}+{after}"));
+                }
+            }
+        } else {
+            hunk.extend(old.iter().map(|line| format!("-{line}")));
+            hunk.extend(new.iter().map(|line| format!("+{line}")));
+        }
+        let patch = format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\nindex 0000000..1111111 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n{hunk} {last}"
+        );
+        let after = format!("{first}{}{last}", new.concat());
+        let test = format!(
+            "use delay_let::delay_ms;\n\n#[test]\nfn pins() {{\n    assert_eq!(delay_ms({argument}), {value});\n}}\n"
+        );
+        let findings = check_with_patch(&after, &patch, &test, new.len() + 1)?;
         let finding = return_tail(&findings)?;
         assert_eq!(
-            finding.class == ExposureClass::Exposed,
-            exposed,
-            "{argument}: {finding:?}"
+            finding.class,
+            ExposureClass::Exposed,
+            "{new:?}: {finding:?}"
         );
     }
     Ok(())

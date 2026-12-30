@@ -210,11 +210,23 @@ impl<'a> ProbeContext<'a> {
     /// #19793: the owner's whole text before the diff, when the diff changes
     /// more than the probe's line and shows every old line: the rebuilt text
     /// up to that line ([`Self::owner_old_body`]) with nothing changed after
-    /// it. `None` otherwise.
+    /// it.
+    ///
+    /// `None` lets a reader swap the probe's old line into the new owner. For
+    /// an owner with a `let` whose other lines changed too, that mix is no
+    /// version of it, so an empty text stands for an old owner that is not
+    /// shown: it folds to nothing and settles nothing.
     pub(in crate::analysis) fn whole_old_owner(&self) -> Option<&str> {
         self.owner_old_body
             .as_deref()
             .filter(|_| self.owner_suffix_unchanged)
+            .or_else(|| {
+                let mixed = self.owner_whole_old_body.is_some()
+                    && self.owner_fn.is_some_and(|owner| {
+                        super::contains_as_whole_word(owner.body.as_str(), "let")
+                    });
+                mixed.then_some("")
+            })
     }
 
     /// #19793: the old owner a baseline fold may read.

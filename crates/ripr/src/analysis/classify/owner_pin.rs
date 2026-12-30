@@ -8371,6 +8371,7 @@ impl OwnerReturnPin {
                     &probe.expression,
                     owner_file_keeps_integer_names(owner, index),
                 )
+                .map(|change| change.against_old_owner(old_owner.whole))
             }),
             tuple_projection,
             tuple_change,
