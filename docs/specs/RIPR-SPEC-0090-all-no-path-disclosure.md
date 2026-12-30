@@ -193,7 +193,9 @@ finding, the note appends one sentence if the repository also contains Python
 test files (`test_*.py`, `*_test.py`, `tests.py`/`test.py`, or any `.py`
 under `tests/` or `test/`,
 excluding virtualenvs, tool caches and the default ignored directories). It
-names the count (`at least N` when the bounded walk hit its entry cap or could not read a directory), one
+counts only the files whose name says they are tests when there is at least one,
+because `tests/` can hold helpers and corpora (#22546); otherwise it counts every
+matching file. It names the count (`at least N` when the bounded walk hit its entry cap or could not read a directory), one
 example path, and says ripr does not link Python tests to Rust changes. It makes
 no claim about whether those tests would catch the change. The walk runs only for human-rendered output (`human`, `human-full`) and only
 when the note can fire: no finding is exposed, weakly exposed or reachable, every
