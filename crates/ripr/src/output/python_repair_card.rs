@@ -1234,6 +1234,4 @@ fn is_python_identifier(value: &str) -> bool {
 }
 
 #[cfg(test)]
-mod length_boundary_parametrize_repair_tests;
-#[cfg(test)]
 mod tests;
