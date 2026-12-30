@@ -316,3 +316,45 @@ fn tracked_workspace_member_rust_files_still_discovered() -> Result<(), String> 
     );
     Ok(())
 }
+
+/// A flat module that declares a test module of the same name as its sibling
+/// (`mod tests;` in `price.rs` beside `tests.rs`) is read once, below its own
+/// folder, and a declared module in an ignored directory stays read.
+#[test]
+fn a_declared_module_in_an_ignored_directory_is_read_once() -> Result<(), String> {
+    let root = temp_root("declared-module");
+    let _ = fs::remove_dir_all(&root);
+    seed_package(&root)?;
+    write(
+        &root.join(".gitignore"),
+        "/target/\n/src/generated/\n/scratch/\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        "mod price;\nmod tests;\nmod generated;\n",
+    )?;
+    write(&root.join("src/price.rs"), "mod tests;\nmod price;\n")?;
+    write(&root.join("src/price/tests.rs"), "mod tests;\n")?;
+    write(&root.join("src/tests.rs"), "mod tests;\n")?;
+    write(&root.join("src/generated/mod.rs"), "mod table;\n")?;
+    write(&root.join("src/generated/table.rs"), "pub fn t() {}\n")?;
+    write(&root.join("scratch/loose.rs"), "pub fn l() {}\n")?;
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    let found = discover_rust_files(&root)?;
+    let _ = fs::remove_dir_all(&root);
+    for wanted in [
+        "src/generated/mod.rs",
+        "src/generated/table.rs",
+        "src/price/tests.rs",
+    ] {
+        assert!(
+            found.contains(&PathBuf::from(wanted)),
+            "{wanted}: {found:?}"
+        );
+    }
+    assert!(
+        !found.contains(&PathBuf::from("scratch/loose.rs")),
+        "{found:?}"
+    );
+    Ok(())
+}

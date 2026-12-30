@@ -6,8 +6,7 @@
 //! directory prefixes; manifest-declared target paths stay reachable (#20226).
 
 use super::DEFAULT_IGNORED_DIRS;
-use crate::analysis::syntax::{LibraryModulePath, library_module_paths};
-use crate::analysis::workspace::cargo_targets;
+use crate::analysis::workspace::{cargo_targets, module_graph};
 use crate::config::workspace_member_package_dirs;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -78,7 +77,12 @@ impl WalkPrune {
         let linked_package_roots = linked_package_directory_roots(workspace_root);
         let ignored_directories =
             crate::analysis::committed_source::git_ignored_directory_prefixes(workspace_root)
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .into_iter()
+                // The walk never enters `target` and its like, so an ignored
+                // one needs no look at what the packages declare.
+                .filter(|directory| !super::path_enters_ignored_dir(&format!("{directory}/")))
+                .collect::<Vec<_>>();
         let mut admit_paths = BTreeSet::new();
         if !ignored_directories.is_empty() {
             let manifest_dirs =
@@ -86,6 +90,7 @@ impl WalkPrune {
             admit_paths.extend(explicit_admit_paths(workspace_root, &manifest_dirs));
             admit_paths.extend(module_declared_admit_paths(
                 workspace_root,
+                &manifest_dirs,
                 &ignored_directories,
             ));
         }
@@ -246,81 +251,45 @@ fn linked_package_directory_roots(workspace_root: &Path) -> BTreeSet<String> {
     roots
 }
 
-/// Production `mod` declarations from tracked sources, including targets that
-/// live under gitignored directories the inventory must still read.
+/// Module files a package's production targets declare, since one may live in
+/// a gitignored directory the inventory must still read. Only packages with an
+/// ignored directory below them are read.
 fn module_declared_admit_paths(
     workspace_root: &Path,
+    manifest_dirs: &[PathBuf],
     ignored_directories: &[String],
 ) -> BTreeSet<String> {
-    let Ok(text) = crate::bounded_input::read_metadata_toml(workspace_root.join("Cargo.toml"))
-    else {
-        return BTreeSet::new();
-    };
-    let targets = cargo_targets::declared_targets_from_manifest(&text, workspace_root);
     let mut admits = BTreeSet::new();
-    let mut stack: Vec<PathBuf> = targets
-        .production_roots
-        .into_iter()
-        .filter(|path| path.is_file())
-        .filter(|path| {
-            let relative = path
-                .strip_prefix(workspace_root)
-                .ok()
-                .and_then(|child| child.to_str())
-                .map(normalize_slashes)
-                .unwrap_or_default();
-            !ignored_directories
+    for manifest_dir in manifest_dirs {
+        let package = manifest_dir
+            .strip_prefix(workspace_root)
+            .ok()
+            .and_then(|child| child.to_str())
+            .map(normalize_slashes)
+            .unwrap_or_default();
+        if !package.is_empty()
+            && !ignored_directories
                 .iter()
-                .any(|ignored| path_under(ignored, &relative))
-        })
-        .collect();
-    while let Some(file) = stack.pop() {
-        let Ok(source) = std::fs::read_to_string(&file) else {
+                .any(|ignored| path_under(&package, ignored))
+        {
+            continue;
+        }
+        let Ok(text) = crate::bounded_input::read_metadata_toml(manifest_dir.join("Cargo.toml"))
+        else {
             continue;
         };
-        let directory = file.parent().unwrap_or(workspace_root);
-        let default_directory = directory;
-        let Some(declared) = library_module_paths(&source, directory, default_directory) else {
-            continue;
-        };
-        for path in declared {
-            for candidate in module_path_candidates(&path) {
-                if let Some(key) = workspace_relative_key(workspace_root, &candidate) {
-                    admits.insert(key);
-                }
-                if candidate.is_file() {
-                    stack.push(candidate);
-                }
-            }
+        let targets = cargo_targets::declared_targets_from_manifest(&text, manifest_dir);
+        for target in &targets.production_roots {
+            let modules =
+                module_graph::declared_library_modules(workspace_root, target, None, |_| true);
+            admits.extend(
+                modules
+                    .iter()
+                    .filter_map(|module| workspace_relative_key(workspace_root, module)),
+            );
         }
     }
     admits
-}
-
-fn module_path_candidates(path: &LibraryModulePath) -> Vec<PathBuf> {
-    let base = match path {
-        LibraryModulePath::Default(dir) | LibraryModulePath::Literal(dir) => dir.clone(),
-    };
-    let mut candidates = Vec::new();
-    let rs = if base.extension().is_some() {
-        base.clone()
-    } else {
-        base.with_extension("rs")
-    };
-    if rs.is_file() {
-        candidates.push(rs);
-    }
-    let mod_rs = if base.extension().is_some() {
-        base.parent()
-            .map(|parent| parent.join("mod.rs"))
-            .unwrap_or_else(|| base.with_extension("rs"))
-    } else {
-        base.join("mod.rs")
-    };
-    if mod_rs.is_file() {
-        candidates.push(mod_rs);
-    }
-    candidates
 }
 
 fn explicit_admit_paths(workspace_root: &Path, manifest_dirs: &[PathBuf]) -> BTreeSet<String> {

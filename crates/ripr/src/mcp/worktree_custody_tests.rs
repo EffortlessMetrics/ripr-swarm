@@ -805,7 +805,7 @@ fn committed_refresh_over_gitignored_rust_file_withholds_naming_the_path() -> Re
             write(
                 &fixture.root,
                 "src/lib.rs",
-                &format!("{OPEN_LIB}\nmod scratch;\n"),
+                &format!("{CLOSED_LIB}\nmod scratch;\n"),
             )?;
             write(&fixture.root, "src/scratch/mod.rs", "pub mod local_mod;\n")?;
             commit(&fixture.root, "declare scratch module")?;
