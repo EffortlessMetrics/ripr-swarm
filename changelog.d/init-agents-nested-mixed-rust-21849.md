@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr init --agents` keeps the Rust repair-loop instructions when Rust is enabled and a nested Cargo manifest (for example `crates/core/Cargo.toml`) is present, including in mixed Rust and Python repositories with no root manifest (#21849).

@@ -55,9 +55,21 @@ paths/roles/sizes/digests, and one aggregate payload digest. Runtime
 compatibility evidence is copied from `policy/distribution.toml`; it remains
 `unqualified` until #4489 records measured compatibility.
 
+It also writes `native-closure.json`: what the executable needs from the machine
+it starts on, read from the ELF, Mach-O or PE headers of the staged file. The
+receipt names the file by digest and lists its architecture, every shared
+library it loads, library search paths, the newest glibc version it asks for,
+and the oldest macOS or Windows subsystem version it accepts. The build stops
+when the executable needs more than the target's `wheel_platform_tag` in
+`policy/distribution.toml` promises: a library outside the operating system's
+own set, a newer glibc or macOS, a search path, or another architecture. Reading
+headers does not run the program, so the workflow also starts the extracted
+Linux binaries in an image with glibc 2.34 and the Windows binary in an image
+without the Visual C++ runtime, and has each one check a fixture there.
+
 `release-server-archive` archives only this staged directory. The qualification
 workflow extracts the resulting archive and runs the same Rust verifier over
-the extracted bytes before recording `archive_readback_verified: true` in that
+the extracted bytes, measuring the closure again, before recording `archive_readback_verified: true` in that
 target's build identity; the aggregate receipt repeats the field only after an
 all-targets gate asserts every per-target readback flag. It
 retains the exact JSON/Markdown identities with each target's build identity,
@@ -204,7 +216,11 @@ SHA, builds the existing five-target server matrix, verifies the archive
 checksum, extracts the flat package, and checks both the archive label and the
 candidate-built binary's `--version` command, including that the requested
 qualification version matches the candidate package version and that the
-binary names the candidate commit. The manifest job verifies
+binary names the candidate commit. The Windows archive build links the C
+runtime statically, and its job also starts the extracted `ripr.exe` in a
+Windows Server Core container that has no Visual C++ runtime, where it must
+print its version and report findings for a fixture (#20837). The manifest job
+verifies
 `SHA256SUMS` and emits a
 machine-readable and Markdown qualification receipt.
 
@@ -282,7 +298,7 @@ tag when it is cut.
 `cargo xtask release-server-manifest` also regenerates
 `editors/vscode/src/serverDescriptor.ts` with that digest, which is useful for
 local rehearsals. The descriptor's authoritative source at release is the
-publish workflow: `publish-extension.yml` runs
+VSIX build workflow: `release-vsix.yml` runs
 `cargo xtask release-bind-server-descriptor --version <V> --manifest <file>
 --manifest-sha256 <receipted digest>` before compiling, so the packaged
 extension embeds the digest of the manifest actually published (the command

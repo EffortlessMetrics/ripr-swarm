@@ -1,0 +1,29 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_operator_side.rs::a_callable_then_can_give_a_promise_assertion_its_expected_value",
+  "crates/ripr/tests/typescript_operator_side.rs::a_changed_constant_needs_an_assertion_that_distinguishes_the_returns",
+  "crates/ripr/tests/typescript_operator_side.rs::a_constant_edit_with_the_same_return_on_both_sides_earns_nothing",
+  "crates/ripr/tests/typescript_operator_side.rs::a_direct_check_can_distinguish_a_thenable_from_its_settled_value",
+  "crates/ripr/tests/typescript_operator_side.rs::a_plain_return_cannot_satisfy_a_promise_check_at_a_changed_constant",
+  "crates/ripr/tests/typescript_operator_side.rs::a_rejected_wrapper_cannot_supply_a_fulfilled_value",
+  "crates/ripr/tests/typescript_operator_side.rs::a_replaced_promise_method_can_return_a_plain_value",
+  "crates/ripr/tests/typescript_operator_side.rs::a_reversed_comparison_keeps_its_boundary_test",
+  "crates/ripr/tests/typescript_operator_side.rs::a_wrapped_return_must_be_unwrapped_for_an_exact_literal",
+  "crates/ripr/tests/typescript_operator_side.rs::an_immediately_supplied_literal_can_decide_an_awaited_check",
+]
+fixtures = [
+  "fixtures/typescript_changed_constant_wrong_expected",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_operator_side.rs::a_changed_return_must_be_possible_on_this_call",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_changed_constant_wrong_expected",
+]

@@ -88,6 +88,8 @@ pub(super) struct PythonBandEvidence {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct PythonBandSource<'a> {
     pub(super) text: &'a str,
+    /// The file before the edit, when it could be rebuilt.
+    pub(super) old_text: Option<&'a str>,
     pub(super) sole_line_replacement: bool,
 }
 

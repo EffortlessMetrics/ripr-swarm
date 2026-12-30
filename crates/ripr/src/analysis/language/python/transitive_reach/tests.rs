@@ -974,6 +974,11 @@ fn assert_value_reference_limitation(finding: &Finding, referrer: &str) {
     );
     assert!(
         finding
+            .stop_reasons
+            .contains(&StopReason::TransitiveReachUnresolved)
+    );
+    assert!(
+        finding
             .evidence
             .iter()
             .any(|line| line == PYTHON_VALUE_REFERENCE_MESSAGE)
@@ -1505,5 +1510,114 @@ class Version:
         "the caller should be the same-class method `bump`: {:?}",
         finding.evidence
     );
+    Ok(())
+}
+
+#[test]
+fn iterated_dispatch_tables_name_the_value_reference() -> Result<(), String> {
+    for body in [
+        "for f in TABLE:\n        f(v)",
+        "return [f(v) for f in TABLE]",
+        "return next(f(v) for f in TABLE)",
+        // Only the first iterable resolves in the outer scope.
+        "return [TABLE(v) for TABLE in TABLE]",
+    ] {
+        let holder = format!("TABLE = [target]\n\ndef holder(v):\n    {body}\n");
+        assert_value_reference_limitation(&holder_finding(&holder)?, "holder");
+    }
+    Ok(())
+}
+
+#[test]
+fn stored_callbacks_and_defaults_name_the_value_reference() -> Result<(), String> {
+    for holder in [
+        "def holder(v):\n    t = {}\n    t['k'] = target\n    return t['k'](v)\n",
+        "def holder(obj):\n    obj.handler = target\n    return obj.handler(1)\n",
+        "def holder(self):\n    self.fn: object = target\n    return self.fn(1)\n",
+        "def holder(obj):\n    setattr(obj, 'h', target)\n    return obj.h(1)\n",
+        "def holder(v, f=target):\n    return f(v)\n",
+        "def holder(v, *, f=target):\n    return f(v)\n",
+        "def holder(v, target=target):\n    return target(v)\n",
+        "def holder(v, f=target):\n    target = len\n    return f(v)\n",
+    ] {
+        assert_value_reference_limitation(&holder_finding(holder)?, "holder");
+    }
+    Ok(())
+}
+
+#[test]
+fn literal_setattr_disclosure_preserves_namespace_guards() -> Result<(), String> {
+    for holder in [
+        "def holder(obj):\n    setattr(obj, obj.key, target)\n",
+        "def holder(obj):\n    setattr(obj, 'target', target)\n",
+        "def holder(obj):\n    setattr(obj, 'h', target)\n    exec(obj.code)\n",
+        "def holder(obj):\n    setattr(obj, 'h', target)\n    setattr(obj, obj.key, target)\n",
+        "target = len\n\ndef holder(obj):\n    setattr(obj, 'h', target)\n",
+        "def holder(obj, target):\n    setattr(obj, 'h', target)\n",
+        "from other import *\n\ndef holder(obj):\n    setattr(obj, 'h', target)\n",
+    ] {
+        assert_silent(&holder_finding(holder)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn called_alias_chains_and_conditional_callees_name_the_value_reference() -> Result<(), String> {
+    for holder in [
+        "def holder(v):\n    a = target\n    b = a\n    return b(v)\n",
+        "def holder(v):\n    a = target\n    b = a\n    a = b\n    return b(v)\n",
+        "def holder(v):\n    a = target\n    b = a\n    return b\n",
+        "def holder(v):\n    return (f := target)(v)\n",
+        "def holder(v):\n    if (f := target):\n        return f(v)\n",
+        "def holder(v):\n    return (target if v else None)(v)\n",
+    ] {
+        assert_value_reference_limitation(&holder_finding(holder)?, "holder");
+    }
+    Ok(())
+}
+
+#[test]
+fn shadowed_aliases_and_unused_chains_stay_silent() -> Result<(), String> {
+    for holder in [
+        "def holder(v):\n    a = target\n    b = a\n    return v\n",
+        "def holder(v):\n    a = target\n    return [a for a in v]\n",
+        "def holder(v):\n    if (f := target):\n        return v\n",
+        "def holder(v, target):\n    v.fn = target\n",
+        "def holder(v):\n    target[1] = v\n",
+        "def holder(v):\n    target.values = v\n",
+        "TABLE = [target]\n\ndef holder(TABLE):\n    return [f(1) for f in TABLE]\n",
+        "TABLE = [target]\n\ndef holder(v):\n    return [f(1) for TABLE in v for f in TABLE]\n",
+    ] {
+        assert_silent(&holder_finding(holder)?);
+    }
+    // The call reader relates `a(...)` through the local alias before this one
+    // is asked, so these hold a test. The value reader adds no limitation.
+    for holder in [
+        "def holder(v):\n    a = target\n    return (lambda a: a(v))(len)\n",
+        "def holder(v):\n    a = target\n    return [a(v) for a in v]\n",
+    ] {
+        let owners = extract_owners(
+            Path::new("pkg/m.py"),
+            &format!("def target(x):\n    return x + 2\n\n\n{holder}"),
+        );
+        let read = owners
+            .iter()
+            .find(|owner| owner.name == "holder")
+            .ok_or("expected the holder owner")?;
+        assert!(
+            !read.value_refs.iter().any(|name| name == "target"),
+            "{holder}: {:?}",
+            read.value_refs
+        );
+        let finding = holder_finding(holder)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{holder}");
+        assert_eq!(finding.static_limit_kind, None, "{holder}");
+        assert!(
+            !finding
+                .stop_reasons
+                .contains(&StopReason::TransitiveReachUnresolved),
+            "{holder}"
+        );
+    }
     Ok(())
 }

@@ -96,11 +96,27 @@ fn materialize_with_lib(
     write(&root, "tests/area.rs", test_body)?;
     fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
     fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
-    fixture_git_ok(&root, &["config", "commit.gpgsign", "false"])?;
-    fixture_git_ok(&root, &["config", "user.name", "fixture"])?;
-    fixture_git_ok(&root, &["config", "user.email", "fixture@example.invalid"])?;
-    fixture_git_ok(&root, &["add", "-A"])?;
-    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    // Only the commits need identity and signing settings. Pass them directly
+    // to avoid three extra Git processes per receiver fixture.
+    let commit_all = |message: &str| {
+        fixture_git_ok(&root, &["add", "-A"])?;
+        fixture_git_ok(
+            &root,
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        )
+    };
+    commit_all("base")?;
     write(
         &root,
         "src/lib.rs",
@@ -109,8 +125,7 @@ fn materialize_with_lib(
             LIB_BASE.replace("self.base() * 2 }", "self.base() * 2 + 1 }")
         ),
     )?;
-    fixture_git_ok(&root, &["add", "-A"])?;
-    fixture_git_ok(&root, &["commit", "-q", "-m", "head"])?;
+    commit_all("head")?;
     Ok((guard, root))
 }
 

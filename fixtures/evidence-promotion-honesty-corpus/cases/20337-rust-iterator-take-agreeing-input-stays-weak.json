@@ -1,0 +1,25 @@
+{
+  "id": "20337-rust-iterator-take-agreeing-input-stays-weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/invisible_change_iterator_take",
+  "vector": "iterator_argument_returns_equal_on_both_versions",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
