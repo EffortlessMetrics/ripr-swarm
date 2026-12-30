@@ -13,6 +13,8 @@ mod path;
 mod separator;
 mod side_prefix;
 mod source;
+#[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
+mod unchanged_lines;
 pub(crate) use base_owner::{
     BaseOwner, ModuleDeclarations, OldSources, OmittedGateSources, added_owner_may_be_swapped,
     function_gates_hold_by_default, function_gates_provably, may_declare_module,
@@ -23,6 +25,8 @@ pub(crate) use separator::separator_only_lines;
 #[cfg(feature = "lang-python")]
 pub(crate) use separator::{MAX_LINES_BACK as SEPARATOR_MAX_LINES_BACK, differ_by_one_comma};
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
+#[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
+pub(crate) use unchanged_lines::unchanged_lines;
 pub mod records;
 
 pub(crate) use every_section::{every_changed_file, has_a_rust_binary_patch};
