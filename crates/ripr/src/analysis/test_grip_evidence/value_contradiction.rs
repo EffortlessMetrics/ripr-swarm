@@ -146,10 +146,12 @@ fn unit_variant_verdict(
     let [actual, expected, ..] = arguments.as_slice() else {
         return None;
     };
+    // The expected text is a cheap no for most assertions; the owner's tail
+    // needs its body parsed.
+    let (expected_enum, expected_variant) = expected.trim().split_once("::")?;
     owner_call_arguments(actual, &owner.name)?;
     let (tail_enum, tail_variant) =
         crate::analysis::classify::whole_body_unit_variant_tail(&owner.body)?;
-    let (expected_enum, expected_variant) = expected.trim().split_once("::")?;
     if expected_enum != tail_enum {
         return None;
     }
