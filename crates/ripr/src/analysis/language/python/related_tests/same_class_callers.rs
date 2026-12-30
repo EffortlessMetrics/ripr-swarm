@@ -357,22 +357,42 @@ fn calls_caller_on_class_bound_receiver(
     owner: &PythonOwner,
     caller: &PythonOwner,
 ) -> bool {
+    calls_caller_on_class_bound_receiver_scoped(test, owner, caller, None)
+}
+
+/// Like [`calls_caller_on_class_bound_receiver`], but reuses a parsed test body
+/// when the caller already read it for other nested-class entries (#21965).
+pub(in super::super) fn calls_caller_on_class_bound_receiver_scoped(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    caller: &PythonOwner,
+    scope: Option<&(Vec<String>, Vec<Stmt>)>,
+) -> bool {
     let class = owner.class_path.as_str();
-    let Some((parameters, statements)) =
-        super::super::sink_alignment::parse_test_function_scope(&test.body_text)
-    else {
-        return false;
+    let parsed_scope;
+    let scope_ref: &(Vec<String>, Vec<Stmt>) = match scope {
+        Some(pair) => pair,
+        None => {
+            let Some(parsed) =
+                super::super::sink_alignment::parse_test_function_scope(&test.body_text)
+            else {
+                return false;
+            };
+            parsed_scope = parsed;
+            &parsed_scope
+        }
     };
+    let (parameters, statements) = scope_ref;
     let is_parameter = |name: &str| parameters.iter().any(|parameter| parameter == name);
     let mut spellings = owner_class_locals(test, caller, class);
     spellings.retain(|spelling| {
         let root = spelling.split('.').next().unwrap_or_default();
-        let bindings = NameBindings::read(&statements, root, &[]);
+        let bindings = NameBindings::read(statements, root, &[]);
         !is_parameter(root) && !bindings.other
     });
     let held = instance_bound_receivers(test, caller, class, &caller.name);
     if held.iter().any(|receiver| {
-        let bindings = NameBindings::read(&statements, receiver, &spellings);
+        let bindings = NameBindings::read(statements, receiver, &spellings);
         !bindings.other && !bindings.imported
     }) {
         return true;
@@ -381,7 +401,7 @@ fn calls_caller_on_class_bound_receiver(
         return false;
     }
     let mut reached = false;
-    visit_exprs_in_statements(&statements, &mut |expr| {
+    visit_exprs_in_statements(statements, &mut |expr| {
         if reached {
             return;
         }
@@ -393,7 +413,7 @@ fn calls_caller_on_class_bound_receiver(
             reached = constructs_class(receiver, &spellings)
                 || dotted_name(receiver).is_some_and(|name| spellings.contains(&name))
                 || matches!(receiver, Expr::Name(name) if {
-                    let bindings = NameBindings::read(&statements, name.id.as_str(), &spellings);
+                    let bindings = NameBindings::read(statements, name.id.as_str(), &spellings);
                     !is_parameter(name.id.as_str())
                         && bindings.constructed
                         && !bindings.other
