@@ -12,32 +12,64 @@
 //! uncompared and a pin at `bump(0)` kept its credit although `Some(0)` is
 //! the value on both versions.
 //!
-//! The guards are the same text in both versions. At any call, either one
-//! guard returns, and both versions return that same value, or none does,
-//! and both reach the tail. So equal tail payloads at a call mean equal
-//! owner values there whatever the guards decide. That is agreement-only
-//! evidence: different payloads say nothing, because a guard may return
-//! first. Every caller of the peel uses it to withhold credit, never to
-//! grant it.
+//! Equal payloads at a pin suffice for agreement when both versions share
+//! the guards and neither calls itself. A difference requires more (#22612).
+//! Only a call known to get past every guard can witness a difference in
+//! the tail. A self call in the guards or the tail needs the whole owner.
 
+use super::{Value, bool_payload_operand_range, branch_index, fold_function_value_within};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
 
-/// Both owner texts with their leading guards dropped, or `None` when either
-/// is not one or more `if <condition> { return <value>; }` statements above
-/// a tail expression, or when the guards differ between the versions.
-///
+/// The owner's parameters and the disjunction of its early exits, folded
+/// at the same integer width as a boolean payload.
+pub(super) struct Guards {
+    pub(super) exits: String,
+    range: (i128, i128),
+}
+
+impl Guards {
+    pub(super) fn reaches_tail(&self, arguments: &[i128]) -> bool {
+        fold_function_value_within(&self.exits, arguments, Some(self.range))
+            == Some(Value::Bool(false))
+    }
+}
+
+/// Keep the shared guards for the witness search alongside the payloads
+/// used to compare asserted inputs. A wrapper may have replaced the
+/// function's header, so look for calls of the original `owner_name`.
+pub(super) fn shared_payloads(
+    current: &str,
+    baseline: &str,
+    owner_name: &str,
+) -> Option<((String, String), Guards)> {
+    let current = split_guards(current, owner_name)?;
+    let baseline = split_guards(baseline, owner_name)?;
+    if current.guards != baseline.guards || current.exits != baseline.exits {
+        return None;
+    }
+    let payloads = super::shared_constructor_payloads(&current.tail, &baseline.tail)?;
+    let range = bool_payload_operand_range(&current.exits)?;
+    Some((
+        payloads,
+        Guards {
+            exits: current.exits,
+            range,
+        },
+    ))
+}
+
+struct GuardedTail {
+    guards: Vec<String>,
+    exits: String,
+    tail: String,
+}
+
+/// One or more `if <condition> { return <value>; }` statements above a tail.
 /// A `mut` anywhere in the parameter list refuses: a condition could then
 /// change a value the tail reads. A condition holding a macro, closure,
 /// block, assignment, `let` or `.await` refuses for the same reason.
-pub(super) fn without_shared_guards(current: &str, baseline: &str) -> Option<(String, String)> {
-    let (current_guards, current_tail) = split_guards(current)?;
-    let (baseline_guards, baseline_tail) = split_guards(baseline)?;
-    (current_guards == baseline_guards).then_some((current_tail, baseline_tail))
-}
-
-/// The guard statements' texts, and the function rebuilt without them.
-fn split_guards(body: &str) -> Option<(Vec<String>, String)> {
+fn split_guards(body: &str, owner_name: &str) -> Option<GuardedTail> {
     let parse = parse_clean_source_file(body)?;
     let function = parse
         .tree()
@@ -52,9 +84,11 @@ fn split_guards(body: &str) -> Option<(Vec<String>, String)> {
     {
         return None;
     }
-    let statements = function.body()?.stmt_list()?;
+    let block = function.body()?;
+    let statements = block.stmt_list()?;
     let tail = statements.tail_expr()?;
     let mut guards = Vec::new();
+    let mut conditions = Vec::new();
     for statement in statements.statements() {
         let ast::Stmt::ExprStmt(statement) = statement else {
             return None;
@@ -62,7 +96,8 @@ fn split_guards(body: &str) -> Option<(Vec<String>, String)> {
         let ast::Expr::IfExpr(guard) = statement.expr()? else {
             return None;
         };
-        if guard.else_branch().is_some() || !is_plain_condition(&guard.condition()?) {
+        let condition = guard.condition()?;
+        if guard.else_branch().is_some() || !is_plain_condition(&condition) {
             return None;
         }
         let then = guard.then_branch()?.stmt_list()?;
@@ -78,24 +113,34 @@ fn split_guards(body: &str) -> Option<(Vec<String>, String)> {
         };
         returned.expr()?;
         guards.push(guard.syntax().text().to_string());
+        conditions.push(format!("({})", condition.syntax().text()));
     }
-    if guards.is_empty() {
+    // The same function can be called as either `bump` or `r#bump`.
+    let name = owner_name.trim_start_matches("r#");
+    if guards.is_empty()
+        || branch_index::calls_itself(&function, &block, name)
+        || (body.contains("r#")
+            && branch_index::calls_itself(&function, &block, &format!("r#{name}")))
+    {
         return None;
     }
+    let header = format!(
+        "fn {}{}",
+        function.name()?.text(),
+        param_list.syntax().text()
+    );
     let return_type = function
         .ret_type()
         .map(|ret| format!(" {}", ret.syntax().text()))
         .unwrap_or_default();
-    Some((
+    Some(GuardedTail {
         guards,
-        format!(
-            "fn {}{}{} {{\n    {}\n}}\n",
-            function.name()?.text(),
-            param_list.syntax().text(),
-            return_type,
+        exits: format!("{header} -> bool {{ {} }}", conditions.join(" || ")),
+        tail: format!(
+            "{header}{return_type} {{\n    {}\n}}\n",
             tail.syntax().text()
         ),
-    ))
+    })
 }
 
 /// Whether evaluating `condition` can change nothing the tail reads.

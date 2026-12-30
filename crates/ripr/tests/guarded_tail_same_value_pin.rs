@@ -1,5 +1,6 @@
-//! #20528: an owner whose changed tail sits below early-return guards is
-//! read at the pinned input like the owner without them.
+//! RIPR-SPEC-0197 (#20528, #22612): an owner whose changed tail sits below
+//! early-return guards must have a reachable difference before agreement at
+//! the pinned input can withhold credit.
 //!
 //! With `if n > 100 { return None; }` above `Some(n * 2)` changed to
 //! `Some(n * 3)`, a pin at `bump(0)` passes on both versions: the guard is
@@ -24,6 +25,12 @@ const OPTION_GUARD: Owner = Owner {
     guards: &["    if n > 100 { return None; }"],
     old_tail: "    Some(n * 2)",
     new_tail: "    Some(n * 3)",
+};
+
+/// #22612: the only input that reaches the two products is zero.
+const ONLY_ZERO: Owner = Owner {
+    guards: &["    if n != 0 { return None; }"],
+    ..OPTION_GUARD
 };
 
 const RESULT_GUARD: Owner = Owner {
@@ -55,7 +62,17 @@ const WRITING_GUARD: Owner = Owner {
 };
 
 /// The class of the return-value finding on the changed tail line.
-fn return_value_class(name: &str, owner: &Owner, body: &str) -> Result<String, String> {
+fn return_value_class(name: &str, owner: &Owner, body: &str) -> Result<&'static str, String> {
+    return_value_reading(name, owner, "", body).map(|(class, _)| class)
+}
+
+/// The class and infection state, optionally reaching the owner through a wrapper.
+fn return_value_reading(
+    name: &str,
+    owner: &Owner,
+    wrapper: &str,
+    body: &str,
+) -> Result<(&'static str, &'static str), String> {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("guarded_tail_same_value_pin")
         .join(name);
@@ -73,7 +90,7 @@ fn return_value_class(name: &str, owner: &Owner, body: &str) -> Result<String, S
     } = owner;
     let guard_text: String = guards.iter().map(|line| format!("{line}\n")).collect();
     let source = format!(
-        "{signature}\n{guard_text}{new_tail}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn bump_is_pinned() {{\n{body}\n    }}\n}}\n"
+        "{signature}\n{guard_text}{new_tail}\n}}\n{wrapper}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn bump_is_pinned() {{\n{body}\n    }}\n}}\n"
     );
     std::fs::write(root.join("src/lib.rs"), source).map_err(|e| e.to_string())?;
     let context: String = guards.iter().map(|line| format!(" {line}\n")).collect();
@@ -97,7 +114,10 @@ fn return_value_class(name: &str, owner: &Owner, body: &str) -> Result<String, S
             && finding.probe.expression.trim() == new_tail.trim()
     });
     match (found.next(), found.next()) {
-        (Some(finding), None) => Ok(finding.class.as_str().to_string()),
+        (Some(finding), None) => {
+            assert_eq!(finding.related_tests_total(), 1, "{name}");
+            Ok((finding.class.as_str(), finding.ripr.infect.state.as_str()))
+        }
         (None, _) => Err(format!("{name}: no return_value finding on the new tail")),
         _ => Err(format!("{name}: more than one return_value finding")),
     }
@@ -139,6 +159,143 @@ fn a_pin_where_both_versions_agree_below_a_guard_is_not_exposed() -> Result<(), 
                 "{name}: both versions return one value at zero, expected weakly_exposed, got {class}"
             ));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_payload_difference_must_be_reachable_past_all_guards() -> Result<(), String> {
+    for (name, guards, expected) in [
+        ("only_zero", ONLY_ZERO.guards, "exposed"),
+        (
+            "two_guards_only_zero",
+            &[
+                "    if n < 0 { return None; }",
+                "    if n > 0 { return None; }",
+            ],
+            "exposed",
+        ),
+        (
+            "unknown_guard",
+            &["    if n.count_ones() != 0 { return None; }"],
+            "exposed",
+        ),
+        // The guard spells the only input that separates the versions.
+        (
+            "also_at_47",
+            &["    if n != 0 && n != 47 { return None; }"],
+            "weakly_exposed",
+        ),
+        // A difference at -1 is reachable without a written zero.
+        (
+            "negative_inputs_reach_the_tail",
+            &["    if n.is_positive() { return None; }"],
+            "weakly_exposed",
+        ),
+    ] {
+        let owner = Owner {
+            guards,
+            ..OPTION_GUARD
+        };
+        let class = return_value_class(name, &owner, "        assert_eq!(bump(0), Some(0));")?;
+        assert_eq!(class, expected, "{name}");
+    }
+    Ok(())
+}
+
+/// A fixed call asks for a separating input on the owner itself (#20135).
+#[test]
+fn the_fixed_argument_reading_checks_the_owners_guards() -> Result<(), String> {
+    for (name, owner, input, value, expected) in [
+        ("fixed_only_zero", &ONLY_ZERO, 0, 0, "exposed"),
+        ("fixed_zero", &OPTION_GUARD, 0, 0, "weakly_exposed"),
+        ("fixed_two", &OPTION_GUARD, 2, 6, "exposed"),
+    ] {
+        let (class, _) = return_value_reading(
+            name,
+            owner,
+            &format!("pub fn call() -> Option<i32> {{ bump({input}) }}"),
+            &format!("        assert_eq!(call(), Some({value}));"),
+        )?;
+        assert_eq!(class, expected, "{name}");
+    }
+    Ok(())
+}
+
+/// At four both versions call bump(2). That call now returns Some(1)
+/// instead of Some(0), so the equal arguments cannot settle the comparison.
+#[test]
+fn the_argument_of_a_guarded_self_call_is_not_its_value() -> Result<(), String> {
+    let recursive = Owner {
+        guards: &["    if n <= 1 { return Some(n); }"],
+        old_tail: "    bump(n - 2)",
+        new_tail: "    bump(n / 2)",
+        ..OPTION_GUARD
+    };
+    for (name, wrapper, call) in [
+        ("recursive_option", "", "bump(4)"),
+        ("recursive_option_distinct_arguments", "", "bump(2)"),
+        (
+            "recursive_option_fixed",
+            "pub fn call() -> Option<i32> { bump(4) }",
+            "call()",
+        ),
+        (
+            "recursive_option_computed",
+            "pub fn call(n: i32) -> Option<i32> { bump(n + 1) }",
+            "call(3)",
+        ),
+    ] {
+        let assertion = format!("        assert_eq!({call}, Some(1));");
+        assert_eq!(
+            return_value_reading(name, &recursive, wrapper, &assertion)?,
+            ("exposed", "yes"),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+/// The guard's own return can call the changed function too. The
+/// independent discriminator check may still withhold credit.
+#[test]
+fn a_recursive_guard_can_return_a_different_value_on_each_version() -> Result<(), String> {
+    for (name, guards) in [
+        ("recursive_guard", &["    if n == 0 { return bump(1); }"]),
+        (
+            "qualified_guard",
+            &["    if n == 0 { return self::bump(1); }"],
+        ),
+        ("raw_guard", &["    if n == 0 { return r#bump(1); }"]),
+    ] {
+        let owner = Owner {
+            guards,
+            ..OPTION_GUARD
+        };
+        let (_, infection) =
+            return_value_reading(name, &owner, "", "        assert_eq!(bump(0), Some(3));")?;
+        assert_eq!(infection, "yes", "{name}");
+    }
+    Ok(())
+}
+
+/// The integer recursion fold can run the whole owner, including the guard.
+#[test]
+fn the_whole_recursive_value_is_still_read_when_possible() -> Result<(), String> {
+    let recursive = Owner {
+        signature: "pub fn bump(n: i32) -> i32 {",
+        guards: &["    if n <= 1 { return n; }"],
+        old_tail: "    bump(n - 2)",
+        new_tail: "    bump(n / 2)",
+    };
+    for (input, expected) in [(3, "weakly_exposed"), (4, "exposed")] {
+        let name = format!("recursive_integer_at_{input}");
+        let assertion = format!("        assert_eq!(bump({input}), 1);");
+        assert_eq!(
+            return_value_class(&name, &recursive, &assertion)?,
+            expected,
+            "{name}"
+        );
     }
     Ok(())
 }

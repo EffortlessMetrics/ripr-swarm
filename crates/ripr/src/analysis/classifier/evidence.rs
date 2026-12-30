@@ -5318,7 +5318,7 @@ fn forwarding_wrapper_invisibility(
         &before,
         &after,
         test_summaries,
-        owner_separates,
+        (&owner.name, owner_separates),
         fold_helpers,
         Some(index),
     )? {

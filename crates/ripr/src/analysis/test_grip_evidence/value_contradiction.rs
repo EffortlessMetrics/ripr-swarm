@@ -928,11 +928,20 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     if !integer_names_trusted {
         return None;
     }
-    change_is_invisible_given(owner, before, after, tests, receiver, false, index)
+    change_is_invisible_given(
+        owner,
+        before,
+        after,
+        tests,
+        receiver,
+        (&owner.name, false),
+        index,
+    )
 }
 
 /// #20135: [`change_is_invisible_to_every_assertion`] for `stand_in`, the
-/// owner seen from a wrapper's signature. `owner_separates` says that the
+/// owner seen from a wrapper's signature. Keep the original name to spot
+/// its self calls even after inlining. `owner_separates` says that the
 /// owner itself returns different values at some input
 /// ([`versions_differ_somewhere`]). A wrapper can hide that difference at
 /// every input of its own (`weight(count - count)`), which is a gap and not an
@@ -942,7 +951,7 @@ pub(in crate::analysis) fn change_is_invisible_through_wrapper(
     before: &str,
     after: &str,
     tests: &[&TestSummary],
-    owner_separates: bool,
+    (owner_name, owner_separates): (&str, bool),
     helpers: Option<&FoldHelpers>,
     index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
@@ -955,7 +964,7 @@ pub(in crate::analysis) fn change_is_invisible_through_wrapper(
             helpers,
             ..ReceiverReadings::default()
         },
-        owner_separates,
+        (owner_name, owner_separates),
         index,
     )
 }
@@ -969,6 +978,8 @@ struct FoldedVersions {
     bool_operand_range: Option<(i128, i128)>,
     /// Whether one shared constructor was peeled off both versions (#15414).
     peeled: bool,
+    /// Early exits a witness must get past to reach the payload (#22612).
+    guards: Option<guarded_tail::Guards>,
 }
 
 /// The versions of `owner` with `after` in place and with `before` in place,
@@ -988,7 +999,12 @@ fn owner_versions(
     if before == after || current.matches(after).count() != 1 {
         return None;
     }
-    folded_versions(current, &current.replacen(after, before, 1), helpers)
+    folded_versions(
+        current,
+        &current.replacen(after, before, 1),
+        helpers,
+        &owner.name,
+    )
 }
 
 /// #20135: whether the changed owner and its baseline return different values
@@ -1000,7 +1016,11 @@ pub(in crate::analysis) fn versions_differ_somewhere(
     helpers: Option<&FoldHelpers>,
 ) -> bool {
     owner_versions(owner, before, after, helpers).is_some_and(|versions| {
-        versions_differ_on_small_inputs(&versions.current, &versions.baseline)
+        versions_differ_on_grid(
+            &versions.current,
+            &versions.baseline,
+            versions.guards.as_ref(),
+        )
     })
 }
 
@@ -1043,7 +1063,7 @@ fn change_is_invisible_given(
     after: &str,
     tests: &[&TestSummary],
     receiver: ReceiverReadings<'_>,
-    separates_elsewhere: bool,
+    (owner_name, separates_elsewhere): (&str, bool),
     index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
     // #19705: a byte literal in the owner or in a test is the `u8` integer
@@ -1061,7 +1081,7 @@ fn change_is_invisible_given(
             &after,
             &tests,
             receiver,
-            separates_elsewhere,
+            (owner_name, separates_elsewhere),
             index,
         );
     }
@@ -1092,7 +1112,9 @@ fn change_is_invisible_given(
         })
         .flatten()
         // A payload peeled out of a wrapper is not the owner's value, so the
-        // owner's calls of itself cannot be read through it.
+        // owner's calls of itself cannot be read through it. A guarded
+        // self call can still fold as whole branches here. The guarded
+        // peel itself refuses self calls in either version (#22612).
         .filter(|(current_form, baseline_form)| {
             shared_constructor_payloads(current, &baseline).is_none()
                 && shared_constructor_payloads(current_form, baseline_form).is_none()
@@ -1124,21 +1146,25 @@ fn change_is_invisible_given(
         baseline: baseline_fold,
         bool_operand_range,
         peeled: peeled_payload,
-    } = folded_versions(current, &baseline, helpers)?;
+        guards,
+    } = folded_versions(current, &baseline, helpers, owner_name)?;
     let versions_differ = match discriminants {
         // #17347: a receiver's inputs are its variants, so the change must
         // differ at a declared discriminant, not merely at some integer.
         Some(discriminants) => discriminants.values().any(|value| {
-            matches!(
-                (current_fold.at(None, &[value]), baseline_fold.at(None, &[value])),
-                (Some(changed), Some(unchanged)) if changed != unchanged
-            )
+            guards
+                .as_ref()
+                .is_none_or(|guards| guards.reaches_tail(&[value]))
+                && matches!(
+                    (current_fold.at(None, &[value]), baseline_fold.at(None, &[value])),
+                    (Some(changed), Some(unchanged)) if changed != unchanged
+                )
         }),
         None => match composite_tail
             .get_or_init(|| CompositeTail::of_versions(current, &baseline, composite_helpers))
         {
             Some(composite) => composite.versions_differ(versions_differ_on_small_inputs),
-            None => versions_differ_on_small_inputs(&current_fold, &baseline_fold),
+            None => versions_differ_on_grid(&current_fold, &baseline_fold, guards.as_ref()),
         },
     };
     if !separates_elsewhere && !versions_differ {
@@ -1488,17 +1514,18 @@ fn folded_versions(
     current: &str,
     baseline: &str,
     helpers: Option<&FoldHelpers>,
+    owner_name: &str,
 ) -> Option<FoldedVersions> {
     // An owner whose whole body is one shared constructor around the changed
     // payload (`Ok(x * 2)` to `Ok(x * 3)`) returns equal values exactly when
     // the payloads are equal, so the equality reading folds the payloads
     // (#15414). Relational assertions keep the unpeeled bodies.
-    // #20528: the same constructor tail below early-return guards both
-    // versions share is read without the guards; see [`guarded_tail`].
-    let peeled = shared_constructor_payloads(current, baseline).or_else(|| {
-        let (current, baseline) = guarded_tail::without_shared_guards(current, baseline)?;
-        shared_constructor_payloads(&current, &baseline)
-    });
+    // #20528, #22612: compare guarded payloads at the pin, but retain the
+    // guards when looking for a call that tells the versions apart.
+    let (peeled, guards) = match shared_constructor_payloads(current, baseline) {
+        Some(payloads) => (Some(payloads), None),
+        None => guarded_tail::shared_payloads(current, baseline, owner_name).unzip(),
+    };
     // #16400: a peeled boolean payload (`Some(x >= 0)` to `Some(x > 0)`) is
     // read like any other payload: equal payloads under the one shared
     // constructor are equal values. An unwrapped bare boolean result stays
@@ -1534,6 +1561,7 @@ fn folded_versions(
             .with_helpers(helpers),
         bool_operand_range,
         peeled: peeled_payload,
+        guards,
     })
 }
 
@@ -3094,6 +3122,16 @@ pub(in crate::analysis) const SEPARATION_WIDE_GRID: [i128; 16] = [
 /// [`separation_grid`], fixed values and the ones either version spells. More
 /// than [`SEPARATION_MAX_PARAMETERS`] parameters are not searched.
 fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) -> bool {
+    versions_differ_on_grid(current, baseline, None)
+}
+
+/// A guarded tail can witness a difference only where every guard is
+/// known to fall through. No witness leaves the earlier reading intact.
+fn versions_differ_on_grid(
+    current: &OwnerFold,
+    baseline: &OwnerFold,
+    guards: Option<&guarded_tail::Guards>,
+) -> bool {
     const SEPARATION_MAX_PARAMETERS: usize = 4;
     // #15272: a receiver field either version reads is an input like a
     // parameter. The fields lead, in sorted order, and the owner's own
@@ -3116,7 +3154,12 @@ fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) ->
     {
         return false;
     }
-    let grid = separation_grid::separation_grid(parameters, current, baseline);
+    let grid = separation_grid::separation_grid(
+        parameters,
+        current,
+        baseline,
+        guards.map(|g| g.exits.as_str()),
+    );
     let mut arguments = vec![grid[0]; parameters];
     let mut counters = vec![0usize; parameters];
     loop {
@@ -3131,18 +3174,20 @@ fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) ->
                 .zip(field_values.iter().copied())
                 .collect()
         });
-        let (changed, changed_overflows) =
-            observe_operand_overflow(|| current.at(receiver.as_ref(), own_arguments));
-        let (unchanged, unchanged_overflows) =
-            observe_operand_overflow(|| baseline.at(receiver.as_ref(), own_arguments));
-        match (changed, unchanged) {
-            (Some(changed), Some(unchanged)) if changed != unchanged => return true,
-            // #17022: one version's comparison operand overflows its own
-            // integer type at this input (a debug panic, a release wrap)
-            // while the other returns a value, so the versions differ here.
-            (Some(_), None) if unchanged_overflows => return true,
-            (None, Some(_)) if changed_overflows => return true,
-            _ => {}
+        if guards.is_none_or(|guards| guards.reaches_tail(own_arguments)) {
+            let (changed, changed_overflows) =
+                observe_operand_overflow(|| current.at(receiver.as_ref(), own_arguments));
+            let (unchanged, unchanged_overflows) =
+                observe_operand_overflow(|| baseline.at(receiver.as_ref(), own_arguments));
+            match (changed, unchanged) {
+                (Some(changed), Some(unchanged)) if changed != unchanged => return true,
+                // #17022: one version's comparison operand overflows its own
+                // integer type at this input (a debug panic, a release wrap)
+                // while the other returns a value, so the versions differ here.
+                (Some(_), None) if unchanged_overflows => return true,
+                (None, Some(_)) if changed_overflows => return true,
+                _ => {}
+            }
         }
         // Advance the odometer.
         let mut position = 0;
