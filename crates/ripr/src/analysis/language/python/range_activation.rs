@@ -607,7 +607,7 @@ pub(super) fn compound_loop_owners(
 }
 
 fn starts_loop_header(line: &str) -> bool {
-    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
+    use rustpython_parser::{Mode, Tok, lexer::lex};
     let mut tokens = lex(line.trim_start(), Mode::Module)
         .filter_map(Result::ok)
         .map(|(token, _)| token);

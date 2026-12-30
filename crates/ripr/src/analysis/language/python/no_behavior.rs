@@ -636,7 +636,7 @@ pub(super) fn is_comment_or_whitespace_only_change(old: &str, new: &str) -> bool
 pub(super) fn multi_line_string_line_ranges(
     source: &str,
 ) -> Option<Vec<std::ops::RangeInclusive<usize>>> {
-    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
+    use rustpython_parser::{Mode, Tok, lexer::lex};
     // One running count of line breaks, so a file with many strings is read
     // once.
     let (mut line, mut scanned) = (1usize, 0usize);
@@ -648,6 +648,10 @@ pub(super) fn multi_line_string_line_ranges(
         line
     };
     let mut spans = Vec::new();
+    // The whole file, so the digit budget is asked here (#20754).
+    if super::decimal_integer_budget::decimal_integer_budget_reason(source).is_some() {
+        return None;
+    }
     for result in lex(source, Mode::Module) {
         let (token, range) = result.ok()?;
         if matches!(token, Tok::String { .. }) {

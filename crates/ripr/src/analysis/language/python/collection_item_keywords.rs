@@ -10,9 +10,9 @@
 //! marks and ids on rows of an imported parametrize table, and parameter ids of
 //! a conftest fixture.
 
-use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
+use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

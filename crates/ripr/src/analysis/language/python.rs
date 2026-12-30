@@ -1734,9 +1734,14 @@ fn parse_budget_limitation(
             "The Python preview adapter hit a parse budget on a file that looks like fixture or data content you typically should not rewrite. Add a repository-relative glob under `[languages.python] excluded_file_patterns` (for example `tests/syntax-tests/**`) to omit it from preview-language indexing, then re-run the analysis.",
         )?
     } else {
+        let long_number = bounded_detail.contains("decimal integer literal");
         AnalysisRecovery::new(
             AnalysisRecoveryKind::Retry,
-            "Split or simplify the deeply nested Python expression, operator chain, or elif chain, then re-run the analysis.",
+            if long_number {
+                "Shorten the decimal number, for example by computing it or by reading it from a file, then re-run the analysis."
+            } else {
+                "Split or simplify the deeply nested Python expression, operator chain, or elif chain, then re-run the analysis."
+            },
         )?
     };
     Ok(Some(

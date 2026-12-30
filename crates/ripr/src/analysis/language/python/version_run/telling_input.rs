@@ -8,7 +8,7 @@
 
 use super::super::PythonOwner;
 use super::{Module, Run, Value};
-use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
+use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// The positional and the keyword arguments of one call.
 pub(super) type Arguments = (Vec<Value>, Vec<(String, Value)>);
