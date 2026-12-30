@@ -1,4 +1,4 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::classify::early_exit_format_literal_brace"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::early_exit_format_literal_brace_tests"))]
 //! #22340: braces in a compared string literal must not read as a whole-object
 //! equality, and an early exit whose `format!` template uses escaped braces
 //! must not let a `call_deletion` row on a later unreachable line read
