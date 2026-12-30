@@ -687,6 +687,14 @@ pub(crate) fn alias_gap_for_unresolved_import(
                     None => alias_map.and_then(|map| map.workspace_package_dir_for(&import.source)),
                 }
             };
+            // A package that neither holds the owner nor depends on the one that
+            // does exports another function of the same name (#22910).
+            if package_dir.is_some()
+                && let Some(map) = nested_map.or(alias_map)
+                && !map.workspace_package_may_load(&import.source, &owner.file)
+            {
+                continue;
+            }
             // A tsconfig/import map that resolves the specifier to a concrete workspace
             // module (including a same-named decoy) is not an unresolved alias gap.
             if package_dir.is_none() {

@@ -332,3 +332,81 @@ fn duplicate_names_and_divergent_targets_fail_closed() -> Result<(), String> {
     assert_eq!(escaping.resolve("d"), None);
     Ok(())
 }
+
+/// #22910: a same-named export of an unrelated package is no route.
+#[test]
+fn an_import_may_load_its_package_and_what_that_depends_on() -> Result<(), String> {
+    let manifests = [
+        ("packages/vue", r#"{"name":"@ui/vue"}"#),
+        (
+            "packages/react",
+            r#"{"name":"@ui/react","dependencies":{"@ui/dom":"workspace:^"}}"#,
+        ),
+        (
+            "packages/dom",
+            r#"{"name":"@ui/dom","peerDependencies":{"@ui/core":"*","@ui/react":"*"}}"#,
+        ),
+        ("packages/core", r#"{"name":"@ui/core"}"#),
+        (
+            "packages/kit",
+            r#"{"name":"@ui/kit","devDependencies":{"views":"workspace:@ui/vue@*"}}"#,
+        ),
+        (
+            "packages/both",
+            r#"{"name":"@ui/both","dependencies":{"@ui/twice":"*"}}"#,
+        ),
+        // Installed under another name: from a path, and by a registry alias.
+        (
+            "packages/linked",
+            r#"{"name":"@ui/linked","dependencies":{"views":"link:../vue"}}"#,
+        ),
+        (
+            "packages/alias",
+            r#"{"name":"@ui/alias","dependencies":{"views":"npm:@ui/vue@1.0.0","dom":"npm:@ui/dom"}}"#,
+        ),
+        (
+            "packages/packed",
+            r#"{"name":"@ui/packed","dependencies":{"views":"file:../vue.tgz"}}"#,
+        ),
+        ("packages/one", r#"{"name":"@ui/twice"}"#),
+        ("packages/two", r#"{"name":"@ui/twice"}"#),
+    ];
+    let sources: Vec<String> = manifests
+        .iter()
+        .map(|(dir, _)| format!("{dir}/src/index.ts"))
+        .collect();
+    let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+    let packages = packages(&manifests, &sources)?;
+    let root = super::super::tests::ts_unique_tempdir("workspace-packages-load")?;
+    for dir in ["vue", "react", "dom", "core"] {
+        super::super::tests::ts_write_file(
+            &root.join(format!("packages/{dir}/package.json")),
+            "{}",
+        )?;
+    }
+    let may_load = |specifier: &str, dir: &str| {
+        let file = PathBuf::from(format!("packages/{dir}/src/index.ts"));
+        packages.may_load(&root, specifier, &file)
+    };
+    assert!(may_load("@ui/react", "react"));
+    assert!(may_load("@ui/react/hooks", "dom"));
+    // Through another package, and around the cycle between them.
+    assert!(may_load("@ui/react", "core"));
+    assert!(!may_load("@ui/react", "vue"));
+    assert!(!may_load("@ui/core", "react"));
+    // Installed under another name.
+    assert!(may_load("@ui/kit", "vue"));
+    assert!(!may_load("@ui/kit", "core"));
+    assert!(may_load("@ui/linked", "vue"));
+    assert!(!may_load("@ui/linked", "core"));
+    assert!(may_load("@ui/alias", "vue"));
+    assert!(may_load("@ui/alias", "core"));
+    assert!(!may_load("@ui/linked", "react"));
+    // A path to no package that ripr read may hold any of them.
+    assert!(may_load("@ui/packed", "core"));
+    // Which package a shared name stands for is not known.
+    assert!(may_load("@ui/both", "vue"));
+    // No workspace package.
+    assert!(may_load("lodash", "vue"));
+    Ok(())
+}
