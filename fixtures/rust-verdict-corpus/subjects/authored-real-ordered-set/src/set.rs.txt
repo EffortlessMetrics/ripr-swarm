@@ -1,0 +1,54 @@
+//! A set that keeps its values in insertion order.
+
+use crate::map::OrderedMap;
+use std::cmp::Ordering;
+
+/// Values in insertion order, without duplicates.
+#[derive(Debug, Default)]
+pub struct OrderedSet<T> {
+    map: OrderedMap<T, ()>,
+}
+
+/// The values on one side of a selected value.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Part<'s, T> {
+    entries: &'s [(T, ())],
+}
+
+impl<'s, T> Part<'s, T> {
+    fn from_entries(entries: &'s [(T, ())]) -> Self {
+        Self { entries }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &'s T> {
+        self.entries.iter().map(|(value, ())| value)
+    }
+}
+
+impl<T: Eq> OrderedSet<T> {
+    pub fn new() -> Self {
+        Self { map: OrderedMap::new() }
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Adds `value`. Returns whether it was new.
+    pub fn insert(&mut self, value: T) -> bool {
+        self.map.insert(value, ()).is_none()
+    }
+
+    pub fn index_of(&self, value: &T) -> Option<usize> {
+        self.map.index_of(value)
+    }
+
+    /// The values in insertion order.
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.map.keys()
+    }
+}

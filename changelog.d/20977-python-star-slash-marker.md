@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: changing a bare `*` to `/` in a function signature, or back, no longer reads `exposed` from calls that both signatures accept. `def load(fp, *, kind=float)` edited to `def load(fp, /, kind=float)` runs `load("1")` and `load("1", kind=int)` the same way, and now reads `weakly_exposed`. A test that passes `fp` by keyword or `kind` by position keeps its credit (#20977).

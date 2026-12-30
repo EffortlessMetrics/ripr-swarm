@@ -105,6 +105,13 @@ through the reverse path-dependency adjacency:
 The manifest inventory is read locally; no Cargo invocation, no registry
 metadata, and no network access is added.
 
+When the graph is `unavailable` because the analyzed root sits inside a Cargo
+package (an ancestor at or below the Git top-level holds the manifest, and
+none is at or below the root), the disclosure and the typed limitation name
+that package and give `ripr check --root <dir>` for the root that plain
+`ripr check` resolves from there, instead of asking for a missing manifest to
+be restored (#20825).
+
 ## Non-Goals
 
 No forward-direction scope expansion (a changed crate's own dependencies do
@@ -175,23 +182,25 @@ schema shape (the typed limitation below reuses the existing
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/workspace/path_dependencies.rs::tests::expansion_shared_tail_visits_each_edge_at_most_twice`
-- `crates/ripr/src/analysis/workspace/path_dependencies.rs::tests::expansion_matches_per_seed_walks_on_all_three_node_graphs`
-- `crates/ripr/src/analysis/workspace/path_dependencies.rs::tests::expansion_preserves_overlapping_seeds_and_cycle_roots`
-- `crates/ripr/src/analysis/workspace/path_dependencies.rs::tests::expansion_reaches_dependents_of_changed_packages_only`
-- `crates/ripr/src/analysis/workspace/path_dependencies.rs::tests::expansion_adds_nothing_for_unmapped_or_empty_changed_roots`
-- `crates/ripr/src/analysis/workspace/path_dependencies.rs::tests::expansion_discloses_limited_and_unavailable_graph_states`
-- `crates/ripr/src/analysis/workspace/path_dependencies.rs::tests::expansion_attributes_custom_target_files_via_the_manifest_inventory`
-- `crates/ripr/src/analysis/workspace/path_dependencies.rs::tests::expansion_reaches_declared_dependents_when_the_dependency_target_is_missing`
-- `crates/ripr/src/analysis/workspace/path_dependencies.rs::tests::package_root_and_manifest_identities_round_trip`
-- `crates/ripr/src/analysis/workspace/path_dependencies.rs::tests::scope_limitation_is_typed_for_limited_and_unavailable_only`
+- `crates/ripr/tests/subdirectory_root_guidance.rs::single_crate_subdirectory_is_sent_to_the_package_root`
+- `crates/ripr/src/analysis/workspace/enclosing_package/tests.rs::a_javascript_workspace_below_the_package_is_the_root_named`
+- `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_shared_tail_visits_each_edge_at_most_twice`
+- `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_matches_per_seed_walks_on_all_three_node_graphs`
+- `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_preserves_overlapping_seeds_and_cycle_roots`
+- `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_reaches_dependents_of_changed_packages_only`
+- `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_adds_nothing_for_unmapped_or_empty_changed_roots`
+- `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_discloses_limited_and_unavailable_graph_states`
+- `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_attributes_custom_target_files_via_the_manifest_inventory`
+- `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_reaches_declared_dependents_when_the_dependency_target_is_missing`
+- `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::package_root_and_manifest_identities_round_trip`
+- `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::scope_limitation_is_typed_for_limited_and_unavailable_only`
 - `crates/ripr/tests/broken_manifest_limitation.rs::broken_manifest_is_a_limitation_not_a_complete_analysis`
-- `crates/ripr/src/analysis/seam_cache/path_dependencies.rs::tests::unparsed_manifest_outside_every_member_pattern_is_not_a_limitation`
-- `crates/ripr/src/analysis/seam_cache/path_dependencies.rs::tests::unparsed_manifest_that_may_be_in_the_graph_stays_a_limitation`
-- `crates/ripr/src/analysis/seam_cache/path_dependencies.rs::tests::unparsed_manifest_stays_a_limitation_when_any_boundary_is_unproven`
-- `crates/ripr/src/analysis/seam_cache/path_dependencies.rs::tests::unparsed_manifest_reached_through_a_symlink_or_backslash_spelling_stays_a_limitation`
-- `crates/ripr/src/analysis/seam_cache/path_dependencies.rs::tests::unparsed_manifest_without_any_ancestor_workspace_stays_a_limitation`
-- `crates/ripr/src/analysis/seam_cache/path_dependencies.rs::tests::unparsed_manifest_is_kept_when_member_syntax_is_not_modeled`
+- `crates/ripr/src/analysis/seam_cache/path_dependencies/tests.rs::unparsed_manifest_outside_every_member_pattern_is_not_a_limitation`
+- `crates/ripr/src/analysis/seam_cache/path_dependencies/tests.rs::unparsed_manifest_that_may_be_in_the_graph_stays_a_limitation`
+- `crates/ripr/src/analysis/seam_cache/path_dependencies/tests.rs::unparsed_manifest_stays_a_limitation_when_any_boundary_is_unproven`
+- `crates/ripr/src/analysis/seam_cache/path_dependencies/tests.rs::unparsed_manifest_reached_through_a_symlink_or_backslash_spelling_stays_a_limitation`
+- `crates/ripr/src/analysis/seam_cache/path_dependencies/tests.rs::unparsed_manifest_without_any_ancestor_workspace_stays_a_limitation`
+- `crates/ripr/src/analysis/seam_cache/path_dependencies/tests.rs::unparsed_manifest_is_kept_when_member_syntax_is_not_modeled`
 - `crates/ripr/tests/broken_manifest_limitation.rs::missing_manifest_is_a_limitation_with_unavailable_reason`
 - `crates/ripr/tests/broken_manifest_limitation.rs::parsed_single_package_manifest_adds_no_limitation`
 - `crates/ripr/tests/broken_manifest_limitation.rs::hostile_manifest_bytes_still_yield_a_bounded_limitation`
@@ -204,22 +213,26 @@ schema shape (the typed limitation below reuses the existing
 - `crates/ripr/tests/no_rust_diff_reads_no_rust.rs::docs_only_diff_does_not_scan_workspace_rust_in_ready_mode`
 - `crates/ripr/tests/no_rust_diff_reads_no_rust.rs::rust_diff_does_reach_the_sentinel_in_draft_mode`
 - `crates/ripr/tests/no_rust_diff_reads_no_rust.rs::rust_diff_does_reach_the_sentinel_in_ready_mode`
-- `crates/ripr/src/analysis/workspace/select.rs::tests::ready_without_changed_rust_indexes_nothing`
-- `crates/ripr/src/analysis/workspace/select.rs::tests::deep_without_changed_rust_still_indexes_workspace`
-- `crates/ripr/src/analysis/workspace/select.rs::tests::dependent_packages_narrow_selection_without_heuristic_changed_roots`
-- `crates/ripr/src/analysis/workspace/select.rs::tests::dependent_packages_enter_draft_and_fast_selection`
-- `crates/ripr/src/analysis/workspace/select.rs::tests::empty_dependent_roots_reproduce_the_unchanged_selection`
-- `crates/ripr/src/analysis/workspace/select.rs::tests::dependent_roots_do_not_change_non_narrowing_selections`
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::draft_diff_scope_reaches_path_dependent_tests_through_the_dependency_edge`
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::draft_diff_scope_stays_narrow_without_the_path_dependency_edge`
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::instant_mode_does_not_expand_scope_through_path_dependencies`
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::draft_diff_scope_expands_custom_target_files_to_their_path_dependents`
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::auto_narrows_at_the_threshold_and_refuses_at_the_guard`
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::auto_refuses_a_core_over_the_guard_before_building_it`
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::diff_narrow_index_files_never_exceeds_the_hard_limit`
+- `crates/ripr/src/analysis/workspace/select/tests.rs::ready_without_changed_rust_indexes_nothing`
+- `crates/ripr/src/analysis/workspace/select/tests.rs::deep_without_changed_rust_still_indexes_workspace`
+- `crates/ripr/src/analysis/workspace/select/tests.rs::dependent_packages_narrow_selection_without_heuristic_changed_roots`
+- `crates/ripr/src/analysis/workspace/select/tests.rs::dependent_packages_enter_draft_and_fast_selection`
+- `crates/ripr/src/analysis/workspace/select/tests.rs::empty_dependent_roots_reproduce_the_unchanged_selection`
+- `crates/ripr/src/analysis/workspace/select/tests.rs::dependent_roots_do_not_change_non_narrowing_selections`
+- `crates/ripr/src/analysis/language/rust/tests.rs::draft_diff_scope_reaches_path_dependent_tests_through_the_dependency_edge`
+- `crates/ripr/src/analysis/language/rust/tests.rs::draft_diff_scope_stays_narrow_without_the_path_dependency_edge`
+- `crates/ripr/src/analysis/language/rust/tests.rs::instant_mode_does_not_expand_scope_through_path_dependencies`
+- `crates/ripr/src/analysis/language/rust/tests.rs::draft_diff_scope_expands_custom_target_files_to_their_path_dependents`
+- `crates/ripr/src/analysis/language/rust/tests.rs::auto_narrows_at_the_threshold_and_refuses_at_the_guard`
+- `crates/ripr/src/analysis/language/rust/tests.rs::auto_refuses_a_core_over_the_guard_before_building_it`
+- `crates/ripr/src/analysis/language/rust/tests.rs::diff_narrow_index_files_never_exceeds_the_hard_limit`
 
 ## Implementation Mapping
 
+- `crates/ripr/src/analysis/workspace/enclosing_package.rs` —
+  `enclosing_cargo_package`, the one owner of the enclosed-root verdict
+- `crates/ripr/src/analysis/workspace/project_root.rs` —
+  `resolve_project_root`, the implicit-root rule that verdict names
 - `crates/ripr/src/analysis/seam_cache.rs` —
   `workspace_manifest_dir_prefixes` (path-only manifest inventory sharing
   the provenance scan's skip list)

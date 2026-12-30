@@ -138,7 +138,8 @@ fn audited_version_locked(directory: &Path, krate: &str, requirements: &[String]
 use crate::analysis::workspace::ProviderPass;
 
 /// The key a binding scan passes to its verification callback for a plain
-/// `use alloc::<macro>;` import (#15263). It is not a crate name (it holds
+/// `use alloc::<macro>;` import (#15263) or a `#[macro_use] extern crate
+/// alloc;` (#20652), which imports the macros the `alloc` root exports. It is not a crate name (it holds
 /// `::`), so no manifest can claim it; [`DropInManifests::verified_root`]
 /// answers it with the `alloc` declaration proof, which a glob or alias over
 /// `alloc` (asking for plain `alloc`) does not receive.
@@ -627,7 +628,7 @@ pub(super) fn normalized(name: &str) -> String {
 fn temp_workspace_root(label: &str, nanos: u128) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    crate::testing::checkout_temp_dir().join(format!(
         "ripr-drop-in-{label}-{}-{nanos}-{serial}",
         std::process::id()
     ))

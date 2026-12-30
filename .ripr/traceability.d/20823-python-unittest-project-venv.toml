@@ -1,0 +1,10 @@
+# Unittest verify routes name the project venv interpreter (#20823).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_nested_project_verify_cwd.rs::unittest_routes_run_in_the_project_venv",
+  "crates/ripr/src/analysis/language/python/verify_interpreter/tests.rs::unittest_route_names_the_project_venv",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/verify_interpreter.rs",
+]

@@ -205,3 +205,12 @@ fn a_function_deep_in_a_long_file_reads_as_it_does_alone() {
     // Inside a filler function a subscript follows.
     assert!(!no_raise_can_follow(&source, 2));
 }
+
+/// #17514: the character in front of a callee can be wider than one byte.
+#[test]
+fn a_call_is_read_after_a_wide_character() {
+    for text in ["“load(x)", "→load(x)", "\u{3000}load(x)"] {
+        assert!(super::line_can_raise(text), "{text}");
+    }
+    assert!(!super::line_can_raise("→return (x)"));
+}

@@ -903,7 +903,7 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
         "x >= 1",
     )?;
     let root = &fixture.0;
-    let capture = |base: &str, expect_go: bool| -> Result<Value, String> {
+    let capture = |base: &str, expect_go: bool, expect_rust: bool| -> Result<Value, String> {
         let check = run_ripr(
             root,
             &["check", "--base", base, "--committed", "--format", "json"],
@@ -935,6 +935,28 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
             .as_array()
             .ok_or("missing check language rows")?;
         let go = rows.iter().find(|row| row["language"] == "go");
+        let decision = read_json(&root.join(GATE_JSON))?;
+        let gate_markdown =
+            std::fs::read_to_string(root.join(GATE_MD)).map_err(|e| e.to_string())?;
+        let counts = &decision["analysis_scope"]["diff_review_file_counts"];
+        assert_eq!(
+            counts,
+            &guidance["analysis_scope"]["diff_review_file_counts"]
+        );
+        let count_row = |reviewed, unsupported| {
+            serde_json::json!({
+                "reviewed_changed_production_files": reviewed, "unsupported_changed_files": unsupported
+            })
+        };
+        assert_eq!(
+            counts.get("rust"),
+            (expect_rust && expect_go).then(|| count_row(1, 0)).as_ref()
+        );
+        assert_eq!(
+            counts.get("go"),
+            expect_go.then(|| count_row(0, 2)).as_ref()
+        );
+        assert_eq!(gate_markdown.contains("| `go` | 0 | 2 |"), expect_go);
         let excluded = guidance["analysis_scope"].get("excluded_languages");
         if expect_go {
             let row = go.ok_or("fixture did not reach the unsupported Go producer")?;
@@ -942,7 +964,7 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
             assert_eq!(row["findings"], 0);
             assert_eq!(
                 row["limitations"],
-                serde_json::json!(["1 changed file(s) in a language with no ripr adapter"])
+                serde_json::json!(["2 changed file(s) in a language with no ripr adapter"])
             );
             assert_eq!(excluded, Some(&serde_json::json!([row])));
         } else {
@@ -956,26 +978,27 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
         Ok(guidance)
     };
 
-    let rust = capture("HEAD^", false)?;
+    let rust = capture("HEAD^", false, true)?;
     assert_eq!(rust["summary"]["comments"], 2);
     std::fs::write(
         root.join("check.go"),
         "package edge\nfunc eligible(x int) bool { return x >= 1 }\n",
     )
     .map_err(|err| err.to_string())?;
-    fixture_git_ok(root, &["add", "check.go"])?;
+    std::fs::write(root.join("check_test.go"), "package edge\n").map_err(|e| e.to_string())?;
+    fixture_git_ok(root, &["add", "check.go", "check_test.go"])?;
     commit(root, "add Go source")?;
 
-    let go = capture("HEAD^", true)?;
+    let go = capture("HEAD^", true, false)?;
     for lane in ["comments", "summary_only", "suppressed"] {
         assert_eq!(go[lane], serde_json::json!([]), "{lane}");
     }
-    let mixed = capture("HEAD~2", true)?;
+    let mixed = capture("HEAD~2", true, true)?;
     for lane in ["summary", "comments", "summary_only", "suppressed"] {
         assert_eq!(mixed[lane], rust[lane], "{lane}");
     }
 
-    let empty = capture("HEAD", false)?;
+    let empty = capture("HEAD", false, false)?;
     assert_eq!(
         empty["analysis_scope"]["changed_files"],
         serde_json::json!([])
@@ -1085,9 +1108,404 @@ fn uncompiled_module_recovery_names_the_edit_not_a_failure() -> Result<(), Strin
     Ok(())
 }
 
+/// One owner whose only test stays far from the changed boundary.
+const WEAK_TEST_SOURCE: &str = r#"pub fn surcharge(amount: u64) -> u64 {
+    if amount > 100 { amount + 7 } else { amount }
+}
+
+#[cfg(test)]
+mod surcharge_tests {
+    #[test]
+    fn surcharge_extremes() {
+        assert_eq!(super::surcharge(500), 507);
+        assert_eq!(super::surcharge(5), 5);
+    }
+}
+"#;
+
+/// #21215: with `--gap-ledger` the gate takes its candidates from the ledger,
+/// and a guidance finding the ledger has no record for used to get no
+/// decision: `pass`, exit 0, no warning. Such a finding is now judged from
+/// the guidance, so in every mode the run with an empty ledger exits and
+/// decides as the run on the guidance alone does, and it warns. The first
+/// mode is the control: the guidance alone blocks there.
+#[test]
+fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(), String> {
+    let fixture = build_repo_from_source(
+        "ledger-unjudged",
+        WEAK_TEST_SOURCE,
+        "amount > 100",
+        "amount >= 100",
+    )?;
+    let root = &fixture.0;
+    review_comments(root)?;
+
+    const LEDGER: &str = "target/ripr/empty-ledger.json";
+    std::fs::write(root.join(LEDGER), r#"{"gap_records":[]}"#).map_err(|e| e.to_string())?;
+    const BASELINE: &str = "target/ripr/empty-baseline.json";
+    std::fs::write(
+        root.join(BASELINE),
+        r#"{"schema_version":"0.1","tool":"ripr","kind":"gate_baseline","reviewed":true,"entries":[]}"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let gate = |mode: &str, ledger: bool| -> Result<(Option<i32>, Value), String> {
+        let mut args = vec![
+            "gate",
+            "evaluate",
+            "--root",
+            ".",
+            "--pr-guidance",
+            COMMENTS_JSON,
+            "--baseline",
+            BASELINE,
+            "--mode",
+            mode,
+            "--out",
+            GATE_JSON,
+        ];
+        if ledger {
+            args.extend(["--gap-ledger", LEDGER]);
+        }
+        let output = run_ripr(root, &args)?;
+        let gate = read_json(&root.join(GATE_JSON))
+            .map_err(|error| format!("{error}\n{}", diagnose(mode, &output)))?;
+        Ok((output.status.code(), gate))
+    };
+    let unrecorded_warning = |gate: &Value| {
+        gate["warnings"].as_array().is_some_and(|warnings| {
+            warnings.iter().any(|warning| {
+                warning
+                    .as_str()
+                    .is_some_and(|text| text.contains("the gap ledger has no record for"))
+            })
+        })
+    };
+    let decisions_from_guidance = |gate: &Value| {
+        gate["decisions"].as_array().map(|decisions| {
+            decisions
+                .iter()
+                .filter(|decision| decision["source"] != "gap_decision_ledger")
+                .count()
+        })
+    };
+    for mode in ["acknowledgeable", "baseline-check", "calibrated-gate"] {
+        let (alone_exit, alone) = gate(mode, false)?;
+        if mode == "acknowledgeable" && (alone_exit != Some(3) || alone["status"] != "blocked") {
+            return Err(format!("control: the guidance alone must block: {alone:#}"));
+        }
+        let (exit, with_ledger) = gate(mode, true)?;
+        let warned = with_ledger["warnings"].as_array().is_some_and(|warnings| {
+            warnings.iter().any(|warning| {
+                warning.as_str().is_some_and(|text| {
+                    text.contains("pr_guidance holds 1 finding(s) (first: src/lib.rs:2)")
+                        && text.contains("without `--gap-ledger`")
+                })
+            })
+        });
+        if exit != alone_exit
+            || with_ledger["status"] == "pass"
+            || with_ledger["summary"]["evaluated"] != alone["summary"]["evaluated"]
+            || with_ledger["summary"]["blocking"] != alone["summary"]["blocking"]
+            || with_ledger["new_unsuppressed"]["count"] != alone["new_unsuppressed"]["count"]
+            || !warned
+        {
+            return Err(format!(
+                "{mode}: with an empty ledger the gate must warn and decide as the guidance \
+                 alone does (exit {alone_exit:?}); got exit {exit:?}: {with_ledger:#}\nalone: {alone:#}"
+            ));
+        }
+        if decisions_from_guidance(&with_ledger) != Some(1) {
+            return Err(format!(
+                "{mode}: the unrecorded finding must be the one guidance decision: {with_ledger:#}"
+            ));
+        }
+    }
+
+    // #21652: a ledger built from the same change by the real producers holds
+    // a record for the finding, but a repo-exposure record declines to be a
+    // gate candidate (`repo_scoped_not_pr_local`). That record used to be the
+    // only candidate: `not_applicable`, `pass`, exit 0. The finding is judged
+    // from the guidance instead, and the declined record is not a second
+    // decision for it.
+    for args in [
+        &["pilot", "--root", ".", "--base", "HEAD~1", "--quiet"][..],
+        &[
+            "reports",
+            "gap-ledger",
+            "--repo-exposure",
+            "target/ripr/pilot/repo-exposure.json",
+            "--root",
+            ".",
+            "--out",
+            LEDGER,
+        ][..],
+    ] {
+        let output = run_ripr(root, args)?;
+        if !output.status.success() {
+            return Err(diagnose("build the recorded ledger", &output));
+        }
+    }
+    let produced = read_json(&root.join(LEDGER))?;
+    if produced["records"].as_array().map(Vec::len) != Some(1)
+        || produced["records"][0]["projection_eligibility"]["gate_candidate"]["reason"]
+            != "repo_scoped_not_pr_local"
+    {
+        return Err(format!(
+            "fixture: the produced ledger must hold one record that declines the gate: {produced:#}"
+        ));
+    }
+    for mode in ["acknowledgeable", "baseline-check", "calibrated-gate"] {
+        let (alone_exit, alone) = gate(mode, false)?;
+        let (exit, declined) = gate(mode, true)?;
+        let warned = declined["warnings"].as_array().is_some_and(|warnings| {
+            warnings.iter().any(|warning| {
+                warning.as_str().is_some_and(|text| {
+                    text.contains(
+                        "pr_guidance holds 1 finding(s) (first: src/lib.rs:2) whose gap ledger \
+                         record the gate does not judge: the record is not gate-candidate \
+                         eligible (`repo_scoped_not_pr_local`)",
+                    )
+                })
+            })
+        });
+        if exit != alone_exit
+            || declined["status"] != alone["status"]
+            || declined["summary"] != alone["summary"]
+            || declined["new_unsuppressed"]["count"] != alone["new_unsuppressed"]["count"]
+            || decisions_from_guidance(&declined) != Some(1)
+            || declined["decisions"].as_array().map(Vec::len) != Some(1)
+            || !warned
+            || unrecorded_warning(&declined)
+        {
+            return Err(format!(
+                "{mode}: beside a ledger record the gate does not judge, the gate must warn and \
+                 decide as the guidance alone does (exit {alone_exit:?}); got exit {exit:?}: \
+                 {declined:#}\nalone: {alone:#}"
+            ));
+        }
+    }
+
+    // Control: a record the gate does judge (PR-local, gate-candidate
+    // eligible, complete route) stays the only candidate for its finding. No
+    // guidance decision is added beside it and no warning is raised.
+    let mut judged = produced;
+    let record = &mut judged["records"][0];
+    record["scope"] = Value::from("pr_local");
+    record["projection_eligibility"]["gate_candidate"] =
+        serde_json::json!({"eligible": true, "reason": "pr_local_policy_target"});
+    record["safe_gate_predicate"] = serde_json::json!({"policy_target_enabled": true});
+    record["repair_route"]["missing_discriminator"] = Value::from("amount == 100");
+    record["repair_route"]["inspection_command"] =
+        Value::from("ripr explain --root . src/lib.rs:2");
+    std::fs::write(root.join(LEDGER), judged.to_string()).map_err(|e| e.to_string())?;
+    let (exit, recorded) = gate("acknowledgeable", true)?;
+    if exit != Some(3)
+        || recorded["decisions"].as_array().map(Vec::len) != Some(1)
+        || recorded["decisions"][0]["source"] != "gap_decision_ledger"
+        || recorded["decisions"][0]["decision"] != "blocking"
+        || recorded["warnings"]
+            .as_array()
+            .is_some_and(|w| !w.is_empty())
+    {
+        return Err(format!(
+            "a ledger record the gate judges must supply the one decision, with no warning \
+             (exit {exit:?}): {recorded:#}"
+        ));
+    }
+
+    // A record the ledger suppresses is the ledger's decision too: it stays
+    // visible as `suppressed` and does not block (RIPR-SPEC-0014), and the
+    // guidance finding is not judged beside it.
+    judged["records"][0]["policy_state"] = Value::from("suppressed");
+    std::fs::write(root.join(LEDGER), judged.to_string()).map_err(|e| e.to_string())?;
+    let (exit, suppressed) = gate("acknowledgeable", true)?;
+    if exit != Some(0)
+        || suppressed["decisions"].as_array().map(Vec::len) != Some(1)
+        || suppressed["decisions"][0]["source"] != "gap_decision_ledger"
+        || suppressed["decisions"][0]["decision"] != "suppressed"
+        || unrecorded_warning(&suppressed)
+    {
+        return Err(format!(
+            "a record the ledger suppresses must stay the one, visible, non-blocking decision \
+             (exit {exit:?}): {suppressed:#}"
+        ));
+    }
+
+    // A guidance item that names the record by gap id alone: the unjudged
+    // record is still dropped, so the finding has one decision, not two.
+    let mut by_gap_id = read_json(&root.join(COMMENTS_JSON))?;
+    let mut renamed = 0;
+    for list in ["comments", "summary_only"] {
+        for item in by_gap_id[list].as_array_mut().into_iter().flatten() {
+            if let Some(item) = item.as_object_mut() {
+                item.remove("seam_id");
+                item.remove("canonical_gap_id");
+                item.insert("gap_id".to_string(), judged["records"][0]["gap_id"].clone());
+                renamed += 1;
+            }
+        }
+    }
+    judged["records"][0]["policy_state"] = Value::from("new");
+    judged["records"][0]["scope"] = Value::from("repo_scoped");
+    std::fs::write(root.join(LEDGER), judged.to_string()).map_err(|e| e.to_string())?;
+    std::fs::write(root.join(COMMENTS_JSON), by_gap_id.to_string()).map_err(|e| e.to_string())?;
+    let (_, one) = gate("acknowledgeable", true)?;
+    if renamed != 1
+        || one["decisions"].as_array().map(Vec::len) != Some(1)
+        || decisions_from_guidance(&one) != Some(1)
+        || one["status"] == "pass"
+    {
+        return Err(format!(
+            "a finding matched by gap id alone must get one decision, from the guidance \
+             ({renamed} item(s) renamed): {one:#}"
+        ));
+    }
+
+    // A reviewed baseline taken from the plain guidance holds the gap.
+    const REVIEWED: &str = "target/ripr/reviewed-baseline.json";
+    review_comments(root)?;
+    gate("acknowledgeable", false)?;
+    let created = run_ripr(
+        root,
+        &["baseline", "create", "--from", GATE_JSON, "--out", REVIEWED],
+    )?;
+    if !created.status.success()
+        || read_json(&root.join(REVIEWED))?["entries"]
+            .as_array()
+            .map(Vec::len)
+            != Some(1)
+    {
+        return Err(diagnose(
+            "fixture: baseline create with one entry",
+            &created,
+        ));
+    }
+    // Guidance built from the ledger itself restates the record the ledger
+    // declines as a suppressed row carrying only its gap id. That row cannot
+    // block and has no seam or canonical identity, so it must not replace
+    // the record: the ledger's decision keeps the identities a baseline diff
+    // matches on, and nothing is reported as judged from the guidance. The
+    // status is the ledger's own here (`pass`): the row alone cannot block.
+    let rebuilt = run_ripr(
+        root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--repo-exposure",
+            "target/ripr/pilot/repo-exposure.json",
+            "--root",
+            ".",
+            "--out",
+            LEDGER,
+        ],
+    )?;
+    if !rebuilt.status.success() {
+        return Err(diagnose("rebuild the recorded ledger", &rebuilt));
+    }
+    let restated = run_ripr(
+        root,
+        &[
+            "review-comments",
+            "--root",
+            ".",
+            "--base",
+            "HEAD~1",
+            "--head",
+            "HEAD",
+            "--gap-ledger",
+            LEDGER,
+            "--out",
+            COMMENTS_JSON,
+        ],
+    )?;
+    if !restated.status.success() {
+        return Err(diagnose("review-comments from the ledger", &restated));
+    }
+    let restated = read_json(&root.join(COMMENTS_JSON))?;
+    let row = &restated["suppressed"][0];
+    if restated["comments"].as_array().map(Vec::len) != Some(0)
+        || restated["suppressed"].as_array().map(Vec::len) != Some(1)
+        || row["reason"] != "not_pr_comment_eligible"
+        || !row["gap_id"].is_string()
+        || row.get("seam_id").is_some()
+    {
+        return Err(format!(
+            "fixture: ledger-built guidance must restate the declined record as one \
+             suppressed row with only a gap id: {restated:#}"
+        ));
+    }
+    for mode in ["acknowledgeable", "baseline-check", "calibrated-gate"] {
+        let (exit, kept) = gate(mode, true)?;
+        let decision = &kept["decisions"][0];
+        if exit != Some(0)
+            || kept["decisions"].as_array().map(Vec::len) != Some(1)
+            || decision["source"] != "gap_decision_ledger"
+            || decision["decision"] != "not_applicable"
+            || !decision["canonical_gap_id"].is_string()
+            || !decision["seam_id"].is_string()
+            || decision["id"] == "ripr-gate-unknown"
+            || decisions_from_guidance(&kept) != Some(0)
+            || kept["warnings"].as_array().is_some_and(|w| !w.is_empty())
+        {
+            return Err(format!(
+                "{mode}: a suppressed row restating a ledger record must leave the record as \
+                 the one identified decision (exit {exit:?}): {kept:#}"
+            ));
+        }
+    }
+    // The gap is still there, so a baseline diff of that gate report must
+    // not call the reviewed entry resolved or stale.
+    const DELTA: &str = "target/ripr/reports/restated-delta.json";
+    for args in [
+        &[
+            "gate",
+            "evaluate",
+            "--root",
+            ".",
+            "--pr-guidance",
+            COMMENTS_JSON,
+            "--gap-ledger",
+            LEDGER,
+            "--baseline",
+            REVIEWED,
+            "--mode",
+            "visible-only",
+            "--out",
+            GATE_JSON,
+        ][..],
+        &[
+            "baseline",
+            "diff",
+            "--root",
+            ".",
+            "--baseline",
+            REVIEWED,
+            "--current",
+            GATE_JSON,
+            "--out",
+            DELTA,
+        ][..],
+    ] {
+        let output = run_ripr(root, args)?;
+        if !output.status.success() {
+            return Err(diagnose("baseline diff of the restated run", &output));
+        }
+    }
+    let delta = read_json(&root.join(DELTA))?;
+    if delta["delta"]["resolved"] != 0
+        || delta["delta"]["stale_baseline_entry"] != 0
+        || delta["delta"]["suppressed"] != 1
+    {
+        return Err(format!(
+            "a gap the ledger still records must not read as resolved baseline debt: {delta:#}"
+        ));
+    }
+    Ok(())
+}
+
 /// Run the ordinary gate → baseline delta → RIPR Zero route against an
 /// empty reviewed baseline and return the Zero report.
-fn ripr_zero_after_gate(root: &Path, base: &str) -> Result<Value, String> {
+fn ripr_zero_after_gate(root: &Path, base: &str, ledger: Option<&str>) -> Result<Value, String> {
     const BASELINE: &str = "target/ripr/zero-fixture/baseline.json";
     const DECISION: &str = "target/ripr/zero-fixture/decision.json";
     const GUIDANCE: &str = "target/ripr/zero-fixture/guidance.json";
@@ -1099,7 +1517,7 @@ fn ripr_zero_after_gate(root: &Path, base: &str) -> Result<Value, String> {
         r#"{"schema_version":"0.1","tool":"ripr","kind":"gate_baseline","reviewed":true,"entries":[]}"#,
     )
     .map_err(|e| e.to_string())?;
-    let steps: [(&str, Vec<&str>); 3] = [
+    let mut steps = vec![
         (
             "gate check",
             vec![
@@ -1148,6 +1566,27 @@ fn ripr_zero_after_gate(root: &Path, base: &str) -> Result<Value, String> {
             ],
         ),
     ];
+    if let Some(ledger) = ledger {
+        // Evaluate the same diff guidance alongside a separately supplied ledger.
+        steps.insert(
+            1,
+            (
+                "gate evaluate with a ledger",
+                vec![
+                    "gate",
+                    "evaluate",
+                    "--pr-guidance",
+                    GUIDANCE,
+                    "--gap-ledger",
+                    ledger,
+                    "--mode",
+                    "acknowledgeable",
+                    "--out",
+                    DECISION,
+                ],
+            ),
+        );
+    }
     for (label, args) in steps {
         let output = run_ripr(root, &args)?;
         if !output.status.success() {
@@ -1177,7 +1616,7 @@ fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(
     };
 
     // Rust only: visible debt, complete scope.
-    let rust = ripr_zero_after_gate(root, "HEAD^")?;
+    let rust = ripr_zero_after_gate(root, "HEAD^", None)?;
     assert_eq!(rust["ripr_zero"]["state"], "not_yet", "{rust:#}");
     assert_eq!(rust["status"], "advisory", "{rust:#}");
     assert!(!excluded_warning(&rust), "{rust:#}");
@@ -1191,14 +1630,23 @@ fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(
     commit(root, "add Go source")?;
 
     // Go only: nothing analyzed, so zero findings is not a zero claim.
-    let go = ripr_zero_after_gate(root, "HEAD^")?;
+    let go = ripr_zero_after_gate(root, "HEAD^", None)?;
     assert_eq!(go["ripr_zero"]["state"], "unknown", "{go:#}");
     assert_eq!(go["ripr_zero"]["visible_unresolved"], 0, "{go:#}");
     assert_eq!(go["status"], "incomplete", "{go:#}");
     assert!(excluded_warning(&go), "{go:#}");
 
+    // With both inputs the ledger owns candidate counts. Diff guidance still
+    // owns changed-source exclusions, even when the ledger contains no gaps.
+    let empty_ledger = "target/ripr/zero-fixture/ledger.json";
+    std::fs::write(root.join(empty_ledger), r#"{"gap_records":[]}"#).map_err(|e| e.to_string())?;
+    let combined = ripr_zero_after_gate(root, "HEAD^", Some(empty_ledger))?;
+    assert_eq!(combined["ripr_zero"]["state"], "unknown", "{combined:#}");
+    assert_eq!(combined["status"], "incomplete", "{combined:#}");
+    assert!(excluded_warning(&combined), "{combined:#}");
+
     // Rust + Go: the Rust debt signal survives; the Go exclusion is disclosed.
-    let mixed = ripr_zero_after_gate(root, "HEAD~2")?;
+    let mixed = ripr_zero_after_gate(root, "HEAD~2", None)?;
     assert_eq!(mixed["ripr_zero"]["state"], "not_yet", "{mixed:#}");
     assert_eq!(
         mixed["ripr_zero"]["visible_unresolved"], rust["ripr_zero"]["visible_unresolved"],
@@ -1208,9 +1656,14 @@ fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(
     assert!(excluded_warning(&mixed), "{mixed:#}");
 
     // No changed source: the clean control still certifies.
-    let empty = ripr_zero_after_gate(root, "HEAD")?;
+    let empty = ripr_zero_after_gate(root, "HEAD", None)?;
     assert_eq!(empty["ripr_zero"]["state"], "achieved", "{empty:#}");
     assert_eq!(empty["status"], "advisory", "{empty:#}");
     assert!(!excluded_warning(&empty), "{empty:#}");
+    let empty_combined = ripr_zero_after_gate(root, "HEAD", Some(empty_ledger))?;
+    assert_eq!(
+        empty_combined["ripr_zero"]["state"], "achieved",
+        "{empty_combined:#}"
+    );
     Ok(())
 }

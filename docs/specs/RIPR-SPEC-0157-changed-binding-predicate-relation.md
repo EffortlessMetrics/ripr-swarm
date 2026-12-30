@@ -135,11 +135,11 @@ generic syntax reason.
 
 ## Test Mapping
 
-`analysis/probes/binding_predicate.rs` `tests`;
-`analysis/probes/diff.rs` `changed_binding_initializer_retargets_to_predicate_use`,
+`crates/ripr/src/analysis/probes/binding_predicate/tests.rs`;
+`crates/ripr/src/analysis/probes/diff/tests.rs` `changed_binding_initializer_retargets_to_predicate_use`,
 `shadowed_binding_initializer_keeps_static_unknown`,
 `retarget_skips_predicate_lines_that_are_changed`;
-`analysis/language/rust/mod.rs`
+`crates/ripr/src/analysis/language/rust/tests.rs`
 `diff_analysis_retargets_changed_binding_to_predicate_use`,
 `diff_analysis_keeps_value_propagation_limitation_for_macro_guarded_use`;
 fixtures `binding_predicate_{equality_boundary,positions,two_uses,scope_controls}`.

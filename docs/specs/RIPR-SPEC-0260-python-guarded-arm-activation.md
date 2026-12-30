@@ -62,9 +62,9 @@ bind:
   `not (X)`; the reason says each call satisfies at least one early-exit
   condition, since different calls may take different exits. Lines inside
   triple-quoted strings are not code and are never read as early exits. A
-  call that misses every exit, a non-terminating or nested-only `return`
-  body, a chained `elif`/`else`, and unreadable guards keep the existing
-  verdict.
+  call that misses every exit, a body that does not always leave, and
+  unreadable guards keep the existing verdict (nested and chained exits:
+  "Every statement form" below).
 - Enclosing exits (#17965): the same early-exit reading applies one level
   out at a time. An `if X:` exit that precedes the header of a block holding
   the changed line (an `if`, a loop, a `try` clause, a nested `def`) leaves
@@ -80,6 +80,63 @@ bind:
   only when some call fails it. It says no input satisfies a guard only when
   every call provably fails that guard, so a guard ripr cannot evaluate is
   never called unsatisfied.
+- Calls that raise first (#21846): a related call that raises before the
+  changed line runs it no more than a call that leaves a guard untaken, so it
+  does not keep the verdict. It is set aside, and the finding fails closed
+  when every remaining call is excluded as above. The reason names the test
+  lines of the calls set aside. Only a call that is the whole body of a
+  `pytest.raises` / `assertRaises` / `assertRaisesRegex` block, or the call of
+  the callable form, is read, because a passing test shows that it raised. It
+  stopped before the changed line when a guard, exit or chain comparison above
+  the line orders two scalar literals Python cannot order (`"a" > 5`,
+  `None < 1`). In an enclosing guard any `and` operand may be that comparison;
+  in an exit or chain condition it must be the first operand, since a false one
+  ahead of it would let the call reach the line. A call is set aside only when
+  the tests give the owner no input the rows do not show, and every related
+  call, whatever its assertion, is excluded or raises first: a helper, an alias, a
+  fixture, `map(clamp, ...)` or `apply(cap, 9)`, where `cap` calls the owner,
+  in the test file keeps the existing verdict, and so does a test in another
+  file that imports the owner's module itself, a name of it that may lead to
+  the owner, or a module whose module-level imports lead to it. A path in
+  another file that no such import shows (an import inside a function or a
+  `try`, a fixture of another `conftest.py`, an
+  inherited test method, `pytest.importorskip`) is not seen: the finding then
+  reads as it does without the raising call, as every reading of this rule does
+  (#22016).
+  Every call that remains must be shown to leave: one that is only not shown to
+  get past a loop or `match` exit (#20142, below) keeps the existing verdict
+  beside a raising call.
+  A test of another function of the module is accepted when nothing that
+  function names leads back to the owner and nothing on the way imports from
+  outside the standard library, uses `global`, calls the result of a call or a
+  subscript, or uses a known way to look a name up at run time (`getattr`,
+  `globals()`, `module.__dict__`, `inspect`). A class and its methods are
+  accepted on the same terms, as RIPR-SPEC-0028 says (#22099). A method, a
+  decorated owner (other than
+  `staticmethod` and `classmethod`), a `raises` block nested in the test's own
+  `try` or `with`, a bare `raises`, and a call that raises for any other reason
+  (`int("a")` above the line) keep the existing verdict.
+- Every statement form (#20142): the exits are read from the parsed module,
+  so a one-line `if X: return ...` reads as the two-line form does, and so
+  does an arm whose body leaves through a nested `if`/`else`, a `while X:`
+  body, or an `elif` arm below arms that all leave. A statement that leaves
+  on every input (`return`, `raise`, an `if`/`else` or `match` whose arms
+  all leave, `while True:` without `break`, a `for` over a non-empty literal
+  display, a `try` whose body and handlers all leave) means the changed line
+  runs under no input: the finding is `weakly_exposed`, says so, and names
+  no missing input. A `for` whose body leaves excludes every input not shown
+  to iterate nothing, with missing discriminator `not (len(xs) > 0)` for a
+  parameter `xs`; a `match` with a leaving `case` excludes every input not
+  shown to take none of those cases (literal, singleton, sequence, `_`,
+  capture, `|` and builtin class patterns are read). Unlike an unread `if`
+  condition, an undecided loop or `match` exit is not a proof that the line
+  runs: the finding is `weakly_exposed`, says no input is shown to get past
+  it, and names no missing input; where a message-pin reading already
+  withholds credit, that reading is reported instead, since it names the
+  missing check. A `try` body that only may raise, a
+  `with` body, and an exit nested deeper (a `return` under an `if` inside a
+  loop) are not read and keep the existing verdict, as does a run with no
+  readable call row.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain
@@ -178,6 +235,15 @@ an `and` chain (split outside quotes and brackets) may be:
 - `not` over any one of the forms here (`not flag`, `not x is None`);
 - `NAME in <literal display>` / `NAME not in <literal display>`, where the
   display is a list, set or multi-element tuple of scalar literals;
+- an `and` guard that holds a call or a walrus (#17965): Python evaluates
+  the operands in order and stops at the first false one, so an operand ahead
+  of the first call or walrus is read with the call's own values. One that is
+  false for a row excludes the row: `display_name(None, "guest")` never
+  enters `if name is not None and name.strip():`. An operand at or after the
+  first call or walrus never excludes a row, because the call may change what
+  it reads (#14273); a true or unread leading operand leaves the row its
+  credit; and a condition with a top-level `or` beside the call is refused
+  whole;
 - `NAME in CONSTANT` / `NAME not in CONSTANT`, where `CONSTANT` is a
   module-level tuple of scalar literals that the module binds once, at top
   level, and never rebinds (`membership_constant.rs`, #17965). It is read as
@@ -247,8 +313,17 @@ an `and` chain (split outside quotes and brackets) may be:
   operand when every operand before it was read. An operand the reader
   cannot read ends the read with no answer: it may hold, and it may raise
   before a later operand runs. A condition holding a call other than the
-  two call-shaped forms, a walrus, a conditional expression or an `or`
-  inside brackets is not read.
+  two call-shaped forms, a walrus or a conditional expression is not read,
+  and neither is one with an `or` inside brackets other than the grouped
+  operand of the next entry;
+- a parenthesized operand, and `not` over a comparison, a parenthesized
+  operand or another `not` (#17965). `(a > 5 or b > 5)` standing as one
+  operand is read as its own condition by the rules here, and `not` reverses
+  an operand that was read: `shipping_label(None, False)` never enters
+  `if not (weight is None or express):`, and `grade(9)` never enters
+  `if not a > 5:`. An operand that was not read stays unread under `not`.
+  The parentheses must enclose the whole operand and hold one expression: a
+  tuple, an empty pair, a generator expression and a lambda are not read.
 
 A row is excluded exactly as for a comparison: the conjunct is provably false.
 Everything else keeps the existing verdict, documented as the known limit: a
@@ -358,8 +433,8 @@ among the literal elements it binds the sequence to.
 The loop is read only when it is a `for` over an owner parameter, bare or
 through `enumerate(<parameter>)`, whose body is exactly that one `if` and
 its `return`, with neither the sequence nor the key parameter rebound
-before the loop and the sequence not used through a method or subscript
-there, which could change it in place. The comparison may read `<element> == <key>` or
+before the loop and the sequence not named there in a way that could
+change it (below). The comparison may read `<element> == <key>` or
 `<key> == <element>`, and literal equality follows the same Python
 semantics as the guard rule.
 
@@ -370,6 +445,42 @@ binding, an element comparison the literal reader does not decide, and an
 `if` inside a loop body whose fall-through is not such a `return`. Only a
 proof that every observed input returns from inside the loop withholds
 credit; an input the loop does not return for keeps `exposed`.
+
+The sequence could change in place wherever its name appears: a method or
+subscript, an alias (`ys = xs`), a helper call (`add(xs)`),
+`list.append(xs, 1)`. Any mention refuses the reading except as the only
+argument of a builtin that cannot change it (`len`, `print`, `sum`, `min`,
+`max`, `any`, `all`, `bool`, `repr`, `str`, `sorted`). A module that binds
+one of those names, or `enumerate` in the loop header, refuses it too.
+
+## Unentered `if` arms inside a loop body (#17965)
+
+The same all-rows-excluded rule covers a changed line inside an `if` arm
+in a loop body, also in `loop_entry.rs`. When the loop's first statement
+is `if <element> <op> <literal>:`, the arm runs only for an element that
+satisfies the comparison, so a row is excluded when every element of the
+literal display it binds the sequence to provably fails the comparison
+(`count([1, 2]) == 2` against `if x < 0: c += 10` inside
+`for x in xs:`).
+
+The shape is read only when the changed line sits directly in the arm
+(not in its `else`, and not in a nested block), the loop is a `for` over
+an owner parameter, bare or through `enumerate(<parameter>)`, whose
+first statement is that `if`, the sequence is not rebound before the
+loop, neither the sequence nor the element is rebound in the loop body,
+the sequence is not named in the preamble or the loop body in a way that
+could change it (as above; inside another loop, the rest of the owner is
+read too), and the condition is one comparison (`==`, `!=`, `<`, `<=`, `>` or `>=`) between the element and
+one literal, in either order. Literal comparison follows the same
+Python semantics as the guard rule.
+
+Everything else fails open and keeps the existing verdict: a `while`
+loop, a statement before the `if`, a changed line in the arm's `else`, a
+boolean or call condition, a comparison against a parameter or a
+computed operand, a non-literal row, and an element comparison the
+literal reader does not decide (a string element against a numeric
+bound). Only a proof that no observed element satisfies the condition
+withholds credit; an element that satisfies it keeps `exposed`.
 
 ## Callers outside the row set (#19203)
 
@@ -392,12 +503,12 @@ under an alias is read through the alias.
 
 Any other caller is not read and leaves the reading in place, as before this
 rule: a caller that replaces or transforms its input (`return to_int("y")`,
-`to_int(s.lower())`), one with its own guard, one in another module (ungraded
-reach), or one reached through further hops. Its test's input says nothing
-certain about the owner's input, and refusing the reading for it credited
-changed arms no observed input enters (review of #19443). The cost is advice
-that can ask for an input such a caller test already supplies, a missed
-advisory rather than a wrong credit.
+`to_int(s.lower())`), one with its own guard, one in another module that is
+not a forwarder (ungraded reach), or one reached through further hops. Its
+test's input says nothing certain about the owner's input, and refusing the
+reading for it credited changed arms no observed input enters (review of
+#19443). The cost is advice that can ask for an input such a caller test
+already supplies, a missed advisory rather than a wrong credit.
 
 Only a forwarder test that can run and whose strong assertion calls the
 forwarder itself counts. A test with a recognized execution control (a skip, a
@@ -413,6 +524,46 @@ rows alone place no input on the boundary, it is read again with the pure
 forwarder tests added: a forwarded call on the boundary (`check(10)` for a
 changed `x > 10` in `big`, where `check(x)` returns `big(x)`) withdraws the
 reading, and a forwarded call off the boundary leaves it in place.
+
+### Other forwarders and other tests of them (#21491)
+
+`forwarder_rows.rs` reads more shapes under a closed rule. The forwarder may
+stand in another project file that imports the owner by one exact
+`from core import big`. Its parameters may have names of their own, but not
+the name of another owner parameter. It may pass one by keyword when the owner's
+parameter has the same name (`big(x=x)`), hold the result in a local (`out = big(x)`, `return out`) and
+have a docstring. Both functions are the one definition of their name in their
+file, and nothing in that file rebinds it.
+
+A test supplies its inputs only when all of these hold:
+
+- It reaches the forwarder by imports of it or of its module (`check(10)`,
+  `app.check(10)`) whose names nothing else in the test or its file binds.
+- Its body holds only imports, assignments, calls, assertions, `with` blocks
+  and `for` loops, and itself does nothing that may leave it early: no `if`,
+  `try`, `return`, `raise` or `pytest.skip`. A helper that skips and a
+  decorator that swallows a failure are not seen, as for a direct call.
+- Every mention of the forwarder is a call whose result the test pins:
+  `assert check(10) == "big"` or `self.assertEqual` with a literal, a local
+  that holds the result and is only compared so in the same block, or a call
+  that is the whole body of `pytest.raises(..., match=...)`. A parametrize
+  argument counts as a literal when all its values are, and so does the target
+  of a loop over literals. The body binds none of these names another time and
+  changes no such literal in place through its name. A change through another
+  name or inside a called function is not seen, as for a direct call.
+- It patches nothing, no fixture or setup hook read around it patches, and
+  nothing in its file stores into an attribute named like either function. A
+  stand-in that an imported helper, a base class or production code installs is
+  not seen.
+
+Such calls withdraw a gap only when the tests above leave one, and not when
+each of them can be run and gets the same answer from the old line and the new
+one: the gap then reads as it does without them. The two answers are compared
+for an edit of one line in an undecorated function. A call the evaluator cannot
+run (an unsupported builtin or format) or whose argument beside the one at the
+limit it cannot read (an imported constant, a fixture) withdraws the gap, as a
+direct call does. When the argument at the limit itself is not read, the gap
+stays.
 
 ## Literal match alternative edits (#15691)
 
@@ -488,13 +639,18 @@ line and explicit test writes between the owner call and selected assertion.
 Same-named field assignments, augmented assignments, loop/comprehension
 targets or deletions, including writes through possible aliases, withhold
 credit. Native AST store contexts distinguish these writes from read-only
-truthiness conditions, dictionary keys, slices and call arguments. An
-annotation without a value does not store to the field. An assignment
-containing the owner call stores after that call, including when its target
-is spelled first; an earlier semicolon-separated setup remains outside the
-observation interval. Different-field writes and read-only uses preserve
-credit. A later write on an unresolved receiver can conservatively withhold
-credit even when that receiver is a fresh object.
+truthiness conditions, dictionary keys, slices and call arguments. Replacing
+or deleting the instance's `__dict__` withholds credit. Writes and deletions
+through `__dict__`, `vars(instance)`, `__setattr__` or `__delattr__` also
+withhold credit when the field name matches or cannot be determined. This
+includes mapping methods such as `dict.update(vars(instance), last=value)`
+and in-place unions. Updating only other literal keys or reading the
+namespace preserves the observation. An annotation without a value does
+not store to the field. An assignment containing the owner call stores
+after that call, including when its target is spelled first. An earlier
+semicolon-separated setup remains outside the observation interval.
+A later write on an unresolved receiver can conservatively withhold credit
+even when that receiver is a fresh object.
 Arbitrary helper effects and general object-flow inference remain outside
 this bounded reader. Direct-write retention and exclusion-side decisions are
 unchanged.
@@ -611,6 +767,12 @@ text is display only and never feeds a decision:
   `python_guard_body_loop_negative_input` (`exposed`) pin the verdict pair end
   to end.
 
+- `analysis::language::python::guard_activation::earlier_exit_tests` (#20142)
+  covers each exit form with an input that takes it and one that gets past
+  it, exits every input takes, and undecided loop and `match` exits;
+  fixtures `python_earlier_loop_return_takes_the_input` (`weakly_exposed`)
+  and `python_earlier_loop_return_empty_input` (`exposed`) pin the pair.
+
 - `analysis::language::python::guard_activation::tests` covers condition
   reading, the `or`/`not` fail-open, rebound-parameter detection, and
   bool/numeric equality.
@@ -650,6 +812,15 @@ text is display only and never feeds a decision:
   always leave. Fixtures `python_exit_above_guard_weakly_exposed` and
   `python_exit_above_guard_entered_control` pin the pair end to end.
 
+- `analysis::language::python::raising_calls_tests` (#21846) covers calls that
+  raise at a guard, an exit and a chain condition, and the ones that keep
+  credit: a raise no comparison shows, and a path to the owner no row shows.
+  Fixtures
+  `python_expected_raise_beside_value_weakly_exposed` and
+  `python_expected_raise_beside_entered_control` and their honesty corpus
+  rows pin the pair end to end. `tests/python_raising_call_api.rs` runs every
+  `raises` form in a test class through the public API.
+
 - `analysis::language::python::handler_entry_tests` (#17965) covers the
   unentered handler and `else` clause, the entering-input controls, the
   conversion spellings that stay undecided, the table-mutation and rebinding
@@ -657,6 +828,17 @@ text is display only and never feeds a decision:
   `python_try_handler_unentered_weakly_exposed` and
   `python_try_handler_entered_control` and their honesty corpus rows pin the
   pair end to end.
+
+- `analysis::language::python::loop_entry_tests` (#17965) covers the
+  fall-through return an observed input does and does not reach, and the
+  `if` arm inside a loop body no observed element satisfies, its
+  entering-element controls, the enumerated, reversed and equality
+  spellings, and the fail-open shapes (a statement before the `if`, an
+  in-place sequence change, a call/`or`/parameter-bound condition, an
+  undecided element kind, the arm's `else`, a non-literal row). Fixtures
+  `python_in_loop_if_unentered_weakly_exposed` and
+  `python_in_loop_if_entered_control` and their honesty corpus rows pin
+  the in-loop pair end to end.
 
 - `analysis::language::python::guard_atoms_tests` covers each understood guard
   form, its positive control, and the fail-open shapes.

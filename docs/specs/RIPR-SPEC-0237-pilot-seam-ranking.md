@@ -271,6 +271,27 @@ agent results (`AgentBriefPolicy::omission_reason_for_class`, the same call
 the terminal and Markdown name the `[severity.seams]` setting instead of the
 generic no-start text.
 
+It also reads the veto the start takes from `ripr check` (#22136): for a
+seam no test reaches, when check's finding for the change is `no_static_path`
+and other code calls the function, `ripr agent repair` refuses, so the seam has no
+route, reads `check_finds_no_test_path`, ranks behind a changed seam whose start
+works, and the terminal and Markdown say to write the test by hand. The
+reading is that of the start's own comparison, which takes no base: with an
+explicit `--base` pilot runs that default check as well. `configured_off` is asked
+after it, because changing the setting would not make such a start work.
+A check whose configuration (such as `mode = "instant"`) reads too few files cannot say whether
+a test reaches the seam; the start refuses then too, so the seam reads the same.
+`repo-exposure.json` and `agent-seam-packets.json` from the same run carry no
+`repair_command` for the seam. The changed line can be another line of the
+function than the seam's own. Pilot runs check for this only when some unreached
+seam passes every other gate but configuration and, without `--base`, there is a
+change. When the
+inventory seam limit cut seams, pilot reads every seam beside a refused one first,
+because a finding that names two seams refuses neither. A read that does not finish
+leaves the offer. A check that does
+not finish inside pilot's deadline leaves the offer as it was, and the start's own
+refusal decides.
+
 The reason is a user-facing one: on crates whose tests live in `mod tests;`
 files (`src/tests.rs`) or doctests, the top-ranked gap had no route while a
 routable gap ranked lower, so the headline promised a loop that could not
@@ -552,10 +573,10 @@ unless stated. Output lists `file:line` in final order. "today" is main
   - `pilot_summary_md_names_unlisted_seams_on_an_owners_first_pick_only`
     (example 19)
   - `pilot_summary_md_counts_an_owners_unlisted_seams_once` (example 20)
-- Existing: `crates/ripr/src/analysis/seam_inventory.rs`
+- Existing: `crates/ripr/src/analysis/seam_inventory/tests.rs`
   `apply_pilot_seam_budget_inner_truncates_when_above_limit` (budget cut
   for example 24).
-- Existing: `crates/ripr/src/cli/commands/pilot.rs`
+- Existing: `crates/ripr/src/cli/commands/pilot_tests.rs`
   `pilot_rejects_non_positive_max_seams`.
 - Added by #11292, `crates/ripr/src/output/pilot/tests.rs`:
   `pilot_headline_prefers_a_gap_that_has_a_repair_route` (example 27) and
@@ -575,6 +596,9 @@ unless stated. Output lists `file:line` in final order. "today" is main
   built binary, `crates/ripr/tests/pilot_configured_off_start.rs`:
   `pilot_offers_no_repair_start_for_a_class_the_configuration_turns_off` and
   `pilot_offers_no_repair_start_for_a_file_an_override_turns_off`.
+- Added by #22136, `crates/ripr/tests/check_repair_agree.rs`:
+  `pilot_offers_no_start_that_repair_refuses_for_an_unreached_called_function` and
+  `pilot_answers_for_the_comparison_the_start_makes`.
 - Planned: one unit test per remaining example (4 to 9, 13 to 16, 18, 21
   to 26). Example 13 fails under per-class rounds.
 

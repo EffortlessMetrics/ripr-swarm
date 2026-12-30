@@ -254,9 +254,19 @@ unless the other side holds only literals (`vec![21]`, numbers, strings)
 the helper in the test passes a literal-only argument at that position with
 the same argument count (`check(&c, &[21])`); a non-literal argument, a
 rebinding of the parameter in the helper, or a second body under the helper's
-name keeps the refusal (#20007). A
-wrapper on one side
-only, a different or unreadable format, an operand calling a function through
+name keeps the refusal (#20007). `X.contains(ARGS)` with the same argument
+text on both sides is one more lossy reader, and
+`format!("{got:?}")` prints the local `got` as `format!("{:?}", got)` does,
+with that local then read as its initializer (#20422). The operands are judged
+with the local as written too, so reading its initializer can only add a
+refusal; a local bound to a call through a module path stays a local, and one
+operand that is a saved `format!` string is read the same way. A view that hands out
+the whole collection (`X.to_vec()`, `X[..]`, `X.as_slice()`,
+`X.iter().collect::<Vec<_>>()`) comes off either side on its own, so
+`&c.items[..]` against `make_bag(20).items` is judged as the plain comparison;
+against a side of literals alone the view stays and its own reading applies
+(#20422). Any other
+wrapper on one side only, a different or unreadable format, an operand calling a function through
 a module path (`other::make_bag(20)`, which may not be the helper that runs
 the owner), and every other wrapper (`.first()`, a variable index) keep the plain
 verdict, so a literal such as `format!("{:?}", c.items)` against `"[20]"` is
@@ -668,7 +678,7 @@ its deletion. A test whose expected value restates the seeded field
 - Non-public fields (#11870): `classify/field_reach/tests.rs`
   (`a_declared_field_reads_its_own_visibility`,
   `an_undeclared_ambiguous_or_tuple_field_has_no_reach`,
-  `a_test_names_a_field_only_where_its_visibility_reaches`), `seam_inventory.rs`
+  `a_test_names_a_field_only_where_its_visibility_reaches`), `crates/ripr/src/analysis/seam_inventory/tests.rs`
   `a_private_field_write_is_graded_only_when_declared_here_and_read_weakly`
   (declared here and read weakly; struct declared in another file, unread field
   and a same-named second struct are ungraded), and the real-binary
@@ -682,7 +692,7 @@ its deletion. A test whose expected value restates the seeded field
   receiver, a non-direct call through a helper, an alias UFCS path, an
   inferred-type runner, a turbofish call, a method value, a four-hop helper
   chain and a `macro_rules!` body each withhold, for private and plain `pub`
-  fields), and `seam_inventory.rs`
+  fields), and `crates/ripr/src/analysis/seam_inventory/tests.rs`
   `any_other_mention_of_the_owner_name_withholds_a_private_field_seam`, `field_reach/tests.rs`
   `mentions_count_every_use_of_the_name_but_not_its_definition` and
   `a_cancelled_inventory_reports_the_cancellation_from_field_admission`.
@@ -695,7 +705,7 @@ its deletion. A test whose expected value restates the seeded field
   `no_read_beside_an_asserting_neighbour_is_not_a_repair_start`, and the
   verdict corpus `grid-delete-*` cells.
 - Planned: probe extraction unit tests for `=` and `op=` on field paths.
-- Probe boundary (#6676, #6675): `lexical.rs`
+- Probe boundary (#6676, #6675): `crates/ripr/src/analysis/probes/lexical/tests.rs`
   `let_binding_type_annotations_are_not_field_construction` and
   `struct_literal_fields_keep_field_construction_beside_let_bindings` keep a
   `let` binding's `: Type` annotation out of `field_construction` while real
@@ -704,7 +714,7 @@ its deletion. A test whose expected value restates the seeded field
   a colon inside a string or comment (`format!("{:<8}{:>6}\n", ..)`,
   `println!("total: {}", t)`) out of `field_construction`, so a spurious
   field probe cannot turn a credited format-call line into a gap
-  (verdict corpus `lib-pretty-render-shadowed-assert-eq`); `diff.rs`
+  (verdict corpus `lib-pretty-render-shadowed-assert-eq`); `crates/ripr/src/analysis/probes/diff/tests.rs`
   `reordered_replacement_does_not_repeat_the_removed_static_unknown` drops the
   removed side's `static_unknown` for a pure operand reorder only when the
   added side's probe carries the removed text as its `before`.

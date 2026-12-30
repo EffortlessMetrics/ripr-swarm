@@ -736,7 +736,7 @@ fn tombstone_eviction_drops_oldest_first_and_reads_fail_closed() -> Result<(), S
 
 fn unique_test_dir(name: &str) -> Result<PathBuf, String> {
     let suffix = crate::testing::unique_temp_suffix();
-    Ok(std::env::temp_dir().join(format!("ripr-mcp-repair-{name}-{suffix}")))
+    Ok(crate::testing::fixture_temp_dir().join(format!("ripr-mcp-repair-{name}-{suffix}")))
 }
 
 #[test]
@@ -822,6 +822,7 @@ fn checked_prepare_binds_the_durable_answer_to_its_admitted_snapshot() -> Result
         snapshot_id: snapshot_id.to_string(),
         reading,
         custody_notes: Vec::new(),
+        cli_start: None,
         cli_gap_route: None,
     };
     let root = Some("root:sha256:a");
@@ -1397,6 +1398,13 @@ fn custody_normalizes_spellings_splits_refusals_and_discloses_gaps() -> Result<(
     }
     // Non-Rust item: prepares, and says custody was not checked.
     let mut session = build("app/pricing.py", "tests/checkout.rs", &both)?;
+    // A refresh records at commit which files have no digest to compare.
+    let snapshot = session
+        .last_good
+        .as_mut()
+        .and_then(Arc::get_mut)
+        .ok_or("fixture snapshot must be uniquely owned")?;
+    super::record_uncompared_sources(&dir, snapshot);
     let packet = prepare(&mut session).map_err(|failure| failure.detail)?;
     let notes = packet["limitations"].to_string();
     if !notes.contains("source custody is not checked for `app/pricing.py`") {
@@ -1465,7 +1473,7 @@ fn custody_normalizes_spellings_splits_refusals_and_discloses_gaps() -> Result<(
         &dir,
         snapshot,
         item,
-        producers,
+        &producers.consumed_sources,
         &[super::super::repair_card::native_item_path(".//src/lib.rs")],
         "repair card",
     );
@@ -3255,4 +3263,20 @@ fn stale_marker_at_the_response_cap_refuses_before_committing_a_transaction() ->
         return Err("an over-cap stale prepare must create no transaction".to_string());
     }
     Ok(())
+}
+
+#[test]
+fn a_withhold_reason_names_a_few_held_files_and_counts_the_rest() {
+    let files = |count: usize| {
+        (0..count)
+            .map(|index| format!("src/generated/file_{index}.txt"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(named_files(&files(1)), "src/generated/file_0.txt");
+    assert!(!named_files(&files(NAMED_HELD_FILES)).contains("more"));
+    let many = named_files(&files(5000));
+    assert!(many.ends_with(" and 4995 more"), "{many}");
+    assert!(many.contains("file_4.txt") && !many.contains("file_5.txt"));
+    // The reason stays far below the response envelope whatever the tree holds.
+    assert!(many.len() < 512, "{}", many.len());
 }

@@ -27,7 +27,8 @@
 //!
 //! - a function outside a class: its bare name followed by `(`;
 //! - a method: `Class.name(` anywhere, or `self.name(` / `cls.name(` in a
-//!   method of the same class;
+//!   method of the same class, also through the class of the instance
+//!   (`type(self).name(`, `self.__class__.name(`);
 //! - `__init__`, `__new__` and `__post_init__`: also the bare `Class(`.
 //!
 //! `super().name(`, a call on any other receiver (`self._items.get(`), a bare
@@ -68,7 +69,7 @@ fn is_word(ch: char) -> bool {
 }
 
 /// `source` with every string and comment blanked, line breaks kept.
-fn code_only(source: &str) -> String {
+pub(super) fn code_only(source: &str) -> String {
     #[cfg(test)]
     CODE_ONLY_BUILDS.with(|builds| builds.set(builds.get() + 1));
     let mut hidden = PythonHiddenCode::new(source);
@@ -297,14 +298,17 @@ pub(super) fn runs_again_in_its_file(
             let Some(text) = line.checked_sub(1).and_then(|index| lines.get(index)) else {
                 return false;
             };
-            // Blanking a lambda body adds no name, so a line that spells
-            // neither name has no call form to find.
+            // Blanking a lambda body adds no name, and the two receiver
+            // rewrites end in `.`, which no call form's name can follow, so
+            // a line that spells neither name has no call form to find.
             if !text.contains(callee.name.as_str())
                 && constructs.is_none_or(|class| !text.contains(class))
             {
                 return false;
             }
-            let text = without_lambda_bodies(text);
+            let text = without_lambda_bodies(text)
+                .replace("type(self).", "self.")
+                .replace("self.__class__.", "self.");
             let text = text.as_str();
             call_forms(text, &callee.name)
                 .iter()

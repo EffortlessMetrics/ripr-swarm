@@ -207,7 +207,7 @@ pub(super) fn without_calls(line: &str, spellings: &[String]) -> String {
             let idx = from + found;
             let before = rest[..idx].chars().next_back();
             if before.is_some_and(|ch| is_python_identifier_char(ch) || ch == '.') {
-                from = idx + 1;
+                from = idx + needle.chars().next().map_or(1, char::len_utf8);
                 continue;
             }
             rest.replace_range(idx..idx + needle.len(), "0");
