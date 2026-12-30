@@ -9,6 +9,7 @@
 use super::{Difference, ListRun, Machine, Value, equal, returned, truth};
 use crate::analysis::language::python::boundary::CallRow;
 use crate::analysis::language::python::related_tests::assignment_count;
+use crate::analysis::language::python::sink_alignment::dedent_python;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::{PythonTest, admission::mentions_word};
 use rustpython_parser::ast::{self, CmpOp, Expr, Mod, Ranged, Stmt, text_size::TextRange};
@@ -95,7 +96,7 @@ impl ListRun {
         on_old: bool,
     ) -> bool {
         let (passes, fails) = match difference {
-            Difference::Raises => return true,
+            Difference::Raises => return raise_ends_the_test(test, callees),
             Difference::Results { old, new } if on_old => (old, new),
             Difference::Results { old, new } => (new, old),
         };
@@ -289,6 +290,73 @@ impl Subject<'_> {
             }
             _ => false,
         }
+    }
+}
+
+/// Whether an exception the owner raises gets out of the test, or is what a
+/// raises check waits for: no owner call of the test stands in a `try`, in a
+/// nested function, or in a `with` that may swallow the exception (#22120).
+fn raise_ends_the_test(test: &PythonTest, callees: &[String]) -> bool {
+    let source = dedent_python(&test.body_text);
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<test>"), &source) else {
+        return false;
+    };
+    let body = match module.body.as_slice() {
+        [Stmt::FunctionDef(function)] => &function.body,
+        [Stmt::AsyncFunctionDef(function)] => &function.body,
+        _ => &module.body,
+    };
+    let calls_owner = |stmt: &Stmt| {
+        source
+            .get(stmt.range().start().to_usize()..stmt.range().end().to_usize())
+            .is_none_or(|text| {
+                callees
+                    .iter()
+                    .filter_map(|callee| callee.rsplit('.').next())
+                    .any(|name| mentions_word(text, name))
+            })
+    };
+    lets_a_raise_out(body, &calls_owner)
+}
+
+fn lets_a_raise_out(body: &[Stmt], calls_owner: &impl Fn(&Stmt) -> bool) -> bool {
+    body.iter()
+        .filter(|stmt| calls_owner(stmt))
+        .all(|stmt| match stmt {
+            Stmt::If(inner) => {
+                lets_a_raise_out(&inner.body, calls_owner)
+                    && lets_a_raise_out(&inner.orelse, calls_owner)
+            }
+            Stmt::For(inner) => {
+                lets_a_raise_out(&inner.body, calls_owner)
+                    && lets_a_raise_out(&inner.orelse, calls_owner)
+            }
+            Stmt::With(inner) => {
+                inner.items.iter().all(is_raises_check)
+                    && lets_a_raise_out(&inner.body, calls_owner)
+            }
+            Stmt::Assert(_)
+            | Stmt::Assign(_)
+            | Stmt::AnnAssign(_)
+            | Stmt::AugAssign(_)
+            | Stmt::Expr(_)
+            | Stmt::Return(_) => true,
+            _ => false,
+        })
+}
+
+/// `pytest.raises(..)`, `raises(..)` or `self.assertRaises[Regex](..)`.
+fn is_raises_check(item: &ast::WithItem) -> bool {
+    let Expr::Call(call) = &item.context_expr else {
+        return false;
+    };
+    match call.func.as_ref() {
+        Expr::Name(name) => name.id.as_str() == "raises",
+        Expr::Attribute(method) => matches!(
+            method.attr.as_str(),
+            "raises" | "assertRaises" | "assertRaisesRegex"
+        ),
+        _ => false,
     }
 }
 

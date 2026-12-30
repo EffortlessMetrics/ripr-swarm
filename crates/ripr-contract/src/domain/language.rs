@@ -295,6 +295,19 @@ pub fn rust_markers_at(root: &Path) -> bool {
     root.join("Cargo.toml").exists() || shallow_has_extension(root, "rs")
 }
 
+/// A `Cargo.toml` one or two directories below `root` (`backend/Cargo.toml`,
+/// `crates/core/Cargo.toml`), not counting hidden, `target`, `node_modules` or
+/// `vendor` trees. Mixed-language repos whose root has no Rust marker still
+/// carry Rust sources `ripr check` analyzes when this holds (#7648, #21849).
+pub fn enablement_tip_nested_cargo(root: &Path) -> bool {
+    searchable_child_dirs(root).iter().any(|child| {
+        child.join("Cargo.toml").is_file()
+            || searchable_child_dirs(child)
+                .iter()
+                .any(|grandchild| grandchild.join("Cargo.toml").is_file())
+    })
+}
+
 /// Whether an enablement tip's `[languages] enabled` list must name `rust`:
 /// the root has Rust markers ([`rust_markers_at`]), or a Cargo manifest sits
 /// below it (`backend/Cargo.toml`, `apps/desktop/src-tauri/Cargo.toml`, #21979),

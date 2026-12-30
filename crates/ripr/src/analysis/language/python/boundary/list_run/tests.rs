@@ -142,6 +142,33 @@ fn a_test_that_passes_on_neither_version_is_no_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// #22120 review: a version that raises is noticed only where the exception
+/// gets out of the test, or a raises check waits for it.
+#[test]
+fn a_raise_the_test_swallows_is_no_credit() -> Result<(), String> {
+    let owner = "def pick(xs):\n    if len(xs) > 1 and xs[0] > 1:\n        raise ValueError(\"x\")\n    return len(xs)\n";
+    for (check, expected) in [
+        ("assert pick([2, 2]) == 2", true),
+        (
+            "with pytest.raises(ValueError):\n        pick([2, 2])",
+            true,
+        ),
+        (
+            "with contextlib.suppress(ValueError):\n        assert pick([2, 2]) == 2",
+            false,
+        ),
+        ("with quiet():\n        assert pick([2, 2]) == 2", false),
+        (
+            "try:\n        assert pick([2, 2]) == 2\n    except ValueError:\n        pass",
+            false,
+        ),
+    ] {
+        let class = classify(owner, "len(xs) > 2", "len(xs) > 1", check)?;
+        assert_eq!(class == ExposureClass::Exposed, expected, "{check}");
+    }
+    Ok(())
+}
+
 /// The run reads the owner as written: a default that is a name, or a second
 /// binding of the owner, gives no answer.
 #[test]
