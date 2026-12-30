@@ -1,4 +1,4 @@
-#![cfg(not(ripr_lib_test_skip = "app::review_config_scope::tests"))]
+#![cfg(not(ripr_lib_test_skip = "app"))]
 
 use super::{
     DiffScopedReviewExclusions, diff_scoped_review_exclusions, path_excluded_from_review_judgment,
