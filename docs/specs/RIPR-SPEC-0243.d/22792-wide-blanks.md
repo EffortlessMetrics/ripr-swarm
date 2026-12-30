@@ -12,6 +12,9 @@ A removed line keeps its blanks where the new file still holds some outside its
 code: the old file is not read for it, and the line alone does not tell JSX text
 from code.
 
+A finding quotes its line with the spaces it was read with, so a quoted line can
+differ from the file in such a blank, and in nothing else.
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/typescript/plain_blanks.rs` spells the text;
