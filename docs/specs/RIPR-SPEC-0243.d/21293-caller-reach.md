@@ -95,6 +95,15 @@ A function that a suite declares, `function setup() {}` or `const setup = () =>
 suite and of the suites inside it, and for their hooks, `beforeEach(() => { at =
 setup(); })` (#22909).
 
+A test, or code around the tests, that hands an object itself to a function
+which calls a method of that parameter uses the method: `applyTransform(rename,
+3)` with `t.apply(a)` in it (#22924). The function is one of the test file or
+one it imports by name from a module of the project. A function of the test file
+that hands it on, `const lower = (code) => applyTransform(lowerActions, code)`,
+is followed too. An object inside another
+one (`{ providers: [Service] }`) and a function that only passes its parameter
+on are not followed.
+
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind]`), one taken from a parameter
 (`[s].map((it) => it.save())`), an object used whole (`{ ...base }`), what a

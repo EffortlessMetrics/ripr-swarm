@@ -173,6 +173,9 @@ struct Uses {
     hook: bool,
     /// Reading what a suite's own function holds, not a function inside it.
     suite: bool,
+    /// The calls that hand a name on as it is: `(run, rename)` of
+    /// `run(rename, 3)`.
+    passes: BTreeSet<(String, String)>,
     /// The functions the suites declare, `setup` of the one at 40 as
     /// `setup#40`. The tests use them as they do those of the file.
     helpers: Vec<Declared>,
@@ -721,6 +724,109 @@ impl<'a> CallerReachIndex<'a> {
         })
     }
 
+    /// The functions of `importer` that hand `local` itself to one that calls
+    /// `member` of it: `const lower = (code) => applyTransform(lowerActions,
+    /// code)`.
+    fn handing_on(
+        &self,
+        importer: &Importer,
+        local: &str,
+        member: &str,
+        place: &Place,
+    ) -> Vec<User> {
+        let Importer {
+            file, path, module, ..
+        } = importer;
+        let calls = |to: &String| self.calls_on_parameter(file, module, to, member);
+        let hands_on = |it: &&Declared| {
+            it.function && member != CONSTRUCTOR && passed_to(&it.uses, local).iter().any(calls)
+        };
+        let declared = module.declarations.iter().filter(hands_on);
+        declared
+            .map(|it| {
+                User::Place(Place {
+                    module: path.clone(),
+                    exported: false,
+                    name: it.name.clone(),
+                    member: None,
+                    owner: false,
+                    function: true,
+                    thrown: place.thrown,
+                })
+            })
+            .collect()
+    }
+
+    /// The function that a test of `importer` hands `local` itself to, and
+    /// that calls `member` of what it is handed: `applyTransform(rename, 3)`
+    /// with `t.apply(a)` in it (#22924).
+    fn handed_to(
+        &self,
+        importer: &Importer,
+        local: &str,
+        member: &str,
+        place: &Place,
+    ) -> Option<String> {
+        if member == CONSTRUCTOR {
+            return None;
+        }
+        let Importer { file, module, .. } = importer;
+        let calls = |callee: &str| self.calls_on_parameter(file, module, callee, member);
+        let around = passed_to(&module.loose, local).into_iter();
+        let tests = module.loose.tests.iter().flat_map(|test| {
+            // The helper may be what asserts.
+            let notices = |callee: &String| {
+                let helper = test.helpers.get(callee);
+                test.asserts && (test.errors || !place.thrown)
+                    || helper.is_some_and(|errors| *errors || !place.thrown)
+            };
+            passed_to(&test.uses, local)
+                .into_iter()
+                .filter(notices)
+                .collect::<Vec<_>>()
+        });
+        let found = around.chain(tests).find(|callee| calls(callee))?;
+        Some(shown_name(&found).to_string())
+    }
+
+    /// Whether the function `callee`, of a test file or of a module it imports
+    /// from, calls `member` of a parameter.
+    fn calls_on_parameter(
+        &self,
+        file: &Path,
+        module: &ModuleNames,
+        callee: &str,
+        member: &str,
+    ) -> bool {
+        let calls = |module: &ModuleNames, name: &str| {
+            let mut named = module.declarations.iter().filter(|it| it.name == name);
+            named.any(|it| {
+                let mut takes = it.uses.takes.get(member).into_iter().flatten();
+                it.function && takes.any(|take| take.run && take.root == UNKNOWN && !take.result)
+            })
+        };
+        if module.declarations.iter().any(|it| it.name == callee) {
+            return calls(module, callee);
+        }
+        module.imports.iter().any(|import| {
+            let Some(name) = import
+                .imported
+                .as_deref()
+                .filter(|_| import.local == callee)
+            else {
+                return false;
+            };
+            let Edge::Module(helper) = self.graph.resolve(file, &import.source) else {
+                return false;
+            };
+            let helper = self.graph.files.get(&helper);
+            helper.and_then(|it| self.names_of(it)).is_some_and(|it| {
+                let mut locals = it.exports.iter().filter(|(exported, _)| exported == name);
+                locals.any(|(_, local)| calls(&it, local))
+            })
+        })
+    }
+
     /// Everything that uses `place` directly.
     fn users(&self, place: &Place) -> Option<Vec<User>> {
         if place.exported {
@@ -868,8 +974,18 @@ impl<'a> CallerReachIndex<'a> {
             }
             if module.tests_use(locals, member.as_deref(), place) {
                 users.push(User::Test(file.clone(), None));
-            } else if let Some(through) = used_by_a_test(module, path, found) {
+                return;
+            }
+            if let Some(member) = member.as_deref() {
+                found.extend(self.handing_on(importer, &import.local, member, place));
+            }
+            if let Some(through) = used_by_a_test(module, path, found) {
                 users.push(User::Test(file.clone(), Some(through)));
+            } else if let Some(helper) = member
+                .as_deref()
+                .and_then(|member| self.handed_to(importer, &import.local, member, place))
+            {
+                users.push(User::Test(file.clone(), Some(helper)));
             }
             return;
         }
@@ -927,14 +1043,24 @@ fn used_by_a_test(module: &ModuleNames, path: &str, found: Vec<User>) -> Option<
     None
 }
 
+/// The functions that `uses` hands `local` itself to.
+fn passed_to(uses: &Uses, local: &str) -> Vec<String> {
+    let to = uses.passes.iter().filter(|(_, handed)| handed == local);
+    to.map(|(callee, _)| callee.clone()).collect()
+}
+
+/// `setup` of `setup#40`: a suite's own function carries the place of its suite.
+fn shown_name(name: &str) -> &str {
+    match name.split_once('#') {
+        Some((own, at)) if !own.is_empty() && at.bytes().all(|byte| byte.is_ascii_digit()) => own,
+        _ => name,
+    }
+}
+
 /// `name`, or `name.member`, for the message.
 fn shown(place: &Place) -> String {
-    // A suite's own function carries the place of its suite.
-    if let Some((name, at)) = place.name.split_once('#')
-        && !name.is_empty()
-        && at.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return name.to_string();
+    if shown_name(&place.name) != place.name {
+        return shown_name(&place.name).to_string();
     }
     match &place.member {
         Some(member) if member == CONSTRUCTOR => format!("new {}", place.name),
@@ -1735,6 +1861,7 @@ impl Uses {
         self.tests.extend(other.tests);
         self.spied.extend(other.spied);
         self.started.extend(other.started);
+        self.passes.extend(other.passes);
         self.helpers.extend(other.helpers);
     }
 
@@ -1819,6 +1946,14 @@ impl Uses {
             .map(|(mut name, of)| {
                 own(&mut name);
                 (name, of)
+            })
+            .collect();
+        self.passes = std::mem::take(&mut self.passes)
+            .into_iter()
+            .map(|(mut callee, mut handed)| {
+                own(&mut callee);
+                own(&mut handed);
+                (callee, handed)
             })
             .collect();
         for takes in self.takes.values_mut() {
@@ -2503,8 +2638,13 @@ impl<'a> Visit<'a> for Uses {
             self.use_name(name.name.as_str(), false, true);
             return;
         }
-        if names.len() > 1 {
-            self.given = names_in(&call.arguments);
+        let given = names_in(&call.arguments);
+        if let [callee] = names.as_slice() {
+            let callee = callee.to_string();
+            self.passes
+                .extend(given.into_iter().map(|name| (callee.clone(), name)));
+        } else {
+            self.given = given;
         }
         if starts_functions(&names) {
             self.visit_expression(&call.callee);

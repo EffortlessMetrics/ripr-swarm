@@ -737,3 +737,72 @@ fn a_function_that_a_suite_declares_leads_to_the_owner() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// `applyTransform(rename, 3)` runs `rename.apply`; cut down from the transform
+/// tests of `@xstate/codemod`.
+#[test]
+fn an_object_that_a_test_hands_to_a_helper_leads_to_the_owner() -> Result<(), String> {
+    const SOURCE: &str = "function convert(n: number): number {\n  return n + 1;\n}\nexport const rename = {\n  name: \"rename\",\n  apply(n: number) {\n    return convert(n);\n  },\n};\nexport const other = { name: \"other\", apply: (n: number) => n };\n";
+    const HELPERS: &str = "export function applyTransform(t: any, n: number) {\n  return t.apply(n);\n}\nexport const nameOf = (t: any) => t.name;\n";
+    let run = |label: &str, test: &str| {
+        let test = format!(
+            "import {{ describe, expect, it }} from \"vitest\";\nimport {{ other, rename }} from \"../src/transform\";\n{test}\n"
+        );
+        let files = [
+            ("src/transform.ts", SOURCE),
+            ("test/helpers.ts", HELPERS),
+            ("test/transform.test.ts", &test),
+        ];
+        finding(label, "src/transform.ts", &files)
+    };
+    let imported = "import { applyTransform, nameOf } from \"./helpers\";";
+    let own = "const applyTransform = (t: any, n: number) => t.apply(n);";
+    let test = "it(\"adds\", () => { expect(applyTransform(rename, 1)).toBe(2); });";
+    for (label, code) in [
+        ("handed-imported", format!("{imported}\n{test}")),
+        ("handed-own", format!("{own}\n{test}")),
+        (
+            "handed-suite",
+            format!("describe(\"t\", () => {{\n  {own}\n  {test}\n}});"),
+        ),
+        (
+            "handed-wrapped",
+            format!(
+                "{imported}\nconst applyTransforms = (n: number) => applyTransform(rename, n);\nit(\"adds\", () => {{ expect(applyTransforms(1)).toBe(2); }});"
+            ),
+        ),
+    ] {
+        let finding = run(label, &code)?;
+        assert_eq!(finding.class, UNKNOWN, "{label}: {:?}", finding.missing);
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|line| { line.contains("`test/transform.test.ts` uses `applyTransform") }),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    for (label, test) in [
+        (
+            "handed-name-only",
+            "it(\"names\", () => { expect(nameOf(rename)).toBe(\"rename\"); });",
+        ),
+        (
+            "handed-other",
+            "it(\"same\", () => { expect(applyTransform(other, 1)).toBe(1); expect(rename.name).toBe(\"rename\"); });",
+        ),
+        (
+            "handed-unused",
+            "const run = (n: number) => applyTransform(rename, n);\nit(\"one\", () => { expect(1).toBe(1); });",
+        ),
+        (
+            "handed-inside",
+            "it(\"own\", () => { expect(applyTransform({ apply: () => 1, uses: [rename] }, 1)).toBe(1); });",
+        ),
+    ] {
+        let finding = run(label, &format!("{imported}\n{test}"))?;
+        assert_eq!(finding.class, GAP, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
