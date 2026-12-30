@@ -2592,6 +2592,35 @@ type, because a one-exit tail need not spell a constructor
 3. Every gate of the wrapped comparison applies unchanged, including a pinned
    value neither version returns and a computed expectation.
 
+#### A constructor tail below early-return guards (#20528)
+
+The same-value fold of #8659 peels one shared constructor off both versions
+(`Some(n * 2)` to `Some(n * 3)`) and compares the payloads at the pinned
+input. It reads the same tail below early-return guards:
+
+```rust
+pub fn bump(n: i32) -> Option<i32> {
+    if n > 100 { return None; }
+    Some(n * 2)          // changed to Some(n * 3)
+}
+```
+
+`assert_eq!(bump(0), Some(0))` and `assert_eq!(bump(0).unwrap(), 0)` pass on
+both versions, so neither earns `exposed`; `bump(2)` separates the versions
+and keeps it.
+
+1. Every statement above the tail must be `if <condition> { return <value>; }`
+   with no `else`, and the guards must be the same text in both versions. At
+   any call either a guard returns, and both versions return that one value,
+   or none does and both reach the tail. Equal payloads at a call therefore
+   mean equal owner values there, whatever the guards decide.
+2. The reading only withholds credit. Different payloads say nothing, because
+   a guard may return first; a pin on the guard's own value keeps the reading
+   it had.
+3. A `mut` in the parameter list, or a condition holding a block, macro,
+   closure, assignment, `let` or `.await`, refuses: the condition could
+   change what the tail reads. The owner then keeps its earlier reading.
+
 ### Claims payload pins (#9619)
 
 claims' `assert_ok!(call)` and `assert_some!(call)` evaluate `call` once, panic
@@ -5870,6 +5899,8 @@ assertions. This repair shares the existing callback without that larger migrati
   expected value, `unwrap_or`, `unwrap_err`, `assert_ne!`, other owner,
   discarded unwrap and wrapper- or opposite-exit-binding negatives).
 - One-exit owners (#20377): `crates/ripr/tests/single_exit_unwrap_pin.rs`
+- A constructor tail below early-return guards (#20528):
+  `crates/ripr/tests/guarded_tail_same_value_pin.rs`
   (`Option`, `Result` and `expect` positives; parity with the wrapped twin for
   an input the change cannot affect, a value neither version returns, a
   computed expectation and `is_some`; a workspace `Result`, a custom `unwrap`
