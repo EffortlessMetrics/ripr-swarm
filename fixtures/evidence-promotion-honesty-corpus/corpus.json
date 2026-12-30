@@ -29803,7 +29803,7 @@
       "tier": "pure",
       "source_fixture": "fixtures/typescript_one_line_guard_throw_unproven_method_entry",
       "vector": "a_one_line_guarded_throw_with_no_proven_entry_is_never_exposed",
-      "probe_family": "predicate",
+      "probe_family": "error_path",
       "assertions": [
         {
           "type": "must_not_report_clean"
