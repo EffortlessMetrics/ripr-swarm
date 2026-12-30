@@ -107,6 +107,7 @@ impl<'a> TestFile<'a> {
         let mut frame = None;
         for (depth, mut names) in scopes.into_iter().enumerate() {
             if depth == 0 {
+                names.splice(0..0, self.facts.own_builtins());
                 for owner in &self.owners {
                     names.push((owner, Binding::Value(version.owner.clone())));
                 }

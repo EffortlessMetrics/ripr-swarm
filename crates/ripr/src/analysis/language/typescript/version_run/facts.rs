@@ -1,7 +1,9 @@
 //! What a whole file does to the names the version reader follows.
 
 use super::*;
+use interpreter::Binding;
 use oxc_ast_visit::{Visit, walk};
+use values::builtin;
 
 /// Methods that change their receiver.
 const WRITING_METHODS: [&str; 14] = [
@@ -85,17 +87,25 @@ impl FileFacts {
     }
 
     /// Whether the built-in functions are the language's own as far as the file
-    /// shows: it writes to none, declares none again, keeps none under another
-    /// name, reaches no prototype, and imports no local module for its effect
-    /// alone (`import "./setup"`).
+    /// shows: it writes to none, keeps none under another name, reaches no
+    /// prototype, and imports no local module for its effect alone
+    /// (`import "./setup"`). See also [`FileFacts::own_builtins`].
     pub(super) fn keeps_builtins(&self, source: &str) -> bool {
         !self.hands_on_a_builtin
-            && !BUILTINS
-                .iter()
-                .any(|name| self.written.contains(*name) || self.declared.contains_key(*name))
+            && !BUILTINS.iter().any(|name| self.written.contains(*name))
             && !["prototype", "getPrototypeOf", "__proto__"]
                 .iter()
                 .any(|name| source.contains(name))
+    }
+
+    /// The names of built-ins that the file declares again somewhere. Where a
+    /// run finds no nearer meaning for one, it reads neither.
+    pub(super) fn own_builtins<'a>(&self) -> impl Iterator<Item = (&'a str, Binding<'a>)> {
+        ["undefined", "NaN", "Infinity"]
+            .into_iter()
+            .chain(self.declared.keys().filter_map(|name| builtin(name)))
+            .filter(|name| self.declared.contains_key(*name))
+            .map(|name| (name, Binding::Unread))
     }
 
     /// The names the file refers to.
