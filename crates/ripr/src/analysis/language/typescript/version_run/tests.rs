@@ -691,6 +691,7 @@ pub(super) fn versions(
                 .and_then(|at| u32::try_from(at + "expect(".len()).ok()),
             by_content: true,
             throws: text.starts_with("() =>"),
+            equality: None,
             expected: None,
             computed: None,
         });
@@ -1509,6 +1510,7 @@ fn a_promise_is_compared_by_what_it_holds() {
         expected: Some("true".to_string()),
         computed: None,
         throws: false,
+        equality: None,
     };
     budget::start();
     let promise = |flag| [Value::Promise(Rc::new(Value::Bool(flag)))];

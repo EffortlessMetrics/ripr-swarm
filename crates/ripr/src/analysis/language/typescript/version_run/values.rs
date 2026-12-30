@@ -692,6 +692,39 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Whether `toEqual` passes for the value when a test expects the plain
+    /// data `expected`: neither the class of an object nor a member that holds
+    /// `undefined` counts.
+    pub(super) fn passes_to_equal(&self, expected: &Self) -> bool {
+        let held = |members: &[(String, Value<'a>)]| -> Vec<(String, Value<'a>)> {
+            let members = members.iter();
+            let held = members.filter(|(_, member)| !matches!(member, Value::Undefined));
+            held.cloned().collect()
+        };
+        let members = |value: &Self| match value {
+            Value::Obj(members) => Some(held(members)),
+            Value::Instance(object) => Some(held(&object.members.borrow())),
+            _ => None,
+        };
+        match (self, expected) {
+            (Value::Hole, Value::Undefined) => true,
+            (Value::Arr(a), Value::Arr(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.passes_to_equal(b))
+            }
+            _ => match (members(self), members(expected)) {
+                (Some(a), Some(b)) => {
+                    budget::spend_names(a.len().saturating_mul(b.len())).is_some()
+                        && a.len() == b.len()
+                        && a.iter().all(|(name, a)| {
+                            b.iter()
+                                .any(|(other, b)| name == other && a.passes_to_equal(b))
+                        })
+                }
+                _ => self.same_content(expected),
+            },
+        }
+    }
+
     /// Whether the value holds only what a test can write as a literal, so
     /// `same_content` and `always_differs` are both exact for it.
     pub(super) fn is_plain_data(&self) -> bool {

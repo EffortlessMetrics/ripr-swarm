@@ -134,6 +134,30 @@ pub(super) struct Observed {
     pub(super) computed: Option<String>,
     /// The matcher runs the observed callback and looks at what it throws.
     pub(super) throws: bool,
+    /// The equality and its expected side, whether or not that is code.
+    pub(super) equality: Option<(Equality, String)>,
+}
+
+/// How a matcher compares two whole values.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Equality {
+    /// `Object.is`.
+    Same,
+    /// `toEqual`: by content, without classes and `undefined` members.
+    Content,
+    /// `toStrictEqual`, `deepStrictEqual`: by content.
+    StrictContent,
+}
+
+impl Equality {
+    fn passes<'v>(self, seen: &Value<'v>, expected: &Value<'v>) -> bool {
+        expected.is_plain_data()
+            && match self {
+                Self::Same => seen.same(expected) && !expected.has_identity(),
+                Self::Content => seen.passes_to_equal(expected),
+                Self::StrictContent => seen.same_content(expected),
+            }
+    }
 }
 
 impl Observed {
@@ -162,8 +186,34 @@ impl Observed {
             text: format!("Object.is(({}), ({expected}))", self.text),
             expected: None,
             computed: None,
+            equality: None,
             ..*self
         })
+    }
+
+    /// Whether the test passes on `version` as far as this equality goes:
+    /// it holds for each row it runs under.
+    fn passes<'v>(
+        &self,
+        test: &test_scope::TestFile<'v>,
+        version: &mut Version<'v>,
+        allocator: &'v Allocator,
+    ) -> Option<bool> {
+        let (equality, expected) = self.equality.as_ref()?;
+        let both = Self {
+            text: format!("[({}), ({expected})]", self.text),
+            expected: None,
+            computed: None,
+            equality: None,
+            ..*self
+        };
+        let pairs = test.values(&both, version, allocator)?;
+        let passes = |pair: &Value<'v>| {
+            matches!(pair, Value::Arr(pair)
+                if matches!(&pair[..], [seen, expected]
+                    if equality.passes(seen.settled(), expected)))
+        };
+        Some(pairs.iter().all(passes))
     }
 
     /// The observed and the expected value together.
@@ -174,6 +224,7 @@ impl Observed {
             by_content: true,
             expected: None,
             computed: None,
+            equality: None,
             ..*self
         })
     }
@@ -286,14 +337,22 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
                     let after = test.values(&both, &mut new, allocator)?;
                     alike = both.agree(&before, &after);
                 }
-                if !alike {
+                // Other values, but the test expects neither to be another:
+                // an `if` passes over the assertion, or `toEqual` does not
+                // look at what differs.
+                if !alike && !both_pass(observed, &test, &mut old, &mut new, allocator) {
                     return None;
                 }
             }
             let parts = std::mem::take(&mut new.run.order.ran).into_iter();
-            let parts: Vec<Range<u32>> = parts.map(|(start, end)| start..end).collect();
+            let mut parts: Vec<Range<u32>> = parts.map(|(start, end)| start..end).collect();
             if new.run.order.stateful && test.may_miss_a_check(&parts, member) {
                 return None;
+            }
+            let read =
+                &std::mem::take(&mut old.run.conditions) & &std::mem::take(&mut new.run.conditions);
+            if !test.counts_assertions() {
+                parts.extend(read.into_iter().map(|(start, end)| start..end));
             }
             ran.push(parts);
             let read_from = |run: &Run<'_>, from: usize| -> BTreeSet<(u32, u32)> {
@@ -462,6 +521,19 @@ fn outcomes<'a>(
         && !version.run.shared_holds_more
         && version.keeps_shared();
     is_sure.then_some(rows)
+}
+
+/// Whether the test passes on both versions as far as `observed` goes.
+fn both_pass<'a>(
+    observed: &Observed,
+    test: &test_scope::TestFile<'a>,
+    old: &mut Version<'a>,
+    new: &mut Version<'a>,
+    allocator: &'a Allocator,
+) -> bool {
+    !test.counts_assertions()
+        && observed.passes(test, old, allocator) == Some(true)
+        && observed.passes(test, new, allocator) == Some(true)
 }
 
 /// Whether the owner returns different values on the two versions when it is

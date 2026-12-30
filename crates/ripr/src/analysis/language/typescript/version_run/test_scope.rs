@@ -9,6 +9,7 @@ pub(super) struct TestFile<'a> {
     /// Names bound to the owner, and names bound to its whole module.
     owners: Vec<&'a str>,
     modules: Vec<&'a str>,
+    counts_assertions: bool,
 }
 
 /// The scopes around the assertion, outermost first.
@@ -22,9 +23,20 @@ enum Scope<'a> {
     Test(&'a FunctionBody<'a>, u32),
     Rows(Rows<'a>),
     /// The code below runs when the value is truthy, or when it is not.
-    When(&'a Expression<'a>, bool),
+    When(&'a Expression<'a>, bool, Otherwise),
     /// ripr does not know that the code below runs to its end.
     Unsure,
+}
+
+/// What a test does when a condition keeps it from an assertion.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Otherwise {
+    /// It passes over the assertion and checks nothing instead.
+    PassesOver,
+    /// It fails there.
+    Throws,
+    /// It runs code that this reader does not look at.
+    Unread,
 }
 
 struct Rows<'a> {
@@ -102,6 +114,9 @@ impl<'a> TestFile<'a> {
             facts,
             owners,
             modules,
+            counts_assertions: ["assertions(", "hasAssertions", ".plan("]
+                .iter()
+                .any(|word| file.source.contains(word)),
         })
     }
 
@@ -192,6 +207,12 @@ impl<'a> TestFile<'a> {
         modules::link_test(version, &self.path, self.program, load, allocator)
     }
 
+    /// Whether a test may fail because an assertion did not run:
+    /// `expect.assertions(1)`, `t.plan(2)`.
+    pub(super) fn counts_assertions(&self) -> bool {
+        self.counts_assertions
+    }
+
     /// Whether the file leaves every module as it is.
     pub(super) fn mocks_nothing(&self) -> bool {
         self.facts.mocked.is_empty()
@@ -236,8 +257,8 @@ impl<'a> TestFile<'a> {
             if holds(statement.span(), at) {
                 return self.enter_statement(statement, at, scopes);
             }
-            if let Some(test) = leaves_when(statement) {
-                scopes.push(Scope::When(test, false));
+            if let Some((test, otherwise)) = leaves_when(statement) {
+                scopes.push(Scope::When(test, false, otherwise));
             } else if !always_goes_on(statement) {
                 scopes.push(Scope::Unsure);
             }
@@ -265,7 +286,12 @@ impl<'a> TestFile<'a> {
                 } else {
                     (branch.alternate.as_ref()?, false)
                 };
-                scopes.push(Scope::When(&branch.test, wanted));
+                let otherwise = if branch.alternate.is_none() && only_asserts(taken) {
+                    Otherwise::PassesOver
+                } else {
+                    Otherwise::Unread
+                };
+                scopes.push(Scope::When(&branch.test, wanted, otherwise));
                 self.enter_statement(taken, at, scopes)
             }
             Statement::ForOfStatement(each) if !each.r#await && holds(each.body.span(), at) => {
@@ -443,10 +469,17 @@ fn run_scopes<'a>(
             })?);
             return (values.len() <= MAX_ROWS).then_some(());
         }
-        Scope::When(test, wanted) => {
+        Scope::When(test, wanted, otherwise) => {
             // A condition that cannot be read leaves the assertion running.
-            return match version.run.value(test, frame?) {
-                Some(value) if value.truthy() != *wanted => Some(()),
+            let read = version.run.value(test, frame?);
+            if read.is_some() && *otherwise == Otherwise::PassesOver {
+                let place = test.span();
+                version.run.conditions.insert((place.start, place.end));
+            }
+            return match read {
+                Some(value) if value.truthy() != *wanted => {
+                    (*otherwise != Otherwise::Throws).then_some(())
+                }
                 read => {
                     version.run.unsure |= read.is_none();
                     run_scopes(inner, frame, observed, version, values)
@@ -601,21 +634,49 @@ fn always_goes_on(statement: &Statement<'_>) -> bool {
         || statement.is_module_declaration()
 }
 
-/// The condition under which `if (..) return;` ends the code after it.
-fn leaves_when<'a>(statement: &'a Statement<'a>) -> Option<&'a Expression<'a>> {
+/// The condition under which `if (..) return;` ends the code after it, and
+/// what that means for the test.
+fn leaves_when<'a>(statement: &'a Statement<'a>) -> Option<(&'a Expression<'a>, Otherwise)> {
     let Statement::IfStatement(branch) = statement else {
         return None;
     };
-    let last = match &branch.consequent {
-        Statement::BlockStatement(block) => block.body.last()?,
-        only => only,
+    let (last, alone) = match &branch.consequent {
+        Statement::BlockStatement(block) => (block.body.last()?, block.body.len() == 1),
+        only => (only, true),
     };
-    (branch.alternate.is_none()
-        && matches!(
-            last,
-            Statement::ReturnStatement(_) | Statement::ThrowStatement(_)
-        ))
-    .then_some(&branch.test)
+    let otherwise = match last {
+        Statement::ThrowStatement(_) => Otherwise::Throws,
+        Statement::ReturnStatement(left) if alone && left.argument.is_none() => {
+            Otherwise::PassesOver
+        }
+        Statement::ReturnStatement(_) => Otherwise::Unread,
+        _ => return None,
+    };
+    branch
+        .alternate
+        .is_none()
+        .then_some((&branch.test, otherwise))
+}
+
+/// Whether `taken` holds `expect(..)` statements and nothing else.
+fn only_asserts(taken: &Statement<'_>) -> bool {
+    fn is_expect(expression: &Expression<'_>) -> bool {
+        match unwrapped(expression) {
+            Expression::AwaitExpression(inner) => is_expect(&inner.argument),
+            Expression::CallExpression(call) => match &call.callee {
+                Expression::Identifier(name) => name.name == "expect",
+                callee => is_expect(callee),
+            },
+            other => other
+                .as_member_expression()
+                .is_some_and(|member| is_expect(member.object())),
+        }
+    }
+    match taken {
+        Statement::BlockStatement(block) => block.body.iter().all(only_asserts),
+        Statement::ExpressionStatement(only) => is_expect(&only.expression),
+        _ => false,
+    }
 }
 
 /// The one pattern a loop head declares.

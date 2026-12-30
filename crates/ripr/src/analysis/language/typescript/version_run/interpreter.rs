@@ -102,6 +102,9 @@ pub(super) struct Run<'a> {
     pub(super) shared_holds_more: bool,
     /// The initializers that were read to the end, each with its file.
     pub(super) initializers: BTreeSet<(usize, u32, u32)>,
+    /// The conditions of the test file that were read and only decide whether
+    /// an assertion runs.
+    pub(super) conditions: BTreeSet<(u32, u32)>,
     /// The part of `shared` that holds an object of a class: a call on it
     /// that stands alone (`order.close();`) may change what it holds.
     pub(super) instances: BTreeSet<(usize, &'a str)>,
@@ -136,6 +139,7 @@ impl<'a> Run<'a> {
             shared: BTreeSet::new(),
             shared_holds_more: false,
             initializers: BTreeSet::new(),
+            conditions: BTreeSet::new(),
             instances: BTreeSet::new(),
             settled_call: None,
             settles: false,
