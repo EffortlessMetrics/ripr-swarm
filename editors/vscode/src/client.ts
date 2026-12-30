@@ -25,7 +25,7 @@ import {
   serverLaunchCommand,
   windowsBatchShimCommandLine
 } from './serverResolver';
-import { windowsShellArguments } from './lspCompatibility';
+import { PROBE_STDERR_LIMIT, windowsShellArguments } from './lspCompatibility';
 import { setupFilePath, hasUnsafeShellMetacharacter, redirectTargetMatches, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
 import { riprDocumentSelectorsForWorkspace, integerSetting, extensionVersion, traceFromConfig, currentWorkspaceRootState, workspaceRootStateNoWorkspace, workspaceRootStateLabel, workspaceRootStateDetail, workspaceRootPickItems, ANALYZABLE_PROJECT_MARKERS, NESTED_PROJECT_MARKER_MAX_DEPTH } from './workspaceHelpers';
 import type { WorkspaceRootPickItem } from './workspaceHelpers';
@@ -33,9 +33,10 @@ import { statusText, statusSummary, canProjectFirstUsefulAction, workspaceStatus
 import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus } from './statusRender';
 import { RiprStatusBarController } from './statusBar';
 import {
-  REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
   noSnapshotWorkspaceStatusLine,
+  routeQualityLine,
+  workspaceRunStatusLine,
   repairCockpitLeadsStatus,
   topLimitationHeadline,
   topLimitationNextStep,
@@ -916,9 +917,11 @@ export class RiprClientController {
     });
     const server = await this.runtime.resolveServer(this.context, config, this.output);
     if (!('command' in server)) {
+      // "Server missing" is only true when none was found (#8587 covered
+      // the same mislabel after launch).
       this.updateStatus({
-        kind: 'serverUnavailable',
-        summary: 'ripr server is not available.',
+        kind: server.startProblem ? 'serverFailed' : 'serverUnavailable',
+        summary: server.startProblem ? server.message : 'ripr server is not available.',
         detail: server.detail,
         nextStep: `${resolutionFailureGuidance(server, config.autoDownload)} Then run ripr: Restart Server.`
       });
@@ -2797,7 +2800,7 @@ export class RiprClientController {
               || this.status.kind === 'starting';
             liveLines.push(noSnapshotWorkspaceStatusLine(inProgress, REFRESH_DIAGNOSTICS_COMMAND_TITLE));
           } else if (runStatus) {
-            liveLines.push(`ripr workspace status: ${runStatus}`);
+            liveLines.push(workspaceRunStatusLine(runStatus));
           }
           // Summarise top actionable packet if present.
           const packet = s['top_actionable_packet'];
@@ -3260,15 +3263,11 @@ export class RiprClientController {
       this.showCockpitUnavailable(response, 'No route quality available — server not responding.');
       return;
     }
-    const routeQualitySummary = formatRouteQualitySummary(response.value['route_quality_summary']) ?? 'not_available';
+    const line = routeQualityLine(formatRouteQualitySummary(response.value['route_quality_summary']));
 
-    this.output.appendLine(`ripr route quality: ${routeQualitySummary}`);
+    this.output.appendLine(line);
     this.output.show();
-
-    const summary = routeQualitySummary !== 'not_available'
-      ? `ripr route quality: ${routeQualitySummary}`
-      : 'ripr route quality: not_available — no route quality report found.';
-    this.runtime.showInformationMessage(summary);
+    this.runtime.showInformationMessage(line);
   }
 
   private async diagnoseSetupAsync(): Promise<void> {
@@ -3326,6 +3325,12 @@ export class RiprClientController {
     const detail = failure.detail;
     this.output.appendLine(summary);
     this.output.appendLine(detail);
+    const stderr = failure.serverStderr
+      ? `ripr server stderr (first ${PROBE_STDERR_LIMIT} characters):\n${failure.serverStderr}`
+      : undefined;
+    if (stderr) {
+      this.output.appendLine(stderr);
+    }
     // Name the actual failure (HTTP/checksum/manifest) in the popup body —
     // the hard-coded generic message alone sent users down Retry loops and
     // install paths that could not fix it (#2078). When resolution fell all
@@ -3345,7 +3350,9 @@ export class RiprClientController {
       await vscode.commands.executeCommand('workbench.action.openSettings', 'ripr.server');
     } else if (selection === COPY_DIAGNOSTIC_ACTION) {
       try {
-        await this.runtime.writeClipboard(`ripr server is not available\n${summary}\n${detail}`);
+        await this.runtime.writeClipboard(
+          ['ripr server is not available', summary, detail, stderr].filter(Boolean).join('\n')
+        );
         this.runtime.showInformationMessage('Copied the ripr server diagnostic to the clipboard.');
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -3374,6 +3381,7 @@ export class RiprClientController {
       activeDocumentRelativePath: activeDocumentRelativePath(this.reportedRootState().root),
       serverNotStarted: this.status.kind === 'noProject' && !this.server,
       server: this.server,
+      serverUnusable: this.status.kind === 'serverFailed' && !this.server,
       documentLanguages: RIPR_DOCUMENT_SELECTORS.map((selector) => selector.language),
       setupStatus: this.setupStatus,
       reportedEnabledLanguages: this.reportedEnabledLanguages
@@ -3476,6 +3484,8 @@ export interface RiprStatusContext {
   /** True while idle with no project: no server was looked up. */
   serverNotStarted?: boolean;
   server?: ResolvedServer;
+  /** True when a server was found but could not start or serve. */
+  serverUnusable?: boolean;
   documentLanguages: string[];
   setupStatus: RiprSetupStatus;
   /** Enabled languages the server last reported for this session, used when
@@ -3530,8 +3540,8 @@ function statusTooltip(
   const lines = [status.summary];
   // #17414: the cockpit leads only when it carries something the user must
   // see (a saved queue, a fail-closed reason, or a setup blocker). On a normal
-  // first run with no saved gap report it moves to a labelled details section
-  // at the end, and one plain line takes its place here.
+  // first run with no saved gap report one plain line takes its place: every
+  // cockpit field would only repeat that there is no report (#21100).
   // With no project there is no evidence to report: the reason, the next
   // step and the setup context are the whole story.
   if (status.kind === 'noProject') {
@@ -3578,9 +3588,6 @@ function statusTooltip(
     const firstPrLines = firstPrPacketStatusLines(status, context);
     if (firstPrLines.length > 0) {
       lines.push('', ...firstPrLines);
-    }
-    if (!cockpitLeads) {
-      lines.push('', REPAIR_COCKPIT_DETAILS_HEADER, ...cockpitLines.slice(1));
     }
   }
   return lines.join('\n');
@@ -3673,6 +3680,7 @@ function statusContextLines(status: RiprStatusState, context: RiprStatusContext)
 type RiprSetupState =
   | 'extension_version_ok'
   | 'ripr_missing'
+  | 'ripr_unusable'
   | 'ripr_not_started'
   | 'ripr_version_ok'
   | 'ripr_version_too_old'
@@ -3713,6 +3721,9 @@ function setupRepairBlocker(context: RiprStatusContext): string | undefined {
   }
   if (serverState.state === 'ripr_missing') {
     return 'ripr setup is not ready for repair actions: ripr_missing. Run ripr: Diagnose Setup for install and server path guidance.';
+  }
+  if (serverState.state === 'ripr_unusable') {
+    return 'ripr setup is not ready for repair actions: ripr_unusable. Run ripr: Show Output to see why the server could not start, then ripr: Restart Server.';
   }
   if (serverState.state === 'ripr_version_too_old') {
     return 'ripr setup is not ready for repair actions: ripr_version_too_old. Update the ripr server or pin a compatible ripr.server.version.';
@@ -3761,7 +3772,7 @@ function riprServerVersionState(context: RiprStatusContext): { state: RiprSetupS
     return { state: 'ripr_not_started', detail: 'no project found, so no server has been looked up' };
   }
   if (!context.server) {
-    return { state: 'ripr_missing' };
+    return { state: context.serverUnusable ? 'ripr_unusable' : 'ripr_missing' };
   }
   if (!version || version.trim() === '') {
     return { state: 'ripr_version_unknown', detail: 'server did not report --version output' };
@@ -3923,27 +3934,24 @@ function repairFirstStatusLines(
   context: RiprStatusContext
 ): string[] {
   const queue = context.setupStatus.actionableQueue;
-  const lines = ['Editor repair cockpit:'];
-  lines.push(`Workspace actionable state: ${workspaceActionableState(queue)}`);
-  lines.push(`Current-file actionable state: ${currentFileActionableState(queue, context.activeDocumentRelativePath)}`);
+  const lines = ['Repair:'];
+  lines.push(`Saved gap report: ${workspaceActionableState(queue)}`);
+  lines.push(`This file: ${currentFileActionableState(queue, context.activeDocumentRelativePath)}`);
   if (queue.state === 'topActionableGap') {
-    lines.push(`Top repair item: ${queue.topRepair ?? 'not_available'}`);
+    lines.push(`Repair first: ${queue.topRepair ?? 'not reported'}`);
     const identity = queue.canonicalGapId ?? queue.seamId ?? queue.findingId;
     if (identity) {
       lines.push(`Top repair gap: ${identity}`);
     }
-    lines.push(`Related test or target: ${queue.relatedTest ?? queue.sourceFile ?? 'not_available'}`);
-    lines.push(`Verify command: ${queue.verifyCommand ?? 'not_available'}`);
+    lines.push(`Related test or target: ${queue.relatedTest ?? queue.sourceFile ?? 'not reported'}`);
+    lines.push(`Verify command: ${queue.verifyCommand ?? 'not reported'}`);
     lines.push(`Receipt state: ${receiptStateForRepairFirst(context.setupStatus.receipt, firstAction, queue)}`);
     lines.push('Next safe command: run ripr: Start or Continue Repair.');
   } else {
-    lines.push('Top repair item: not_available');
-    lines.push('Related test or target: not_available');
-    lines.push('Verify command: not_available');
     lines.push(`Receipt state: ${receiptStateForRepairFirst(context.setupStatus.receipt, firstAction, queue)}`);
     lines.push(`Next safe command: ${repairFirstFailClosedCommand(status, queue, context)}`);
   }
-  lines.push('Boundary: advisory static projection only; no source edits, generated tests, provider calls, mutation execution, gate decision, or merge approval.');
+  lines.push('This is advice from reading the code. ripr edits no files and runs no tests here, and this approves nothing.');
   return lines;
 }
 
@@ -4257,8 +4265,6 @@ interface AnalysisStatusLimitation {
 }
 
 interface RiprAnalysisStatusPayload {
-  /** The run's typed outcome: its `kind` and its limitations are read here. */
-  analysis_outcome?: { kind?: string; limitations?: AnalysisStatusLimitation[] } | null;
   schema_version: string;
   kind: string;
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'superseded' | 'stopped';
@@ -4293,6 +4299,8 @@ interface RiprAnalysisStatusPayload {
   unavailable_languages?: AnalysisStatusUnavailableLanguage[];
   /** #13636: gaps the committed snapshot now finds exposed; the server's rows. */
   resolved_findings?: AnalysisStatusResolvedFindings | null;
+  /** The run's typed outcome; only its `kind` and limitations are read here. */
+  analysis_outcome?: { kind?: string; limitations?: AnalysisStatusLimitation[] } | null;
   /** Profile-withheld findings from the committed snapshot (#5276): present
    * with a zero count when nothing is withheld, null without a snapshot. */
   withheld_findings?: {
@@ -4637,10 +4645,15 @@ function presentRunStatus(
   }
   // A clean checkout, or a diff with no changed behavior: "changes checked"
   // would claim work the run did not do. An unavailable language explains the
-  // empty scope better, and names what to do about it.
+  // empty scope better, and names what to do about it. A run that completed the
+  // spot inventory checked the whole workspace, and may list gaps beside an
+  // empty diff.
   if (
     (runStatus === 'seams_deferred' || runStatus === 'full')
     && EMPTY_SCOPE_OUTCOME_KINDS.has(input.outcomeKind ?? '')
+    && !(runStatus === 'full' && Array.isArray(input.components) && input.components.some(
+      (component) => component?.component === 'seam_inventory' && component.state === 'complete'
+    ))
     && validUnavailableLanguages(input.unavailableLanguages).length === 0
   ) {
     return {

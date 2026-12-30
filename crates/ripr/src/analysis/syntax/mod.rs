@@ -45,6 +45,7 @@ pub(crate) use mut_parameter::mut_parameter_unwritten_at;
 pub(crate) use owner_pin::COMPARISON_NESTED_MACROS;
 pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
 pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
+pub(crate) use owner_pin::attribute_ignores_test;
 pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
 pub(crate) use owner_pin::dereferenced_identifier;
@@ -124,6 +125,7 @@ pub(crate) use nesting::{
     string_literal_continuation_lines,
 };
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
+pub(crate) use ra::awaited_wherever_named;
 pub(crate) use ra::cfg_gated_statement_lines;
 pub(crate) use ra::drop_in_assertion_leaf;
 pub(crate) use ra::fn_name_binding_count_before;
@@ -143,6 +145,7 @@ pub(crate) use ra::{
     passes_call_making_closure, passes_call_making_closure_many,
     unconditionally_invoked_param_positions, unresolved_module_path_literals,
 };
+use ra::{every_mention_awaited, helper_defers_code};
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};
 pub(crate) use source_snapshot::{
     ItemNesting, PatternBinders, RootShadow, SourceSnapshot, SourceSyntaxMemos, has_cfg_attr,

@@ -417,6 +417,22 @@ fn single_comparison_accepts_one_operator_and_refuses_compounds() {
 }
 
 #[test]
+fn logical_chain_op_reads_the_outermost_connective_of_a_chain() {
+    for (condition, op) in [
+        ("a || b || c", Some("||")),
+        ("if a && b && c", Some("&&")),
+        ("(a || b && c)", Some("||")),
+        ("a && (b || c)", None),
+        ("a || b", None),
+        ("a >= b", None),
+        ("let Some(x) = y && a && b", None),
+        ("a && b && let Some(x) = y", None),
+    ] {
+        assert_eq!(logical_chain_op(condition), op, "{condition}");
+    }
+}
+
+#[test]
 fn single_logical_accepts_one_connective_and_refuses_chains() {
     assert_eq!(
         single_logical("in_stock && paid").map(|fact| (fact.lhs, fact.op, fact.rhs)),

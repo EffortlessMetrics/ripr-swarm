@@ -143,6 +143,10 @@ def phase_guard(workflow, phase, job=None):
     return ": # No guard is installed at this production boundary."
 
 
+# Seconds only a hung child reaches. It is not a speed limit (#11602).
+HANG_GUARD = 60
+
+
 class Fixture:
     def __init__(self, number=16694):
         self.root = Path(tempfile.mkdtemp(prefix="case-", dir=SUITE))
@@ -213,7 +217,7 @@ class Fixture:
     def git(self, *args):
         return subprocess.run(
             ["git", *args], cwd=self.repo, env=self.env,
-            capture_output=True, text=True, check=True, timeout=10,
+            capture_output=True, text=True, check=True, timeout=HANG_GUARD,
         ).stdout
 
     def commit(self, message):
@@ -251,7 +255,7 @@ class Fixture:
         (self.root / "executed.sh").write_text(script)
         result = subprocess.run(
             ["bash", "--noprofile", "--norc", "-c", script], cwd=self.repo,
-            env=env, capture_output=True, text=True, timeout=12,
+            env=env, capture_output=True, text=True, timeout=HANG_GUARD,
         )
         (self.root / "stdout").write_text(result.stdout)
         (self.root / "stderr").write_text(result.stderr)
@@ -262,7 +266,7 @@ class Fixture:
         env = self.env | (updates or {})
         result = subprocess.run(
             ["bash", "--noprofile", "--norc", "-c", source], cwd=self.repo,
-            env=env, capture_output=True, text=True, timeout=12,
+            env=env, capture_output=True, text=True, timeout=HANG_GUARD,
         )
         (self.root / "stdout").write_text(result.stdout)
         (self.root / "stderr").write_text(result.stderr)
@@ -319,6 +323,61 @@ class QueueGroupCurrent(unittest.TestCase):
         f, ahead, _middle = self.descendant()
         f.respond([f.row()])
         self.assert_withheld(f, f.run(), "stale_descendant:" + ahead)
+
+    def large_namespace(self, fixture, count=222):
+        # GitHub includes an opaque node_id and both URLs with every queue ref.
+        return [
+            fixture.row(ref=f"refs/heads/gh-readonly-queue/main/pr-{20000 + i}-{i:040x}",
+                        sha=f"{i + 1:040x}") | {"node_id": "R" * 120}
+            for i in range(count)
+        ]
+
+    def test_large_complete_namespace_still_checks_exact_ref_and_predecessors(self):
+        f, ahead, middle = self.descendant()
+        rows = self.large_namespace(f)
+        rows.extend([
+            f.row(ref=self.predecessor_ref("b" * 40), sha=ahead),
+            f.row(ref=self.predecessor_ref("c" * 40), sha=middle),
+        ])
+        f.respond(rows)
+        self.assertGreater(f.frame.stat().st_size, 65536)
+        self.assert_withheld(f, f.run(), "exact_ref_absent")
+        f.respond(rows + [f.row(sha="4" * 40)])
+        self.assert_withheld(f, f.run(), "exact_ref_changed")
+        f.respond(rows + [f.row()])
+        self.assert_continues(f, f.run(), "current")
+        f.respond(rows[:-2] + [f.row()])
+        self.assert_withheld(f, f.run(), "stale_descendant:" + ahead)
+
+    def test_large_incomplete_or_ambiguous_namespace_cannot_withhold_proof(self):
+        f = Fixture()
+        rows = self.large_namespace(f)
+        f.respond(rows, headers='Link: <https://api.github.com/next>; rel="next"\r\n')
+        self.assert_continues(f, f.run())
+        f.respond(rows + [rows[-1]])
+        self.assert_continues(f, f.run())
+        f.respond(rows + [f.row() | {"url": "wrong"}])
+        self.assert_continues(f, f.run())
+        body = json.dumps(rows).encode()
+        f.respond(body[:-1])
+        self.assert_continues(f, f.run())
+        f.respond(body[:-2] + b', "node_id": "duplicate"}]')
+        self.assert_continues(f, f.run())
+
+    def test_queue_byte_allowance_requires_rows_and_remains_bounded(self):
+        f = Fixture()
+        for count, limit in ((1, 65536 + 768), (257, 262144)):
+            with self.subTest(count=count):
+                f.respond(self.large_namespace(f, count))
+                frame = f.frame.read_bytes()
+                self.assertLess(len(frame), limit)
+                f.frame.write_bytes(frame.ljust(limit))
+                self.assert_withheld(f, f.run(), "exact_ref_absent")
+                f.frame.write_bytes(frame.ljust(limit + 1))
+                self.assert_continues(f, f.run())
+        f.respond([f.row()])
+        f.main.write_bytes(f.main.read_bytes().ljust(65537))
+        self.assert_continues(f, f.run())
 
     def test_stale_queue_ref_on_a_74_group_chain(self):
         f = Fixture()
@@ -893,7 +952,7 @@ sys.exit(9)
         env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", GH_TOKEN="t",
                    RUN_ID=str(self.OWN), REPO=REPOSITORY, OWN_REF=self.OWN_REF, OWN_SHA=self.OWN_SHA)
         result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", sweep_script()], env=env,
-                                capture_output=True, text=True, timeout=60)
+                                capture_output=True, text=True, timeout=HANG_GUARD)
         cancelled = (root / "cancelled").read_text().split() if (root / "cancelled").exists() else []
         return result, sorted(map(int, cancelled))
 
@@ -1442,6 +1501,8 @@ class QueuePredecessorResult(unittest.TestCase):
                 policy = job(name).split("    steps:", 1)[0].split("    uses:", 1)[0]
                 self.assertIn("needs.admission.result == 'success'", policy)
         self.assertIn("needs.vscode-select.result == 'success'", job("vscode-e2e"))
+        self.assertIn("needs: [vscode-select, admission]", job("vscode-e2e"))
+        self.assertIn('[[ "$EXPECTED_REQUEST" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]', job("result"))
         self.assertIn("github.event_name == 'pull_request'", job("admission-refusal-hygiene").split("    runs-on:", 1)[0])
 
     def test_predecessor_guard_has_no_write_or_cancel_authority(self):

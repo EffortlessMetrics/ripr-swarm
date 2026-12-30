@@ -104,11 +104,18 @@ pub(crate) fn build_gate_decision_report_for(
             Value::Null
         }
         (Some(path), GuidanceOrigin::EarlierCommand | GuidanceOrigin::ThisRun) => {
-            let pr_guidance_path = resolve_root_path(&input.root, path);
             // Read once: the bytes parsed here are the bytes the subject
             // hashes, so the receipt cannot bind the decision to contents
             // it never evaluated (review round 1, #5263).
-            match read_json_value_and_bytes_with_display(&pr_guidance_path, path) {
+            let read = input::contained_input_path(&input.root, path)
+                .map_err(|reason| {
+                    format!(
+                        "read {} failed: it {reason}; then rerun",
+                        display_path(path)
+                    )
+                })
+                .and_then(|resolved| read_json_value_and_bytes_with_display(&resolved, path));
+            match read {
                 Ok((value, bytes)) => {
                     pr_guidance_bytes = bytes;
                     if let Some(defect) = pr_guidance_document_defect(&value) {
@@ -205,12 +212,6 @@ pub(crate) fn build_gate_decision_report_for(
         "agent_receipt",
         &mut warnings,
     );
-    warn_for_optional_json(
-        &input.root,
-        input.mutation_calibration.as_ref(),
-        "mutation_calibration",
-        &mut warnings,
-    );
 
     let recommendation_calibration =
         read_recommendation_calibration(input, &mut warnings, &mut consumed);
@@ -231,6 +232,7 @@ pub(crate) fn build_gate_decision_report_for(
         warnings.push(limitation.warning(&producer.head_sha));
     }
     let causal_subject = causal_delta_subject(&input.root, &pr_guidance);
+    let mut causal_delta_refused = false;
     let causal_delta = match CausalDeltaAuthority::load(&input.root, causal_subject.as_ref()) {
         Ok(load) => {
             let (authority, ignored) = load.into_parts();
@@ -239,19 +241,27 @@ pub(crate) fn build_gate_decision_report_for(
         }
         Err(error) => {
             config_errors.push(error);
+            causal_delta_refused = true;
             None
         }
     };
-    let causal_projection = match crate::app::causal_projection::CausalDeltaArtifact::load(
-        &input.root,
-        causal_subject.as_ref(),
-    ) {
-        // The authority load above already disclosed an ignored artifact;
-        // both apply the same subject check to the same file.
-        Ok(load) => load.loaded(),
-        Err(error) => {
-            config_errors.push(error);
-            None
+    // A canonical delta the authority load refused (unreadable, malformed, or
+    // resolving outside the root) is not read a second time for the
+    // projection: the refusal above is the one report of it.
+    let causal_projection = if causal_delta_refused {
+        None
+    } else {
+        match crate::app::causal_projection::CausalDeltaArtifact::load(
+            &input.root,
+            causal_subject.as_ref(),
+        ) {
+            // The authority load above already disclosed an ignored artifact;
+            // both apply the same subject check to the same file.
+            Ok(load) => load.loaded(),
+            Err(error) => {
+                config_errors.push(error);
+                None
+            }
         }
     };
     if let Some(authority) = &causal_delta
@@ -265,10 +275,9 @@ pub(crate) fn build_gate_decision_report_for(
     // `due_review = "warn"`) surface through the shared warnings list.
     let exception_policy = match input.exception_policy.as_ref() {
         Some(path) => {
-            let resolved = resolve_root_path(&input.root, path);
             let display = display_path(path);
             let ledger_result = consumed
-                .read_toml_text_and_record(&resolved, &display, "--exception-policy")
+                .read_toml_text_and_record(&input.root, path, &display, "--exception-policy")
                 .and_then(|(text, digest)| {
                     consumed.exception_policy = Some(digest);
                     exception_policy::load_exception_ledger_from_text(&text, &display)
@@ -291,10 +300,9 @@ pub(crate) fn build_gate_decision_report_for(
     };
     let structured_acknowledgements = match input.acknowledgements.as_ref() {
         Some(path) => {
-            let resolved = resolve_root_path(&input.root, path);
             let display = display_path(path);
             let ledger_result = consumed
-                .read_toml_text_and_record(&resolved, &display, "--acknowledgements")
+                .read_toml_text_and_record(&input.root, path, &display, "--acknowledgements")
                 .and_then(|(text, digest)| {
                     consumed.acknowledgements = Some(digest);
                     structured_acknowledgements::load_structured_acknowledgements_from_text(
@@ -373,6 +381,7 @@ pub(crate) fn build_gate_decision_report_for(
                     "parser_declined_files",
                     "absent_changed_files",
                     super::review_comments::CONFIG_EXCLUDED_FILES,
+                    super::review_comments::GITATTRIBUTES_EXCLUDED_FILES,
                     super::review_comments::CONFIG_CHANGED_FILES,
                     "excluded_languages",
                     "diff_review_file_counts",
@@ -669,12 +678,10 @@ fn build_gate_subject(
             // repo_exposure, sarif_policy, agent_verify, agent_receipt are
             // validated readable but not parsed for decisions; they hash a
             // fresh read at subject-build time.
-            _ => {
-                let resolved = resolve_root_path(&input.root, path);
-                crate::bounded_input::read_regular_bytes(&resolved)
-                    .ok()
-                    .map(|bytes| format!("sha256:{:x}", Sha256::digest(bytes)))
-            }
+            _ => input::contained_input_path(&input.root, path)
+                .ok()
+                .and_then(|resolved| crate::bounded_input::read_regular_bytes(resolved).ok())
+                .map(|bytes| format!("sha256:{:x}", Sha256::digest(bytes))),
         };
         let producer_subject = if name == "pr_guidance" {
             pr_guidance.and_then(producer_subject_from_pr_guidance)

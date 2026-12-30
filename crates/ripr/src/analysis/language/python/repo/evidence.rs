@@ -374,25 +374,29 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         }
     }
 
+    let unread_conftest = |conftest: &Path| {
+        !read_conftests.contains(conftest)
+            && crate::analysis::committed_source::is_file_at(&root.join(conftest))
+    };
     super::super::fixture_substitution::apply_fixture_substitution(
         &mut all_tests,
         &substitution_by_file,
-        |conftest| !read_conftests.contains(conftest) && root.join(conftest).is_file(),
+        unread_conftest,
     );
     super::super::fixtures::taint_admission_by_conftest(
         &mut all_tests,
         &implicit_conftests,
-        |conftest| !read_conftests.contains(conftest) && root.join(conftest).is_file(),
+        unread_conftest,
     );
     super::super::fixtures::mark_implicit_reach_by_conftest(
         &mut all_tests,
         &reach_conftests,
-        |conftest| !read_conftests.contains(conftest) && root.join(conftest).is_file(),
+        unread_conftest,
     );
     super::super::fixtures::taint_admission_by_conftest_declarations(
         &mut all_tests,
         &reach_conftests,
-        |conftest| !read_conftests.contains(conftest) && root.join(conftest).is_file(),
+        unread_conftest,
     );
     super::super::fixtures::record_bare_sibling_imports(&mut all_tests, |path| {
         crate::analysis::disk_spelling::exists_exactly(&root.join(path))
@@ -425,7 +429,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
     let mut project_names = discovery_complete.then(|| {
         ProjectNameIndex::build(
             input.production_files.iter().chain(&input.ambiguous_files),
-            |path| root.join(path).exists(),
+            |path| crate::analysis::committed_source::exists_at(&root.join(path)),
         )
     });
 
@@ -570,7 +574,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
             // mode, so a nested project's package gets its own name too.
             if let Some(index) = project_names.as_mut() {
                 apply_project_module_names_with(&mut facts.owners, index, |path| {
-                    root.join(path).exists()
+                    crate::analysis::committed_source::exists_at(&root.join(path))
                 });
             }
             shadow_index.apply(&mut facts.owners);
@@ -1075,6 +1079,7 @@ fn build_behavior_item(
             feeds_return,
             unreturned_field_store: false,
             self_returned_fields: &[],
+            fields_apart: None,
             unread_store: false,
         },
     );

@@ -185,6 +185,31 @@ pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
         .iter()
         .find(|hop| owner_runs_through_language_dispatch(&hop.caller, index))?
         .caller;
+    trait_method_name_is_unshared(caller, index).then_some(caller.name.as_str())
+}
+
+/// [`chain_language_dispatch_caller`] for an owner whose helper chain holds no
+/// such caller (#20999): it stopped before any hop, or it climbs an ordinary
+/// caller, while `D::from_str` calls the changed `is_valid` on a local `D`, or
+/// two trait methods call it. The first established caller, in
+/// index order, that the language may dispatch to and whose name no other
+/// production trait impl shares.
+pub(in crate::analysis) fn unchained_language_dispatch_caller<'a>(
+    owner: &FunctionSummary,
+    index: &'a RustIndex,
+) -> Option<&'a str> {
+    super::helper_transfer::established_callers(owner, index)
+        .into_iter()
+        .find(|caller| {
+            owner_runs_through_language_dispatch(caller, index)
+                && trait_method_name_is_unshared(caller, index)
+        })
+        .map(|caller| caller.name.as_str())
+}
+
+/// Whether `caller`'s name belongs to fewer than two production trait impl
+/// methods, the #11719 bound [`chain_language_dispatch_caller`] describes.
+fn trait_method_name_is_unshared(caller: &FunctionSummary, index: &RustIndex) -> bool {
     let same_name_trait_impls = index
         .functions()
         .iter()
@@ -200,7 +225,7 @@ pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
                 })
         })
         .count();
-    (same_name_trait_impls < 2).then_some(caller.name.as_str())
+    same_name_trait_impls < 2
 }
 
 /// Whether a test could run `owner` without any indexed test body calling it
@@ -336,7 +361,91 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
             }
         }
     }
-    own_file_seen
+    own_file_seen && !skipped_source_names(index, name)
+}
+
+/// Whether a Rust file on disk that the index does not hold names `name`
+/// (#20863). Discovery skips some paths a `mod` still mounts
+/// (`src/generated.rs`, `src/fixtures/mod.rs`, a `// @generated` file, a
+/// linked source file), and the code there is compiled. The files are read as
+/// text, so one that names the function counts whether or not it is mounted,
+/// and an unreadable or oversized tree counts as naming it. An index with no
+/// recorded root (hand-built) has no disk to read, and a few-file view
+/// defers to its `uncalled_owner_vouch`.
+fn skipped_source_names(index: &RustIndex, name: &str) -> bool {
+    if index.uncalled_owner_vouch.is_some() {
+        return false;
+    }
+    let Some(root) = index.workspace_root.as_deref() else {
+        return false;
+    };
+    let skipped = index.skipped_rust_sources.get_or_init(|| {
+        crate::analysis::facts::skipped_sources::skipped_rust_sources(index, root)
+            .map(std::sync::Arc::from)
+    });
+    match skipped {
+        Some(sources) => any_source_names(sources, name),
+        None => true,
+    }
+}
+
+/// Whether a Rust file that discovery skips below `root` now names one of
+/// `owners`, functions a stored result calls uncalled, each given with the
+/// file that defines it (#20863). Such files are in no cache key, so a stored
+/// claim is read against the disk again before it is served.
+///
+/// No index is at hand here. The claim was true when stored, so no indexed
+/// file named an owner outside its own definition; the defining files are
+/// therefore the only indexed files a link could repeat with the name in
+/// them, and they stand in for the index. Without them a link to the
+/// defining file would reject the stored result on every load. Every other
+/// indexed file behind a link is read as skipped text here, which is
+/// harmless until it carries the walk past its bounds: then the doubt
+/// rejects the stored result on each load.
+pub(in crate::analysis) fn skipped_source_names_any(
+    owners: &[(&str, &std::path::Path)],
+    root: &std::path::Path,
+) -> bool {
+    if owners.is_empty() {
+        return false;
+    }
+    let mut index = RustIndex::default();
+    let files: std::collections::BTreeSet<&std::path::Path> = owners
+        .iter()
+        .map(|(_, file)| file.strip_prefix(root).unwrap_or(file))
+        .collect();
+    for file in files {
+        index.insert_file(file.to_path_buf(), Default::default(), false);
+    }
+    let Some(sources) = crate::analysis::facts::skipped_sources::skipped_rust_sources(&index, root)
+    else {
+        return true;
+    };
+    // One pass over the text, whatever the number of owners: a whole-word
+    // match is a maximal identifier run equal to the name.
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let words: std::collections::BTreeSet<&str> = sources
+        .iter()
+        .flat_map(|source| source.split(|c: char| !is_ident(c)))
+        .collect();
+    owners.iter().any(|(owner, _)| {
+        let name = owner.rsplit("::").next().unwrap_or(owner);
+        let name = name.strip_prefix("r#").unwrap_or(name);
+        // A Rust identifier may hold a character the split takes for a
+        // separator (a combining mark, U+00B7); such a name is never one
+        // of the words, so it is searched for the way the claim was made.
+        if name.chars().all(is_ident) {
+            words.contains(name)
+        } else {
+            any_source_names(&sources, name)
+        }
+    })
+}
+
+fn any_source_names(sources: &[String], name: &str) -> bool {
+    sources
+        .iter()
+        .any(|source| source.contains(name) && source.lines().any(|line| contains_word(line, name)))
 }
 
 /// Whether every attribute on `owner` and on its `impl` is one of
@@ -781,7 +890,7 @@ fn implements_trait_in(
 /// walk must not read bytes the key does not cover (#14068).
 fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
     fn walk(directory: &Path, names: &mut HashSet<String>) {
-        let Ok(entries) = std::fs::read_dir(directory) else {
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
             return;
         };
         for entry in entries.flatten() {
@@ -802,7 +911,7 @@ fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
                 }
             } else if kind.is_file()
                 && path.extension().and_then(|extension| extension.to_str()) == Some("rs")
-                && let Ok(text) = std::fs::read_to_string(&path)
+                && let Ok(text) = crate::analysis::committed_source::read_text_at(&path)
             {
                 let masked = mask_comments_and_strings(&text);
                 let mut tokens = masked
@@ -1588,7 +1697,7 @@ fn lexed_macro_invocations(body: &str) -> impl Iterator<Item = (String, bool)> {
 
 /// The name of each macro invocation (`name!(`, `name![`, `name! {`) in
 /// `body`, as spelled before the `!`, and whether a `::` path qualifies it;
-/// a path-qualified call yields its last segment.
+/// a path-qualified call yields its last segment. A `tokio::join!` is left out.
 fn invoked_macro_names(body: &str) -> impl Iterator<Item = (&str, bool)> {
     let bytes = body.as_bytes();
     bytes.iter().enumerate().filter_map(move |(bang, byte)| {
@@ -1609,8 +1718,32 @@ fn invoked_macro_names(body: &str) -> impl Iterator<Item = (&str, bool)> {
             .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
             .map_or(0, |(index, c)| index + c.len_utf8());
         let name = &body[start..bang];
+        // `tokio::join!(..)` polls its operands and runs nothing else.
+        let polls = match name {
+            "join" | "try_join" => ends_with_crate_path(&body[..start], "tokio"),
+            "assert_ready" => ends_with_crate_path(&body[..start], "tokio_test"),
+            _ => false,
+        };
         let qualified = body[..start].trim_end().ends_with("::");
-        (!name.is_empty()).then_some((name, qualified))
+        (!name.is_empty() && !polls).then_some((name, qualified))
+    })
+}
+
+/// #20595: whether `text` ends with `krate::` at the root of a path. A macro
+/// spelled so (`tokio::join!`, `tokio_test::assert_ready!`) polls its operands
+/// and runs nothing else.
+fn ends_with_crate_path(text: &str, krate: &str) -> bool {
+    let root = text
+        .strip_suffix("::")
+        .and_then(|path| path.strip_suffix(krate));
+    root.is_some_and(|before| {
+        !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && before
+                .strip_suffix("::")
+                .unwrap_or(before)
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
     })
 }
 

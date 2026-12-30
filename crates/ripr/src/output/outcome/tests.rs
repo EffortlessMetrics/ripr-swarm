@@ -864,15 +864,10 @@ fn targeted_test_outcome_from_python_check_json_matches_canonical_gap_ids() -> R
     Ok(())
 }
 
-fn check_json_with_values(classification: &str, values: &[&str], total: Option<usize>) -> String {
+fn check_json_with_raw_values(classification: &str, values: &str, total: Option<usize>) -> String {
     let total = total
         .map(|total| format!(r#""observed_values_total": {total},"#))
         .unwrap_or_default();
-    let values = values
-        .iter()
-        .map(|value| format!(r#"{{"value": "{value}"}}"#))
-        .collect::<Vec<_>>()
-        .join(",");
     format!(
         r#"{{
   "schema_version": "0.1",
@@ -892,6 +887,15 @@ fn check_json_with_values(classification: &str, values: &[&str], total: Option<u
   ]
 }}"#
     )
+}
+
+fn check_json_with_values(classification: &str, values: &[&str], total: Option<usize>) -> String {
+    let values = values
+        .iter()
+        .map(|value| format!(r#"{{"value": "{value}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    check_json_with_raw_values(classification, &values, total)
 }
 
 #[test]
@@ -952,6 +956,41 @@ fn targeted_test_outcome_reports_no_value_delta_across_a_capped_value_list() -> 
             .is_some_and(|reason| reason.contains("observed-value movement is unknown")),
         "{:?}",
         report.unchanged[0].no_movement_reason
+    );
+    Ok(())
+}
+
+#[test]
+fn targeted_test_outcome_does_not_compare_unrestored_observed_value_indexes() -> Result<(), String>
+{
+    // Integer rows are terse table indexes, not observed scalar values. When
+    // restoration did not produce them (here because the input is not a valid
+    // restored terse document), comparing them as `0`/`1` invents movement.
+    let before = check_json_with_raw_values("weakly_exposed", "0", None);
+    let after = check_json_with_raw_values("exposed", "1", None);
+    let report = targeted_test_outcome_report_from_json(
+        &before,
+        &after,
+        "before-check.json".to_string(),
+        "after-check.json".to_string(),
+    )?;
+    assert_eq!(report.moved.len(), 1);
+    assert!(report.moved[0].observed_values_added.is_empty());
+    assert!(report.moved[0].observed_values_removed.is_empty());
+
+    // Control: the same values as object rows remain comparable.
+    let before = check_json_with_raw_values("weakly_exposed", r#"{"value":"0"}"#, None);
+    let after = check_json_with_raw_values("exposed", r#"{"value":"1"}"#, None);
+    let report = targeted_test_outcome_report_from_json(
+        &before,
+        &after,
+        "before-check.json".to_string(),
+        "after-check.json".to_string(),
+    )?;
+    assert_eq!(report.moved[0].observed_values_added, vec!["1".to_string()]);
+    assert_eq!(
+        report.moved[0].observed_values_removed,
+        vec!["0".to_string()]
     );
     Ok(())
 }

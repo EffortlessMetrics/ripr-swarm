@@ -134,7 +134,7 @@ fn collect_block(
             run.clear();
         }
         if is_overload(&found, spellings) {
-            if is_stub(&found) {
+            if is_stub(&found, spellings) {
                 let first = found
                     .decorators
                     .iter()
@@ -162,7 +162,7 @@ fn is_overload(found: &Definition<'_>, spellings: &[String]) -> bool {
     })
 }
 
-fn is_stub(found: &Definition<'_>) -> bool {
+fn is_stub(found: &Definition<'_>, spellings: &[String]) -> bool {
     let arguments = found.arguments;
     let defaults_are_constant = arguments
         .posonlyargs
@@ -171,13 +171,11 @@ fn is_stub(found: &Definition<'_>) -> bool {
         .chain(&arguments.kwonlyargs)
         .filter_map(|argument| argument.default.as_deref())
         .all(is_constant);
-    let decorators_are_plain = found.decorators.iter().all(|decorator| match decorator {
-        Expr::Name(name) => {
-            matches!(name.id.as_str(), "staticmethod" | "classmethod")
-                || name.id.ends_with("overload")
-        }
-        Expr::Attribute(attribute) => attribute.attr.as_str() == "overload",
-        _ => false,
+    let decorators_are_plain = found.decorators.iter().all(|decorator| {
+        !matches!(decorator, Expr::Call(_))
+            && super::expr_full_name(decorator).is_some_and(|name| {
+                matches!(name.as_str(), "staticmethod" | "classmethod") || spellings.contains(&name)
+            })
     });
     defaults_are_constant
         && decorators_are_plain

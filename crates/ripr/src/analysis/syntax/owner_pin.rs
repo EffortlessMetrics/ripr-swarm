@@ -20,6 +20,7 @@ use literal_json::{
     literal_json_tokens, literal_json_tree, literal_json_uses,
 };
 mod macro_exit;
+mod ready_task;
 mod slice_table;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
 pub(crate) use slice_table::{
@@ -267,6 +268,17 @@ pub(crate) enum AssertionContextRefusal {
     StaleSource,
 }
 
+/// Whether one attribute keeps a default `cargo test` from running the test:
+/// `#[ignore]`, `#[ignore = ".."]`, or a `cfg_attr` that applies `ignore`
+/// under a predicate known true in a test build (#21248). An attribute that
+/// merely spells the word (`#[doc = "ignore"]`) is not one.
+pub(crate) fn attribute_ignores_test(attr_text: &str) -> bool {
+    let compact: String = attr_text.chars().filter(|c| !c.is_whitespace()).collect();
+    compact == "#[ignore]"
+        || compact.starts_with("#[ignore=")
+        || crate::analysis::facts::cfg_predicates::attribute_introduces_bare(attr_text, "ignore")
+}
+
 /// An attribute that decides the test's outcome whatever its assertions do:
 /// `#[ignore]` or a `cfg`/`cfg_attr` disabled in every test build keeps it
 /// from running by default, and `#[should_panic]` absorbs a failing
@@ -274,8 +286,7 @@ pub(crate) enum AssertionContextRefusal {
 /// (RIPR-SPEC-0240).
 pub(crate) fn attribute_settles_test_outcome(attr_text: &str) -> bool {
     let compact: String = attr_text.chars().filter(|c| !c.is_whitespace()).collect();
-    compact == "#[ignore]"
-        || compact.starts_with("#[ignore=")
+    attribute_ignores_test(attr_text)
         || compact == "#[should_panic]"
         || compact.starts_with("#[should_panic(")
         || attribute_test_build_availability(attr_text) == Some(false)
@@ -2214,7 +2225,21 @@ fn macro_binding_sites_in_tree(
                             module_resolved(line, &cfg_if_module_declaration(name))
                         })
                     });
-                if !cfg_if_admitted {
+                if !cfg_if_admitted && macro_use_only_on_extern_crates(&tokens) {
+                    // `extern crate` puts the macros in this crate's own
+                    // prelude, which nothing exports, so tests in other
+                    // packages keep the standard macros (as for the same item
+                    // outside a macro). The rest of the arguments are still
+                    // judged below.
+                    ambiguous.extend(all(
+                        line_of(node),
+                        MacroBindingKind::ArgumentAttribute {
+                            wrapper: path.syntax().text().to_string(),
+                            attribute: attribute.to_string(),
+                        },
+                        true,
+                    ));
+                } else if !cfg_if_admitted {
                     return all(
                         line_of(node),
                         MacroBindingKind::ArgumentAttribute {
@@ -2718,6 +2743,46 @@ fn macro_binding_sites_in_tree(
     }
     ambiguous.extend(confined_sites);
     ambiguous
+}
+
+/// Whether every `macro_use` in a macro call's arguments is the whole of a
+/// `#[macro_use]` attribute on an `extern crate` item, other attributes
+/// allowed between them. `tokens` hold no trivia. `no_implicit_prelude`, a
+/// `macro_use` on a module, and any other spelling answer no.
+fn macro_use_only_on_extern_crates(tokens: &[SyntaxToken]) -> bool {
+    let word = |index: usize| {
+        tokens
+            .get(index)
+            .map_or("", |token| token.text().trim_start_matches("r#"))
+    };
+    let on_extern_crate = |index: usize| {
+        if index < 2 || word(index - 2) != "#" || word(index - 1) != "[" || word(index + 1) != "]" {
+            return false;
+        }
+        let mut next = index + 2;
+        while word(next) == "#" && word(next + 1) == "[" {
+            let mut depth = 0usize;
+            next += 1;
+            loop {
+                match word(next) {
+                    "" => return false,
+                    "[" => depth += 1,
+                    "]" => depth -= 1,
+                    _ => {}
+                }
+                next += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        word(next) == "extern" && word(next + 1) == "crate"
+    };
+    (0..tokens.len()).all(|index| match word(index) {
+        "no_implicit_prelude" => false,
+        "macro_use" => on_extern_crate(index),
+        _ => true,
+    })
 }
 
 /// The bare name of a macro call written as `name ! (..)` tokens directly
@@ -6452,8 +6517,7 @@ fn statements_diverge_at(
         .find_map(|statement| match statement {
             ast::Stmt::ExprStmt(statement) => statement
                 .expr()
-                .filter(|expression| expression_diverges(expression, function, process))
-                .map(|expression| divergence_point(&expression, function, process)),
+                .and_then(|expression| divergence_point(&expression, function, process)),
             // A `let` bound to a `todo!()`/`unimplemented!()` placeholder that
             // a later statement reads is left to the unfilled-placeholder
             // reading (RIPR-SPEC-0231), whose repair advice is more specific
@@ -6463,36 +6527,57 @@ fn statements_diverge_at(
                 .filter(|expression| {
                     !(is_placeholder_macro(expression) && binding_read_later(&statement))
                 })
-                .filter(|expression| expression_diverges(expression, function, process))
-                .map(|expression| match expression {
-                    ast::Expr::BlockExpr(_) => divergence_point(&expression, function, process),
-                    _ => statement.syntax().text_range().start(),
+                .and_then(|expression| {
+                    let point = divergence_point(&expression, function, process)?;
+                    Some(match expression {
+                        ast::Expr::BlockExpr(_) => point,
+                        _ => statement.syntax().text_range().start(),
+                    })
                 }),
             _ => None,
         })
         .or_else(|| {
             statements
                 .tail_expr()
-                .filter(|expression| expression_diverges(expression, function, process))
-                .map(|expression| divergence_point(&expression, function, process))
+                .and_then(|expression| divergence_point(&expression, function, process))
         })
 }
 
-/// Where a diverging `expression` stops the run: inside a plain block, the
-/// diverging statement itself, so a pin earlier in that block still counts
-/// as run (#19595).
+/// Where `expression` stops the run, if it always does: inside a plain block,
+/// the diverging statement itself, so a pin earlier in that block still counts
+/// as run (#19595). Each nested block is read once: asking first whether it
+/// diverges and then where would double the work at every level.
 fn divergence_point(
     expression: &ast::Expr,
     function: &ast::Fn,
     process: &StdProcessNames,
-) -> TextSize {
-    match expression {
-        ast::Expr::BlockExpr(block) => block
+) -> Option<TextSize> {
+    let start = expression.syntax().text_range().start();
+    let ast::Expr::BlockExpr(block) = expression else {
+        return (expression_diverges_itself(expression, function, process)
+            || operand_always_diverges(expression, process))
+        .then_some(start);
+    };
+    let inside = || {
+        block
             .stmt_list()
             .and_then(|statements| statements_diverge_at(&statements, function, process))
-            .unwrap_or_else(|| expression.syntax().text_range().start()),
-        _ => expression.syntax().text_range().start(),
+    };
+    if runs_in_order(block) {
+        inside().or_else(|| operand_always_diverges(expression, process).then_some(start))
+    } else {
+        operand_always_diverges(expression, process).then(|| inside().unwrap_or(start))
     }
+}
+
+/// #19595: a plain or `unsafe` block runs its statements in order, so one that
+/// diverges on its own ends the run. A labeled, `async`, `const` or `gen`
+/// block is its own control context.
+fn runs_in_order(block: &ast::BlockExpr) -> bool {
+    block.label().is_none()
+        && block.async_token().is_none()
+        && block.const_token().is_none()
+        && block.gen_token().is_none()
 }
 
 /// Whether a name `statement` binds is mentioned after it in its block.
@@ -6538,15 +6623,6 @@ fn is_placeholder_macro(expression: &ast::Expr) -> bool {
         .and_then(|path| path.segment())
         .and_then(|segment| segment.name_ref())
         .is_some_and(|name| name.text() == "todo" || name.text() == "unimplemented")
-}
-
-fn expression_diverges(
-    expression: &ast::Expr,
-    function: &ast::Fn,
-    process: &StdProcessNames,
-) -> bool {
-    expression_diverges_itself(expression, function, process)
-        || operand_always_diverges(expression, process)
 }
 
 /// #19988: whether `expression` holds a process exit or a `panic!`-family
@@ -6627,18 +6703,6 @@ fn expression_diverges_itself(
         ast::Expr::TryExpr(attempt) => attempt.expr().is_some_and(|operand| {
             always_fails(&operand) || bound_always_fails(&operand, function)
         }),
-        // #19595: a plain or `unsafe` block runs its statements in order, so
-        // one that diverges on its own ends the run. A labeled, `async`,
-        // `const` or `gen` block is its own control context.
-        ast::Expr::BlockExpr(block) => {
-            block.label().is_none()
-                && block.async_token().is_none()
-                && block.const_token().is_none()
-                && block.gen_token().is_none()
-                && block.stmt_list().is_some_and(|statements| {
-                    statements_diverge_at(&statements, function, process).is_some()
-                })
-        }
         _ => false,
     }
 }
@@ -8442,8 +8506,9 @@ type HelperRefusals = BTreeMap<AssertionKey, (String, &'static str)>;
 /// - the test binds or imports nothing of that name: no pattern, parameter,
 ///   nested item or `use` item anywhere in its body;
 /// - the helper is a plain function: no attributes other than
-///   `#[track_caller]`, no generics or `where` clause, not `async`, `const`
-///   or `unsafe`, no `self` parameter, and no `return` in its body, so
+///   `#[track_caller]`, no generics or `where` clause, not `const` or
+///   `unsafe`, not `async` unless the test awaits every call of it and
+///   names it nowhere else (#20539), no `self` parameter, and no `return` in its body, so
 ///   the assertion cannot be skipped by an early exit; a `?` is allowed
 ///   only when every eager call is `check(..)?`, so its error fails the
 ///   test (#14116);
@@ -8517,7 +8582,12 @@ fn local_helper_assertions(
         // `check(..)?` evaluates its call before the `?` reads the result,
         // so the call is eager wherever its `?` is.
         let propagated = propagates_to_test(&call);
-        let evaluated = if propagated {
+        // #20539: `check(..).await` runs the helper where the await sits.
+        let awaited = call
+            .syntax()
+            .parent()
+            .is_some_and(|parent| ast::AwaitExpr::can_cast(parent.kind()));
+        let evaluated = if propagated || awaited {
             call.syntax().parent()
         } else {
             Some(call.syntax().clone())
@@ -8561,6 +8631,7 @@ fn local_helper_assertions(
                 empty_macros,
                 json_uses,
                 !unpropagated.contains(&name),
+                super::every_mention_awaited(test.syntax(), &name),
             )
         {
             continue;
@@ -8685,7 +8756,8 @@ fn propagates_to_test(call: &ast::CallExpr) -> bool {
         .is_some_and(|parent| ast::TryExpr::can_cast(parent.kind()))
 }
 
-/// A synchronous helper with no early exit: see [`local_helper_assertions`].
+/// A helper with no early exit, synchronous or awaited wherever the test
+/// names it (`awaited`): see [`local_helper_assertions`].
 /// Its return type does not swallow a panic from the borrowed `assert_eq!`,
 /// even if the caller discards a returned `Result`. Fallible macros remain
 /// refused, and so does a `?` unless `errors_fail_test`: every eager call
@@ -8698,16 +8770,22 @@ fn plain_check_helper(
     empty_macros: &BTreeMap<String, ast::MacroRules>,
     json_uses: &[ast::Use],
     errors_fail_test: bool,
+    awaited: bool,
 ) -> bool {
     let Some(body) = helper.body() else {
         return false;
     };
+    // #20539: an `async fn` helper runs only when polled. The test awaits
+    // every call it makes of it and names it nowhere else, and the helper
+    // defers none of its own code, so its assertion runs as a plain one's.
+    if helper.async_token().is_some() && (!awaited || super::helper_defers_code(helper)) {
+        return false;
+    }
     helper
         .attrs()
         .all(|attr| attr.simple_name().as_deref() == Some("track_caller"))
         && helper.generic_param_list().is_none()
         && helper.where_clause().is_none()
-        && helper.async_token().is_none()
         && helper.const_token().is_none()
         && helper.unsafe_token().is_none()
         && helper
@@ -10700,7 +10778,6 @@ fn has_escape_among(
     allowed: EscapeAllowances,
     operand_try: OperandTry,
 ) -> Option<AssertionContextRefusal> {
-    let qualified_matches = allowed.matches;
     body.descendants().find_map(|node| {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
             // Discarded arguments are not executed. Cross-file/import/shadow
@@ -10714,6 +10791,7 @@ fn has_escape_among(
                 .unwrap_or_default();
             let json_visible = literal_json_import_visible_among(json_uses, call.syntax());
             if (!is_trusted_macro(&path, trusted)
+                && !(allowed.drop_ins && is_async_value_macro(&path, call.syntax()))
                 && !is_standard_qualified_macro(&path, &call, trusted)
                 && !(allowed.drop_ins && is_qualified_drop_in_macro(&path, &call, trusted)))
                 || path == "json"
@@ -10735,7 +10813,7 @@ fn has_escape_among(
                     &tree,
                     trusted.contains(&"json") && json_visible,
                     plain_nested,
-                    qualified_matches,
+                    allowed,
                     operand_try_at(call.syntax(), body, operand_try),
                 )
             }) {
@@ -10777,14 +10855,24 @@ pub(crate) fn node_has_macro_escape(node: &SyntaxNode) -> bool {
 }
 
 fn opaque_macro_operand(tree: &ast::TokenTree) -> bool {
-    opaque_macro_operand_with_json(tree, false, &[], false, OperandTry::MayLeave)
+    opaque_macro_operand_with_json(
+        tree,
+        false,
+        &[],
+        EscapeAllowances {
+            matches: false,
+            drop_ins: false,
+            skip_closure_exits: false,
+        },
+        OperandTry::MayLeave,
+    )
 }
 
 fn opaque_macro_operand_with_json(
     tree: &ast::TokenTree,
     literal_json: bool,
     plain_nested: &[&str],
-    qualified_matches: bool,
+    allowed: EscapeAllowances,
     operand_try: OperandTry,
 ) -> bool {
     let tokens = operand_tokens(tree);
@@ -10814,7 +10902,11 @@ fn opaque_macro_operand_with_json(
                 && (NESTED_EXPANSIONS.contains(&name)
                     || plain_nested.contains(&name)
                     || name == "json" && literal_json)
-                || qualified_matches
+                || allowed.drop_ins
+                    && name == "assert_ready"
+                    && is_async_value_macro(&nested_path(&tokens, at), tree.syntax())
+                    && ready_task::compares_ready_task(tree)
+                || allowed.matches
                     && name == "matches"
                     && qualified_matches_path(&tokens, at)
                         .is_some_and(|path| std_macro_root_is_unrebound(&path, tree.syntax())))
@@ -10906,6 +10998,16 @@ fn nested_invocation_sites(
 }
 
 fn qualified_matches_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> Option<String> {
+    let path = nested_path(tokens, at);
+    matches!(
+        path.as_str(),
+        "std::matches" | "core::matches" | "::std::matches" | "::core::matches"
+    )
+    .then_some(path)
+}
+
+/// The path of the nested macro whose name is the token at `at`.
+fn nested_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> String {
     let prefix: Vec<_> = tokens[..at]
         .iter()
         .rev()
@@ -10913,9 +11015,12 @@ fn qualified_matches_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> Op
             token.kind() == ra_ap_syntax::SyntaxKind::IDENT || matches!(token.text(), ":" | "::")
         })
         .collect();
-    let prefix: String = prefix.into_iter().rev().map(|token| token.text()).collect();
-    matches!(prefix.as_str(), "std::" | "core::" | "::std::" | "::core::")
-        .then(|| format!("{prefix}matches"))
+    prefix
+        .into_iter()
+        .rev()
+        .chain(tokens.get(at))
+        .map(|token| token.text())
+        .collect()
 }
 
 /// Qualified nested matches! calls need the same workspace root proof as
@@ -11147,6 +11252,82 @@ fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&st
         .next()
         .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
         && std_macro_root_is_unrebound(&path, call.syntax())
+}
+
+/// Macros of the async test crates that yield a value and cannot leave the
+/// test (#20595): `(crate, macro)`. `tokio::join!` and `try_join!` poll their
+/// operands and yield the outputs; an `Err` ends `try_join!` early and not the
+/// test. `tokio_test::assert_ready!` yields the value of a `Poll::Ready` and
+/// panics on `Pending`. Their operands are scanned for exits like an
+/// assertion's.
+const ASYNC_VALUE_MACROS: &[(&str, &str)] = &[
+    ("tokio", "join"),
+    ("tokio", "try_join"),
+    ("tokio_test", "assert_ready"),
+];
+
+/// Whether `path` at `site` names one of [`ASYNC_VALUE_MACROS`]: spelled from
+/// its crate, or, for `assert_ready!`, by a name the file imports from there.
+fn is_async_value_macro(path: &str, site: &SyntaxNode) -> bool {
+    let path: String = path.split_whitespace().collect();
+    let Some(file) = site.ancestors().last() else {
+        return false;
+    };
+    if path == "assert_ready" {
+        return imports_only_from(&file, "tokio_test", &path);
+    }
+    let path = path.strip_prefix("::").unwrap_or(&path);
+    path.split_once("::").is_some_and(|(root, name)| {
+        ASYNC_VALUE_MACROS.contains(&(root, name)) && file_keeps_crate_path(&file, root, None)
+    })
+}
+
+/// Whether every mention of `name` that `file` declares or imports is the
+/// plain import `use root::name;` (or `use root::{name, ..};`), and no glob can
+/// supply another `name` or `root`.
+fn imports_only_from(file: &SyntaxNode, root: &str, name: &str) -> bool {
+    if !file_keeps_crate_path(file, root, None) {
+        return false;
+    }
+    let declared = file
+        .descendants()
+        .filter_map(ast::Name::cast)
+        // A local shadows neither a module nor a macro.
+        .filter(|declared| {
+            !declared
+                .syntax()
+                .parent()
+                .is_some_and(|parent| ast::IdentPat::can_cast(parent.kind()))
+        })
+        .any(|declared| unraw(declared.text()) == name);
+    let mut imports = file
+        .descendants()
+        .filter_map(ast::NameRef::cast)
+        .filter(|name_ref| unraw(name_ref.text()) == name)
+        .filter_map(|name_ref| name_ref.syntax().ancestors().find_map(ast::UseTree::cast))
+        .peekable();
+    !declared
+        && imports.peek().is_some()
+        && imports.all(|tree| {
+            let leaf = tree.rename().is_none()
+                && tree.path().is_some_and(|path| {
+                    let path: String = path.syntax().text().to_string();
+                    path == name || path == format!("{root}::{name}")
+                });
+            let outer = tree
+                .syntax()
+                .ancestors()
+                .skip(1)
+                .filter_map(ast::UseTree::cast)
+                .last();
+            leaf && match (outer, tree.path().and_then(|path| path.qualifier())) {
+                (None, Some(_)) => true,
+                (Some(outer), None) => outer
+                    .path()
+                    .is_some_and(|path| path.syntax().text() == root),
+                _ => false,
+            }
+        })
 }
 
 /// `pretty_assertions::assert_eq!` (or `assert_ne!`) under a root nothing in
@@ -13973,6 +14154,8 @@ mod for_each_table_tests;
 #[cfg(test)]
 mod skipping_table_tests;
 
+#[cfg(test)]
+mod nested_exit_tests;
 #[cfg(test)]
 mod process_names_scan_tests;
 
