@@ -472,7 +472,7 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
             continue;
         }
         let (built, gaps, unread) =
-            candidate_call_rows(&stand_in, constants, candidate, false, 0, false);
+            candidate_call_rows(&stand_in, constants, candidate, false, 0, false, None);
         let [build] = built.as_slice() else {
             continue;
         };
