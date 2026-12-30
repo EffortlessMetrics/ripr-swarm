@@ -342,9 +342,10 @@ fn an_ambiguous_argument_keeps_infection_unknown() -> Result<(), String> {
         ("identifier", "  const k = 3;\n  expect(f(2, k)).toBe(6);"),
         ("spread", "  const a = [2];\n  expect(f(...a)).toBe(8);"),
         (
-            "mixed",
-            "  expect(f(2)).toBe(8);\n  expect(f(2, 3)).toBe(6);",
+            "mixed-loose",
+            "  expect(f(2)).toBeGreaterThan(0);\n  expect(f(2, 3)).toBe(6);",
         ),
+        ("mixed-unread", "  f(2);\n  expect(f(2, 3)).toBe(6);"),
     ] {
         let found = finding_for(label, body)?;
         assert_unknown(&found, label)?;
@@ -415,6 +416,65 @@ fn a_nested_template_argument_keeps_infection_unknown() -> Result<(), String> {
     assert_unknown(&found, "template")
 }
 
+/// #20797: the usual pair of tests passes the argument once and leaves it out
+/// once. The exact value of the omitting call fails on one version whatever
+/// the other call passes, so the pair keeps its credit in both layouts.
+#[test]
+fn an_exact_omitting_call_is_credited_beside_a_filled_one() -> Result<(), String> {
+    let given = "expect(f(1)).toBe(2)";
+    let default = "expect(f()).toBe(8)";
+    let apart =
+        format!("test('given', () => {{ {given} }})\ntest('default', () => {{ {default} }})\n");
+    for (layout, owner) in [
+        ("arrow", "export const f = (n = 4) => n * 2\n"),
+        ("line", "export function f(n = 4) { return n * 2 }\n"),
+        ("block", "export function f(n = 4) {\n  return n * 2;\n}\n"),
+    ] {
+        for (case, body, class) in [
+            ("apart", apart.clone(), "exposed"),
+            (
+                "given-first",
+                format!("test('both', () => {{\n  {given}\n  {default}\n}})\n"),
+                "exposed",
+            ),
+            (
+                "default-first",
+                format!("test('both', () => {{\n  {default}\n  {given}\n}})\n"),
+                "exposed",
+            ),
+            (
+                "unread",
+                format!("test('both', () => {{\n  f()\n  {given}\n}})\n"),
+                "infection_unknown",
+            ),
+            (
+                "same-value",
+                apart.replace(default, "expect(f() > 0).toBe(true)"),
+                "infection_unknown",
+            ),
+        ] {
+            let label = format!("{layout}-{case}");
+            let test = format!(
+                "import {{ expect, test }} from 'vitest'\nimport {{ f }} from '../src/lib'\n{body}"
+            );
+            let old = owner
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .replacen("n = 4", "n = 3", 1);
+            let found = owner_finding(
+                &label,
+                &[("src/lib.ts", owner), ("tests/lib.test.ts", &test)],
+                "src/lib.ts",
+                (1, &old),
+                "f",
+            )?;
+            assert_eq!(found.class, class, "{label}: {}", found.text);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_second_import_name_that_passes_the_argument_is_a_mixed_test() -> Result<(), String> {
     // `g (2, 3)` with a space before the paren is the same call; the alias
@@ -424,17 +484,23 @@ fn a_second_import_name_that_passes_the_argument_is_a_mixed_test() -> Result<(),
         ("alias-mixed-space", "g (2, 3)"),
         ("direct-mixed-space", "f (2, 3)"),
     ] {
-        let test = format!(
-            "import {{ expect, test }} from 'vitest';\nimport {{ f, f as g }} from '../src/lib';\ntest('case', () => {{\n  expect(f(2)).toBe(8);\n  expect({call}).toBe(6);\n}});\n"
-        );
-        let found = owner_finding(
-            label,
-            &[("src/lib.ts", OWNER), ("tests/lib.test.ts", &test)],
-            "src/lib.ts",
-            (1, OLD_LINE),
-            "f",
-        )?;
-        assert_unknown(&found, label)?;
+        for (omitted, class) in [
+            ("expect(f(2)).toBeGreaterThan(0)", "infection_unknown"),
+            // An exact value of the omitting call needs no other call (#20797).
+            ("expect(f(2)).toBe(8)", "exposed"),
+        ] {
+            let test = format!(
+                "import {{ expect, test }} from 'vitest';\nimport {{ f, f as g }} from '../src/lib';\ntest('case', () => {{\n  {omitted};\n  expect({call}).toBe(6);\n}});\n"
+            );
+            let found = owner_finding(
+                label,
+                &[("src/lib.ts", OWNER), ("tests/lib.test.ts", &test)],
+                "src/lib.ts",
+                (1, OLD_LINE),
+                "f",
+            )?;
+            assert_eq!(found.class, class, "{label}: {omitted}: {}", found.text);
+        }
     }
     Ok(())
 }

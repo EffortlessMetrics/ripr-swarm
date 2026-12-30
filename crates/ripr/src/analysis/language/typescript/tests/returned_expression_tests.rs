@@ -464,6 +464,21 @@ fn show_test(calls: &[(&str, &str)]) -> String {
 fn a_cut_longer_than_every_tested_string_withdraws_exposed() -> Result<(), String> {
     let short = show_test(&[("\"foo\"", "'\"foo\"'"), ("1", "\"number\"")]);
     for guard in ["type === \"string\"", "typeof input === \"string\""] {
+        // A module written without semicolons reads the same.
+        for source in [show(guard), show(guard).replace(";\n", "\n")] {
+            let line = source.lines().nth(3).unwrap_or_default();
+            let old = if line.ends_with(';') {
+                SHOW_OLD
+            } else {
+                SHOW_OLD.trim_end_matches(';')
+            };
+            // The number alone: its one call never runs the changed line.
+            let number = show_test(&[("1", "\"number\"")]);
+            for test in [&short, &number] {
+                let finding = finding_on_line("ts-returned-cut", &source, 4, old, test)?;
+                assert_ne!(finding.class, ExposureClass::Exposed, "{source}\n{test}");
+            }
+        }
         let finding = finding_on_line("ts-returned-cut-short", &show(guard), 4, SHOW_OLD, &short)?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{guard}");
         assert!(

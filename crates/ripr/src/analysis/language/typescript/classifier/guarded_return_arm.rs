@@ -86,14 +86,16 @@ fn with_typeof_local_written_out(
     if masked_condition.len() != condition.len() {
         return None;
     }
-    masked.lines().find_map(|line| {
-        let (local, value) = line.trim().strip_prefix("const ")?.split_once('=')?;
+    let lines: Vec<&str> = masked.lines().map(str::trim).collect();
+    lines.iter().enumerate().find_map(|(at, line)| {
+        let (local, value) = line.strip_prefix("const ")?.split_once('=')?;
         let local = local.trim();
-        let param = value
-            .trim()
-            .strip_suffix(';')?
-            .strip_prefix("typeof ")?
-            .trim();
+        let value = value.trim();
+        let ended = value.strip_suffix(';');
+        if ended.is_none() && !starts_a_statement(lines.get(at + 1..)?) {
+            return None;
+        }
+        let param = ended.unwrap_or(value).strip_prefix("typeof ")?.trim();
         if !is_bare_identifier(local)
             || !params.iter().any(|name| name == param)
             || params.iter().any(|name| name == local)
@@ -111,6 +113,22 @@ fn with_typeof_local_written_out(
         }
         Some(text)
     })
+}
+
+/// Whether the first line with code in `rest` starts a statement of its own, so
+/// a line above it without a `;` ends there. An operator, a bracket or a
+/// template continues that line instead.
+fn starts_a_statement(rest: &[&str]) -> bool {
+    rest.iter()
+        .find(|line| !line.is_empty())
+        .is_some_and(|line| {
+            let word = line
+                .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+                .next()
+                .unwrap_or_default();
+            line.starts_with('}')
+                || !(word.is_empty() || matches!(word, "in" | "instanceof" | "as"))
+        })
 }
 
 /// How often `masked` may declare `name`: every mention that is not read as

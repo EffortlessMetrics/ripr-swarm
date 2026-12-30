@@ -1,5 +1,5 @@
-//! #17065: value-aware discrimination for a changed default parameter when
-//! every related call omits it and infection reads `default_applied`.
+//! #17065: value-aware discrimination for a changed default parameter that a
+//! related call omits, so infection reads `default_applied`.
 //!
 //! When the owner's body is one returned expression, on one line or several
 //! (#20530), and that expression is side-effect-free over literal
