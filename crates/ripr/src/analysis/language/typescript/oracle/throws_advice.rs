@@ -43,7 +43,7 @@ fn assertion_form(
         // equality (`expect(...).rejects.toBe("x")`).
         (matcher, None) if matcher.starts_with("to") => ThrowsAdviceForm::Jest,
         (matcher, Some(rendered))
-            if matcher.starts_with("to") && rendered.starts_with("expect(...).rejects.") =>
+            if matcher.starts_with("to") && rendered_call_is_jest_rejection(rendered) =>
         {
             ThrowsAdviceForm::Jest
         }
@@ -143,24 +143,243 @@ pub(crate) fn broad_error_recommendation(form: ThrowsAdviceForm, discriminator: 
     )
 }
 
-/// The next step for a changed `throw` or rejection with no named missing
-/// check. `checked` is the form of the related tests' error assertion, or
-/// `None` when no related test checks an error.
-pub(crate) fn error_path_recommendation(checked: Option<ThrowsAdviceForm>) -> String {
-    let Some(form) = checked else {
-        return "TypeScript preview advisory: add a test that makes the changed line run and asserts the exact error it throws or rejects with (for example `toThrow('<message>')`, after `rejects` for a promise); no actionable repair packet is emitted until the target shape is explicit.".to_string();
+/// A handler can turn a throw or an awaited rejection into a normal result.
+/// This only selects wording. An unreadable owner gets conditional advice.
+fn may_handle_failure(owner: &TypeScriptOwner, line: usize) -> bool {
+    let Some(source) = owner.source_text.as_deref() else {
+        return true;
     };
-    let pin = match form {
-        ThrowsAdviceForm::Jest => "`toThrow('<message>')`, after `rejects` for a promise",
-        ThrowsAdviceForm::NodeAssert => {
-            "`assert.throws` / `assert.rejects` and the expected error as second argument"
+    if !source.contains("try") && !source.contains("catch") && !source.contains("then") {
+        return false;
+    }
+    let Some(index) = line.checked_sub(owner.source_start_line()) else {
+        return true;
+    };
+    let wrapped;
+    let source = if owner.owner_kind == OwnerKind::Method {
+        wrapped = format!("class Owner {{ {source} }}");
+        &wrapped
+    } else {
+        source
+    };
+    parse_on_worker(&owner.file, source, move |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() || index >= source.lines().count() {
+            return true;
         }
-        ThrowsAdviceForm::Ava => {
-            "`t.throws` / `t.throwsAsync` and the exact `message` in the expectation object"
+        let mut handlers = ErrorHandlers {
+            source: SourceText::new(source),
+            line: index + 1,
+            caught: false,
+            returned_rejection: false,
+            replaced: false,
+            protected_await: false,
+            scopes: Vec::new(),
+        };
+        oxc_ast_visit::Visit::visit_program(&mut handlers, &parsed.program);
+        handlers.replaced || (handlers.caught && !handlers.returned_rejection)
+    })
+    .unwrap_or(true)
+}
+
+struct ErrorHandlers<'s> {
+    source: SourceText<'s>,
+    line: usize,
+    caught: bool,
+    returned_rejection: bool,
+    replaced: bool,
+    protected_await: bool,
+    scopes: Vec<ReceiverScope<'s>>,
+}
+
+struct ReceiverScope<'s> {
+    // An untracked binding still shadows an outer promise of the same name.
+    locals: std::collections::HashMap<&'s str, bool>,
+    outer_await: Option<bool>,
+}
+
+impl ErrorHandlers<'_> {
+    fn covers(&self, span: oxc_span::Span) -> bool {
+        self.source.line_for_offset(span.start as usize) <= self.line
+            && self.line <= self.source.line_for_offset(span.end as usize)
+    }
+
+    fn receives_change(&self, expr: &Expression<'_>) -> bool {
+        if self.covers(expr.span()) {
+            return true;
         }
-        ThrowsAdviceForm::Other => "the error assertion the related tests use",
+        // A rejection can pass through a chain such as p.then(ok).catch(f).
+        // Follow the receivers only, never a callback argument.
+        let mut receiver = expr.get_inner_expression();
+        while let Expression::CallExpression(step) = receiver
+            && let Some(member) = step.callee.get_inner_expression().as_member_expression()
+            && matches!(
+                member.static_property_name(),
+                Some("then" | "catch" | "finally")
+            )
+        {
+            receiver = member.object().get_inner_expression();
+        }
+        matches!(receiver, Expression::Identifier(id)
+            if self.scopes.iter().rev().find_map(|s| s.locals.get(id.name.as_str())) == Some(&true))
+    }
+
+    fn assign(&mut self, name: &str, changed: bool) {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(value) = scope.locals.get_mut(name) {
+                *value = changed;
+                break;
+            }
+            if scope.outer_await.is_some() {
+                break;
+            }
+        }
+    }
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for ErrorHandlers<'a> {
+    fn enter_scope(
+        &mut self,
+        flags: oxc_syntax::scope::ScopeFlags,
+        _: &std::cell::Cell<Option<oxc_syntax::scope::ScopeId>>,
+    ) {
+        // A nested function's awaits and writes run separately from its caller.
+        self.scopes.push(ReceiverScope {
+            locals: Default::default(),
+            outer_await: flags
+                .is_function()
+                .then(|| std::mem::take(&mut self.protected_await)),
+        });
+    }
+
+    fn leave_scope(&mut self) {
+        if let Some(outer) = self.scopes.pop().and_then(|scope| scope.outer_await) {
+            self.protected_await = outer;
+        }
+    }
+
+    fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.locals.insert(id.name.as_str(), false);
+        }
+    }
+
+    fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
+        oxc_ast_visit::walk::walk_variable_declarator(self, decl);
+        if let BindingPattern::BindingIdentifier(id) = &decl.id
+            && let Some(init) = &decl.init
+        {
+            self.assign(id.name.as_str(), self.receives_change(init));
+        }
+    }
+
+    fn visit_assignment_expression(&mut self, expr: &oxc_ast::ast::AssignmentExpression<'a>) {
+        oxc_ast_visit::walk::walk_assignment_expression(self, expr);
+        if let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(id) = &expr.left {
+            self.assign(
+                id.name.as_str(),
+                expr.operator.is_assign() && self.receives_change(&expr.right),
+            );
+        }
+    }
+
+    fn visit_await_expression(&mut self, expr: &oxc_ast::ast::AwaitExpression<'a>) {
+        // A promise created earlier can reject at this protected await.
+        self.replaced |= self.protected_await && self.receives_change(&expr.argument);
+        oxc_ast_visit::walk::walk_await_expression(self, expr);
+    }
+
+    fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        // A rejection handler can replace its receiver's failure. A throw
+        // inside the handler itself rejects the *next* promise instead.
+        if let Some(member) = call.callee.get_inner_expression().as_member_expression()
+            && match member.static_property_name() {
+                Some("catch") => !call.arguments.is_empty(),
+                Some("then") => call.arguments.len() >= 2,
+                _ => false,
+            }
+        {
+            self.replaced |= self.receives_change(member.object());
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+
+    fn visit_try_statement(&mut self, stmt: &oxc_ast::ast::TryStatement<'a>) {
+        let in_body = self.covers(stmt.block.span);
+        let catches = stmt
+            .handler
+            .as_ref()
+            .is_some_and(|h| !catch_only_rethrows_caught_error(h));
+        let replaces = stmt
+            .finalizer
+            .as_ref()
+            .is_some_and(|f| finalizer_can_replace_completion(&f.body));
+        self.caught |= in_body && catches;
+        self.replaced |=
+            replaces && (in_body || stmt.handler.as_ref().is_some_and(|h| self.covers(h.span)));
+
+        let outer = self.protected_await;
+        self.protected_await = outer || catches || replaces;
+        self.visit_block_statement(&stmt.block);
+        if let Some(handler) = &stmt.handler {
+            self.protected_await = outer || replaces;
+            self.visit_catch_clause(handler);
+        }
+        self.protected_await = outer;
+        if let Some(finalizer) = &stmt.finalizer {
+            self.visit_block_statement(finalizer);
+        }
+    }
+
+    fn visit_return_statement(&mut self, stmt: &oxc_ast::ast::ReturnStatement<'a>) {
+        // A returned rejection bypasses the local catch. Awaiting it does not.
+        self.returned_rejection |= self.covers(stmt.span)
+            && stmt.argument.as_ref().is_some_and(|arg| {
+                matches!(arg.get_inner_expression(), Expression::CallExpression(call)
+                    if call.callee.is_specific_member_access("Promise", "reject"))
+            });
+        oxc_ast_visit::walk::walk_return_statement(self, stmt);
+    }
+}
+
+/// The next step for a changed error path with no named missing check.
+pub(crate) fn error_path_recommendation(
+    owner: &TypeScriptOwner,
+    line: usize,
+    checked: Option<ThrowsAdviceForm>,
+) -> String {
+    let review = if checked.is_some() {
+        "a related test checks for an error, but ripr cannot tie it to this line. First check by hand whether that test already notices this change. If needed, "
+    } else {
+        ""
+    };
+    let (instruction, runner) = if may_handle_failure(owner, line) {
+        (
+            "trace what reaches the caller when the changed line runs. If the error is handled internally, check the exact return value or another observable effect. If nothing differs, review the input before adding a test. If an error escapes, compare its full message, code or constructor for equality.",
+            "",
+        )
+    } else {
+        let form = match checked {
+            Some(ThrowsAdviceForm::NodeAssert) => {
+                " Use a validation function with `assert.throws` or awaited `assert.rejects`."
+            }
+            Some(ThrowsAdviceForm::Ava) => {
+                " Inspect the error returned by `t.throws` or awaited `t.throwsAsync`."
+            }
+            Some(ThrowsAdviceForm::Other) => " Use the related test's assertion library.",
+            Some(ThrowsAdviceForm::Jest) => {
+                " In Jest or Vitest, `toThrow('<message>')` matches a substring. Await `rejects` for a promise."
+            }
+            None => {
+                " A string matcher can match a substring. In Jest or Vitest, await `rejects` for a promise."
+            }
+        };
+        (
+            "exercise the changed line with a test that asserts the exact error the caller receives. Compare the full message, code or constructor for equality, whichever changed. For a primitive, compare the value itself.",
+            form,
+        )
     };
     format!(
-        "TypeScript preview advisory: a related test already checks for an error, but ripr cannot tie it to the changed line; check by hand whether that test already notices this change, and only if it does not, add a test that makes the changed line run and asserts its exact error with {pin}. No actionable repair packet is emitted until the target shape is explicit."
+        "TypeScript preview advisory: {review}{instruction}{runner} Verify the check passes on the new version and fails on the old version. No actionable repair packet is emitted until the target shape is explicit."
     )
 }
