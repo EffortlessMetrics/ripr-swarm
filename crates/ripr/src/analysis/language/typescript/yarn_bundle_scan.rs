@@ -36,6 +36,10 @@ pub(crate) const YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES: usize = 250_000;
 
 const YARN_DISTRIBUTION_MARKER: &str = "@yarnpkg/";
 
+/// Generated Yarn Berry bundles embed the scoped package namespace many times;
+/// a single string literal is not distribution evidence (#21585 review).
+const YARN_DISTRIBUTION_MARKER_MIN_OCCURRENCES: usize = 4;
+
 /// Overlap between head and tail import-scan windows so specifiers split on
 /// the byte cap boundary are still visible (#21585 review).
 const IMPORT_SCAN_SLICE_OVERLAP_BYTES: usize = 512;
@@ -85,7 +89,18 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
         file_read_limit,
         workspace_read_budget,
     );
-    let eligible_yarn = yarn_bundle_content_skip_eligible(workspace_files, &workspace_read.sources);
+    let changed_yarn = changed_yarn_paths(changed_paths, &yarn_path_candidates);
+    let declared_handwritten_yarn: BTreeSet<String> = typescript_handwritten
+        .iter()
+        .filter(|path| yarn_path_candidates.contains(path.as_str()))
+        .cloned()
+        .collect();
+    let eligible_yarn = yarn_bundle_content_skip_eligible(
+        &yarn_path_candidates,
+        &workspace_read.sources,
+        &changed_yarn,
+        &declared_handwritten_yarn,
+    );
     if eligible_yarn.is_empty() {
         return (
             workspace_read,
@@ -95,7 +110,6 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
             },
         );
     }
-    let changed_yarn = changed_yarn_paths(changed_paths, &eligible_yarn);
     let runner_tests = super::runner_test_include::runner_included_test_files(
         workspace_files,
         &workspace_read.sources,
@@ -106,11 +120,6 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
             || runner_tests.contains(normalized_path(path).as_str())
     };
     let alias_map = load_alias_map_with_read_error(root).0;
-    let declared_handwritten_yarn: BTreeSet<String> = typescript_handwritten
-        .iter()
-        .filter(|path| yarn_path_candidates.contains(path.as_str()))
-        .cloned()
-        .collect();
     let imported_yarn = yarn_paths_referenced_by_sources(
         root,
         workspace_files,
@@ -171,16 +180,23 @@ fn yarn_bundle_path_candidates(workspace_files: &[PathBuf]) -> BTreeSet<String> 
 }
 
 fn yarn_bundle_content_skip_eligible(
-    workspace_files: &[PathBuf],
+    yarn_path_candidates: &BTreeSet<String>,
     sources: &HashMap<PathBuf, String>,
+    changed_yarn: &BTreeSet<String>,
+    declared_handwritten_yarn: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    yarn_bundle_path_candidates(workspace_files)
-        .into_iter()
+    yarn_path_candidates
+        .iter()
+        .filter(|path| {
+            !changed_yarn.contains(path.as_str())
+                && !declared_handwritten_yarn.contains(path.as_str())
+        })
         .filter(|path| {
             sources
                 .get(Path::new(path.as_str()))
                 .is_some_and(|source| source_eligible_for_yarn_bundle_content_skip(source))
         })
+        .cloned()
         .collect()
 }
 
@@ -188,18 +204,20 @@ fn source_eligible_for_yarn_bundle_content_skip(source: &str) -> bool {
     if source.len() < YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES {
         return false;
     }
-    yarn_distribution_marker_in_code(source)
+    yarn_distribution_marker_occurrences_in_code(source) >= YARN_DISTRIBUTION_MARKER_MIN_OCCURRENCES
 }
 
-/// True when `@yarnpkg/` appears outside comments (not comment-only spoofing).
-fn yarn_distribution_marker_in_code(source: &str) -> bool {
-    let mut index = 0;
+/// Count `@yarnpkg/` segments outside comments and string literals (UTF-8 safe).
+fn yarn_distribution_marker_occurrences_in_code(source: &str) -> usize {
+    let mut count = 0usize;
+    let mut index = 0usize;
     while index < source.len() {
+        index = source.floor_char_boundary(index);
         if source[index..].starts_with("/*") {
             let Some(close) = source[index + 2..].find("*/") else {
                 break;
             };
-            index += 2 + close + 2;
+            index = source.floor_char_boundary(index + 2 + close + 2);
             continue;
         }
         if source[index..].starts_with("//") {
@@ -207,15 +225,45 @@ fn yarn_distribution_marker_in_code(source: &str) -> bool {
                 .find('\n')
                 .map(|offset| index + offset)
                 .unwrap_or(source.len());
-            index = line_end.saturating_add(1);
+            index = source.floor_char_boundary(line_end.saturating_add(1));
             continue;
         }
-        if source[index..].starts_with(YARN_DISTRIBUTION_MARKER) {
-            return true;
+        let Some(quote) = source[index..]
+            .chars()
+            .next()
+            .filter(|ch| matches!(ch, '"' | '\'' | '`'))
+        else {
+            if source[index..].starts_with(YARN_DISTRIBUTION_MARKER) {
+                count += 1;
+                index = source.floor_char_boundary(index + YARN_DISTRIBUTION_MARKER.len());
+                continue;
+            }
+            index = source.floor_char_boundary(
+                index + source[index..].chars().next().map_or(1, char::len_utf8),
+            );
+            continue;
+        };
+        index += quote.len_utf8();
+        while index < source.len() {
+            index = source.floor_char_boundary(index);
+            if source[index..].starts_with('\\') {
+                let advance = source[index..]
+                    .chars()
+                    .nth(1)
+                    .map_or(2, |ch| ch.len_utf8() + 1);
+                index = source.floor_char_boundary(index + advance);
+                continue;
+            }
+            if source[index..].starts_with(quote) {
+                index += quote.len_utf8();
+                break;
+            }
+            index = source.floor_char_boundary(
+                index + source[index..].chars().next().map_or(1, char::len_utf8),
+            );
         }
-        index += 1;
     }
-    false
+    count
 }
 
 fn changed_yarn_paths(changed_paths: &[String], yarn_paths: &BTreeSet<String>) -> BTreeSet<String> {
@@ -302,14 +350,15 @@ fn expand_yarn_paths_via_commonjs_requires(
             continue;
         };
         for specifier in import_specifiers(source) {
-            if let Some(resolved) =
+            let Some(resolved) =
                 yarn_path_named_by_import(root, &file, &specifier, yarn_paths, alias_map)
+            else {
+                continue;
+            };
+            if imported.insert(resolved.clone())
+                && !content_skip_eligible.contains(resolved.as_str())
             {
-                if imported.insert(resolved.clone()) {
-                    if !content_skip_eligible.contains(resolved.as_str()) {
-                        queue.push(resolved);
-                    }
-                }
+                queue.push(resolved);
             }
         }
     }
