@@ -9,7 +9,8 @@
 use super::super::PythonOwner;
 use super::super::module_constants::visit_exprs_in_statements;
 use super::{
-    BTreeMap, BTreeSet, Expr, Function, Module, ModuleBindingFacts, Names, Run, Stmt, Value, ast,
+    Answer, BTreeMap, BTreeSet, Expr, Function, Module, ModuleBindingFacts, Names, Run, Stmt,
+    Value, ast,
 };
 
 /// Hooks that decide what an attribute holds or what building an object does.
@@ -167,22 +168,23 @@ impl<'a> Module<'a> {
         Some(class.methods.get("__init__")?.args)
     }
 
-    /// What the changed function returns for `given`.
-    pub(super) fn answer(&self, owner: &PythonOwner, given: &Given) -> Option<Answer> {
+    /// How the changed function ends for `given`, and the module's names it read.
+    pub(super) fn answer(
+        &self,
+        owner: &PythonOwner,
+        given: &Given,
+    ) -> Option<(Answer, BTreeSet<String>)> {
         let mut run = Run::new(self);
-        let value = match &given.object {
+        let returned = match &given.object {
             None => {
                 let function = self.changed(owner)?;
-                run.run_function(&function, None, &mut Names::new(), &given.call)?
+                run.run_function(&function, None, &mut Names::new(), &given.call)
             }
-            Some(object) => run.method(&owner.class_path, object, &owner.name, &given.call)?,
+            Some(object) => run.method(&owner.class_path, object, &owner.name, &given.call),
         };
-        Some((value, run.read))
+        Some((run.end(returned)?, run.read))
     }
 }
-
-/// The result and the module's names the call read.
-pub(super) type Answer = (Value, BTreeSet<String>);
 
 /// Whether the module gives the class itself to a call that may change it.
 fn handed_on(class: &str, module: &[Stmt]) -> bool {

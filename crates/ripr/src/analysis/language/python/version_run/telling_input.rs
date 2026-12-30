@@ -3,13 +3,14 @@
 //! The tested calls all give one value, so a test that notices the edit needs
 //! another input. The search changes one argument of a tested call at a time,
 //! then two, to nearby values, to values built from the literals of the changed
-//! line, and to the number where the answer changes. It runs both versions. An edit that changes no result (`a * b` made
+//! line and the other arguments, and to the number where the answer changes. It
+//! runs both versions. An edit that changes no result (`a * b` made
 //! `b * a`) has no such input: there is nothing a test could notice, so the
 //! finding keeps its class.
 
 use super::super::PythonOwner;
 use super::methods::{Arguments, Given};
-use super::{Module, Names, Run, Value, ast};
+use super::{Answer, Module, Names, Run, Value, ast};
 use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// Tested calls the search starts from, and calls it runs in all.
@@ -34,7 +35,7 @@ const SHOWN: usize = 60;
 
 /// An input that tells the two versions apart.
 pub(super) struct TellingInput {
-    /// `n == -1`, and what both versions return for it. `None` when they are
+    /// `n == -1`, and how both versions end for it. `None` when they are
     /// too long to show.
     pub(super) shown: Option<(String, String)>,
 }
@@ -82,9 +83,9 @@ struct Varied {
     tested: Value,
 }
 
-/// What both versions return for one input.
+/// How both versions end for one input.
 enum Told {
-    Same(Value),
+    Same(Answer),
     Apart(Option<(String, String)>),
     Unread,
 }
@@ -95,7 +96,11 @@ impl Search<'_, '_> {
     fn near(&mut self, start: &Given, also: Option<&str>) -> Option<(String, String)> {
         for varied in self.varied(start) {
             let mut answered = Vec::new();
-            for value in nearby(&varied.tested, &self.literals, MAX_DEPTH) {
+            let mut values = nearby(&varied.tested, &self.literals, MAX_DEPTH);
+            if let Value::Int(tested) = varied.tested {
+                values.extend(beside(tested, &self.literals, others(start, &varied)));
+            }
+            for value in values {
                 match self.told(start, &varied, &value, also)? {
                     Told::Apart(Some(shown)) => return Some(shown),
                     Told::Same(answer) => {
@@ -120,7 +125,7 @@ impl Search<'_, '_> {
         &mut self,
         start: &Given,
         varied: &Varied,
-        mut answered: Vec<(i128, Value)>,
+        mut answered: Vec<(i128, Answer)>,
         also: Option<&str>,
     ) -> Option<(String, String)> {
         if answered.is_empty() {
@@ -135,7 +140,7 @@ impl Search<'_, '_> {
         let changes: Vec<_> = answered
             .windows(2)
             .filter_map(|pair| match pair {
-                [(low, before), (high, after)] if before.equals(after) == Some(false) => {
+                [(low, before), (high, after)] if apart(before, after) => {
                     Some((*low, *high, before.clone()))
                 }
                 _ => None,
@@ -146,7 +151,7 @@ impl Search<'_, '_> {
                 let middle = low + (high - low) / 2;
                 match self.told(start, varied, &Value::Int(middle), also)? {
                     Told::Apart(Some(shown)) => return Some(shown),
-                    Told::Same(answer) if answer.equals(&before) == Some(true) => low = middle,
+                    Told::Same(answer) if !apart(&answer, &before) => low = middle,
                     Told::Same(_) => high = middle,
                     Told::Apart(None) | Told::Unread => break,
                 }
@@ -202,26 +207,42 @@ impl Search<'_, '_> {
             self.unread += 1;
             return Some(Told::Unread);
         };
-        match before.equals(&after) {
-            Some(false) => self.found = true,
-            Some(true) => return Some(Told::Same(before)),
-            None => return Some(Told::Unread),
+        if !apart(&before, &after) {
+            // Values that cannot be compared tell nothing.
+            let same = before.alike(&after, |left, right| left.equals(right) == Some(true));
+            return Some(if same {
+                Told::Same(before)
+            } else {
+                Told::Unread
+            });
         }
+        self.found = true;
+        let verbs = (before.verb(), after.verb());
         let short = |value: &Value| value.repr().filter(|text| text.len() <= SHOWN);
         let call = given.text(self.owner).filter(|call| call.len() <= SHOWN);
         let (Some(value), Some(before), Some(after), Some(call)) =
-            (short(value), short(&before), short(&after), call)
+            (short(value), before.shown(SHOWN), after.shown(SHOWN), call)
         else {
             return Some(Told::Apart(None));
         };
         let also = also.map(|also| format!("{also} and ")).unwrap_or_default();
         Some(Told::Apart(Some((
             format!("{also}{} == {value}", varied.name),
-            format!("`{call}` returns `{before}` with the old line and `{after}` with the new one"),
+            if verbs.0 == verbs.1 {
+                format!(
+                    "`{call}` {} `{before}` with the old line and `{after}` with the new one",
+                    verbs.0
+                )
+            } else {
+                format!(
+                    "`{call}` {} `{before}` with the old line and {} `{after}` with the new one",
+                    verbs.0, verbs.1
+                )
+            },
         ))))
     }
 
-    fn answer(&self, module: &Module<'_>, given: &Given) -> Option<Value> {
+    fn answer(&self, module: &Module<'_>, given: &Given) -> Option<Answer> {
         Some(module.answer(self.owner, given)?.0)
     }
 
@@ -300,6 +321,57 @@ fn put(start: &Given, varied: &Varied, value: &Value) -> Option<Given> {
         },
     }
     Some(given)
+}
+
+/// Whether the two ends surely differ.
+fn apart(before: &Answer, after: &Answer) -> bool {
+    !before.alike(after, |left, right| left.equals(right) != Some(false))
+}
+
+/// The other integers the call or its object is given: `x - y > 100` has the
+/// bound of `x` stand `y` away from the literal.
+fn others(start: &Given, varied: &Varied) -> Vec<i128> {
+    let of = |of_object: bool, (positional, keywords): &Arguments| {
+        positional
+            .iter()
+            .chain(keywords.iter().map(|(_, value)| value))
+            .enumerate()
+            .filter(|(at, _)| of_object != varied.of_object || *at != varied.at)
+            .filter_map(|(_, value)| match value {
+                Value::Int(value) => Some(*value),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut found = of(false, &start.call);
+    if let Some(object) = &start.object {
+        found.extend(of(true, object));
+    }
+    found
+}
+
+/// Integers that stand another argument away from a literal.
+fn beside(tested: i128, literals: &[Value], others: Vec<i128>) -> Vec<Value> {
+    let mut found = Vec::new();
+    for other in others {
+        found.push(Some(other));
+        for literal in literals {
+            if let Value::Int(literal) = literal {
+                found.extend([
+                    literal.checked_add(other),
+                    literal.checked_sub(other),
+                    other.checked_sub(*literal),
+                    literal.checked_div(other),
+                ]);
+            }
+        }
+    }
+    found
+        .into_iter()
+        .flatten()
+        .filter(|value| *value != tested)
+        .map(Value::Int)
+        .collect()
 }
 
 /// The number and text literals of the lines.

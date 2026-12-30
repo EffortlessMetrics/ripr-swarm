@@ -3788,17 +3788,24 @@ mutant calibrates the rule; ripr reports only the static shape.
     same test or another. The same holds for a comparison of a computed value
     (`x + 1 > 1000` made `x + 1 >= 1000`), a condition with `and` or `or`, and a
     changed default. The message names one call with its value, and asks for a
-    nearby input that returned two different values. When ripr finds no such
+    nearby input that returned two different values. The search varies one
+    argument, by the literals of the line and the other arguments, and once more
+    with a `bool` argument turned over. When ripr finds no such
     input, as for `a * b` made `b * a` or `sum(n)` made `sum(n, 0)`, the credit
     stays: the edit may change no result, and then no test could notice it.
 
     The function's assignments, `if` statements, loops, comprehensions and
     expressions over numbers, ASCII text, lists, tuples and dicts are run within a
-    limit of steps, with calls of plain functions of its module. A list or dict
-    the function builds changes in place under the one local that owns it. The
-    credit stays when any call, argument or statement is not read (a list or dict
-    of the module, a second name for a list that changes, a parameter changed in
-    place, an imported call), when the function may be reached another way (a
+    limit of steps, with calls of plain functions of its module, and of `floor`,
+    `ceil`, `trunc`, `fabs` and `sqrt` of the standard module `math`. A list or
+    dict the function builds changes in place under the one local that owns it. A
+    `raise` that names its class ends a run as a return does (#20310): two runs
+    end alike when they raise one class with equal arguments, so
+    `if value < 0: raise ValueError("negative")` made `value <= 0` is not credited
+    by `pytest.raises(ValueError, match="negative")` around `f(-10)`. The credit
+    stays when any call, argument or statement is not read (a list or dict of the
+    module, a second name for a list that changes, a parameter changed in place,
+    an imported call), when the function may be reached another way (a
     helper, a fixture, a module-level call, another function of its module), when
     a test or another module may replace a name the function reads
     (`demo.LIMIT = 3`), and when a test could tell
@@ -3806,7 +3813,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     its copy only where the test does nothing but compare. A rewrite that keeps
     a comparison on every integer (`x >= 3` made `x > 2`) follows the pinned-bound
     rule of RIPR-SPEC-0028 instead. The tests are
-    `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
+    `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`
+    and `crates/ripr/tests/python_rebound_operand_20310.rs`.
 
     A plain method is run the same way when its test builds the object
     (`Cart(1000).big(3)`, or `cart = Cart(1000)` and `cart.big(3)`). The class has
