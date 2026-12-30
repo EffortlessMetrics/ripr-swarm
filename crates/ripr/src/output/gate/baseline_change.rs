@@ -9,6 +9,7 @@
 
 use super::baseline_match::{BaselineEntry, BaselineIndex, baseline_index_from_value};
 use super::model::*;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
