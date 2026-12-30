@@ -335,7 +335,7 @@ pub(crate) fn lead_finding<'a>(
         })
         .filter(|finding| file_role_rank(finding, root, &role_context) == 0)
         .collect();
-    findings
+    let ranked: Vec<(TriageRank<'_>, &'a Finding)> = findings
         .iter()
         .copied()
         .filter(|finding| finding.is_candidate_actionable())
@@ -345,8 +345,17 @@ pub(crate) fn lead_finding<'a>(
                 finding,
             )
         })
-        .reduce(|best, next| if next.0 < best.0 { next } else { best })
-        .map(|(_, finding)| finding)
+        .collect();
+    let lead = ranked
+        .iter()
+        .copied()
+        .reduce(|best, next| if next.0 < best.0 { next } else { best })?;
+    // #21212: a changed field decides which line leads, not which finding of
+    // that line: the first one keeps its test stub and its next step.
+    ranked
+        .iter()
+        .find(|(rank, _)| rank.without_field_key() == lead.0.without_field_key())
+        .map(|(_, finding)| *finding)
 }
 
 /// #21212: the gap that would lead if `lead` were not an unexplained missing
@@ -3435,6 +3444,16 @@ struct TriageRank<'a> {
     not_changed_field: u8,
     path: &'a std::path::Path,
     line: usize,
+}
+
+impl TriageRank<'_> {
+    /// Equal for two findings of one line that tie on every other key.
+    fn without_field_key(self) -> Self {
+        Self {
+            not_changed_field: 0,
+            ..self
+        }
+    }
 }
 
 fn triage_rank<'a>(

@@ -63,6 +63,23 @@ fn the_other_kinds_keep_line_order() {
     }
 }
 
+/// The rule picks the line. Of two findings on that line the first one still
+/// leads, so a line does not lose its test stub to the field inside it.
+#[test]
+fn the_first_finding_of_the_chosen_line_leads() {
+    let class = ExposureClass::WeaklyExposed;
+    let elsewhere = changed(1, &class, &ProbeFamily::Predicate);
+    let mut whole_line = changed(9, &class, &ProbeFamily::ErrorPath);
+    whole_line.id = "finding:whole-line".to_string();
+    let field = changed(9, &class, &ProbeFamily::FieldConstruction);
+    let output = test_output(vec![elsewhere, whole_line, field]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("finding:whole-line")
+    );
+}
+
 /// The kind only breaks a tie: a finding that is stronger on an earlier key
 /// keeps its lead over a changed field.
 #[test]
