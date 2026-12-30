@@ -1728,6 +1728,16 @@ which passes whatever the warning says. The expressions of an f-string are code.
 keeps its word, because it reads which branch ran, and a line or an assertion
 whose quotes do not close keeps the credit it had.
 
+A field that a changed `return` only reads is an input of the method, not its
+result (#22887). For `return self.spec + "!"`, `assert box.spec == "a"` earns no
+credit when the test calls the method on that same `box`: it holds whatever the
+method returns. The reader covers `self.x` and `cls.x` under operators,
+comparisons, conditions, tuples, lists and f-strings. A field inside a call or a
+subscript keeps the credit, because the call may change it. So does a field of
+another object (`other = box.label()`, `other.spec`), and a test that stores the
+result back (`box.spec = box.label()`, `box = box.label()`) or binds the name
+twice.
+
 No branch credits a changed constructor argument from a field it does not
 decide (#21283). When the changed line is `ctx = Context("server")` or
 `return Context("server")`, an assertion that compares only fields of the
