@@ -23027,6 +23027,7 @@ mod jsx_untaken_arm_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
+mod closest_import_tests;
 mod local_boundary_check_tests;
 mod local_helper_credit_tests;
 mod lookup_table_tests;

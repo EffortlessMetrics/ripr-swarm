@@ -655,6 +655,12 @@ climbs above the workspace root or carries a rooted or prefix component, and
 a `..` segment captured from the importer's specifier by a `*` is never
 applied.
 
+Closest import amendment (#23012): when several tests import the owner's name
+through specifiers ripr cannot resolve, the `typescript_path_alias_unresolved`
+disclosure names one whose specifier ends in the owner's file name or one of
+its folders (`lib/ui-solid-dom` for `src/ui-solid-dom/Table.tsx`), before a
+sibling entry point that exports the same name.
+
 ## Metrics
 
 - `tsconfig_alias_flag_on_exposed` â€” flag ON + unique resolution â†’ `exposed` (AC-1)

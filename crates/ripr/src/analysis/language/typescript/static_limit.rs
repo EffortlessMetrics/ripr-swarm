@@ -21,6 +21,7 @@ use super::build_output::{BuildOutput, build_output_of};
 use super::*;
 use crate::analysis::committed_source::is_file_at;
 
+mod closest_import;
 mod omitted_assertion;
 
 /// A named TypeScript limitation derived from a real detected TypeScript construct.
@@ -610,7 +611,7 @@ pub(crate) fn alias_gap_for_unresolved_import(
     alias_unavailable: Option<&TsAliasMapLoadGap>,
     workspace_root: Option<&Path>,
 ) -> Option<TsAliasGapDisclosure> {
-    for test in all_tests {
+    for test in closest_import::closest_import_first(owner, all_tests) {
         if owner_was_credited(test) {
             // Already credited — no gap to disclose.
             continue;
