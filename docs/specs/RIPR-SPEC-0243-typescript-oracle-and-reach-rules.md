@@ -565,7 +565,8 @@ loop variable or callback parameter named `test`, `it` or `describe` is not
 descended. The dropped-registration disclosure no longer fires for these shapes.
 
 **Rule 21b. A registration loop reads a literal table through its rows (#18939).**
-A `const` bound to an array or object literal carries the literal's shape:
+A `const`, `let` or `var` bound to an array or object literal carries the
+literal's shape:
 arrays element by element, objects property by property, constants as truthy or
 falsy, and everything else (a call, a name, a spread, a hole, a computed,
 repeated or `__proto__` key, an accessor, an object with an own `length`,
@@ -609,6 +610,13 @@ values: a `var` is one variable for every pass, and a deferred `describe`
 callback reads it after the last pass. A `.forEach` whose callback is a
 generator is not walked, since `forEach` discards the generator without running
 its body.
+
+A `let` or `var` counts like a `const` while the file never writes the name
+again. A `var` also needs to be the only `var` or `function` of that name in
+its function, since those share one variable whatever block they are in, and it
+counts only for the statements after it: before its initializer runs it reads as
+`undefined`, and `for (const key in undefined)` runs no pass. The same three
+conditions decide which name is a known non-empty literal under Rule 21.
 
 The literal says what runs only while the file leaves it as written. One pass
 over the file records how each name is used, and every use is unsafe unless
@@ -3224,7 +3232,8 @@ StaticUnknown families always pass it.
 
   An exact `toBe`, `toEqual` or `toStrictEqual` comparison of two fixed
   literals cannot observe a changed effect (#11244). This applies to
-  scalars and the all-literal containers above (#11255), even when a key
+  scalars, to arithmetic over scalars such as `1 + 1` (#20694),
+  and to the all-literal containers above (#11255), even when a key
   or string names the changed call. Either operand can read a side channel,
   so `expect(1).toBe(log.length)` keeps its existing reading. A separate
   assertion in the same test can still establish observation.
