@@ -268,15 +268,20 @@ pub(crate) fn escape_id_controls(text: &str) -> String {
 
 /// A path that an id prints as it is: [`escape_id_controls`], where a name
 /// that already spells such an escape (`a%0Ab`) has its `%` escaped too, so no
-/// two paths share the text. Any other `%` stays.
+/// two paths share the text. Any other `%` stays, also in `a%20b`, which no
+/// escape here writes: its id is the one saved reports and clients hold.
 pub(crate) fn escape_id_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for (at, ch) in path.char_indices() {
         out.push(ch);
         let spells_an_escape = ch == '%'
-            && path.as_bytes()[at + 1..]
-                .get(..2)
-                .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit));
+            && path
+                .get(at + 1..at + 3)
+                .filter(|pair| pair.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                // The first byte of a control character (C0, DEL, C1), of
+                // U+2028 or U+2029, or the `%` this function escapes.
+                .is_some_and(|byte| byte.is_ascii_control() || matches!(byte, 0xC2 | 0xE2 | b'%'));
         if spells_an_escape {
             out.push_str("25");
         }

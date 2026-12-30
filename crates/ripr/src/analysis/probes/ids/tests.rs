@@ -258,9 +258,12 @@ fn a_file_name_that_spells_an_escape_keeps_its_own_id_text() {
     assert_eq!(escape_id_path("src/a\nb.py"), "src/a%0Ab.py");
     assert_eq!(escape_id_path("src/a%0Ab.py"), "src/a%250Ab.py");
     assert_eq!(escape_id_path("src/a%250Ab.py"), "src/a%25250Ab.py");
+    assert_eq!(escape_id_path("src/a\u{2028}b.py"), "src/a%E2%80%A8b.py");
+    assert_eq!(escape_id_path("src/a%E2%80%A8b.py"), "src/a%25E2%80%A8b.py");
     for plain in [
         "src/100%.py",
         "src/a%zz.py",
+        "src/a%20b.py",
         "src/%é.py",
         "src/a.py",
         "%",
