@@ -21,6 +21,7 @@
 
 use super::extraction_cache::{self, FileFacts, TestExtraction};
 use super::tsconfig::TsAliasMap;
+use crate::analysis::committed_source::with_overlay;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -142,6 +143,7 @@ pub(super) fn derive_window(
         return Prefetched::default();
     }
     let next = AtomicUsize::new(0);
+    let overlay = crate::analysis::committed_source::current_overlay();
     let results: Mutex<Prefetched> = Mutex::new(Prefetched::default());
     std::thread::scope(|scope| {
         let mut spawned = Vec::with_capacity(workers);
@@ -160,7 +162,9 @@ pub(super) fn derive_window(
                         // loop then derives it serially, exactly as before.
                         let _derived =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                derive(request, workspace_root, alias_map, &results);
+                                with_overlay(overlay.clone(), || {
+                                    derive(request, workspace_root, alias_map, &results);
+                                });
                             }));
                     }
                 });

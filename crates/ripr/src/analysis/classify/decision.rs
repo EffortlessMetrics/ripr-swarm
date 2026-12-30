@@ -2,6 +2,7 @@ use super::super::rust_index::{FunctionSummary, TestSummary};
 use super::boundary_pairing::SAME_TEST_PAIRING_MISSING;
 use super::mask_pin::MASK_BITS_UNEXERCISED;
 use super::operand_pin::FIELD_PINNED_EQUAL_TO_OPERAND;
+use super::panic_text_change::PANIC_TEXT_UNREAD;
 use super::reveal::wrapper_error_seam_expression;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
@@ -151,11 +152,18 @@ pub(in crate::analysis) fn missing_evidence(
     {
         missing.push("No detected boundary input for the changed predicate".to_string());
     }
-    if observe.state != StageState::Yes && !refused_context {
+    // #5334: a helper-value-only route names its own gap below; its oracle
+    // was found, so "no oracle was detected" would be false.
+    if observe.state != StageState::Yes
+        && !refused_context
+        && observe.summary != super::reveal::HELPER_VALUE_REACH_ONLY_OBSERVE
+    {
         missing.push("No relevant oracle was detected".to_string());
     }
     if discriminate.state != StageState::Yes {
-        if matches!(
+        if discriminate.summary == super::reveal::HELPER_VALUE_REACH_ONLY {
+            missing.push(super::reveal::HELPER_VALUE_REACH_ONLY_MISSING.to_string());
+        } else if matches!(
             probe.family,
             ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
         ) && wrapper_error_seam_expression(&[probe.expression.as_str()])
@@ -174,6 +182,7 @@ pub(in crate::analysis) fn missing_evidence(
         } else if discriminate.summary.contains(SAME_TEST_PAIRING_MISSING)
             || discriminate.summary.contains(FIELD_PINNED_EQUAL_TO_OPERAND)
             || discriminate.summary.contains(MASK_BITS_UNEXERCISED)
+            || discriminate.summary.contains(PANIC_TEXT_UNREAD)
         {
             missing.push(discriminate.summary.clone());
         } else {

@@ -183,6 +183,7 @@ pub use ripr_contract::domain::compare_fixture_delta;
 pub(crate) use ripr_contract::domain::declared_const_name;
 pub(crate) use ripr_contract::domain::enablement_tip_keeps_rust;
 pub(crate) use ripr_contract::domain::enablement_tip_languages;
+pub(crate) use ripr_contract::domain::enablement_tip_nested_cargo;
 pub(crate) use ripr_contract::domain::exact_assertion_fact;
 #[cfg(test)]
 pub(crate) use ripr_contract::domain::example_preregistered_study;
@@ -199,6 +200,8 @@ pub(crate) use ripr_contract::domain::input_boundary_fact;
 pub(crate) use ripr_contract::domain::intervention_study_codes;
 pub(crate) use ripr_contract::domain::is_pytest_verify_command;
 pub(crate) use ripr_contract::domain::is_unselected_input_reason;
+#[cfg(feature = "go-identity-preview")]
+pub use ripr_contract::domain::language::PreviewLanguageId;
 #[cfg(feature = "lang-perl")]
 pub(crate) use ripr_contract::domain::perl_fact_packet_guidance;
 pub(crate) use ripr_contract::domain::pytest_verify_interpreter;
@@ -229,6 +232,7 @@ pub(crate) use ripr_contract::domain::test_activation;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use ripr_contract::domain::ts_oracle_kind_matches_seam;
 pub use ripr_contract::domain::verify_command_is_unbounded_repo_exposure_snapshot_compare;
+pub(crate) use ripr_contract::domain::verify_config_path_is_package_local;
 pub(crate) use ripr_contract::domain::why_capped_line;
 pub(crate) use ripr_contract::domain::{
     CanonicalSourceRole, FactCurrentnessV1, PROJECT_FACTS_SCHEMA_VERSION, ProjectFactsV1,

@@ -1,0 +1,9 @@
+# Added re-exports of the receiver struct in the same diff (#20909) under RIPR-SPEC-0158.
+[[extend]]
+id = "RIPR-SPEC-0158"
+tests = [
+  "crates/ripr/tests/receiver_constructor_boundary.rs::added_reexport_in_the_same_diff_does_not_block_field_boundary",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer/receiver_value/old_side.rs",
+]
