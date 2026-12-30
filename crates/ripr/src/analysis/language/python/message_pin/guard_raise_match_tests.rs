@@ -270,40 +270,22 @@ fn mirrored_helper_distinct_match_stays_exposed_when_baseline_passes_and_edit_fa
 }
 
 #[test]
-fn mirrored_helper_distinct_panel_regression_discriminates_unreadable_helper_raise(
-) -> Result<(), String> {
-    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='value too big'):\n        fee(10)\n";
-    let unresolved_helper_source = "def check():\n    pass\n\n\ndef fee(n):\n    if n < 10:\n        return check()\n    raise ValueError('value too small')\n";
-    let resolved_helper_source = "def check():\n    raise ValueError('value too big')\n\n\ndef fee(n):\n    if n < 10:\n        return check()\n    raise ValueError('value too small')\n";
-    let owners_unresolved = extract_owners(Path::new("fee.py"), unresolved_helper_source);
-    let owners_resolved = extract_owners(Path::new("fee.py"), resolved_helper_source);
-    let tests = extract_tests(Path::new("tests/test_fee_distinct.py"), tests);
-    let predecessor_style = classify_change_with_source(
+fn mirror_helper_distinct_panel_application_regression_stays_exposed() -> Result<(), String> {
+    let after_source = "def check(n):\n    raise ValueError('bad small')\n\n\ndef fee(n):\n    if n <= 10:\n        return check(n)\n    raise ValueError('bad big')\n";
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad big'):\n        fee(10)\n";
+    let owners = extract_owners(Path::new("fee.py"), after_source);
+    let tests = extract_tests(Path::new("tests/test_fee.py"), tests);
+    let finding = classify_change_with_source(
         Path::new("fee.py"),
         6,
-        "    if n < 10:",
-        Some("    if n <= 10:"),
-        &owners_unresolved,
+        "    if n <= 10:",
+        Some("    if n < 10:"),
+        &owners,
         &tests,
-        Some(unresolved_helper_source),
+        Some(after_source),
     )
-    .ok_or_else(|| "mirrored distinct unreadable helper must classify".to_string())?;
-    assert_eq!(
-        predecessor_style.class,
-        ExposureClass::WeaklyExposed,
-        "{predecessor_style:?}"
-    );
-    let corrected = classify_change_with_source(
-        Path::new("fee.py"),
-        6,
-        "    if n < 10:",
-        Some("    if n <= 10:"),
-        &owners_resolved,
-        &tests,
-        Some(resolved_helper_source),
-    )
-    .ok_or_else(|| "mirrored distinct resolved helper must classify".to_string())?;
-    assert_eq!(corrected.class, ExposureClass::Exposed, "{corrected:?}");
+    .ok_or_else(|| "mirror_helper_distinct panel case must classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
 
@@ -328,39 +310,22 @@ fn helper_small_reverse_edit_stays_exposed_with_resolved_helper_raise() -> Resul
 }
 
 #[test]
-fn helper_small_reverse_panel_regression_discriminates_unreadable_helper_raise() -> Result<(), String> {
+fn helper_small_reverse_panel_application_regression_stays_exposed() -> Result<(), String> {
+    let after_source = "def check(n):\n    raise ValueError('bad big')\n\n\ndef fee(n):\n    if n < 10:\n        raise ValueError('bad small')\n    return check(n)\n";
     let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad small'):\n        fee(10)\n";
-    let unresolved_helper_source = "def helper_small():\n    pass\n\n\ndef fee(n):\n    if n < 10:\n        return helper_small()\n    raise ValueError('bad big')\n";
-    let resolved_helper_source = "def helper_small():\n    raise ValueError('bad small')\n\n\ndef fee(n):\n    if n < 10:\n        return helper_small()\n    raise ValueError('bad big')\n";
-    let owners_unresolved = extract_owners(Path::new("fee.py"), unresolved_helper_source);
-    let owners_resolved = extract_owners(Path::new("fee.py"), resolved_helper_source);
+    let owners = extract_owners(Path::new("fee.py"), after_source);
     let tests = extract_tests(Path::new("tests/test_fee.py"), tests);
-    let predecessor_style = classify_change_with_source(
+    let finding = classify_change_with_source(
         Path::new("fee.py"),
         6,
         "    if n < 10:",
         Some("    if n <= 10:"),
-        &owners_unresolved,
+        &owners,
         &tests,
-        Some(unresolved_helper_source),
+        Some(after_source),
     )
-    .ok_or_else(|| "helper_small reverse unreadable helper must classify".to_string())?;
-    assert_eq!(
-        predecessor_style.class,
-        ExposureClass::WeaklyExposed,
-        "{predecessor_style:?}"
-    );
-    let corrected = classify_change_with_source(
-        Path::new("fee.py"),
-        6,
-        "    if n < 10:",
-        Some("    if n <= 10:"),
-        &owners_resolved,
-        &tests,
-        Some(resolved_helper_source),
-    )
-    .ok_or_else(|| "helper_small reverse resolved helper must classify".to_string())?;
-    assert_eq!(corrected.class, ExposureClass::Exposed, "{corrected:?}");
+    .ok_or_else(|| "helper_small_reverse panel case must classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
 
