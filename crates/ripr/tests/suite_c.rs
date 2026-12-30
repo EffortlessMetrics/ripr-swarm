@@ -46,6 +46,8 @@ mod changed_line_branch_16524;
 mod check_agent_repair_route_agree;
 #[path = "check_boundary_value_elision.rs"]
 mod check_boundary_value_elision;
+#[path = "check_cases_21474.rs"]
+mod check_cases_21474;
 #[path = "check_conflicted_merge.rs"]
 mod check_conflicted_merge;
 #[path = "check_dead_end_routes.rs"]

@@ -75,6 +75,7 @@ test = [
   { name = "changed_line_branch_16524", path = "tests/changed_line_branch_16524.rs", test = false },
   { name = "check_agent_repair_route_agree", path = "tests/check_agent_repair_route_agree.rs", test = false },
   { name = "check_boundary_value_elision", path = "tests/check_boundary_value_elision.rs", test = false },
+  { name = "check_cases_21474", path = "tests/check_cases_21474.rs", test = false },
   { name = "check_conflicted_merge", path = "tests/check_conflicted_merge.rs", test = false },
   { name = "check_dead_end_routes", path = "tests/check_dead_end_routes.rs", test = false },
   { name = "check_deletion_only_scope_17931", path = "tests/check_deletion_only_scope_17931.rs", test = false },
