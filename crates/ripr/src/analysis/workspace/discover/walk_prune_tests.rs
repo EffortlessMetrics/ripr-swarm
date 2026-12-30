@@ -94,6 +94,38 @@ fn nested_git_worktree_file_inside_ignored_directory_is_skipped() -> Result<(), 
 }
 
 #[test]
+fn gitignore_change_between_run_scopes_updates_prune_rules() -> Result<(), String> {
+    let root = temp_root("gitignore-scope-refresh");
+    let _ = fs::remove_dir_all(&root);
+    seed_package(&root)?;
+    write(&root.join("vendor-cache/stray.rs"), "pub fn stray() {}\n")?;
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    let files_without_ignore = {
+        let _scope = crate::analysis::syntax::run_memo::enter();
+        discover_rust_files(&root)?
+    };
+    write(&root.join(".gitignore"), "vendor-cache/\n")?;
+    let files_with_ignore = {
+        let _scope = crate::analysis::syntax::run_memo::enter();
+        discover_rust_files(&root)?
+    };
+    let _ = fs::remove_dir_all(&root);
+    assert!(
+        files_without_ignore
+            .iter()
+            .any(|path| path == "vendor-cache/stray.rs"),
+        "pre-ignore discovery must index the vendor tree: {files_without_ignore:?}"
+    );
+    assert!(
+        !files_with_ignore
+            .iter()
+            .any(|path| path.starts_with("vendor-cache/")),
+        "a new run scope must observe the updated gitignore: {files_with_ignore:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn gitignored_unreferenced_rust_files_are_skipped() -> Result<(), String> {
     let root = temp_root("ignored-unreferenced");
     let _ = fs::remove_dir_all(&root);

@@ -63,6 +63,9 @@ pub(crate) enum Product {
     /// Not a syntax product: the workspace `cargo metadata` probe, keyed by
     /// the workspace root (#18102).
     CargoMetadataProbe,
+    /// Workspace discovery walk-prune rules (`git status` ignored prefixes),
+    /// keyed by the workspace root (#20757).
+    WalkPruneRules,
 }
 
 impl Product {
@@ -102,6 +105,7 @@ impl Product {
             Self::ModuleStaticsByFn => "module_statics_by_fn",
             Self::LibraryModulePaths => "library_module_paths",
             Self::CargoMetadataProbe => "cargo_metadata_probe",
+            Self::WalkPruneRules => "walk_prune_rules",
         }
     }
 }

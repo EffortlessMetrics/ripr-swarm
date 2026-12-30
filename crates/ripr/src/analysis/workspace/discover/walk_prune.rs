@@ -7,9 +7,9 @@
 
 use super::DEFAULT_IGNORED_DIRS;
 use crate::analysis::workspace::cargo_targets;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 /// Cap manifest enumeration separate from the main discovery budget.
 const MAX_MANIFEST_WALK_ENTRIES: usize = 50_000;
@@ -37,21 +37,17 @@ pub(crate) struct WalkPrune {
 }
 
 impl WalkPrune {
-    /// Reuse one loaded ruleset per workspace root for the whole process.
+    /// Reuse one loaded ruleset per workspace root for the current run memo
+    /// scope; outside a scope each call loads afresh.
     pub(crate) fn shared(workspace_root: &Path) -> Arc<Self> {
-        static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<WalkPrune>>>> = OnceLock::new();
         let workspace_root =
             std::path::absolute(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-        let mut guard = CACHE
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if let Some(prune) = guard.get(&workspace_root) {
-            return Arc::clone(prune);
-        }
-        let prune = Arc::new(Self::load_uncached(&workspace_root));
-        guard.insert(workspace_root, Arc::clone(&prune));
-        prune
+        crate::analysis::syntax::run_memo::memoize(
+            crate::analysis::syntax::run_memo::Product::WalkPruneRules,
+            0,
+            &format!("{workspace_root:?}"),
+            || Arc::new(Self::load_uncached(&workspace_root)),
+        )
     }
 
     fn load_uncached(workspace_root: &Path) -> Self {
