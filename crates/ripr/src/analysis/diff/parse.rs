@@ -399,7 +399,8 @@ mod parser_state {
     }
 
     /// Git conflict markers use at least seven repeated marker characters,
-    /// optionally followed by a space and a label (`    /// `=======` is deliberately NOT an opener: it appears verbatim in
+    /// optionally followed by a space and a label (`<<<<<<< ours`). A bare
+    /// `=======` is deliberately NOT an opener: it appears verbatim in
     /// ordinary source (Markdown rules, comment banners) and treating it as
     /// one would quarantine real changes. Git's `conflict-marker-size` setting
     /// can increase the repeated marker width.

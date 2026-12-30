@@ -1421,9 +1421,15 @@ impl Finding {
     /// (#18014). `None` when the producer named no old line.
     pub fn old_line_text(&self) -> Option<String> {
         let line = self.base_line?;
-        let Some(file) = &self.base_file else {
-            return Some(format!("old line {line}"));
-        };
+        Some(match self.old_file_text() {
+            Some(name) => format!("old line {line} of {name}"),
+            None => format!("old line {line}"),
+        })
+    }
+
+    /// The old path of removed code in a renamed file, quoted as code (#18014).
+    pub fn old_file_text(&self) -> Option<String> {
+        let file = self.base_file.as_ref()?;
         // Quoted as code, so Markdown cannot read `__init__` as emphasis; a
         // control character or backtick in a name cannot end the line or span.
         let mut name = String::new();
@@ -1435,7 +1441,7 @@ impl Finding {
                 other => name.push(other),
             }
         }
-        Some(format!("old line {line} of `{name}`"))
+        Some(format!("`{name}`"))
     }
 
     /// The one sentence every surface uses to say a finding is not a
