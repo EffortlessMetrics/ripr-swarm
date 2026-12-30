@@ -41,6 +41,7 @@
 //! read its `fn` text, and an out-of-workspace trait in scope that also
 //! names the method is not detected.
 
+mod aliased_exit;
 mod beside_owner_type;
 mod block_tail;
 mod call_term_fold;
@@ -101,6 +102,7 @@ use super::reveal::{
 };
 use super::tolerance_macro::ToleranceReading;
 use super::{ChangedLineCounts, ChangedRustFiles};
+use crate::analysis::committed_source::{current_overlay, with_overlay};
 use crate::analysis::extract::{
     err_return_guard_twin, fact_body_defines_callee_fn, fact_body_let_shadow_line,
     mask_comments_and_strings, outer_assertion_condition, test_body_defines_callee_fn,
@@ -6313,7 +6315,13 @@ fn map_scans<T: Sync, R: Send>(items: &[T], scan: impl Fn(&T) -> R + Sync + Send
     if scan_fans_out() {
         #[cfg(test)]
         LAST_SCAN_FAN_OUT.with(|last| last.set(Some(true)));
-        items.par_iter().map(scan).collect()
+        // A scan may ask whether a file or a dependency is audited, and that
+        // answer is kept for the run: it must come from the run's snapshot.
+        let overlay = current_overlay();
+        items
+            .par_iter()
+            .map(|item| with_overlay(overlay.clone(), || scan(item)))
+            .collect()
     } else {
         #[cfg(test)]
         LAST_SCAN_FAN_OUT.with(|last| last.set(Some(false)));
@@ -7079,9 +7087,15 @@ fn collect_exit_records(expression: &ast::Expr, records: &mut Vec<ast::RecordExp
 /// name another variant, and so does a converted exit
 /// (`x.map_err(|_| E::Other)?`) whose receiver is not a `&str` parameter
 /// throughout, or whose lines the diff changed.
+///
+/// #20552: those gates compare exits by spelling, so an exit through an
+/// associated constant or function of the enum is read through its
+/// declaration ([`aliased_exit::siblings_may_build`]), and a last statement
+/// that only panics builds no `Err`.
 pub(in crate::analysis) fn early_err_may_share_its_value(
     probe: &Probe,
     owner: &FunctionSummary,
+    tests: &[(&TestSummary, crate::domain::RelationReason)],
     index: &RustIndex,
     owner_file_changed_lines: Option<&[usize]>,
 ) -> bool {
@@ -7119,7 +7133,16 @@ pub(in crate::analysis) fn early_err_may_share_its_value(
         },
     };
     // Which exits can build the value does not depend on the old text.
-    match return_path_gate_from(&owner.body, expression, None, changed_line) {
+    let spelled = index
+        .files()
+        .get(&owner.file)
+        .and_then(|facts| aliased_exit::with_constant_errors_spelled(&owner.body, &facts.source));
+    let body = spelled.as_deref().unwrap_or(&owner.body);
+    let gate = return_path_gate_from(body, expression, None, changed_line).or_else(|| {
+        let body = aliased_exit::with_panicking_tail_as_ok(body)?;
+        return_path_gate_from(&body, expression, None, changed_line)
+    });
+    match gate {
         None => true,
         Some(ReturnPathGate::ErrVariant {
             qualifier,
@@ -7129,22 +7152,23 @@ pub(in crate::analysis) fn early_err_may_share_its_value(
             respelled,
             ..
         }) => {
-            has_exit_beside_the_plain_ones(&owner.body)
-                && (!converting_exit::exits_established(
-                    &converters,
-                    owner,
-                    owner_file_changed_lines,
-                    index,
-                ) || respelled && !one_type_has_the_name(&qualifier, index)
-                    || !siblings_are_other_variants(&qualifier, &variant, &siblings, index))
+            aliased_exit::siblings_may_build(owner, &qualifier, &variant, &siblings, tests, index)
+                || has_exit_beside_the_plain_ones(&owner.body)
+                    && (!converting_exit::exits_established(
+                        &converters,
+                        owner,
+                        owner_file_changed_lines,
+                        index,
+                    ) || respelled && !one_type_has_the_name(&qualifier, index)
+                        || !siblings_are_other_variants(&qualifier, &variant, &siblings, index))
         }
         Some(_) => false,
     }
 }
 
 /// Whether a body leaves by more than `return ..;` and its tail: by a `?`, or
-/// by a `return` that ends at a bracket or a comma. Only there are the
-/// names of an exit looked up; a constant in a plain body is #21336's.
+/// by a `return` that ends at a bracket or a comma. Only there does
+/// a name whose declaration is not read keep the doubt too.
 fn has_exit_beside_the_plain_ones(body: &str) -> bool {
     let masked = mask_comments_and_strings(body);
     masked.contains('?')
