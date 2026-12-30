@@ -489,8 +489,15 @@ fn owner_calls(
     }
     let mut calls = Vec::new();
     for at in mentions {
-        if masked.get(..at)?.trim_end().ends_with('.') {
-            return None;
+        // #20336: `Version::read` refuses an owner with a `self` parameter, so
+        // a method or field spelled like the owner (`.max()` in the expected
+        // value of a test of `fn max`) belongs to another item and is no call
+        // of it.
+        if masked
+            .get(..at)
+            .is_none_or(|before| before.trim_end().ends_with('.'))
+        {
+            continue;
         }
         let from = at + owner.len();
         let call = parse_expression(body.get(at..from + parenthesized(masked.get(from..)?)?)?)?;
