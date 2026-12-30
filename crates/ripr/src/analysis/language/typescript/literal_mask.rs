@@ -285,14 +285,11 @@ pub(super) fn prepare(text: &str, source_type: Option<SourceType>) -> Prepared {
         if plan.operand_ends.contains(&at) {
             prepared.operand_ends.insert(prepared.code.len());
         }
-        // A no-break space in JSX text is text, not a space of the code.
-        prepared
-            .code
-            .push(if plan.blank[at] && !c.is_ascii_whitespace() {
-                ' '
-            } else {
-                c
-            });
+        prepared.code.push(if plan.blank[at] && !c.is_whitespace() {
+            ' '
+        } else {
+            c
+        });
     }
     prepared
 }

@@ -8,10 +8,16 @@
 //! text holds is a value or a note and stays as it is.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use oxc_ast::ast::JSXText;
+use oxc_ast_visit::Visit;
 
 use super::classifier::ts_mask_literals_and_comments;
+use super::parse::parse_on_worker;
 use super::related_tests::run_cached_mask;
+use super::{Parser, SourceType};
 use crate::analysis::diff::{ChangedFile, ChangedLine};
 
 /// Whether `c` is a blank of the language outside ASCII. The line ends U+2028
@@ -43,16 +49,56 @@ fn plain(text: &str) -> String {
     if masked.chars().count() != text.chars().count() {
         return text.to_string();
     }
-    // The mask blanks what is no code with an ASCII space.
-    text.chars()
+    let jsx = jsx_texts(text);
+    // The mask blanks a literal and a comment with ASCII spaces.
+    text.char_indices()
         .zip(masked.chars())
-        .map(|(c, code)| {
-            if is_wide_blank(c) && code == c {
+        .map(|((at, c), code)| {
+            if is_wide_blank(c) && code == c && !jsx.iter().any(|text| text.contains(&at)) {
                 ' '
             } else {
                 c
             }
         })
+        .collect()
+}
+
+/// Where JSX text with a wide blank stands in `text`. The mask keeps each blank
+/// of it.
+fn jsx_texts(text: &str) -> Vec<Range<usize>> {
+    #[derive(Default)]
+    struct Texts(Vec<Range<usize>>);
+    impl<'a> Visit<'a> for Texts {
+        fn visit_jsx_text(&mut self, text: &JSXText<'a>) {
+            if holds_wide_blank(text.value.as_str()) {
+                self.0
+                    .push(text.span.start as usize..text.span.end as usize);
+            }
+        }
+    }
+    if !["</", "/>"].iter().any(|tag| text.contains(tag)) {
+        return Vec::new();
+    }
+    let file = Path::new("blanks.tsx");
+    let from_end = parse_on_worker(file, text, |_, source, allocator| {
+        let mut texts = Texts::default();
+        texts.visit_program(
+            &Parser::new(allocator, source, SourceType::tsx())
+                .parse()
+                .program,
+        );
+        // The worker may spell an import above in another way.
+        let from_end = |at: usize| source.len().saturating_sub(at);
+        let texts = texts.0.into_iter();
+        texts
+            .map(|text| from_end(text.start)..from_end(text.end))
+            .collect::<Vec<_>>()
+    });
+    let place = |from_end: usize| text.len().saturating_sub(from_end);
+    from_end
+        .unwrap_or_default()
+        .into_iter()
+        .map(|span| place(span.start)..place(span.end))
         .collect()
 }
 

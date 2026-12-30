@@ -26,10 +26,16 @@ fn a_blank_in_a_value_or_a_note_stays() {
         "// 1\u{a0}000\nf();",
         "/* 1\u{a0}000 */ f();",
         "const a = <p>1\u{a0}000</p>;",
+        "const a = <>1\u{a0}000</>;",
+        "const a = <p title=\"1\u{a0}000\" />;",
         "const 名 = 1;",
     ] {
         assert_eq!(with_plain_blanks(text.to_string()), text);
     }
+    assert_eq!(
+        with_plain_blanks("const\u{a0}a = <p\u{a0}id={\u{a0}b }>1\u{a0}000</p>;".to_string()),
+        "const a = <p id={ b }>1\u{a0}000</p>;"
+    );
     assert_eq!(
         with_plain_blanks("const\u{a0}a = \"1\u{a0}000\";".to_string()),
         "const a = \"1\u{a0}000\";"

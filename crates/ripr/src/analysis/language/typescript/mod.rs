@@ -1062,11 +1062,11 @@ impl TypeScriptAdapter {
             workspace_read_budget,
         );
         let source_cache = workspace_read.sources;
+        let consumed_sources = workspace_read.consumed;
         // The diff spells a line as its file does (#22792).
         let plain_changes =
             plain_blanks::changed_files_with_plain_blanks(changed_files, &source_cache);
         let changed_files = plain_changes.as_deref().unwrap_or(changed_files);
-        let consumed_sources = workspace_read.consumed;
         // #17556: a file named like a test (`src/scripts/test.js`) that a
         // readable Jest config excludes is production code, so its edits are
         // probed.
