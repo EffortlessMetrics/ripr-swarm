@@ -2769,11 +2769,90 @@ fn identifier_offsets<'a>(text: &'a str, identifier: &'a str) -> impl Iterator<I
         })
 }
 
-const CLASS_SETUP_HOOKS: [&str; 4] = ["setUp", "setUpClass", "setup_method", "setup_class"];
-
 const IN_PLACE_LIST_OPS: [&str; 8] = [
     "append", "extend", "insert", "clear", "pop", "remove", "reverse", "sort",
 ];
+
+/// Whether `name` is a stable module sequence and every `Name(id=name)` in the
+/// file is only the module bind or a `parametrize` argvalues reference (#21909).
+pub(super) fn module_parametrize_sequence_name_safe(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    name: &str,
+) -> bool {
+    if module_sequence_mutated(source, statements, name) {
+        return false;
+    }
+    let mut allowed = Vec::new();
+    if let Some(bind) = module_name_bind_target_range(statements, name) {
+        allowed.push(bind);
+    }
+    visit_statements(statements, &mut |statement| {
+        let decorators = match statement {
+            Stmt::FunctionDef(function) if function.name.as_str().starts_with("test") => {
+                &function.decorator_list
+            }
+            Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
+                &function.decorator_list
+            }
+            _ => return,
+        };
+        for decorator in decorators {
+            if let Some(range) = parametrize_argvalues_name_range(decorator, name) {
+                allowed.push(range);
+            }
+        }
+    });
+    if allowed.is_empty() {
+        return false;
+    }
+    let mut ok = true;
+    visit_exprs_in_statements(statements, &mut |expr| {
+        walk_expr(expr, &mut |node| {
+            if let Expr::Name(identifier) = node
+                && identifier.id.as_str() == name
+                && !allowed.iter().any(|site| *site == identifier.range())
+            {
+                ok = false;
+            }
+        });
+    });
+    ok
+}
+
+fn module_name_bind_target_range(
+    statements: &[Stmt],
+    name: &str,
+) -> Option<rustpython_parser::text_size::TextRange> {
+    statements.iter().find_map(|statement| {
+        let Stmt::Assign(assign) = statement else {
+            return None;
+        };
+        let [Expr::Name(target)] = assign.targets.as_slice() else {
+            return None;
+        };
+        (target.id.as_str() == name).then_some(target.range())
+    })
+}
+
+fn parametrize_argvalues_name_range(
+    decorator: &Expr,
+    name: &str,
+) -> Option<rustpython_parser::text_size::TextRange> {
+    let Expr::Call(call) = decorator else {
+        return None;
+    };
+    let mut argvalues = call.args.get(1);
+    for keyword in &call.keywords {
+        if keyword.arg.as_deref() == Some("argvalues") {
+            argvalues = Some(&keyword.value);
+        }
+    }
+    let Expr::Name(identifier) = argvalues? else {
+        return None;
+    };
+    (identifier.id.as_str() == name).then_some(identifier.range())
+}
 
 /// Whether import-time module code may mutate a list or tuple bound to `name`.
 pub(super) fn module_sequence_mutated(
@@ -3001,34 +3080,175 @@ fn class_constant_facts(source: &SourceText<'_>, statements: &[Stmt]) -> PythonC
         }
         let literals = class_body_scalar_literals(source, &class.body);
         for (name, value) in literals {
-            facts.constants.push(PythonClassConstant {
-                class_name: class.name.to_string(),
-                name,
-                value,
-            });
+            if class_constant_attribute_trusted(source, statements, class.name.as_str(), &name) {
+                facts.constants.push(PythonClassConstant {
+                    class_name: class.name.to_string(),
+                    name,
+                    value,
+                });
+            }
+        }
+        facts
+            .instance_overrides
+            .extend(class_attribute_stores(statements, class.name.as_str()));
+    }
+    facts.instance_overrides.sort();
+    facts.instance_overrides.dedup();
+    facts
+}
+
+fn class_constant_attribute_trusted(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    class_name: &str,
+    attribute: &str,
+) -> bool {
+    if class_defines_attribute_dunder(statements, class_name) {
+        return false;
+    }
+    if class_attribute_stores(statements, class_name)
+        .into_iter()
+        .any(|(_, attr)| attr == attribute || attr == "*")
+    {
+        return false;
+    }
+    let allowed_bare = class_scalar_name_binding_ranges(source, statements, class_name, attribute);
+    let mut trusted = true;
+    visit_exprs_in_statements(statements, &mut |expr| {
+        if !trusted {
+            return;
+        }
+        if expr_mentions_class_attribute_unsafely(expr, class_name, attribute, &allowed_bare) {
+            trusted = false;
+        }
+    });
+    trusted
+}
+
+fn class_defines_attribute_dunder(statements: &[Stmt], class_name: &str) -> bool {
+    let mut found = false;
+    visit_statements(statements, &mut |statement| {
+        let Stmt::ClassDef(class) = statement else {
+            return;
+        };
+        if class.name.as_str() != class_name {
+            return;
         }
         for member in &class.body {
-            let body = match member {
-                Stmt::FunctionDef(function)
-                    if function.name.as_str() == "__init__"
-                        || CLASS_SETUP_HOOKS.contains(&function.name.as_str()) =>
-                {
-                    &function.body
-                }
-                Stmt::AsyncFunctionDef(function)
-                    if function.name.as_str() == "__init__"
-                        || CLASS_SETUP_HOOKS.contains(&function.name.as_str()) =>
-                {
-                    &function.body
-                }
+            let name = match member {
+                Stmt::FunctionDef(function) => function.name.as_str(),
+                Stmt::AsyncFunctionDef(function) => function.name.as_str(),
                 _ => continue,
             };
-            facts
-                .instance_overrides
-                .extend(class_attribute_stores(body, class.name.as_str()));
+            if name == "__getattribute__" || name == "__getattr__" {
+                found = true;
+            }
         }
+    });
+    found
+}
+
+fn class_scalar_name_binding_ranges(
+    _source: &SourceText<'_>,
+    statements: &[Stmt],
+    class_name: &str,
+    attribute: &str,
+) -> Vec<rustpython_parser::text_size::TextRange> {
+    let mut ranges = Vec::new();
+    for statement in statements {
+        let Stmt::ClassDef(class) = statement else {
+            continue;
+        };
+        if class.name.as_str() != class_name {
+            continue;
+        }
+        visit_class_body_scope(&class.body, &mut |member| match member {
+            Stmt::Assign(assign) if assign.targets.len() == 1 => {
+                let Expr::Name(name) = &assign.targets[0] else {
+                    return;
+                };
+                if name.id.as_str() == attribute {
+                    ranges.push(name.range());
+                }
+            }
+            Stmt::AnnAssign(assign) if assign.simple => {
+                let Expr::Name(name) = assign.target.as_ref() else {
+                    return;
+                };
+                if name.id.as_str() == attribute {
+                    ranges.push(name.range());
+                }
+            }
+            _ => {}
+        });
     }
-    facts
+    ranges
+}
+
+fn expr_mentions_class_attribute_unsafely(
+    expr: &Expr,
+    class_name: &str,
+    attribute: &str,
+    allowed_bare: &[rustpython_parser::text_size::TextRange],
+) -> bool {
+    let mut unsafe_mention = false;
+    walk_expr(expr, &mut |node| {
+        if unsafe_mention {
+            return;
+        }
+        match node {
+            Expr::Attribute(attr) if attr.attr.as_str() == attribute => {
+                if !class_constant_receiver(attr.value.as_ref(), class_name) {
+                    unsafe_mention = true;
+                }
+            }
+            Expr::Name(name) if name.id.as_str() == attribute => {
+                if !allowed_bare.iter().any(|site| *site == name.range()) {
+                    unsafe_mention = true;
+                }
+            }
+            Expr::Call(call) => {
+                if call_getattr_or_setattr_class_attribute(call, class_name, attribute) {
+                    unsafe_mention = true;
+                }
+            }
+            _ => {}
+        }
+    });
+    unsafe_mention
+}
+
+fn call_getattr_or_setattr_class_attribute(
+    call: &ast::ExprCall,
+    class_name: &str,
+    attribute: &str,
+) -> bool {
+    let Expr::Name(func) = call.func.as_ref() else {
+        return false;
+    };
+    if func.id.as_str() != "getattr" && func.id.as_str() != "setattr" {
+        return false;
+    }
+    let Some(subject) = call.args.first() else {
+        return false;
+    };
+    if !class_constant_receiver(subject, class_name) {
+        return false;
+    }
+    let Some(literal) = call.args.get(1).and_then(string_literal_value) else {
+        return false;
+    };
+    literal == attribute
+}
+
+fn string_literal_value(expr: &Expr) -> Option<String> {
+    let Expr::Constant(constant) = expr else {
+        return None;
+    };
+    match &constant.value {
+        ast::Constant::Str(text) => Some(text.clone()),
+        _ => None,
+    }
 }
 
 /// Class-body names bound once to a scalar literal and never written again
@@ -3350,15 +3570,31 @@ pub(super) fn class_attribute_target(expr: &Expr, class_name: &str) -> Option<St
     let Expr::Attribute(attribute) = expr else {
         return None;
     };
-    let receiver = attribute.value.as_ref();
-    let matches = match receiver {
+    class_constant_receiver(attribute.value.as_ref(), class_name)
+        .then(|| attribute.attr.to_string())
+}
+
+fn class_constant_receiver(expr: &Expr, class_name: &str) -> bool {
+    match expr {
         Expr::Name(name) => {
-            let root = name.id.as_str();
-            root == "self" || root == "cls" || root == class_name
+            matches!(name.id.as_str(), "self" | "cls") || name.id.as_str() == class_name
         }
+        Expr::Call(call) => type_self_or_cls_call(call),
         _ => false,
+    }
+}
+
+fn type_self_or_cls_call(call: &ast::ExprCall) -> bool {
+    let Expr::Name(func) = call.func.as_ref() else {
+        return false;
     };
-    matches.then(|| attribute.attr.to_string())
+    if func.id.as_str() != "type" || call.args.len() != 1 {
+        return false;
+    }
+    matches!(
+        call.args.first(),
+        Some(Expr::Name(arg)) if matches!(arg.id.as_str(), "self" | "cls")
+    )
 }
 
 #[cfg(test)]

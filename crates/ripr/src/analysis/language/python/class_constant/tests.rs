@@ -375,3 +375,133 @@ def test_ok(amount, expect):
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn module_cases_pop_via_getattr_before_test_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+import pytest
+from src.subject import ok
+
+CASES = [(20, \"yes\"), (10, \"yes\"), (5, \"no\")]
+
+@pytest.mark.parametrize(\"amount, expect\", CASES)
+def test_ok(amount, expect):
+    getattr(CASES, \"pop\")()
+    assert ok(amount, 10) == expect
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn module_cases_pop_in_comprehension_before_test_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+import pytest
+from src.subject import ok
+
+CASES = [(20, \"yes\"), (10, \"yes\"), (5, \"no\")]
+
+@pytest.mark.parametrize(\"amount, expect\", CASES)
+def test_ok(amount, expect):
+    [CASES.pop() for _ in range(1)]
+    assert ok(amount, 10) == expect
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn type_self_limit_override_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+from src.subject import ok
+
+class TestOk:
+    LIMIT = 10
+
+    def test_equal(self):
+        type(self).LIMIT = 20
+        assert ok(self.LIMIT, 10) == \"yes\"
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn autouse_fixture_limit_override_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+import pytest
+from src.subject import ok
+
+class TestOk:
+    LIMIT = 10
+
+    @pytest.fixture(autouse=True)
+    def _bump(self):
+        self.LIMIT = 20
+
+    def test_equal(self):
+        assert ok(self.LIMIT, 10) == \"yes\"
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn class_getattribute_hook_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+from src.subject import ok
+
+class TestOk:
+    LIMIT = 10
+
+    def __getattribute__(self, name):
+        return super().__getattribute__(name)
+
+    def test_equal(self):
+        assert ok(self.LIMIT, 10) == \"yes\"
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn module_level_class_limit_rebind_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+from src.subject import ok
+
+class TestOk:
+    LIMIT = 10
+
+    def test_equal(self):
+        assert ok(self.LIMIT, 10) == \"yes\"
+
+TestOk.LIMIT = 20
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn sibling_test_class_limit_store_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+from src.subject import ok
+
+class TestOk:
+    LIMIT = 10
+
+    def test_other(self):
+        TestOk.LIMIT = 20
+
+    def test_equal(self):
+        assert ok(self.LIMIT, 10) == \"yes\"
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
