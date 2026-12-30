@@ -1,0 +1,11 @@
+# RIPR-SPEC-0028: Django and Celery decorators that leave a direct call as
+# written (#18099).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/library_decorators_tests.rs::a_library_decorator_that_leaves_the_call_as_written_is_read",
+  "crates/ripr/src/analysis/language/python/library_decorators_tests.rs::a_library_decorator_that_may_change_the_call_keeps_the_limit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/library_decorators.rs",
+]

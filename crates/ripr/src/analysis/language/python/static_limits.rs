@@ -153,8 +153,9 @@ pub(super) fn module_object_rebind_limit(
 
 /// Whether `decorator` hands the owner back and the tests of the owner can be
 /// seen (#21932). A function that a table also hands out (`run("price", 3)`)
-/// may be tested in a way no related test shows, so its limit stays unless a
-/// related test has a strong oracle for the change.
+/// may be tested in a way no related test shows, and so may a Celery task
+/// (`price.delay(3)`, #18099), so its limit stays unless a related test calls
+/// it and has a strong oracle for the change.
 fn runs_as_written(
     decorator: &str,
     owner: &PythonOwner,
@@ -164,9 +165,10 @@ fn runs_as_written(
     owner.returned_by_decorators.iter().any(|returning| {
         returning.name == decorator
             && (!returning.stores
-                || related_candidates
-                    .iter()
-                    .any(|candidate| selected_assertion_is_strong(candidate.test, focus)))
+                || related_candidates.iter().any(|candidate| {
+                    candidate.relation.uses_oracle()
+                        && selected_assertion_is_strong(candidate.test, focus)
+                }))
     })
 }
 

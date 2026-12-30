@@ -3170,6 +3170,19 @@ can show:
   other code may wrap the marked function; and a decorator that stores the function in a
   `list`, `dict` or `set`, unless a related test's selected assertion is
   strong, because `run("price", 3)` tests the function and names no call of it.
+- a Django or Celery decorator that leaves a direct call as written is read
+  like one that stores the function in a table (`library_decorators.rs`,
+  #18099): the limit goes only when a related test calls the function and has
+  a strong assertion for the change. Read are `@receiver(...)` from
+  `django.dispatch`; `.connect` of a signal from `celery.signals`, or of an
+  application's `on_after_configure`, `on_after_finalize` or `on_after_fork`,
+  without `retry`; `@shared_task` from `celery`; and `@app.task` where `app`
+  is bound once to `Celery(...)`, in the owner's file or in the one workspace
+  module it is imported from. A task counts only with options that leave the
+  call alone: `bind=True`, `base=`, `filter=`, `pydantic=`, `autoretry_for=`,
+  `**options` and an application with a task class of its own keep the limit.
+  The library also runs these functions itself (a queued task, a signal), so
+  a test that shows no direct call never makes them read `no_static_path`.
 - a changed line of an `@overload` stub yields no finding
   (`overload_stub.rs`, #21265), like a line under `if TYPE_CHECKING:`
   (#14156). `overload` is imported once from `typing` or

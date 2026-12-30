@@ -31,11 +31,14 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct ReturningDecorator {
     pub(super) name: String,
-    /// It also puts the function in a table or a list, which can hand it out.
+    /// It also puts the function in a table or a list, which can hand it out,
+    /// or a library runs it on its own.
     pub(super) stores: bool,
 }
 
-/// Fills `returned_by_decorators` for the owners of `file`.
+/// Fills `returned_by_decorators` for the owners of `file`, with the
+/// decorators of the workspace and those of Django and Celery that leave a
+/// direct call as written (`library_decorators.rs`).
 pub(super) fn mark_returned_functions(
     owners: &mut [PythonOwner],
     file: &Path,
@@ -81,6 +84,22 @@ pub(super) fn mark_returned_functions(
                         })
                     })
                     .clone()
+                    .or_else(|| {
+                        let (body, facts) = module.as_ref()?;
+                        let module = super::library_decorators::OwnerModule {
+                            file,
+                            body,
+                            facts,
+                            sources,
+                        };
+                        // The library keeps the function too: it runs a queued
+                        // task or a signal without a call in the source.
+                        super::library_decorators::leaves_calls_unchanged(decorator, owner, &module)
+                            .then(|| ReturningDecorator {
+                                name: decorator.clone(),
+                                stores: true,
+                            })
+                    })
             })
             .collect();
         if decorators.is_empty() {
@@ -177,7 +196,7 @@ fn hands_function_back(
 }
 
 /// The source of the one workspace module that `import` names.
-fn defining_module<'a>(
+pub(super) fn defining_module<'a>(
     import: &ast::StmtImportFrom,
     file: &Path,
     sources: &'a HashMap<PathBuf, String>,

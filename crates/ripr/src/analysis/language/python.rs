@@ -386,6 +386,7 @@ mod imported_mixins;
 mod integer_expression;
 mod known_equality_helpers;
 mod later_raise;
+mod library_decorators;
 mod line_index;
 mod local_receivers;
 mod loop_entry;
@@ -3851,6 +3852,8 @@ mod tests;
 
 #[cfg(test)]
 mod import_adds_binding_tests;
+#[cfg(test)]
+mod library_decorators_tests;
 #[cfg(test)]
 mod loop_walk_tests;
 #[cfg(test)]
