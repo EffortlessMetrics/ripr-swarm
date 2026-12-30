@@ -245,9 +245,9 @@ when the repository has Rust, then each Python or TypeScript project found. A
 repository with no Rust gets only what was detected (for example
 `["typescript"]`), and one where nothing is detected keeps `["rust"]`. Detection
 includes TypeScript source
-directly inside a child directory such as `web/`, and Python packages beside
-nested Rust crates when the root itself is neither (for example
-`packages/billing/pyproject.toml` with `crates/core/Cargo.toml`). In a repository with no Rust,
+directly inside a child directory such as `web/`, and Python packages below the
+root (for example `packages/billing/pyproject.toml` with `Cargo.toml` or
+`crates/core/Cargo.toml`), the same ones a check with no config file reads. In a repository with no Rust,
 `init` also lists the preview languages whose source files are present in layouts
 the project markers miss (for example `mypkg/price.py` with no
 `pyproject.toml`); a root with Python project markers gains nothing this way.
