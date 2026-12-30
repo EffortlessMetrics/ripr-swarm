@@ -274,3 +274,28 @@ fn a_test_that_fails_before_and_after_a_two_line_change_has_no_credit() -> Resul
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+/// #21280: the old owner's text is read like the new one, its `char` as a
+/// code point.
+#[test]
+fn a_char_parameter_reads_the_old_owner_the_same_way() -> Result<(), String> {
+    let with_char = |text: &str| {
+        text.replace("n: u64", "c: char")
+            .replace("offset + n", "offset + c as u64")
+    };
+    for (argument, exposed) in [("'\\0'", false), ("'2'", true)] {
+        let findings = check_with_patch(
+            &with_char(AFTER_TWO_LINE),
+            &with_char(PATCH_TWO_LINE),
+            &TEST_AT_ZERO.replace("(0)", &format!("({argument})")),
+            3,
+        )?;
+        let finding = return_tail(&findings)?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{argument}: {finding:?}"
+        );
+    }
+    Ok(())
+}

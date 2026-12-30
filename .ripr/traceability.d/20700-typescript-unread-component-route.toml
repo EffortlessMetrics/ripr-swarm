@@ -1,0 +1,16 @@
+# An owner a test reaches only through a component file reads unknown (#20700).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_unread_component_route.rs::an_owner_only_a_mounted_component_imports_reads_unknown",
+  "crates/ripr/tests/typescript_unread_component_route.rs::a_svelte_component_is_a_route_too",
+  "crates/ripr/tests/typescript_unread_component_route.rs::a_route_through_a_barrel_an_alias_and_a_composable_is_followed",
+  "crates/ripr/tests/typescript_unread_component_route.rs::a_component_no_test_loads_keeps_the_confident_negative",
+  "crates/ripr/tests/typescript_unread_component_route.rs::an_export_the_component_does_not_import_keeps_the_confident_negative",
+  "crates/ripr/tests/typescript_unread_component_route.rs::a_directly_tested_owner_keeps_its_verdict",
+  "crates/ripr/src/analysis/language/typescript/unread_components/tests.rs::only_component_files_have_a_component_extension",
+  "crates/ripr/src/analysis/language/typescript/unread_components/tests.rs::every_script_block_is_read_and_the_template_is_not",
+]
+fixtures = [
+  "fixtures/typescript_unread_component_route",
+]
