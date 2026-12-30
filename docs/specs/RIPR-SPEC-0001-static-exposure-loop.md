@@ -169,7 +169,9 @@ an expression).
 
 An equal-sized replacement with no retained long identifier token does not
 seed a second historical finding when an emitted candidate probe of the same
-family already represents that exact old line (#7807). Pairing uses the Git
+family already represents that exact old line (#7807). A number is not an
+identifier token however many digits it has, so `n >= 100` moved to `n >= 200`
+is one finding (#23132). Pairing uses the Git
 block's old/new coordinates and requires faithful `before`/`after` evidence:
 the candidate covers the whole added line, or a byte-aligned cut of the old
 line equals its `before`. A whole old line attached to a smaller constructor
