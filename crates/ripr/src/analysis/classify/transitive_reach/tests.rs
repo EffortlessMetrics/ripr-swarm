@@ -1023,7 +1023,7 @@ fn transitive_reach_limitation_detail_names_edges_route_and_non_claim() {
         via_derive: None,
     };
 
-    let detail = transitive_reach_limitation_detail_lines(&witness, "inner");
+    let detail = transitive_reach_limitation_detail_lines(&witness, "inner", None);
 
     assert_eq!(
         detail[0],
@@ -1415,7 +1415,7 @@ fn macro_edge_candidates_are_reaching_callers_and_direct_invokers() {
     assert_eq!(graph.all_tests.len(), 42);
 
     let mut sweep = ReachSweep::new(graph, "inner");
-    let witness = macro_reach_witness_with(graph, &mut sweep, "inner");
+    let witness = macro_reach_witness_with(graph, &mut sweep, "inner", &any_name);
     assert_eq!(
         witness.as_ref().map(|w| (
             w.test_name.as_str(),

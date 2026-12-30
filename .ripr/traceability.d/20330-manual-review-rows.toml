@@ -1,0 +1,13 @@
+# Registers the #20330/#20331 preview changed-line row proof under RIPR-SPEC-0046.
+[[extend]]
+id = "RIPR-SPEC-0046"
+tests = [
+  "crates/ripr/tests/preview_manual_review_rows.rs::an_exposed_python_change_is_not_counted_for_manual_review",
+  "crates/ripr/tests/preview_manual_review_rows.rs::an_unreached_python_change_is_counted_and_named",
+  "crates/ripr/tests/preview_manual_review_rows.rs::an_unreached_typescript_change_names_the_class_and_changed_line",
+]
+code = [
+  "crates/ripr/src/output/gap_decision_ledger/finding_summary.rs",
+  "crates/ripr/src/output/review_comments/digest/classification.rs",
+  "crates/ripr/src/output/review_comments/render.rs",
+]
