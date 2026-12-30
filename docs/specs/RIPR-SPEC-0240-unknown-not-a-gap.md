@@ -1644,6 +1644,35 @@ function body, and a line that begins or ends inside a
 multi-line string keep today's reading. Nothing is credited: the golden-file
 test is not read as an oracle.
 
+### An exact check of the object a method changes (#22603)
+
+`headers.retain(keep); assert_eq!(headers["te"], "trailers");` calls a method
+that takes `&mut self` and returns nothing, so its result can show only in the
+object, and the test compares the object. No assertion text names the changed
+call inside the method, so the finding read `weakly_exposed`, while its own
+next step said that the assertion may already notice the change.
+
+`receiver_state::withhold_receiver_state_gap` withholds a `weakly_exposed`
+finding of the family `call_deletion`, `side_effect` or `field_construction`
+as `static_unknown` under `rust_receiver_state_unresolved` when every link
+holds:
+
+- the discriminator is unconfirmed only because no assertion names the changed
+  expression, and no missing discriminator is named. A finding that names an
+  input the tests do not use keeps its gap;
+- the owner takes `&mut self` and its signature has no return type;
+- a test related by `direct_owner_call`, not `#[ignore]`, calls the owner as a
+  statement of its own block on a plain local;
+- a later strong assertion of that block reads the local, and every statement
+  between the two that names the local is an assertion;
+- the assertion compares content: no count or status projection
+  (`map.len()`, `map.is_empty()`), no field the owner does not name, and no
+  getter of the same type whose body reads only fields the owner does not name.
+
+The next step names the test and the assertion and asks the reader to undo the
+line and run it. A changed match arm keeps its gap: a test of a sibling arm
+does not run it (#5432). Nothing is credited.
+
 ## Scope boundary
 
 - Rust check findings, the TypeScript truncated-discovery and byte-read-limit
@@ -2000,6 +2029,10 @@ The never-polled future rule (#13702) is exercised by
 `rust_async_future_unpolled`, `rust_async_future_awaited_control` and
 `rust_async_future_block_on_control`.
 
+The changed-object rule (#22603) is pinned by
+`crates/ripr/tests/receiver_state_check.rs`: three forms that lose the gap, and
+ten that keep it.
+
 Wire strings are pinned by
 `crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_wire_strings_are_stable`
 and `crates/ripr-contract/src/domain/probe/tests.rs::stop_reason_glosses_are_clean_prose`.
@@ -2035,6 +2068,8 @@ and `crates/ripr-contract/src/domain/probe/tests.rs::stop_reason_glosses_are_cle
   never-polled future decision (#13702).
 - `crates/ripr/src/analysis/classify/unowned_literal.rs` owns the
   string-literal-outside-every-function decision (#13843).
+- `crates/ripr/src/analysis/classify/receiver_state.rs` owns the changed-object
+  decision (#22603).
 - `crates/ripr/src/analysis/language/rust/mod.rs` calls it last in
   `apply_probe_and_oracle_limits`.
 - `crates/ripr/src/analysis/language/typescript/mod.rs` applies byte-read

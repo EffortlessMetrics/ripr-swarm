@@ -640,7 +640,7 @@ const COUNT_OR_STATUS_PROJECTIONS: [&str; 11] = [
     ".contains(",
 ];
 
-fn has_count_or_status_projection(masked: &str) -> bool {
+pub(super) fn has_count_or_status_projection(masked: &str) -> bool {
     COUNT_OR_STATUS_PROJECTIONS
         .iter()
         .any(|projection| masked.contains(projection))
@@ -937,7 +937,7 @@ fn is_ident(text: &str) -> bool {
         && text != "_"
 }
 
-fn names(text: &str, ident: &str) -> bool {
+pub(super) fn names(text: &str, ident: &str) -> bool {
     text.match_indices(ident).any(|(at, name)| {
         let boundary = |ch: char| !(ch.is_alphanumeric() || ch == '_');
         text[..at].chars().next_back().is_none_or(boundary)

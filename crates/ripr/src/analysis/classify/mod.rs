@@ -102,6 +102,7 @@ mod pinned_shape;
 mod poll_helper;
 mod propagation_witness;
 mod reach;
+mod receiver_state;
 mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
@@ -340,6 +341,7 @@ pub(in crate::analysis) use reach::{
     owner_tested_through_production_caller, owner_unreferenced_in_workspace,
     reach_evidence_reading_macros, relation_establishes_reach, skipped_source_names_any,
 };
+pub(in crate::analysis) use receiver_state::withhold_receiver_state_gap;
 pub(in crate::analysis) use receiver_unestablished::{
     mark_receiver_unestablished, withhold_receiver_unestablished_gap,
 };

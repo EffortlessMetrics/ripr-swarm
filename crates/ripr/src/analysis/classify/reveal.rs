@@ -744,6 +744,10 @@ pub(in crate::analysis) fn reveal_outcome(
     }
 }
 
+/// Discriminator summary when the related assertions are strong and none names
+/// the changed expression.
+pub(super) const NO_ASSERTION_NAMES_THE_CHANGE: &str = "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)";
+
 /// Discriminator summary for a struct literal (or one of its fields) whose
 /// read field the test overwrote on the owner's result before asserting on
 /// it (RIPR-SPEC-0040 builder override, #6613). Keeps the
@@ -10753,7 +10757,7 @@ fn build_discriminate_evidence(
         return StageEvidence::new(
             StageState::Weak,
             Confidence::Medium,
-            "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)",
+            NO_ASSERTION_NAMES_THE_CHANGE,
         );
     }
     // #9122: an error-variant kind names the error the changed behavior
