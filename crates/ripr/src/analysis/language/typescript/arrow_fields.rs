@@ -6,7 +6,7 @@
 
 use super::owners::{method_field_key, owner_from_arrow};
 use super::paths::SourceText;
-use super::types::{TypeScriptImport, TypeScriptOwner};
+use super::types::{Shared, TypeScriptImport, TypeScriptOwner};
 use crate::domain::OwnerKind;
 use oxc_ast::ast::{
     ArrowFunctionExpression, Class, ClassElement, Declaration, ExportDefaultDeclarationKind,
@@ -189,7 +189,7 @@ pub(super) fn owners(
     statement: &Statement<'_>,
     file: &Path,
     source: &SourceText<'_>,
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> Vec<TypeScriptOwner> {
     let Some((class, default_export)) = declared_class(statement) else {
         return Vec::new();
