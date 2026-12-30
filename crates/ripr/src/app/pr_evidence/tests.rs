@@ -279,8 +279,21 @@ fn write_diff_ignores_textconv_like_analysis_loaders() -> Result<(), String> {
     // edit. Without this control a broken fixture could let the
     // regression pass. Same isolated baseline as above; the textconv
     // driver still comes from the fixture-local configuration, so the
-    // control keeps its meaning under ambient git configuration.
-    let raw = run_git_output(&repo, baseline)?;
+    // control keeps its meaning under ambient git configuration. The
+    // wrapper turns text conversion off, so the control asks for it.
+    let raw = run_git_output(
+        &repo,
+        &[
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-ext-diff",
+            "--textconv",
+            "--unified=3",
+            "--no-color",
+            range,
+        ],
+    )?;
     assert!(
         raw.trim().is_empty(),
         "the constant textconv must hide the source edit"
