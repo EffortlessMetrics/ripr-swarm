@@ -2985,6 +2985,14 @@ impl ClassifiedProbeEvidence {
                         own_values_refused.set(true);
                     }
                     own_values
+                        || context.owner_fn.is_some_and(|owner| {
+                            crate::analysis::classify::compares_an_unmoved_length(
+                                context.probe,
+                                &owner.name,
+                                &assertion.text,
+                                &|name| expected_operand_value(context.index, test, name, owner),
+                            )
+                        })
                         || reads_the_same(test, &assertion.text)
                             && context.owner_fn.is_some_and(|owner| {
                                 // The same test may check the owner elsewhere.

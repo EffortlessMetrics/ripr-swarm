@@ -6260,6 +6260,18 @@ fn analyze_related_assertions(
                         free_owner,
                         &|operand| (return_admission.expected_operand_value)(test, operand),
                     )
+                    // #23087: the owner's value behind a `let`, a template of
+                    // placeholders only or a closure.
+                    || computed_behind_local::Sides {
+                        test_body: &test.body,
+                        owner,
+                        free_owner,
+                        reaches_owner: return_admission.expected_reaches_owner,
+                        operand_value: &|operand| {
+                            (return_admission.expected_operand_value)(test, operand)
+                        },
+                    }
+                    .both_come_from_owner(&assertion.text)
                 });
             // #8051: when the owner may leave before its push, a test that
             // passes expecting the written collection empty took that exit,
@@ -7598,6 +7610,7 @@ use opaque_ranges::OpaqueRanges;
 mod moved_expectation;
 pub(in crate::analysis) use self::moved_expectation::MovedExpectations;
 
+mod computed_behind_local;
 mod owner_selected_expected;
 
 mod owner_call_name;
