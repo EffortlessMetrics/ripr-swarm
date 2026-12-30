@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
-use super::change_kind_rank;
+use super::is_changed_field_gap;
 use crate::config::RiprConfig;
 use crate::domain::{ExposureClass, Finding, ProbeFamily, SourceLocation};
 use crate::output::human::triage::select_human_triage;
@@ -10,13 +10,15 @@ const GAPS: [ExposureClass; 3] = [
     ExposureClass::ReachableUnrevealed,
     ExposureClass::NoStaticPath,
 ];
-const MIDDLE: [ProbeFamily; 4] = [
+const OTHER_KINDS: [ProbeFamily; 7] = [
     ProbeFamily::Predicate,
     ProbeFamily::ReturnValue,
     ProbeFamily::ErrorPath,
     ProbeFamily::MatchArm,
+    ProbeFamily::CallDeletion,
+    ProbeFamily::SideEffect,
+    ProbeFamily::StaticUnknown,
 ];
-const EFFECTS: [ProbeFamily; 2] = [ProbeFamily::CallDeletion, ProbeFamily::SideEffect];
 
 fn changed(line: usize, class: &ExposureClass, family: &ProbeFamily) -> Finding {
     let mut finding = test_finding(&format!("finding:{line}"));
@@ -37,7 +39,7 @@ fn selected(findings: Vec<Finding>) -> (Option<usize>, usize) {
 #[test]
 fn a_changed_field_leads_an_equal_gap_on_an_earlier_line() {
     for class in &GAPS {
-        for family in MIDDLE.iter().chain(&EFFECTS) {
+        for family in &OTHER_KINDS {
             let earlier = changed(1, class, family);
             let field = changed(9, class, &ProbeFamily::FieldConstruction);
             // The other gap is still in the run, behind the lead.
@@ -51,26 +53,9 @@ fn a_changed_field_leads_an_equal_gap_on_an_earlier_line() {
 }
 
 #[test]
-fn a_removed_call_or_effect_follows_an_equal_gap_on_a_later_line() {
-    for class in &GAPS {
-        for effect in &EFFECTS {
-            for family in &MIDDLE {
-                let earlier = changed(1, class, effect);
-                let later = changed(9, class, family);
-                assert_eq!(
-                    selected(vec![earlier, later]),
-                    (Some(9), 1),
-                    "{class:?} {effect:?} {family:?}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
 fn the_other_kinds_keep_line_order() {
-    for first in &MIDDLE {
-        for second in &MIDDLE {
+    for first in &OTHER_KINDS {
+        for second in &OTHER_KINDS {
             let class = ExposureClass::WeaklyExposed;
             let findings = vec![changed(9, &class, second), changed(1, &class, first)];
             assert_eq!(selected(findings).0, Some(1), "{first:?} {second:?}");
@@ -93,19 +78,17 @@ fn an_earlier_key_beats_the_kind_of_change() {
 }
 
 #[test]
-fn a_finding_that_names_no_gap_is_not_ordered_by_kind() {
+fn only_a_possible_gap_counts_as_a_changed_field_gap() {
+    let field = |class| changed(1, class, &ProbeFamily::FieldConstruction);
+    for class in &GAPS {
+        assert!(is_changed_field_gap(&field(class)), "{class:?}");
+    }
     for class in [
         ExposureClass::StaticUnknown,
         ExposureClass::InfectionUnknown,
         ExposureClass::PropagationUnknown,
         ExposureClass::Exposed,
     ] {
-        for family in [ProbeFamily::FieldConstruction, ProbeFamily::SideEffect] {
-            assert_eq!(
-                change_kind_rank(&changed(1, &class, &family)),
-                1,
-                "{class:?} {family:?}"
-            );
-        }
+        assert!(!is_changed_field_gap(&field(&class)), "{class:?}");
     }
 }

@@ -5,33 +5,21 @@
 //! stands first in the first file used to win them.
 //!
 //! The rule is measured on merged pull requests of open source projects, by
-//! breaking changed lines and running the projects' own tests. A changed field
-//! value is a real gap more often than the other kinds. A removed call or
-//! another changed effect is one less often, because later code usually fails
-//! without it. RIPR-SPEC-0122 records the counts.
+//! breaking changed lines and running the projects' own tests. RIPR-SPEC-0122
+//! records the counts, and the orders that were tried and dropped.
 
 use crate::domain::{ExposureClass, Finding, ProbeFamily};
 
-/// Lowest first. A finding that names no possible gap keeps the middle rank,
-/// because only possible gaps were measured.
-pub(super) fn change_kind_rank(finding: &Finding) -> u8 {
-    if !matches!(
-        finding.class,
-        ExposureClass::WeaklyExposed
-            | ExposureClass::ReachableUnrevealed
-            | ExposureClass::NoStaticPath
-    ) {
-        return 1;
-    }
-    match finding.probe.family {
-        ProbeFamily::FieldConstruction => 0,
-        ProbeFamily::CallDeletion | ProbeFamily::SideEffect => 2,
-        ProbeFamily::Predicate
-        | ProbeFamily::ReturnValue
-        | ProbeFamily::ErrorPath
-        | ProbeFamily::MatchArm
-        | ProbeFamily::StaticUnknown => 1,
-    }
+/// Whether `finding` is a possible gap at a changed field value. A finding
+/// that names no possible gap does not qualify: only gaps were measured.
+pub(super) fn is_changed_field_gap(finding: &Finding) -> bool {
+    finding.probe.family == ProbeFamily::FieldConstruction
+        && matches!(
+            finding.class,
+            ExposureClass::WeaklyExposed
+                | ExposureClass::ReachableUnrevealed
+                | ExposureClass::NoStaticPath
+        )
 }
 
 #[cfg(test)]

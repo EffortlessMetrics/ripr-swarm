@@ -3430,9 +3430,9 @@ struct TriageRank<'a> {
     /// #21460: 1 for a Python line that declares something. It stands above
     /// the code it introduces, so without this key it won the path tie below.
     declares: u8,
-    /// #21212: a changed field value first, a removed call or another changed
-    /// effect last. Without this key the first line of the first file won.
-    change_kind: u8,
+    /// #21212: 0 for a possible gap at a changed field value. Without this key
+    /// the first line of the first file won the tie.
+    not_changed_field: u8,
     path: &'a std::path::Path,
     line: usize,
 }
@@ -3512,7 +3512,7 @@ fn triage_rank<'a>(
         negated_confidence: -(finding.confidence * 100.0) as i32,
         class: class_rank,
         declares: u8::from(python_declaration::is_python_declaration(finding)),
-        change_kind: change_kind::change_kind_rank(finding),
+        not_changed_field: u8::from(!change_kind::is_changed_field_gap(finding)),
         path: finding.probe.location.file.as_path(),
         line: finding.probe.location.line,
     }
