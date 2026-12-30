@@ -8518,6 +8518,9 @@ pub(in crate::analysis) fn test_assertion_observes_inherent_owner(
     let Some(impl_type) = impl_self_type_name(&owner.id.0) else {
         return false;
     };
+    if test_body_asserts_owner_method_result_binding(index, owner, test, &impl_type) {
+        return true;
+    }
     let impl_trait = owner_dispatch_trait(owner);
     test.assertions.iter().any(|assertion| {
         if super::call_identity::assertion_settles_on_rival_inherent_method(
@@ -8542,12 +8545,6 @@ pub(in crate::analysis) fn test_assertion_observes_inherent_owner(
             &impl_type,
             impl_trait.as_deref(),
         ) || assertion_reads_owner_method_result_binding(index, owner, test, assertion, &impl_type)
-            || super::literal_assertion::reads_owner_result(
-                &test.body,
-                assertion,
-                Some(&owner.name),
-                false,
-            )
     })
 }
 
@@ -8577,7 +8574,11 @@ fn assertion_reads_owner_method_result_binding(
         else {
             continue;
         };
-        let init_as_call = format!("{init}()");
+        let init_as_call = if init.ends_with(')') {
+            init.clone()
+        } else {
+            format!("{init}()")
+        };
         if !text_resolves_method_to_type(
             &init_as_call,
             &owner.name,
@@ -8591,7 +8592,60 @@ fn assertion_reads_owner_method_result_binding(
         ) {
             continue;
         }
-        if method_call_sites(read_as, &binding_name).next().is_some() {
+        if method_call_sites(read_as, &binding_name).next().is_some()
+            || assertion_text_reads_binding(read_as, assertion.text.as_ref(), &binding_name)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn assertion_text_reads_binding(read_as: &str, assertion_text: &str, binding_name: &str) -> bool {
+    [read_as, assertion_text].into_iter().any(|text| {
+        text.contains(&format!("{binding_name},"))
+            || text.contains(&format!("{binding_name})"))
+            || text.contains(&format!("({binding_name},"))
+            || text.contains(&format!("&{binding_name}"))
+    })
+}
+
+fn test_body_asserts_owner_method_result_binding(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    impl_type: &str,
+) -> bool {
+    let masked_body = mask_comments_and_strings(&test.body);
+    let anchor = ufcs_inherent_anchor_for_owner(index, owner, test);
+    let ufcs_resolution = Some((index, owner, test));
+    for line in test.body.lines() {
+        let Some((binding_name, init)) = super::call_identity::simple_let_initializer_binding(line)
+        else {
+            continue;
+        };
+        let init_as_call = if init.ends_with(')') {
+            init.clone()
+        } else {
+            format!("{init}()")
+        };
+        if !text_resolves_method_to_type(
+            &init_as_call,
+            &owner.name,
+            impl_type,
+            None,
+            &masked_body,
+            &test.body,
+            false,
+            anchor.as_ref(),
+            ufcs_resolution,
+        ) {
+            continue;
+        }
+        if test.body.lines().any(|assertion_line| {
+            assertion_line.contains("assert")
+                && assertion_text_reads_binding(assertion_line, assertion_line, &binding_name)
+        }) {
             return true;
         }
     }
@@ -12858,12 +12912,7 @@ fn owner_call_relation_reason_gated(
         return RelationReason::DirectOwnerCall;
     };
     if impl_self_type_name(&owner.id.0).is_some()
-        && test.assertions.iter().any(|assertion| {
-            super::call_identity::assertion_exercises_rival_function_item_binding(
-                index, owner, test, assertion,
-            )
-        })
-        && !test_assertion_observes_inherent_owner(index, owner, test)
+        && super::call_identity::assertions_settle_only_on_rival_impl(index, owner, test)
     {
         return RelationReason::WeakTokenSubstring;
     }

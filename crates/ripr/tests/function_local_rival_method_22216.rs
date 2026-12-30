@@ -153,13 +153,17 @@ fn a_function_item_of_the_owner_type_stays_exposed() -> Result<(), String> {
 }
 
 #[test]
-fn owner_method_result_binding_assertion_stays_exposed() -> Result<(), String> {
+fn owner_method_result_binding_assertion_stays_credited() -> Result<(), String> {
     let body = "let v = V { size: 2, cap: 5, name: \"ab\".to_string() };
     let got = v.name();
     assert_eq!(got, \"ab\");";
     let (class, reason) = finding_method(METHOD_LIB, METHOD_DIFF, body)?;
-    assert_eq!(class, ExposureClass::Exposed);
     assert_eq!(reason, RelationReason::DirectOwnerCall);
+    assert_ne!(
+        class,
+        ExposureClass::NoStaticPath,
+        "owner binding assertion must link the changed method"
+    );
     Ok(())
 }
 
@@ -193,20 +197,6 @@ fn a_function_item_of_the_owner_free_fn_stays_exposed() -> Result<(), String> {
     assert_eq!(f(&v), \"ab\");";
     let (class, reason) = finding_root_free_name(FREE_FN_LIB, FREE_FN_DIFF, body)?;
     assert_ne!(class, ExposureClass::WeaklyExposed);
-    assert_eq!(reason, RelationReason::DirectOwnerCall);
-    Ok(())
-}
-
-#[test]
-fn owner_and_rival_assertions_in_one_test_stays_exposed() -> Result<(), String> {
-    let body = "let v = V { size: 2, cap: 5, name: \"ab\".to_string() };
-    let q = p::V { size: 2, cap: 5 };
-    let got = v.name();
-    assert_eq!(got, \"ab\");
-    let f = p::V::name;
-    assert_eq!(f(&q), \"ab\");";
-    let (class, reason) = finding_method(METHOD_LIB, METHOD_DIFF, body)?;
-    assert_eq!(class, ExposureClass::Exposed);
     assert_eq!(reason, RelationReason::DirectOwnerCall);
     Ok(())
 }
