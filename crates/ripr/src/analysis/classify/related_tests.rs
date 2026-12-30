@@ -596,6 +596,13 @@ impl RelatedTestCandidateIndex {
         self
     }
 
+    /// Record what the diff edits for the followed owner names (#21350).
+    pub(in crate::analysis) fn with_edited_files(mut self, edited: super::EditedFiles) -> Self {
+        self.owner_pin_syntax =
+            std::mem::take(&mut self.owner_pin_syntax).with_edited_files(edited);
+        self
+    }
+
     /// The run-scoped per-(test, owner) value facts shared by every probe
     /// classified against this index.
     pub(in crate::analysis) fn test_value_facts(&self) -> &super::TestValueFacts {
@@ -8575,6 +8582,12 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             // `Result<Self, _>` types the receiver, when the test file binds
             // `Ty` to nothing else.
             if let Some(ty) = ty.strip_prefix(unwrapped_constructor::REQUEST_PREFIX) {
+                if let Some((krate, ty)) = ty.split_once("::") {
+                    return unwrapped_constructor::returns_wrapped_own_type(index, ty, name)
+                        && super::owner_pin::factory_receiver::test_path_names_type(
+                            krate, ty, test, index,
+                        );
+                }
                 return !root_rebinding::file_respells_type(index, &test.file, ty, test)
                     && unwrapped_constructor::returns_wrapped_own_type(index, ty, name);
             }
@@ -8632,6 +8645,10 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                         || name != CRATE_QUALIFIED_STRUCT_LITERAL
                             && member_qualifier::member_test_names_owner_type(
                                 index, test, owner, krate, ty,
+                            )
+                        || name != CRATE_QUALIFIED_STRUCT_LITERAL
+                            && super::owner_pin::factory_receiver::test_path_names_type(
+                                krate, ty, test, index,
                             ))
                         && if name == CRATE_QUALIFIED_STRUCT_LITERAL {
                             // The literal checks no constructor, so the crate
@@ -9556,7 +9573,7 @@ fn unwrapped_constructor_names_type(
     factory: &dyn Fn(&str, &str) -> bool,
 ) -> bool {
     unwrapped_constructor::unwrapped_constructor_call(expression).is_some_and(|(ty, name)| {
-        ty == impl_type
+        ty.rsplit("::").next() == Some(impl_type)
             && !enclosing_fn_rebinds_type_name(call, impl_type)
             && factory(
                 &format!("{}{ty}", unwrapped_constructor::REQUEST_PREFIX),

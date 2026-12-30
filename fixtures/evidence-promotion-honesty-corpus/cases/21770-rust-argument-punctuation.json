@@ -1,0 +1,61 @@
+{
+  "id": "rust_repo_argument_punctuation",
+  "language": "rust",
+  "tier": "pure",
+  "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-argument-punctuation.json",
+  "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/argument-punctuation",
+  "vector": "comment_text_cannot_supply_an_input_and_literal_punctuation_cannot_hide_a_boundary_or_error_payload",
+  "assertions": [
+    {
+      "type": "expected_repo_seam_grip",
+      "owner": "src/lib.rs::over",
+      "expression": "qty >= 10",
+      "grip_class": "weakly_gripped",
+      "reach": "yes"
+    },
+    {
+      "type": "expected_repo_seam_related_test",
+      "owner": "src/lib.rs::over",
+      "expression": "qty >= 10",
+      "test": "note_is_not_input",
+      "file": "src/lib.rs",
+      "line": 28,
+      "oracle_strength": "strong",
+      "relation_reason": "direct_owner_call"
+    },
+    {
+      "type": "expected_repo_seam_grip",
+      "owner": "src/lib.rs::at_boundary",
+      "expression": "qty >= 10",
+      "grip_class": "strongly_gripped",
+      "reach": "yes"
+    },
+    {
+      "type": "expected_repo_seam_related_test",
+      "owner": "src/lib.rs::at_boundary",
+      "expression": "qty >= 10",
+      "test": "reads_input_after_note",
+      "file": "src/lib.rs",
+      "line": 33,
+      "oracle_strength": "strong",
+      "relation_reason": "direct_owner_call"
+    },
+    {
+      "type": "expected_repo_seam_grip",
+      "owner": "src/lib.rs::read",
+      "expression": "Err(Fault::Bad(')', \"before\"))",
+      "grip_class": "weakly_gripped",
+      "reach": "yes"
+    },
+    {
+      "type": "expected_repo_seam_related_test",
+      "owner": "src/lib.rs::read",
+      "expression": "Err(Fault::Bad(')', \"before\"))",
+      "test": "variant_ignores_payload",
+      "file": "src/lib.rs",
+      "line": 38,
+      "oracle_strength": "weak",
+      "relation_reason": "direct_owner_call"
+    }
+  ]
+}

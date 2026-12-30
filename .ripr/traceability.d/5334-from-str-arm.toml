@@ -1,0 +1,12 @@
+# Registers a changed `from_str` arm that a parsing test notices (#5334) under RIPR-SPEC-0229.
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/from_str_arm.rs::a_pinned_parse_notices_the_changed_arm",
+  "crates/ripr/tests/from_str_arm.rs::every_new_text_of_an_arm_needs_a_test",
+  "crates/ripr/tests/from_str_arm.rs::a_parse_that_reads_the_same_before_says_nothing",
+  "crates/ripr/tests/from_str_arm.rs::another_from_str_says_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/classify/from_str_flow.rs",
+]

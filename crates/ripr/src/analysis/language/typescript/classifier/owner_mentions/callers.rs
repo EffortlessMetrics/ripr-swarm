@@ -13,9 +13,8 @@ use super::super::super::related_tests::{
 };
 
 use super::{
-    Path, PathBuf, TsAliasMap, TypeScriptOwner, first_word, identifier_offsets,
-    in_declared_pattern, is_ident_byte, module_stems, normalized_path,
-    ts_mask_literals_and_comments,
+    Path, PathBuf, TsAliasMap, TypeScriptOwner, code_with_ascii_spaces, first_word,
+    identifier_offsets, in_declared_pattern, is_ident_byte, module_stems, normalized_path,
 };
 
 const QUOTES: [char; 3] = ['\'', '"', '`'];
@@ -168,7 +167,7 @@ impl<'a> Text<'a> {
     fn code(&self) -> &str {
         self.known
             .code
-            .get_or_init(|| ts_mask_literals_and_comments(self.raw))
+            .get_or_init(|| code_with_ascii_spaces(self.raw))
     }
 
     /// The identifiers of the code, and the words that are a whole string:
@@ -360,7 +359,7 @@ impl<'a> HandedOn<'a> {
         let module = files.get_mut(own_at)?;
         let own = vec![owner.name.clone()];
         let gained = match sources.get(&owner.file) {
-            Some(text) => module.take_names(&ts_mask_literals_and_comments(text), own, &[]),
+            Some(text) => module.take_names(&code_with_ascii_spaces(text), own, &[]),
             None => {
                 module.names.extend(own.iter().cloned());
                 own
@@ -736,7 +735,7 @@ fn names_of_file(path: &Path) -> Vec<String> {
 /// The names other than its own under which `source` hands `owner` on.
 pub(super) fn names_in_module(owner: &TypeScriptOwner, source: &str) -> Vec<String> {
     let mut module = HandedFile::default();
-    let code = ts_mask_literals_and_comments(source);
+    let code = code_with_ascii_spaces(source);
     let mut names = module.take_names(&code, vec![owner.name.clone()], &[]);
     names.retain(|name| *name != owner.name);
     names.sort_unstable();

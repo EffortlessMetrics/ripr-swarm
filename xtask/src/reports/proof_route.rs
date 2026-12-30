@@ -146,14 +146,20 @@ fn changed_files_in(repo: &Path, base: &str, head: &str) -> Result<Vec<String>, 
     // Raw NUL-delimited inventory (#4006): `-z` output is never C-quoted,
     // so exotic names survive byte-exact; parsing rules come from the
     // shared authority in `decode_changed_files`, not from line splitting
-    // here.
+    // here. Count both sides of a move so a known destination cannot
+    // hide an unknown source or a different proof pack.
     let range = format!("{base}...{head}");
-    let owned = ["diff", "--name-only", "-z", range.as_str()]
+    let owned = ["diff", "--no-renames", "--name-only", "-z", range.as_str()]
         .iter()
         .map(|arg| (*arg).to_string())
         .collect::<Vec<_>>();
     let output = crate::run::capture_process_output_in("git", &owned, Some(repo), &[], &[], &[])
-        .map_err(|error| format!("git diff --name-only -z inventory: {}", error.message))?;
+        .map_err(|error| {
+            format!(
+                "git diff --no-renames --name-only -z inventory: {}",
+                error.message
+            )
+        })?;
     decode_changed_files(&output)
 }
 
@@ -1657,6 +1663,53 @@ mod tests {
     }
 
     #[test]
+    fn contract_analysis_routes_to_fixture_proof_and_preserves_unknown_fallback()
+    -> Result<(), String> {
+        let analysis = "crates/ripr-contract/src/analysis/input_boundary.rs";
+        let route = route_for(&[analysis])?;
+        assert_eq!(matched_pack_ids(&route), ["analysis-fixture"]);
+        assert_eq!(required_lane_ids(&route), ["routed-rust-small"]);
+        assert!(!route.full_proof && !route.release_proof_required);
+        let commands = expected_commands(&route);
+        assert_eq!(
+            commands
+                .iter()
+                .map(|(cmd, _)| cmd.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "cargo test --workspace",
+                "cargo xtask fixtures",
+                "cargo xtask goldens check",
+                "cargo xtask check-fixture-contracts"
+            ]
+        );
+
+        let readme = route_for(&["crates/ripr-contract/README.md"])?;
+        assert_eq!(matched_pack_ids(&readme), ["docs-spec"]);
+        assert!(!readme.full_proof && !readme.release_proof_required);
+
+        // Both bounded-input locations rely on the full-proof fallback. A
+        // known analysis path in the same diff must not mask an unknown one.
+        let facade = route_for(&["crates/ripr/src/bounded_input.rs"])?;
+        assert!(facade.full_proof && facade.release_proof_required);
+        let bounded = "crates/ripr-contract/src/bounded_input.rs";
+        for files in [
+            &[bounded][..],
+            &[analysis, bounded],
+            &["crates/ripr-contract/Cargo.toml"],
+            &["crates/ripr-contract/src/analysis_outcome.rs"],
+        ] {
+            let route = route_for(files)?;
+            assert!(
+                route.full_proof && route.release_proof_required,
+                "{files:?}"
+            );
+            assert_eq!(expected_commands(&route), expected_commands(&facade));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn identity_registry_diff_routes_to_the_identity_registry_pack() -> Result<(), String> {
         let route = route_for(&["crates/ripr-contract/src/domain/identity/catalog.rs"])?;
         assert_eq!(matched_pack_ids(&route), vec!["identity-registry"]);
@@ -2035,18 +2088,44 @@ mod tests {
     }
 
     #[test]
+    fn move_into_contract_analysis_keeps_the_source_proof() -> Result<(), String> {
+        // The #20784 command_words move crosses from an unknown surface to
+        // a recognized one. A destination-only inventory loses release proof.
+        let source = "crates/ripr/src/agent/command_words.rs";
+        let destination = "crates/ripr-contract/src/analysis/command_words.rs";
+        let repo = temp_git_repo("ripr-proof-route-move")?;
+        run_git(&repo, &["config", "diff.renames", "true"])?;
+        write_repo_file(&repo, source, "fn command_words() {}\n")?;
+        write_repo_file(&repo, "crates/ripr-contract/src/analysis/mod.rs", "")?;
+        run_git(&repo, &["add", "."])?;
+        run_git(&repo, &["commit", "--no-gpg-sign", "-m", "initial"])?;
+        run_git(&repo, &["mv", source, destination])?;
+        run_git(&repo, &["commit", "--no-gpg-sign", "-m", "move"])?;
+
+        let mut files = changed_files_in(&repo, "HEAD~1", "HEAD")?;
+        std::fs::remove_dir_all(&repo)
+            .map_err(|err| format!("cleanup {}: {err}", repo.display()))?;
+        files.sort();
+        assert_eq!(files, [destination, source]);
+        let paths = files.iter().map(String::as_str).collect::<Vec<_>>();
+        let route = route_for(&paths)?;
+        assert_eq!(matched_pack_ids(&route), ["analysis-fixture"]);
+        assert_eq!(route.unmatched_files, [source]);
+        assert!(route.full_proof && route.release_proof_required);
+        assert_eq!(
+            expected_commands(&route),
+            expected_commands(&route_for(&[source])?)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn changed_files_decode_exotic_names_exact() -> Result<(), String> {
         // Discriminates NUL-delimited inventory (#4006): space and
         // non-ASCII names must decode byte-exact; the old line parser kept
         // git's C-quoted octal form. Asserts through the real
         // `changed_files_in` production path in a synthetic repository.
-        let repo = temp_repo("ripr-proof-route-names")?;
-        run_git(&repo, &["init"])?;
-        run_git(
-            &repo,
-            &["config", "user.email", "ripr-proof@example.invalid"],
-        )?;
-        run_git(&repo, &["config", "user.name", "RIPR Proof Test"])?;
+        let repo = temp_git_repo("ripr-proof-route-names")?;
         write_repo_file(&repo, "base.txt", "base\n")?;
         run_git(&repo, &["add", "."])?;
         run_git(&repo, &["commit", "--no-gpg-sign", "-m", "initial"])?;
@@ -2068,7 +2147,7 @@ mod tests {
         Ok(())
     }
 
-    fn temp_repo(name: &str) -> Result<std::path::PathBuf, String> {
+    fn temp_git_repo(name: &str) -> Result<std::path::PathBuf, String> {
         let unique = format!(
             "{}-{}-{}",
             name,
@@ -2081,6 +2160,12 @@ mod tests {
         let path = std::env::temp_dir().join(unique);
         std::fs::create_dir_all(&path)
             .map_err(|err| format!("create {}: {err}", path.display()))?;
+        run_git(&path, &["init"])?;
+        run_git(
+            &path,
+            &["config", "user.email", "ripr-proof@example.invalid"],
+        )?;
+        run_git(&path, &["config", "user.name", "RIPR Proof Test"])?;
         Ok(path)
     }
 
