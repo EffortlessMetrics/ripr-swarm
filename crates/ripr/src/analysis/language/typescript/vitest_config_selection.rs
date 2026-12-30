@@ -95,8 +95,8 @@ const PLAIN_SCRIPT_WORDS: [&str; 9] = [
     "--passWithNoTests",
 ];
 
-/// What a readable config selects.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a readable config selects. The default is Vitest's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Selection {
     /// `test.include`, expanded to plain globs; `None` for Vitest's default.
     include: Option<Vec<String>>,

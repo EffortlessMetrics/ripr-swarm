@@ -1025,6 +1025,9 @@ impl TypeScriptAdapter {
         let mut node_test_lines = std::collections::HashMap::new();
         let workspace_vitest = WorkspaceVitest::discover(&options.root);
         let mut vitest_lines = std::collections::HashMap::new();
+        // #17529: the root of a pnpm workspace may run its members' tests.
+        let pnpm_root_vitest = package::PnpmRootVitest::discover(&options.root);
+        let mut runner_imports = std::collections::HashMap::new();
         // Test files whose source names `node:test` (#20823).
         let mut files_naming_node_test = std::collections::HashSet::new();
         // Test files that import `test` from `ubqtest` (#21703).
@@ -1560,6 +1563,9 @@ impl TypeScriptAdapter {
                 let registrations = node_test_registration_lines(relative, source, &tests);
                 if !registrations.is_empty() {
                     node_test_lines.insert(relative.clone(), registrations);
+                }
+                if pnpm_root_vitest.is_some() {
+                    runner_imports.insert(relative.clone(), package::TestRunnerImport::of(&tests));
                 }
                 if workspace_vitest.is_some() {
                     let lines = direct_vitest_lines(source, &tests);
@@ -2598,16 +2604,27 @@ impl TypeScriptAdapter {
                     };
                     // #17529: the root can collect a workspace member's own
                     // tests. Never override a sibling refusal or nested route.
-                    let workspace_route = workspace_vitest.as_ref().and_then(|workspace| {
-                        let (file, line) = best_test.as_ref()?;
-                        let local = test_package.as_ref()?;
-                        if local.package_root != pkg_discovery.package_root {
-                            return None;
-                        }
-                        workspace.route(local, file, &options.root, || {
-                            vitest_lines
-                                .get(file)
-                                .is_some_and(|lines| lines.contains(line))
+                    let member_test = best_test
+                        .as_ref()
+                        .zip(test_package.as_ref())
+                        .filter(|(_, local)| local.package_root == pkg_discovery.package_root);
+                    let workspace_route = member_test.and_then(|((file, line), local)| {
+                        let npm = workspace_vitest.as_ref().and_then(|workspace| {
+                            workspace.route(local, file, &options.root, || {
+                                vitest_lines
+                                    .get(file)
+                                    .is_some_and(|lines| lines.contains(line))
+                            })
+                        });
+                        npm.or_else(|| {
+                            pnpm_root_vitest
+                                .as_ref()?
+                                .route(local, file, &options.root, || {
+                                    runner_imports
+                                        .get(file)
+                                        .copied()
+                                        .unwrap_or(package::TestRunnerImport::Other)
+                                })
                         })
                     });
                     let verify_discovery = workspace_route.or(verify_discovery.as_ref());
