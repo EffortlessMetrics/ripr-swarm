@@ -371,6 +371,13 @@ Test discovery:
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
   `venv/bin/python` as its program
+- the language server publishes `python_repair_card` in a finding's diagnostic
+  data only when the shared validator admits its record, the same decision
+  behind the repair start `ripr check` prints (#21064). The Quick Fix `Copy
+  Python repair instructions for an AI agent (advisory)` renders that card,
+  and `ripr: Start Current Repair` runs it when the finding has no gap or seam
+  record. A card the validator refuses stays in check JSON and offers no
+  editor action
 - Django's `SimpleTestCase`, `TransactionTestCase`, `LiveServerTestCase` and
   `StaticLiveServerTestCase` are collected as unittest case bases like
   `TestCase` (#17441)
