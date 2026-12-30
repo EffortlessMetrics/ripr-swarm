@@ -21,24 +21,32 @@
 //! per RIPR-SPEC-0027 and RIPR-SPEC-0028.
 
 pub(crate) mod adapter;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod first_test;
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod private_rename;
 #[cfg(feature = "lang-python")]
 mod python;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-mod read_limit_disclosure;
+use ripr_contract::analysis::read_limit_disclosure;
 pub(crate) mod registered_edge_evidence;
 pub(crate) use registered_edge_evidence::registered_edge_evidence_values;
-mod router;
+use ripr_contract::analysis::router;
 mod rust;
 pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
 pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
-pub(crate) use rust::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
+pub(crate) use rust::{
+    RUST_LEXICAL_TEST_INDEX_PARTIAL, producer_gap_names_seam_shape, rust_gap_id_for_seam_shape,
+};
 #[cfg(feature = "lang-typescript")]
 mod typescript;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 mod unparsed_test_files;
+#[cfg(all(test, feature = "lang-typescript"))]
+pub(crate) use typescript::committed_snapshot_strengths;
 #[cfg(all(test, feature = "lang-typescript"))]
 pub(crate) use typescript::{
     BUN_ARRAY_BUFFER_COPY_TO_UNSHARED_BRIDGE_PROFILE, BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE,
@@ -46,7 +54,12 @@ pub(crate) use typescript::{
     build_registered_edge_evidence_line_for_profile,
 };
 #[cfg(feature = "lang-typescript")]
-pub(crate) use typescript::{NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call};
+pub(crate) use typescript::{
+    NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call, snapshot_repository_boundary,
+};
+
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod read_order;
 
 pub(crate) use adapter::{
     LanguageAdapter, LanguageDiffResult, LanguageRepoResult, PreviewFactCacheStats,
@@ -82,10 +95,10 @@ pub(crate) use router::{
 #[cfg(test)]
 pub(crate) use rust::with_forced_diff_limit_env;
 pub(crate) use rust::{
-    GeneratedRustSources, RustAdapter, changed_let_binding, diff_changed_rust_line_limit,
-    diff_limit_env, is_generated_rust_file_with_patterns, mask_rust_char_literals,
-    mask_rust_comments, mask_rust_comments_and_strings, positive_limit_from_env,
-    select_partial_diff_scope,
+    DiffCoverage, GeneratedRustSources, RustAdapter, changed_let_binding,
+    diff_changed_rust_line_limit, diff_limit_env, is_generated_rust_file_with_patterns,
+    mask_rust_char_literals, mask_rust_comments, mask_rust_comments_and_strings,
+    positive_limit_from_env, select_partial_diff_scope,
 };
 pub use rust::{
     OverLimitFile, PARTIAL_DIFF_LANGUAGE_TIER_VERSION, PARTIAL_DIFF_SELECTION_VERSION,
@@ -95,8 +108,9 @@ pub use rust::{
 pub(crate) use typescript::TypeScriptAdapter;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
-    TsPackageConfidence, detect_framework_for_root, file_has_node_test_registration,
-    file_names_node_test, is_test_file, resolve_package_discovery, verify_command_for_test_file,
+    TsPackageConfidence, WorkspaceVitest, detect_framework_for_root, file_has_direct_vitest,
+    file_has_node_test_registration, file_names_node_test, is_test_file, resolve_package_discovery,
+    verify_command_for_test_file,
 };
 
 #[cfg(test)]

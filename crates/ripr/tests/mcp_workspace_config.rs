@@ -850,7 +850,7 @@ fn cli_check(root: &Path) -> Result<Value, String> {
     })
 }
 
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+#[cfg(all(unix, feature = "lang-typescript"))]
 fn write_files(root: &Path, files: &[(&str, &str)]) -> Result<(), String> {
     for (path, text) in files {
         let path = root.join(path);

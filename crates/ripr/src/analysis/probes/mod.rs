@@ -1,19 +1,23 @@
 mod binding_predicate;
 mod binding_return;
 mod classify;
+mod declaration_only;
 mod diff;
 mod expectations;
 mod family;
 mod folded_binding;
 mod function_header;
+mod function_tail;
 mod identifier_rename;
 mod ids;
 mod lexical;
 mod macro_definition;
 mod moved_item;
 mod old_condition;
+mod opening_lines;
 mod path_only_argument;
 mod propagation_boundary;
+mod reindented_lines;
 mod repo;
 mod rewrapped_statement;
 mod self_type_respelling;
@@ -41,6 +45,7 @@ pub(crate) use diff::resolve_probe_base_line;
 pub(crate) use diff::resolve_probe_source_currentness;
 pub(crate) use diff::same_connectives;
 pub(crate) use expectations::{expected_sinks, required_oracles};
+pub(crate) use function_tail::realigned as realign_function_ends;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use ids::normalize_expression;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]

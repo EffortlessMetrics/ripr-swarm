@@ -11,18 +11,29 @@
 //! workspace has the imported name, and defines the function once at its top
 //! level without a decorator. Its body may only set attributes of the
 //! function, other than the double-underscore ones that hold its code and its
-//! defaults, store it in a table or a list, and return it. Nothing else in the
+//! defaults, store it in a table or a list, and return it. No other code of the
+//! workspace may act on an attribute it sets (#21932). Nothing else in the
 //! file may bind the name of the decorated function.
 
 use super::forwarding_decorator::{decorated_by_call, forwarding_definition_in};
-use super::module_constants::{ModuleBindingFacts, visit_exprs_in_statements, visit_statements};
+use super::module_constants::{
+    ModuleBindingFacts, mentions_identifier, visit_exprs_in_statements, visit_statements,
+};
 use super::related_tests::owner_module_paths;
 use super::source_facts::parse_module_result;
 use super::static_limits::is_simple_python_identifier;
 use super::{PythonOwner, normalized_path};
-use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Stmt};
+use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Ranged, Stmt};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+
+/// A decorator that hands the function back.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct ReturningDecorator {
+    pub(super) name: String,
+    /// It also puts the function in a table or a list, which can hand it out.
+    pub(super) stores: bool,
+}
 
 /// Fills `returned_by_decorators` for the owners of `file`.
 pub(super) fn mark_returned_functions(
@@ -44,7 +55,7 @@ pub(super) fn mark_returned_functions(
         let facts = ModuleBindingFacts::of(source, &module.body);
         Some((module.body, facts))
     });
-    let mut read: BTreeMap<String, bool> = BTreeMap::new();
+    let mut read: BTreeMap<String, Option<ReturningDecorator>> = BTreeMap::new();
     // A function that a later one of its name replaces answers no call.
     let mut definitions: BTreeMap<(String, String), usize> = BTreeMap::new();
     for owner in owners.iter().filter(|owner| owner.file == file) {
@@ -56,15 +67,21 @@ pub(super) fn mark_returned_functions(
         if definitions.get(&name) != Some(&1) {
             continue;
         }
-        let decorators: Vec<String> = owner
+        let decorators: Vec<ReturningDecorator> = owner
             .decorators
             .iter()
-            .filter(|decorator| {
-                *read
-                    .entry((*decorator).clone())
-                    .or_insert_with(|| hands_function_back(decorator, file, sources, may_rebind))
+            .filter_map(|decorator| {
+                read.entry(decorator.clone())
+                    .or_insert_with(|| {
+                        hands_function_back(decorator, file, sources, may_rebind).map(|stores| {
+                            ReturningDecorator {
+                                name: decorator.clone(),
+                                stores,
+                            }
+                        })
+                    })
+                    .clone()
             })
-            .cloned()
             .collect();
         if decorators.is_empty() {
             continue;
@@ -111,34 +128,36 @@ fn definition_stays_bound(
     true
 }
 
+/// `None` when the decorator may replace the function, else whether it stores
+/// the function in a table or a list.
 fn hands_function_back(
     decorator: &str,
     file: &Path,
     sources: &HashMap<PathBuf, String>,
     may_rebind: &dyn Fn(&Path, &str) -> bool,
-) -> bool {
-    let Some(source) = sources.get(file) else {
-        return false;
-    };
+) -> Option<bool> {
+    let source = sources.get(file)?;
     // `@mark(1)` runs the decorator on another argument.
     if !is_simple_python_identifier(decorator) || decorated_by_call(source, decorator) {
-        return false;
+        return None;
     }
     let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
-        return false;
+        return None;
     };
     // An import that does not run at the top level may not be the one a
     // decorator sees.
     if bindings_in_any_scope(&module.body, decorator) != 1
         || !ModuleBindingFacts::of(source, &module.body).bound_once(decorator)
     {
-        return false;
+        return None;
     }
     for statement in &module.body {
         match statement {
             Stmt::FunctionDef(function) if function.name.as_str() == decorator => {
-                return returns_its_argument(function, &collections(&module.body, source))
-                    && !may_rebind(file, decorator);
+                return (returns_its_argument(function, &collections(&module.body, source))
+                    && !may_rebind(file, decorator)
+                    && !marks_are_acted_on(function, file, source, sources))
+                .then(|| stores_its_argument(function));
             }
             Stmt::ImportFrom(import) => {
                 let Some(alias) = import.names.iter().find(|alias| {
@@ -147,14 +166,14 @@ fn hands_function_back(
                     continue;
                 };
                 let name = alias.name.as_str();
-                return defining_module(import, file, sources).is_some_and(|(home, source)| {
-                    defines_returning_decorator(name, source) && !may_rebind(home, name)
-                });
+                let (home, source) = defining_module(import, file, sources)?;
+                return defines_returning_decorator(name, home, source, sources)
+                    .filter(|_| !may_rebind(home, name));
             }
             _ => {}
         }
     }
-    false
+    None
 }
 
 /// The source of the one workspace module that `import` names.
@@ -194,21 +213,98 @@ fn defining_module<'a>(
     }
 }
 
-fn defines_returning_decorator(name: &str, source: &str) -> bool {
-    if !source.contains(&format!("def {name}(")) {
+/// Ways to put another function in the place of a marked one.
+const REPLACING_WORDS: [&str; 5] = [
+    "setattr",
+    "wraps",
+    "__init_subclass__",
+    "__getattribute__",
+    "__new__",
+];
+
+/// Whether code beside the decorator may read an attribute it sets, and wrap
+/// the function for it (#21932): a base class whose `__init_subclass__` rounds
+/// the result of every method marked `_rounded`. Any mention in another file
+/// counts; in the decorator's own file one counts beside a word that replaces
+/// functions.
+fn marks_are_acted_on(
+    decorator: &ast::StmtFunctionDef,
+    home: &Path,
+    source: &str,
+    sources: &HashMap<PathBuf, String>,
+) -> bool {
+    let marks: Vec<&str> = decorator
+        .body
+        .iter()
+        .filter_map(|statement| match statement {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [Expr::Attribute(attribute)] => Some(attribute.attr.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    if marks.is_empty() {
         return false;
     }
-    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<decorator>"), source) else {
-        return false;
+    let range = decorator.range();
+    let beside = [
+        source.get(..usize::from(range.start())),
+        source.get(usize::from(range.end())..),
+    ];
+    let mentioned = |text: &str| marks.iter().any(|mark| mentions_identifier(text, mark));
+    let replaces = |text: &str| {
+        REPLACING_WORDS
+            .iter()
+            .any(|word| mentions_identifier(text, word))
+    };
+    (beside.iter().flatten().any(|text| mentioned(text))
+        && beside.iter().flatten().any(|text| replaces(text)))
+        || sources
+            .iter()
+            .any(|(path, text)| path != home && mentioned(text))
+}
+
+/// The answer of [`hands_function_back`] for a function another module defines.
+fn defines_returning_decorator(
+    name: &str,
+    home: &Path,
+    source: &str,
+    sources: &HashMap<PathBuf, String>,
+) -> Option<bool> {
+    if !source.contains(&format!("def {name}(")) {
+        return None;
+    }
+    let Ok(Mod::Module(module)) = parse_module_result(home, source) else {
+        return None;
     };
     if !ModuleBindingFacts::of(source, &module.body).bound_once(name) {
-        return false;
+        return None;
     }
     let collections = collections(&module.body, source);
-    module.body.iter().any(|statement| {
-        matches!(statement, Stmt::FunctionDef(function)
-            if function.name.as_str() == name && returns_its_argument(function, &collections))
-    }) || forwarding_definition_in(name, source)
+    let returning = module.body.iter().find_map(|statement| match statement {
+        Stmt::FunctionDef(function)
+            if function.name.as_str() == name && returns_its_argument(function, &collections) =>
+        {
+            Some(function)
+        }
+        _ => None,
+    });
+    match returning {
+        Some(function) => (!marks_are_acted_on(function, home, source, sources))
+            .then(|| stores_its_argument(function)),
+        None => forwarding_definition_in(name, source).then_some(false),
+    }
+}
+
+/// Whether a statement of the decorator puts the function, or its name, in a
+/// table or a list.
+fn stores_its_argument(definition: &ast::StmtFunctionDef) -> bool {
+    definition.body.iter().any(|statement| match statement {
+        Stmt::Expr(expression) => matches!(expression.value.as_ref(), Expr::Call(_)),
+        Stmt::Assign(assign) => matches!(assign.targets.as_slice(), [Expr::Subscript(_)]),
+        _ => false,
+    })
 }
 
 /// How often any scope of the file binds `name`. A class body or an enclosing
