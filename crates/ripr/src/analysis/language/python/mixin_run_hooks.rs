@@ -174,7 +174,7 @@ fn binds_module_hook(stmt: &Stmt) -> bool {
     binds
 }
 
-fn replaces_a_runner_member(name: &str) -> bool {
+pub(super) fn replaces_a_runner_member(name: &str) -> bool {
     UNITTEST_MEMBERS.contains(&name) || matches!(name, "failureException" | "__call__" | "__init__")
 }
 
