@@ -167,6 +167,37 @@ const ROWS: &[Row] = &[
             ),
         ],
     ),
+    // A check of this name runs the owner in a file that no test of it is in.
+    (
+        Alike,
+        "pub mod sums;\n",
+        &[
+            ("src/sums.rs", "pub fn total(n: u32) -> u32 { n + 1 }\n"),
+            (
+                "tests/checked.rs",
+                "use app::padded;\nfn check(n: u32, want: u32) { assert_eq!(padded(n), want); }\n",
+            ),
+            (
+                "tests/u.rs",
+                "use app::sums::total;\nfn check(n: u32, want: u32) { assert_eq!(total(n), want); }\n#[test]\nfn u() { check(3, 4); }\n",
+            ),
+        ],
+    ),
+    // A module below the file of a private caller tests it.
+    (
+        Apart,
+        "pub mod sums;\n",
+        &[
+            (
+                "src/sums.rs",
+                "fn total(n: u32) -> u32 { crate::padded(n) + 1 }\npub fn twice(n: u32) -> u32 { n + n }\n#[cfg(test)]\nmod tests;\n",
+            ),
+            (
+                "src/sums/tests.rs",
+                "#[test]\nfn u() { assert_eq!(super::total(3), 6); }\n",
+            ),
+        ],
+    ),
 ];
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
