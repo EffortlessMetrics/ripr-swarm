@@ -217,7 +217,7 @@ fn names_are_known(source: &str, file: &Path, owner: bool) -> bool {
 /// and regexes start, and a wrong guess (`{} / (code) / 1` read as a regex,
 /// a quote after `)` not read as a string) would hide real code from them.
 fn text_mask_agrees(source: &str, spans: &[(u32, u32, bool)]) -> bool {
-    let masked = super::classifier::ts_mask_literals_and_comments(source);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(source);
     if masked.len() != source.len() {
         return false;
     }

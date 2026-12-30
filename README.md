@@ -52,10 +52,10 @@ result. ripr calls that missing case or assertion a *discriminator*.
 Selected lines from the development [boundary example's checked output](fixtures/boundary_gap/expected/human.txt):
 
 ```text
+  Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
   Changed behavior: amount >= discount_threshold
   Missing check: amount == discount_threshold
   Related test (1 of 2 matched rows): tests/pricing.rs:4 below_threshold_has_no_discount (no test input reaches `amount == discount_threshold`)
-  Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
 ```
 
 ripr finds this statically, from source. It does not run your tests or
@@ -65,17 +65,24 @@ mutants, and it does not prove that a test would fail.
 
 Try it in a Rust, Python or TypeScript repository on a branch with committed
 changes. This installs the checksummed prebuilt 0.10.0 CLI (no Rust toolchain
-needed; Linux x86-64 shown) and runs ripr on your change:
+needed; Linux x86-64 shown) and runs ripr on your change. It leaves `ripr-bin/`
+and two downloaded files in the current directory; delete the downloads
+afterwards:
 
 ```bash
 v=0.10.0; t=x86_64-unknown-linux-gnu; f=ripr-server-v$v-$t.tar.gz
 b=https://github.com/EffortlessMetrics/ripr/releases/download/v$v
 curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
   echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
-  && mkdir ripr-bin && tar xzf $f -C ripr-bin \
+  && mkdir -p ripr-bin && tar xzf $f -C ripr-bin \
   && export PATH="$PWD/ripr-bin:$PATH" \
   && ./ripr-bin/ripr check
 ```
+
+The Linux 0.10.0 archives require glibc 2.39 or newer; `ldd --version` prints
+the host's glibc version. Ubuntu 22.04 ships glibc 2.35, so its loader rejects
+the archive with `GLIBC_2.39 not found`; on Linux hosts with older glibc,
+use `cargo install ripr` instead.
 
 On macOS set `t=aarch64-apple-darwin` (Apple silicon) or
 `t=x86_64-apple-darwin` (Intel). Other platforms, a permanent PATH, the macOS
@@ -86,9 +93,16 @@ Python and JavaScript developers can also install 0.11 alpha prereleases on
 Linux x86-64: `uv tool install ripr-rs` (or `pipx install ripr-rs`; the PyPI
 name is `ripr-rs`, because `ripr` is another project) and
 `npm install --save-dev @effortlessmetrics/ripr` (run it as `npx ripr check`).
+If a bare `ripr` is not found after the uv install, uv's tool directory is not
+on your PATH: run it as `"$(uv tool dir --bin)/ripr"`, or run
+`uv tool update-shell` once and open a new shell.
 Like 0.10.0, they read committed changes, analyze Python with no setup, and
 analyze TypeScript or JavaScript only once a `ripr.toml` enables it; see
 [Python and npm packages](docs/QUICKSTART.md#python-and-npm-packages-prerelease).
+
+On the default branch itself these published builds have nothing to compare.
+Run `ripr check --base HEAD~1` there to check the last commit, or use a larger
+number to go further back.
 
 What to read in the output: the changed behavior, the related tests, and the
 recommended next test. No configuration file is required (except for
@@ -96,7 +110,7 @@ TypeScript on the published builds, above). `ripr check` is
 advisory: it exits 0 whether or not it finds a gap, and exit 2 means the
 analysis could not complete. A result with no findings or limited evidence is not a
 clean bill of health. If a check cannot complete, run `ripr doctor` (standalone;
-it exits 3 when a check fails).
+it exits non-zero when a check fails: 2 in 0.10.0, 3 in the development build).
 
 No change of your own to try it on? The [starter examples](examples/README.md)
 are three small projects (Rust, Python and TypeScript) with a known gap and the
@@ -124,6 +138,10 @@ published-versus-development split and build times.
 
 ## What you get
 
+Several repair and agent features here are not in the 0.10.0 release. The 0.11
+alpha packages add `agent repair` and `mcp`; `ripr repair`, `continue`,
+`status` and `init --agents` need the development build.
+
 | Task | Use ripr to | Start here |
 | --- | --- | --- |
 | Review a change | Inspect possible assertion gaps and the evidence behind them. | [CLI quickstart](docs/QUICKSTART.md#cli-first-hour) |
@@ -144,7 +162,8 @@ complete paths, including the read-only [MCP analysis session](docs/interop/mcp.
 
 Using a coding agent? `ripr init --agents claude|codex|cursor|all` adds a short
 find-gap, write-test, verify loop with an explicit done and stop rule to your
-agent's instruction file, and creates a `ripr.toml` when none exists (see the
+agent's instruction file. On its own it does not create `ripr.toml`; plain
+`ripr init` does that (see the
 [agent quickstart](docs/AGENT_QUICKSTART.md)).
 Or run `ripr check`, then run the follow-up commands it
 prints exactly as printed; their IDs belong to that run. When an eligible

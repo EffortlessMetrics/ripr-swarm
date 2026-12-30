@@ -3157,15 +3157,12 @@ exit 2
 
     /// A probe peer that consumes stdin to EOF, prints one initialize reply,
     /// and exits immediately: the fastest possible reply shape, where the
-    /// reader thread races the child's exit.
+    /// reader thread races the child's exit. Windows only: a batch peer needs
+    /// a file. Unix peers are passed inline, see `inline_probe_peer`.
+    #[cfg(windows)]
     fn write_probe_reply_stub(root: &Path) -> Result<PathBuf, String> {
-        let stub = if cfg!(windows) {
-            root.join("stub-ripr-reply.cmd")
-        } else {
-            root.join("stub-ripr-reply.sh")
-        };
-        let body: &str = if cfg!(windows) {
-            r#"@echo off
+        let stub = root.join("stub-ripr-reply.cmd");
+        let body = r#"@echo off
 if /i "%1"=="mcp" (
   findstr /r /c:".*" >nul
   echo {"jsonrpc":"2.0","id":"setup-probe","result":{"protocolVersion":"2025-11-25"}}
@@ -3173,59 +3170,129 @@ if /i "%1"=="mcp" (
 )
 echo ripr 0.99.0-probe
 exit /b 0
-"#
-        } else {
-            r#"#!/bin/sh
-if [ "$1" = "mcp" ]; then
-  cat >/dev/null
-  echo '{"jsonrpc":"2.0","id":"setup-probe","result":{"protocolVersion":"2025-11-25"}}'
-  exit 0
-fi
-echo "ripr 0.99.0-probe"
-exit 0
-"#
-        };
+"#;
         fs::write(&stub, body).map_err(|err| format!("write probe stub: {err}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = fs::metadata(&stub)
-                .map_err(|err| format!("stat probe stub: {err}"))?
-                .permissions();
-            permissions.set_mode(0o755);
-            fs::set_permissions(&stub, permissions)
-                .map_err(|err| format!("chmod probe stub: {err}"))?;
-        }
         Ok(stub)
     }
+
+    /// A probe peer run as `/bin/sh -c <script>`, with no script file.
+    ///
+    /// Writing a script and running it at once fails with `ETXTBSY` when
+    /// another test thread forks while the script is open for writing: the
+    /// forked child holds the write descriptor until its own `exec` (the
+    /// class recorded on `publish_spawnable_stub` in `reports/release.rs`).
+    /// With both probe tests running in one test process that failed 7 of
+    /// 4,000 runs ("Text file busy (os error 26)") (#21576). An inline script
+    /// has no file to hold open.
+    #[cfg(unix)]
+    fn inline_probe_peer(script: &str) -> Command {
+        muse_command(
+            Path::new("/bin/sh"),
+            &["-c".to_string(), script.to_string()],
+        )
+    }
+
+    /// The fast peer: consume stdin to EOF, print one initialize reply, exit.
+    #[cfg(unix)]
+    const FAST_PROBE_PEER: &str = r#"cat >/dev/null
+echo '{"jsonrpc":"2.0","id":"setup-probe","result":{"protocolVersion":"2025-11-25"}}'
+exit 0
+"#;
+
+    /// The held peer: the same reply, then one process that stays up.
+    #[cfg(unix)]
+    const HELD_PROBE_PEER: &str = r#"cat >/dev/null
+echo '{"jsonrpc":"2.0","id":"setup-probe","result":{"protocolVersion":"2025-11-25"}}'
+exec sleep 60
+"#;
 
     /// Regression for the reader/drain race: the peer's final reply must be
     /// retained in the probe evidence and reach the classification, even when
     /// the child exits before the reader forwards the line. Losing it would
     /// misclassify an MCP-capable ripr as `unknown` and never reach
-    /// `approval_required`. The probe now runs under owned-tree containment,
-    /// so the "handshake complete" note below also pins that terminating the
-    /// contained tree does not disturb the retained bytes.
+    /// `approval_required`.
+    ///
+    /// The peer exits right after its reply, so the probe sees one of two
+    /// things first: the reply (it then ends the trial, "handshake complete")
+    /// or the exit (no termination note). Both are correct and both must keep
+    /// the reply; requiring the first failed about 1 local run in 800 and one
+    /// merge group on 2026-12-25 (#21576). The termination note itself is
+    /// pinned, on Unix only, by
+    /// `held_probe_reply_ends_the_trial_and_is_retained`.
     #[test]
     fn fast_probe_reply_is_retained_for_classification() -> Result<(), String> {
+        #[cfg(unix)]
+        let outcome = probe_ripr_mcp(inline_probe_peer(FAST_PROBE_PEER))?;
+        #[cfg(windows)]
         let root = temp_root("probe-reply")?;
-        let stub = write_probe_reply_stub(&root)?;
+        #[cfg(windows)]
         let outcome = probe_ripr_mcp(muse_command(
-            &stub,
+            &write_probe_reply_stub(&root)?,
             &["mcp".to_string(), "--stdio".to_string()],
         ))?;
         assert!(
             outcome.got_initialize_reply,
-            "the fast reply must reach the classification; retained lines: {:?}",
-            outcome.stdout_lines
+            "the fast reply must reach the classification; retained lines: {:?}; spawn error: {:?}",
+            outcome.stdout_lines, outcome.spawn_error
         );
         let retained: Vec<u8> = outcome.stdout_lines.iter().flatten().copied().collect();
         assert!(
             String::from_utf8_lossy(&retained).contains("protocolVersion"),
             "the reply line stays in the retained probe stdout: {retained:?}"
         );
-        assert_eq!(outcome.terminated.as_deref(), Some("handshake complete"));
+        match outcome.terminated.as_deref() {
+            Some("handshake complete") => {}
+            // The peer's own exit was seen first: nothing terminated it, so
+            // its clean exit code must survive.
+            None => assert_eq!(
+                outcome.exit_code,
+                Some(0),
+                "a peer that exited by itself keeps its clean exit code"
+            ),
+            Some(other) => {
+                return Err(format!(
+                    "a replying peer ends by its own exit or by the handshake, not: {other}"
+                ));
+            }
+        }
+        #[cfg(windows)]
         let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// A probe peer that answers and then stays up, as a real MCP server
+    /// does. The probe must read the reply while the peer is live, end the
+    /// trial by terminating the peer, and keep the reply bytes. No exit races
+    /// the reader here, so the termination note is exact. The peer is a
+    /// single process (`exec sleep`), so this observes that the replying
+    /// process is terminated, not that its descendants are.
+    #[cfg(unix)]
+    #[test]
+    fn held_probe_reply_ends_the_trial_and_is_retained() -> Result<(), String> {
+        let started = std::time::Instant::now();
+        let outcome = probe_ripr_mcp(inline_probe_peer(HELD_PROBE_PEER))?;
+        let elapsed = started.elapsed();
+        assert!(
+            outcome.got_initialize_reply,
+            "retained lines: {:?}; spawn error: {:?}",
+            outcome.stdout_lines, outcome.spawn_error
+        );
+        let retained: Vec<u8> = outcome.stdout_lines.iter().flatten().copied().collect();
+        assert!(
+            String::from_utf8_lossy(&retained).contains("protocolVersion"),
+            "the reply line stays in the retained probe stdout: {retained:?}"
+        );
+        // A probe that kept waiting after the reply would instead reach its
+        // deadline and record "timeout".
+        assert_eq!(outcome.terminated.as_deref(), Some("handshake complete"));
+        // The peer holds its stdout open for 60 seconds, and the probe joins
+        // its stdout reader before it returns. Returning well inside that
+        // hold is the observation that the peer was really terminated: a
+        // probe that only recorded the note would return after the full hold.
+        assert!(
+            elapsed < Duration::from_secs(30),
+            "the probe returned only after {elapsed:?}; the replying peer was left running"
+        );
         Ok(())
     }
 

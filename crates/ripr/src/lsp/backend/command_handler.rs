@@ -104,8 +104,44 @@ pub(super) fn collect_gap_record_context_packet(
     if let Some(sentinel) = ledger_source_subject_sentinel(root, repo_config, &contents) {
         return Some(sentinel);
     }
-    let rendered = render_agent_gap_record_packet_json(&display_path(&ledger_path), record).ok()?;
+    // #4001: the packet's copied commands name the selected workspace, not
+    // `.`, like the diagnostic, code-action and status-packet projections of
+    // the same record. A command that cannot be bound withholds the packet.
+    let Some(record) = record_with_bound_commands(root, record) else {
+        return Some(repair_packet_sentinel(UNBOUND_PACKET_COMMANDS_REASON));
+    };
+    let rendered =
+        render_agent_gap_record_packet_json(&display_path(&ledger_path), &record).ok()?;
     serde_json::from_str(&rendered).ok()
+}
+
+/// The record with its verify and receipt commands bound to `root` through
+/// the shared binder, or `None` when one of them names a root the editor
+/// cannot bind. Commands without `--root` are workspace-relative runners and
+/// stay as recorded. The typed routes get the same bound displays; when one of
+/// them cannot be bound the packet carries no typed routes, like a record that
+/// never had them.
+pub(super) fn record_with_bound_commands(root: &Path, record: &GapRecord) -> Option<GapRecord> {
+    let bind = |command: &String| crate::lsp::gap_artifacts::bind_portable_command(root, command);
+    let mut bound = record.clone();
+    bound.verification_commands = record
+        .verification_commands
+        .iter()
+        .map(bind)
+        .collect::<Option<Vec<_>>>()?;
+    bound.receipt_command = match record.receipt_command.as_ref() {
+        Some(command) => Some(bind(command)?),
+        None => None,
+    };
+    bound.command_specs = record.command_specs.as_ref().and_then(|specs| {
+        let bind = |specs| crate::lsp::gap_artifacts::bound_command_specs(root, specs);
+        Some(crate::output::gap_decision_ledger::GapRecordCommandSpecs {
+            verify: bind(&specs.verify)?,
+            receipt: bind(&specs.receipt)?,
+            ..specs.clone()
+        })
+    });
+    Some(bound)
 }
 
 /// #4544: a command-time packet read re-checks the ledger's `source_subject`
@@ -203,7 +239,17 @@ pub(super) fn collect_receipt_status_fields(
     let ledger_path =
         root.join(crate::output::gap_decision_ledger::DEFAULT_GAP_DECISION_LEDGER_OUT);
     let (receipt_status_val, missing_receipt_reason_val) =
-        receipt_status_from_ledger(root, &ledger_path, artifact);
+        match receipt_status_from_ledger(root, &ledger_path, artifact) {
+            // #20523: the ledger records movement only once it is rebuilt.
+            // The offered command writes the canonical receipt, so read that.
+            (movement, reason) if movement == not_available => {
+                match receipt_status_from_canonical_receipt(root, artifact) {
+                    Some(status) => (status, not_available.clone()),
+                    None => (movement, reason),
+                }
+            }
+            from_ledger => from_ledger,
+        };
 
     // copy_receipt_command: only for complete packets (verify + receipt
     // commands both present). Incomplete packets → not_available.
@@ -236,6 +282,17 @@ pub(super) fn collect_receipt_status_fields(
         missing_receipt_reason_val,
         copy_receipt_cmd_val,
     )
+}
+
+/// `verify_<status>` for the canonical receipt of this gap: what the receipt
+/// records about the verify command, never a claim that the gap moved.
+fn receipt_status_from_canonical_receipt(
+    root: &std::path::Path,
+    artifact: &crate::lsp::gap_artifacts::ValidatedGapArtifact,
+) -> Option<serde_json::Value> {
+    let gap_id = artifact.identities().first()?.canonical_gap_id.as_deref()?;
+    crate::app::receipt::recorded_verify_status(root, gap_id)
+        .map(|status| serde_json::Value::String(format!("verify_{status}")))
 }
 
 /// Read the gap-decision-ledger to get the real receipt movement + missing_reason
@@ -568,6 +625,14 @@ pub(super) fn validate_and_render_actionable_gap_packet(
     ) else {
         return Some(repair_packet_sentinel(UNBOUND_PACKET_COMMANDS_REASON));
     };
+    // Binding hands an unsafe command back unchanged for its caller to judge,
+    // and ingest validated `receipt_command_or_path`, not `receipt_command`.
+    if [&verify_command, &receipt_command]
+        .iter()
+        .any(|command| !crate::lsp::gap_artifacts::command_payload_is_safe(root, command))
+    {
+        return Some(repair_packet_sentinel(UNSAFE_PACKET_COMMANDS_REASON));
+    }
 
     let allowed_edit_surface: Vec<serde_json::Value> = packet
         .get("allowed_edit_surface")
@@ -643,12 +708,24 @@ pub(super) fn validate_and_render_actionable_gap_packet(
         "confidence": confidence,
         "limits_note": "Static evidence only; advisory, not a gate decision.",
     });
+    insert_receipt_status_step(&mut result);
     if let Some(clipboard) =
         crate::output::markdown::verify_command_clipboard_for_record(root, packet, &verify_command)
     {
         result["verify_command_clipboard"] = serde_json::Value::String(clipboard);
     }
     serde_json::from_value(result).ok()
+}
+
+/// Say how to set `--status` beside a receipt command that records `not_run`,
+/// as the CLI's `Receipt status` line does (#20523).
+pub(super) fn insert_receipt_status_step(packet: &mut serde_json::Value) {
+    if let Some(step) = packet["receipt_command"]
+        .as_str()
+        .and_then(crate::output::first_pr::receipt_status_step)
+    {
+        packet["receipt_status_step"] = serde_json::Value::String(step.to_string());
+    }
 }
 
 pub(super) fn collect_repair_packet_from_ledger(
@@ -744,6 +821,7 @@ pub(super) fn collect_repair_packet_from_ledger(
         "confidence": "static_only",
         "limits_note": "Static evidence only; advisory, not a gate decision.",
     });
+    insert_receipt_status_step(&mut result);
     let ledger_record = serde_json::json!({
         "typescript_package_root": record.typescript_package_root,
         "verify_cwd": record.verify_cwd,
@@ -818,6 +896,8 @@ pub(super) fn repair_packet_sentinel(reason: &str) -> LSPAny {
 pub(super) const MALFORMED_ACTIONABLE_GAPS_REASON: &str = "actionable-gaps.json is malformed; artifact regeneration required before exposure can be assessed";
 pub(super) const UNBOUND_PACKET_COMMANDS_REASON: &str =
     "packet commands cannot be bound to the selected workspace";
+const UNSAFE_PACKET_COMMANDS_REASON: &str =
+    "actionable-gaps.json records a command ripr does not offer; artifact regeneration required";
 
 pub(super) const MALFORMED_GAP_LEDGER_REASON: &str = "gap-decision-ledger.json is malformed; artifact regeneration required before exposure can be assessed";
 
@@ -837,6 +917,7 @@ pub(super) fn evidence_context_packet(
     let seam = &entry.seam;
     let evidence = &entry.evidence;
     let seam_id = seam.id().as_str();
+    let commands = loop_commands::editor_agent_commands(&root, seam_id, snapshot.mode.as_str());
     let outline = targeted_test_brief_outline_for_classified_seam(entry);
     let related_test = crate::analysis::test_grip_evidence::related_test_to_follow(evidence);
     let missing_discriminator = evidence
@@ -909,34 +990,11 @@ pub(super) fn evidence_context_packet(
             .filter(|_| {
                 !crate::output::evidence_record::repair_start_configured_off(entry, config)
             }),
-        "agent_packet_command": loop_commands::agent_packet_command(
-            &root,
-            seam_id,
-            loop_commands::EDITOR_AGENT_PACKET_ARTIFACT,
-        ),
-        "agent_brief_command": loop_commands::agent_brief_command(
-            &root,
-            seam_id,
-            loop_commands::EDITOR_AGENT_BRIEF_ARTIFACT,
-        ),
-        "after_snapshot_command": loop_commands::check_repo_exposure_command_with_base(
-            &root,
-            snapshot.base.as_deref(),
-            snapshot.mode.as_str(),
-            loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-        ),
-        "verify_command": loop_commands::agent_verify_command(
-            &root,
-            loop_commands::PILOT_BEFORE_SNAPSHOT_ARTIFACT,
-            loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-            Some(loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT),
-        ),
-        "receipt_command": loop_commands::agent_receipt_command(
-            &root,
-            loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT,
-            seam_id,
-            Some(loop_commands::EDITOR_AGENT_RECEIPT_ARTIFACT),
-        ),
+        "agent_packet_command": commands.packet,
+        "agent_brief_command": commands.brief,
+        "after_snapshot_command": commands.after_snapshot,
+        "verify_command": commands.verify,
+        "receipt_command": commands.receipt,
         "limits_note": "Static evidence only; no runtime mutation execution.",
     })
 }
