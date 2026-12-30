@@ -12,7 +12,7 @@ Run `cargo xtask fixtures go_source_roles` on this repository-owned snapshot.
 
 ## Then
 
-The module-only diff must disclose one incomplete Go project input. The JSON golden records the current CLI outcome.
+Known gap: RIPR-SPEC-0414 requires a changed `go.mod` or `go.work` to be reported as project-graph movement. The CLI does not do that yet and reports this module-only diff as complete with `no_behavioral_candidates`. The golden pins that behavior so that closing the gap (#21757) has to update it; it is not the intended answer. The JSON golden records the current CLI outcome.
 `admission.json` describes the selected-root contract to replay as its producers land.
 
 The scope rows use half-open UTF-8 byte ranges. The use inside the nested block resolves to its short declaration. The return after the block resolves to the original parameter.

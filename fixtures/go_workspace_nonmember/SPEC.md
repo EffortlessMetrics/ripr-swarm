@@ -12,7 +12,7 @@ Run `cargo xtask fixtures go_workspace_nonmember` on this repository-owned snaps
 
 ## Then
 
-The manifest-only diff must disclose one incomplete Go project input. The JSON golden records the current CLI outcome.
+Known gap: RIPR-SPEC-0414 requires a changed `go.mod` or `go.work` to be reported as project-graph movement. The CLI does not do that yet and reports this manifest-only diff as complete with `no_behavioral_candidates`. The golden pins that behavior so that closing the gap (#21757) has to update it; it is not the intended answer. The JSON golden records the current CLI outcome.
 `admission.json` describes the selected-root contract to replay as its producers land.
 
 The workspace admits the two outer-module sources and omits the nested source. Its own `go.mod` still gives it a portable package identity. Removing a workspace member does not reassign it to the enclosing module.
