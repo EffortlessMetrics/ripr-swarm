@@ -374,7 +374,7 @@ fn a_same_scope_local_before_the_comparison_still_counts() {
     let line = comparison_line(source, &owner, comparison);
     assert!(line.is_some());
     assert_eq!(
-        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None).as_deref(),
+        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None),
         Some("depth")
     );
 }
@@ -394,7 +394,7 @@ fn a_comparison_inside_the_inner_block_still_reads_the_inner_local() {
     let line = comparison_line(source, &owner, comparison);
     assert!(line.is_some());
     assert_eq!(
-        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None).as_deref(),
+        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None),
         Some("depth")
     );
 }
@@ -414,7 +414,7 @@ fn var_inside_a_block_binds_an_outer_comparison() {
     let line = comparison_line(source, &owner, comparison);
     assert!(line.is_some());
     assert_eq!(
-        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None).as_deref(),
+        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None),
         Some("depth")
     );
 }
@@ -432,7 +432,7 @@ fn identifier_scan_skips_a_longer_prefix_that_contains_the_name() {
     let line = comparison_line(source, &owner, comparison);
     assert!(line.is_some());
     assert_eq!(
-        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None).as_deref(),
+        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None),
         Some("depth")
     );
 }
@@ -483,7 +483,7 @@ fn a_class_accessor_local_in_the_same_body_still_counts() {
     let line = comparison_line(source, &owner, new);
     assert!(line.is_some());
     assert_eq!(
-        boundary_local("getter == undefined", &owner, line.unwrap_or(0), new, None).as_deref(),
+        boundary_local("getter == undefined", &owner, line.unwrap_or(0), new, None),
         Some("getter")
     );
     assert!(
