@@ -26637,7 +26637,16 @@ fn given_free_helper_when_only_the_same_named_associated_fn_is_called_then_reach
     // Controls: one spelling that can name the free helper keeps reach undecided.
     let bare_call = "#[test] fn kb_bare() { assert_eq!(kb(4), 4000); }\n";
     assert_ne!(reach_of(&prod(""), bare_call)?, StageState::No);
+    // So does a caller that code outside the crate can run.
     assert_ne!(
+        reach_of(
+            &prod("pub extern \"C\" fn caller() -> u64 { crate::kb(4) }\n"),
+            test
+        )?,
+        StageState::No
+    );
+    // #21356: a caller that nothing runs opens no path.
+    assert_eq!(
         reach_of(&prod("fn caller() -> u64 { crate::kb(4) }\n"), test)?,
         StageState::No
     );
