@@ -6,6 +6,11 @@
 //! for a first test instead. Rust owns the same rule beside its own index
 //! (`NO_INDEXED_RUST_TESTS_NEXT_STEP`).
 
+mod admission;
+#[cfg(feature = "lang-python")]
+mod pytest_hints;
+mod workspace;
+
 use crate::domain::{ExposureClass, Finding};
 
 /// Text that shows a source file belongs to a test suite whose layout ripr
@@ -49,18 +54,25 @@ const TEST_LIBRARY_MARKERS: &[&str] = &[
     "\"assert\"",
 ];
 
-/// Whether any of the project's own sources may hold a test ripr did not index.
-pub(super) fn sources_may_hold_tests<'a>(sources: impl IntoIterator<Item = &'a str>) -> bool {
-    sources.into_iter().any(|source| {
-        TEST_LIBRARY_MARKERS
-            .iter()
-            .any(|marker| source.contains(marker))
-            // Jest and Vitest globals, in a file another `testMatch` collects.
-            || (source.contains("expect(")
-                && ["describe(", "it(", "test("]
-                    .iter()
-                    .any(|block| source.contains(block)))
-    })
+/// Whether one source text may hold a test ripr did not index.
+pub(in crate::analysis::language) fn source_text_may_hold_tests(source: &str) -> bool {
+    TEST_LIBRARY_MARKERS
+        .iter()
+        .any(|marker| source.contains(marker))
+        // Jest and Vitest globals, in a file another `testMatch` collects.
+        || (source.contains("expect(")
+            && ["describe(", "it(", "test("]
+                .iter()
+                .any(|block| source.contains(block)))
+}
+
+/// Python-only signals that pytest may collect tests ripr did not index.
+#[cfg(feature = "lang-python")]
+pub(in crate::analysis::language) fn python_source_may_hold_unindexed_tests(source: &str) -> bool {
+    source_text_may_hold_tests(source)
+        || source
+            .lines()
+            .any(|line| line.trim_start().starts_with(">>> "))
 }
 
 /// One language's wording: the ordinary phrases it replaces and the sentence
@@ -109,6 +121,15 @@ pub(super) fn ask_for_first_test(findings: &mut [Finding], wording: &FirstTestWo
         finding.recommended_next_step = Some(next);
     }
 }
+
+#[cfg(feature = "lang-python")]
+pub(in crate::analysis::language) use admission::python_workspace_admits_no_tests_message;
+#[cfg(feature = "lang-typescript")]
+pub(in crate::analysis::language) use admission::typescript_workspace_admits_no_tests_message;
+#[cfg(feature = "lang-python")]
+pub(in crate::analysis::language) use workspace::{
+    PythonWorkspaceWalkStats, note_python_pruned_directory, note_python_symlink,
+};
 
 #[cfg(test)]
 mod tests;
