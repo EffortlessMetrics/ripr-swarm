@@ -1804,6 +1804,7 @@ fn check_inner(
         eprintln!("{}", terminal_safe(note));
     }
     let _check_voluntary_stderr = crate::env_progress::CheckVoluntaryStderrGuard::new(quiet);
+    let wall_started = std::time::Instant::now();
     let machine_format = format.is_machine_readable();
     let force_piped_progress = crate::cli::progress::check_enables_piped_git_base_progress(
         quiet,
@@ -1931,9 +1932,11 @@ fn check_inner(
         // Producer `completed` was held until the streaming stdout write
         // finished; a failed write already dropped the sink, which projected
         // `failed` instead.
-        if let Some(sink) = &progress {
-            sink.commit_success();
-        }
+        finish_check_progress(
+            progress.as_deref(),
+            wall_started,
+            app::AnalysisProgressScope::Repo,
+        );
         return Ok(());
     }
     // Capture diff_file before input is moved into the analysis call; the
@@ -1992,7 +1995,7 @@ fn check_inner(
         std::sync::Arc::new(std::sync::Mutex::new(None));
     // #13644: the last-commit fallback below spends only what remains of
     // this budget.
-    let analysis_started = std::time::Instant::now();
+    let analysis_started = wall_started;
     let output_result = if format.is_repo_seam_inventory() {
         // Repo seam-driven formats do not consume legacy repo `Findings`,
         // so skip `run_repo_analysis` and let `render_check` drive the
@@ -2139,7 +2142,7 @@ fn check_inner(
                                 &retry_config,
                                 progress_scope,
                                 None,
-                                false,
+                                true,
                             )
                         });
                         result.map(|retried| (retried, disclosures))

@@ -308,7 +308,7 @@ impl<'a> ProgressRun<'a> {
             return;
         }
         let finished_ms = elapsed_ms(state.started);
-        if crate::stderr_diagnostics()
+        if reports_verbose_timing_to_stderr(&state)
             && let Some((previous_stage, started_ms)) = state.phase_mark
         {
             let duration_ms = finished_ms.saturating_sub(started_ms);
@@ -383,7 +383,7 @@ impl<'a> ProgressRun<'a> {
     ) {
         let boundary_ms = elapsed_ms(state.started);
         state.last_boundary_ms = boundary_ms;
-        if crate::stderr_diagnostics()
+        if reports_verbose_timing_to_stderr(state)
             && !(state.defer_terminal_to_cli && stage.is_terminal_stage())
         {
             let report_ms = if stage.is_terminal_stage() {
@@ -463,6 +463,10 @@ fn format_phase_duration_line(
 
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn reports_verbose_timing_to_stderr(state: &ProgressRunState<'_>) -> bool {
+    crate::stderr_diagnostics() && state.sink.is_some()
 }
 
 /// Bracket one full-repo inventory walk and its artifact assembly with

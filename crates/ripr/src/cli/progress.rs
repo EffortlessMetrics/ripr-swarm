@@ -185,8 +185,10 @@ pub(crate) fn check_enables_piped_git_base_progress(
     diff_file: bool,
     candidate_tree: bool,
 ) -> bool {
-    !quiet
-        && machine_format
+    if quiet || quiet_env_value(std::env::var(QUIET_ENV).ok().as_deref()) {
+        return false;
+    }
+    machine_format
         && base_explicitly_provided
         && !diff_file
         && !candidate_tree

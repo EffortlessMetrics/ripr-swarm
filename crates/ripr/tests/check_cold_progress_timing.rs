@@ -377,3 +377,175 @@ fn quiet_verbose_json_keeps_end_to_end_timing_without_progress_lines() -> Result
     timing_phase_sum_ms(&stderr)?;
     Ok(())
 }
+
+fn git(root: &Path, args: &[&str]) -> Result<(), String> {
+    let status = Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .status()
+        .map_err(|error| format!("run git {args:?}: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("git {args:?} exited with {status}"))
+    }
+}
+
+fn init_two_commit_repo(root: &Path) -> Result<(), String> {
+    write_many_crate(root, 8)?;
+    git(root, &["init", "-b", "main"])?;
+    git(root, &["config", "user.email", "t@example.com"])?;
+    git(root, &["config", "user.name", "t"])?;
+    git(root, &["add", "."])?;
+    git(root, &["commit", "-m", "base"])?;
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn marker() -> i32 { 1 }\n",
+    )
+    .map_err(|error| error.to_string())?;
+    git(root, &["add", "src/lib.rs"])?;
+    git(root, &["commit", "-m", "change predicate"])?;
+    Ok(())
+}
+
+#[test]
+fn quiet_env_beats_piped_git_base_progress_on_json() -> Result<(), String> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-check-quiet-git-base-{nonce}-{}",
+        std::process::id()
+    ));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    init_two_commit_repo(&root)?;
+    let cache = root.join("cache");
+    fs::create_dir_all(&cache).map_err(|error| error.to_string())?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args([
+            "check",
+            "--root",
+            root.to_str().ok_or("root path")?,
+            "--base",
+            "HEAD~1",
+            "--format",
+            "json",
+            "--verbose",
+        ])
+        .env("RIPR_QUIET", "1")
+        .env("RIPR_CACHE_DIR", &cache)
+        .output()
+        .map_err(|error| format!("run check: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        return Err(format!("check failed: {}\n{stderr}", output.status));
+    }
+    assert!(
+        !stderr.contains("ripr progress:"),
+        "RIPR_QUIET must silence piped git-base progress: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn last_commit_fallback_verbose_emits_one_completed_total() -> Result<(), String> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-check-last-commit-timing-{nonce}-{}",
+        std::process::id()
+    ));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    init_two_commit_repo(&root)?;
+    let cache = root.join("cache");
+    fs::create_dir_all(&cache).map_err(|error| error.to_string())?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args([
+            "check",
+            "--root",
+            root.to_str().ok_or("root path")?,
+            "--verbose",
+        ])
+        .env("RIPR_CACHE_DIR", &cache)
+        .output()
+        .map_err(|error| format!("run check: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        return Err(format!("check failed: {}\n{stderr}", output.status));
+    }
+    assert_eq!(
+        completed_after_line_count(&stderr),
+        1,
+        "last-commit retry must leave one completed-after total: {stderr}"
+    );
+    timing_phase_sum_ms(&stderr)?;
+    Ok(())
+}
+
+#[test]
+fn repo_exposure_json_verbose_reports_completed_timing_total() -> Result<(), String> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-check-repo-exposure-timing-{nonce}-{}",
+        std::process::id()
+    ));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    write_many_crate(&root, 12)?;
+    let cache = root.join("cache");
+    fs::create_dir_all(&cache).map_err(|error| error.to_string())?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args([
+            "check",
+            "--root",
+            root.to_str().ok_or("root path")?,
+            "--format",
+            "repo-exposure-json",
+            "--verbose",
+        ])
+        .env("RIPR_PROGRESS", "1")
+        .env("RIPR_CACHE_DIR", &cache)
+        .output()
+        .map_err(|error| format!("run check: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        return Err(format!("check failed: {}\n{stderr}", output.status));
+    }
+    assert!(
+        stderr.contains("ripr progress: completed [repo]"),
+        "expected completed progress on repo exposure route: {stderr}"
+    );
+    assert!(
+        stderr.contains("ripr: timing [repo] completed after "),
+        "expected completed timing total on repo exposure route: {stderr}"
+    );
+    assert_eq!(
+        completed_after_line_count(&stderr),
+        1,
+        "repo exposure route must emit one completed-after total: {stderr}"
+    );
+    Ok(())
+}
