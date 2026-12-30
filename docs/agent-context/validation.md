@@ -191,6 +191,19 @@ runs with up to four jobs instead on a host with at least 12 GiB
 (RIPR-SPEC-0280 Rule 8, #14201).
 `CARGO_INCREMENTAL=0` keeps `target/` from filling a small disk.
 
+On the same hosts `precommit` lints the `ripr` package in stages instead of
+one `clippy -p ripr --all-targets` call, whose lib-test unit reached 13.0 GB
+and was stopped in a 15 GB container (#14201). It lints every other target
+first, then the lib-test unit in four passes of about 10 to 10.6 GB that
+each hold about a quarter of the gated test source. Together the passes lint every
+file. A `dead_code`, `unused_imports` or `unused_macros` finding is set
+aside only when another pass that compiled the file shows the item in use;
+one the single-unit lint would report is meant to fail the run, and one that
+cannot be settled fails it. This is a local check with the limits listed in
+RIPR-SPEC-0280 Rule 11; hosted qualification lints the whole unit and
+decides. Set `RIPR_PRECOMMIT_WHOLE_CLIPPY=1` to run
+the single call instead (it needs the swap file below).
+
 ### Lib unit tests on a small host
 
 The `ripr` lib test target is one rustc unit that peaks near 14 GB, so a 15 GB
@@ -212,7 +225,8 @@ one segment, two under `analysis` and three under `analysis::language` and
 `analysis::classify`. `none` builds only the shared helpers. An unknown value
 is a build error. Cargo prints a `partial lib tests` warning on every such
 build: it is focused proof of the named areas, not the whole lib suite, which
-still runs unset in hosted CI and the merge queue. Changing the variable
+still runs unset in hosted CI and the merge queue. The docs gate alone sets it,
+for the two `docs/CI.md` contracts in the `cli` area (#20606). Changing the variable
 rebuilds only `ripr`, not its dependencies.
 
 A new lib test file that uses another gated test module needs its own area gate
@@ -266,7 +280,7 @@ PR-native continuation record's `Validation:` line (see
 | Required Rust tests | `cargo nextest run -p <impacted package>` | Hosted runs `cargo nextest run --workspace --profile ci`. A `-p` run is focused proof, not that run; `cargo-nextest` may need installing, and `.config/nextest.toml` lists `--skip` filters for the slow LSP tests. Its default profile ends a hung test as a named `TIMEOUT` after ten minutes. |
 | Doctests | `cargo test --workspace --doc` | Nextest does not run doctests. |
 | Golden, fixture, verdict contracts | `cargo xtask goldens check-with-fixtures`, `cargo xtask verdict-corpus check-all` | The combined command runs both golden and fixture obligations from one evaluation and retains both reports. Run when output, fixtures or analysis change. `cargo xtask precommit` runs `goldens check` when the diff touches an output surface, a fixture expectation or production analysis source (#19956). |
-| Relocation indirect-owner list | `python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --check` | Runs inside `precommit` and the hosted `ci-policy` (#19956). A new `#[path]` or `include!` of a published source file needs a row in `policy/relocation-indirect-owners.txt`; `--write` regenerates it. Without `python3`, a local `precommit` says the check was not run. |
+| Relocation indirect-owner list | `python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --check` | Runs inside `precommit`, on [affected H previews](../MERGE_FLOW.md#native-h-admission-and-g-qualification) with the protected helper, and in G’s `ci-policy` (#19956). A new `#[path]` or `include!` of a published source file needs a row in `policy/relocation-indirect-owners.txt`. Use `--write` to regenerate it. Without `python3`, a local `precommit` says the check was not run. |
 | User-text plain-language gate | `cargo xtask check-user-text` | Runs inside `precommit` and the hosted gate (`--tree`). Run it with `main` fetched: a red `new path, 0 at the merge-base` on a new fixture golden is a dependency, not a fixture bug — see [PR automation](../PR_AUTOMATION.md#user-text-ordering-rule-for-new-fixture-goldens). |
 
 Do not report a row as passed unless it ran to a zero native exit status on the

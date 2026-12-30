@@ -24,26 +24,20 @@
 //! replaced by one of `new`. Every other line must still be identical (after
 //! the plain entries above), so a rule cannot hide unrelated drift.
 //!
+//! Lift rule (#20589): a selected gap's `Next step` line moved up into the
+//! place of the pointer line that named it. The new line is another line of
+//! the same golden, so `next_step_lift.rs` rewrites the block itself.
+//!
+//! Compaction rule (#20589): several report-wide lines lost the parts another
+//! line already states. `human_compaction.rs` rewrites them from the numbers
+//! and reasons on the golden's own lines.
+//!
 //! Split rules (#17363): the Python verify-command migration cannot be a
 //! plain or line rule because the command carries both a fixture root and a
 //! test selector, and one old line becomes two output lines. The narrow
 //! matcher below rewrites only an exact Bash verify-command line carrying a
 //! trailing confidence into the bare command plus its adjacent confidence
 //! line. Every other line must still be identical after all migrations.
-//!
-//! Inserted-line rules (#20283): `check`'s `Write a test for it:` block gained
-//! one line that names the inputs its stub already holds. A golden written
-//! before the change has no such line, and its text is per-fixture, so no
-//! old text exists to replace. The narrow matcher below drops, from the
-//! actual output of a `human.txt` surface only, a line that starts with the
-//! exact label and directly follows the exact block header; the result must
-//! then match the expected golden under the rules above. The rule never
-//! applies to a golden that already carries the line, so its values stay
-//! pinned, and the same line anywhere else is still drift. Limit: for a
-//! golden that does not carry the line yet, the rule accepts any text after
-//! the label, a missing line, and a line on a stub that should have none, so
-//! those goldens do not pin the line until a sweep re-blesses them. The
-//! blessed set and `check_dead_end_routes` pin it meanwhile.
 
 /// One approved wording change. `old` and `new` are exact text, `old` at least
 /// 24 bytes, chosen so they cannot alias unrelated lines.
@@ -180,51 +174,6 @@ pub(super) const VERIFY_CONFIDENCE_SPLIT_MIGRATIONS: &[VerifyConfidenceSplitMigr
     VerifyConfidenceSplitMigration { issue: 17363 },
 ];
 
-/// One approved inserted line: `label` opens a line that directly follows the
-/// line `after`, on a `human.txt` surface.
-pub(super) struct InsertedLineMigration {
-    /// The issue or PR that added the line, for the sweep.
-    pub(super) issue: u32,
-    pub(super) after: &'static str,
-    pub(super) label: &'static str,
-}
-
-/// Active inserted-line rules, oldest first.
-pub(super) const INSERTED_LINE_MIGRATIONS: &[InsertedLineMigration] = &[
-    // #20283: the stub block names the inputs its stub already holds.
-    InsertedLineMigration {
-        issue: 20283,
-        after: "Write a test for it:",
-        label: "  Inputs from the changed code: ",
-    },
-];
-
-/// `actual` without each line a rule admits, or `None` when no rule applies.
-/// A rule admits a line only when it starts with the rule's label, carries
-/// text after it, and the line before it is exactly the rule's `after` line.
-fn drop_inserted_lines_with(rules: &[InsertedLineMigration], actual: &str) -> Option<String> {
-    let mut applied = false;
-    let mut kept: Vec<&str> = Vec::new();
-    let mut previous: Option<&str> = None;
-    for line in actual.split('\n') {
-        let admitted = rules.iter().any(|rule| {
-            // An entry that names no issue cannot be swept, so it never applies.
-            rule.issue != 0
-                && previous == Some(rule.after)
-                && line
-                    .strip_prefix(rule.label)
-                    .is_some_and(|rest| !rest.trim().is_empty())
-        });
-        if admitted {
-            applied = true;
-        } else {
-            kept.push(line);
-        }
-        previous = Some(line);
-    }
-    applied.then(|| kept.join("\n"))
-}
-
 fn migrate_with(migrations: &[WordingMigration], expected: &str) -> Option<String> {
     let mut text: Option<String> = None;
     for migration in migrations {
@@ -289,47 +238,31 @@ fn migrate_verify_confidence_splits_with(
     applied.then(|| lines.join("\n"))
 }
 
+fn lifted(expected: &str) -> String {
+    super::next_step_lift::lift_next_steps(expected).unwrap_or_else(|| expected.to_string())
+}
+
+/// `expected` as the current renderer words it, for the drift message. When an
+/// old golden differs in one real line, comparing the raw text named the first
+/// line this module already accepts and hid the one that failed (#20589).
+pub(super) fn in_current_wording(surface: &str, expected: &str) -> String {
+    if surface == "human.txt" {
+        super::human_compaction::compact(&lifted(expected))
+    } else {
+        expected.to_string()
+    }
+}
+
 /// Whether `expected` (already normalized) matches `actual` only through the
 /// table. JSON surfaces never migrate.
 pub(super) fn matches_after_migration(surface: &str, expected: &str, actual: &str) -> bool {
-    if matches_with(
+    matches_with(
         WORDING_MIGRATIONS,
         LINE_MIGRATIONS,
-        surface,
-        expected,
-        actual,
-    ) {
-        return true;
-    }
-    matches_without_inserted_lines(
-        WORDING_MIGRATIONS,
-        LINE_MIGRATIONS,
-        INSERTED_LINE_MIGRATIONS,
         surface,
         expected,
         actual,
     )
-}
-
-/// Whether `actual` matches once the inserted lines are dropped from it:
-/// exactly, or through the other tables. `human.txt` only, and only for a
-/// golden that does not carry an inserted line itself: one that does pins it,
-/// so a duplicate or an extra labelled line beside the pinned one is drift.
-fn matches_without_inserted_lines(
-    migrations: &[WordingMigration],
-    line_migrations: &[LineMigration],
-    inserted: &[InsertedLineMigration],
-    surface: &str,
-    expected: &str,
-    actual: &str,
-) -> bool {
-    if surface != "human.txt" || drop_inserted_lines_with(inserted, expected).is_some() {
-        return false;
-    }
-    let Some(without) = drop_inserted_lines_with(inserted, actual) else {
-        return false;
-    };
-    without == expected || matches_with(migrations, line_migrations, surface, expected, &without)
 }
 
 fn matches_with(
@@ -342,6 +275,37 @@ fn matches_with(
     if surface.ends_with(".json") {
         return false;
     }
+    if matches_tables(migrations, line_migrations, surface, expected, actual) {
+        return true;
+    }
+    if surface != "human.txt" {
+        return false;
+    }
+    // #20589: the default human screen says each thing once. The rewritten
+    // golden is compared exactly first and only then through the tables: a
+    // plain entry whose old text some runs still print (#17336) would
+    // otherwise rewrite a line that needs no change. A table entry can also
+    // replace the reason the compaction reads, so both orders are tried.
+    let lifted = lifted(expected);
+    let mut candidates = vec![super::human_compaction::compact(&lifted)];
+    if let Some(migrated) = migrate_with(migrations, &lifted) {
+        candidates.push(super::human_compaction::compact(&migrated));
+    }
+    candidates.push(lifted);
+    candidates.iter().any(|candidate| {
+        candidate != expected
+            && (candidate == actual
+                || matches_tables(migrations, line_migrations, surface, candidate, actual))
+    })
+}
+
+fn matches_tables(
+    migrations: &[WordingMigration],
+    line_migrations: &[LineMigration],
+    surface: &str,
+    expected: &str,
+    actual: &str,
+) -> bool {
     let plain_migrated = migrate_with(migrations, expected);
     let split_migrations = if matches!(surface, "human.txt" | "human-full.txt") {
         VERIFY_CONFIDENCE_SPLIT_MIGRATIONS
@@ -491,80 +455,22 @@ mod tests {
                 .iter()
                 .all(|migration| migration.issue != 0)
         );
-        assert!(INSERTED_LINE_MIGRATIONS.iter().all(|rule| rule.issue != 0
-            && rule.after.len() >= 16
-            && rule.label.len() >= MIN_OLD_LEN
-            && rule.label.ends_with(": ")));
     }
 
-    const STUB_BLOCK: &[InsertedLineMigration] = &[InsertedLineMigration {
-        issue: 20283,
-        after: "Write a test for it:",
-        label: "  Inputs from the changed code: ",
-    }];
-
-    fn inserted(expected: &str, actual: &str, surface: &str) -> bool {
-        matches_without_inserted_lines(&[], &[], STUB_BLOCK, surface, expected, actual)
-    }
-
+    /// The stub's inputs line had a drain rule until every golden pinned it
+    /// (#20283). A golden without the line is drift now, under either heading.
     #[test]
-    fn inserted_stub_inputs_line_matches_a_golden_written_before_it() {
-        let old = "Next step: x\nWrite a test for it:\n  ripr agent stub --at src/lib.rs:2\n";
-        let new = "Next step: x\nWrite a test for it:\n  Inputs from the changed code: n = 10\n  ripr agent stub --at src/lib.rs:2\n";
-        assert!(inserted(old, new, "human.txt"));
-        // Other surfaces, and JSON, never take the rule.
-        assert!(!inserted(old, new, "human-full.txt"));
-        assert!(!inserted(old, new, "check.json"));
-        assert!(!matches_after_migration("check.json", old, new));
-        // The production table carries the same rule.
-        assert!(matches_after_migration("human.txt", old, new));
-    }
-
-    #[test]
-    fn inserted_stub_inputs_line_hides_no_other_drift() {
-        let old = "Next step: x\nWrite a test for it:\n  ripr agent stub --at src/lib.rs:2\n";
-        // Another line also changed.
-        let other = "Next step: y\nWrite a test for it:\n  Inputs from the changed code: n = 10\n  ripr agent stub --at src/lib.rs:2\n";
-        assert!(!inserted(old, other, "human.txt"));
-        // The label away from the block header is ordinary drift.
-        let elsewhere = "Next step: x\n  Inputs from the changed code: n = 10\nWrite a test for it:\n  ripr agent stub --at src/lib.rs:2\n";
-        assert!(!inserted(old, elsewhere, "human.txt"));
-        // A second labelled line is not directly after the header.
-        let twice = "Next step: x\nWrite a test for it:\n  Inputs from the changed code: n = 10\n  Inputs from the changed code: m = 1\n  ripr agent stub --at src/lib.rs:2\n";
-        assert!(!inserted(old, twice, "human.txt"));
-        // A label with no value is not the product's line.
-        let empty = "Next step: x\nWrite a test for it:\n  Inputs from the changed code: \n  ripr agent stub --at src/lib.rs:2\n";
-        assert!(!inserted(old, empty, "human.txt"));
-        // A golden that already pins the line is compared exactly: a changed
-        // value is drift, and so is output that lost the line.
-        let pinned = "Next step: x\nWrite a test for it:\n  Inputs from the changed code: n = 10\n  ripr agent stub --at src/lib.rs:2\n";
-        let moved = pinned.replace("n = 10", "n = 11");
-        assert!(!inserted(pinned, &moved, "human.txt"));
-        assert!(!inserted(pinned, old, "human.txt"));
-        // So is a second labelled line beside the pinned one, whichever
-        // value it carries.
-        for extra in ["n = 10", "n = 999"] {
-            let doubled = pinned.replace(
-                "Write a test for it:\n",
-                &format!("Write a test for it:\n  Inputs from the changed code: {extra}\n"),
+    fn a_golden_without_the_stub_inputs_line_is_drift() {
+        for heading in [
+            "Write a test for it:",
+            "If no existing test covers it, start one:",
+        ] {
+            let old = format!("{heading}\n  ripr agent stub --at src/lib.rs:2\n");
+            let new = format!(
+                "{heading}\n  Inputs from the changed code: n = 10\n  ripr agent stub --at src/lib.rs:2\n"
             );
-            assert!(!inserted(pinned, &doubled, "human.txt"), "{doubled}");
-            assert!(!matches_after_migration("human.txt", pinned, &doubled));
+            assert!(!matches_after_migration("human.txt", &old, &new));
         }
-        // An entry that names no issue never applies.
-        let unnamed = &[InsertedLineMigration {
-            issue: 0,
-            after: "Write a test for it:",
-            label: "  Inputs from the changed code: ",
-        }];
-        assert!(!matches_without_inserted_lines(
-            &[],
-            &[],
-            unnamed,
-            "human.txt",
-            old,
-            pinned
-        ));
     }
 
     const PREFIX: &str = "covers Rust files only, so this Python finding in `";
@@ -807,6 +713,63 @@ mod tests {
             "agent-context.md",
             &expected,
             &actual
+        ));
+    }
+
+    /// #20589: an old golden's pointer line and lower `Next step` match the
+    /// new output on `human.txt` only, alone or with a plain entry, and the
+    /// old layout coming back is drift.
+    #[test]
+    fn next_step_lift_applies_on_the_default_human_surface_only() {
+        let pointer = super::super::next_step_lift::POINTER_LINES[0];
+        let expected = format!(
+            "Start here:\n{pointer}\n  File: ./a.rs:2\n  Next step: Add a test\n  Evidence: reach yes\n\n  no repair start offered: ({OLD})\n"
+        );
+        let actual = format!(
+            "Start here:\n  Next step: Add a test\n  File: ./a.rs:2\n  Evidence: reach yes\n\n  no repair start offered: ({NEW})\n"
+        );
+        assert!(matches_with(ONE, &[], "human.txt", &expected, &actual));
+        let lift_only_expected = expected.replace(OLD, NEW);
+        assert!(matches_with(
+            &[],
+            &[],
+            "human.txt",
+            &lift_only_expected,
+            &actual
+        ));
+        assert!(!matches_with(
+            ONE,
+            &[],
+            "human-full.txt",
+            &expected,
+            &actual
+        ));
+        assert!(!matches_with(ONE, &[], "check.json", &expected, &actual));
+        assert!(!matches_with(
+            &[],
+            &[],
+            "human.txt",
+            &lift_only_expected,
+            &lift_only_expected
+        ));
+        // A plain entry whose old text the output still prints must not
+        // stop a golden that needs only the lift.
+        let still_old = actual.replace(NEW, OLD);
+        let still_old_expected = expected.clone();
+        assert!(matches_with(
+            ONE,
+            &[],
+            "human.txt",
+            &still_old_expected,
+            &still_old
+        ));
+        let other_drift = actual.replace("./a.rs:2", "./a.rs:3");
+        assert!(!matches_with(
+            ONE,
+            &[],
+            "human.txt",
+            &expected,
+            &other_drift
         ));
     }
 

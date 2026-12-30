@@ -18,7 +18,7 @@ use super::owner_pin::closure_adaptor::{
     AdaptorTail, admitted_owner_adaptor_tail, argument_sequences, owner_adaptor_tail,
 };
 use super::reveal::assertion_comparison_operands;
-use super::slice_boundary::literal_slice_length;
+use super::slice_boundary::{literal_slice_length, pairs_empty_vec_argument};
 use super::text::delimited_contents_at;
 use crate::analysis::syntax::HelperLoan;
 use crate::domain::*;
@@ -28,6 +28,7 @@ use crate::value_origins::LocatedValueFact as ValueFact;
 use ra_ap_syntax::ast::{HasArgList, HasName};
 use ra_ap_syntax::{AstNode, ast};
 
+mod binder_scope;
 mod bound_result;
 mod folded_operand;
 mod literal_cast;
@@ -35,7 +36,12 @@ mod literal_cast;
 /// A whole returned comparison with a sibling gate needs an observed call on
 /// which the old and new Boolean results differ. Read both results from the
 /// same asserted operands so another call cannot lend its input or oracle.
+///
+/// `grouped` also reads a comparison in parentheses, `!(x > 100) || flag`
+/// (#21403). The caller asks that only of a finding that would read `exposed`,
+/// so a gap stays the gap it was.
 pub(in crate::analysis) fn unpaired_return_gate(
+    grouped: bool,
     probe: &Probe,
     owner: &FunctionSummary,
     tests: &[&TestSummary],
@@ -48,8 +54,16 @@ pub(in crate::analysis) fn unpaired_return_gate(
     {
         return None;
     }
-    let after = ShortCircuitTail::parse(&owner.body, &probe.expression)?;
-    let before = after.with_chain(probe.before.as_deref()?)?;
+    let old = probe.before.as_deref()?;
+    let (after, before) = if grouped {
+        let after = ShortCircuitTail::parse_grouped(&owner.body, &probe.expression)?;
+        let before = after.with_grouped_chain(old)?;
+        (after, before)
+    } else {
+        let after = ShortCircuitTail::parse(&owner.body, &probe.expression)?;
+        let before = after.with_chain(old)?;
+        (after, before)
+    };
     let change = after.comparison_gate(&before)?;
     let paired = tests.iter().any(|test| {
         test.assertions.iter().any(|assertion| {
@@ -529,6 +543,10 @@ fn test_pairs_boundary_input_with_oracle(
                                 line: assertion.line,
                                 column: place.map(|(column, _)| column),
                                 rest_end: place.map(|(_, end)| end),
+                                tail_lines: place.map_or(0, |_| {
+                                    let span = assertion_physical_span(test, assertion);
+                                    span.end().saturating_sub(*span.start())
+                                }),
                             },
                         },
                     )
@@ -1436,8 +1454,9 @@ fn assertion_observes_boundary_owner_call(
         && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
         && line_owner_call_count(test, site_line, owner) <= 1
         && assertion_activation_marks_boundary_call(activation, test, assertion, &boundary_call);
+    // #20375: an owner that compares the field with a parameter has arguments;
+    // the reader has already set them against the stored value.
     let receiver_boundary = lists.len() == 1
-        && lists[0].is_empty()
         && owner_call_sites(&assertion.text, owner).len() == 1
         && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
         && line_owner_call_count(test, site_line, owner) <= 1
@@ -1682,6 +1701,11 @@ struct ScanEnd {
     /// false)`). Text after it runs after the observation and is not read. A
     /// helper call stops at the call.
     rest_end: Option<usize>,
+    /// #20227: how many lines the observation's own text continues below
+    /// its first. Their writes are read like `rest_end`'s, at the depth of
+    /// the observation: `assert_eq!(` over several lines can still hold
+    /// `{ got = true; got }`.
+    tail_lines: usize,
 }
 
 /// #20144: the column at which the assertion starts on its line, so code
@@ -1843,17 +1867,65 @@ fn boundary_bound_locals(
     // (#7042 item 3).
     // Only the bindings of `names` are followed: no other binding changes
     // what they hold, and a long test binds far more than one assertion reads.
-    let mut masked_lines = masked.text.lines();
+    let masked_lines: Vec<&str> = masked.text.lines().collect();
     let mutable = &masked.mutable;
     let mut last: Vec<(String, u32, bool)> = Vec::new();
     let mut depth = 0u32;
     let mut pending = String::new();
+    // #20227: names bound by a form the `let name = ..` reader does not see
+    // (a pattern `let`, a `for` or `if let` pattern, a closure parameter),
+    // with the depth they are in scope from. They only hide: a name hidden
+    // at the observation pairs with no boundary binding, and nothing else
+    // in the scan reads this table.
+    let mut hidden = binder_scope::Hidden::default();
+    // Parentheses the observation's own text has open at the end of a line:
+    // its later lines are read up to the one that closes it.
+    let mut tail_open = 0i32;
+    // Braces it has open there. Only a write inside one of its blocks is
+    // read: `got = got` at the top is a named format argument.
+    let mut tail_braces = 0i32;
+    let mut tail_pending = String::new();
     for (offset, original_line) in test.body.lines().enumerate() {
         let line_number = test.start_line + offset;
-        if line_number > before.line {
+        if line_number > before.line + before.tail_lines {
             break;
         }
-        let masked_line = masked_lines.next().unwrap_or(original_line);
+        let masked_line = masked_lines.get(offset).copied().unwrap_or(original_line);
+        if line_number > before.line {
+            // A later line of the observation's own text: its writes count,
+            // its braces and bindings do not.
+            // Read apart from `pending`: what the first line left there
+            // is still read at the end of the scan, as before.
+            for ch in masked_line.chars() {
+                if tail_open <= 0 {
+                    break;
+                }
+                match ch {
+                    '(' | '[' => tail_open += 1,
+                    ')' | ']' => tail_open -= 1,
+                    '{' => tail_braces += 1,
+                    '}' | ';' if tail_braces > 0 => {
+                        // A statement of one of its blocks, or a block's
+                        // last write without a `;`.
+                        void_mutated_bound_names(&tail_pending, depth, &mut last, mutable);
+                        tail_pending.clear();
+                        if ch == '}' {
+                            tail_braces -= 1;
+                        }
+                        continue;
+                    }
+                    '}' => tail_braces -= 1,
+                    _ => {}
+                }
+                if tail_braces > 0 {
+                    tail_pending.push(ch);
+                } else {
+                    tail_pending.clear();
+                }
+            }
+            tail_pending.push('\n');
+            continue;
+        }
         // A helper may share its line with an earlier reassignment or a
         // later shadow. Stop at the actual call, keeping only its prefix.
         let (original_line, masked_line, rest) = match before.column {
@@ -1889,6 +1961,8 @@ fn boundary_bound_locals(
                             probe, owner, test, &call, activation, scope, &result,
                         )
                 });
+            // A plain `let` of the name is the binding in force again.
+            hidden.rebound(name, depth);
             if let Some(existing) = last
                 .iter_mut()
                 .find(|(tracked, bind_depth, _)| tracked == name && *bind_depth == depth)
@@ -1907,8 +1981,10 @@ fn boundary_bound_locals(
         // not followed: `assert_eq!(got, true); }` observes inside the block.
         let observing_line = line_number == before.line && before.column.is_none();
         let mut seen_code = false;
-        for ch in masked_line.chars() {
+        let binders = binder_scope::binders(masked_line, &masked.text);
+        for (at, ch) in masked_line.char_indices() {
             let follow = !(observing_line && seen_code);
+            hidden.read(&binders, at, ch, depth);
             match ch {
                 '{' if follow => depth = depth.saturating_add(1),
                 '}' if follow => {
@@ -1918,6 +1994,7 @@ fn boundary_bound_locals(
                     pending.clear();
                     depth = depth.saturating_sub(1);
                     last.retain(|(_, bind_depth, _)| *bind_depth <= depth);
+                    hidden.leave(depth);
                 }
                 ';' => {
                     void_mutated_bound_names(&pending, depth, &mut last, mutable);
@@ -1933,6 +2010,28 @@ fn boundary_bound_locals(
         }
         // The observation's own text on its line: its writes are read at
         // the observation's depth, and its braces are not followed.
+        if line_number == before.line && before.tail_lines > 0 {
+            let count = |open: char, close: char| {
+                rest.chars().fold(0, |held, ch| match ch {
+                    ch if ch == open => held + 1,
+                    ch if ch == close => held - 1,
+                    _ => held,
+                })
+            };
+            // A binding made in the assertion's own text is not read, so a
+            // write there may land on it and not on the outer local: when a
+            // later line binds, calls a macro or writes a field, the later
+            // lines are left unread, as before.
+            let binds_below = masked_lines
+                .iter()
+                .skip(offset + 1)
+                .take(before.tail_lines)
+                .any(|line| !binder_scope::tail_is_plain(line));
+            if !binds_below {
+                tail_open = count('(', ')') + count('[', ']');
+                tail_braces = count('{', '}');
+            }
+        }
         let mut segments = rest.split(';').peekable();
         while let Some(segment) = segments.next() {
             pending.push_str(segment);
@@ -1946,7 +2045,9 @@ fn boundary_bound_locals(
     if !pending.trim().is_empty() {
         void_mutated_bound_names(&pending, depth, &mut last, mutable);
     }
-    visible_boundary_bindings(&last, depth)
+    let mut visible = visible_boundary_bindings(&last, depth);
+    visible.retain(|name| !hidden.hides(name, depth));
+    visible
 }
 
 /// Names of boundary bindings visible at `depth` after the scan.
@@ -2513,6 +2614,7 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
                     line,
                     column: Some(column),
                     rest_end: None,
+                    tail_lines: 0,
                 },
             },
         )
@@ -2535,6 +2637,22 @@ fn argument_list_activates_boundary(
     arguments: &[String],
     scope: super::argument_fold::FoldScope<'_>,
 ) -> bool {
+    // One part of a condition with several changed: the operands below are
+    // read from the first comparison, whichever one the edit touched.
+    if let Some(before) = probe.before.as_deref()
+        && ["&&", "||"]
+            .iter()
+            .any(|connective| probe.expression.contains(connective))
+        && crate::analysis::test_grip_evidence::condition_edit_separates_at(
+            owner,
+            (before.trim(), probe.expression.trim()),
+            test,
+            arguments,
+            &|name| scope.owner_constant(owner, name),
+        )
+    {
+        return true;
+    }
     let arg_values: Vec<Vec<String>> = arguments
         .iter()
         .map(|argument| pairing_argument_values(test, argument, scope))
@@ -2909,6 +3027,7 @@ fn owner_call_arguments_admit_activation_fallback(
                     right.as_str(),
                 )
                 || (slice_len_operand && literal_slice_length(argument).is_some())
+                || pairs_empty_vec_argument(owner, &probe.expression, argument)
         })
     })
 }
