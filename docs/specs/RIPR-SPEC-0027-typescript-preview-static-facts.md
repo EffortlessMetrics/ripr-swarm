@@ -688,6 +688,10 @@ name nor the callee of a call, and no `eval` or `super` appears. A `then` or
 a related test that reads a stored key (a `.key` member, a quoted key, a
 renaming destructure) keep the recursive reading. An owner that hands `this` to
 another function also keeps it, because that function is not followed.
+Two mentions run nothing and do not count: the name of a function declared inside
+the owner (`return function bodyLimit(c, next) { .. }`), and the only argument of
+`assertInInjectionContext(..)` imported from `@angular/core`, which reads the name
+for its error text (#20486).
 Returned-ternary arm edits retain their sole condition boundary only when the
 condition tokens are unchanged.
 
