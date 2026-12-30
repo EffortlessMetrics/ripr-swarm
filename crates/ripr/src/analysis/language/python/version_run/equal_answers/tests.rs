@@ -540,27 +540,28 @@ fn an_input_no_literal_names_is_found() -> Result<(), String> {
         other_than(ExposureClass::WeaklyExposed, &rows)?,
         Vec::<String>::new()
     );
+    // `int(..)`: a rule for plain arithmetic may name an input of its own.
     for (source, new, assertion, input) in [
         (
-            "def f(x):\n    return 2 * x EDIT\n",
+            "def f(x):\n    return int(x) * 2 EDIT\n",
             ">= 100",
             "assert f(0) is False",
             "`x == 50`",
         ),
         (
-            "def f(x):\n    return x // 7 EDIT\n",
+            "def f(x):\n    return int(x) // 7 EDIT\n",
             ">= 100",
             "assert f(0) is False",
             "`x == 704`",
         ),
         (
-            "def f(x, y):\n    return x - y EDIT\n",
+            "def f(x, y):\n    return int(x) - y EDIT\n",
             ">= 100",
             "assert f(0, 3) is False",
             "`x == 103`",
         ),
         (
-            "def f(x, on):\n    return x EDIT and on\n",
+            "def f(x, on):\n    return int(x) EDIT and on\n",
             ">= 100",
             "assert f(0, False) is False",
             "`x == 100 and on == True`",
