@@ -5015,7 +5015,9 @@ when:
   read a member of it;
 - the test writes to the object, hands it to another function, or calls one of
   its methods as a statement of its own;
-- code outside the test files names the member a second time.
+- code outside the test files names the member a second time;
+- a test file names it in a string that can read it, as
+  `expect(order).toHaveProperty("fee", 0)` does.
 
 When the changed line is a whole statement that no tested call runs, the finding
 needs no separating input. The fixtures are

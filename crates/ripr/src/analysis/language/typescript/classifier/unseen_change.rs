@@ -167,7 +167,9 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         OwnerKind::Function | OwnerKind::ArrowFunction => {}
         // Any code that names the member may run it on an object of its own.
         OwnerKind::Method | OwnerKind::ClassMethod
-            if owner.class_name.is_some() && !member_named_elsewhere(owner, sources?) => {}
+            if owner.class_name.is_some()
+                && !member_named_elsewhere(owner, sources?)
+                && !named_by_a_string(run_name(owner), sources?) => {}
         _ => return None,
     }
     let run_name = run_name(owner);
@@ -584,6 +586,39 @@ fn member_named_elsewhere(owner: &TypeScriptOwner, sources: &HashMap<PathBuf, St
     named != 1
 }
 
+/// Whether a test file writes the member's name as a string that can read it:
+/// `toHaveProperty("fee", 0)`, `order["fee"]`. A title is no such string.
+fn named_by_a_string(name: &str, sources: &HashMap<PathBuf, String>) -> bool {
+    sources
+        .iter()
+        .filter(|(path, _)| is_test_file(path))
+        .any(|(_, text)| {
+            text.match_indices(name).any(|(at, _)| {
+                let before = text.get(..at).unwrap_or_default();
+                let after = text.get(at + name.len()..).unwrap_or_default();
+                let is_quoted = before.ends_with(['"', '\'', '`'])
+                    && after.starts_with(['"', '\'', '`', '.', '[']);
+                is_quoted && !opens_a_title(before)
+            })
+        })
+}
+
+/// Whether `before` ends with the call and the quote that open the title of a
+/// test: `it("`, `describe.only('`.
+fn opens_a_title(before: &str) -> bool {
+    let mut chars = before.chars();
+    chars.next_back();
+    let Some(callee) = chars.as_str().trim_end().strip_suffix('(') else {
+        return false;
+    };
+    let start = callee.rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')));
+    let callee = start.map_or(callee, |start| callee.get(start + 1..).unwrap_or_default());
+    matches!(
+        callee.split('.').next(),
+        Some("describe" | "it" | "test" | "suite" | "context" | "specify")
+    )
+}
+
 /// The argument of `expect(..).not.toBe(..)`, or of `expect(..).toBe(want)`
 /// with no text recorded, as the test writes it.
 fn unrecorded_expected(
@@ -771,3 +806,31 @@ fn imported_file(root: PathBuf, owner: &Path, changed_paths: &[PathBuf]) -> Load
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn a_string_that_can_read_a_member_is_told_from_a_title() {
+    let named = |text: &str| {
+        let sources = HashMap::from([(PathBuf::from("a.test.ts"), text.to_string())]);
+        named_by_a_string("fee", &sources)
+    };
+    for text in [
+        "expect(new C(3)).toHaveProperty(\"fee\", 5);",
+        "expect(c).not.toHaveProperty('fee', 6);",
+        "expect(c['fee']).toBe(5);",
+        "const p = `fee`;",
+        "expect(c).toHaveProperty('fee.top', 5);",
+        "it.each([\"fee\"])(\"%s\", (p) => {});",
+    ] {
+        assert!(named(text), "{text}");
+    }
+    for text in [
+        "describe(\"fee\", () => {});",
+        "it.only('fee', () => {});",
+        "it(\"asks the fee\", () => {});",
+        "expect(c.fee()).toBe(5);",
+        "expect(c[\"coffee\"]).toBe(5);",
+    ] {
+        assert!(!named(text), "{text}");
+    }
+}
