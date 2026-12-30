@@ -2127,12 +2127,15 @@ Every condition below must hold, and what cannot be read refuses the credit.
   assertion is a statement of the test function itself. The other side reads
   something else.
 - **No other copy.** The test uses its text only in such assertions, does not
-  name the variant, and has no `return` and no macro that could end it early.
+  name the variant or a `.rs` file, and has no `return` and no macro that could
+  end it early.
   It is a plain `#[test]`, `#[tokio::test]` or `#[async_std::test]` under no
   `cfg` but `cfg(test)`.
 
 The condition above the return keeps its own finding: a test that requires the
-error says nothing about the exact limit. Repo exposure does not read this.
+error says nothing about the exact limit. Repo exposure does not read this. A
+recorded file that is not Rust, such as a saved response that holds the text, is
+not searched; that is a known limit.
 
 Tests: `tests/sole_error_message.rs`. Code:
 `analysis/language/rust/asserted_message/sole_source.rs`.

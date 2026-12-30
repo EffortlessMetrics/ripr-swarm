@@ -319,6 +319,12 @@ fn a_test_that_may_pass_without_the_message_is_not_credited() -> Result<(), Stri
             ),
         ),
         (
+            "source_text",
+            test_of(
+                "    assert!(open(\"a\").is_ok());\n    let source = std::fs::read_to_string(\"src/lib.rs\").unwrap();\n    assert!(source.contains(\"path exceeds the maximum length of 9 bytes: {0}\"));\n",
+            ),
+        ),
+        (
             "leaves_early",
             test_of(&format!(
                 "    if std::env::var(\"SLOW\").is_err() {{\n        return;\n    }}\n{compare}"

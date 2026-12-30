@@ -281,6 +281,8 @@ impl<'a> SoleSource<'a> {
     fn required_by(&self, test: &TestFact, index: &RustIndex) -> Option<Required> {
         if is_ignored(test)
             || test.generated.is_some()
+            // A test that reads a source file finds the text there.
+            || test.body.contains(".rs\"")
             || !test.attrs.iter().all(|attribute| runs_plainly(attribute))
             || self
                 .variant
