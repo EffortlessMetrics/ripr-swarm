@@ -7575,7 +7575,6 @@ pub(in crate::analysis) use self::moved_expectation::MovedExpectations;
 
 mod owner_selected_expected;
 
-
 #[cfg(kani)]
 mod kani_proofs;
 
