@@ -74,13 +74,28 @@ fn an_absolute_project_import_in_a_package_init_reexports_in_both_modes() -> Res
         &absolute_reexport_files("svc/a/tests/test_core.py", &[]),
         OWNER,
     )?;
-    // The package's project-relative name still only identifies it inside its
-    // own project.
+    // A sibling project imports the package by the name it is installed under
+    // (#22751).
+    let sibling = absolute_reexport_files("svc/b/tests/test_core.py", &[]);
+    expect_exposed("absolute-init-sibling", &sibling, OWNER)?;
+    // Nothing installs a project that has only a pytest configuration, so
+    // there the name identifies the package inside its own project only.
     expect_not_exposed(
-        "absolute-init-sibling",
-        &absolute_reexport_files("svc/b/tests/test_core.py", &[]),
+        "absolute-init-sibling-not-installable",
+        &not_installable(sibling),
         OWNER,
     )
+}
+
+/// The same files with a `pytest.ini` as the only marker of `svc/a`.
+fn not_installable<'a>(files: Vec<(&'a str, &'a str)>) -> Vec<(&'a str, &'a str)> {
+    files
+        .into_iter()
+        .map(|(path, text)| match path {
+            "svc/a/pyproject.toml" => ("svc/a/pytest.ini", "[pytest]\n"),
+            _ => (path, text),
+        })
+        .collect()
 }
 
 #[test]
