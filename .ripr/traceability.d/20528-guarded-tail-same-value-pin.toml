@@ -6,3 +6,6 @@ tests = [
   "crates/ripr/tests/guarded_tail_same_value_pin.rs::a_pin_where_the_versions_differ_below_a_guard_keeps_its_credit",
   "crates/ripr/tests/guarded_tail_same_value_pin.rs::a_guard_the_reading_cannot_trust_keeps_the_earlier_reading",
 ]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/guarded_tail.rs",
+]
