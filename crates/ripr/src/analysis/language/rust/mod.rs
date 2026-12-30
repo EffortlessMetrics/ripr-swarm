@@ -65,6 +65,7 @@ thread_local! {
 }
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 mod lexical_test_grip;
 pub(crate) use lexical_test_grip::LIMITATION_NAME as RUST_LEXICAL_TEST_INDEX_PARTIAL;
@@ -1058,7 +1059,7 @@ fn may_be_unreached(
     path: &Path,
     mentioned: &MentionedModules,
     manifests: &mut BTreeMap<PathBuf, bool>,
-    target_manifests: &mut BTreeMap<PathBuf, Option<Option<toml::Value>>>,
+    target_manifests: &mut BTreeMap<PathBuf, Option<Option<Rc<TargetManifest>>>>,
 ) -> bool {
     let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
@@ -1085,6 +1086,12 @@ fn may_be_unreached(
                         String::from_utf8(bytes)
                             .ok()
                             .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+                            .map(|value| {
+                                Rc::new(TargetManifest {
+                                    value,
+                                    inherited_edition: std::cell::OnceCell::new(),
+                                })
+                            })
                     })
             })
             .clone()
@@ -1111,7 +1118,7 @@ fn may_be_unreached(
         return manifest.is_some_and(|manifest| {
             // A `tests/<name>.rs` that an explicit `[[test]]` of that name
             // with another `path` shadows is never built either (#19189).
-            workspace::autodiscovered_test_is_shadowed(&manifest, package_dir, path)
+            workspace::autodiscovered_test_is_shadowed(&manifest.value, package_dir, path)
                 || [
                     ("autotests", "test"),
                     ("autobenches", "bench"),
@@ -1120,8 +1127,8 @@ fn may_be_unreached(
                 .iter()
                 .any(|(key, section)| {
                     !workspace::discovers_targets(
-                        &manifest,
-                        || committed_inherited_edition(root, &manifest, package_dir),
+                        &manifest.value,
+                        || manifest.inherited_edition(root, package_dir),
                         key,
                         section,
                     )
@@ -1155,8 +1162,8 @@ fn may_be_unreached(
         // drops a built binary (#15877).
         return manifest_at(package_dir).flatten().is_some_and(|manifest| {
             !workspace::discovers_targets(
-                &manifest,
-                || committed_inherited_edition(root, &manifest, package_dir),
+                &manifest.value,
+                || manifest.inherited_edition(root, package_dir),
                 "autobins",
                 "bin",
             )
@@ -1175,7 +1182,11 @@ fn may_be_unreached(
         }
         let package_dir = tests_dir.parent().unwrap_or(Path::new(""));
         manifest_at(package_dir).flatten().is_some_and(|manifest| {
-            workspace::autodiscovered_test_is_shadowed(&manifest, package_dir, &dir.join("main.rs"))
+            workspace::autodiscovered_test_is_shadowed(
+                &manifest.value,
+                package_dir,
+                &dir.join("main.rs"),
+            )
         })
     });
     if below_shadowed_main {
@@ -1188,6 +1199,28 @@ fn may_be_unreached(
     !mentioned.spared_by_reachable_mention(root, path, manifests, &mut BTreeSet::new())
 }
 
+/// A package manifest [`may_be_unreached`] asks about for every test file of
+/// the package, shared instead of copied (#8629).
+struct TargetManifest {
+    value: toml::Value,
+    /// Read at most once: the lookup parses the workspace manifest.
+    inherited_edition: std::cell::OnceCell<Option<u32>>,
+}
+
+impl TargetManifest {
+    fn inherited_edition(&self, root: &Path, package_dir: &Path) -> Option<u32> {
+        *self
+            .inherited_edition
+            .get_or_init(|| committed_inherited_edition(root, &self.value, package_dir))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread looked up an inherited edition.
+    static EDITION_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The `[workspace.package] edition` a target manifest inherits, read
 /// through the committed-source overlay the suspect check uses (#17260).
 fn committed_inherited_edition(
@@ -1195,6 +1228,8 @@ fn committed_inherited_edition(
     manifest: &toml::Value,
     package_dir: &Path,
 ) -> Option<u32> {
+    #[cfg(test)]
+    EDITION_LOOKUPS.with(|count| count.set(count.get() + 1));
     let package = manifest.get("package")?.as_table()?;
     workspace::inherited_workspace_edition(package_dir, package, |dir| {
         let bytes = committed_source::read_source_bytes(root, &dir.join("Cargo.toml")).ok()??;
