@@ -1,0 +1,20 @@
+{
+  "id": "ts_loop_notices_moved_limit",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_moved_limit_loop_notices",
+  "vector": "a_loop_fills_in_the_input_at_the_moved_limit",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

@@ -110,6 +110,18 @@ fn an_equality_that_holds_on_the_new_version_alone_notices_the_edit() {
             "let r = \"\";\n r = f(11);\n expect(r).toBe(\"small\");",
             "r",
         ),
+        (
+            "const { length } = f(11);\n expect(length).toBe(5);",
+            "length",
+        ),
+        (
+            "const { s: { length: n } } = { s: f(11) };\n expect(n).toBe(5);",
+            "n",
+        ),
+        (
+            "const [first, second = f(11)] = [f(1)];\n expect(second).toBe(\"small\");",
+            "second",
+        ),
         ("expect(f(11).length).toBe(5);", "f"),
         (
             "if (f(1) === \"small\") {\n expect(f(11)).toBe(\"small\");\n }",
@@ -138,6 +150,14 @@ fn an_equality_that_holds_on_both_versions_or_on_neither_notices_nothing() {
         ("expect(f(11)).toBe(\"big\");", "f"),
         ("expect(typeof f(11)).toBe(\"string\");", "typeof"),
         ("expect(f(11)).toBe(f(11));", "f"),
+        (
+            "const { length } = f(20);\n expect(length).toBe(3);",
+            "length",
+        ),
+        (
+            "let { length } = f(11);\n length = 5;\n expect(length).toBe(5);",
+            "length",
+        ),
         ("const f2 = f(11);\n expect(1).toBe(1);", "1"),
         (
             "for (const n of [11, 12]) {\n expect(f(n)).toBe(\"small\");\n }",
