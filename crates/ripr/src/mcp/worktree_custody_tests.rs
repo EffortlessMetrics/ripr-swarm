@@ -822,7 +822,11 @@ fn committed_refresh_over_gitignored_rust_file_withholds_naming_the_path() -> Re
                 "vendor/dep/Cargo.toml",
                 "[package]\nname = \"dep\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
             )?;
-            write(&fixture.root, "vendor/dep/lib.rs", "pub fn dep_value() -> i32 { 1 }\n")?;
+            write(
+                &fixture.root,
+                "vendor/dep/lib.rs",
+                "pub fn dep_value() -> i32 { 1 }\n",
+            )?;
             commit(&fixture.root, "declare vendor path dependency")?;
         }
         write(

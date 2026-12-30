@@ -666,11 +666,8 @@ fn git_ignored_directory_prefixes_uncached(root: &Path) -> Option<Vec<String>> {
     )
     .ok()?;
     let records = parse_porcelain_z(&status).ok()?;
-    let prefix = String::from_utf8(
-        git_bytes(root, &["rev-parse", "--show-prefix"], deadline)
-            .ok()?,
-    )
-    .ok()?;
+    let prefix =
+        String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], deadline).ok()?).ok()?;
     let prefix = prefix.trim_end_matches(['\n', '\r']);
     let directories: Vec<String> = records
         .ignored_directories

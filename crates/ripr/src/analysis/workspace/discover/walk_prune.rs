@@ -252,7 +252,8 @@ fn module_declared_admit_paths(
     workspace_root: &Path,
     ignored_directories: &[String],
 ) -> BTreeSet<String> {
-    let Ok(text) = crate::bounded_input::read_metadata_toml(workspace_root.join("Cargo.toml")) else {
+    let Ok(text) = crate::bounded_input::read_metadata_toml(workspace_root.join("Cargo.toml"))
+    else {
         return BTreeSet::new();
     };
     let targets = cargo_targets::declared_targets_from_manifest(&text, workspace_root);
@@ -279,9 +280,7 @@ fn module_declared_admit_paths(
         };
         let directory = file.parent().unwrap_or(workspace_root);
         let default_directory = directory;
-        let Some(declared) =
-            library_module_paths(&source, directory, default_directory)
-        else {
+        let Some(declared) = library_module_paths(&source, directory, default_directory) else {
             continue;
         };
         for path in declared {
