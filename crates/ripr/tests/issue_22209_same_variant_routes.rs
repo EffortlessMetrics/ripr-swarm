@@ -272,3 +272,111 @@ fn built_receiver_changed_exit_stays_exposed() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The library with other guards, and more callers between test and `check`.
+fn guarded_lib(first: &str, second: &str, parameters: &str, callers: &str) -> String {
+    format!(
+        "#[derive(Debug, PartialEq)]\npub enum E {{\n    Bad,\n    Worse,\n}}\n\npub struct P;\n\npub fn check({parameters}) -> Result<i32, E> {{\n    if {first} {{\n        return Err(E::Bad);\n    }}\n    if {second} {{\n        return Err(E::Bad);\n    }}\n    Ok(x)\n}}\n{callers}"
+    )
+}
+
+/// The input decides, not the spelling of the guards or the number of
+/// callers. A caller that does more than pass its input on is not followed.
+#[test]
+fn the_exit_that_the_input_takes_decides() -> Result<(), String> {
+    const CHANGED_LINE: usize = 14;
+    let one = "pub fn run(x: i32) -> Result<i32, E> {\n    check(x)\n}\n";
+    let two = "fn inner(n: i32) -> Result<i32, E> {\n    check(n)\n}\npub fn run(x: i32) -> Result<i32, E> {\n    inner(x)\n}\n";
+    let swapped = "pub fn run(a: i32, b: i32) -> Result<i32, E> {\n    check(b, a)\n}\n";
+    let pair = "x: i32, y: i32";
+    for (first, second, parameters, callers, assertion, noticed) in [
+        (
+            "x > 50",
+            "x > 1",
+            "x: i32",
+            one,
+            "assert_eq!(check(98), Err(E::Bad));",
+            false,
+        ),
+        (
+            "x > 50",
+            "x > 1",
+            "x: i32",
+            one,
+            "assert_eq!(check(2), Err(E::Bad));",
+            true,
+        ),
+        (
+            "x > 50",
+            "x > 1",
+            "x: i32",
+            one,
+            "assert_eq!(run(98), Err(E::Bad));",
+            false,
+        ),
+        (
+            "x > 50",
+            "x > 1",
+            "x: i32",
+            one,
+            "assert_eq!(run(2), Err(E::Bad));",
+            true,
+        ),
+        (
+            "x == 98",
+            "x == 2",
+            "x: i32",
+            two,
+            "assert_eq!(run(98), Err(E::Bad));",
+            false,
+        ),
+        (
+            "x == 98",
+            "x == 2",
+            "x: i32",
+            two,
+            "assert_eq!(run(2), Err(E::Bad));",
+            true,
+        ),
+        (
+            "x == 98",
+            "y == 2",
+            pair,
+            swapped,
+            "assert_eq!(run(2, 98), Err(E::Bad));",
+            false,
+        ),
+        (
+            "x == 98",
+            "y == 2",
+            pair,
+            swapped,
+            "assert_eq!(run(2, 1), Err(E::Bad));",
+            true,
+        ),
+        (
+            "x > 50",
+            "x > 1",
+            "x: i32",
+            one,
+            "assert_eq!(run(98), Err(E::Bad));\n    assert_eq!(run(2), Err(E::Bad));",
+            true,
+        ),
+    ] {
+        let repo = TempRepo::with_workspace(
+            &guarded_lib(first, second, parameters, callers),
+            &integration_test(assertion),
+            CHANGED_LINE,
+        )?;
+        let output = repo.check()?;
+        let label = format!("{first}, {second}: {assertion}");
+        for family in [ProbeFamily::ErrorPath, ProbeFamily::ReturnValue] {
+            if noticed {
+                assert_exposed(&output, CHANGED_LINE, family, &label)?;
+            } else {
+                assert_weakly_exposed(&output, CHANGED_LINE, family, &label)?;
+            }
+        }
+    }
+    Ok(())
+}

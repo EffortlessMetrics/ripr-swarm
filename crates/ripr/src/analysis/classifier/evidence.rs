@@ -2211,7 +2211,32 @@ impl ClassifiedProbeEvidence {
                 assertion,
             )
         };
+        // #22209: a call that takes another exit cannot notice the changed
+        // `Err(..)`, even when both exits return the same variant.
+        let skipped_error_return = context
+            .owner_fn
+            .filter(|_| {
+                matches!(
+                    context.probe.family,
+                    ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+                )
+            })
+            .and_then(|owner| {
+                crate::analysis::classify::SkippedErrorReturn::read(
+                    owner,
+                    context.probe.location.line.checked_sub(owner.start_line)?,
+                    context.helper_chain.as_ref(),
+                )
+            });
+        let skips_changed_error = |assertion: &OracleFact| {
+            skipped_error_return
+                .as_ref()
+                .is_some_and(|skipped| skipped.skipped_by(assertion))
+        };
         let direct_owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if skips_changed_error(assertion) {
+                return false;
+            }
             if !range_input_may_pin(test, assertion) {
                 return false;
             }
@@ -2564,21 +2589,25 @@ impl ClassifiedProbeEvidence {
                     })
         };
         let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if skips_changed_error(assertion) {
+                return false;
+            }
             owner_pin_admits(test, assertion)
                 || range_input_may_pin(test, assertion) && inline_arm_reached_pin(test, assertion)
         };
         let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
-            [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|pin| {
-                    pin.agreeing_tuple_rule6_withholds_token(
-                        test,
-                        assertion,
-                        context.index,
-                        pin_syntax,
-                    )
-                })
+            skips_changed_error(assertion)
+                || [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|pin| {
+                        pin.agreeing_tuple_rule6_withholds_token(
+                            test,
+                            assertion,
+                            context.index,
+                            pin_syntax,
+                        )
+                    })
         };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the
