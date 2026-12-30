@@ -3,6 +3,7 @@ use std::path::{Component, Path};
 
 use crate::analysis_outcome::AnalysisOutcome;
 use crate::app::CheckOutput;
+use crate::core_error::CoreError;
 
 /// `schema_version` of the `ripr_diff` report, published as
 /// `schemas/ripr/diff.schema.json`. The refusal envelope `ripr diff --json`
@@ -216,13 +217,20 @@ impl From<AnalysisOutcome> for DiffAnalysisOutcome {
     }
 }
 
-/// Projection status for the diff report. Three arms, never two: a present
-/// complete outcome reads complete and consumable; a present incomplete
-/// outcome reads incomplete and blocked; an ABSENT outcome (no analysis ran
-/// or its outcome never reached the report) reads unknown and blocked.
-/// Unknown is not incomplete — incomplete names a known limitation, while
-/// unknown admits the analysis state was never established — and unknown
-/// never requires an `analysis_outcome` key that does not exist.
+/// Why no diff report can be published for `output`: without an analysis
+/// outcome ripr cannot say whether the changed code was read, and the
+/// published schema has no state for that. `ripr diff` refuses instead.
+pub(crate) fn missing_outcome(output: &CheckOutput) -> Option<CoreError> {
+    output.analysis_outcome.is_none().then(|| {
+        CoreError::message(
+            "ripr diff has no analysis outcome for this range, so it cannot say whether the changed code was checked; rerun `ripr diff`, and report it as a ripr bug if it happens again",
+        )
+    })
+}
+
+/// Projection status for the diff report. An absent outcome never reads
+/// complete or consumable; `ripr diff` refuses it before a report is built
+/// ([`missing_outcome`]), so `diff_unknown` is no published value.
 fn diff_projection_status(
     outcome: Option<&AnalysisOutcome>,
 ) -> (&'static str, &'static str, bool, &'static str) {

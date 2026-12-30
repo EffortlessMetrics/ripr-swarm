@@ -99,8 +99,7 @@
             "state": {
               "enum": [
                 "diff_complete",
-                "diff_incomplete",
-                "diff_unknown"
+                "diff_incomplete"
               ]
             },
             "phase": {
@@ -171,8 +170,7 @@
         "outcome_hint": {
           "enum": [
             "diff_complete/full_repo_limited",
-            "diff_incomplete/full_repo_limited",
-            "diff_unknown/full_repo_limited"
+            "diff_incomplete/full_repo_limited"
           ]
         }
       }
@@ -257,9 +255,6 @@
         }
       },
       "then": {
-        "required": [
-          "analysis_outcome"
-        ],
         "properties": {
           "analysis_outcome": {
             "properties": {
@@ -308,90 +303,49 @@
         }
       },
       "else": {
-        "if": {
-          "properties": {
-            "run_status": {
-              "const": "diff_incomplete_full_repo_limited"
-            }
-          }
-        },
-        "then": {
-          "required": [
-            "analysis_outcome"
-          ],
-          "properties": {
-            "analysis_outcome": {
-              "properties": {
-                "analysis_complete": {
-                  "const": false
-                },
-                "outcome": {
-                  "properties": {
-                    "kind": {
-                      "enum": [
-                        "partial_with_limitations",
-                        "unsupported_input",
-                        "analysis_failed"
-                      ]
-                    }
+        "required": [
+          "analysis_outcome"
+        ],
+        "properties": {
+          "analysis_outcome": {
+            "properties": {
+              "analysis_complete": {
+                "const": false
+              },
+              "outcome": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "partial_with_limitations",
+                      "unsupported_input",
+                      "analysis_failed"
+                    ]
                   }
-                }
-              }
-            },
-            "runtime_status": {
-              "properties": {
-                "state": {
-                  "const": "diff_incomplete_full_repo_limited"
-                },
-                "diff": {
-                  "properties": {
-                    "state": {
-                      "const": "diff_incomplete"
-                    },
-                    "downstream_consumable": {
-                      "const": false
-                    }
-                  }
-                }
-              }
-            },
-            "receipt": {
-              "properties": {
-                "outcome_hint": {
-                  "const": "diff_incomplete/full_repo_limited"
                 }
               }
             }
-          }
-        },
-        "else": {
-          "properties": {
-            "run_status": {
-              "const": "diff_unknown_full_repo_limited"
-            },
-            "analysis_outcome": false,
-            "runtime_status": {
-              "properties": {
-                "state": {
-                  "const": "diff_unknown_full_repo_limited"
-                },
-                "diff": {
-                  "properties": {
-                    "state": {
-                      "const": "diff_unknown"
-                    },
-                    "downstream_consumable": {
-                      "const": false
-                    }
+          },
+          "runtime_status": {
+            "properties": {
+              "state": {
+                "const": "diff_incomplete_full_repo_limited"
+              },
+              "diff": {
+                "properties": {
+                  "state": {
+                    "const": "diff_incomplete"
+                  },
+                  "downstream_consumable": {
+                    "const": false
                   }
                 }
               }
-            },
-            "receipt": {
-              "properties": {
-                "outcome_hint": {
-                  "const": "diff_unknown/full_repo_limited"
-                }
+            }
+          },
+          "receipt": {
+            "properties": {
+              "outcome_hint": {
+                "const": "diff_incomplete/full_repo_limited"
               }
             }
           }
@@ -403,8 +357,7 @@
     "run_status": {
       "enum": [
         "diff_complete_full_repo_limited",
-        "diff_incomplete_full_repo_limited",
-        "diff_unknown_full_repo_limited"
+        "diff_incomplete_full_repo_limited"
       ]
     },
     "changed_file": {

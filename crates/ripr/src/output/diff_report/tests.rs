@@ -287,38 +287,44 @@ fn diff_report_missing_analysis_outcome_fails_closed() -> Result<(), String> {
     // A report with no analysis outcome must never read complete or
     // consumable: unknown state, unknown diff, blocked downstream, and no
     // analysis_outcome key at all (the key is skipped when None).
-    let report = build_diff_report(
-        &CheckOutput {
-            value_origins: Default::default(),
-            harness_projections: Vec::new(),
-            schema_version: "0.1".to_string(),
-            tool: "ripr".to_string(),
-            mode: Mode::Draft,
-            root: PathBuf::from("repo"),
-            base: None,
-            summary: Summary {
-                probes: 1,
-                weakly_exposed: 1,
-                ..Summary::default()
-            },
-            findings: vec![sample_finding()],
-            preview_language_advisories: Vec::new(),
-            language_runs: Vec::new(),
-            no_scope_provided: false,
-            unanalyzed_working_tree: false,
-            untracked_working_tree_source_paths: Vec::new(),
-            ignored_working_tree_source_paths: Vec::new(),
-            unlinked_python_tests: None,
-            outside_root_changes: None,
-            owner_opt_outs: Vec::new(),
-            suppression: None,
-            analysis_outcome: None,
-            partial_scope: None,
-            file_fact_cache: None,
-            dispatched_preview_languages: Vec::new(),
-
-            analyzed_revisions: None,
+    let output = CheckOutput {
+        value_origins: Default::default(),
+        harness_projections: Vec::new(),
+        schema_version: "0.1".to_string(),
+        tool: "ripr".to_string(),
+        mode: Mode::Draft,
+        root: PathBuf::from("repo"),
+        base: None,
+        summary: Summary {
+            probes: 1,
+            weakly_exposed: 1,
+            ..Summary::default()
         },
+        findings: vec![sample_finding()],
+        preview_language_advisories: Vec::new(),
+        language_runs: Vec::new(),
+        no_scope_provided: false,
+        unanalyzed_working_tree: false,
+        untracked_working_tree_source_paths: Vec::new(),
+        ignored_working_tree_source_paths: Vec::new(),
+        unlinked_python_tests: None,
+        outside_root_changes: None,
+        owner_opt_outs: Vec::new(),
+        suppression: None,
+        analysis_outcome: None,
+        partial_scope: None,
+        file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
+
+        analyzed_revisions: None,
+    };
+    // `ripr diff` refuses before it builds a report from this.
+    let refusal = missing_outcome(&output)
+        .ok_or("an output without an analysis outcome must be refused")?
+        .to_string();
+    assert!(refusal.contains("no analysis outcome"), "{refusal}");
+    let report = build_diff_report(
+        &output,
         "origin/main",
         "HEAD",
         vec![DiffChangedFile {
@@ -380,34 +386,36 @@ fn diff_report_complete_outcome_reads_complete_and_consumable() -> Result<(), St
         },
         Vec::new(),
     )?;
-    let report = build_diff_report(
-        &CheckOutput {
-            value_origins: Default::default(),
-            harness_projections: Vec::new(),
-            schema_version: "0.1".to_string(),
-            tool: "ripr".to_string(),
-            mode: Mode::Draft,
-            root: PathBuf::from("repo"),
-            base: None,
-            summary: Summary::default(),
-            findings: Vec::new(),
-            preview_language_advisories: Vec::new(),
-            language_runs: Vec::new(),
-            no_scope_provided: false,
-            unanalyzed_working_tree: false,
-            untracked_working_tree_source_paths: Vec::new(),
-            ignored_working_tree_source_paths: Vec::new(),
-            unlinked_python_tests: None,
-            outside_root_changes: None,
-            owner_opt_outs: Vec::new(),
-            suppression: None,
-            analysis_outcome: Some(outcome),
-            partial_scope: None,
-            file_fact_cache: None,
-            dispatched_preview_languages: Vec::new(),
+    let output = CheckOutput {
+        value_origins: Default::default(),
+        harness_projections: Vec::new(),
+        schema_version: "0.1".to_string(),
+        tool: "ripr".to_string(),
+        mode: Mode::Draft,
+        root: PathBuf::from("repo"),
+        base: None,
+        summary: Summary::default(),
+        findings: Vec::new(),
+        preview_language_advisories: Vec::new(),
+        language_runs: Vec::new(),
+        no_scope_provided: false,
+        unanalyzed_working_tree: false,
+        untracked_working_tree_source_paths: Vec::new(),
+        ignored_working_tree_source_paths: Vec::new(),
+        unlinked_python_tests: None,
+        outside_root_changes: None,
+        owner_opt_outs: Vec::new(),
+        suppression: None,
+        analysis_outcome: Some(outcome),
+        partial_scope: None,
+        file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
-            analyzed_revisions: None,
-        },
+        analyzed_revisions: None,
+    };
+    assert!(missing_outcome(&output).is_none());
+    let report = build_diff_report(
+        &output,
         "origin/main",
         "HEAD",
         Vec::new(),
