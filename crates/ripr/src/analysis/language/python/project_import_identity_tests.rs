@@ -119,10 +119,11 @@ fn an_absolute_project_import_that_another_file_also_yields_reexports_nothing() 
 }
 
 #[test]
-fn an_absolute_project_import_from_another_project_reexports_nothing() -> Result<(), String> {
-    // `svc/b/pkg2/__init__.py` names `pkg.core`, a module of project a: that
-    // only resolves when project a is on `sys.path` too, which is not modeled.
-    let files = [
+fn an_absolute_import_from_another_project_reexports_an_installable_package() -> Result<(), String>
+{
+    // `svc/b/pkg2/__init__.py` names `pkg.core`, the name project a's module
+    // is installed under (#22752).
+    let files = vec![
         ("svc/a/pyproject.toml", PROJECT),
         ("svc/b/pyproject.toml", PROJECT),
         (OWNER, CORE_PY),
@@ -132,7 +133,12 @@ fn an_absolute_project_import_from_another_project_reexports_nothing() -> Result
             "from pkg2 import limit\n\n\ndef test_limit():\n    assert limit(10) == False\n    assert limit(11) == True\n",
         ),
     ];
-    expect_not_exposed("absolute-init-cross-project", &files, OWNER)
+    expect_exposed("absolute-init-cross-project", &files, OWNER)?;
+    expect_not_exposed(
+        "absolute-init-cross-project-not-installable",
+        &not_installable(files),
+        OWNER,
+    )
 }
 
 #[test]
