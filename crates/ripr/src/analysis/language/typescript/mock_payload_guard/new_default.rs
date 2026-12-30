@@ -17,6 +17,7 @@
 
 mod absent_value;
 mod module_scan;
+mod settled_effect;
 mod sole_caller;
 
 pub(crate) use self::sole_caller::{Changes, Modules};
@@ -31,6 +32,9 @@ use super::{identifier_offsets, is_identifier_part, is_identifier_start};
 use crate::analysis::diff::reconstruct_old_source;
 use std::path::{Path, PathBuf};
 
+/// The packages whose `render` runs every effect before it returns.
+const RENDERERS: [&str; 2] = ["@testing-library/react", "@testing-library/preact"];
+
 /// The changed call and the mocks that stand for its method.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct NewDefault {
@@ -43,6 +47,9 @@ pub(super) struct NewDefault {
     input: Input,
     /// Both versions make the call before the owner's own call or render ends.
     runs_at_once: bool,
+    /// In both versions, a mounted component calls again only with another
+    /// value.
+    settled: bool,
     /// The class whose instance the owner calls.
     class: Export,
     /// What the owner's module loads.
@@ -131,6 +138,7 @@ impl NewDefault {
             operator,
             input: call.input,
             runs_at_once: call.runs_at_once && old_call.runs_at_once,
+            settled: call.settled && old_call.settled,
             class,
             owner_loads,
             files: Vec::new(),
@@ -223,6 +231,19 @@ impl NewDefault {
             nullish: self.operator == "??",
             default: &self.literal,
             runs_at_once: self.runs_at_once,
+            settled: self.settled,
+            renders: scan.bound_once("render")
+                && scan.loads.iter().any(|load| {
+                    RENDERERS.contains(&load.specifier.as_str())
+                        && !scan
+                            .replaced
+                            .iter()
+                            .any(|(module, _)| *module == load.specifier)
+                        && load
+                            .names
+                            .iter()
+                            .any(|(export, local)| export == "render" && local == "render")
+                }),
         };
         let mut uses = OwnerUses::read(file, source, known, &reading)?;
         uses.clears.clone_from(&scan.clears);
