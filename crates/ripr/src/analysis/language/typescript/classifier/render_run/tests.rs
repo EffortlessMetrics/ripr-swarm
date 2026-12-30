@@ -342,7 +342,10 @@ fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
         unknown
     );
     let star = HEAD.replace("{ C }", "* as file");
-    assert!(run(&shared, &star, "const C = file.C;\n").is_err());
+    assert_eq!(
+        run(&shared, &star, "const C = file.C;\n"),
+        Err("missing export")
+    );
     // The component's file writes to it.
     for write in [
         "S.n = 50;",
