@@ -248,11 +248,32 @@ fn a_function_run_from_outside_the_file_keeps_credit() -> Result<(), String> {
             "tests/test_zz.py",
             "import importlib\n\n\ndef test_other():\n    importlib.import_module('tests.test_size').check_total()\n",
         )],
+        // A file that reaches test modules without naming this one.
+        [(
+            "tests/test_zz.py",
+            "def test_other(request):\n    for item in request.session.items:\n        if item.name == 'test_total':\n            item.module.check_total()\n",
+        )],
+        [(
+            "plug.py",
+            "def pytest_collection_modifyitems(items):\n    for item in items:\n        item.module.check_total()\n",
+        )],
+        [(
+            "tests/test_zz.py",
+            "import runpy\nfrom pathlib import Path\n\n\ndef test_other():\n    for path in Path(__file__).parent.glob('test_s*.py'):\n        runpy.run_path(str(path))['check_total']()\n",
+        )],
     ] {
         let class = class_beside(&module, &others)?;
         if class == "weakly_exposed" {
             return Err(format!("the function may run: {class} beside {others:?}"));
         }
+    }
+    // The file finds the function through its own globals.
+    let own = format!("{module}    test_total.__globals__['check_' + 'total']()\n");
+    let class = class_of(&own)?;
+    if class == "weakly_exposed" {
+        return Err(format!(
+            "the file runs the function by a built name: {class}"
+        ));
     }
     // A helper whose calls the tests hold keeps the reading it had before:
     // only the function that nothing runs is read again.

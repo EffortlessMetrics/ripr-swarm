@@ -3686,12 +3686,18 @@ by themselves (not `test...`, `setup...`, `teardown...`, `pytest_...`,
 anywhere in the file, comments and strings included. A file that reads its own
 names at run time (`globals()`, `locals()`, `vars()`, `dir()`, `exec`, `eval`,
 `sys.modules`, `inspect`, `__import__`, `import_module`, `__dict__`,
-`f_globals`, a `.module` attribute, a star import, a module `__getattr__`, a
-`setattr` whose target is not read) has no such function. Its body is read
-again when a pytest setting in a folder above the file names `python_functions`
-or cannot be evaluated, since the function may be a test there, and when any
-other Python file of the run spells the test file's name, in an import, a
-string or anywhere else, since that file may run it. A method that nothing
+`f_globals`, `__globals__`, `run_path`, `run_module`, a `.module` attribute, a
+star import, a module `__getattr__`, a `setattr` whose target is not read) has
+no such function. Its body is read again when a pytest setting in a folder
+above the file names `python_functions` or cannot be evaluated, since the
+function may be a test there, and when something outside the file may run it:
+another Python file of the run spells the test file's name, in an import, a
+string or anywhere else; the test file's name is not one word, which no such
+search finds; any file of the run reaches test modules without naming them
+(`.module`, `session.items`, `run_path`, `run_module`, `__globals__`); or a
+file of the run was refused or could not be read. A caller in a file the run
+never lists (a doctest text file, a folder the walk skips, an installed
+plugin) is not seen. A method that nothing
 calls is still such code. A helper is still such code when a call of its
 simplest shape was read beside one that stayed, or when another test file may
 call it: an import statement of that file, at any depth, names this file or a
