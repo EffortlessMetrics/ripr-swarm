@@ -36,7 +36,7 @@ pub(super) fn unlinked_owner_step(finding: &Finding) -> Option<String> {
         ", run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
     )?;
     Some(format!(
-        "check whether an existing test already runs `{owner}`; if none does, add one that calls it with {assertion} and run the project's Python tests"
+        "check the existing tests for one that already runs `{owner}`; if none does, add one that calls it with {assertion} and run the project's Python tests"
     ))
 }
 

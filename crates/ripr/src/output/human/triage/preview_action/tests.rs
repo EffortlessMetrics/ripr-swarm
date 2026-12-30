@@ -23,7 +23,7 @@ fn an_uncalled_python_owner_gets_one_instruction_that_keeps_owner_and_assertion(
     let step = unlinked_owner_step(&finding).unwrap_or_default();
     assert_eq!(
         step,
-        "check whether an existing test already runs `price`; if none does, add one that calls it with an exact return-value assertion and run the project's Python tests"
+        "check the existing tests for one that already runs `price`; if none does, add one that calls it with an exact return-value assertion and run the project's Python tests"
     );
 
     let mut digest = DIGEST.to_string();

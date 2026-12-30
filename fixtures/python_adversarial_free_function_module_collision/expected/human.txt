@@ -24,7 +24,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: check whether an existing test already runs `validate`; if none does, add one that calls it with an exact return-value assertion and run the project's Python tests, then rerun `ripr check`. No repair is started for this finding (ripr found no Python test that reaches this code): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
+  Safe next action: check the existing tests for one that already runs `validate`; if none does, add one that calls it with an exact return-value assertion and run the project's Python tests, then rerun `ripr check`. No repair is started for this finding (ripr found no Python test that reaches this code): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
   File: src/handler.py:2
   Language: python
   Language status: preview
