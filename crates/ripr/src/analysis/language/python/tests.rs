@@ -1167,9 +1167,8 @@ fn simple_literal_parametrize_records_cases_with_canonical_pytest_import() {
         Some(2),
         "canonical pytest import should still record literal rows when the mark pin is unsettled (#21864)"
     );
-    let ambiguous = format!(
-        "import mylib as pytest\n\n@pytest.mark.parametrize(\"account\", [1, 2])\ndef test_a(account):\n    pass\n"
-    );
+    let ambiguous = "import mylib as pytest\n\n@pytest.mark.parametrize(\"account\", [1, 2])\ndef test_a(account):\n    pass\n"
+        .to_string();
     let tests = extract_tests(Path::new("tests/test_account.py"), &ambiguous);
     assert_eq!(tests[0].parametrize, None);
 }
