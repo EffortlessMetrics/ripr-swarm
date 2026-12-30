@@ -548,23 +548,21 @@ fn a_deleted_comparison_line_still_reads_the_function_local() {
 fn a_duplicate_inner_comparison_line_does_not_credit_after_an_outer_removal() {
     let source = concat!(
         "function f(parts) {\n",
+        "  // outer comparison removed\n",
         "  if (parts.length) {\n",
         "    let depth = parts.length;\n",
-        "    if (depth > 0) {}\n",
+        "  if (depth > 0) {}\n",
         "  }\n",
-        "  return 0;\n",
         "}\n"
     );
     let owner = owner_with_source(&["parts"], source, Some(1));
     let old_outer = "  if (depth > 0) {}";
-    let new_line = "  if (parts.length) {";
-    let line = comparison_line(source, &owner, new_line);
+    let replacement = "  // outer comparison removed";
+    let line = comparison_line(source, &owner, replacement);
     assert!(line.is_some());
-    let alternate = Some((line.unwrap_or(0), old_outer));
-    assert_eq!(
-        boundary_local("depth == 0", &owner, line.unwrap_or(0), new_line, alternate),
-        None
-    );
+    let line = line.unwrap_or(0);
+    assert!(LocalComparison::read("", Some(old_outer), replacement, &owner, line).is_none());
+    assert!(LocalComparison::read("depth == 0", None, old_outer, &owner, line).is_none());
 }
 
 #[test]
@@ -603,28 +601,43 @@ fn a_compound_new_line_does_not_borrow_the_old_operand() {
 fn the_old_line_fallback_still_denies_an_inner_block_local() {
     let source = concat!(
         "function f(parts) {\n",
+        "  // outer comparison removed\n",
         "  if (parts.length) {\n",
         "    let depth = parts.length;\n",
         "  }\n",
-        "  if (depth > 0) {}\n",
         "}"
     );
     let owner = owner_with_source(&["parts"], source, Some(1));
-    let comparison = "  if (depth > 0) {}";
-    let old = comparison;
-    let line = comparison_line(source, &owner, comparison);
+    let old = "  if (depth > 0) {}";
+    let replacement = "  // outer comparison removed";
+    let line = comparison_line(source, &owner, replacement);
     assert!(line.is_some());
-    let alternate = Some((line.unwrap_or(0), old));
-    assert_eq!(
-        boundary_local(
-            "depth == 0",
-            &owner,
-            line.unwrap_or(0),
-            comparison,
-            alternate
-        ),
-        None
+    let line = line.unwrap_or(0);
+    assert!(LocalComparison::read("", Some(old), replacement, &owner, line).is_none());
+    assert!(LocalComparison::read("depth == 0", None, old, &owner, line).is_none());
+}
+
+/// A removed outer comparison must not credit through a different inner read
+/// of the same name (#22242).
+#[test]
+fn a_different_inner_comparison_does_not_credit_a_removed_outer_read() {
+    let source = concat!(
+        "function f(parts) {\n",
+        "  // was: if (depth > 0) {}\n",
+        "  if (parts.length) {\n",
+        "    let depth = parts.length;\n",
+        "    if (depth > 5) {}\n",
+        "  }\n",
+        "}\n"
     );
+    let owner = owner_with_source(&["parts"], source, Some(1));
+    let old_outer = "  if (depth > 0) {}";
+    let replacement = "  // was: if (depth > 0) {}";
+    let line = comparison_line(source, &owner, replacement);
+    assert!(line.is_some());
+    let line = line.unwrap_or(0);
+    assert!(LocalComparison::read("", Some(old_outer), replacement, &owner, line).is_none());
+    assert!(LocalComparison::read("depth == 0", None, old_outer, &owner, line).is_none());
 }
 
 #[test]
