@@ -5979,9 +5979,9 @@ fn ufcs_module_path_names_rival_impl(
     }
     let rest = anchored_rest(index, owner, test, module);
     let matched_module = rival_paths.iter().any(|path| path.as_slice() == module);
-    let matched_rest = rest.as_ref().is_some_and(|rest| {
-        rival_paths.iter().any(|path| path.as_slice() == *rest)
-    });
+    let matched_rest = rest
+        .as_ref()
+        .is_some_and(|rest| rival_paths.iter().any(|path| path.as_slice() == *rest));
     if !matched_module && !matched_rest {
         return false;
     }
@@ -6076,17 +6076,17 @@ fn type_path_call_in_text_names_owner(
     name: &str,
     self_type: &str,
 ) -> bool {
-    call_sites(text, name, true).into_iter().any(|(qualifier, is_method)| {
-        !is_method
-            && qualifier.as_ref().is_some_and(|segments| {
-                segments
-                    .split_last()
-                    .is_some_and(|(last, module)| {
+    call_sites(text, name, true)
+        .into_iter()
+        .any(|(qualifier, is_method)| {
+            !is_method
+                && qualifier.as_ref().is_some_and(|segments| {
+                    segments.split_last().is_some_and(|(last, module)| {
                         last == self_type
                             && type_path_qualifier_names_owner(index, owner, test, module)
                     })
-            })
-    })
+                })
+        })
 }
 
 /// Whether `assertion` executes an inherent UFCS call that names the owner
@@ -6164,11 +6164,12 @@ pub(in crate::analysis) fn assertions_settle_only_on_rival_impl(
         return test.assertions.iter().any(rival_binding)
             && test.assertions.iter().all(rival_binding);
     }
-    test.assertions.iter().any(|assertion| {
-        assertion_settles_on_rival_inherent_method(index, owner, test, assertion)
-    }) && test.assertions.iter().all(|assertion| {
-        assertion_settles_on_rival_inherent_method(index, owner, test, assertion)
-    })
+    test.assertions
+        .iter()
+        .any(|assertion| assertion_settles_on_rival_inherent_method(index, owner, test, assertion))
+        && test.assertions.iter().all(|assertion| {
+            assertion_settles_on_rival_inherent_method(index, owner, test, assertion)
+        })
 }
 
 pub(in crate::analysis) fn simple_let_initializer_binding(line: &str) -> Option<(String, String)> {
