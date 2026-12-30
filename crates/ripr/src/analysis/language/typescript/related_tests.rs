@@ -9457,9 +9457,15 @@ fn relative_owner_file(
     let joined = normalized_path(&base);
     let candidates = if joined == module {
         // Node takes a file of exactly this name before it tries an
-        // extension (#22594).
+        // extension (#22594). One that names `./cart.js` may hand on what
+        // that exports.
         if import_file_present(root, &base) == Some(true) {
-            return OtherModule;
+            let stem = module.rsplit('/').next().unwrap_or(module);
+            match super::bounded_read::read_small_source(root, &base) {
+                Some(text) if text.contains(&format!("/{stem}")) => {}
+                Some(_) => return OtherModule,
+                None => return Unresolved,
+            }
         }
         &DIRECTORY_MODULE_EXTENSIONS[..]
     } else if strip_typescript_module_extension(&joined) == module {

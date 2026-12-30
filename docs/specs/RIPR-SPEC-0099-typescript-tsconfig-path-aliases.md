@@ -379,7 +379,9 @@ Node's lookup order amendment (#22594): `.`, `..` and a specifier that ends in
 `/`, `/.` or `/..` name the directory also beside a file module of the same
 name, so they never relate a test to that file. A file named exactly like the
 extensionless specifier (`lib/parse` beside `lib/parse.js`) is what such a
-specifier loads, so it does not relate a test to `lib/parse.js` either.
+specifier loads, so it does not relate a test to `lib/parse.js` either, unless
+it names `/parse` itself (`require('./parse.js')`): it may then hand that file's
+exports on, and the relation stays.
 
 Own-package build entry (#15342): when a relative directory import names the
 importer's own package and its JavaScript `main` names unindexed build output,
