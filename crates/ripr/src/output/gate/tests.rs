@@ -2591,6 +2591,41 @@ fn gate_baseline_fallback_only_match_discloses_warning_and_match_kind() -> Resul
     Ok(())
 }
 
+/// #21195: `baseline diff` counted these entries as invalid; the gate said
+/// nothing about them.
+#[test]
+fn gate_baseline_entries_that_name_no_gap_are_warned_about() -> Result<(), String> {
+    let dir = temp_dir("gate-baseline-nameless-entries")?;
+    for (extra, expected) in [
+        (r#""junk", 1, null, {"note": "x"},"#, Some("4 of its")),
+        ("", None),
+    ] {
+        let baseline = write_temp_json(
+            &dir,
+            "baseline.json",
+            &format!(
+                r#"{{"schema_version": "0.1", "kind": "gate_baseline", "entries": [{extra}
+                  {{"identity": {{"fallback": "src/pricing.rs:88:weakly_gripped"}}}}]}}"#
+            ),
+        )?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::BaselineCheck)?;
+        input.baseline = Some(baseline);
+        let report = build_gate_decision_report(&input)?;
+        // The entry that names a gap still counts.
+        assert_eq!(report.summary.blocking, 0);
+        let warning = report
+            .warnings
+            .iter()
+            .find(|warning| warning.contains("name no gap"));
+        assert_eq!(warning.is_some(), expected.is_some(), "{warning:?}");
+        if let (Some(warning), Some(expected)) = (warning, expected) {
+            assert!(warning.contains(expected), "{warning}");
+        }
+    }
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
 #[test]
 fn gate_baseline_fallback_match_with_divergent_canonical_id_blocks() -> Result<(), String> {
     // Issue #1964 / audit B1-F1: a canonical-bearing entry whose canonical id
