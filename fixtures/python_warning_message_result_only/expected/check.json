@@ -30,9 +30,9 @@
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_lib.py:python_preview:v1-81bf94c5",
         "family": "side_effect",
@@ -53,10 +53,10 @@
         {"stage":"reach","state":"yes","confidence":"low"},
         {"stage":"infect","state":"yes","confidence":"low"},
         {"stage":"propagate","state":"weak","confidence":"low"},
-        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `distance`", "infection yes: Changed Python call or output effect can alter observable side effects: `\"negative values will raise\",`", "propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred.", "observation weak: No related Python assertion observes the changed side effect; the strongest related assertion observes another behavior (`exact_value`).", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `call includes \"negative values will raise\"`.", "local flow reaches call effect: \"negative values will raise\", (line 7)", "related test tests/test_lib.py:4 test_distance uses no oracle", "missing discriminator call includes \"negative values will raise\": changed Python output/log/call effect at line 7 lacks a concrete repair discriminator"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `distance`", "infection yes: Changed Python call or output effect can alter observable side effects: `\"negative values will raise\",`", "propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred.", "observation weak: No related Python assertion observes the changed side effect; the strongest related assertion observes another behavior (`exact_value`).", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `call includes \"negative values will raise\"`.", "local flow reaches call effect: \"negative values will raise\", (line 7)", "related test tests/test_lib.py:4 test_distance uses exact value oracle, not graded against this probe: assert distance(-3) == 3", "missing discriminator call includes \"negative values will raise\": changed Python output/log/call effect at line 7 lacks a concrete repair discriminator"],
       "flow_sinks": [
         {"kind":"call_effect","text":"\"negative values will raise\",","line":7}
       ],
@@ -91,8 +91,10 @@
           "file": "tests/test_lib.py",
           "line": 4,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "assert distance(-3) == 3",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "repair_placement": {
@@ -112,9 +114,9 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "distance",
         "changed_behavior": "call_or_output_effect changed at src/lib.py:7: `\"negative values will raise\",`",
-        "current_test_evidence": "tests/test_lib.py:4 test_distance currently has oracle_strength=unknown, oracle_kind=unknown",
+        "current_test_evidence": "tests/test_lib.py:4 test_distance currently has oracle_strength=unknown, oracle_kind=exact_value: assert distance(-3) == 3",
         "missing_discriminator": "call includes \"negative values will raise\"",
-        "recommended_test_shape": "Strengthen the existing pytest output/log/call-effect assertion for `call includes \"negative values will raise\"`.",
+        "recommended_test_shape": "Add a pytest output/log/call-effect assertion for `call includes \"negative values will raise\"`.",
         "suggested_assertion": "Assert the changed output, log text, or call effect for `call includes \"negative values will raise\"`.",
         "suggested_location": {
           "test_file": "tests/test_lib.py",
@@ -134,7 +136,7 @@
         "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
        },
       "stop_reasons": [],
-      "oracle_kind": "unknown",
+      "oracle_kind": "exact_value",
       "oracle_strength": "unknown",
       "recommended_next_step": "Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `call includes \"negative values will raise\"`.",
       "suggested_next_action": "Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `call includes \"negative values will raise\"`.",

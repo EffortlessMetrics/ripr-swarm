@@ -36,7 +36,7 @@ Language
 
 Static exposure
   weakly_exposed (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `distance`
@@ -45,7 +45,7 @@ Evidence
   - observation weak: No related Python assertion observes the changed side effect; the strongest related assertion observes another behavior (`exact_value`)
   - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `call includes "negative values will raise"`
   - local flow reaches call effect: "negative values will raise", (line 7)
-  - related test tests/test_lib.py:4 test_distance uses no oracle
+  - related test tests/test_lib.py:4 test_distance uses exact value oracle, not graded against this probe: assert distance(-3) == 3; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
   - Related Python test reaches `distance`, but its assertions observe a different behavior (strongest: `exact_value`) and none observes the changed side effect; add or strengthen a focused assertion for the changed output/log/call effect
@@ -61,9 +61,9 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: distance
   changed behavior: call_or_output_effect changed at src/lib.py:7: `"negative values will raise",`
-  current test evidence: tests/test_lib.py:4 test_distance currently has oracle_strength=unknown, oracle_kind=unknown
+  current test evidence: tests/test_lib.py:4 test_distance currently has oracle_strength=unknown, oracle_kind=exact_value: assert distance(-3) == 3
   missing discriminator: call includes "negative values will raise"
-  recommended test shape: Strengthen the existing pytest output/log/call-effect assertion for `call includes "negative values will raise"`.
+  recommended test shape: Add a pytest output/log/call-effect assertion for `call includes "negative values will raise"`.
   suggested assertion: Assert the changed output, log text, or call effect for `call includes "negative values will raise"`.
   suggested file: tests/test_lib.py
   suggested test: test_distance
