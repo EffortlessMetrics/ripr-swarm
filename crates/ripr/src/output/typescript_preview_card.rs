@@ -108,6 +108,26 @@ pub(crate) struct TypeScriptBunStableByteProofMode {
     pub(crate) proof_claim: bool,
 }
 
+/// The adapter established that the observed inputs never exercise the edit.
+/// Its infection summary names the missed guard or default and the calls read.
+pub(crate) fn unactivated_typescript_input(finding: &Finding) -> Option<&str> {
+    let infect = &finding.ripr.infect;
+    let reach_established = finding.ripr.reach.state == StageState::Yes
+        && !finding
+            .ripr
+            .reach
+            .summary
+            .starts_with(crate::domain::CALLEE_ONLY_REACH_PREFIX);
+    (matches!(
+        finding.language,
+        Some(LanguageId::TypeScript | LanguageId::JavaScript)
+    ) && finding.class == ExposureClass::ReachableUnrevealed
+        && reach_established
+        && infect.state == StageState::No
+        && !infect.summary.is_empty())
+    .then_some(infect.summary.as_str())
+}
+
 /// Input guidance can describe either every related call or only the calls a
 /// strong whole-result assertion observes. Only the former establishes absence.
 pub(crate) enum TypeScriptInputGap<'a> {
@@ -147,8 +167,8 @@ pub(crate) fn typescript_input_gap(finding: &Finding) -> Option<TypeScriptInputG
     }
     let infect = &finding.ripr.infect;
     match (&finding.class, &infect.state) {
-        (ExposureClass::ReachableUnrevealed, StageState::No) if !infect.summary.is_empty() => {
-            Some(TypeScriptInputGap::Unreached(&infect.summary))
+        (ExposureClass::ReachableUnrevealed, StageState::No) => {
+            unactivated_typescript_input(finding).map(TypeScriptInputGap::Unreached)
         }
         (ExposureClass::InfectionUnknown, StageState::Unknown)
             if evidence_value(finding, "typescript_infection: ")

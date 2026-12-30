@@ -1,9 +1,16 @@
-//! Proofs for the `use super::Name;` tuple-struct import predicate (#18914)
-//! on parsed `use` items. The end-to-end relation, with the cross-file
-//! control, is pinned in `crates/ripr/tests/parent_tuple_struct_import.rs`.
+//! Proofs for tuple-struct import predicates (#18914, #21219) on parsed
+//! `use` items. End-to-end relations are pinned in
+//! `crates/ripr/tests/parent_tuple_struct_import.rs` and
+//! `crates/ripr/tests/tuple_struct_crate_import.rs`.
 
-use super::imports_parent_tuple_struct;
+use super::{
+    import_may_bind_unique_tuple_constructor, imports_parent_tuple_struct,
+    workspace_tuple_constructor_name_is_unique,
+};
+use crate::analysis::facts::build_index;
+use crate::analysis::rust_index::RustIndex;
 use ra_ap_syntax::{AstNode, Edition, SourceFile, ast};
+use std::path::PathBuf;
 
 /// Whether the first `use` item inside `source` passes the predicate for
 /// `name`.
@@ -96,6 +103,93 @@ fn given_use_outside_a_root_inline_module_then_not_exempt() -> Result<(), String
         if first_use_exempt(&source, "Wrap")? {
             return Err(format!("expected refusal for\n{source}"));
         }
+    }
+    Ok(())
+}
+
+fn unique_e_index(extra_lib: &str) -> Result<(RustIndex, PathBuf), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-parent-tuple-import-unique-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='shape'\nversion='0.0.0'\nedition='2024'\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let lib = format!(
+        "mod enc;\npub use enc::E;\n{extra_lib}\nmod tests {{\n    use crate::enc::E;\n}}\n"
+    );
+    std::fs::write(root.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src/enc.rs"), "pub struct E(u32);\n")
+        .map_err(|error| error.to_string())?;
+    let files = vec![PathBuf::from("src/lib.rs"), PathBuf::from("src/enc.rs")];
+    let index = build_index(&root, &files)?;
+    Ok((index, root))
+}
+
+fn import_exempt(source: &str, name: &str, index: &RustIndex) -> Result<bool, String> {
+    let file = SourceFile::parse(source, Edition::CURRENT).tree();
+    let item = file
+        .syntax()
+        .descendants()
+        .find_map(ast::Use::cast)
+        .ok_or("setup: no use item")?;
+    Ok(import_may_bind_unique_tuple_constructor(
+        &item,
+        name,
+        Some(index),
+    ))
+}
+
+#[test]
+fn workspace_unique_tuple_struct_accepts_crate_path_imports() -> Result<(), String> {
+    let (index, root) = unique_e_index("")?;
+    assert!(workspace_tuple_constructor_name_is_unique("E", &index));
+    for import in [
+        "use crate::enc::E;",
+        "use crate::E;",
+        "use crate::enc::*;",
+        "use super::{E};",
+    ] {
+        let source = format!("mod tests {{\n    {import}\n}}\n");
+        if !import_exempt(&source, "E", &index)? {
+            let _ = std::fs::remove_dir_all(&root);
+            return Err(format!("expected `{import}` to be exempt"));
+        }
+    }
+    for import in ["use external_dep::E;", "use external_dep::*;"] {
+        let source = format!("mod tests {{\n    {import}\n}}\n");
+        if import_exempt(&source, "E", &index)? {
+            let _ = std::fs::remove_dir_all(&root);
+            return Err(format!("expected external `{import}` to stay refused"));
+        }
+    }
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn workspace_rival_meaning_refuses_crate_path_import_exemption() -> Result<(), String> {
+    for extra in [
+        "pub fn E(_: u32) -> u32 { 0 }\n",
+        "pub const E: u32 = 0;\n",
+        "pub mod dup { pub struct E(u32); }\n",
+        "pub enum Choice { E(u32) }\n",
+    ] {
+        let (index, root) = unique_e_index(extra)?;
+        let unique = workspace_tuple_constructor_name_is_unique("E", &index);
+        let _ = std::fs::remove_dir_all(&root);
+        if unique {
+            return Err(format!("expected rival `{extra}` to break uniqueness"));
+        }
+    }
+    let (index, root) = unique_e_index("")?;
+    let rename_refused = !import_exempt("mod tests { use crate::other::X as E; }\n", "E", &index)?;
+    let _ = std::fs::remove_dir_all(root);
+    if !rename_refused {
+        return Err("a foreign rename must stay refused".to_string());
     }
     Ok(())
 }

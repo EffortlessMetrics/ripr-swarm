@@ -552,8 +552,8 @@ same holds for `#[macro_use] extern crate alloc;`, gated or not, because the
 manifest must prove the root is the standard crate, so a dependency renamed to
 `core` or `alloc`, an `alloc as std` alias and any other crate keep the
 refusal. A binding site in an integration test, bench or
-example root that Cargo's automatic discovery makes a crate stays in that
-crate, as a binary root's does: no crate can depend on such a target, so a
+example root that Cargo's automatic discovery makes a crate, directly in its
+directory or as `<name>/main.rs` (#22636), stays in that crate, as a binary root's does: no crate can depend on such a target, so a
 wrapper macro there cannot rebind an assertion macro in the library's tests.
 
 ### Constructor-field observation linkage

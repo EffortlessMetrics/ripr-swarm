@@ -1972,6 +1972,10 @@ fn hand_written_test_shape(finding: &Finding, stub_refusal: &str) -> String {
             );
             &formatter_step
         }
+        // #22540: nothing but the printed help shows the changed words.
+        _ if stub_refusal == TestStubRefusal::HelpText.reason() => {
+            "if these words matter to a user or a script, print the command's help in the test and assert the changed text in it; otherwise no test is needed"
+        }
         // #14349: the input pair depends on the changed predicate's shape.
         // Only an ordering comparison has a limit to sit below, on and above.
         ProbeFamily::Predicate => match predicate_test_shape(&finding.probe.expression) {
@@ -2608,8 +2612,8 @@ pub(super) fn finding_line_text(finding: &Finding) -> String {
 /// (#15335), because the head anchor points at code that was never removed;
 /// every other finding names its candidate line or statement span.
 fn hidden_row_line_text(finding: &Finding) -> String {
-    match finding.base_line {
-        Some(old) => format!(" (old line {old})"),
+    match finding.old_line_text() {
+        Some(old) => format!(" ({old})"),
         None => format!(":{}", finding_line_text(finding)),
     }
 }
@@ -2928,23 +2932,23 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
     let language = finding
         .language
         .map_or("preview-language", LanguageId::display_name);
-    let manual_step = match crate::output::typescript_preview_card::typescript_input_gap(finding) {
-        Some(input) => input.manual_step(),
-        None => match finding.class {
-            // A missing static path or unknown class is a visibility limit, not
-            // proof that a test is absent or weak. Inspect existing observations
-            // before prescribing a test edit; readiness remains unchanged.
-            ExposureClass::NoStaticPath
-            | ExposureClass::StaticUnknown
-            | ExposureClass::InfectionUnknown
-            | ExposureClass::PropagationUnknown => {
-                "check by hand whether a test observes this change"
-            }
-            _ if crate::output::gap_vocabulary::existing_check_unread(finding) => {
-                crate::output::gap_vocabulary::CHECK_EXISTING_TESTS_FIRST
-            }
-            _ => "add or strengthen a test by hand",
-        },
+    let manual_step = match finding.class {
+        // A missing static path or unknown class is a visibility limit, not
+        // proof that a test is absent or weak. Inspect existing observations
+        // before prescribing a test edit; readiness remains unchanged.
+        ExposureClass::NoStaticPath
+        | ExposureClass::StaticUnknown
+        | ExposureClass::InfectionUnknown
+        | ExposureClass::PropagationUnknown => "check by hand whether a test observes this change",
+        _ if crate::output::typescript_preview_card::unactivated_typescript_input(finding)
+            .is_some() =>
+        {
+            "add a test input that exercises the changed behavior"
+        }
+        _ if crate::output::gap_vocabulary::existing_check_unread(finding) => {
+            crate::output::gap_vocabulary::CHECK_EXISTING_TESTS_FIRST
+        }
+        _ => "add or strengthen a test by hand",
     };
     // Only the quoted reason is bounded; the routing and manual-step parts
     // stay whole.
@@ -2959,6 +2963,9 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
     let specific = specific
         .strip_prefix("is not agent-packet eligible: ")
         .unwrap_or(specific);
+    // An input that ripr can name is the better first step.
+    let manual_step = crate::output::typescript_preview_card::typescript_input_gap(finding)
+        .map_or(manual_step, |input| input.manual_step());
     let reason = super::sections::name_finding_language(
         finding,
         one_line(&super::evidence_lines::plain_internal_wording(specific)),
