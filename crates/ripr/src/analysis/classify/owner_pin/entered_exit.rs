@@ -539,7 +539,7 @@ impl Run<'_> {
                     loop {
                         match rest.next()? {
                             '}' => break,
-                            c if c == '_' || c.is_ascii_alphanumeric() => name.push(c),
+                            c if c == '_' || crate::analysis::is_name_letter(c) => name.push(c),
                             _ => return None,
                         }
                     }
