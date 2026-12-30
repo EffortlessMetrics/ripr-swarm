@@ -110,6 +110,8 @@ mod unindexed_guidance;
 mod unindexed_member_own_path;
 #[path = "unit_struct_super_import.rs"]
 mod unit_struct_super_import;
+#[path = "unit_success_check.rs"]
+mod unit_success_check;
 #[path = "unowned_literal_edit.rs"]
 mod unowned_literal_edit;
 #[path = "unpolled_future_limit.rs"]

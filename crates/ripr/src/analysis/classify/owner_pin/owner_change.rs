@@ -27,7 +27,9 @@ pub(super) struct OwnerChange {
     pub(super) neutral_operand: Option<NeutralStateOperand>,
     /// The owner's declared return type, read with `constant_body`.
     pub(super) returned_type: Option<String>,
-    /// #22844: the changed line returns success and nothing else, and the old
-    /// owner cannot have succeeded in its place.
+    /// #22844: the changed line returns success and nothing else.
     pub(super) unit_success: Option<UnitSuccess>,
+    /// Whether the old owner cannot have succeeded in place of that line, once
+    /// the diff is read for it.
+    pub(super) old_failed_there: Option<bool>,
 }

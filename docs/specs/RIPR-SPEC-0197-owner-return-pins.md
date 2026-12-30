@@ -7280,8 +7280,10 @@ line returns one of them and every other exit of the owner is an error (or
 There are only two outcomes, so an old version often succeeded at the test's
 input too (`save(x)` to `save(x)?; Ok(())`). The reading needs an owner that the
 diff adds, or a diff whose one change in the owner replaces `Err(..)` (or
-`None`) with the success. With a second success in the owner, or a check inside
-a closure, loop, branch or `catch_unwind`, nothing is credited.
+`None`) with the success. In any other diff `assert_eq!(check("abc"), Ok(()))`
+is not credited either, unless the diff edits that test. With a second success
+in the owner, or a check inside a closure, branch or `catch_unwind`, nothing is
+credited.
 
 A statement that ends in `?` gives no credit, as before.
 

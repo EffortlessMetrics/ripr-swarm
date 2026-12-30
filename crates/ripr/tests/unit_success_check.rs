@@ -321,6 +321,8 @@ fn an_old_version_that_succeeded_too_is_not_credited() -> Result<(), String> {
         for body in [
             "check(\"abc\").unwrap();",
             "assert!(check(\"abc\").is_ok());",
+            "assert_eq!(check(\"abc\"), Ok(()));",
+            "assert_eq!(check(\"abc\").unwrap(), ());",
         ] {
             let (class, _) = returned_success(old, new, &test_file("", body))?;
             assert_ne!(class, "exposed", "{body}\n{old}");

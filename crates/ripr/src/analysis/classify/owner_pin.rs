@@ -7597,16 +7597,16 @@ impl OwnerReturnPin {
         self
     }
 
-    /// #22844: keeps the unit success only where the old owner cannot have
-    /// succeeded: the diff adds the owner, or `sole_change` is the failure this
-    /// line returned.
+    /// #22844: reads whether the old owner cannot have returned the changed
+    /// line's success: the diff adds the owner, or `sole_change` is the failure
+    /// this line returned.
     pub(in crate::analysis) fn of_unit_success(
         mut self,
         added: bool,
         sole_change: Option<&str>,
     ) -> Self {
         if let Some(change) = self.guard_operands.as_mut() {
-            change.unit_success = change.unit_success.filter(|success| {
+            change.old_failed_there = change.unit_success.map(|success| {
                 added || sole_change.is_some_and(|old| success.replaces_the_failure(old))
             });
         }
@@ -7635,7 +7635,10 @@ impl OwnerReturnPin {
     }
 
     fn unit_success_operand(&self, assertion: &str) -> Option<(String, &'static str)> {
-        let success = self.guard_operands.as_ref()?.unit_success?;
+        let change = self.guard_operands.as_ref()?;
+        let success = change
+            .unit_success
+            .filter(|_| change.old_failed_there == Some(true))?;
         Some((success.operand(assertion)?, success.expected()))
     }
 
@@ -8493,6 +8496,7 @@ impl OwnerReturnPin {
                 ),
                 edited_tests: BTreeSet::new(),
                 unit_success: unit_success::UnitSuccess::read(probe),
+                old_failed_there: None,
                 // #20727: `idx * 64` and `idx / 64` agree at zero, and a local read
                 // from the receiver's state may be zero at a pinned call.
                 neutral_operand: probe
@@ -10636,6 +10640,15 @@ impl OwnerReturnPin {
                     self.pointer_return_change.as_ref(),
                 )
         }) {
+            return false;
+        }
+        // #22844: `save(x)` to `save(x)?; Ok(())` succeeds on both versions.
+        if !edited
+            && self
+                .guard_operands
+                .as_ref()
+                .is_some_and(|change| change.old_failed_there == Some(false))
+        {
             return false;
         }
         let neutral_operand = self
