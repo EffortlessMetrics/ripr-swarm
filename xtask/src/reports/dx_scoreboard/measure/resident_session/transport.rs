@@ -475,6 +475,12 @@ fn process_identity(pid: u32) -> Result<Option<ProcessIdentity>, String> {
     let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // Reaped between open and read: the task has no identity left to report,
+        // the same as never found. rustix is a Linux-only dependency here.
+        #[cfg(target_os = "linux")]
+        Err(error) if error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => {
+            return Ok(None);
+        }
         Err(error) => return Err(format!("read owned control process: {error}")),
     };
     // comm can contain spaces and parentheses; numeric fields follow its final ')'.

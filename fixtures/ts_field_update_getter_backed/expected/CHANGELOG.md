@@ -390,3 +390,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — ts_field_update_getter_backed (32)
+
+Reason:
+RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
+
+Command:
+`cargo xtask goldens bless ts_field_update_getter_backed --reason "..."`
+
+Updated:
+- `expected/human.txt`

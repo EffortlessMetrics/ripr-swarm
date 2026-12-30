@@ -31,6 +31,8 @@ pub(super) struct Doc {
 }
 
 impl Doc {
+    /// Read a regular file. The caller resolves a checkout's report path
+    /// through `contained_report_file` first, so a link is never followed.
     pub(super) fn read(path: &Path) -> Self {
         match crate::bounded_input::read_repository_file_bytes(path) {
             Ok(bytes) => Self::parse(&bytes),

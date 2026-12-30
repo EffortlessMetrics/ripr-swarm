@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -12,5 +12,5 @@
+         Version {
+             major,
+-            minor,
++            minor: patch,
+             patch,
+         }

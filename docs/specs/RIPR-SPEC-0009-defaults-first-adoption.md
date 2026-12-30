@@ -67,6 +67,10 @@ The default contract is:
   job artifacts. Blocking gates remain opt-in through the
   `RIPR_GATE_MODE` repository variable on GitHub only. Config-only and dry-run output must
   not imply that a workflow was adopted.
+- The generated `.gitlab-ci.yml` passes `ripr review-comments --check-output`
+  only when it installs the generating version (#20374). When it pins an earlier
+  release it omits the flag, which ripr 0.10.0 rejects, and the `init --ci
+  gitlab` note, including under `--dry-run`, names the omission.
 - Successful `ripr init` follow-up commands for `doctor` and `check` bind
   the selected root, including a relative or implicit root, so copying them
   from another directory still inspects the repository that was configured.
@@ -112,6 +116,11 @@ The default contract is:
   `scripts/`. Perl is never added, and the walk stops after 50,000
   directory entries. A repository with Rust is unaffected, and `["rust"]`
   stays when nothing is detected or found. No-config detection is unchanged.
+- When the only Rust is in nested crates and the root has no Rust, TypeScript or
+  JavaScript project of its own, `init` also lists Python for nested packages,
+  such as `packages/billing/pyproject.toml` beside `crates/core/Cargo.toml`
+  (#21031). `doctor` detects both languages there. No-config detection is
+  unchanged.
 - `ripr init --agents` writes language-appropriate agent instructions. The
   Rust block stays byte-identical to `docs/AGENT_QUICKSTART.md`; a preview
   language (Python, TypeScript/JavaScript) gets its own test runner and
@@ -384,6 +393,24 @@ work-tree blocker retains its separate saved-patch remedy.
 An empty actionable ranking does not justify adding an unnamed focused test
 or a whole-repository clean claim. Markdown says the Rust scan did not run
 when Rust is absent or disabled; a numeric zero requires an actual Rust scan.
+
+An empty ranking from a run that analyzed no Rust is not a clean result
+(#20253): with Rust enabled, no production Rust file and no seam, pilot gives
+the reason (the Rust source was skipped as generated, or none of it is library
+or program source) and never says Rust code was checked. The closing line says
+to pass `--root <dir>` if this is the wrong directory or, when every skipped
+file was skipped for its name alone, to list hand-written ones in
+`handwritten_files`. Other languages keep their
+routes. JSON adds `analysis_status: "incomplete"` with
+`analysis_scope.limited_scope: "no_source_analyzed"` and withholds the snapshot
+pair, unless a declined or unreadable file, incomplete scope, a Python repair
+card or (with no Rust source at all) another language already explains the
+ranking. A declined file, an unreadable path or an incomplete change scope gives
+its own cause instead of this reason; when no production file was selected, the
+scope line then still says pilot analyzed no Rust code to rank.
+`ripr agent status` gives the same reason. The exit code stays `0`.
+Source that was read but holds no behavior to check keeps the ordinary no-gap
+close.
 
 Pilot's Rust ranking is repository-wide within its disclosed language scope,
 but a developer who just ran `ripr check` on a branch reads its top
@@ -885,7 +912,12 @@ no seam pilot analyzed is on a changed line, and `withheld_seams_in_change` coun
 Given a branch whose only Rust change is in a Cargo build script,
 when a user runs ripr pilot,
 then pilot names the build script and says its repo-wide ranking leaves it
-out, rather than that no seam pilot analyzed is on a changed line.
+out, rather than that no seam pilot analyzed is on a changed line. With no gap
+ranked, the close names the `ripr check` command that covers that file, beside
+any limit, declined-file or other-language step, and does not say there is no
+test to add, nothing to act on or no command that applies. An unreadable path
+keeps only its own recovery, and so does an incomplete change scope unless
+pilot withheld spots (#20892).
 
 Given a repository past the inventory seam limit whose changed lines hold
 seams the limit cut,
@@ -1023,6 +1055,7 @@ baseline failure policy.
 
 Current tests and reports that support the contract:
 
+- `crates/ripr/tests/pilot_subdirectory_scope.rs::pilot_that_analyzed_no_code_is_not_a_clean_result`
 - `crates/ripr/src/output/placeholder_assertion/tests.rs::placeholder_shape_is_labelled_a_shape_with_a_fill_in_note`
 - `crates/ripr/src/output/placeholder_assertion/tests.rs::concrete_assertion_keeps_its_label_and_gets_no_note`
 - `crates/ripr/src/output/placeholder_assertion/tests.rs::empty_and_not_applicable_text_are_not_placeholders`
@@ -1206,8 +1239,9 @@ Current implementation pieces:
 - `editors/vscode/package.json` exposes `ripr.check.mode` with an `inherit`
   default that forwards nothing, so `ripr.toml` or the CLI and LSP
   missing-config default (`draft`) applies (#15930).
-- `.github/workflows/publish-extension.yml` packages the version-normalized VSIX
-  and waits for matching server assets before marketplace publishing.
+- `.github/workflows/release-vsix.yml` packages the version-normalized VSIX, and
+  `.github/workflows/publish-extension.yml` waits for matching server assets
+  before publishing that released VSIX to a marketplace.
 - `xtask/src/main.rs` currently owns repo-local mutation calibration, LSP
   cockpit, SARIF policy, badge artifact, and report-index automation.
 - `xtask/src/reports/operator.rs` joins those report artifacts into

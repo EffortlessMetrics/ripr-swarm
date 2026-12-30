@@ -280,9 +280,16 @@ pub(super) fn status_document(
     max_message_bytes: usize,
     max_response_bytes: usize,
 ) -> Value {
+    // #20436: after a refresh the document reports the configuration that
+    // refresh loaded, in both the workspace and the session block.
+    let refreshed = session.refreshed_profile().map(|profile| {
+        status
+            .clone()
+            .with_configuration(profile.workspace_configuration())
+    });
     serde_json::to_value(McpStatusDocument {
         schema_version: "ripr-mcp-workspace-status-v1",
-        workspace: status,
+        workspace: refreshed.as_ref().unwrap_or(status),
         session: session.session_document(profile),
         mcp: McpSurfaceStatus {
             transport: "stdio",
@@ -542,8 +549,12 @@ fn brief_text(document: &Value) -> String {
         } else {
             format!("false:{}", text(item, "repair_ineligibility"))
         };
+        // #20431: rows sharing a canonical id carry their own address.
+        let member = item.get("finding_id").map_or_else(String::new, |_| {
+            format!(" finding_id={}", text(item, "finding_id"))
+        });
         lines.push(format!(
-            "{} {}:{} {} repair_ready={}",
+            "{} {}:{} {} repair_ready={}{member}",
             text(item, "class"),
             text(item, "file"),
             line,
@@ -652,6 +663,28 @@ fn gap_brief_text(document: &Value, item: &Value) -> String {
         identity(item.get("canonical_id")),
         identity(document.get("snapshot_id")),
     ));
+    // #20431: a text-only reader must see that the id named several items.
+    if let Some(members) = document
+        .pointer("/shared_id/members")
+        .and_then(Value::as_array)
+    {
+        let listed = members
+            .iter()
+            .map(|member| {
+                format!(
+                    "{} (line {})",
+                    identity(member.get("finding_id")),
+                    number(member.get("line"))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "shared canonical_id: {} items, this is {}; read one by finding id: {listed}",
+            number(document.pointer("/shared_id/canonical_gap_group_size")),
+            identity(document.pointer("/shared_id/served_finding_id")),
+        ));
+    }
     let changed = item.get("changed_behavior");
     // #15420: the brief pairs the old condition with the new one when the
     // producer read it; `before` (the whole old line) stays in the full JSON.
@@ -833,13 +866,32 @@ fn outcome_digest(outcome: Option<&Value>) -> String {
         }
         None => "absent".to_string(),
     };
-    format!(
+    let mut digest = format!(
         "kind={}, analysis_status={}, clean={}, limitations={}",
         scalar("kind"),
         scalar("analysis_status"),
         scalar("clean"),
         limitations
-    )
+    );
+    // #20436: a text-only host needs the setting too, not only the token.
+    for row in outcome
+        .get("languages_not_analyzed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let field = |key: &str| {
+            row.get(key)
+                .and_then(Value::as_str)
+                .map_or_else(|| "?".to_string(), escape_summary)
+        };
+        digest.push_str(&format!(
+            ", not analyzed: {} ({})",
+            field("language"),
+            field("why")
+        ));
+    }
+    digest
 }
 
 const SUMMARY_STRING_CHARS: usize = 200;
@@ -1994,6 +2046,25 @@ fn refresh_output_schema() -> Value {
     })
 }
 
+/// Changed languages no adapter analyzed (#20436), a closed row each.
+fn languages_not_analyzed_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "language": { "type": "string" },
+                "file_count": { "type": "integer" },
+                "enabled": { "type": "boolean" },
+                "analyzed": { "const": false },
+                "why": { "type": "string" }
+            },
+            "required": ["language", "why"],
+            "additionalProperties": false
+        }
+    })
+}
+
 fn gap_list_output_schema() -> Value {
     success_with_stale_marker(json!({
         "type": "object",
@@ -2026,7 +2097,8 @@ fn gap_list_output_schema() -> Value {
                                 "items": { "type": "string" }
                             },
                             "analysis_status": { "type": "string", "enum": ["not_analyzed"] },
-                            "clean": { "type": "boolean", "enum": [false] }
+                            "clean": { "type": "boolean", "enum": [false] },
+                            "languages_not_analyzed": languages_not_analyzed_schema()
                         },
                         "required": ["kind", "label", "limitations"],
                         "additionalProperties": false
@@ -2182,6 +2254,7 @@ fn gap_output_schema() -> Value {
                         },
                         "required": ["related_tests_total"]
                     },
+                    "shared_id": {},
                     "claim_boundary": { "type": "string" },
                     "limitations": {
                         "type": "array",
