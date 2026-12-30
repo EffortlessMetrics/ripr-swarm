@@ -769,6 +769,24 @@ fn a_list_the_body_changes_where_the_text_reader_stops_short_keeps_a_sort_direct
 }
 
 #[test]
+fn a_format_spec_fill_quote_does_not_hide_an_append_that_keeps_sort_direction_exposed()
+-> Result<(), String> {
+    // `{0:'>2}` uses `'` as the fill character, not a nested string. The
+    // later `"` in `"'\"` must not trip the same-quote hide, or the append
+    // is missed and the sort-direction flip is discounted (#20753).
+    let source = "def top(xs):\n    audit = f\"{0:'>2}\", \"'\\\"\", xs.append(9)\n    return sorted(xs)[0]\n";
+    let finding = classify_source(
+        source,
+        3,
+        "    return sorted(xs)[0]",
+        "    return sorted(xs, reverse=True)[0]",
+        "from src.text import top\n\n\ndef test_top():\n    assert top([4]) == 4\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
 fn a_list_the_body_changes_before_the_sort_keeps_its_reading() -> Result<(), String> {
     // `low([4])` sorts `[4, 9]`, where the direction decides the result.
     let finding = classify(
