@@ -139,10 +139,10 @@ mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
 pub(in crate::analysis) use activation::assertion_call_leaves_before_line;
-#[cfg(feature = "lang-python")]
 pub(in crate::analysis) use activation::clamp_boundary_probe;
 pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
 pub(in crate::analysis) use activation::prime_rebound_scans;
+#[cfg(feature = "lang-python")]
 pub(in crate::analysis) use activation::sort_value_facts;
 pub(in crate::analysis) use activation::{
     LocalBoundary, MovedThreshold, TestValueFacts, UnselectedArm, activation_and_boundary_input,
