@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: when a related test already asserts exactly the changed error on a direct call, as in `assert_eq!(parse("-1"), Err(E::Invalid(0)))`, and ripr cannot confirm which path returned it, the next step no longer asks for the exact assertion the test already makes. It names that test and says how to settle it: undo only that line's change, run it, and look for another input only if it still passes. The finding stays weak (#15274).

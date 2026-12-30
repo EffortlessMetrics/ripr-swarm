@@ -150,7 +150,7 @@ fn a_named_owner_keeps_its_static_limit_on_the_human_surface() -> Result<(), Str
     assert!(!agent.contains("no test calls"), "{agent}");
     assert!(!human.contains("State: a test gap"), "{human}");
     assert!(
-        human.contains("State: ripr cannot tell from reading the code"),
+        human.contains("State: a possible test gap (no test path found)"),
         "{human}"
     );
     let value: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
