@@ -82,6 +82,52 @@ template or raw string, or a `/` in TypeScript. So does a line inside a string o
 comment that spans lines, where the comma is text. The file is read from its top
 to know this, and once the reader loses its way every later line keeps its probe.
 
+For Python, a line in a multiline string can hold both data and code
+(#21928). A line starting with `#` inside a returned string can change the
+value. Compare the string content on each side, including its indentation.
+Keep a changed data row even beside a renamed private name. Leave a real
+comment after the closing quote out of that comparison. In an f-string,
+spacing in a field can be invisible or printed by a debug field. When
+fields or escapes make the spelling ambiguous, swap just that row's
+text in the token. When the old spelling already shows a change, check
+whether an extra `#` affects the new token. A real field comment leaves
+the tree unchanged. If the spellings are equivalent or only a comma
+changed, the hash can still switch between printed text and a field
+comment. Check both original roles, even when the hypothetical swap
+cannot be parsed. A field comment cannot carry deleted data. The
+deleted-statement rule in RIPR-SPEC-0156 applies. If either role cannot
+be verified or the per-file allowance runs out, this role check leaves
+the previous classification in place.
+
+The extra comparisons share a 1 MiB allowance per file. In a triple-quoted
+f-string, a plain row after the final brace can still be identified as
+printed text when there is no room for another parse. Check that boundary
+on each side. To compare an earlier row, omit the same complete plain rows
+at the end of both temporary strings. Keep every field, escape, embedded
+quote, the newline before the cut and the closing quotes. A replacement
+with a quote or backslash needs the whole token.
+
+First reserve space for comparisons in the same order and at the same
+full token sizes as before. After the last role check, use the bytes
+saved by omitting plain text to revisit rows that did not fit. A shorter
+comparison must never crowd out a later finding. If neither the string
+boundary nor a comparison establishes a row's role, leave its previous
+classification in place. Findings use the original lines and byte spans.
+
+When a line gains or loses only a trailing comma, the reader
+checks the comma and its insertion point against each file's string tokens.
+If the comma is data, the edit keeps its own source line, even beside a
+changed value or when the text looks like a comment, bracket, parameter or
+annotation. A real comment, docstring or type-only block stays quiet on its
+own side. When a docstring replaces a returned value, the old data belongs
+to the base revision under the deleted-statement rule in RIPR-SPEC-0156.
+
+A comma inside an f-string field or after closing quotes can be a Python
+separator. To skip it, toggling that comma alone must preserve the parsed
+statement on **each** side, ignoring source positions. A debug field that
+prints its own expression, a new tuple or a split string keeps its finding.
+If either check is inconclusive, this rule cannot dismiss the edit.
+
 A line that Git reports as both removed and added inside one replacement block
 seeds no probe on either side when its text is byte-identical (leading
 whitespace included, since it is content inside a multiline string), occurs

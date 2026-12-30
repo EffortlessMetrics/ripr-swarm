@@ -18639,6 +18639,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/assertion_selection_tests.rs::changed_raise_class_is_independent_of_assertion_order",
   "crates/ripr/tests/python_new_error_test_repair.rs",
   "crates/ripr/src/output/gap_decision_ledger/tests.rs::python_new_error_test_opens_one_reason_for_the_named_test",
+  "crates/ripr/tests/python_new_function_test_repair.rs",
+  "crates/ripr/src/output/gap_decision_ledger/tests.rs::python_first_test_of_a_new_function_opens_its_own_reason",
   "crates/ripr/src/app/tests/python_family_selection_packets.rs::no_family_relevant_row_for_same_method_on_other_class_stays_advisory",
   "crates/ripr/src/app/tests/python_family_selection_packets.rs::a_changed_raise_beside_a_wrapper_value_is_delegated_only_as_a_new_test",
   "crates/ripr/src/app/tests/python_family_selection_packets.rs::no_family_relevant_row_for_exception_on_changed_return_stays_advisory",

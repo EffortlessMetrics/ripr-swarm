@@ -185,10 +185,17 @@ any default of the read is a literal, and a removal stands directly in the arm.
 `.setdefault("K", ..)`, `.update({"K": ..})`, `monkeypatch.setitem(os.environ,
 "K", ..)` and `patch.dict(os.environ, {"K": ..})` set only their literal key
 `K`, which a later `os.environ.get("K")`, `os.getenv("K")`, `os.environ["K"]`
-or `"K" in os.environ` reads. A key the write does not name as a literal, or
-`patch.dict` with `clear=True`, sets any key. `expanduser` reads `HOME` and
-`USERPROFILE`. A read whose key the reader cannot name, `expandvars`, or any
-other use of `os` itself but `os.name` counts as set once any key is. An
+or `"K" in os.environ` or `"K" not in os.environ.keys()` reads. A write under
+a key the reader cannot name as a literal does not settle other keys; only
+`patch.dict` with `clear=True` or a mapping/key argument the reader cannot name
+sets any key. `sys.argv = ..` does not set `sys` for `sys.platform`.
+`expanduser` reads `HOME`. `expandvars` and any other use of `os` itself but
+`os.name` do not count as set when only an unrelated environment key was
+written. An exit under an outside condition inside a `for`, `with` or `try` body
+treats following assertions like a top-level exit guard; a fixture call on a
+`with` target does not persist after the block; `monkeypatch.undo()` drops
+earlier writes the scan remembered. A read whose key the reader cannot name
+is not settled by an unrelated literal key (#21368). An
 exiting branch asserts first only when the assertion's block cannot swallow it:
 a `with` body counts under `pytest.raises`-style blocks, `open`, the
 `mock.patch` family, `tempfile` handles, `warnings.catch_warnings`, and calls
@@ -2518,11 +2525,45 @@ computed to return the old value (`v == -1`), or the condition itself when
 neither operand is a number (`a < b`), when a part of it is not read, or when a
 call whose result is asserted already passes that value. An arm whose body the result does not show (a
 log line, a nested `if` that may do nothing), or a call that is not read, names
-no input. These keep the equality rule: an inclusive comparison (`v <= 0`), a
-comparison under `not`, a condition over several lines, a guard wrapped around
-old code, a guard in a loop, `except`, `finally` or `match` body, an
-`async def` owner, and an operand the owner rebinds above the guard or a call
-that passes no argument for it.
+no input. The equality rule still applies to an inclusive comparison in a
+wholly new arm, a strict guard around old code, a comparison under `not`, a
+condition over several lines, a guard in a loop, `except`, `finally` or `match`
+body, and an `async def` owner. The strict rule also leaves out an operand
+the owner rebinds above the guard and a call that passes no argument for it.
+
+For an inclusive comparison around old code, equality enters the arm and
+runs that code as before (#22074). A single-line `if` or `elif` comparing
+a parameter with a numeric bound using `<=` or `>=`, in either order, needs
+an observed call at the bound and a second one that skips the body. The
+change must move whole statements removed at this edit into the arm, or
+replace `else:` with `elif` over the entire retained suite. Adjacent
+edits can share the same diff block. A later edit to the old `else` body
+means the suite changed. Both calls must reach the header.
+An earlier branch can take the nearest input outside the bound. The same
+search as for a new strict arm then looks farther. A wrapped guard needs
+positive evidence that the requested input reaches it. A later call can
+supply the other arguments when an earlier call misses the header. A
+simple return in an `elif`, in an `else` or after the chain can give
+the old result. So can a local assigned immediately before the guard or
+on the other path and returned after the chain. Skip those inputs too.
+A discarded result supplies neither input. A call in an assertion
+message, such as `pick(6)` in `assert pick(5) == "a", pick(6)`,
+is evaluated only if the assertion fails and supplies no input either.
+A unittest comparison reads its operands, even when its message includes
+another call. Selecting one element of a literal tuple or list at a fixed
+index does not observe the other elements.
+
+For `if n <= 5:`, a test only at 5 leaves the header `weakly_exposed` and
+the request names `n == 6`. A test only at 6 leaves `n == 5`. When both are
+missing, one request names `n == 5 and 6, one assertion each`. Any observed
+call past 5 that reaches the condition and can distinguish the change
+supplies the second input. An unread call can withhold the request.
+If a truthiness check already covers the missing input and an exact
+assertion covers the other, the header stays weak. The advice points to
+the existing check, including when the two checks live in separate tests.
+The exact check can call a function that simply forwards its arguments
+and returns the result. A discarded call or a function that substitutes
+a constant does not supply the other input.
 
 A rebinding that no read call can run does not count (#18203): when every
 store of the operand in the parsed owner sits in the body of a top-level `if`
@@ -2679,6 +2720,51 @@ too (#22262): `len(items) == 5`, or, when both are missing,
 `len(items) == 5 and 6, one assertion each`. None is named when a strong call passes an input the
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
+
+When the same diff also changes how the owner obtains that length (#22360),
+the reader places each call at both conditions. For example, after replacing
+`ys = xs[1:]` with `ys = list(xs)`, a two-item list gives length one to
+`len(ys) > 1` and length two to `len(ys) > 2`. Both are false. The call
+cannot witness this edit. A change to a `None` fill affects calls that use
+the fill, while a passed list keeps its own length. If the diff removes
+a helper's write to the default, the function or a builtin, the new
+bindings cannot establish what the earlier call measured.
+
+The two versions must bind the same parameter in the same owner. Alongside
+the copies and fills above, a single leading assignment of `p[n:]` to the
+measured name immediately before the condition can be read here. The start
+must be a nonnegative integer literal. The call must reach both comparisons,
+switch branches and have a direct equality assertion that distinguishes the
+selected literal returns. Other assertions in the test must pass on the
+same version. An unknown transformation on either side supplies no witness.
+A decorator that may replace the test body or a decorated owner leaves the
+call unplaced, even if the decorator has no readable name. A class decorator,
+metaclass or later write to the method can replace the assertion that the
+runner collects. A mark known to be inactive or a write to an unrelated class
+attribute still leaves that assertion available. The same check excludes
+a read before assignment, an unknown earlier comparison or a setup that can
+raise. A print of a local count needs its earlier assignment. A logging call
+can still prevent the comparison from running. Even a copy that appears to
+preserve the length needs the original builtin on both versions. A leading
+`ys = sorted(xs)` immediately before the guard can preserve a literal list
+or tuple's length when all items are simple integers or all are strings.
+A changed input has no single suggested boundary length. An unchanged length
+mapping and path keep the ordinary comparison reading unless the two branches
+can return the same literal. When Git leaves the old header under a different
+function or the changed lines are unpaired, only the same owner's final
+two-return condition over the same measured name can recover a comparison.
+
+When a single edit adds a boolean parameter beside an unchanged length
+comparison, the added flag can decide the result (#22359). For example,
+`if len(xs) > 2 or strict:` changes the branch for `f([], True)`. A plain
+function with two direct returns can earn credit from an exact equality
+on a literal call when that assertion accepts exactly one return and its
+companion assertions can pass on the same version. The reader checks the
+length and the flag on that one call and reports both values, including
+a defaulted flag. Either operand order works for
+`and` and `or`, including matching parentheses, `bool(...)` and `not (...)`.
+An unread input, a masked flag or a check that accepts both returns
+supplies no witness. See `fixtures/python_length_operand_observed`.
 
 A readable list display is not a placed input for a condition the reader cannot
 split into two simple operands (#20275): one side is computed (`len(items) >= 5`
@@ -3923,6 +4009,14 @@ on it.
 Where the whole-condition reading above (#18203) finds the same edit unnoticed,
 this rule words the finding, because it names the operand and the input that
 reaches it; the class is the same under both.
+
+When an earlier guard sends every strong related call away before the
+chain, the reason names that guard (#22311). With mixed or uncertain passage,
+the reason describes what the inputs do if the call reaches the chain.
+The operand finding keeps its `weakly_exposed` class and stage states,
+including inside `bool(...)`. It keeps the input that separates the chains
+unless the guard reader can name no input that runs the changed line
+(RIPR-SPEC-0260). In that case it offers no missing input or repair card.
 
 Tests: `crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it`,
 `crates/ripr/tests/python_operand_activation.rs::an_operand_inside_a_wrapped_chain_is_read_like_a_plain_one`,
