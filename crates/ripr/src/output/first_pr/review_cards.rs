@@ -141,14 +141,13 @@ pub(super) fn review_card_repair_start(
         if !selected_head_is_live(root, options) {
             return Err(CardFallback::Recover(Selection::blocked("blocked_artifact", "The selected revision has a changed-line static limitation. Check out that revision to inspect its changed behavior and tests.".to_string(), None)));
         }
-        return Err(CardFallback::Recover(Selection::blocked_with_reason(
-            "blocked_artifact",
+        return Err(CardFallback::Recover(Selection::manual_review(
             "changed_gaps_without_repair_start",
             format!(
-                "{}:{}: {} Inspect the changed behavior and its tests before selecting a repair.",
+                "{}:{}: {}. Inspect the changed behavior and its tests before selecting a repair.",
                 row["file"].as_str().unwrap_or_default(),
                 row["line"],
-                digest::limitation_label(row)
+                digest::limitation_label(row).trim_end_matches('.')
             ),
             Some(format!(
                 "ripr check --root {} --base {} --format human-full",
@@ -174,8 +173,7 @@ pub(super) fn review_card_repair_start(
         // missing check and its by-hand route, so stopping here would be a
         // false all-clear. Hand over that one command instead.
         let places = changed_line_gaps_without_start.join(", ");
-        return Err(CardFallback::Recover(Selection::blocked_with_reason(
-            "blocked_artifact",
+        return Err(CardFallback::Recover(Selection::manual_review(
             "changed_gaps_without_repair_start",
             format!(
                 "The review cards in `{path}` report {} weak or unrevealed changed-line finding(s) at {places}, but none carries a machine repair start, so first-pr cannot say `no actionable gap`. Read them with the one command below: it names the missing check and the by-hand route for each.",
