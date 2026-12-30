@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/method_constant_boundary.rs::a_test_at_a_methods_constant_is_credited",
+  "crates/ripr/tests/method_constant_boundary.rs::the_constant_by_name_is_credited_only_as_the_methods_own_argument",
+  "crates/ripr/tests/method_constant_boundary.rs::a_constant_with_an_offset_or_underscores_is_read_as_its_number",
+  "crates/ripr/tests/method_constant_boundary.rs::another_types_method_of_the_same_name_lends_no_boundary",
+]
+code = [
+  "crates/ripr/src/analysis/classify/boundary_pairing.rs",
+]

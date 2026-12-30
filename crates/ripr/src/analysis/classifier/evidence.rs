@@ -3387,6 +3387,22 @@ impl ClassifiedProbeEvidence {
             )
             .activation
         };
+        // `v.over(10)` on a `V` that has its own `over` runs no part of
+        // `S::over`, so its input and its check pair with nothing (#22672).
+        let pairing_admitted = |test: &TestSummary, assertion: &OracleFact| {
+            assertion_admitted(test, assertion)
+                && !context.owner_fn.is_some_and(|owner| {
+                    let text = assertion_text_with_local_initializers(
+                        context.index,
+                        test,
+                        &assertion.text,
+                        owner,
+                    );
+                    owner_reach
+                        .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                        .assertion_reads_other_receiver_method(owner, test, assertion, &text)
+                })
+        };
         // #9329: the asserting entry's check helper never names the owner,
         // so only the name defeats gate it.
         let entry_loan = |test: &TestSummary, assertion: &OracleFact| {
@@ -3459,7 +3475,7 @@ impl ClassifiedProbeEvidence {
                             owner,
                             &test_summaries,
                             context.index,
-                            &assertion_admitted,
+                            &pairing_admitted,
                             &owner_pin_admits,
                         )
                     })
@@ -3474,7 +3490,7 @@ impl ClassifiedProbeEvidence {
                             owner,
                             &test_summaries,
                             context.index,
-                            &assertion_admitted,
+                            &pairing_admitted,
                             &owner_pin_admits,
                         )
                     })
@@ -3487,7 +3503,7 @@ impl ClassifiedProbeEvidence {
                         &test_summaries,
                         context.index,
                         |test: &TestSummary, assertion: &OracleFact| {
-                            assertion_admitted(test, assertion)
+                            pairing_admitted(test, assertion)
                                 && (crate::analysis::classify::assertion_is_discriminating(
                                     assertion,
                                 ) || owner_pin_admits(test, assertion))
@@ -3500,7 +3516,7 @@ impl ClassifiedProbeEvidence {
                         // helper never names the owner (it could pin a far
                         // call of its own).
                         |test: &TestSummary, assertion: &OracleFact| {
-                            if !(assertion_admitted(test, assertion)
+                            if !(pairing_admitted(test, assertion)
                                 && owner_pin_admits(test, assertion)
                                 && !import_defeats(test, &owner.name)
                                 && !cross_package_defeats(test, &owner.name))
@@ -3532,7 +3548,7 @@ impl ClassifiedProbeEvidence {
                 // `assert_eq!((boundary.retries, opts("-v").verbose), ..)`
                 // reads the field only from a call on another input.
                 &|test, assertion| {
-                    assertion_admitted(test, assertion)
+                    pairing_admitted(test, assertion)
                         && !pairing_bool_field.zip(context.owner_fn).is_some_and(
                             |(field, owner)| {
                                 owner_record_read_masked_anywhere(
@@ -3669,7 +3685,7 @@ impl ClassifiedProbeEvidence {
                 &test_summaries,
                 context.index,
                 |test, assertion| {
-                    assertion_admitted(test, assertion)
+                    pairing_admitted(test, assertion)
                         && (crate::analysis::classify::assertion_is_discriminating(assertion)
                             || owner_pin_admits(test, assertion))
                         && !import_defeats(test, &owner.name)

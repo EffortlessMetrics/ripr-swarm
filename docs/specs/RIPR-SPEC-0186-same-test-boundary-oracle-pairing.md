@@ -32,6 +32,8 @@ Linked issues:
   associated owner)
 - #19647 (a method call on another type supplies no boundary input of a
   method owner)
+- #22672 (a method's named constant pairs like its number; a binding of another
+  type pairs with nothing)
 
 Linked PRs:
 
@@ -176,6 +178,21 @@ own `self` method of that name (`L.check(10)` beside a test-file `impl L` or
 type's method and supplies no boundary input (#19647); a receiver the line does
 not name (a binding, a call result) still settles by syntax. Free-function owners keep
 their own bare and module-path identity rules above.
+
+A binding does not lend its boundary either when the test builds it as another
+type: an assertion whose every call of the owner's name runs another workspace
+type's own inherent method (RIPR-SPEC-0197, #17875) pairs with nothing.
+`let other = Other { m: 1 }; assert_eq!(other.over(10), false);` beside
+`assert_eq!(limits.over(9), false);` leaves `Limits::over` unpaired (#22672).
+A receiver whose type is not established, such as a unit struct that another
+file declares, keeps the syntax reading.
+
+A comparison operand that names a constant of the owner's own module or `impl`
+is read as that constant's number, with a bounded offset: `x > Self::LIMIT` and
+`x > LIMIT - 2` pair with the same calls as `x > 10` and `x > 8`, for methods
+as for free functions (#22672). An argument that names the constant
+(`limits.over(Limits::LIMIT)`) pairs when the asserted operand is that one
+method call and nothing around it. Underscores in a number do not matter.
 
 An owner-call argument is a boundary input only when it is the literal itself
 (including a type suffix such as `10u32`), a named local bound to that literal,
@@ -551,6 +568,7 @@ boundary credit.
 - `crates/ripr/tests/owner_pin_execution/boundary_call_identity.rs`
 - `crates/ripr/tests/rival_name_boundary_input.rs` (#19638)
 - `crates/ripr/tests/trait_owner_rival_receiver.rs` (#19647)
+- `crates/ripr/tests/method_constant_boundary.rs` (#22672)
 - `fixtures/boundary_pairing_sibling_owner`
 - `fixtures/boundary_pairing_sibling_element`
 - `crates/ripr/src/analysis/classify/boundary_pairing.rs`

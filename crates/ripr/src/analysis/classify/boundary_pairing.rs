@@ -1450,7 +1450,20 @@ fn assertion_observes_boundary_owner_call(
     // pairs, and only for the one owner call the assertion names.
     let boundary_call = boundary_owner_call_at_assertion(assertion, test, owner);
     let site_line = boundary_call.line;
-    let line_activation_fallback = single_owner_call_in_assertion(assertion, owner, test)
+    // #22672: the caller settled every owner-named call of a method's assertion,
+    // so one call list is that method's one call.
+    let one_owner_call = if owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
+    {
+        single_owner_call_in_assertion(assertion, owner, test)
+    } else {
+        lists.len() == 1
+            && compared_assertion_operands(&assertion.text)
+                .iter()
+                .filter(|operand| !owner_call_sites(operand, owner).is_empty())
+                .map(|operand| is_whole_call_of(operand, &owner.name))
+                .eq([true])
+    };
+    let line_activation_fallback = one_owner_call
         && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
         && line_owner_call_count(test, site_line, owner) <= 1
         && assertion_activation_marks_boundary_call(activation, test, assertion, &boundary_call);
@@ -2630,6 +2643,36 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
     ))
 }
 
+/// Whether `operand` is one call of `name` and nothing around it:
+/// `limits.over(LIMIT)` or `Limits::over(LIMIT)`, not `limits.over(LIMIT) || on`.
+fn is_whole_call_of(operand: &str, name: &str) -> bool {
+    match crate::analysis::syntax::parse_clean_expression(operand) {
+        Some(ast::Expr::MethodCallExpr(call)) => {
+            call.name_ref().is_some_and(|called| called.text() == name)
+        }
+        Some(ast::Expr::CallExpr(call)) => {
+            matches!(call.expr(), Some(ast::Expr::PathExpr(path))
+                if path.path().and_then(|path| path.segment())
+                    .and_then(|segment| segment.name_ref())
+                    .is_some_and(|called| called.text() == name))
+        }
+        _ => false,
+    }
+}
+
+/// The values a compared operand can hold: the number of the constant it names
+/// (`Self::LIMIT`, `LIMIT - 1`, #22672), else its literals.
+fn boundary_literals(
+    operand: &str,
+    owner: &FunctionSummary,
+    scope: super::argument_fold::FoldScope<'_>,
+) -> Vec<String> {
+    scope
+        .index
+        .and_then(|index| super::activation::constant_operand_literal(operand, owner, index))
+        .map_or_else(|| extract_literals(operand), |value| vec![value])
+}
+
 fn argument_list_activates_boundary(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -2710,14 +2753,14 @@ fn argument_list_activates_boundary(
         return values_overlap(left_values, right_values);
     }
     if let Some(left_index) = left_index {
-        let right_literals = extract_literals(&right);
+        let right_literals = boundary_literals(&right, owner, scope);
         return values_overlap(
             arg_values.get(left_index).map(Vec::as_slice).unwrap_or(&[]),
             &right_literals,
         );
     }
     if let Some(right_index) = right_index {
-        let left_literals = extract_literals(&left);
+        let left_literals = boundary_literals(&left, owner, scope);
         return values_overlap(
             arg_values
                 .get(right_index)
@@ -3254,7 +3297,14 @@ fn parameter_index(parameters: &[String], operand: &str) -> Option<usize> {
 }
 
 fn values_overlap(left: &[String], right: &[String]) -> bool {
-    !left.is_empty() && !right.is_empty() && left.iter().any(|value| right.contains(value))
+    let number = |value: &str| value.starts_with(|ch: char| ch.is_ascii_digit() || ch == '-');
+    left.iter().any(|value| {
+        right.contains(value)
+            || (number(value)
+                && right
+                    .iter()
+                    .any(|other| number(other) && value.replace('_', "") == other.replace('_', "")))
+    })
 }
 
 /// Infection already recorded that this owner-call line sits on the boundary

@@ -163,8 +163,7 @@ fn a_constant_in_the_owners_module_keeps_its_boundary() -> Result<(), String> {
     Ok(())
 }
 
-/// A method's own constant is read, so its boundary is known. (An associated
-/// function gets no credit for a named boundary yet, though a literal does: #22672.)
+/// A method's own constant is read, so its boundary is known.
 #[test]
 fn an_associated_constant_is_a_known_boundary_through_self() -> Result<(), String> {
     let test = BOUNDARY_TEST.replace("k::over", "k::S::over");
@@ -174,7 +173,7 @@ fn an_associated_constant_is_a_known_boundary_through_self() -> Result<(), Strin
         );
         Ok(classes(&lib, &test)?.0)
     };
-    assert_eq!(class("x >= Self::LIMIT")?, "weakly_exposed");
+    assert_eq!(class("x >= Self::LIMIT")?, "exposed");
     assert_eq!(class("x >= LIMIT")?, "infection_unknown");
     Ok(())
 }
