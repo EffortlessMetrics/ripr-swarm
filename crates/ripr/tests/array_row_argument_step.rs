@@ -101,6 +101,19 @@ fn rows_that_agree_on_both_versions_are_not_exposed() -> Result<(), String> {
             "for x in [0, 8] { let x = 1; assert_eq!(cut(x), 0); }",
             // One field of a tuple local.
             "for x in [0, 1] { let p = (x, 9); assert_eq!(cut(p.0), 0); }",
+            // #21474: rows only the run of the test's own statements reads.
+            // The inner loop binds a name.
+            "for x in [0, 1] { for k in [0, 1, 2] { let _ = k; assert_eq!(cut(x), 0); } }",
+            // The row value is used twice in the argument.
+            "for x in [0, 1] { assert_eq!(cut(x * x), 0); }",
+            // A tuple local whose field is not a literal or a name.
+            "for x in [0, 1] { let p = (x + 0, 9); assert_eq!(cut(p.0), 0); }",
+            // An import the parser sees only as a macro's tokens.
+            "let _v = vec![{ use app::k::x as z; z }]; for x in [0, 1] { assert_eq!(cut(x % 2), 0); }",
+            // An inner loop over values that are not literals.
+            "for x in [0, 1] { for _ in [(), ()] { assert_eq!(cut(x), 0); } }",
+            // Row cells that are not plain decimal integers.
+            "for x in [0u32, 1] { assert_eq!(cut(x % 2), 0); }",
         ],
         "weakly_exposed",
     )
@@ -124,30 +137,18 @@ fn a_row_that_tells_the_versions_apart_stays_exposed() -> Result<(), String> {
 fn a_step_the_reading_cannot_follow_keeps_its_verdict() -> Result<(), String> {
     expect_class(
         &[
-            // The inner loop binds a name.
-            "for x in [0, 1] { for k in [0, 1, 2] { let _ = k; assert_eq!(cut(x), 0); } }",
-            // The row value is used twice in the argument.
-            "for x in [0, 1] { assert_eq!(cut(x * x), 0); }",
             // A mutable local written after its `let`.
             "for x in [0, 8] { let mut x = 1; x += 0; assert_eq!(cut(x), 0); }",
-            // A tuple local whose field is not a literal or a name.
-            "for x in [0, 1] { let p = (x + 0, 9); assert_eq!(cut(p.0), 0); }",
             // A compiled-out tuple field moves the index: `p.0` is 6.
             "let p = (#[cfg(any())] 0, 6); assert_eq!(cut(p.0), 3);",
             // An import in the call's block supplies the name, not the loop.
             "{ use app::k::x; assert_eq!(cut(x % 9), 3); } for x in [0, 1] {}",
             "{ use app::k::x; let y = x; assert_eq!(cut(y), 3); } for x in [0, 1] {}",
-            // An import the parser sees only as a macro's tokens.
-            "let _v = vec![{ use app::k::x as z; z }]; for x in [0, 1] { assert_eq!(cut(x % 2), 0); }",
-            // An inner loop over values that are not literals.
-            "for x in [0, 1] { for _ in [(), ()] { assert_eq!(cut(x), 0); } }",
             // A mutable local with no second use, and an attributed one.
             "for x in [0, 8] { let mut x = 1; assert_eq!(cut(x), 0); }",
             "for x in [0, 8] { #[allow(unused)] let x = 1; assert_eq!(cut(x), 0); }",
             // The local's block has closed: the loop's `x` is in force.
             "for x in [0, 1] { { let x = 0; } assert_eq!(cut(x), 0); }",
-            // Row cells that are not plain decimal integers.
-            "for x in [0u32, 1] { assert_eq!(cut(x % 2), 0); }",
             // A later binding of the name, in an inner block.
             "for x in [0, 8] { let x = 1; { let x = 6; let _ = x; } assert_eq!(cut(x), 0); }",
         ],

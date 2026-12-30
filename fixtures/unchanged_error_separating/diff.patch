@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,5 +4,5 @@
+ }
+ 
+ pub fn parse(n: i32) -> Result<i32, ParseError> {
+-    if n < 5 { return Err(ParseError::Low); }
++    if n <= 5 { return Err(ParseError::Low); }
+     Ok(n)
