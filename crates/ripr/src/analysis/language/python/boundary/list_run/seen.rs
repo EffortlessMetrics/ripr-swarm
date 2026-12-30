@@ -6,7 +6,8 @@
 //! read, the side that holds the result must come out different. Anything
 //! else is no answer.
 
-use super::{Difference, ListRun, Machine, Value, equal, truth};
+use super::{Difference, ListRun, Machine, Value, equal, returned, truth};
+use crate::analysis::language::python::boundary::CallRow;
 use crate::analysis::language::python::related_tests::assignment_count;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::{PythonTest, admission::mentions_word};
@@ -25,8 +26,9 @@ enum Subject<'a> {
 
 struct Seen<'a> {
     run: &'a ListRun,
-    old: &'a Value,
-    new: &'a Value,
+    /// The result of the version the test passes on, and of the other one.
+    passes: &'a Value,
+    fails: &'a Value,
 }
 
 impl ListRun {
@@ -44,6 +46,44 @@ impl ListRun {
         .value(expr)
     }
 
+    /// Whether the assertion on the owner call of `row` certainly fails on the
+    /// `old` or the new version. No test that holds it passes on that version.
+    pub(in super::super) fn fails_on(
+        &self,
+        row: &CallRow,
+        statement: &str,
+        callees: &[String],
+        old: bool,
+    ) -> bool {
+        let Some(result) = self.run(row, old).and_then(returned) else {
+            return false;
+        };
+        let subject = Subject::Call(callees);
+        let Some(stmt) = parsed(statement) else {
+            return false;
+        };
+        if let Some((left, right)) = equality(&stmt) {
+            let place = match (subject.within(left), subject.within(right)) {
+                (Some(place), None) | (None, Some(place)) => place,
+                _ => return false,
+            };
+            return match (
+                self.evaluate(left, (place, &result)),
+                self.evaluate(right, (place, &result)),
+            ) {
+                (Some(left), Some(right)) => same(&left, &right) == Some(false),
+                _ => false,
+            };
+        }
+        let Stmt::Assert(assert) = &stmt else {
+            return false;
+        };
+        subject
+            .within(&assert.test)
+            .and_then(|place| self.evaluate(&assert.test, (place, &result)))
+            .is_some_and(|value| !truth(&value))
+    }
+
     /// Whether the assertion on the owner call of `statement`, or one on the
     /// local that statement assigns, comes out different on the two versions.
     pub(in super::super) fn is_seen(
@@ -52,14 +92,17 @@ impl ListRun {
         statement: &str,
         test: &PythonTest,
         callees: &[String],
+        on_old: bool,
     ) -> bool {
-        let Difference::Results { old, new } = difference else {
-            return true;
+        let (passes, fails) = match difference {
+            Difference::Raises => return true,
+            Difference::Results { old, new } if on_old => (old, new),
+            Difference::Results { old, new } => (new, old),
         };
         let seen = Seen {
             run: self,
-            old,
-            new,
+            passes,
+            fails,
         };
         let subject = Subject::Call(callees);
         match parsed(statement) {
@@ -70,13 +113,13 @@ impl ListRun {
                     return false;
                 };
                 let name = target.id.as_str();
-                let (Some(old), Some(new)) = seen.both(&assign.value, call) else {
+                let (Some(passes), Some(fails)) = seen.both(&assign.value, call) else {
                     return false;
                 };
                 let local = Seen {
                     run: self,
-                    old: &old,
-                    new: &new,
+                    passes: &passes,
+                    fails: &fails,
                 };
                 assignment_count(&test.body_text, name) == 1
                     && test
@@ -104,8 +147,14 @@ impl Seen<'_> {
                     return false;
                 };
                 match (method.attr.as_str(), call.args.as_slice()) {
-                    ("assertTrue" | "assertFalse", [condition, ..]) => {
-                        self.by_condition(condition, subject)
+                    ("assertTrue", [condition, ..]) => self.by_condition(condition, subject),
+                    ("assertFalse", [condition, ..]) => {
+                        subject.within(condition).is_some_and(|result| {
+                            matches!(
+                                self.both(condition, result),
+                                (Some(passes), Some(fails)) if !truth(&passes) && truth(&fails)
+                            )
+                        })
                     }
                     (
                         "assertEqual"
@@ -123,13 +172,13 @@ impl Seen<'_> {
         }
     }
 
-    /// Whether `condition` holds for one result only.
+    /// Whether `condition` holds for the passing result only.
     fn by_condition(&self, condition: &Expr, subject: Subject<'_>) -> bool {
         let Some(result) = subject.within(condition) else {
             return false;
         };
-        if let (Some(old), Some(new)) = self.both(condition, result) {
-            return truth(&old) != truth(&new);
+        if let (Some(passes), Some(fails)) = self.both(condition, result) {
+            return truth(&passes) && !truth(&fails);
         }
         match condition {
             Expr::Compare(compare) => {
@@ -148,25 +197,30 @@ impl Seen<'_> {
         }
     }
 
-    /// Whether `left == right` can hold for one result only: the side with the
-    /// result comes out different, and the other side is one value.
+    /// Whether `left == right` can hold for the passing result only: the side
+    /// with the result comes out different, and the other side is one value,
+    /// which is not certainly another one than the passing result.
     fn by_equality(&self, left: &Expr, right: &Expr, subject: Subject<'_>) -> bool {
-        let (side, result) = match (subject.within(left), subject.within(right)) {
-            (Some(result), None) => (left, result),
-            (None, Some(result)) => (right, result),
+        let (side, other, result) = match (subject.within(left), subject.within(right)) {
+            (Some(result), None) => (left, right, result),
+            (None, Some(result)) => (right, left, result),
             _ => return false,
         };
-        let (Some(old), Some(new)) = self.both(side, result) else {
+        let (Some(passes), Some(fails)) = self.both(side, result) else {
             return false;
         };
-        equal(&old, &new) == Some(false)
+        equal(&passes, &fails) == Some(false)
+            && self
+                .run
+                .evaluate(other, (result, self.passes))
+                .is_none_or(|other| same(&passes, &other) != Some(false))
     }
 
-    /// `expr` with the old and with the new result in place of `result`.
+    /// `expr` with the passing and with the failing result in place of `result`.
     fn both(&self, expr: &Expr, result: TextRange) -> (Option<Value>, Option<Value>) {
         (
-            self.run.evaluate(expr, (result, self.old)),
-            self.run.evaluate(expr, (result, self.new)),
+            self.run.evaluate(expr, (result, self.passes)),
+            self.run.evaluate(expr, (result, self.fails)),
         )
     }
 }
@@ -235,6 +289,46 @@ impl Subject<'_> {
             }
             _ => false,
         }
+    }
+}
+
+/// `left` and `right` of `assert left == right` or an `assertEqual` call.
+fn equality(stmt: &Stmt) -> Option<(&Expr, &Expr)> {
+    match stmt {
+        Stmt::Assert(assert) => {
+            let Expr::Compare(compare) = assert.test.as_ref() else {
+                return None;
+            };
+            match (compare.ops.as_slice(), compare.comparators.as_slice()) {
+                ([CmpOp::Eq], [right]) => Some((&compare.left, right)),
+                _ => None,
+            }
+        }
+        Stmt::Expr(expr) => {
+            let Expr::Call(call) = expr.value.as_ref() else {
+                return None;
+            };
+            let (Expr::Attribute(method), [left, right, ..]) =
+                (call.func.as_ref(), call.args.as_slice())
+            else {
+                return None;
+            };
+            matches!(
+                method.attr.as_str(),
+                "assertEqual" | "assertEquals" | "assertListEqual"
+            )
+            .then_some((left, right))
+        }
+        _ => None,
+    }
+}
+
+/// [`equal`], with no answer for a list beside a tuple: a call's tuple is read
+/// as a list.
+fn same(left: &Value, right: &Value) -> Option<bool> {
+    match (left, right) {
+        (Value::List(_), Value::Tuple(_)) | (Value::Tuple(_), Value::List(_)) => None,
+        _ => equal(left, right),
     }
 }
 

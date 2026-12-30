@@ -543,22 +543,33 @@ fn list_run_evidence(
         strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false).rows;
     let mut observed_calls = ObservedCalls::default();
     let mut observed_values = Vec::new();
+    let method = owner.owner_kind == Some(OwnerKind::Method);
+    let statement_of = |row: &CallRow| {
+        row.expansion
+            .and_then(|case| row.text.get(..case.statement_len))
+            .unwrap_or(&row.text)
+            .to_string()
+    };
+    // The test must pass on one version to fail on the other, so no other
+    // assertion of it may fail on that version.
+    let passes_on = |old: bool, test: &PythonTest, callees: &[String]| {
+        !rows
+            .iter()
+            .filter(|other| {
+                test_of_row(other, related_candidates).is_some_and(|of| std::ptr::eq(of, test))
+            })
+            .any(|other| run.fails_on(other, &statement_of(other), callees, old))
+    };
     for row in rows.iter().filter(|row| {
         !row.lengths.is_empty()
             && !discarded_call::result_is_discarded(row, related_candidates)
             && run.difference(row).is_some_and(|difference| {
-                let statement = row
-                    .expansion
-                    .and_then(|case| row.text.get(..case.statement_len))
-                    .unwrap_or(&row.text);
                 test_of_row(row, related_candidates).is_some_and(|test| {
-                    let method = owner.owner_kind == Some(OwnerKind::Method);
-                    run.is_seen(
-                        &difference,
-                        statement,
-                        test,
-                        &owner_call_names(owner, test, method),
-                    )
+                    let callees = owner_call_names(owner, test, method);
+                    [true, false].into_iter().any(|old| {
+                        run.is_seen(&difference, &statement_of(row), test, &callees, old)
+                            && passes_on(old, test, &callees)
+                    })
                 })
             })
     }) {

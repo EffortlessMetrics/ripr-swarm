@@ -110,3 +110,60 @@ fn an_assertion_that_holds_for_both_results_is_no_credit() -> Result<(), String>
     }
     Ok(())
 }
+
+/// A test that passes on neither version catches no edit, and an added flag
+/// beside a length comparison keeps its own reader's answer.
+#[test]
+fn a_test_that_passes_on_neither_version_is_no_credit() -> Result<(), String> {
+    for check in [
+        "assert pick([1, 2, 3]) == [7]",
+        "assert pick([1, 2, 3]) == [1, 3]\n    assert pick([5]) == []",
+        "assert pick([5]) == []\n    assert pick([1, 2, 3]) == [1, 3]",
+        "assert len(pick([1, 2, 3])) == 3",
+        "assert pick([1, 2, 3]) == [2]\n    assert pick([5]) == [5]",
+    ] {
+        assert_ne!(
+            classify(EVENS, "== 0", "== 1", check)?,
+            ExposureClass::Exposed,
+            "{check}"
+        );
+    }
+    for check in [
+        "assert pick([1, 2, 3]) == [1, 3]\n    assert pick([5]) == [5]",
+        // The test nobody has adapted to the edit yet.
+        "assert pick([1, 2, 3]) == [2]\n    assert pick([5]) == []",
+    ] {
+        assert_eq!(
+            classify(EVENS, "== 0", "== 1", check)?,
+            ExposureClass::Exposed,
+            "{check}"
+        );
+    }
+    Ok(())
+}
+
+/// The run reads the owner as written: a default that is a name, or a second
+/// binding of the owner, gives no answer.
+#[test]
+fn a_replaced_default_or_owner_is_no_credit() -> Result<(), String> {
+    let owner = |default: &str, below: &str| {
+        format!(
+            "_1 = 0\n\ndef pick(xs, out={default}):\n    for item in xs:\n        if item % 2 == 1:\n            return out\n    return 0\n{below}"
+        )
+    };
+    let check = "assert pick([1, 3]) == 1";
+    for (default, below, expected) in [
+        ("1", "", true),
+        ("_1", "", false),
+        ("1", "\npick.__defaults__ = (0,)\n", false),
+        ("1", "\ndef pick(xs, out=1):\n    return 1\n", false),
+    ] {
+        let class = classify(&owner(default, below), "== 0", "== 1", check)?;
+        assert_eq!(
+            class == ExposureClass::Exposed,
+            expected,
+            "{default} {below}"
+        );
+    }
+    Ok(())
+}

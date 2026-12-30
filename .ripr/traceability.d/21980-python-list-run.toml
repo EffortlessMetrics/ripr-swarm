@@ -5,6 +5,8 @@ id = "RIPR-SPEC-0028"
 tests = [
   "crates/ripr/src/analysis/language/python/boundary/list_run/tests.rs::a_list_that_gives_two_results_is_credited",
   "crates/ripr/src/analysis/language/python/boundary/list_run/tests.rs::a_list_that_gives_one_result_is_not",
+  "crates/ripr/src/analysis/language/python/boundary/list_run/tests.rs::a_test_that_passes_on_neither_version_is_no_credit",
+  "crates/ripr/src/analysis/language/python/boundary/list_run/tests.rs::a_replaced_default_or_owner_is_no_credit",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_skipped_test_beside_the_running_one_then_the_finding_still_abstains",
 ]
 code = [

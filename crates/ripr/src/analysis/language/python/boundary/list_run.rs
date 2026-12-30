@@ -15,7 +15,8 @@
 //! it. This interprets the owner's body on the call's literal arguments, once
 //! with the old condition and once with the new, and credits the call when the
 //! two results differ and the test's assertion can see it (`seen.rs`):
-//! `assert len(evens([1, 2])) == 1` holds for both.
+//! `assert len(evens([1, 2])) == 1` holds for both. A test that passes on
+//! neither version catches nothing either.
 //!
 //! It only ever adds credit, so any doubt is no answer: the language read is a
 //! closed set of statements, operators and builtins over integers, booleans,
@@ -24,6 +25,7 @@
 
 use super::super::approx_band::parse_expression;
 use super::super::module_constants::ModuleBindingFacts;
+use super::super::module_value::names_may_differ;
 use super::super::source_facts::parse_module_result;
 use super::super::truthiness_swap::strip_trailing_comment;
 use super::super::{OwnerKind, PythonOwner};
@@ -76,6 +78,9 @@ pub(super) struct ListRun {
     condition: u32,
     old: Expr,
     module: ModuleBindingFacts,
+    /// The literal defaults, read from the signature: a default that is a name
+    /// (`out=_1`) is no value here.
+    defaults: BTreeMap<String, Value>,
 }
 
 impl ListRun {
@@ -91,7 +96,9 @@ impl ListRun {
             _ => return None,
         };
         let old = header_condition(old_line_text)?;
-        header_condition(line_text)?;
+        if flag_beside_a_length(&old, &header_condition(line_text)?) || names_may_differ(source) {
+            return None;
+        }
         let Ok(Mod::Module(module)) = parse_module_result(&owner.file, source) else {
             return None;
         };
@@ -100,6 +107,11 @@ impl ListRun {
             || function.args.vararg.is_some()
             || function.args.kwarg.is_some()
         {
+            return None;
+        }
+        let bindings = ModuleBindingFacts::of(source, &module.body);
+        // `pick.__defaults__ = ..` or a second `def pick` runs another body.
+        if bindings.assigns_dunder() || (skip == 0 && !bindings.bound_once(&owner.name)) {
             return None;
         }
         let mut found = Vec::new();
@@ -116,24 +128,36 @@ impl ListRun {
                 .collect(),
             condition: *condition,
             old,
-            module: ModuleBindingFacts::of(source, &module.body),
+            module: bindings,
+            defaults: function
+                .args
+                .posonlyargs
+                .iter()
+                .chain(&function.args.args)
+                .chain(&function.args.kwonlyargs)
+                .filter_map(|arg| {
+                    let value = literal(arg.default.as_deref()?)?;
+                    Some((arg.def.arg.to_string(), value))
+                })
+                .collect(),
             body: function.body.clone(),
         })
     }
 
+    fn run(&self, row: &CallRow, old: bool) -> Option<Flow> {
+        Machine {
+            owner: self,
+            old,
+            names: self.arguments(row)?,
+            result: None,
+            steps: 0,
+        }
+        .block(&self.body)
+    }
+
     /// How the call of `row` certainly ends differently on the two versions.
     pub(super) fn difference(&self, row: &CallRow) -> Option<Difference> {
-        let run = |old: bool| {
-            let mut machine = Machine {
-                owner: self,
-                old,
-                names: self.arguments(row)?,
-                result: None,
-                steps: 0,
-            };
-            machine.block(&self.body)
-        };
-        match (run(true), run(false)) {
+        match (self.run(row, true), self.run(row, false)) {
             (Some(Flow::Raise), Some(Flow::Return(_) | Flow::Next))
             | (Some(Flow::Return(_) | Flow::Next), Some(Flow::Raise)) => Some(Difference::Raises),
             (Some(old), Some(new)) => {
@@ -160,7 +184,12 @@ impl ListRun {
                 } else if row.lengths.get(name) == Some(&0) {
                     Value::List(Vec::new())
                 } else {
-                    literal(&parse_expression(&row.bindings.get(name)?.value)?)?
+                    let binding = row.bindings.get(name)?;
+                    if binding.from_default {
+                        self.defaults.get(name)?.clone()
+                    } else {
+                        literal(&parse_expression(&binding.value)?)?
+                    }
                 };
                 Some((name.clone(), value))
             })
@@ -174,6 +203,39 @@ fn returned(flow: Flow) -> Option<Value> {
         Flow::Next => Some(Value::None),
         _ => None,
     }
+}
+
+/// Whether the edit adds a named flag beside a length comparison. That edit has
+/// its own reader (`added_flag.rs`), which also checks the whole test and the
+/// writes of other files, so its silence stands.
+fn flag_beside_a_length(old: &Expr, new: &Expr) -> bool {
+    fn bare(mut expr: &Expr) -> &Expr {
+        loop {
+            expr = match expr {
+                Expr::UnaryOp(unary) if matches!(unary.op, ast::UnaryOp::Not) => &unary.operand,
+                Expr::Call(call) => match (call.func.as_ref(), call.args.as_slice()) {
+                    (Expr::Name(name), [argument]) if name.id.as_str() == "bool" => argument,
+                    _ => return expr,
+                },
+                _ => return expr,
+            };
+        }
+    }
+    let Expr::Compare(compare) = bare(old) else {
+        return false;
+    };
+    let measures = |expr: &Expr| {
+        matches!(expr, Expr::Call(call)
+            if matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "len"))
+    };
+    let Expr::BoolOp(chain) = bare(new) else {
+        return false;
+    };
+    (measures(&compare.left) || compare.comparators.iter().any(measures))
+        && chain
+            .values
+            .iter()
+            .any(|value| matches!(value, Expr::Name(_)))
 }
 
 /// The condition text of a line that is exactly one `if` / `elif` header.

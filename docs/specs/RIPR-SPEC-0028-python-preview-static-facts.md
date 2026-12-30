@@ -2782,7 +2782,10 @@ reads `if`, `for`, plain assignments, `append`, `return` and `raise` over
 integers, booleans, strings, `None` and lists of them, with the operators and
 `len`, `sum`, `min`, `max` and `abs`. `evens([1, 2, 3]) == [2]` therefore
 credits `item % 2 == 0` changed to `== 1`, and a list on which both conditions
-end alike does not. Anything else in the function gives no witness, and the
+end alike does not. The test must be able to pass on one of the two versions:
+an assertion that fails on both, or another one of the same test that fails on
+the version the first passes on, gives no witness. A named flag added beside a
+length comparison keeps the reading of #22359. Anything else in the function gives no witness, and the
 finding keeps the limitation above.
 
 For a changed `if` or `elif len(sequence) == N` threshold, a single
