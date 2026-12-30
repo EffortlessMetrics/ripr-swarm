@@ -1387,8 +1387,7 @@ fn unknown_review_after_warnings(entries: &[(String, String)]) -> Vec<String> {
     if entries.is_empty() {
         return Vec::new();
     }
-    let format_hint =
-        "set review.review_after to YYYY-MM-DD or unix_ms:<milliseconds> under each entry's `review` object";
+    let format_hint = "set review.review_after to YYYY-MM-DD or unix_ms:<milliseconds> under each entry's `review` object";
     if entries.len() == 1 {
         let (identity, value) = &entries[0];
         return vec![format!(

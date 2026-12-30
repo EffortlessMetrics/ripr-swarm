@@ -377,8 +377,7 @@ fn ripr_zero_status_names_human_review_after_and_expected_format() -> Result<(),
         "{markdown}"
     );
     let rendered = render_ripr_zero_status_json(&report)?;
-    let warnings = rendered
-        .contains("June 30, 2027")
+    let warnings = rendered.contains("June 30, 2027")
         && rendered.contains("YYYY-MM-DD")
         && rendered.contains("human-date");
     assert!(warnings, "{rendered}");
@@ -423,9 +422,7 @@ fn ripr_zero_status_keeps_aggregate_unknown_review_without_review_after() -> Res
     });
     let rendered = render_ripr_zero_status_json(&report)?;
     assert!(
-        rendered.contains(
-            "2 baseline entries have unparseable or incomparable review metadata"
-        ),
+        rendered.contains("2 baseline entries have unparseable or incomparable review metadata"),
         "{rendered}"
     );
     Ok(())

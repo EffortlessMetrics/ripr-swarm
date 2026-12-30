@@ -2953,7 +2953,8 @@ fn a_whole_repository_baseline_joins_by_the_check_gap_id() -> Result<(), String>
 }
 
 #[test]
-fn baseline_delta_human_bucket_label_does_not_reuse_review_staleness_wording() -> Result<(), String> {
+fn baseline_delta_human_bucket_label_does_not_reuse_review_staleness_wording() -> Result<(), String>
+{
     use crate::output::baseline_delta::stale_baseline_entry_bucket_title;
     assert_eq!(
         stale_baseline_entry_bucket_title(),
@@ -2973,10 +2974,7 @@ fn baseline_delta_human_bucket_label_does_not_reuse_review_staleness_wording() -
         markdown.contains("| Baseline entries not confirmed |"),
         "{markdown}"
     );
-    assert!(
-        !markdown.contains("| Stale baseline entry |"),
-        "{markdown}"
-    );
+    assert!(!markdown.contains("| Stale baseline entry |"), "{markdown}");
     Ok(())
 }
 
@@ -3045,6 +3043,20 @@ fn baseline_diff_warns_on_duplicate_entry_identities() -> Result<(), String> {
     assert!(rendered.contains("duplicate"), "{rendered}");
     assert_eq!(value["baseline"]["entries"], 2, "{rendered}");
     assert_eq!(value["baseline"]["valid"], 1, "{rendered}");
+
+    // Another place under the same id is an entry of its own.
+    let two_places = baseline.replacen("\"line\":1", "\"line\":9", 1);
+    let report = build_baseline_delta_report(BaselineDeltaInput {
+        root: ".".to_string(),
+        baseline_path: "baseline.json".to_string(),
+        current_gate_decision_path: "current.json".to_string(),
+        baseline_json: Ok(two_places),
+        current_gate_decision_json: Ok(current.to_string()),
+    });
+    let rendered = render_baseline_delta_json(&report)?;
+    let value: Value = serde_json::from_str(&rendered).map_err(|error| error.to_string())?;
+    assert!(!rendered.contains("duplicate"), "{rendered}");
+    assert_eq!(value["baseline"]["valid"], 2, "{rendered}");
     Ok(())
 }
 
@@ -3061,6 +3073,9 @@ fn unsupported_schema_version_warning_names_recovery_steps() -> Result<(), Strin
     });
     let rendered = render_baseline_delta_json(&report)?;
     assert!(rendered.contains("upgrade ripr"), "{rendered}");
-    assert!(rendered.contains("ripr baseline create --from"), "{rendered}");
+    assert!(
+        rendered.contains("ripr baseline create --from"),
+        "{rendered}"
+    );
     Ok(())
 }

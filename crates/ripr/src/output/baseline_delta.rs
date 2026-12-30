@@ -2896,24 +2896,24 @@ fn unsupported_baseline_kind_warning(path: &str, kind: &str) -> String {
     )
 }
 
+/// Drop an entry that repeats an earlier one in full, and say so. Entries that
+/// share only an identity stay: each covers a gap of its own (#20365).
 fn dedupe_baseline_records(
     path: &str,
     entries: Vec<BaselineRecord>,
     warnings: &mut Vec<String>,
 ) -> Vec<BaselineRecord> {
-    let mut seen = BTreeSet::new();
-    let mut deduped = Vec::new();
+    let mut deduped: Vec<BaselineRecord> = Vec::new();
+    let mut kept_by_key = BTreeMap::<String, Vec<usize>>::new();
     let mut duplicate_keys = BTreeMap::<String, usize>::new();
     for entry in entries {
         let key = entry.identity.sort_key();
-        if key.is_empty() {
-            deduped.push(entry);
-            continue;
-        }
-        if !seen.insert(key.clone()) {
+        let kept = kept_by_key.entry(key.clone()).or_default();
+        if kept.iter().any(|at| deduped.get(*at) == Some(&entry)) {
             *duplicate_keys.entry(key).or_insert(0) += 1;
             continue;
         }
+        kept.push(deduped.len());
         deduped.push(entry);
     }
     if duplicate_keys.is_empty() {
@@ -2927,7 +2927,7 @@ fn dedupe_baseline_records(
         .collect::<Vec<_>>()
         .join(", ");
     warnings.push(format!(
-        "required baseline input {path} carries {duplicate_rows} duplicate entr{} for {} {}; only the first of each identity is used for matching",
+        "required baseline input {path} carries {duplicate_rows} duplicate entr{} for {} {}; only the first of each is used for matching",
         if duplicate_rows == 1 { "y" } else { "ies" },
         if duplicate_keys.len() == 1 { "identity" } else { "identities" },
         examples,
@@ -2969,9 +2969,8 @@ fn collapse_analyzer_discontinuity_warnings(warnings: &mut Vec<String>) {
         return;
     }
     let first = matched.first().map(String::as_str).unwrap_or_default();
-    let example = baseline_entry_identity_from_warning(first).unwrap_or_else(|| {
-        "see the delta items for identities".to_string()
-    });
+    let example = baseline_entry_identity_from_warning(first)
+        .unwrap_or_else(|| "see the delta items for identities".to_string());
     let build_clause = analyzer_discontinuity_clause(first).unwrap_or_else(|| {
         "the producing analyzer build changed (see the delta items for baseline and current builds)"
             .to_string()
@@ -2984,7 +2983,9 @@ fn collapse_analyzer_discontinuity_warnings(warnings: &mut Vec<String>) {
 
 fn analyzer_discontinuity_clause(warning: &str) -> Option<String> {
     let after_but = warning.split("but ").nth(1)?;
-    let clause = after_but.split("; treated as stale identity discontinuity").next()?;
+    let clause = after_but
+        .split("; treated as stale identity discontinuity")
+        .next()?;
     let clause = clause.trim();
     if clause.is_empty() {
         None
@@ -3008,9 +3009,8 @@ fn collapse_fallback_notice_warnings(warnings: &mut Vec<String>) {
         return;
     }
     let first = matched.first().map(String::as_str).unwrap_or_default();
-    let example = baseline_entry_identity_from_warning(first).unwrap_or_else(|| {
-        "see the delta items for identities".to_string()
-    });
+    let example = baseline_entry_identity_from_warning(first)
+        .unwrap_or_else(|| "see the delta items for identities".to_string());
     warnings.push(format!(
         "{} baseline entries matched current evidence by fallback path/line/static_class; first: {example}",
         matched.len()
@@ -3034,9 +3034,8 @@ fn collapse_warnings_matching(warnings: &mut Vec<String>, needle: &str, summary:
         return;
     }
     let first = matched.first().map(String::as_str).unwrap_or_default();
-    let example = baseline_entry_identity_from_warning(first).unwrap_or_else(|| {
-        "see the delta items for identities".to_string()
-    });
+    let example = baseline_entry_identity_from_warning(first)
+        .unwrap_or_else(|| "see the delta items for identities".to_string());
     warnings.push(format!(
         "{} baseline entries {summary}; first: {example}",
         matched.len()

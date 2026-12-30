@@ -660,7 +660,8 @@ pub(super) fn read_baseline_impl(
             }
             if let Some(defect) = baseline_document_defect(&value, &display_path(&input.root)) {
                 let display = display_path(path);
-                let mut error = format!("baseline {display} is not a recognized gate baseline: {defect}");
+                let mut error =
+                    format!("baseline {display} is not a recognized gate baseline: {defect}");
                 if let Some(hint) =
                     crate::output::baseline_delta::gate_baseline_document_recover_hint(&defect)
                 {
