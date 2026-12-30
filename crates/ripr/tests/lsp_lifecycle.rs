@@ -137,14 +137,20 @@ fn typescript_rows_reach_diagnostic_data_and_related_information() -> Result<(),
             .ok_or("no related tests")?
         {
             let name = row["name"].as_str().ok_or("no test name")?;
-            let item = related.iter().find(|i| {
-                i["message"]
-                    .as_str()
-                    .is_some_and(|message| message.starts_with(&format!("Related test `{name}` ")))
-            });
+            let starting_with = |prefix: String| {
+                related.iter().find(|i| {
+                    i["message"]
+                        .as_str()
+                        .is_some_and(|message| message.starts_with(&prefix))
+                })
+            };
+            let item = starting_with(format!("Related test `{name}` "));
             if let Some(why) = row["why"].as_str() {
-                let item =
-                    item.ok_or_else(|| format!("no related information for {name}: {related:?}"))?;
+                // The test named as the fix site carries its reason there
+                // instead of in a second row.
+                let item = item
+                    .or_else(|| starting_with(format!("Fix site: related test `{name}` ")))
+                    .ok_or_else(|| format!("no related information for {name}: {related:?}"))?;
                 assert!(
                     item["message"].as_str().is_some_and(|s| s.ends_with(why)),
                     "{item}"
@@ -1242,6 +1248,53 @@ fn invalid_request_body_is_answered_and_the_session_keeps_serving() -> Result<()
         "bare JSON number",
     )?;
     refused_body_is_answered_and_the_session_keeps_serving(b"{nope", PARSE_ERROR, "non-JSON body")
+}
+
+/// #20778: header spellings the LSP base protocol allows (header names in
+/// any case, `charset=UTF-8`, a `Content-Type` without a charset, headers
+/// the server does not know) start a session like the plain
+/// `Content-Length` header instead of ending it with one `-32700`.
+#[test]
+fn allowed_header_spellings_start_the_session() -> Result<(), String> {
+    let cases: [(&str, &dyn Fn(usize) -> String); 4] = [
+        ("charset=UTF-8", &|length| {
+            format!(
+                "Content-Length: {length}\r\nContent-Type: application/vscode-jsonrpc; charset=UTF-8"
+            )
+        }),
+        ("Content-Type without a charset", &|length| {
+            format!("Content-Length: {length}\r\nContent-Type: application/vscode-jsonrpc")
+        }),
+        ("lowercase content-length", &|length| {
+            format!("content-length: {length}")
+        }),
+        ("three header lines", &|length| {
+            format!("Content-Length: {length}\r\nX-A: 1\r\nX-B: 2")
+        }),
+    ];
+    for (case, header) in cases {
+        let mut session = LspSession::spawn()?;
+        let id = session.next_id;
+        session.next_id += 1;
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "initialize",
+            "params": initialize_params(),
+        })
+        .to_string();
+        let mut frame = header(body.len()).into_bytes();
+        frame.extend_from_slice(b"\r\n\r\n");
+        frame.extend_from_slice(body.as_bytes());
+        session.send_raw(&frame)?;
+        let response = session.await_response(id, RESPONSE_TIMEOUT)?;
+        expect_result(&response, &format!("initialize with {case}"))?;
+        session.notify("initialized", Some(serde_json::json!({})))?;
+        let hover = session.request("textDocument/hover", hover_params())?;
+        expect_result(&hover, &format!("hover after {case}"))?;
+        shutdown_exit_and_wait(&mut session)?;
+    }
+    Ok(())
 }
 
 // ── `InitializeParams.processId` (documented limitation) ──
@@ -2481,6 +2534,9 @@ mod publication_response_order;
 ))]
 #[path = "lsp_lifecycle/incremental_differential.rs"]
 mod incremental_differential;
+
+#[path = "lsp_lifecycle/stale_reads.rs"]
+mod stale_reads;
 
 /// #14099: a file that is not open has no document-sync path. Deleting it
 /// outside the editor reaches the server only as a watched-file event, and

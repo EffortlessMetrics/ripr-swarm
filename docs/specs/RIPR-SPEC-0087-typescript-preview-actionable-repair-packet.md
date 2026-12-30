@@ -214,7 +214,11 @@ that ineligibility and remains the sole packet-readiness authority.
   it routes to `missing_target_shape`, which stays preview.
   Two error-path exceptions apply to a bare `toThrow()` / `toThrowError()`
   test, which carries no expected value. When the missing discriminator names
-  a specific thrown class (#12953), the target is `toThrow(<Class>)`. When it
+  a specific thrown class (#12953), the target is `toThrow(<Class>)`. A bare
+  `.rejects.toThrow()` / `.rejects.toThrowError()` test waits for a promise
+  rejection, so its emitted target keeps that form as
+  `await expect(<call>).rejects.toThrow(<Class>)`; a synchronous bare throw
+  control keeps `expect(<thunk>).toThrow(<Class>)` (#20219). When it
   names the generic `Error` with a literal message (#13827), the target is
   `toThrow('<message>')`, but only when all of these hold:
   - the changed line is exactly `throw new Error('<message>')`, with that one
@@ -234,6 +238,55 @@ that ineligibility and remains the sole packet-readiness authority.
   factory, second throw site, or a test that reaches the owner only through
   an exported wrapper gets no packet. Such a packet also carries a stop condition
   for a test that reaches a different `throw`.
+
+  A third exception adds a class to a test that already checks the message
+  (#22006). `toThrow('<text>')` passes whatever class is thrown, so a change
+  from `new RangeError(m)` to `new TypeError(m)` leaves it green. The target is
+  `toThrow(<Class>)` on that test's own call, when the analyzer emits
+  `typescript_error_class_pin: <Class>`. It does so only when all of these hold:
+  - the change swaps one built-in error class for another, neither inherits
+    from the other, and the message stays the same;
+  - no other line of the owner changed, so the call runs the same `throw` on
+    both sides, and the direct-call rule above holds;
+  - every related error assertion is a bare `toThrow()` or a `toThrow('<text>')`,
+    at least one is the latter, and each of those makes a call that certainly
+    runs the changed `throw`;
+  - neither file binds a name that hides either built-in class, and no removed
+    line of the owner's file suggests that the owner's name or a class meant
+    something else before;
+  - where a test reaches the owner through another module, every other changed
+    module exports only functions, classes and literals written there, or
+    takes in nothing: `export const area = strict` may have been another
+    function before;
+  - the same change deletes no TypeScript or JavaScript file, renames no file,
+    and edits no symbolic link and no file that can redirect an import (such
+    as `tsconfig*.json`, `*.config.*`, or a `package.json` line other than a
+    version); every changed file was read, so none is outside `--path`, marked
+    as generated or skipped for another reason. A change outside `--root`, or
+    to a file that such a configuration file imports, is not seen;
+  - a second assertion fits after the check in each of those tests: its file
+    does not count assertions (`expect.assertions`), the test holds no
+    `return`, and a rejection check is awaited where it stands.
+
+  Whether a call runs the `throw` is worked out, not guessed from the text,
+  because a helper, a wrapper or a stub can fail with the same message. The
+  observed expression is one plain call of the owner, whose arguments are
+  literals, names or functions. The owner is a function of its module. Its
+  first statements are guards (`if`) that ripr can decide on those literals:
+  comparisons, `typeof`, `!`, `&&`, `||`, `??`, `.length` of text or an array,
+  `Number.isInteger`, `isFinite`, `isNaN` and `Array.isArray`. Any other
+  statement or value before the `throw` refuses. So does an error whose message
+  calls something, turns an object or an unread argument into text, or reads a
+  name of the module that is no literal constant.
+
+  The packet keeps the message check: a stop condition asks for a second
+  assertion, not a replacement.
+- **Import through an index file (#22006).** A test that imports the owner under
+  its own name from a module that hands it on unchanged (`export * from
+  "./area"`) completes a repair as a direct import does. It does not when the
+  check names no thrown error and its test waits for a promise (`await`,
+  `.resolves`, `.rejects`, `.then(`), because the repair would compare the
+  promise, or holds a `return`, because nothing after it runs.
 - **G-D. Oracle-eligible, token-aware relation.**
   `has_oracle_eligible_relation == true` — the related test is linked by
   owner-call / import-aware / receiver-aware evidence, not heuristic-only.
@@ -257,6 +310,22 @@ that ineligibility and remains the sole packet-readiness authority.
   plain reads). Then the shape is the observed call with that argument set to
   the boundary value, the observed call stays as stop-condition context, and
   the shared validator decides as for any other packet.
+  A keyword boundary (`value == null`, #21888) is judged only through
+  `typescript_boundary_keyword` evidence: an observed `null`, `true`, `false`,
+  decimal integer or fraction, quoted string without an escape, `{}` or `[]` at
+  that position that is strictly equal to neither the keyword nor the literal it
+  replaced fails the packet closed with a boundary placeholder. The call is the
+  one the shape would repeat, so `!ser("c")`, `ser("c") === false`, `ser("c")!`
+  and `ser("c") as T` are judged by `ser("c")`. Not decided: `undefined`, which a
+  default may replace, an argument that is left out, any other spelling of a
+  value (`NaN`, `1.0`, a template, `[1]`), an argument behind one that is no plain literal and holds
+  `/`, `<` or a backtick (its commas may hide the position), a call with type
+  arguments, a result
+  held in a local (`const r = ser("c"); expect(r)`), and an edit of the operator.
+  An edit that only makes an equality strict or loose (#20481) carries
+  `typescript_boundary_strictness` evidence. The packet then fails closed with a
+  boundary placeholder: no observed call is repeated, because even one that
+  passes the named input may leave before the comparison.
   A plain-identifier boundary (`amount == threshold`, #4759) is judged only
   through `typescript_boundary_parameters` evidence naming both sides: the
   observed integer-literal arguments at those positions decide hit or miss,
@@ -269,6 +338,12 @@ that ineligibility and remains the sole packet-readiness authority.
   projection never resolves, so it fails closed with the same placeholder. A
   member path opposite a literal or constant is the receiver, not the
   boundary, and keeps its previous verdict.
+  A compared local the owner computes itself (`typescript_boundary_local`
+  evidence, #20482) also fails closed with the placeholder: an argument equal
+  to the boundary literal is not shown to reach the comparison
+  (`const half = ms / 2; if (half >= 3600000)` under `f(3_600_000)`).
+  So does an input beside a changed operator that has no boundary-input fact
+  (`typescript_boundary_unconfirmed` evidence, #22276).
 
 - **G-H. Refused strong effect observer (#7514).** For `SideEffect` and
   `CallDeletion`, a selected strong oracle whose typed observation state is
@@ -282,6 +357,19 @@ that ineligibility and remains the sole packet-readiness authority.
 If G-A through G-H all hold, the finding has *exactly* the evidence the Rust
 packet requires except the four projection fields named in §3. PR 7 produces
 those four fields, builds the `GapRecord`, and calls the shared validator.
+
+The suggested assertion compares the way the related test does (#20864). Beside
+a structural or partial check (`toEqual`, `toMatchObject`, `toHaveProperty`,
+`toHaveLength`, `toContain`, `deepEqual`, `t.like`, `to.deep.equal`), and where
+the changed line begins `return [` or `return {` and the suggestion compares
+the owner's call or a test local, it is the library's structural equality,
+because `toBe` fails for every array or object literal. A structural matcher
+given a plain primitive literal (`toEqual(3)`) keeps `toBe`, except in Chai,
+whose `equal` rejects `NaN`. A string or number beside a partial check
+(`toContain`) gets the structural form too, which compares primitives by value.
+The loose `assert.deepEqual` becomes `deepStrictEqual`. Not covered: `toEqual`
+does not see a key whose value is `undefined`, and a returned local, call or
+`new` expression is read as a structure only through the test's check.
 
 ### 1.3 Result of the gate
 
@@ -724,6 +812,7 @@ output: repair_packet_ready: false
 - `crates/ripr/src/output/typescript_packet_projection/tests.rs::canonical_gap_id_normalizes_backslashes`
 - `crates/ripr/src/output/typescript_packet_projection/tests.rs::projected_receipt_command_is_canonical_receipt_write`
 - `crates/ripr/src/output/typescript_packet_projection/tests.rs::must_not_change_includes_preview_clause_via_shared_function`
+- `crates/ripr/tests/typescript_throw_class_repair.rs` — the added error class, followed to a closed gap
 
 The eight fixtures serve as behavioral integration tests:
 

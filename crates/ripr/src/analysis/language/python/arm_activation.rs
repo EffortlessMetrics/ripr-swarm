@@ -173,6 +173,7 @@ pub(super) fn python_unreached_arm_gap(
         chained_receiver: false,
         no_input_runs: false,
         inserted_header: false,
+        some_call_raises: false,
     })
 }
 
@@ -1293,6 +1294,7 @@ pub(super) fn python_chained_receiver_gap(
         chained_receiver: true,
         no_input_runs: false,
         inserted_header: false,
+        some_call_raises: false,
     })
 }
 

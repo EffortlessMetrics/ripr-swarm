@@ -188,7 +188,7 @@ pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>>
     let mut entries = 0usize;
     while let Some(relative) = pending.pop() {
         let at_root = relative.as_os_str().is_empty();
-        for entry in std::fs::read_dir(root.join(&relative)).ok()? {
+        for entry in crate::analysis::committed_source::read_dir_at(&root.join(&relative)).ok()? {
             let entry = entry.ok()?;
             entries += 1;
             if entries > SCAN_MAX_ENTRIES {
@@ -198,7 +198,7 @@ pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>>
             let name = entry.file_name();
             let child = relative.join(&name);
             if name.eq_ignore_ascii_case("Cargo.toml") {
-                if !kind.is_file() || entry.metadata().ok()?.len() > SCAN_MAX_FILE_BYTES {
+                if !kind.is_file() || over_size(&root.join(&child)) {
                     return None;
                 }
                 manifests.push(root.join(&child));
@@ -212,12 +212,11 @@ pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>>
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
                 {
-                    if files.len() >= SCAN_MAX_RUST_FILES
-                        || entry.metadata().ok()?.len() > SCAN_MAX_FILE_BYTES
-                    {
+                    if files.len() >= SCAN_MAX_RUST_FILES || over_size(&root.join(&child)) {
                         return None;
                     }
-                    let text = std::fs::read_to_string(root.join(&child)).ok()?;
+                    let text =
+                        crate::analysis::committed_source::read_text_at(&root.join(&child)).ok()?;
                     files.push((child, text));
                 }
             } else if !(kind.is_symlink() && symlink_carries_no_rust(root, &child)) {
@@ -237,6 +236,15 @@ pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>>
         }
     }
     Some(files)
+}
+
+/// Whether the file at `path` is past the scan's size bound or cannot be read.
+fn over_size(path: &Path) -> bool {
+    let size = match crate::analysis::committed_source::committed_bytes_at(path) {
+        Some(bytes) => bytes.map(|bytes| bytes.len() as u64),
+        None => std::fs::symlink_metadata(path).map(|metadata| metadata.len()),
+    };
+    size.map_or(true, |size| size > SCAN_MAX_FILE_BYTES)
 }
 
 /// Whether the symlink at `child` (relative to `root`) can be skipped by the

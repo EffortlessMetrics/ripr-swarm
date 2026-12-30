@@ -6,33 +6,6 @@ Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by te
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
-
-Start here:
-  State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
-  File: ./src/lib.rs:2
-  Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:rust:src/lib.rs:is_separator:return_value:return_value:c==lit2c_c==lit3b
-  Changed behavior: c == ',' || c == ';'
-  Missing check: No strong assertion was detected
-  Related test (1 of 2 matched rows): src/lib.rs:9 comma_separates (assertion too weak to tell the old behavior from the new)
-  Next step: The related tests already assert the exact boolean result of `is_separator`, so
-    rewriting them with exact equality would check the same values. Add a test with an input whose
-    boolean result differs between the old and new code, and assert that result
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach is_separator: comma_separates, dot_does_not_separate
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 7 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --diff <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/diff.patch --mode fast probe:src_lib.rs:return_value:6fca459e
-  ripr context --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --diff <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/diff.patch --mode fast --at probe:src_lib.rs:return_value:6fca459e
-  no repair start offered: this root is not the exact Git top-level (<cwd>), and a repair attempt starts only there; rerun `ripr check` from <cwd>, then use the start it prints there
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --at src/lib.rs:2 --kind return_value
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -46,14 +19,36 @@ Write a test for it:
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
+Start here:
+  State: a test gap to inspect or repair
+  Safe next action: follow the Next step below; this is static advisory evidence only
+  File: ./src/lib.rs:2
+  Static exposure: weak (severity: warning, confidence 0.84)
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:rust:src/lib.rs:is_separator:predicate_boundary:predicate:c==lit2c_c==lit3b
+  Changed behavior: c == ',' || c == ';'
+  Missing check (1 of 2): c == ';'
+  Related test (1 of 2 matched rows): src/lib.rs:9 comma_separates (assertion too weak to tell the old behavior from the new)
+  Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
+  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
+    - reach yes: Related tests appear to reach is_separator: comma_separates, dot_does_not_separate
+    - infection weak: Related tests contain input values, but the equality-boundary check is missing
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --diff <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/diff.patch --mode fast probe:src_lib.rs:predicate:7a595285
+  ripr context --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --diff <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/diff.patch --mode fast --at probe:src_lib.rs:predicate:7a595285
+  no repair start offered: this finding's changed line holds 2 spots (`c == ','`, `c == ';'`) and ripr will not pick one for you; follow the Next step above
+Choose a test-stub spot for probe:src_lib.rs:predicate:7a595285: src/lib.rs:2 holds more than one predicate_boundary spot, so --at cannot pick one
+  Each command below produces a stub, but ripr could not tell which spot your change touches.
+  They do not establish a repair binding or close a static limitation.
+  ripr agent stub --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --seam-id f645d28cf0fdd14c
+  ripr agent stub --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --seam-id f642cc8cf0fb9143
+
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:2 (weak); kind: predicate; reason: Missing check value: c == ';'
-      Choose a test-stub spot for probe:src_lib.rs:predicate:7a595285: src/lib.rs:2 holds more than one predicate_boundary spot, so --at cannot pick one
-        Each command below produces a stub, but ripr could not tell which spot your change touches.
-        They do not establish a repair binding or close a static limitation.
-        ripr agent stub --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --seam-id f645d28cf0fdd14c
-        ripr agent stub --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --seam-id f642cc8cf0fb9143
+    - ./src/lib.rs:2 (weak); kind: return_value; reason: No strong assertion was detected
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full

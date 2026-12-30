@@ -72,6 +72,28 @@ pub(super) fn language_detection_partial_advisory(
     ))
 }
 
+/// Root markers determine checks and runtime probes. The broader inventory
+/// adds nested package markers for the visible list, tip and budget advisory.
+struct DoctorLanguageScan {
+    detection: LanguageDetectionOutcome,
+    inventory: LanguageDetectionOutcome,
+    elapsed: std::time::Duration,
+}
+
+impl DoctorLanguageScan {
+    fn new(root: &Path) -> Self {
+        let started = std::time::Instant::now();
+        let detection = detect_languages_with_outcome(root);
+        let inventory =
+            crate::config::language_detection::doctor_language_inventory(root, &detection);
+        Self {
+            detection,
+            inventory,
+            elapsed: started.elapsed(),
+        }
+    }
+}
+
 fn doctor_progress_sink(quiet: bool, json_output: bool) -> Option<CliProgressSink> {
     use std::io::IsTerminal;
     if crate::cli::progress::progress_silenced(quiet, json_output) {
@@ -212,26 +234,16 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     progress.emit(AnalysisProgressStage::LoadingInput);
     check_doctor_cancelled()?;
 
-    // One marker scan per run, shared by both surfaces. `--json` used to branch
+    // Share root detection between JSON and human output. `--json` used to branch
     // away before any of the environment facts were gathered, so the machine
     // surface reported none of them (#5214).
-    let detection_started = std::time::Instant::now();
-    let language_detection = detect_languages_with_outcome(&root);
-    let language_detection_elapsed = detection_started.elapsed();
+    let scan = DoctorLanguageScan::new(&root);
     check_doctor_cancelled()?;
-    let detected = &language_detection.languages;
+    let detected = &scan.detection.languages;
     progress.emit(AnalysisProgressStage::Analyzing);
 
     if json_output {
-        let result = doctor_json(
-            &root,
-            profile,
-            &language_detection,
-            run_started,
-            language_detection_elapsed,
-            timings,
-            &mut progress,
-        );
+        let result = doctor_json(&root, profile, &scan, run_started, timings, &mut progress);
         if let Some(sink) = &progress_sink {
             match &result {
                 Ok(()) => sink.commit_success(),
@@ -252,22 +264,21 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     let core_evaluation = output::doctor::evaluate_doctor_core_for_detection(
         &root,
         detected,
-        language_detection.partial,
+        scan.detection.partial,
         profile,
     );
     check_doctor_cancelled()?;
     let mut report = core_evaluation.report;
-    if let Some(advisory) = language_detection_partial_advisory(&language_detection) {
+    if let Some(advisory) = language_detection_partial_advisory(&scan.inventory) {
         report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
     }
     let mut ok = matches!(report.status, output::doctor::DoctorStatus::Pass);
     let enabled_languages = enabled_languages(&core_evaluation.config);
     let environment = DoctorEnvironment::probe(
         &root,
-        detected,
+        &scan,
         &core_evaluation.config,
         core_evaluation.nested_cargo_manifest,
-        language_detection_elapsed,
     );
     check_doctor_cancelled()?;
     for (name, advisory) in bounded_scan_advisories(&environment) {
@@ -290,7 +301,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     {
         report.no_default_base = Some(analysis::no_default_base_step(
             &root,
-            Some(output::doctor::DOCTOR_TOOL_TIMEOUT),
+            crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
         ));
     }
     check_doctor_cancelled()?;
@@ -331,14 +342,10 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     // The shared styling policy (ADR 0029), env-driven on this surface:
     // doctor's status glyphs are ripr-owned line starts.
     let screen = {
-        use std::io::IsTerminal as _;
         let choice = std::env::var("RIPR_COLOR")
             .map(|value| crate::output::style::ColorChoice::parse(&value))
             .unwrap_or_default();
-        let enabled = choice.enabled(
-            std::io::stdout().is_terminal(),
-            std::env::var_os("NO_COLOR").is_some(),
-        );
+        let enabled = choice.enabled_for_stdout();
         crate::output::style::style_human_report(&screen, enabled)
     };
     println!("{screen}");
@@ -372,22 +379,21 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
 fn doctor_json(
     root: &Path,
     profile: output::doctor::DoctorProfile,
-    language_detection: &LanguageDetectionOutcome,
+    scan: &DoctorLanguageScan,
     run_started: std::time::Instant,
-    language_detection_elapsed: std::time::Duration,
     timings: bool,
     progress: &mut ProgressRun<'_>,
 ) -> Result<(), CommandError> {
-    let detected = &language_detection.languages;
+    let detected = &scan.detection.languages;
     let evaluation = output::doctor::evaluate_doctor_core_for_detection(
         root,
         detected,
-        language_detection.partial,
+        scan.detection.partial,
         profile,
     );
     check_doctor_cancelled()?;
     let mut report = evaluation.report;
-    if let Some(advisory) = language_detection_partial_advisory(language_detection) {
+    if let Some(advisory) = language_detection_partial_advisory(&scan.inventory) {
         report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
     }
     let binary = output::doctor_binary::probe_binary_identity(root);
@@ -408,10 +414,9 @@ fn doctor_json(
     }
     let environment = DoctorEnvironment::probe(
         root,
-        detected,
+        scan,
         &evaluation.config,
         evaluation.nested_cargo_manifest,
-        language_detection_elapsed,
     );
     check_doctor_cancelled()?;
     for (name, advisory) in bounded_scan_advisories(&environment) {
@@ -449,10 +454,8 @@ fn doctor_json(
 /// The typed facts live in one owner
 /// ([`output::doctor::DoctorEnvironmentFacts`]) that both surfaces read, so a
 /// fact cannot be printed for a user and missing from the machine document.
-/// Each one reuses a probe the human screen already performs; nothing here adds
-/// a new observation, and none of it can change a check's status or the exit
-/// code. The tip's own inputs stay here because the tip is prose, not an
-/// observation.
+/// Check status and exit code come from the checks themselves. The human tip
+/// uses these environment facts to suggest configuration changes.
 struct DoctorEnvironment {
     facts: output::doctor::DoctorEnvironmentFacts,
     preview_enablement: Option<PreviewEnablement>,
@@ -466,19 +469,19 @@ struct DoctorEnvironment {
 impl DoctorEnvironment {
     fn probe(
         root: &Path,
-        detected: &[LanguageId],
+        scan: &DoctorLanguageScan,
         config: &Result<RiprConfig, String>,
         nested_cargo_manifest: bool,
-        language_detection_elapsed: std::time::Duration,
     ) -> Self {
         let loaded = config.as_ref().ok();
-        let preview_enablement = preview_languages_to_enable(root, detected, config);
+        let listed = &scan.inventory.languages;
+        let preview_enablement = preview_languages_to_enable(root, listed, config);
         // #8540 follow-up: each expensive computation is timed where it runs
         // and named after itself, so the segment list can explain the run
         // total alongside the timed checks and probes.
         let mut segments = vec![output::doctor::DoctorSegmentTiming {
             name: "language_detection".to_string(),
-            elapsed_ms: language_detection_elapsed.as_millis() as u64,
+            elapsed_ms: scan.elapsed.as_millis() as u64,
         }];
         let segment_started = std::time::Instant::now();
         let (unanalyzed_source_languages, unanalyzed_partial) = unanalyzed_language_entries(root);
@@ -494,7 +497,7 @@ impl DoctorEnvironment {
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
         });
         let segment_started = std::time::Instant::now();
-        let (test_surfaces, perl_counts) = detect_test_surfaces(root, detected);
+        let (test_surfaces, perl_counts) = detect_test_surfaces(root, &scan.detection.languages);
         segments.push(output::doctor::DoctorSegmentTiming {
             name: "test_surfaces".to_string(),
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
@@ -509,7 +512,11 @@ impl DoctorEnvironment {
         Self {
             facts: output::doctor::DoctorEnvironmentFacts {
                 detected_languages: detected_language_entries(
-                    &listed_languages(detected, nested_cargo_manifest),
+                    &listed_languages(
+                        listed,
+                        nested_cargo_manifest,
+                        loaded.is_some_and(|config| config.source_text().is_none()),
+                    ),
                     loaded.map(|config| config.languages().enabled()),
                     loaded.is_some_and(|config| config.source_text().is_none()),
                 ),
@@ -529,16 +536,24 @@ impl DoctorEnvironment {
 }
 
 /// The languages the detected-languages line and JSON list: the shallow
-/// marker scan, plus Rust when the `cargo_toml` check credited a crate below
+/// package inventory, plus Rust when the `cargo_toml` check credited a crate below
 /// the root and the scan named another language (#17341). `ripr check`
 /// analyzes that nested Rust under the default enablement, so a line naming
 /// only Python beside a passing `Cargo.toml found at safetensors/Cargo.toml`
-/// contradicts itself. An empty scan keeps its own line (#15195), which names
-/// the configured languages instead. Only the listing changes: scope, probes
-/// and tips keep reading the shallow scan.
-fn listed_languages(detected: &[LanguageId], nested_cargo_manifest: bool) -> Vec<LanguageId> {
+/// contradicts itself. The same holds for an empty scan without a `ripr.toml`
+/// (#21034); with one, the line names the configured languages instead (#15195).
+/// Only the listing changes: scope, probes
+/// and tips keep their separate inputs.
+fn listed_languages(
+    detected: &[LanguageId],
+    nested_cargo_manifest: bool,
+    built_in_config: bool,
+) -> Vec<LanguageId> {
     let mut listed = detected.to_vec();
-    if nested_cargo_manifest && !listed.is_empty() && !listed.contains(&LanguageId::Rust) {
+    if nested_cargo_manifest
+        && (built_in_config || !listed.is_empty())
+        && !listed.contains(&LanguageId::Rust)
+    {
         // Rust first, matching `detect_languages` order.
         listed.insert(0, LanguageId::Rust);
     }
@@ -711,6 +726,17 @@ fn ignored_config_source(root: &Path) -> Option<&'static str> {
         .ok()
         .is_some_and(|value| value.get("ripr").is_some_and(|ripr| !ripr.is_null()));
     has_key.then_some("package.json \"ripr\" key")
+}
+
+fn push_ignored_config_hint(lines: &mut Vec<String>, root: &Path) {
+    if let Some(source) = ignored_config_source(root) {
+        lines.push(format!(
+            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
+        ));
+        lines.push(format!(
+            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
+        ));
+    }
 }
 
 fn check_named<'a>(
@@ -924,7 +950,26 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         }
         _ => false,
     };
-    if let Err(err) = config {
+    if let Some(language) = report.uncompiled_detected_language
+        && let Err(err) = config
+    {
+        // #20845: no `ripr.toml` exists, so no file is named as invalid.
+        let feature = language.required_feature();
+        lines.push(format!(
+            "! Config: this ripr binary was built without Cargo feature `{feature}`"
+        ));
+        lines.push(format!(
+            "  Fix: {}, then rerun `ripr doctor`",
+            language.unavailable_adapter_recovery()
+        ));
+        lines.push(format!(
+            "- No {CONFIG_FILE_NAME} was found; this is not an error in a config file."
+        ));
+        for error in crate::config::config_error_display_lines(err, verbose) {
+            lines.push(format!("  error: {}", display_text(&error)));
+        }
+        push_ignored_config_hint(&mut lines, root);
+    } else if let Err(err) = config {
         let path = display_path(&root.join(CONFIG_FILE_NAME));
         lines.push(format!("! Config: invalid {CONFIG_FILE_NAME}"));
         lines.push(format!(
@@ -1060,14 +1105,7 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
                 }
                 None => {
                     workspace.push("Config: not found; using built-in defaults".to_string());
-                    if let Some(source) = ignored_config_source(root) {
-                        lines.push(format!(
-                            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
-                        ));
-                        lines.push(format!(
-                            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
-                        ));
-                    }
+                    push_ignored_config_hint(&mut lines, root);
                 }
             }
         } else {
@@ -1257,15 +1295,25 @@ Point RIPR_CACHE_DIR at a writable directory.",
 
     if profile == output::doctor::DoctorProfile::Analysis {
         let packet = root.join("target/ripr/reports/start-here.md");
+        // It replaces the preview-language "Before that" line, which names
+        // only part of what is off.
+        let empty_languages = empty_enabled_languages_line(root, config);
         if verbose {
             lines.extend(doctor_start_here_lines(
                 root,
                 report,
-                environment.preview_enablement.as_ref(),
+                environment
+                    .preview_enablement
+                    .as_ref()
+                    .filter(|_| empty_languages.is_none()),
             ));
+            lines.extend(empty_languages);
         } else {
             let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
-                analysis::working_tree_has_tracked_changes(root)
+                analysis::working_tree_has_tracked_changes(
+                    root,
+                    crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+                )
             });
             // A present packet is the user's next artifact, but Recovery /
             // Proof / Refresh-scope stay behind `-v` so the default screen
@@ -1289,9 +1337,9 @@ Point RIPR_CACHE_DIR at a writable directory.",
                         .to_string(),
                 );
             }
-            if let Some(line) =
+            if let Some(line) = empty_languages.or_else(|| {
                 enable_before_first_command_line(environment.preview_enablement.as_ref(), first)
-            {
+            }) {
                 lines.push(line);
             }
         }
@@ -1493,7 +1541,10 @@ fn doctor_start_here_lines(
     // changes, and a git binary that cannot run still wins over the
     // repository state (#4735).
     let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
-        analysis::working_tree_has_tracked_changes(root)
+        analysis::working_tree_has_tracked_changes(
+            root,
+            crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+        )
     });
     let recommendation = first.command_line_for_report(report, root);
     // The safe next action follows the packet's freshness, because `first-pr`
@@ -1601,6 +1652,7 @@ fn doctor_start_here_lines(
         | output::doctor::DoctorFirstCommand::OutsideGit
         | output::doctor::DoctorFirstCommand::BareRepository
         | output::doctor::DoctorFirstCommand::InvalidConfig
+        | output::doctor::DoctorFirstCommand::LanguageNotInBuild(_)
         | output::doctor::DoctorFirstCommand::DamagedRefs
         | output::doctor::DoctorFirstCommand::FailedPrerequisites
         | output::doctor::DoctorFirstCommand::NoAnalyzableSource => {}
@@ -1617,6 +1669,20 @@ fn doctor_start_here_lines(
         lines.push(line);
     }
     lines
+}
+
+/// An empty `[languages] enabled` list turns the recommended command into a
+/// no-op, so say so next to it (#17363). A root that is not a directory has
+/// its own failure to repair first.
+fn empty_enabled_languages_line(
+    root: &Path,
+    config: &Result<RiprConfig, String>,
+) -> Option<String> {
+    if !root.is_dir() {
+        return None;
+    }
+    crate::config::empty_enabled_languages_advisory(config.as_ref().ok()?, root)
+        .map(|advisory| format!("- Before that: {advisory}"))
 }
 
 fn enable_before_first_command_line(
@@ -3148,6 +3214,7 @@ fn run_exporter_probe(
     timeout: std::time::Duration,
 ) -> Option<std::process::Output> {
     let mut command = std::process::Command::new(candidate);
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     command.args(args);
     crate::git::collect_output_with_deadline_and_limit(
         command,
@@ -4285,6 +4352,7 @@ const CARGO_CONFIG_MAX_BYTES: u64 = 1024 * 1024;
 struct LinkerTempRedirect {
     vars: Vec<&'static str>,
     dirs: Vec<String>,
+    tmp_dir: Option<String>,
     all_forced: bool,
 }
 
@@ -4314,18 +4382,59 @@ fn is_workspace_relative_value(dir: &str) -> bool {
 /// are not reported — an over-broad match would warn on workspaces the
 /// failure cannot hit, and a missing directory is only a defect while it is
 /// the linker's temp directory.
+/// Whether an inherited temp path names the configured workspace directory.
+///
+/// This preflight describes the local workspace compiler, which Cargo runs
+/// at the workspace root wherever doctor itself was invoked, so a relative
+/// inherited path resolves from `root`; an absolute one keeps its own base.
+/// The configured directory is usually absent when this matters, so the
+/// comparison resolves each containing directory on disk and compares the
+/// final names. That follows `child/../target` and a link into the
+/// workspace. A spelling whose containing directory cannot be resolved
+/// selects nothing here.
+fn selects_workspace_directory(root: &Path, inherited: &Path, dir: &str) -> bool {
+    fn located(path: &Path) -> Option<PathBuf> {
+        if let Ok(resolved) = std::fs::canonicalize(path) {
+            return Some(resolved);
+        }
+        let name = path.file_name()?;
+        Some(std::fs::canonicalize(path.parent()?).ok()?.join(name))
+    }
+    if inherited.as_os_str().is_empty() {
+        return false;
+    }
+    match (located(&root.join(inherited)), located(&root.join(dir))) {
+        (Some(selected), Some(configured)) => selected == configured,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
 fn linker_temp_redirect(config_text: &str) -> Option<LinkerTempRedirect> {
+    linker_temp_redirect_with_env(config_text, Path::new("."), |_| None)
+}
+
+fn linker_temp_redirect_with_env(
+    config_text: &str,
+    root: &Path,
+    environment_value: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<LinkerTempRedirect> {
     let config = toml::from_str::<toml::Value>(config_text).ok()?;
     let env = config.get("env")?.as_table()?;
     let mut redirect = LinkerTempRedirect {
         vars: Vec::new(),
         dirs: Vec::new(),
+        tmp_dir: None,
         all_forced: true,
     };
     for var in LINKER_TEMP_VARS {
         let Some(entry) = env.get(var) else {
             continue;
         };
+        let forced = entry
+            .get("force")
+            .and_then(|force| force.as_bool())
+            .unwrap_or(false);
         if !entry
             .get("relative")
             .and_then(|relative| relative.as_bool())
@@ -4339,17 +4448,26 @@ fn linker_temp_redirect(config_text: &str) -> Option<LinkerTempRedirect> {
         if !is_workspace_relative_value(dir) {
             continue;
         }
+        // A caller-supplied value may select this same missing path (including
+        // a fallback populated by a parent Cargo process). Only a different
+        // path makes the workspace-relative default irrelevant. An empty
+        // supplied value is invalid, but does not select this fallback.
+        if !forced
+            && environment_value(var)
+                .is_some_and(|path| !selects_workspace_directory(root, &path, dir))
+        {
+            continue;
+        }
         if !redirect.vars.contains(&var) {
             redirect.vars.push(var);
         }
         if !redirect.dirs.iter().any(|known| known == dir) {
             redirect.dirs.push(dir.to_string());
         }
-        if !entry
-            .get("force")
-            .and_then(|force| force.as_bool())
-            .unwrap_or(false)
-        {
+        if var == "TMP" {
+            redirect.tmp_dir = Some(dir.to_string());
+        }
+        if !forced {
             redirect.all_forced = false;
         }
     }
@@ -4377,20 +4495,22 @@ fn read_workspace_cargo_config(root: &Path) -> Option<(&'static str, String)> {
 
 /// Preflight for the workspace-relative linker-temp redirect (#5280).
 ///
-/// ripr's own `.cargo/config.toml` force-sets `TEMP`/`TMP`/`TMPDIR` to
-/// workspace-relative `target/` so MSVC `link.exe` never writes its temp
-/// files to a full system temp drive (PR #397). The redirect is deliberate
-/// and stays; the cost is that a checkout where the workspace-local
-/// directory does not exist — a fresh `git worktree add` building with an
-/// isolated `CARGO_TARGET_DIR` — fails linking with an opaque
-/// `LNK1104 ... <workspace>\target\lnk{GUID}.tmp` even though objects and
-/// `/OUT` land in the isolated target. This surfaces the constraint and the
-/// one-line repair before the build hits it. Advisory only: a normal
-/// workspace build creates `target/` itself, and a present directory means
-/// the failure cannot occur.
+/// A workspace can redirect `TEMP`/`TMP`/`TMPDIR` to a local directory even
+/// while Cargo outputs go to an external target. When that effective temp
+/// directory is absent, MSVC can fail with LNK1104. A caller's different temp
+/// path overrides non-forced defaults; forced entries still select the default.
+/// This only diagnoses the selected workspace-relative path, not the health
+/// of an external temp directory or the build volume's available capacity.
 fn linker_temp_redirect_advisory(root: &Path) -> Option<String> {
+    linker_temp_redirect_advisory_with_env(root, |name| std::env::var_os(name).map(PathBuf::from))
+}
+
+fn linker_temp_redirect_advisory_with_env(
+    root: &Path,
+    environment_value: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<String> {
     let (relative_path, config_text) = read_workspace_cargo_config(root)?;
-    let redirect = linker_temp_redirect(&config_text)?;
+    let redirect = linker_temp_redirect_with_env(&config_text, root, environment_value)?;
     let absent: Vec<&str> = redirect
         .dirs
         .iter()
@@ -4433,24 +4553,35 @@ fn linker_temp_redirect_advisory(root: &Path) -> Option<String> {
             format!("Create each before building from source (for example `mkdir {repair_paths}`)"),
         )
     };
+    let variables = redirect.vars.join("/");
     let override_note = if redirect.all_forced {
-        "exported TEMP/TMP cannot override it (force = true)"
+        format!("exported {variables} cannot override these entries (force = true)")
     } else {
-        "an exported TEMP/TMP overrides entries without force = true"
+        format!("exported {variables} values override entries without force = true")
     };
+    let linker_note = redirect
+        .tmp_dir
+        .as_deref()
+        .filter(|dir| absent.contains(dir))
+        .map(|dir| {
+            format!(
+                " MSVC linking can fail with LNK1104 naming {}/lnk*.tmp when TMP selects this missing directory.",
+                output::path::human_path(&root.join(dir))
+            )
+        })
+        .unwrap_or_default();
     Some(format!(
         "{relative_path} redirects linker temp variables ({}) into workspace-relative \
-         {dirs_phrase}, which {existence}; building with an isolated CARGO_TARGET_DIR fails \
-         MSVC linking (LNK1104 naming {}/lnk*.tmp) until {persistence}. {repair}; \
+         {dirs_phrase}, which {existence}; processes using these temp paths can fail \
+         until {persistence}, even with an isolated CARGO_TARGET_DIR.{linker_note} {repair}; \
          {override_note}",
         redirect.vars.join(", "),
-        output::path::human_path(&root.join(absent[0])),
     ))
 }
 
 /// Recursively sum file sizes under `dir`. Returns 0 when the directory
 /// does not exist or cannot be read — cache absence is not a problem.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn dir_size_bytes(dir: &Path) -> u64 {
     dir_size_bytes_bounded(dir, usize::MAX).0
 }

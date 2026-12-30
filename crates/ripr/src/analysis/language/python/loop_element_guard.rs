@@ -17,7 +17,7 @@
 
 use super::arm_activation::builtin_names_intact;
 use super::boundary::{Binding, CallRow};
-use super::guard_atoms::{guard_condition_holds, unchanged_literal_elements};
+use super::guard_atoms::{RowSubject, guard_condition_holds, row_subject};
 use super::module_constants::{PythonModuleConstant, mentions_identifier};
 use super::{PythonOwner, PythonParameter};
 use std::collections::BTreeMap;
@@ -57,14 +57,17 @@ pub(super) fn element_condition_holds(
     if !mentions_identifier(condition, &element_loop.element) {
         return None;
     }
-    let elements = unchanged_literal_elements(
+    let RowSubject::Sequence(elements) = row_subject(
         owner,
+        &element_loop.parameter,
         element_loop.header,
         row,
         constants,
         owner_source,
-        &element_loop.parameter,
-    )?;
+    )?
+    else {
+        return None;
+    };
     let builtins: Vec<&str> = READ_BUILTINS
         .into_iter()
         .filter(|name| mentions_identifier(condition, name))

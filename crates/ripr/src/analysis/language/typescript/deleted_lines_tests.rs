@@ -48,7 +48,7 @@ fn diff_and_source(lines: &[&str]) -> Result<(String, String), String> {
 
 /// Runs the adapter over the diff in a mocha package and returns every
 /// finding.
-fn analyze(label: &str, lines: &[&str]) -> Result<Vec<Finding>, String> {
+pub(super) fn analyze(label: &str, lines: &[&str]) -> Result<Vec<Finding>, String> {
     let (diff, source) = diff_and_source(lines)?;
     let root = super::tests::ts_unique_tempdir(label)?;
     let write =
@@ -1778,4 +1778,42 @@ fn changed_division_continuation_row_is_a_candidate() -> Result<(), String> {
         "{removed:?}"
     );
     Ok(())
+}
+
+/// `comment_open` on `old_source` is indexed by old-side line numbers.
+#[test]
+fn removed_lines_without_code_keys_the_old_side_line() {
+    use crate::analysis::diff::{ChangedFile, ChangedLine};
+    let old_source = "export function area() {\n/**\n * @throws {RangeError}\n */\n  throw new RangeError(\"bad\");\n}\n";
+    let changed = ChangedFile {
+        path: "src/area.ts".into(),
+        removed_lines: vec![ChangedLine {
+            line: 3,
+            new_side_line: 99,
+            text: " * @throws {RangeError}".to_string(),
+        }],
+        ..ChangedFile::default()
+    };
+    let without_code = deleted_lines::removed_lines_without_code(&changed, Some(old_source));
+    assert!(
+        without_code.contains(&3),
+        "JSDoc body line is old-side line 3, not new_side_line: {without_code:?}"
+    );
+    assert!(!without_code.contains(&99));
+
+    let arithmetic_old = "export function area() {\n  return width\n    * height;\n}\n";
+    let changed = ChangedFile {
+        path: "src/area.ts".into(),
+        removed_lines: vec![ChangedLine {
+            line: 3,
+            new_side_line: 99,
+            text: "    * height;".to_string(),
+        }],
+        ..ChangedFile::default()
+    };
+    let without_code = deleted_lines::removed_lines_without_code(&changed, Some(arithmetic_old));
+    assert!(
+        !without_code.contains(&3),
+        "a multiplication continuation is executable: {without_code:?}"
+    );
 }

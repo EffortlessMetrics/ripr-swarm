@@ -260,7 +260,7 @@ pub(in crate::analysis) fn fallible_check_receipt(
     let root = owner_path
         .parent()?
         .ancestors()
-        .find(|p| p.join("Cargo.toml").is_file())?;
+        .find(|p| crate::analysis::committed_source::is_file_at(&p.join("Cargo.toml")))?;
     // The initial cache/dependency scope is one standalone owning package.
     if analysis_root != root.canonicalize().ok()?
         || !test_path
@@ -324,7 +324,7 @@ mod tests;
 /// change read `weakly_exposed` on CRLF and `exposed` on LF (#14230). A file
 /// that is not UTF-8 was indexed from a lossy decode and never matches.
 fn reads_as_indexed(path: &Path, indexed: &str) -> bool {
-    std::fs::read(path).is_ok_and(|bytes| {
+    crate::analysis::committed_source::read_bytes_at(path).is_ok_and(|bytes| {
         let read = crate::analysis::facts::rust_source_text(&bytes);
         !read.not_utf8 && read.text == indexed
     })
