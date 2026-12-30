@@ -154,18 +154,22 @@ impl Product {
             | Self::EmbedFileScan
             | Self::StrippedFileImports
             | Self::ItemSyntax
+            | Self::TypeNameBindings
             | Self::FnCfgGates
             | Self::LocalMacroCalls
             | Self::CfgGatesOfFn
             | Self::OwnerFoldPlan
             | Self::OwnerBranchIndex
+            | Self::LocalAssertionPins
             | Self::ModuleDeclarationGate
             | Self::OwnerMatchArms
             | Self::ClosedOwnerRead
             | Self::ExitRecordTypes
             | Self::ScalarReturnExits
             | Self::ReturnsLeaveTheFunction
-            | Self::ModuleStaticsByFn => true,
+            | Self::ModuleStaticsByFn
+            | Self::LibraryModulePaths
+            | Self::SourceMaySpliceItems => true,
         }
     }
 }
