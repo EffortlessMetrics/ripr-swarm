@@ -176,6 +176,7 @@ pub(super) fn simple_literal_parametrize_cases(
             .map(|row| row.iter().cloned().collect())
             .collect(),
         dropped_expected_failures: decorator.expected_failures > 0,
+        inline_only: false,
         may_have_more: false,
     })
 }
