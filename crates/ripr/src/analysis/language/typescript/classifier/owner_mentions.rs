@@ -16,6 +16,7 @@ use super::{
 };
 
 mod callers;
+mod printed;
 pub(in super::super) use callers::CallerText;
 
 /// Calls that take the owner as a title and run nothing with it.
@@ -149,8 +150,8 @@ fn without_skipped_tests(source: &str) -> Cow<'_, str> {
 
 /// `true` when `source` names the owner in code that may be a check ripr does
 /// not judge. Not such a check: an import, a mention inside one of `reads`,
-/// and a value the test holds (`const r = f(1)`, `const run = () => f(1)`)
-/// when every use of the name that holds it is inside one of `reads`.
+/// a call that only prints (`console.log(r)`), and a value the test holds
+/// (`const r = f(1)`, `const run = () => f(1)`) when every use of the name that holds it is inside one of `reads`.
 pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read<'_>]) -> bool {
     let source = &*without_skipped_tests(source);
     let code = code_with_ascii_spaces(source);
@@ -158,7 +159,8 @@ pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read
         return true;
     }
     let imports = import_spans(&code);
-    let read = read_spans(source, reads);
+    let mut read = read_spans(source, reads);
+    read.extend(printed::printing_calls(&code));
     let initializers: Vec<Range<usize>> = reads
         .iter()
         .filter(|read| read.held)
