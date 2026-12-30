@@ -347,8 +347,15 @@ pub(crate) fn build_gate_decision_report_for(
             // ledger, and the warning keeps the result off `pass`.
             let from_guidance = guidance_candidates_outside_ledger(&pr_guidance, &candidates);
             warnings.extend(unrecorded_guidance_warning(&from_guidance));
-            judged_beside_ledger =
-                !(from_guidance.unrecorded.is_empty() && from_guidance.declined.is_empty());
+            // A review rendered from a ledger leaves out ledger records only,
+            // and the ledger supplies those itself (#21622). It is the ledger
+            // of this run as long as no finding is missing from it.
+            let rendered_from_ledger = pr_guidance
+                .pointer("/analysis_scope/scope")
+                .and_then(Value::as_str)
+                == Some("gap_ledger_artifact");
+            judged_beside_ledger = !from_guidance.unrecorded.is_empty()
+                || !(from_guidance.declined.is_empty() || rendered_from_ledger);
             // The declined records would be second, `not_applicable` decisions
             // for the findings the guidance candidates now decide.
             let mut index = 0;

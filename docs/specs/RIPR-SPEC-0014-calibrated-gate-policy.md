@@ -255,7 +255,10 @@ A policy-eligible candidate must satisfy all of these conditions:
    `static_limited_omitted_seams` and `budget_stopped_seams`) are carried into
    the gate's `analysis_scope`, with the warnings and the `calibrated-gate`
    block they cause without a ledger (#21681). When the ledger decides every
-   finding, they are not.
+   finding, they are not. Nor are they when the guidance was rendered from a
+   ledger (`scope: gap_ledger_artifact`) and every finding has a record in the
+   ledger given to the gate, because that ledger holds what the rendering left
+   out (#21622).
    Two seams of one function can share a canonical gap. A record with another
    seam id does not name a finding when the ledger also has a record for the
    finding's own seam, or when that other seam is a finding of the same
