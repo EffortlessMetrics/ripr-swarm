@@ -288,6 +288,8 @@ fn standalone_error_variant_construction_reads_ok_or_arguments() {
         standalone_error_variant_construction("ParseError::Syntax(i) + 1"),
         None
     );
+    assert_eq!(standalone_error_variant_construction("Level::Debug"), None);
+    assert_eq!(changed_error_variant("Level::Debug"), None);
 }
 
 /// #21893 / #7063: wildcard payload patterns do not observe payload changes.

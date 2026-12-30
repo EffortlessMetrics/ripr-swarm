@@ -79,10 +79,12 @@ pub(in crate::analysis) fn changed_error_variant(text: &str) -> Option<String> {
     }
 }
 
-/// A changed fragment that is only a qualified enum variant with a payload,
-/// as written inside `.ok_or(Type::Variant(..))?` (`ParseError::Syntax(i)`).
-/// Diff probes often carry just that argument, not the enclosing `ok_or`
-/// call (#21893, #7063).
+/// A changed fragment that is only a qualified enum variant with a tuple or
+/// struct payload, as written inside `.ok_or(Type::Variant(..))?`
+/// (`ParseError::Syntax(i)`). Diff probes often carry just that argument,
+/// not the enclosing `ok_or` call (#21893, #7063). Unit variants (`Level::Debug`)
+/// are out of scope: they are not error-payload owners and must not inherit the
+/// error-variant identity reader (RIPR-SPEC-0197 / #22519).
 pub(in crate::analysis) fn standalone_error_variant_construction(text: &str) -> Option<String> {
     let text = text.trim().trim_end_matches(';').trim_end_matches(',');
     if text.is_empty() || text.contains(".ok_or") || spells_result_err(text) {
@@ -96,7 +98,10 @@ pub(in crate::analysis) fn standalone_error_variant_construction(text: &str) -> 
         return None;
     }
     let payload = text[head.len()..].trim();
-    if !balanced_variant_payload_spans_remainder(payload) {
+    if payload.is_empty()
+        || !(payload.starts_with('(') || payload.starts_with('{'))
+        || !balanced_variant_payload_spans_remainder(payload)
+    {
         return None;
     }
     let values = enum_variant_values(&head);
