@@ -2,6 +2,7 @@ use super::super::rust_index::{FunctionSummary, TestSummary};
 use super::boundary_pairing::SAME_TEST_PAIRING_MISSING;
 use super::mask_pin::MASK_BITS_UNEXERCISED;
 use super::operand_pin::FIELD_PINNED_EQUAL_TO_OPERAND;
+use super::panic_text_change::PANIC_TEXT_UNREAD;
 use super::reveal::wrapper_error_seam_expression;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
@@ -174,6 +175,7 @@ pub(in crate::analysis) fn missing_evidence(
         } else if discriminate.summary.contains(SAME_TEST_PAIRING_MISSING)
             || discriminate.summary.contains(FIELD_PINNED_EQUAL_TO_OPERAND)
             || discriminate.summary.contains(MASK_BITS_UNEXERCISED)
+            || discriminate.summary.contains(PANIC_TEXT_UNREAD)
         {
             missing.push(discriminate.summary.clone());
         } else {
@@ -439,7 +441,7 @@ fn contains_macro_invocation(expression: &str) -> bool {
 /// #3700: the typed next step for a wrapper error seam. It names what static
 /// analysis cannot establish instead of prescribing an assertion the suite may
 /// already contain.
-pub(in crate::analysis) const WRAPPER_ERROR_BINDING_NEXT_STEP: &str = "Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish that this boxed wrapper conversion carries the callee's error variant, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling.";
+pub(in crate::analysis) const WRAPPER_ERROR_BINDING_NEXT_STEP: &str = "Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish which error variant this error conversion carries, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling.";
 
 pub(in crate::analysis) fn recommended_next_step(
     probe: &Probe,

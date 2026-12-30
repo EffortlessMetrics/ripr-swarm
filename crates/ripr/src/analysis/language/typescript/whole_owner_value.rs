@@ -65,6 +65,29 @@ pub(super) fn observed_without_comments(observed: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// `await f()` can read a thenable's settled value. A wrapper also needs
+/// its binding checked, even under `await` (#22431).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CallResult {
+    Direct,
+    Awaited,
+    Wrapped(&'static str),
+    AwaitedWrapper(&'static str),
+}
+
+impl CallResult {
+    pub(super) fn unwrapped(awaited: bool) -> Self {
+        if awaited { Self::Awaited } else { Self::Direct }
+    }
+}
+
+/// The whole call and any promise wrapper around it.
+#[derive(Clone, Copy)]
+pub(super) struct WholeCall<'a> {
+    pub(super) text: &'a str,
+    pub(super) result: CallResult,
+}
+
 /// The one whole owner call the asserted value is, for any of
 /// `call_spellings` (a name and the receivers it may be called through),
 /// once value-preserving forms are unwrapped:
@@ -85,7 +108,7 @@ pub(super) fn whole_owner_call<'a>(
     observed: &'a str,
     call_spellings: &[(&str, &[String])],
     identity_helpers: &[&str],
-) -> Option<&'a str> {
+) -> Option<WholeCall<'a>> {
     // Brackets and operators are read on the shared literal mask, so a `(` or
     // a `>` inside a string or a regex argument (`/\(/`) is not code. When the
     // mask does not map the text byte for byte, the text is read as written.
@@ -96,6 +119,10 @@ pub(super) fn whole_owner_call<'a>(
         observed
     };
     let mut value = scan.trim();
+    // The outermost promise operation decides: `await Promise.resolve(f())`
+    // yields a plain result, whereas `Promise.resolve(await f())` wraps it.
+    let mut awaited = false;
+    let mut wrapper = None;
     // Each step strips at least one byte, so the loop ends.
     loop {
         if call_spellings
@@ -103,9 +130,30 @@ pub(super) fn whole_owner_call<'a>(
             .any(|(name, receivers)| observed_is_one_owner_call_spelling(value, name, receivers))
         {
             let start = value.as_ptr() as usize - scan.as_ptr() as usize;
-            return observed.get(start..start + value.len());
+            return Some(WholeCall {
+                text: observed.get(start..start + value.len())?,
+                result: wrapper.unwrap_or_else(|| CallResult::unwrapped(awaited)),
+            });
         }
-        value = unwrap_value_preserving(value, identity_helpers)?.trim();
+        if let Some(rest) = value.strip_prefix("await")
+            && rest.starts_with(|c: char| c.is_whitespace() || c == '(')
+        {
+            awaited = true;
+            value = rest.trim();
+        } else if let Some(call) = value.strip_prefix("Promise.")
+            && let Some((method, inner)) = ["resolve", "reject"]
+                .into_iter()
+                .find_map(|name| single_argument_of(call, name).map(|inner| (name, inner)))
+        {
+            wrapper.get_or_insert(if awaited {
+                CallResult::AwaitedWrapper(method)
+            } else {
+                CallResult::Wrapped(method)
+            });
+            value = inner.trim();
+        } else {
+            value = unwrap_value_preserving(value, identity_helpers)?.trim();
+        }
     }
 }
 
@@ -115,22 +163,11 @@ fn unwrap_value_preserving<'a>(value: &'a str, identity_helpers: &[&str]) -> Opt
     if let Some(inner) = whole_parenthesized(value) {
         return Some(inner);
     }
-    if let Some(rest) = value.strip_prefix("await")
-        && rest.starts_with(|c: char| c.is_whitespace() || c == '(')
-    {
-        return Some(rest);
-    }
     if let Some(body) = thunk_body(value) {
         return Some(body);
     }
     if let Some(inner) = type_only_suffix_removed(value) {
         return Some(inner);
-    }
-    let promise = ["Promise.resolve", "Promise.reject"]
-        .into_iter()
-        .find_map(|wrapper| single_argument_of(value, wrapper));
-    if promise.is_some() {
-        return promise;
     }
     identity_helpers
         .iter()

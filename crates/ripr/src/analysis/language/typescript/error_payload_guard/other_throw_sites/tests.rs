@@ -183,12 +183,27 @@ fn a_reject_call_is_a_site() {
 }
 
 #[test]
+fn a_call_argument_before_a_block_on_the_next_line_stays_a_site() {
+    // `g(reject)` hands the reference on; the `{` that opens a block
+    // statement on the next line does not make `(reject)` a parameter list.
+    let owner = "function f (v) {\n  return new Promise((resolve, reject) => {\n    const g = (h: any) => h(new Error(\"one\")); g(reject)\n    { resolve(v); }\n  })\n}";
+    let sites = other_throw_sites(owner, &[], "nothing").unwrap_or_default();
+    assert_eq!(sites, vec!["reject".to_string()]);
+    assert!(sites.iter().all(|site| site_may_carry(site, "one")));
+}
+
+#[test]
 fn an_executor_parameter_named_reject_is_not_a_site() {
     // #19416: the parameter rejects nothing; only the call below does.
     for head in [
         "new Promise((resolve, reject) => {",
         "new Promise(function (resolve, reject) {",
         "new Promise((resolve: Done, reject: Fail) => {",
+        // #22004: the brace can stand on the next line, or behind a type.
+        "new Promise(function (resolve, reject)\n  {",
+        "new Promise(function run(resolve, reject)\n  {",
+        "new Promise(function (resolve, reject): void {",
+        "new Promise(function run<T extends () => void>(resolve, reject)\n  {",
     ] {
         let owner = format!(
             "function f (a) {{\n  return {head}\n    if (a) reject(new Error('x'))\n    resolve(a)\n  }})\n}}"
@@ -209,6 +224,8 @@ fn a_reject_reference_handed_on_stays_a_site_that_may_carry_any_message() {
         "run().then(resolve).catch(reject)",
         "run().then(resolve, reject)",
         "stream.on('error', reject)",
+        "o. function(reject)",
+        "run<T>(reject)",
         "listen((ok, fail = reject) => fail(ok))",
     ] {
         let owner = format!(

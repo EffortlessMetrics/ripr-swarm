@@ -1189,18 +1189,55 @@ pub(crate) fn repair_start_configured_off(
     })
 }
 
+/// What a producer knows, beyond the seam itself, that keeps a repair start
+/// from working. Built once per run, so every surface that run writes gives the
+/// same answer.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RepairStartVeto<'a> {
+    pub(crate) config: Option<&'a crate::config::RiprConfig>,
+    /// Ids of the seams `ripr agent repair` refuses because `ripr check` finds
+    /// no test path to them and other code calls the function (#22136).
+    refused: Option<&'a std::collections::BTreeSet<String>>,
+}
+
+impl<'a> From<Option<&'a crate::config::RiprConfig>> for RepairStartVeto<'a> {
+    fn from(config: Option<&'a crate::config::RiprConfig>) -> Self {
+        Self {
+            config,
+            refused: None,
+        }
+    }
+}
+
+impl<'a> RepairStartVeto<'a> {
+    pub(crate) fn new(
+        config: Option<&'a crate::config::RiprConfig>,
+        refused: Option<&'a std::collections::BTreeSet<String>>,
+    ) -> Self {
+        Self { config, refused }
+    }
+
+    /// Whether check's no-test-path reading refuses the start for this seam.
+    pub(crate) fn check_refuses(&self, entry: &ClassifiedSeam) -> bool {
+        self.refused
+            .is_some_and(|ids| ids.contains(entry.seam.id().as_str()))
+    }
+}
+
 impl EvidenceRecord {
     /// The record with `canonical_item.repair_command` withheld when
     /// configuration keeps the gap out of agent results
-    /// ([`repair_start_configured_off`]). A producer that holds the run's
+    /// ([`repair_start_configured_off`]) or check's no-test-path reading
+    /// refuses the start (#22136). A producer that holds the run's
     /// configuration applies it to every record it writes, so the record never
     /// offers a start the gate refuses (#19062).
-    pub(crate) fn with_repair_start_config(
+    pub(crate) fn with_repair_start_gate<'a>(
         mut self,
         entry: &ClassifiedSeam,
-        config: Option<&crate::config::RiprConfig>,
+        gate: impl Into<RepairStartVeto<'a>>,
     ) -> Self {
-        if repair_start_configured_off(entry, config) {
+        let gate = gate.into();
+        if gate.check_refuses(entry) || repair_start_configured_off(entry, gate.config) {
             self.canonical_item.repair_command = None;
         }
         self

@@ -1,12 +1,17 @@
 //! The bounded, display-only reading of a preview finding carried on its gap
 //! record (#20331).
-use super::{first_missing_discriminator_value, string_at};
+use super::{first_missing_discriminator_value, non_empty, string_at};
+use crate::domain::{NO_PYTHON_TESTS, NO_TYPESCRIPT_TESTS, STRONG_CHECK_UNTIED_NEXT_STEP};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const MAX_OWNER_CHARS: usize = 60;
 const MAX_CHANGED_CHARS: usize = 80;
 const MAX_MAY_MISS_CHARS: usize = 360;
+// Summary and comment labels are capped at 600 characters. Leave space
+// for the owner, expression and punctuation even at their maximum lengths.
+const MAX_UNTIED_CHARS: usize =
+    600 - MAX_OWNER_CHARS - MAX_CHANGED_CHARS - "weakly_exposed in : `` - ".len();
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct GapFindingSummary {
@@ -52,7 +57,7 @@ pub(super) fn from_preview_finding(finding: &Value) -> Option<GapFindingSummary>
 }
 
 /// The missing check when the producer has one, otherwise the first sentence
-/// of the reason `check` reports.
+/// of the reason `check` reports and its applicable next step.
 fn may_miss(finding: &Value) -> Option<String> {
     let evidence: Vec<String> = finding["evidence"]
         .as_array()
@@ -76,8 +81,82 @@ fn may_miss(finding: &Value) -> Option<String> {
     if let Some(value) = discriminator {
         return bounded(&format!("missing check: {value}"), MAX_MAY_MISS_CHARS);
     }
-    let reason = finding["missing"].as_array()?.first()?.as_str()?;
-    bounded(first_sentence(reason), MAX_MAY_MISS_CHARS)
+    let reason = non_empty(finding["missing"].as_array()?.first()?.as_str()?)?;
+    reason_with_step(finding, reason)
+}
+
+/// Keep the producer's instruction when it clarifies whether to inspect
+/// an existing test or write the first one. Do not infer a repair.
+fn reason_with_step(finding: &Value, reason: &str) -> Option<String> {
+    let step = string_at(finding, &["recommended_next_step"]);
+    let first = first_sentence(reason);
+    let language = string_at(finding, &["language"])?;
+    if finding["classification"] == "no_static_path" {
+        // With no tests, check's first recommendation states both the reason
+        // and the first test to write. A merely unlinked test is different.
+        let no_tests = reason.trim_end_matches('.');
+        if matches!(no_tests, NO_PYTHON_TESTS | NO_TYPESCRIPT_TESTS)
+            && let Some(step) = step.map(first_sentence).filter(|s| s.contains(no_tests))
+        {
+            return bounded_guidance(step, MAX_MAY_MISS_CHARS);
+        }
+        if language == "python"
+            && let Some(check) = reason
+                .strip_prefix(first)
+                .filter(|s| s.starts_with(" Check "))
+        {
+            return bounded_guidance(
+                &format!("{first}{}", first_sentence(check)),
+                MAX_MAY_MISS_CHARS,
+            );
+        }
+        return bounded_guidance(first, MAX_MAY_MISS_CHARS);
+    }
+    if finding["classification"] == "weakly_exposed" {
+        // The second sentence in missing can say to add a call even when
+        // check found a strong test. Keep the reconciled condition intact.
+        if matches!(language, "typescript" | "javascript")
+            && step == Some(STRONG_CHECK_UNTIED_NEXT_STEP)
+            && let Some((_, action)) =
+                first_sentence(STRONG_CHECK_UNTIED_NEXT_STEP).split_once("; ")
+        {
+            let limit = MAX_UNTIED_CHARS.saturating_sub(action.chars().count() + 2);
+            let reason = bounded_guidance(first.trim_end_matches('.'), limit)?;
+            return Some(format!("{reason}; {action}"));
+        }
+        if language == "python"
+            && let Some(step) = step
+                .map(first_sentence)
+                .filter(|s| s.starts_with("Inspect the related test inputs "))
+        {
+            return bounded_guidance(
+                &format!("{}. {step}", first.trim_end_matches('.')),
+                MAX_MAY_MISS_CHARS,
+            );
+        }
+    }
+    bounded(first, MAX_MAY_MISS_CHARS)
+}
+
+/// A quoted owner or operand can fill the row before the instruction.
+/// Shorten those spans first, only when the full text would not fit.
+fn bounded_guidance(text: &str, limit: usize) -> Option<String> {
+    if text.chars().nth(limit).is_none() {
+        return bounded(text, limit);
+    }
+    let mut line = String::new();
+    let mut rest = text;
+    while let Some((before, quoted)) = rest.split_once('`')
+        && let Some((code, after)) = quoted.split_once('`')
+    {
+        line.push_str(before);
+        line.push('`');
+        line.push_str(&bounded(code, MAX_OWNER_CHARS).unwrap_or_default());
+        line.push('`');
+        rest = after;
+    }
+    line.push_str(rest);
+    bounded(&line, limit)
 }
 
 fn first_sentence(text: &str) -> &str {

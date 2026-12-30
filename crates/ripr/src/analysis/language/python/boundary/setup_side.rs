@@ -25,7 +25,8 @@ use rustpython_parser::{Mode, parse};
 /// functions names the owner, or of a related test that requests a fixture
 /// calling it; None when every related file is read and names it nowhere
 /// else. A file whose outside-test names could not be read counts as naming
-/// it.
+/// it. The last such channel is a `parametrize` table whose expected-failure
+/// rows may run as ordinary cases (#21977).
 pub(super) fn setup_side_owner_channel(
     owner: &PythonOwner,
     related_candidates: &[PythonRelatedCandidate<'_>],
@@ -53,7 +54,22 @@ pub(super) fn setup_side_owner_channel(
             ));
         }
     }
-    None
+    related_candidates
+        .iter()
+        .find(|candidate| {
+            candidate
+                .test
+                .parametrize
+                .as_ref()
+                .is_some_and(|table| table.may_have_more)
+        })
+        .map(|candidate| {
+            format!(
+                "`--runxfail` may also run the expected-failure rows of `{}` in {}",
+                candidate.test.name,
+                display_path(&candidate.test.file)
+            )
+        })
 }
 
 /// How a test may run the owner with inputs no reader sees: through a caller, a
