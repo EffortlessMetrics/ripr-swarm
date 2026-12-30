@@ -1772,7 +1772,12 @@ before the assertion (`r["size"] = 6`, `del r["size"]`,
 operand that puts its own value there (`{**f(2), "size": 6}`,
 `f(2) | {"size": 6}`, `dict(f(2), size=6)`) or leaves the key out
 (`{k: v for k, v in f(2).items() if k != "size"}` or `k not in (...)`).
-An augmented write (`r["size"] += 1`) still reads the owner's value.
+An augmented write (`r["size"] += 1`) or a write whose value reads the local
+(`r["size"] = r["size"] + 1`) still reads the owner's value. Only a key both
+versions of the line spell, with only its value changed, is read; after a
+renamed, added or dropped key the key names are what changed. Only a compared
+side that carries the owner's value counts: an owner call in it, or a local
+bound once to one, so `info(2) == {**BASE, "size": 5}` keeps its credit.
 Writing or dropping a key that did not change, a write after the assertion, and
 a key spelled before the `**` unpacking keep the earlier reading. The rule only
 withholds. A comparison of the keys alone credits nothing either (#21906):

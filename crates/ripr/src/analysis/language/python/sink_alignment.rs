@@ -2197,7 +2197,7 @@ pub(super) fn sink_alignment_and_rows(
                     &unit.text,
                     unit.line,
                     unit.test,
-                    changed_keys,
+                    (gate_old, gate_new),
                     &owner.name,
                 )
         } else if let Some((changed_indices, changed_values, len)) = &list_change {

@@ -2,8 +2,11 @@ use super::changed_key_overridden;
 use crate::analysis::language::python::owners_tests::extract_tests;
 use std::path::Path;
 
-fn keys() -> Vec<String> {
-    vec!["size".to_string()]
+const OLD: &str = "    return {\"id\": n, \"size\": n * 2}";
+const NEW: &str = "    return {\"id\": n, \"size\": n * 3}";
+
+fn keys() -> (Option<&'static str>, &'static str) {
+    (Some(OLD), NEW)
 }
 
 /// Whether the assertion on the last line of a test with `body` hides the
@@ -18,7 +21,7 @@ fn hidden(body: &str) -> Result<bool, String> {
         assertion,
         Some(line),
         Some(test),
-        &keys(),
+        keys(),
         "info",
     ))
 }
@@ -63,6 +66,13 @@ fn a_comparison_that_still_holds_the_owners_value_is_not_hidden() -> Result<(), 
         "assert list(info(2).values()) == [2, 6]",
         "r = info(2)[\"size\"]\n    assert sorted(r) == [6]",
         "r = info(2)\n    r = other()\n    assert sorted(r) == [\"id\", \"size\"]",
+        // The expected side builds its own dict.
+        "assert info(2) == {**BASE, \"size\": 6}",
+        "r = info(2)\n    assert r == {**BASE, \"size\": 6}",
+        "assert info(2) == dict(BASE, size=6)",
+        // The new value reads the old one.
+        "r = info(2)\n    r[\"size\"] = r[\"size\"] + 1\n    assert r == {\"id\": 2, \"size\": 7}",
+        "r = info(2)\n    r.update(size=r[\"size\"] + 1)\n    assert r == {\"id\": 2, \"size\": 7}",
         // The key goes before the unpacking, which wins.
         "assert {\"size\": 6, **info(2)} == {\"id\": 2, \"size\": 6}",
     ] {
@@ -76,7 +86,7 @@ fn a_comparison_that_still_holds_the_owners_value_is_not_hidden() -> Result<(), 
             .find(|(_, line)| line.trim_start().starts_with("assert"))
             .ok_or("an assertion")?;
         assert!(
-            !changed_key_overridden(line.trim(), Some(index + 1), Some(test), &keys(), "info"),
+            !changed_key_overridden(line.trim(), Some(index + 1), Some(test), keys(), "info"),
             "{body}"
         );
     }
@@ -89,14 +99,37 @@ fn an_assertion_text_alone_is_read_for_inline_forms() {
         "assert dict(info(2), size=6) == {\"id\": 2, \"size\": 6}",
         None,
         None,
-        &keys(),
+        keys(),
         "info"
     ));
     assert!(!changed_key_overridden(
         "assert info(2) == {\"id\": 2, \"size\": 6}",
         None,
         None,
-        &keys(),
+        keys(),
         "info"
     ));
+}
+
+#[test]
+fn a_renamed_or_added_key_is_what_changed() -> Result<(), String> {
+    let source = "from m import info\n\n\ndef test_info():\n    assert list(info(2)) == [\"id\", \"size\"]\n";
+    let tests = extract_tests(Path::new("test_m.py"), source);
+    let test = tests.first().ok_or("the test is read")?;
+    for new in [
+        "    return {\"id\": n, \"sizes\": n * 2}",
+        "    return {\"id\": n, \"size\": n * 2, \"kind\": 1}",
+    ] {
+        assert!(
+            !changed_key_overridden(
+                "assert list(info(2)) == [\"id\", \"size\"]",
+                Some(5),
+                Some(test),
+                (Some(OLD), new),
+                "info"
+            ),
+            "{new}"
+        );
+    }
+    Ok(())
 }
