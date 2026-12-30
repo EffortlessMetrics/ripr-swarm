@@ -74,6 +74,10 @@ fn use_at(code: &str, at: usize, len: usize) -> Use {
     let (Some(before), Some(after)) = (code.get(..at), code.get(at + len..)) else {
         return Use::Named;
     };
+    // `const all = lib` without a semicolon ends with its line.
+    let ends_its_line = after
+        .trim_start_matches([' ', '\t', '\r'])
+        .starts_with('\n');
     let (before, after) = without_cast(before.trim_end(), after.trim_start());
     if after.starts_with(['.', '(']) || after.starts_with("?.") && !after.starts_with("?.[") {
         return Use::Named;
@@ -106,7 +110,7 @@ fn use_at(code: &str, at: usize, len: usize) -> Use {
             .and_then(|head| bound_name(head.trim_end()));
         return copy.map_or(Use::Any, Use::Copied);
     }
-    if after.starts_with([';', '\n', '}']) || after.is_empty() {
+    if ends_its_line || after.starts_with([';', '\n', '}']) || after.is_empty() {
         return bound_name(before).map_or(Use::Named, Use::Copied);
     }
     let Some(callee) = before.strip_suffix('(') else {

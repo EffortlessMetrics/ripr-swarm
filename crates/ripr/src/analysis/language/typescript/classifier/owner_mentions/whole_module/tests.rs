@@ -22,6 +22,9 @@ fn a_function_run_without_its_name_is_seen() {
         "Object.values(lib as any).map((f: any) => f(5));",
         "for (const [, f] of Object.entries(<any>lib)) f(5);",
         "const all: any = { ...lib };\nObject.keys(all).map((k) => all[k](5));",
+        // Each line ends its statement.
+        "const all = lib\nfor (const k in all) all[k](5)",
+        "const all = lib  \r\nfor (const k in all) all[k](5)",
         "const all = lib as any;\nfor (const k in all) all[k](5);",
         "Object.values({ ...lib }).map((f) => f(5));",
         "runAll(lib as any);",
