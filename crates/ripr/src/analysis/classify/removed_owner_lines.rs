@@ -55,7 +55,9 @@ pub(in crate::analysis) fn one_line_tail_change(
         return None;
     }
     let texts: Vec<&str> = removed.iter().map(|line| line.text.as_str()).collect();
-    let old_tail = one_line_text(&old_tail_after_inert_lines(&texts, &owner.body)?)?;
+    let tail = old_tail_after_inert_lines(&texts, &owner.body)?;
+    let above = removed_lines_above(&tail)?;
+    let old_tail = one_line_text(&tail)?;
     let indent_end = new_line.text.len() - new_line.text.trim_start().len();
     // The other removed lines leave the old file, so the old tail and every
     // removed line below it move up. Readers rebuild the old file from these
@@ -63,7 +65,9 @@ pub(in crate::analysis) fn one_line_tail_change(
     let dropped = removed.len() - 1;
     let old_end = last.line;
     let old_line = ChangedLine {
-        line: old_end.checked_sub(dropped)?,
+        // The tail moves by the lines left out above it only: a kept line
+        // may stand between it and the last removed one (#21972).
+        line: removed.get(above)?.line.checked_sub(above)?,
         text: format!("{}{old_tail}", new_line.text.get(..indent_end)?),
         new_side_line: new_line.new_side_line,
     };
@@ -161,6 +165,15 @@ fn old_tail_after_inert_lines(removed: &[&str], owner: &str) -> Option<SyntaxNod
     list.statements()
         .all(|statement| statement_is_inert(&statement, &tail, owner))
         .then_some(tail)
+}
+
+/// How many of the removed lines [`old_tail_after_inert_lines`] read stand
+/// above the line `tail` starts on.
+fn removed_lines_above(tail: &SyntaxNode) -> Option<usize> {
+    let source = tail.ancestors().last()?.text().to_string();
+    let before = source.get(..usize::from(tail.text_range().start()))?;
+    // The first line of the source is the `fn old() {` put around them.
+    before.matches('\n').count().checked_sub(1)
 }
 
 /// An expression whose value the readers of a one-line change do not
