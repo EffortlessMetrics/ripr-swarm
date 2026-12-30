@@ -1010,7 +1010,8 @@ pub(crate) fn generated_init_config_for_root(root: &Path) -> String {
 /// [`crate::domain::enablement_tip_keeps_rust`]). In a repository with no
 /// Rust, the preview languages whose source is present are added to the
 /// detected ones ([`init_census_preview_languages`]). An empty list keeps the
-/// built-in `["rust"]`.
+/// built-in `["rust"]`. Whatever a check with no config file analyzes stays in
+/// the list, so writing the file switches nothing off (#22083).
 pub(crate) fn init_enabled_languages(root: &Path) -> Vec<LanguageId> {
     let detected = init_detected_preview_languages(root);
     if crate::domain::enablement_tip_keeps_rust(root) {
@@ -1019,15 +1020,22 @@ pub(crate) fn init_enabled_languages(root: &Path) -> Vec<LanguageId> {
         return enabled;
     }
     let present = init_census_preview_languages(root);
-    let enabled: Vec<LanguageId> = [LanguageId::Python, LanguageId::TypeScript]
+    let nested_python = LanguageId::Python.is_available()
+        && language_detection::nested_python_turns_adapter_on(root);
+    let mut enabled: Vec<LanguageId> = [LanguageId::Python, LanguageId::TypeScript]
         .into_iter()
-        .filter(|language| detected.contains(language) || present.contains(language))
+        .filter(|language| {
+            detected.contains(language)
+                || present.contains(language)
+                || (*language == LanguageId::Python && nested_python)
+        })
         .collect();
-    if enabled.is_empty() {
-        vec![LanguageId::Rust]
-    } else {
-        enabled
+    // A crate deeper than the shallow markers read (`services/x/core/`) is
+    // still analyzed with no config file, so the list keeps it (#22083).
+    if enabled.is_empty() || crate::analysis::workspace_has_rust_source(root) {
+        enabled.insert(0, LanguageId::Rust);
     }
+    enabled
 }
 
 /// Directory entries the [`init_census_preview_languages`] walk may visit.
