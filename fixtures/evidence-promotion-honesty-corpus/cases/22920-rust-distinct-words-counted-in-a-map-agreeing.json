@@ -1,0 +1,25 @@
+{
+  "id": "22920-rust-distinct-words-counted-in-a-map-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/distinct_words_counted_in_a_map_agreeing",
+  "vector": "a_function_that_counts_in_a_map_at_an_input_both_versions_agree_on",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

@@ -92,6 +92,11 @@ impl ChangedRustFiles {
         }
     }
 
+    /// Whether the file may differ on the old side, or have been another one.
+    pub(in crate::analysis) fn may_change_file(&self, path: &Path) -> bool {
+        self.module_unmounted || self.paths.contains(path)
+    }
+
     pub(in crate::analysis) fn changed(&self) -> &[ChangedFile] {
         &self.changed
     }

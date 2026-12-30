@@ -1,0 +1,19 @@
+{
+  "id": "22892-rust-early-exit-before-the-change-separating",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/early_exit_before_the_change_separating",
+  "vector": "a_function_that_may_leave_early_at_an_input_that_separates_the_versions",
+  "control": "must_stay_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

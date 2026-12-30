@@ -7,9 +7,9 @@
 //! that makes the changed product zero, then reads `weakly_exposed` like the
 //! helper-free shape, while an input that separates the versions stays
 //! `exposed`. Every near miss (a duplicate name, a same-named method, a
-//! shadowing closure, a recursive helper, a body the fold cannot read, a
-//! helper in another module, a generic or differently typed helper) keeps
-//! today's `exposed` reading.
+//! shadowing closure, a helper in another module, a generic helper) keeps
+//! today's `exposed` reading. A recursive helper, or one whose body the fold
+//! cannot read, is read by running both versions of the owner (#21318).
 
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
@@ -238,7 +238,7 @@ fn a_nonzero_helper_value_stays_exposed() -> Result<(), String> {
 
 #[test]
 fn a_helper_ripr_cannot_prove_it_read_keeps_todays_reading() -> Result<(), String> {
-    let cases: [(&str, String); 11] = [
+    let cases: [(&str, String); 7] = [
         (
             "declared twice",
             zero_lib(
@@ -264,20 +264,6 @@ fn a_helper_ripr_cannot_prove_it_read_keeps_todays_reading() -> Result<(), Strin
             zero_lib(ID, "", "    let id = |v: u32| v + 1;\n", "api(0)", 0),
         ),
         (
-            "recursive",
-            zero_lib(
-                "fn id(v: u32) -> u32 { if v == 0 { 0 } else { id(v - 1) + 1 } }",
-                "",
-                "",
-                "api(0)",
-                0,
-            ),
-        ),
-        (
-            "a body the fold cannot read",
-            zero_lib("fn id(v: u32) -> u32 { let y = v; y }", "", "", "api(0)", 0),
-        ),
-        (
             "declared in another module",
             zero_lib(
                 "mod m {\n    pub fn id(v: u32) -> u32 { v }\n}\nuse m::id;",
@@ -292,11 +278,6 @@ fn a_helper_ripr_cannot_prove_it_read_keeps_todays_reading() -> Result<(), Strin
             zero_lib("fn id<T>(v: T) -> T { v }", "", "", "api(0)", 0),
         ),
         (
-            "a helper result under a cast in the owner",
-            zero_lib("fn id(v: u32) -> u64 { v as u64 }", "", "", "api(0)", 0)
-                .replace("id(w) * 11", "(id(w) as u32) * 11"),
-        ),
-        (
             "shadowed by a nested fn in the owner",
             zero_lib(ID, "", "    fn id(v: u32) -> u32 { v + 1 }\n", "api(0)", 0),
         ),
@@ -306,31 +287,69 @@ fn a_helper_ripr_cannot_prove_it_read_keeps_todays_reading() -> Result<(), Strin
             "a helper whose arithmetic overflows at the input",
             guard_lib(true, "api(150)", 0, "0"),
         ),
-        (
-            "a helper that calls another helper",
-            zero_lib(
-                "fn id(v: u32) -> u32 { same(v) }\nfn same(v: u32) -> u32 { v }",
-                "",
-                "",
-                "api(0)",
-                0,
-            ),
-        ),
     ];
-    for (label, lib) in &cases {
-        check_reading(label, lib, ExposureClass::Exposed, "Yes")?;
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(label, lib)| check_reading(label, lib, ExposureClass::Exposed, "Yes").err())
+        .collect();
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
     }
-    Ok(())
 }
 
 const INV: &str = "fn inv(x: u32) -> u32 { 100 - x }";
 
+/// #21318: the invisibility fold reads none of these helpers, but both
+/// versions of the owner are run with the helpers of its file. At an input
+/// where they give one value the test cannot notice the edit, so it reads
+/// weakly; at an input where they differ it keeps its credit.
+#[test]
+fn a_helper_only_the_two_version_run_reads_follows_the_input() -> Result<(), String> {
+    for (label, helper) in [
+        (
+            "recursive",
+            "fn id(v: u32) -> u32 { if v == 0 { 0 } else { id(v - 1) + 1 } }",
+        ),
+        (
+            "a local in its body",
+            "fn id(v: u32) -> u32 { let y = v; y }",
+        ),
+        (
+            "calls another helper",
+            "fn id(v: u32) -> u32 { same(v) }\nfn same(v: u32) -> u32 { v }",
+        ),
+        (
+            "its result under a cast in the owner",
+            "fn id(v: u32) -> u64 { v as u64 }",
+        ),
+    ] {
+        let lib = |call: &str, expected: u32| {
+            let lib = zero_lib(helper, "", "", call, expected);
+            if helper.contains("-> u64") {
+                lib.replace("id(w) * 11", "(id(w) as u32) * 11")
+            } else {
+                lib
+            }
+        };
+        check_reading(
+            label,
+            &lib("api(0)", 0),
+            ExposureClass::WeaklyExposed,
+            "Yes",
+        )?;
+        check_reading(label, &lib("api(3)", 33), ExposureClass::Exposed, "Yes")?;
+    }
+    Ok(())
+}
+
 /// CodeRabbit on #18364: the width rule on its own. The helper's cast is
 /// on its own parameter, so no owner-side cast refusal applies and only the
 /// return type separates the two rows: the `u32` helper folds to 20 and
-/// leaves the guard false, and the `u64` one is not folded under the
-/// owner's `u32` results. With the return-width comparison removed from
-/// `fold_helper_call`, the second row reads weakly and this test fails.
+/// leaves the guard false, which the infection stage shows. The `u64` one is
+/// not folded under the owner's `u32` results; only the run of both versions
+/// (#21318) sees that `api(80)` is 0 on each.
 #[test]
 fn a_helper_whose_return_width_differs_from_the_owners_is_not_folded() -> Result<(), String> {
     let same_width = guard_lib(true, "api(80)", 0, "0");
@@ -340,9 +359,16 @@ fn a_helper_whose_return_width_differs_from_the_owners_is_not_folded() -> Result
         ExposureClass::WeaklyExposed,
         "Weak",
     )?;
-    let wider = same_width.replace(INV, "fn inv(x: u32) -> u64 { 100 - x as u64 }");
+    let widen = |lib: String| lib.replace(INV, "fn inv(x: u32) -> u64 { 100 - x as u64 }");
+    let wider = widen(same_width.clone());
     assert_ne!(wider, same_width);
-    check_reading("wider return", &wider, ExposureClass::Exposed, "Yes")
+    check_reading("wider return", &wider, ExposureClass::WeaklyExposed, "Yes")?;
+    check_reading(
+        "wider return, guard true",
+        &widen(guard_lib(true, "api(10)", 110, "0")),
+        ExposureClass::Exposed,
+        "Yes",
+    )
 }
 
 /// A cfg-gated helper may be one arm of a pair whose other arm imports a

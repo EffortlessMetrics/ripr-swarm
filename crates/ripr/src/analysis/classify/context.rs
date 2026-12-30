@@ -149,6 +149,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #17347: the new-side lines the diff adds or removes in the probe's
     /// file. `None` when the diff is not at hand.
     pub owner_file_changed_lines: Option<Vec<usize>>,
+    /// #21792: the owner's file with the items of other files that the owner
+    /// names. `None` when it names none that can be carried over.
+    pub owner_source_with_items: std::cell::OnceCell<Option<String>>,
     /// #20375: the diff of the owner's file. `None` when it is not at hand.
     pub owner_file_diff: Option<&'a crate::analysis::diff::ChangedFile>,
     /// #20375: the files the diff changes. `None` when they are not at hand.
@@ -163,6 +166,16 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #19572: no diff line after the probe's field line changed inside the
     /// owner, so the rebuilt old owner's suffix matches the new one.
     pub owner_suffix_unchanged: bool,
+    /// #20831: the related tests have one value on both versions, though
+    /// another input tells the versions apart
+    /// (`test_grip_evidence::tests_agree_on_the_change`). Set for the second
+    /// reading of a finding the first one credits.
+    pub tests_agree: bool,
+    /// #21263, #21272: the change only moves a limit that a condition reads or
+    /// the capacity of a collection, and no related test is shown to notice
+    /// it, so no assertion confirms it (`classify::limit_binding`). Set for
+    /// the second reading of a finding the first one credits.
+    pub change_unseen: bool,
     /// #19562: the owner's whole text before the diff, when the diff shows
     /// all of it: every added line inside the owner replaces one removed line
     /// (the diff's positional pairing) and no removed line inside it replaces
@@ -264,10 +277,13 @@ impl<'a> ProbeContext<'a> {
             moved_threshold_probe: None,
             moved_threshold_agrees: false,
             owner_file_changed_lines: None,
+            owner_source_with_items: std::cell::OnceCell::new(),
             owner_file_diff: None,
             changed_files: None,
             owner_old_body: None,
             owner_suffix_unchanged: false,
+            tests_agree: false,
+            change_unseen: false,
             owner_old_whole_body: None,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,

@@ -261,7 +261,7 @@ no fact is emitted.
   `a_call_that_enters_the_guard_keeps_the_exposed_reading` and
   `a_changed_error_return_in_a_guard_the_tests_enter_names_nothing`,
   `the_repair_is_an_input_that_enters_the_guard_never_an_assertion` and
-  `shared_refusals_keep_the_exposed_reading_for_error_returns` and
+  `shared_refusals_name_no_guard_for_error_returns` and
   `a_predicate_in_an_unentered_guard_with_a_later_err_names_no_guard`.
 - `analysis::classify::arm_selection::guard_entry::tests` covers the guard
   parser, the comparison semantics and the rebinding refusals.
