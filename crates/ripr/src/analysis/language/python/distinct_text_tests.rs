@@ -335,3 +335,44 @@ fn a_short_common_or_interpreter_text_is_not_distinctive() {
     let used = pinned(&[(NAMES, &source), (TEST, DIRECT)], line, None);
     assert!(used.is_none(), "{used:?}");
 }
+
+#[test]
+fn a_message_set_right_above_its_raise_is_pinned() {
+    let read = |lines: &str, changed: &str| {
+        let source = SOURCE.replace(TEXT_LINE, lines);
+        pinned(&[(NAMES, &source), (TEST, DIRECT)], changed, None)
+    };
+    let plain = "        text = \"is not a valid Python name\"";
+    for (lines, changed) in [
+        (format!("{plain}\n        return text"), plain),
+        (format!("{plain}\n\n        raise ValueError(text)"), plain),
+        (
+            format!("{plain}\n        # The caller adds the name.\n        return text"),
+            plain,
+        ),
+        (
+            "        text = (\n            \"is not a valid Python name\"\n            \" at all\"\n        )\n        return text".to_string(),
+            "            \"is not a valid Python name\"",
+        ),
+    ] {
+        let used = read(&lines, changed);
+        assert!(used.is_some(), "{lines}: {used:?}");
+    }
+    for after in [
+        "return name",
+        "log(text)\n        return text",
+        "if name:\n            return text",
+        "text = name\n        return text",
+        "raise ValueError(name.text_of)",
+    ] {
+        let used = read(&format!("{plain}\n        {after}"), plain);
+        assert!(used.is_none(), "{after}: {used:?}");
+    }
+    // A name set in an inner block may not reach the line below the block.
+    let inner = "            text = \"is not a valid Python name\"";
+    let used = read(
+        &format!("        text = name\n        if name:\n{inner}\n        return text"),
+        inner,
+    );
+    assert!(used.is_none(), "{used:?}");
+}

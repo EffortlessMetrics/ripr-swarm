@@ -957,7 +957,8 @@ decorator, in a `with` block or by object and name is not read as a replacement 
 function, so such a test gets this limit.
 A changed `return` or `raise` line that holds a fixed text can still read
 `exposed` through such a chain, because the text itself shows where the value
-came from (#21345, #21431). A test must require it in a check that always runs:
+came from (#21345, #21431). So can a line of `message = "..."` when the next
+statement of the same block returns or raises that name. A test must require it in a check that always runs:
 `==`, `"text" in value`, `pytest.raises(..., match="text")`, or `assertEqual`,
 `assertIn` and `assertRaisesRegex` of a class whose only base is
 `unittest.TestCase`. `pytest` and `TestCase` must be the plain imports. A

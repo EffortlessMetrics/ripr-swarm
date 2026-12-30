@@ -3191,7 +3191,7 @@ impl PythonAdapter {
                     })
                     .flatten();
                 let no_behavior = PythonNoBehaviorContext {
-                    distinct_text: distinct_text.as_ref(),
+                    distinct_text: None,
                     old_source: old_source.as_deref(),
                     previous_length: boundary::PreviousLength::may_pair(changed, &added.text)
                         .then_some(boundary::PreviousLength {
@@ -3350,7 +3350,10 @@ impl PythonAdapter {
                     old_line_text,
                     &all_owners,
                     &all_tests,
-                    no_behavior,
+                    PythonNoBehaviorContext {
+                        distinct_text: distinct_text.as_ref(),
+                        ..no_behavior
+                    },
                     workspace_read
                         .sources
                         .get(&changed.path)

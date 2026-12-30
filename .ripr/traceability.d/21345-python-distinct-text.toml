@@ -12,6 +12,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_comparison_that_may_not_run_or_may_not_be_exact_pins_nothing",
   "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_value_that_is_not_text_is_not_read_where_a_class_defines_equality",
   "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_short_common_or_interpreter_text_is_not_distinctive",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_message_set_right_above_its_raise_is_pinned",
 ]
 fixtures = [
   "fixtures/python_distinct_text_compared_exactly",

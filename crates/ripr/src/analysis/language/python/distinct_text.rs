@@ -6,8 +6,9 @@
 //! value could be built from, a passing check that needs the text
 //! ([`required_side`]) ran that line, and fails once the text is gone. No call is evaluated.
 //!
-//! The reading holds only for a changed `return` or `raise` line, and only
-//! while every other source of the text is ruled out:
+//! The reading holds only for a changed `return` or `raise` line, or for a
+//! `message = "..."` line whose very next statement returns or raises that
+//! name, and only while every other source of the text is ruled out:
 //!
 //! * the text is one run of at least three words, without `{`, `}` or `%`,
 //!   and is not a message the interpreter raises itself;
@@ -105,7 +106,8 @@ struct Literal {
     /// The whole statement is this string: a docstring, never a value a
     /// template completes.
     docstring: bool,
-    /// The statement that holds the string starts with `return` or `raise`.
+    /// The statement that holds the string starts with `return` or `raise`, or
+    /// sets a name that the next statement returns or raises.
     leaves_function: bool,
 }
 
@@ -344,6 +346,7 @@ fn literals(source: &str) -> Option<FileText> {
     let mut depth = 0_usize;
     let mut starts_statement = true;
     let mut leaves_function = false;
+    let mut assigned = AssignedText::default();
     // Strings that so far are the whole statement.
     let mut whole_statement: Vec<usize> = Vec::new();
     let mut run: Option<usize> = None;
@@ -352,6 +355,7 @@ fn literals(source: &str) -> Option<FileText> {
         if !matches!(token, Tok::String { .. }) {
             join_run(&mut found, &mut run);
         }
+        assigned.read(&token, starts_statement, &mut found);
         match &token {
             Tok::Newline => {
                 for index in whole_statement.drain(..) {
@@ -411,6 +415,63 @@ fn literals(source: &str) -> Option<FileText> {
         literals: found,
         stops,
     })
+}
+
+/// Follows `message = "..."` into the statement right below it, which hands
+/// the text out when it is a `return` or `raise` that reads the name.
+#[derive(Default)]
+struct AssignedText {
+    /// The first name of the running statement, and where its strings start.
+    target: Option<(String, usize)>,
+    /// The running statement is `target = ...`.
+    assigns: bool,
+    /// The name the statement above set, with its strings.
+    above: Option<(String, Range<usize>)>,
+    tokens: usize,
+}
+
+impl AssignedText {
+    fn read(&mut self, token: &Tok, starts_statement: bool, found: &mut [Literal]) {
+        match token {
+            Tok::Newline => {
+                self.above = self
+                    .target
+                    .take()
+                    .filter(|_| self.assigns)
+                    .map(|(name, start)| (name, start..found.len()));
+                return;
+            }
+            Tok::Indent | Tok::Dedent | Tok::Semi | Tok::Colon => {
+                self.above = None;
+                self.target = None;
+                return;
+            }
+            _ => {}
+        }
+        if starts_statement {
+            self.tokens = 0;
+            self.assigns = false;
+            self.target = match token {
+                Tok::Name { name } => Some((name.clone(), found.len())),
+                _ => None,
+            };
+            if !matches!(token, Tok::Return | Tok::Raise) {
+                self.above = None;
+            }
+        }
+        self.tokens += 1;
+        if self.tokens == 2 {
+            self.assigns = matches!(token, Tok::Equal);
+        }
+        if let Tok::Name { name } = token
+            && self.above.as_ref().is_some_and(|(set, _)| set == name)
+            && let Some((_, strings)) = self.above.take()
+        {
+            for literal in found.get_mut(strings).into_iter().flatten() {
+                literal.leaves_function = true;
+            }
+        }
+    }
 }
 
 /// Gives each string of the run that starts at `run` the text of the whole

@@ -267,7 +267,7 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// classified for (`deleted_lines::decorated_owner`, #18097).
     pub(super) removed_decorator: bool,
     /// The test comparison that holds only while the changed `return` or
-    /// `raise` line supplies its fixed text (`distinct_text.rs`, #21345).
+    /// `raise` line, or a message set right above one, supplies its fixed text (`distinct_text.rs`, #21345).
     pub(super) distinct_text: Option<&'a super::distinct_text::DistinctTextUse>,
 }
 
