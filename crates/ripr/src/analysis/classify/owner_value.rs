@@ -486,6 +486,36 @@ impl<'a> Parser<'a> {
         Some(left)
     }
 
+    /// Inside `Err(..)` on an unnamed `Result` return (#21933): refuse only
+    /// payloads the integer subset cannot read (calls, macros, method chains).
+    fn err_payload_inside_readable(&self, after_open_paren: usize) -> bool {
+        let mut at = after_open_paren;
+        let mut depth = 1usize;
+        while depth > 0 {
+            let Some(token) = self.tokens.get(at) else {
+                return false;
+            };
+            if depth == 1 {
+                if matches!(token, Token::Sym(".")) {
+                    return false;
+                }
+                if let Token::Ident(_) = token {
+                    match self.tokens.get(at + 1) {
+                        Some(Token::Sym("!")) | Some(Token::Sym("(")) => return false,
+                        _ => {}
+                    }
+                }
+            }
+            match token {
+                Token::Sym("(") => depth += 1,
+                Token::Sym(")") => depth -= 1,
+                _ => {}
+            }
+            at += 1;
+        }
+        true
+    }
+
     /// The balanced `( .. )` that follows, skipped; every token in it was
     /// lexed, so a string or a macro inside already refused the owner.
     fn skip_group(&mut self) -> Option<()> {
@@ -887,16 +917,16 @@ impl<'a> Parser<'a> {
             }
             self.at = start;
             if self.generic_result_err {
+                let paren_at = self.at;
                 if !self.eat_sym("(") {
                     return None;
                 }
-                let payload_at = self.at;
-                if self.eat_sym("(") && self.eat_sym(")") && self.eat_sym(")") {
-                    return Some(Ret::Err);
+                if !self.err_payload_inside_readable(self.at) {
+                    return None;
                 }
-                self.at = payload_at;
-                self.expr()?;
-                return self.eat_sym(")").then_some(Ret::Err);
+                self.at = paren_at;
+                self.skip_group()?;
+                return Some(Ret::Err);
             }
             self.skip_group()?;
             return Some(Ret::Err);
