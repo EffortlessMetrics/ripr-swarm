@@ -26,6 +26,8 @@ use changed_constant::{
 };
 pub(super) use owner_mentions::CallerText;
 
+mod mocked_call_argument;
+
 mod class_field;
 mod never_reached;
 mod nullish_param_guard;
@@ -14407,6 +14409,20 @@ fn classify_resolved_owner_once(
             })
         })
     });
+    // #22525: a changed argument of a mocked call ends at the mock when the
+    // mock gives the same value for any argument.
+    let mocked_member = (strong_oracle_present && !call_argument_field_unobserved)
+        .then(|| {
+            mocked_call_argument::ts_mocked_call_hides_argument(
+                file,
+                line,
+                old_line_text,
+                owner,
+                related_candidates,
+                sources,
+            )
+        })
+        .flatten();
     let unmatched_offset = if strong_oracle_present
         && context.single_line_replacement
         && matches!(probe_shape.family, ProbeFamily::ReturnValue)
@@ -14469,6 +14485,7 @@ fn classify_resolved_owner_once(
         && !projected_read_hides_change
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
+        && mocked_member.is_none()
         && (field_update_witnessed
             || message_witnessed
             || separating_observer.is_some()
@@ -14856,6 +14873,11 @@ fn classify_resolved_owner_once(
                 "{} Add a case whose input reaches that arm and expects `{}`.",
                 ts_literal_arm_unpinned_line(&owner.name, change, expected),
                 change.old_text
+            )
+        } else if let Some(member) = &mocked_member {
+            format!(
+                "The change to `{}` is part of an argument of `{member}(..)`, and the related tests give `{member}` a value that does not depend on its arguments, so an exact assertion on the result passes on both versions. Assert the argument the mock receives, for example with `toHaveBeenCalledWith`.",
+                owner.name
             )
         } else if let Some((parameter, field)) = &assigned_field_unreturned {
             format!(
@@ -16373,6 +16395,8 @@ fn classify_resolved_owner_once(
     } else if strongest_strength >= OracleStrength::Strong.rank() && literal_arm_unpinned.is_some()
     {
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
+    } else if mocked_member.is_some() {
+        "TypeScript preview adapter: strong oracle found but the change is part of an argument of a mocked call whose value does not depend on it; no assertion observes that argument.".to_string()
     } else if assigned_field_unreturned.is_some() {
         "TypeScript preview adapter: strong oracle found but the changed field write lands on a parameter the owner does not return; no assertion reads that field.".to_string()
     } else if returned_literal_expected.is_some() {
@@ -16594,6 +16618,10 @@ fn classify_resolved_owner_once(
         // independent of relation credit, so the next step names the proof
         // the related test still lacks. The relation uncertainty stays
         // disclosed in `missing` and the related-test evidence lines.
+        ExposureClass::WeaklyExposed if let Some(member) = &mocked_member => format!(
+            "Check what the mocked `{member}` is called with, for example with `toHaveBeenCalledWith`: an exact check of the argument that `{}` passes fails on the old version.",
+            owner.name
+        ),
         ExposureClass::WeaklyExposed if let Some(gap) = field_gap => gap.step.clone(),
         ExposureClass::WeaklyExposed if assertion_gap.is_some() => format!(
             "Compare what `{}` returns on both versions. Check the result directly at an input where the returns differ.",
