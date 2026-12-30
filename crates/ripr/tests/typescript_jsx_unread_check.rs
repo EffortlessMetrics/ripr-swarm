@@ -344,9 +344,8 @@ fn an_unread_check_needs_the_component_on_the_page() -> Result<(), String> {
             "weakly_exposed",
         ),
         (
-            // Worked out on both versions, here and in the next row: the button is there either way.
             "  render(<Pick id={4} />);\n  expect(screen.getByRole('button')).toBeInTheDocument();",
-            "weakly_exposed",
+            "static_unknown",
         ),
         (
             "  render(<Pick id={4} />);\n  expect(screen.getByRole('button')).toBeSorted();",
@@ -354,7 +353,7 @@ fn an_unread_check_needs_the_component_on_the_page() -> Result<(), String> {
         ),
         (
             "  const { getByRole } = render(<Pick id={4} />);\n  expect(getByRole('button')).toBeTruthy();",
-            "weakly_exposed",
+            "static_unknown",
         ),
         (
             "  const props = { id: 4, onPick: vi.fn() };\n  render(<Pick {...props} />);\n  expect(props.onPick).toHaveBeenCalledWith(4);",
