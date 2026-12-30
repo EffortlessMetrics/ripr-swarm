@@ -707,7 +707,7 @@ fn class_prototype_rhs_read_still_records_factory_entry() {
 
 const NUM_FACTORY: &str = "export default class Num {\n  limit = 0;\n  min(n: number) { return n >= this.limit; }\n}\nexport function create() { return new Num(); }\n";
 
-const NUM_CHANGED: &str = "    return n >= this.limit;";
+const NUM_CHANGED: &str = "return n >= this.limit;";
 
 const NUM_TEST: &str = "import { create } from '../src/number';\n\ntest('m', () => {\n  const s = create();\n  expect(s.min(0)).toBe(true);\n});\n";
 
