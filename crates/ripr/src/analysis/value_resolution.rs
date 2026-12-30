@@ -835,8 +835,7 @@ fn extract_let_bindings(body: &str) -> BTreeMap<String, String> {
         if !looks_like_literal(rhs) {
             continue;
         }
-        let stored = canonical_decimal_integer_literal(rhs).unwrap_or_else(|| rhs.to_string());
-        out.insert(ident.to_string(), stored);
+        out.insert(ident.to_string(), rhs.to_string());
     }
     out
 }
@@ -852,7 +851,9 @@ pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> 
     if !test_has_one_immutable_let_before(body, ident, body.len()) {
         return None;
     }
-    extract_let_bindings(body).remove(ident)
+    extract_let_bindings(body).remove(ident).map(|value| {
+        canonical_decimal_integer_literal(&value).unwrap_or(value)
+    })
 }
 
 /// The initializer of the one immutable `let IDENT = ..;` a test body binds
@@ -1163,19 +1164,36 @@ const RUST_INTEGER_SUFFIXES: [&str; 12] = [
 /// Whether `text` spells one Rust integer literal (decimal, radix-prefixed,
 /// optional `_` separators, optional type suffix, optional unary `-`).
 pub(crate) fn is_rust_integer_literal(text: &str) -> bool {
-    parse_rust_integer_literal(text).is_some()
+    parse_rust_integer_literal_for_let_binding(text).is_some()
 }
 
 /// The `i128` value of a plain Rust integer literal. Computed expressions,
 /// floats, strings and identifiers are not literals.
 pub(crate) fn parse_rust_integer_literal(text: &str) -> Option<i128> {
+    parse_rust_integer_literal_with_suffix_policy(text, SuffixStripPolicy::Conservative)
+}
+
+pub(crate) fn parse_rust_integer_literal_for_let_binding(text: &str) -> Option<i128> {
+    parse_rust_integer_literal_with_suffix_policy(text, SuffixStripPolicy::TypedSuffix)
+}
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum SuffixStripPolicy {
+    Conservative,
+    TypedSuffix,
+}
+
+fn parse_rust_integer_literal_with_suffix_policy(
+    text: &str,
+    suffix_policy: SuffixStripPolicy,
+) -> Option<i128> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
     }
     let negative = trimmed.starts_with('-');
     let body = trimmed.strip_prefix('-').unwrap_or(trimmed).trim();
-    let body = strip_rust_integer_suffix(body)?;
+    let body = strip_rust_integer_suffix(body, suffix_policy)?;
     let magnitude = parse_rust_integer_body(body)?;
     if negative {
         magnitude.checked_neg()
@@ -1240,7 +1258,7 @@ fn radix_digit_run(text: &str, radix: u32) -> bool {
 /// storing `let` bindings so owner inputs and boundaries can compare by
 /// value without widening shared exact-literal readers (#21878).
 pub(crate) fn canonical_decimal_integer_literal(text: &str) -> Option<String> {
-    parse_rust_integer_literal(text).map(|value| value.to_string())
+    parse_rust_integer_literal_for_let_binding(text).map(|value| value.to_string())
 }
 
 pub(crate) fn integer_literals_equal(left: &str, right: &str) -> bool {
@@ -1256,12 +1274,18 @@ pub(crate) fn integer_literals_equal(left: &str, right: &str) -> bool {
     }
 }
 
-fn strip_rust_integer_suffix(body: &str) -> Option<&str> {
+fn strip_rust_integer_suffix(body: &str, policy: SuffixStripPolicy) -> Option<&str> {
     for suffix in RUST_INTEGER_SUFFIXES {
-        if let Some(prefix) = body.strip_suffix(suffix)
-            && !prefix.is_empty()
-        {
-            return Some(prefix.trim_end_matches('_'));
+        if let Some(prefix) = body.strip_suffix(suffix) {
+            let strip = match policy {
+                SuffixStripPolicy::Conservative => {
+                    prefix.is_empty() || prefix.ends_with('_')
+                }
+                SuffixStripPolicy::TypedSuffix => !prefix.is_empty(),
+            };
+            if strip {
+                return Some(prefix.trim_end_matches('_'));
+            }
         }
     }
     Some(body)
@@ -1280,7 +1304,7 @@ fn is_plain_decimal_integer_literal(value: &str) -> bool {
         .strip_prefix('-')
         .unwrap_or(value.trim())
         .trim();
-    if strip_rust_integer_suffix(body) != Some(body) {
+    if strip_rust_integer_suffix(body, SuffixStripPolicy::Conservative) != Some(body) {
         return false;
     }
     let bytes = body.as_bytes();
