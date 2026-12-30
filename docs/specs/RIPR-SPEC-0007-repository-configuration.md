@@ -486,6 +486,25 @@ then the LSP session uses ready mode,
 and initialization options supply only the keys the pull did not return.
 ```
 
+### PR evidence uses the selected workspace's language settings (#21942)
+
+When writing ordinary PR evidence, validate the selected workspace's
+configuration even for an explicit range or changes entirely outside the
+workspace. An invalid configuration stops the command with exit code 2.
+Apply the same resolved `[languages]` selection and file patterns as
+`ripr check` to the selected workspace's part of the diff. The base and head
+select the Git range. The selected checkout supplies configuration and
+source files. Keep the PR command's draft mode and unchanged tests. This
+command does not start a configured exporter.
+
+A check can cover its requested scope completely while a file pattern or
+Git attribute leaves part of the PR out. The packet retains the full changed-path
+inventory, reports incomplete coverage of that wider diff, and counts only
+observed candidate-side gaps. Missing language coverage also limits the
+packet. A severe gap in another language still counts for targeted review.
+Only Rust source receives a Cargo mutation command. Verification of an
+existing packet and canonical snapshot comparison remain separate operations.
+
 ### Malformed config is actionable
 
 ```text

@@ -458,6 +458,7 @@ test = [
   { name = "python_plain_case_base", path = "tests/python_plain_case_base.rs", test = false },
   { name = "python_preview_refusal_circle", path = "tests/python_preview_refusal_circle.rs", test = false },
   { name = "python_raising_call_api", path = "tests/python_raising_call_api.rs", test = false },
+  { name = "python_rebound_operand_20310", path = "tests/python_rebound_operand_20310.rs", test = false },
   { name = "python_receiver_rebound_targets", path = "tests/python_receiver_rebound_targets.rs", test = false },
   { name = "python_repair_attempt", path = "tests/python_repair_attempt.rs", test = false },
   { name = "python_repair_route_format_parity", path = "tests/python_repair_route_format_parity.rs", test = false },
