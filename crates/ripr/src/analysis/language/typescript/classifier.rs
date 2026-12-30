@@ -13795,6 +13795,7 @@ fn classify_resolved_owner_once(
                 old_line_text,
                 line_text,
                 owner,
+                line,
             )
         })
         .flatten();

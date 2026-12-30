@@ -3151,7 +3151,7 @@ pub(crate) fn run_check_cancellable(
         // say they agree.
         if let Some(reason) =
             committed_over_uncommitted_refusal(&output, &findings_sources, &inventory, || {
-                dirty_rust_routed_paths(Path::new(root), git_timeout)
+                dirty_rust_routed_paths(Path::new(root), &inventory, git_timeout)
             })
         {
             let admission = super::repair_admission::SeamAdmission::withheld(
@@ -3421,8 +3421,7 @@ fn worktree_custody(
 /// (`dirty_rust` lists them; it is evaluated only when needed and an
 /// unestablishable list fails closed). Dirty non-Rust files never withhold.
 /// Gitignored Rust files do withhold: discovery does not apply `.gitignore`, so
-/// the inventory reads them while the findings carrier has no captured
-/// observation of them (`establish_agreement` refuses, naming the path). A
+/// the inventory reads them, and the committed findings do not (#21936). A
 /// head the findings producer observed that differs from the inventory's also
 /// withholds; an unobserved head is not compared on the committed path.
 ///
@@ -3474,26 +3473,31 @@ fn committed_over_uncommitted_refusal(
 }
 
 /// The dirty tracked and untracked Rust-routed paths of the checkout, from the
-/// same committed-source probe the committed findings producer uses. Gitignored
-/// files are excluded (see the comment below).
+/// same committed-source probe the committed findings producer uses, and every
+/// other path the live-file `inventory` read that `HEAD` does not hold.
 ///
 /// `git_timeout` is the deadline `run_check` already resolved for the findings
 /// producer, so the probe and the check run under one value (#14386).
 fn dirty_rust_routed_paths(
     root: &Path,
+    inventory: &super::repair_card::SeamInventory,
     git_timeout: Option<std::time::Duration>,
 ) -> Result<Vec<String>, String> {
+    use crate::analysis::committed_source::{absent_at_head, with_overlay};
     let overlay = crate::analysis::committed_source::probe(root, git_timeout)
         .map_err(|error| error.to_string())?;
     let Some(overlay) = overlay else {
         return Ok(Vec::new());
     };
-    // Gitignored Rust files are deliberately not listed: the inventory can
-    // read them, but their enumeration is capped and descends into skipped
-    // directories, so including them would over-withhold clean checkouts. They
-    // are a stated residual (RIPR-SPEC-0211), as in worktree mode.
     let mut paths = overlay.dirty_source_paths();
     paths.extend(overlay.untracked_source_paths());
+    // An ignored file or one in a nested repository counts only when the
+    // inventory read it, so an ignored tree discovery skips withholds nothing.
+    let read = inventory.consumed_sources.observed_paths();
+    with_overlay(Some(Arc::new(overlay)), || {
+        let uncommitted = read.filter(|path| absent_at_head(&root.join(path)));
+        paths.extend(uncommitted.map(|path| path.to_string_lossy().replace('\\', "/")));
+    });
     paths.retain(|path| {
         crate::analysis::language::route(Path::new(path)) == Some(crate::domain::LanguageId::Rust)
     });
