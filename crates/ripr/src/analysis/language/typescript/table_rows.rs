@@ -18,8 +18,8 @@
 //! or shorthand, an assignment, a statement of its own), a parameter
 //! re-declared or shadowed in the body, a nested `function`, template
 //! substitutions, regular-expression literals, a non-ASCII parameter or
-//! body, a substituted body that does not re-parse, or a branch, guard,
-//! ternary, or early exit on a row parameter (#22013, #9533).
+//! body, or a substituted body that does not re-parse. An assertion that a
+//! guard on a row parameter governs is left out (`table_row_guards`, #22013).
 
 use super::*;
 
@@ -423,13 +423,13 @@ pub(crate) fn table_row_assertions(
     if let Some(assertions) = callback_case_assertions(callback, &rows, source, bindings, true) {
         return Some(assertions);
     }
-    // #22013: when a row parameter guard blocks substitution, do not fall back
+    // #22013: when a row parameter guard governs an assertion, do not fall back
     // to unsubstituted callback assertions that would credit every table row.
     if let Some((params, _, body_span)) = plain_callback_parameters(callback)
         && rows.iter().all(|row| row.len() == params.len())
         && !callback_writes_row(callback, |name| params.iter().any(|p| p == name))
         && let Some(body) = text.get(body_span)
-        && super::table_loop_rows::substitution_body_guards_on_row_parameter(body, &params)
+        && super::table_row_guards::row_guard_governs_an_assertion(body, &params)
     {
         return Some(Vec::new());
     }
@@ -608,11 +608,21 @@ fn substituted_case_assertions(
     bindings: &TypeScriptAssertionBindings,
     returns_to_runner: bool,
 ) -> Option<Vec<TypeScriptAssertion>> {
-    if has_unicode_space(body)
-        || super::table_loop_rows::substitution_body_guards_on_row_parameter(body, params)
-    {
+    if has_unicode_space(body) {
         return None;
     }
+    // #22013: an assertion that a guard on a row parameter governs does not
+    // run for every row, so it is not read. The others keep their reading.
+    let unguarded = super::table_row_guards::without_row_guarded_assertions(
+        body,
+        params,
+        &bindings.assertion_names(),
+    );
+    let body = match &unguarded {
+        Some(found) if found.keeps_an_assertion => found.text.as_str(),
+        Some(_) => return None,
+        None => body,
+    };
     if params
         .iter()
         .any(|param| local_identifier_declared_in_test_body(body, param))
@@ -1366,7 +1376,7 @@ pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
         }
         let body = registration.get(body_span)?;
         if has_unicode_space(body)
-            || super::table_loop_rows::substitution_body_guards_on_row_parameter(body, &params)
+            || super::table_row_guards::row_guard_governs_an_assertion(body, &params)
             || params
                 .iter()
                 .any(|param| local_identifier_declared_in_test_body(body, param))
