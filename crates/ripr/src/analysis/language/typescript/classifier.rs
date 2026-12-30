@@ -14268,6 +14268,8 @@ fn classify_resolved_owner_once(
     // finding. Both versions of a small function are run on the inputs the
     // strong assertions write; the same value everywhere is a change none
     // sees.
+    let callers_may_notice =
+        !context.tested_callers.is_empty() || context.cross_module_fan_in_limited;
     let unseen_by_tested_inputs = || {
         (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
             .then(|| {
@@ -14275,7 +14277,10 @@ fn classify_resolved_owner_once(
                     &replaced_line,
                     owner,
                     related_candidates,
-                    sources,
+                    // #22003: a test that may run the owner another way ends
+                    // this reading, but beside a tested caller the answer is
+                    // unknown either way (#21048).
+                    (!callers_may_notice).then_some(sources).flatten(),
                     alias_map,
                     workspace_root,
                 )
@@ -14964,13 +14969,8 @@ fn classify_resolved_owner_once(
     }
     // The step back for a tested caller, for the rules that read the owner's
     // own assertions.
-    let callers_may_notice =
-        !context.tested_callers.is_empty() || context.cross_module_fan_in_limited;
-    let own_tests_blind = inputs_hide_change
-        || projected_read_hides_change
-        || !loose_demoted.is_empty()
-        || !binding_demoted.tests.is_empty()
-        || error_facts.reads_moved_error_keys();
+    let own_tests_blind =
+        inputs_hide_change || !loose_demoted.is_empty() || error_facts.reads_moved_error_keys();
     let mut tested_caller_unknown = tested_caller_unknown;
     if own_tests_blind
         && callers_may_notice
@@ -15275,10 +15275,8 @@ fn classify_resolved_owner_once(
                 && weak
                 && context.single_line_replacement
                 && ts_selected_switch_return(&post_ladder_context))
-            // What the tested inputs show is known: both versions were run, or
-            // the read drops the difference whether or not the line runs.
-            && (shape.behavior_neutral
-                || !(inputs_hide_change || projected_read_hides_change))
+            // What the tested inputs show is known: both versions were run.
+            && (shape.behavior_neutral || !inputs_hide_change)
         {
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;
@@ -15436,6 +15434,7 @@ fn classify_resolved_owner_once(
         && !alias_gap_unknown
         && !ladder_unresolved_unknown
         && !ladder_entry_unknown
+        && !tested_caller_unknown
         && !hook_owner_unknown
         && !loop_count_unknown;
     // #10440: a `#private` owner's unknown is unmodeled reach through a public
@@ -15458,7 +15457,8 @@ fn classify_resolved_owner_once(
         && !fan_in_limited_unknown
         && !unrecognized_runner_unknown
         && (ladder_unresolved_unknown || hook_owner_unknown);
-    let entry_reach_unknown = matches!(class, ExposureClass::StaticUnknown) && ladder_entry_unknown;
+    let entry_reach_unknown = matches!(class, ExposureClass::StaticUnknown)
+        && (ladder_entry_unknown || tested_caller_unknown);
     // Collect named TS-specific limitations (RIPR-SPEC-0085 §PR4 taxonomy).
     // These are ADDITIVE evidence lines; existing `static_limit_kind` is
     // unchanged. Outside rule 8 a static limit is advisory: an `exposed`
@@ -16818,26 +16818,6 @@ struct TsPostLadderContext<'a> {
     /// body of the returned `Response` changed and no test reads it.
     body_free_members: Option<&'a str>,
     ref_write: Option<&'a RefWriteFacts<'a>>,
-}
-
-/// Missing-evidence line for an edit the owner's own tests do not notice,
-/// while tests of the functions that call the owner might. `gap` is the line
-/// that says why the owner's own tests do not.
-fn ts_tested_caller_summary(owner: &str, callers: &[String], gap: &str) -> String {
-    const NAMED: usize = 3;
-    let named: Vec<String> = callers
-        .iter()
-        .take(NAMED)
-        .map(|caller| format!("`{caller}`"))
-        .collect();
-    let through = match (named.is_empty(), callers.len().saturating_sub(NAMED)) {
-        (true, _) => "many functions of other modules".to_string(),
-        (false, 0) => named.join(", "),
-        (false, more) => format!("{} and {more} more", named.join(", ")),
-    };
-    format!(
-        "Other tests reach `{owner}` through its callers ({through}), and static evidence cannot confirm whether they notice the change, so it is not established either way. For the tests that call `{owner}` itself: {gap}"
-    )
 }
 
 /// Missing-evidence line for an edit the owner's own tests do not notice,

@@ -152,27 +152,6 @@ it("g", () => {
 });
 "#;
 
-/// `Math.round` hides the edit from the owner's own test (#20317).
-#[test]
-fn a_projected_read_steps_back_for_a_tested_caller() -> Result<(), String> {
-    assert_reads(
-        &[(
-            "a rounded result",
-            &DOUBLE,
-            r#"import { expect, it } from "vitest";
-import { f } from "./m";
-it("f", () => {
-  expect(Math.round(f(0.1))).toBeLessThan(2);
-  expect(Math.min(f(5), 3)).toBe(3);
-});
-"#,
-            &[("src/g.ts", CALLER), ("src/g.test.ts", CALLER_TEST)],
-        )],
-        "static_unknown",
-        "through its callers (`g`)",
-    )
-}
-
 /// One more accepted text.
 const LISTED: Edit = Edit {
     source: r#"export function f(s: string) {
@@ -263,27 +242,6 @@ it("g", () => {
     )
 }
 
-/// An assertion that a binding makes weak (#20322) hides the edit too.
-#[test]
-fn an_assertion_read_weak_steps_back_for_a_tested_caller() -> Result<(), String> {
-    assert_reads(
-        &[(
-            "a result compared with itself",
-            &DOUBLE,
-            r#"import { expect, it } from "vitest";
-import { f } from "./m";
-it("f", () => {
-  const first = f(5);
-  expect(f(5)).toBe(first);
-});
-"#,
-            &[("src/g.ts", CALLER), ("src/g.test.ts", CALLER_TEST)],
-        )],
-        "static_unknown",
-        "through its callers (`g`)",
-    )
-}
-
 /// A rejected error whose message changes.
 const REJECTED: Edit = Edit {
     source: r#"export async function f(): Promise<number> {
@@ -335,4 +293,53 @@ it("reports", async () => {
         "static_unknown",
         "through its callers (`g`)",
     )
+}
+
+/// A test that misses the edit, alone and beside one that
+/// calls `f` where ripr does not judge it: the reading beside a tested caller
+/// is the same, and no report blames a module mock (#22003).
+#[test]
+fn a_tested_caller_is_the_reason_the_report_gives() -> Result<(), String> {
+    let zero = r#"import { expect, it } from "vitest";
+import { f } from "./m";
+it("f", () => {
+  expect(f(0)).toBe(0);
+});
+"#;
+    let unjudged = r#"import { expect, it } from "vitest";
+import { f } from "./m";
+it("f", () => {
+  expect(f(0)).toBe(0);
+});
+it("throws", () => {
+  if (f(5) !== 10) throw new Error("wrong");
+});
+"#;
+    for test in [zero, unjudged] {
+        let files: Files = &[("src/g.ts", CALLER), ("src/g.test.ts", CALLER_TEST)];
+        let finding = finding_of(&DOUBLE, test, files)?;
+        let class = finding["classification"].as_str().unwrap_or_default();
+        let text = finding.to_string();
+        if class != "static_unknown" || !text.contains("through its callers (`g`)") {
+            return Err(format!("{class}: {text}"));
+        }
+        if text.contains("mock") {
+            return Err(format!("no test mocks a module: {text}"));
+        }
+        // Without a test of `g` nothing else can notice the edit.
+        let alone = finding_of(&DOUBLE, zero, &[("src/g.ts", CALLER)])?;
+        if alone["classification"] != "weakly_exposed" {
+            return Err(format!("no caller is tested: {alone}"));
+        }
+        // The owner's own test notices the edit.
+        let seen = finding_of(
+            &DOUBLE,
+            &zero.replace("f(0)).toBe(0)", "f(5)).toBe(15)"),
+            files,
+        )?;
+        if seen["classification"] != "exposed" {
+            return Err(format!("the test of f sees the edit: {seen}"));
+        }
+    }
+    Ok(())
 }
