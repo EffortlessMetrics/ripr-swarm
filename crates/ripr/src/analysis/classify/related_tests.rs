@@ -2204,9 +2204,17 @@ fn collect_related_tests<'a>(
         // `config` can occur in unrelated test paths (for example
         // `reconfigure.rs`).
         let file_path_token_matches = test_path_names_probe_stem(&test.file, &file_name);
+        // Multi-segment owner tokens use whole-word matching so `upscaled` does
+        // not name `scale` (#21526). Single-character owners keep the broader
+        // `contains` rule so a nested `#[path]` helper chain is not dropped when
+        // the only test spelling shares the letter (`strong` / `g`, #20044).
         let owner_name_in_test = !owner_name_lc.is_empty()
-            && test_name_has_word(&test_name, &owner_name_lc)
-            && !owner_is_out_of_reach;
+            && !owner_is_out_of_reach
+            && if owner_name_lc.len() < 2 {
+                test_name.contains(&owner_name_lc)
+            } else {
+                test_name_has_word(&test_name, &owner_name_lc)
+            };
         let token_in_test_name = test_name_words
             .iter()
             .any(|word| test_name_has_word(&test_name, word));
