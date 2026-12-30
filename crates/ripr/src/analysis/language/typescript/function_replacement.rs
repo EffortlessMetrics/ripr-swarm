@@ -45,7 +45,7 @@ use super::related_tests::{
     awaited_import_binding_before, has_member_call_boundary, is_javascript_identifier_char,
     owner_spy_call_fabricated,
 };
-use super::{TypeScriptOwner, TypeScriptTest};
+use super::{TypeScriptOwner, TypeScriptTest, ts_mask_literals_and_comments};
 
 /// Entry in [`replaced_function_member_names`]: every member of every object
 /// may be replaced (a whole-object stub or a computed member name on a target
@@ -205,7 +205,7 @@ pub(crate) fn replaced_function_member_names(
 /// trailing `as` or `satisfies` type. `[ns][0]` and `[ns].at(0)` read an
 /// element, which may be a module, and `[] && ns` is its right side.
 fn is_array_literal(argument: &str) -> bool {
-    let code = super::classifier::ts_mask_keeping_byte_offsets(argument);
+    let code = ts_mask_literals_and_comments(argument);
     let code = code.trim();
     if !code.starts_with('[') {
         return false;
