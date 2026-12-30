@@ -1,0 +1,14 @@
+# Sets, maps and queues on both versions (#22920).
+[[extend]]
+id = "RIPR-SPEC-0197"
+fixtures = [
+  "fixtures/distinct_words_counted_in_a_map_agreeing",
+  "fixtures/distinct_words_counted_in_a_map_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/distinct_words_counted_in_a_map_agreeing",
+  "fixtures/distinct_words_counted_in_a_map_separating",
+]

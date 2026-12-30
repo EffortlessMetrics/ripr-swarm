@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -5,5 +5,5 @@
+     for word in words {
+         *counts.entry(word).or_insert(0) += 1;
+     }
+-    counts.len() * 2
++    counts.len() + 2
+ }

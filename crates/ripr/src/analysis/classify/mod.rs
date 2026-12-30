@@ -41,7 +41,8 @@ pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_displa
 pub(in crate::analysis) use from_str_flow::{FromStrFlow, evaluate_from_str_flow};
 mod disjunction_boundary;
 pub(in crate::analysis) use disjunction_boundary::{
-    refine_changed_guard, seam_boundary_no_call_decides,
+    holds_unread_items, reads_code_outside_the_index, refine_changed_guard,
+    seam_boundary_no_call_decides,
 };
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
@@ -81,6 +82,11 @@ pub(in crate::analysis) use sealed_assertion::compares_only_the_tests_own_values
 pub(in crate::analysis) use unmoved_argument::CleanedArgument;
 
 mod infection;
+mod limit_binding;
+pub(in crate::analysis) use limit_binding::{
+    adds_a_call, declares_a_collection, imports_every_name, limit_call, loses_a_call,
+    only_a_capacity_changes, spells_a_collection_type,
+};
 mod literal_assertion;
 pub(in crate::analysis) use literal_assertion::{
     asserts_only_dropped_literals, compares_fresh_field_projection,
@@ -390,7 +396,8 @@ pub(in crate::analysis) use reveal::wrapper_error_seam_expression;
 pub(in crate::analysis) use reveal::{
     ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, FileUseStatements,
-    NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
+    NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, OWNER_VALUE_MASKED,
+    oracle_crediting_relations,
 };
 pub(in crate::analysis) use reveal::{LineReach, callee_for_function, line_reach};
 pub(in crate::analysis) use reveal::{

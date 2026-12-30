@@ -1,0 +1,25 @@
+{
+  "id": "21263-rust-limit-call-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/limit_call_agreeing",
+  "vector": "whole_struct_equality_does_not_see_a_call_that_sets_a_limit",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "call_deletion",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

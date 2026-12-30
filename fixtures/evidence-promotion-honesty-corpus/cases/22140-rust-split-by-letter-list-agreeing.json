@@ -1,0 +1,25 @@
+{
+  "id": "22140-rust-split-by-letter-list-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/split_by_letter_list_agreeing",
+  "vector": "a_split_by_a_list_of_letters_at_a_text_both_versions_agree_on",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

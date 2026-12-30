@@ -1,0 +1,25 @@
+{
+  "id": "22839-rust-method-calls-own-method-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/method_calls_own_method_agreeing",
+  "vector": "a_method_that_calls_another_of_its_type_at_an_input_both_versions_agree_on",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
