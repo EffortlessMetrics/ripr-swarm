@@ -869,9 +869,12 @@ fn extract_source_facts_with(
     let import_time_called =
         super::related_tests::import_time_calls::import_time_called_functions(&module.body);
     let callbacks = super::module_constants::literal_setattr_callbacks(source, &module.body);
+    let attributes_read =
+        super::related_tests::imported_module_calls::attribute_names_read(&module.body);
     for owner in snapshot.owners.iter_mut().filter(|owner| {
         owner.class_path.is_empty() && matches!(owner.owner_kind, Some(OwnerKind::Function))
     }) {
+        owner.class_facts.name_read_as_attribute = attributes_read.contains(&owner.name);
         owner.class_facts.module_objects = module_objects.clone();
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
         owner.class_facts.opaque_module_rebound_names = opaque_module_rebound_names.clone();
