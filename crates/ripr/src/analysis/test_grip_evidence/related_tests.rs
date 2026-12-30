@@ -638,6 +638,14 @@ fn match_direct_owner_name_calls(
                 owner.impl_trait.as_deref(),
             )
         {
+            // #4760: same-named call on another impl still relates weakly.
+            insert_related_candidate(
+                candidates,
+                context,
+                prefix,
+                *test_index,
+                RelationReason::WeakTokenSubstring,
+            );
             continue;
         }
         // `ByteSize::kb(1)` or `size.kb()` never calls a free `kb` (#6713).
