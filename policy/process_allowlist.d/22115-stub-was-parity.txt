@@ -1,1 +1,0 @@
-crates/ripr/src/mcp/gaps/stub_was_parity_tests.rs|Command::new|1|mcp-stub-parity|#22115: starts only local `git` in a temp repository, so the MCP and check stub commands are built from a real diff; no network or credential operation.

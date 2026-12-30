@@ -322,7 +322,7 @@ fn stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line() -> Resu
         Err(TestStubError::Ambiguous { .. })
     ));
     assert_eq!(
-        stub_route_mcp_projection(&root, field, None).0,
+        stub_route_seam_choice(&root, field),
         StubRouteSeamChoice::SeamId(retries.id().as_str().to_string())
     );
     // Unresolved ambiguity: an expression that narrows to neither field
@@ -331,7 +331,7 @@ fn stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line() -> Resu
     let mut unnarrowed = field.clone();
     unnarrowed.probe.expression = "retries: 5, verbose: false".to_string();
     assert_eq!(
-        stub_route_mcp_projection(&root, &unnarrowed, None).0,
+        stub_route_seam_choice(&root, &unnarrowed),
         StubRouteSeamChoice::Unrunnable
     );
     for finding in output.findings.iter().filter(|finding| {
@@ -350,7 +350,7 @@ fn stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line() -> Resu
         .is_ok()
         {
             assert_eq!(
-                stub_route_mcp_projection(&root, finding, None).0,
+                stub_route_seam_choice(&root, finding),
                 StubRouteSeamChoice::Location
             );
         }
@@ -638,20 +638,15 @@ fn limited_journey_hidden_unique_stub_is_not_projected() -> Result<(), String> {
     // routes without a classified-inventory lookup.
     assert_eq!(hidden.probe.family.as_str(), "return_value");
     let mut index = None;
-    let direct = stub_route_for_finding(&root, &config, hidden, None, &mut index)
+    let direct = stub_route_for_finding(&root, &config, hidden, &mut index)
         .ok_or("the hidden subject must independently resolve")?;
     assert!(matches!(direct.decision, StubRouteDecision::Stub { .. }));
     let original_count = INVENTORY_ENTRY_FACTS_CALLS.with(|count| count.replace(0));
     let mut selected_index = None;
-    let changed = output
-        .analysis_outcome
-        .as_ref()
-        .and_then(|outcome| outcome.changed_lines.as_ref());
     let selected_route = stub_route_for_finding(
         &root,
         &config,
         selected.ok_or("missing selected subject")?,
-        changed,
         &mut selected_index,
     )
     .ok_or("selected subject must keep its full route")?;
