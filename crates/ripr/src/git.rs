@@ -40,7 +40,7 @@ use crate::process_owner::OwnedProcess;
 const POST_KILL_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
 /// Deadline for joining a stdout/stderr reader after the direct child wait
-/// ends. A timed-out/killed child still uses [`POST_KILL_DRAIN_GRACE`]; a
+/// ends. A timed-out or terminated child still uses [`POST_KILL_DRAIN_GRACE`]; a
 /// child that exited on its own uses whatever remains of the call's overall
 /// deadline so a pipe-inheriting helper cannot block past `RIPR_GIT_TIMEOUT`
 /// (#22079).
