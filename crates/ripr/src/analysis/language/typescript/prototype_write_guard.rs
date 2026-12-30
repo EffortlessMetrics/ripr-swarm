@@ -953,7 +953,10 @@ fn foreign_prototype_member_assignment(source: &str, class_name: &str) -> bool {
 
 fn member_assignment_follows(rest: &str) -> bool {
     let rest = rest.trim_start();
-    let name_len: usize = rest
+    let Some(member) = rest.strip_prefix('.') else {
+        return false;
+    };
+    let name_len: usize = member
         .chars()
         .take_while(|ch| is_javascript_identifier_char(*ch))
         .map(char::len_utf8)
@@ -961,7 +964,7 @@ fn member_assignment_follows(rest: &str) -> bool {
     if name_len == 0 {
         return false;
     }
-    assignment_follows(&rest[name_len..])
+    assignment_follows(&member[name_len..])
 }
 
 fn bounded_class_prototype_token(source: &str, idx: usize, key_len: usize) -> bool {
