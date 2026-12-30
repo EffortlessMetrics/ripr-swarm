@@ -11083,18 +11083,45 @@ fn expect_actual_references_member(
     })
 }
 
+/// Text after each opener whose first argument is the value a test reads:
+/// `expect(`, and the equality assertions of node:assert and chai's `assert`
+/// (#22926), whose first argument is the actual value. `assert.ok`,
+/// `notStrictEqual` and the expected-value position are not openers, so they
+/// lend nothing.
+const ACTUAL_VALUE_OPENERS: [&str; 4] = [
+    "expect(",
+    "assert.strictEqual(",
+    "assert.equal(",
+    "assert.deepStrictEqual(",
+];
+
 fn expect_actual_slices(body_text: &str) -> Vec<&str> {
-    body_text
-        .match_indices("expect(")
-        .filter_map(|(idx, _)| {
-            if line_prefix_looks_like_comment_or_string(body_text, idx)
+    let mut slices: Vec<(usize, &str)> = ACTUAL_VALUE_OPENERS
+        .iter()
+        .flat_map(|opener| {
+            body_text
+                .match_indices(opener)
+                .map(move |(idx, _)| (idx, idx + opener.len(), *opener == "expect("))
+        })
+        .filter_map(|(idx, after, is_expect)| {
+            // `expect(` keeps its earlier, unbounded reading; an assertion
+            // opener must start its own token (`myassert.equal(` is not it).
+            let starts_clean = is_expect
+                || body_text[..idx]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.');
+            if !starts_clean
+                || line_prefix_looks_like_comment_or_string(body_text, idx)
                 || inside_block_comment(body_text, idx)
             {
                 return None;
             }
-            body_text.get(idx + "expect(".len()..)
+            body_text.get(after..).map(|rest| (idx, rest))
         })
-        .collect()
+        .collect();
+    slices.sort_by_key(|(idx, _)| *idx);
+    slices.into_iter().map(|(_, rest)| rest).collect()
 }
 
 /// A local declaration of the shadow-checked identifier found by the lexical

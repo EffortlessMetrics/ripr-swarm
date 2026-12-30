@@ -5038,6 +5038,14 @@ every argument is a plain value, and no spread or computed key can replace the
 function (#22714). A constant built by any other call (`make({ ... })`) is not
 read by key: the call can tie its keys together.
 
+The value a test reads from a module constant is the subject of `expect(...)`
+or, with node:assert and chai's `assert`, the first argument of
+`assert.strictEqual`, `assert.equal` or `assert.deepStrictEqual` (#22926):
+`assert.strictEqual(codes.A, 501)` is read like `expect(codes.A).toBe(501)`.
+`assert.ok`, `notStrictEqual`, the loose `deepEqual`, the expected-value
+position (`assert.strictEqual(501, codes.A)`) and a call on another receiver
+(`myassert.strictEqual`) lend nothing.
+
 A key-level edit of a one-line returned literal follows the same reading
 (#18007): a key added, removed or renamed, or a spread member added, removed
 or changed. A field is untouched when the literal lists it on both lines
