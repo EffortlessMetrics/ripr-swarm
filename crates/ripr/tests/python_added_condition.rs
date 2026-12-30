@@ -268,7 +268,7 @@ fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> 
         "        print(limit)\n    # a note at the header's indent\n        sum = limit\n",
     ] {
         let new =
-            format!("def f(values, limit=0):\n    if limit > 2:\n{body}    return sum(values)\n");
+            format!("def f(values, limit=0):\n    if limit == 3:\n{body}    return sum(values)\n");
         let class = header_class(OLD, &new, DIRECT)?;
         if class != "exposed" {
             return Err(format!(
@@ -283,7 +283,7 @@ fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> 
         "        if limit > 3:\n            print(limit)\n        else:\n            print(values)\n",
     ] {
         let new =
-            format!("def f(values, limit=0):\n    if limit > 2:\n{body}    return sum(values)\n");
+            format!("def f(values, limit=0):\n    if limit == 3:\n{body}    return sum(values)\n");
         let class = header_class(OLD, &new, DIRECT)?;
         if class == "exposed" {
             return Err(format!("no input makes the condition true ({body:?})"));
@@ -317,7 +317,7 @@ fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> 
     let caller = "\n\ndef g(values):\n    return f(values, 3)\n";
     let class = header_class(
         &format!("{OLD}{caller}"),
-        &format!("{NEW}{caller}"),
+        &format!("{}{caller}", NEW.replace("limit > 2", "limit == 3")),
         "from size import f, g\n\n\ndef test_f():\n    assert f([1, 2, 3], 2) == 6\n\n\ndef test_g():\n    assert g([1]) == -1\n",
     )?;
     if class != "exposed" {
