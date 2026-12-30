@@ -17274,17 +17274,21 @@ Field contract:
   schema `0.1`. `first-pr --check` and `doctor` treat a missing or different
   value as `stale_evidence` and print the refresh command. A packet without
   this field is a pre-0.11 artifact, not a contract-invalid document.
-- `status` is `actionable`, `blocked`, or `no_action`. It is reviewer context
-  only, not gate authority.
+- `status` is `actionable`, `blocked`, `manual_review`, or `no_action`. It is
+  reviewer context only, not gate authority. `manual_review` means analysis and
+  artifact composition finished but a person must inspect a changed-line finding
+  before repair work; it is not missing or malformed evidence.
 - `posture` is always `advisory`.
 - `selected.state` is `top_gap` for a selected repairable gap,
   `missing_artifact`, `malformed_artifact`, `stale_artifact`, `wrong_root`
   (including selected-root preflight failures), `blocked_artifact`, or `timeout`
-  for blocked recovery states, and
+  for blocked recovery states, `manual_review` when composition finished but a
+  changed-line finding has no machine repair start, and
   `empty_diff` or `no_action` for no-action states.
 - `selected.output_state` is the canonical no-output/fail-closed state for
   machine consumers. It distinguishes `actionable_gap`, `clean`,
-  `no_actionable_gap`, `missing_artifacts`, `stale_evidence`, `wrong_root`,
+  `no_actionable_gap`, `manual_review_needed`, `missing_artifacts`,
+  `stale_evidence`, `wrong_root`,
   `language_disabled`, `adapter_unavailable`, `preview_disabled`,
   `preview_limited`, `malformed_artifact`, `timeout_partial`,
   `server_unavailable`, `unsupported_schema`, `unsafe_path`, and
