@@ -1177,6 +1177,7 @@ fn render_adds_presentation_text_finding_alignment_when_supported() -> Result<()
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -1314,6 +1315,7 @@ fn render_projects_presentation_text_visibility_and_observer_states() -> Result<
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -1497,6 +1499,7 @@ fn render_projects_config_policy_alignment_states() -> Result<(), String> {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -2473,6 +2476,7 @@ fn sample_output(base: Option<String>) -> CheckOutput {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     }
@@ -2617,6 +2621,7 @@ fn json_size_budget_for_many_shared_line_text_value_facts() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -2738,6 +2743,7 @@ fn single_finding_output(finding: Finding) -> CheckOutput {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     }
@@ -2772,6 +2778,7 @@ fn json_render_emits_scope_disclosures_when_no_scope_provided() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -2842,6 +2849,7 @@ fn json_render_omits_scope_disclosures_when_scope_provided() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -2888,6 +2896,7 @@ fn json_guidance_recommends_pilot_not_mode_fast() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };

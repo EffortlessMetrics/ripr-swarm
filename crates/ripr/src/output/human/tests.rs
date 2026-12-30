@@ -62,6 +62,7 @@ fn render_includes_summary_counts_and_empty_findings_message() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -120,6 +121,7 @@ fn empty_range_output(
         analysis_outcome: Some(outcome),
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: base.map(|base| crate::analysis::AnalyzedRevisions {
             base_ref: base.to_string(),
@@ -433,6 +435,7 @@ fn header_names_the_loaded_config_path() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -483,6 +486,7 @@ fn header_root_line_uses_human_path_not_raw_display() {
             analysis_outcome: None,
             partial_scope: None,
             file_fact_cache: None,
+            dispatched_preview_languages: Vec::new(),
 
             analyzed_revisions: None,
         };
@@ -517,6 +521,7 @@ fn untracked_only_note_names_the_staging_repair() {
         no_scope_provided: false,
         unanalyzed_working_tree: true,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
         outside_root_changes: None,
 
         analyzed_revisions: None,
@@ -574,6 +579,7 @@ fn untracked_note_escapes_control_bytes_in_named_paths() {
         no_scope_provided: false,
         unanalyzed_working_tree: true,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
         outside_root_changes: None,
 
         analyzed_revisions: None,
@@ -617,6 +623,7 @@ fn tracked_only_note_qualifies_the_worktree_remedy() {
         no_scope_provided: false,
         unanalyzed_working_tree: true,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
         outside_root_changes: None,
 
         analyzed_revisions: None,
@@ -661,6 +668,7 @@ fn ignored_only_committed_read_names_force_intent_to_add() {
         no_scope_provided: false,
         unanalyzed_working_tree: false,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
         outside_root_changes: None,
 
         analyzed_revisions: None,
@@ -714,6 +722,7 @@ fn combined_untracked_and_ignored_note_names_both_repairs() {
         no_scope_provided: false,
         unanalyzed_working_tree: true,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
         outside_root_changes: None,
 
         analyzed_revisions: None,
@@ -778,6 +787,7 @@ fn summary_header_keeps_the_unknown_classes_separate() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -849,6 +859,7 @@ fn summary_header_unsuppressed_total_denominator_reflects_suppression() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -903,6 +914,7 @@ fn summary_header_names_every_class_with_its_canonical_token() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -1005,6 +1017,7 @@ fn partial_outcome_output(findings: Vec<Finding>) -> Result<CheckOutput, String>
         analysis_outcome: Some(outcome),
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     })
@@ -1393,6 +1406,7 @@ fn eol_only_outcome_output(findings: Vec<Finding>) -> Result<CheckOutput, String
         analysis_outcome: Some(outcome),
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     })
@@ -1494,6 +1508,7 @@ fn gap_bound_start_names_the_commit_first_on_a_dirty_tree() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -1658,6 +1673,7 @@ fn bounded_human_output_suggests_explain_and_context_for_top_finding() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -1710,6 +1726,7 @@ fn bounded_human_output_prints_repair_only_for_the_routed_top_finding() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -2510,6 +2527,7 @@ fn start_here_prefers_a_python_finding_with_a_repair_card() {
             analysis_outcome: None,
             partial_scope: None,
             file_fact_cache: None,
+            dispatched_preview_languages: Vec::new(),
 
             analyzed_revisions: None,
         };
@@ -2562,6 +2580,7 @@ fn render_replaces_hidden_block_with_more_when_nothing_is_omitted() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -2614,6 +2633,7 @@ fn render_keeps_hidden_block_when_findings_are_omitted() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -3697,6 +3717,7 @@ fn render_omits_language_breakdown_for_rust_only_run() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -3749,6 +3770,7 @@ fn render_emits_language_breakdown_when_non_rust_files_counted() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -3826,6 +3848,7 @@ fn bounded_human_output_caps_many_findings_and_reports_omitted_count() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -3884,6 +3907,7 @@ fn bounded_human_output_does_not_select_exposed_over_non_exposed_repair() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -3921,6 +3945,7 @@ fn bounded_human_output_reports_missing_scope_as_start_here_state() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -3982,6 +4007,7 @@ fn bounded_human_output_puts_one_blank_line_before_a_trailing_note() {
             analysis_outcome: None,
             partial_scope: None,
             file_fact_cache: None,
+            dispatched_preview_languages: Vec::new(),
 
             analyzed_revisions: None,
         };
@@ -4026,6 +4052,7 @@ fn human_full_puts_one_blank_line_between_the_last_finding_and_a_trailing_note()
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -4213,6 +4240,7 @@ fn empty_live_output(no_scope_provided: bool) -> CheckOutput {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: Some(crate::analysis::AnalyzedRevisions {
             base_ref: "main".to_string(),
@@ -4451,6 +4479,7 @@ fn bounded_human_output_keeps_preview_language_in_preview_limited_state() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -5752,6 +5781,7 @@ fn single_finding_output(finding: Finding) -> CheckOutput {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     }
@@ -5863,6 +5893,7 @@ fn bounded_human_output_prefers_stable_gap_over_preview_with_route() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -5916,6 +5947,7 @@ fn human_full_preserves_legacy_all_findings_output() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -6037,6 +6069,7 @@ fn human_full_prints_each_finding_id_exactly_once() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -6112,6 +6145,7 @@ fn worktree_digest_prints_worktree_drill_in_commands() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -6173,6 +6207,7 @@ fn worktree_human_full_prints_worktree_drill_in_per_finding() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -6252,6 +6287,7 @@ fn worktree_full_with_suppressed_and_drill_in(
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -6370,6 +6406,7 @@ fn render_lists_policy_suppressed_findings_compactly_with_warnings() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -6425,6 +6462,7 @@ fn bounded_human_output_reports_no_actionable_gap_when_all_findings_suppressed()
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -6479,6 +6517,7 @@ fn human_output_discloses_limited_partial_scope_run_state() -> Result<(), String
             partition_identity: "c".repeat(64),
         }),
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -6577,6 +6616,7 @@ fn partial_scope_output(
             partition_identity: "c".repeat(64),
         }),
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     }
@@ -6724,6 +6764,7 @@ fn human_output_escapes_control_bytes_in_selected_paths() -> Result<(), String> 
             partition_identity: "c".repeat(64),
         }),
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -9275,6 +9316,7 @@ pub(super) fn bounded_output_with_findings(findings: Vec<Finding>) -> CheckOutpu
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     }
@@ -9457,6 +9499,7 @@ fn render_emits_preview_disclosure_when_typescript_files_in_scope() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: vec!["typescript".to_string()],
 
         analyzed_revisions: None,
     };
@@ -9515,6 +9558,7 @@ fn render_python_not_enabled_note_uses_typed_nested_packages() {
             outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             file_fact_cache: None,
+            dispatched_preview_languages: Vec::new(),
             suppression: None,
             analysis_outcome: None,
             partial_scope: None,
@@ -9611,6 +9655,7 @@ fn render_python_not_enabled_note_names_every_changed_package() {
         outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
         suppression: None,
         analysis_outcome: None,
         partial_scope: None,
@@ -9661,6 +9706,7 @@ fn render_emits_preview_disclosure_when_python_files_in_scope() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: vec!["python".to_string()],
 
         analyzed_revisions: None,
     };
@@ -9716,6 +9762,7 @@ fn render_omits_preview_disclosure_for_pure_rust_scope() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -9766,6 +9813,7 @@ fn render_preview_disclosure_count_matches_advisory_file_count() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: vec!["typescript".to_string()],
 
         analyzed_revisions: None,
     };
@@ -9814,6 +9862,7 @@ fn render_emits_singular_perl_disclosure_when_adapter_disabled() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -9915,6 +9964,7 @@ fn render_not_enabled_disclosure_includes_language_specific_toml_block() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -9998,6 +10048,7 @@ fn render_not_enabled_disclosure_keeps_rust_when_root_has_rust_markers() -> Resu
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10089,6 +10140,7 @@ fn render_emits_no_scope_guidance_when_no_scope_provided_and_empty() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10149,6 +10201,7 @@ fn render_omits_no_scope_guidance_when_scope_provided_and_empty() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10194,6 +10247,7 @@ fn render_no_scope_guidance_uses_conservative_static_language() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10241,6 +10295,7 @@ fn guidance_recommends_pilot_not_mode_fast() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10291,6 +10346,7 @@ fn render_emits_all_no_path_disclosure_when_all_findings_are_no_path() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10345,6 +10401,7 @@ fn python_note_output(
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     }
@@ -10503,6 +10560,7 @@ fn all_no_path_disclosure_for_bindings_does_not_presume_external_tests_exist() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10573,6 +10631,7 @@ fn render_emits_all_no_path_disclosure_for_infection_unknown_findings() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10635,6 +10694,7 @@ fn render_all_no_path_disclosure_counts_linked_related_tests() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10701,6 +10761,7 @@ fn all_no_path_disclosure_counts_related_tests_before_packing() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10799,6 +10860,7 @@ fn render_omits_all_no_path_disclosure_when_a_finding_reaches() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10850,6 +10912,7 @@ fn render_keeps_all_no_path_disclosure_for_callee_only_reach() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10895,6 +10958,7 @@ fn render_omits_all_no_path_disclosure_when_exposed_finding_exists() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10937,6 +11001,7 @@ fn render_omits_all_no_path_disclosure_when_weakly_exposed_finding_exists() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -10976,6 +11041,7 @@ fn render_omits_all_no_path_disclosure_when_zero_findings() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -11020,6 +11086,7 @@ fn render_all_no_path_disclosure_uses_finding_count_not_probe_count() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -11063,6 +11130,7 @@ fn render_all_no_path_disclosure_uses_conservative_static_language() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -11119,6 +11187,11 @@ fn preview_disclosure_counts_files_with_language_display_names() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: vec![
+            "typescript".to_string(),
+            "python".to_string(),
+            "javascript".to_string(),
+        ],
 
         analyzed_revisions: None,
     };
@@ -11167,7 +11240,7 @@ fn typescript_advisory_names_javascript_and_mixed_files() {
             enabled,
             nested_packages: Vec::new(),
         };
-    let render_one = |advisory: PreviewLanguageAdvisory| {
+    let render_one = |advisory: PreviewLanguageAdvisory, completed: &[&str]| {
         render(&CheckOutput {
             value_origins: Default::default(),
             harness_projections: Vec::new(),
@@ -11191,28 +11264,29 @@ fn typescript_advisory_names_javascript_and_mixed_files() {
             analysis_outcome: None,
             partial_scope: None,
             file_fact_cache: None,
+            dispatched_preview_languages: completed.iter().map(ToString::to_string).collect(),
 
             analyzed_revisions: None,
         })
     };
 
-    let javascript_only = render_one(advisory(1, 1, true));
+    let javascript_only = render_one(advisory(1, 1, true), &["javascript"]);
     assert!(
         javascript_only.contains("Note: 1 JavaScript file analyzed under preview support"),
         "{javascript_only}"
     );
-    let mixed = render_one(advisory(3, 1, true));
+    let mixed = render_one(advisory(3, 1, true), &["typescript", "javascript"]);
     assert!(
         mixed.contains("Note: 3 TypeScript/JavaScript files analyzed under preview support"),
         "{mixed}"
     );
-    let typescript_only = render_one(advisory(2, 0, true));
+    let typescript_only = render_one(advisory(2, 0, true), &["typescript"]);
     assert!(
         typescript_only.contains("Note: 2 TypeScript files analyzed under preview support"),
         "{typescript_only}"
     );
 
-    let not_enabled = render_one(advisory(1, 1, false));
+    let not_enabled = render_one(advisory(1, 1, false), &[]);
     let expected = if cfg!(feature = "lang-typescript") {
         "Note: this diff contains 1 JavaScript file. The TypeScript/JavaScript adapter is preview"
     } else {
@@ -11233,7 +11307,7 @@ fn typescript_advisory_names_javascript_and_mixed_files() {
     // A TypeScript-only diff counts TypeScript files and gets no
     // JavaScript gloss. The adapter name itself says
     // "TypeScript/JavaScript" in every build.
-    let typescript_not_enabled = render_one(advisory(1, 0, false));
+    let typescript_not_enabled = render_one(advisory(1, 0, false), &[]);
     assert!(
         typescript_not_enabled.contains("Note: this diff contains 1 TypeScript file."),
         "{typescript_not_enabled}"
@@ -11389,6 +11463,7 @@ fn untraced_reach_no_path_finding_does_not_claim_no_test_reaches_it() {
             analysis_outcome: None,
             partial_scope: None,
             file_fact_cache: None,
+            dispatched_preview_languages: Vec::new(),
 
             analyzed_revisions: None,
         };
