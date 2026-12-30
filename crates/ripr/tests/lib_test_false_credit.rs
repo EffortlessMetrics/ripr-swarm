@@ -1502,6 +1502,19 @@ fn skipped_child_tests(extra: &[(&str, &str)]) -> Result<TempCrate, String> {
     TempCrate::create_in(WORKSPACE, &files, "a/src/lib.rs", 1)
 }
 
+/// Instant mode does not read an unchanged test file, so it abstains here.
+fn assert_class_where_test_files_are_read(
+    fixture: &TempCrate,
+    class: ExposureClass,
+    label: &str,
+) -> Result<(), String> {
+    for mode in [Mode::Draft, Mode::Fast, Mode::Deep, Mode::Ready] {
+        let finding = fixture.finding_in(mode.clone())?;
+        assert_eq!(finding.class, class, "{label} in {mode:?}: {finding:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_same_named_module_elsewhere_does_not_restore_skipped_credit() -> Result<(), String> {
     // #22076: `mod tests;` in another package, or below a sibling module of
@@ -1525,18 +1538,25 @@ fn a_same_named_module_elsewhere_does_not_restore_skipped_credit() -> Result<(),
             ],
         ),
     ] {
-        assert_no_static_path_in_every_mode(&skipped_child_tests(extra)?, label)?;
+        assert_class_where_test_files_are_read(
+            &skipped_child_tests(extra)?,
+            ExposureClass::NoStaticPath,
+            label,
+        )?;
     }
     Ok(())
 }
 
 #[test]
-fn a_module_that_can_reach_the_skipped_file_keeps_credit() -> Result<(), String> {
+fn a_module_that_can_reach_the_skipped_file_keeps_its_reading() -> Result<(), String> {
     // Each second mount compiles `a/src/m/tests.rs` into a target that runs,
     // without spelling its file name.
-    for (label, extra) in [
+    for (label, class, extra) in [
         (
+            // The file then has two parent modules, so its assertion is not
+            // resolved; the test is still known to run.
             "a declared binary beside the file",
+            ExposureClass::StaticUnknown,
             &[
                 ("a/src/n.rs", "\n"),
                 (
@@ -1552,6 +1572,7 @@ fn a_module_that_can_reach_the_skipped_file_keeps_credit() -> Result<(), String>
         ),
         (
             "a module of another package mounted by path",
+            ExposureClass::Exposed,
             &[
                 ("a/src/n.rs", "\n"),
                 ("a/src/m/side.rs", "#[cfg(test)]\nmod tests;\n"),
@@ -1562,7 +1583,7 @@ fn a_module_that_can_reach_the_skipped_file_keeps_credit() -> Result<(), String>
             ],
         ),
     ] {
-        assert_exposed_in_every_mode(&skipped_child_tests(extra)?, label)?;
+        assert_class_where_test_files_are_read(&skipped_child_tests(extra)?, class, label)?;
     }
     Ok(())
 }
