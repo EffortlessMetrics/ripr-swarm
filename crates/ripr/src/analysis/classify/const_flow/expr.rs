@@ -407,9 +407,38 @@ struct Parser<'a> {
     trait_body: bool,
     /// The extended grammar (module doc). Off for every other expression.
     extended: bool,
+    /// An upper bound on the nesting depth of the tree read so far: every
+    /// operand and every postfix wrap adds one, and the elements of one
+    /// comma-separated list count as siblings (the deepest one counts).
+    depth: usize,
 }
 
+/// Deepest expression tree this reader builds. The parser, the evaluator,
+/// substitution and the tree's own drop all recurse once per level, so a
+/// constant initialized with a few thousand prefix operators, parentheses or
+/// chained operators overflowed the analysis stack and aborted the run
+/// (#20360). Past this depth the text is unreadable, like any other text
+/// outside the grammar. Real initializers nest a few levels.
+const MAX_EXPR_DEPTH: usize = 256;
+
 impl Parser<'_> {
+    /// Count one more nesting level; `None` past [`MAX_EXPR_DEPTH`].
+    fn deepen(&mut self) -> Option<()> {
+        self.depth += 1;
+        (self.depth <= MAX_EXPR_DEPTH).then_some(())
+    }
+
+    /// One element of a comma-separated list that began at depth `start`.
+    /// Siblings do not nest in each other, so each starts over at `start`
+    /// and `deepest` keeps the largest depth any of them reached.
+    fn element(&mut self, start: usize, deepest: &mut usize) -> Option<Expr> {
+        self.depth = start;
+        let element = self.expression(1)?;
+        *deepest = (*deepest).max(self.depth);
+        self.depth = *deepest;
+        Some(element)
+    }
+
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.at)
     }
@@ -457,12 +486,14 @@ impl Parser<'_> {
                 return None;
             };
             self.at += 1;
+            self.deepen()?;
             expr = Expr::Cast(Box::new(expr), int_type(&ty)?);
         }
         Some(expr)
     }
 
     fn unary(&mut self) -> Option<Expr> {
+        self.deepen()?;
         if self.eat("!") {
             return Some(Expr::Not(Box::new(self.unary()?)));
         }
@@ -490,6 +521,7 @@ impl Parser<'_> {
                 return None;
             }
             let args = self.arguments()?;
+            self.deepen()?;
             expr = Expr::Method(Box::new(expr), method, args);
         }
         Some(expr)
@@ -498,8 +530,9 @@ impl Parser<'_> {
     /// Comma-separated expressions up to the `)` that closes the group.
     fn arguments(&mut self) -> Option<Vec<Expr>> {
         let mut args = Vec::new();
+        let (start, mut deepest) = (self.depth, self.depth);
         while !self.eat(")") {
-            args.push(self.expression(1)?);
+            args.push(self.element(start, &mut deepest)?);
             if !self.eat(",") && self.peek() != Some(&Token::Punct(")")) {
                 return None;
             }
@@ -515,11 +548,12 @@ impl Parser<'_> {
             Token::Str(value) => Some(Expr::Literal(Value::Str(value))),
             Token::Bytes(bytes) => Some(Expr::Literal(Value::Bytes(bytes))),
             Token::Punct("(") => {
-                let inner = self.expression(1)?;
+                let (start, mut deepest) = (self.depth, self.depth);
+                let inner = self.element(start, &mut deepest)?;
                 if self.extended && self.eat(",") {
                     let mut elements = vec![inner];
                     while !self.eat(")") {
-                        elements.push(self.expression(1)?);
+                        elements.push(self.element(start, &mut deepest)?);
                         if !self.eat(",") && self.peek() != Some(&Token::Punct(")")) {
                             return None;
                         }
@@ -586,13 +620,14 @@ impl Parser<'_> {
     /// (`..base`), a repeated field and an empty literal are unreadable.
     fn struct_literal(&mut self, name: String) -> Option<Expr> {
         let mut fields = Vec::new();
+        let (start, mut deepest) = (self.depth, self.depth);
         while !self.eat("}") {
             let Some(Token::Ident(field)) = self.peek().cloned() else {
                 return None;
             };
             self.at += 1;
             let value = if self.eat(":") {
-                self.expression(1)?
+                self.element(start, &mut deepest)?
             } else {
                 Expr::Var(field.clone())
             };
@@ -645,6 +680,7 @@ impl Parser<'_> {
         };
         self.at += 1;
         let mut args = Vec::new();
+        let (start, mut deepest) = (self.depth, self.depth);
         while !self.eat(")") {
             if !self.eat(",") {
                 return None;
@@ -652,7 +688,7 @@ impl Parser<'_> {
             if self.eat(")") {
                 break;
             }
-            args.push(self.expression(1)?);
+            args.push(self.element(start, &mut deepest)?);
         }
         Some(Expr::Format(template, args))
     }
@@ -672,6 +708,7 @@ fn parse_tokens_with(tokens: &[Token], trait_body: bool, extended: bool) -> Opti
         at: 0,
         trait_body,
         extended,
+        depth: 0,
     };
     let expr = parser.expression(1)?;
     (parser.at == tokens.len()).then_some(expr)
@@ -860,6 +897,66 @@ impl Expr {
             Self::Index(base, index) => base.first_call().or_else(|| index.first_call()),
             Self::Cast(inner, _) => inner.first_call(),
             Self::Struct(_, fields) => fields.iter().find_map(|(_, value, _)| value.first_call()),
+        }
+    }
+
+    /// Whether arithmetic is done on a reader's result, which could overflow
+    /// in the result's type.
+    fn computes_on_a_call(&self) -> bool {
+        match self {
+            Self::Not(inner) => inner.computes_on_a_call(),
+            Self::Bin(op, left, right)
+                if op.is_comparison() || matches!(op, BinOp::And | BinOp::Or) =>
+            {
+                left.computes_on_a_call() || right.computes_on_a_call()
+            }
+            Self::Neg(_) | Self::Bin(..) => self.first_call().is_some(),
+            // `min` and `len` cannot overflow, but what they are called on may.
+            Self::Method(receiver, _, args) => {
+                receiver.computes_on_a_call() || args.iter().any(Self::computes_on_a_call)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether arithmetic is done on anything but written-out values.
+    fn computes(&self) -> bool {
+        let here = match self {
+            Self::Neg(_) => true,
+            Self::Bin(op, ..) => !op.is_comparison() && !matches!(op, BinOp::And | BinOp::Or),
+            _ => false,
+        };
+        here && !self.is_literal_only()
+            || match self {
+                Self::Literal(_) | Self::Var(_) => false,
+                Self::Not(inner) | Self::Neg(inner) | Self::Cast(inner, _) => inner.computes(),
+                Self::Bin(_, left, right) | Self::Index(left, right) => {
+                    left.computes() || right.computes()
+                }
+                Self::Method(receiver, _, args) => {
+                    receiver.computes() || args.iter().any(Self::computes)
+                }
+                Self::Call(_, args) | Self::Format(_, args) | Self::Tuple(args) => {
+                    args.iter().any(Self::computes)
+                }
+                Self::If(condition, then, otherwise) => {
+                    condition.computes() || then.computes() || otherwise.computes()
+                }
+                Self::Struct(_, fields) => fields.iter().any(|(_, value, _)| value.computes()),
+            }
+    }
+
+    /// Whether this is a `usize` that a `len()` gave.
+    fn is_length(&self) -> bool {
+        match self {
+            Self::Method(receiver, method, args) => {
+                method == "len" || receiver.is_length() || args.iter().any(Self::is_length)
+            }
+            Self::Bin(op, left, right) => {
+                !op.is_comparison() && (left.is_length() || right.is_length())
+            }
+            Self::If(_, then, otherwise) => then.is_length() || otherwise.is_length(),
+            _ => false,
         }
     }
 
@@ -1217,6 +1314,26 @@ impl Assertion {
         }
     }
 
+    /// Whether the assertion does arithmetic on a call's result
+    /// (`read() - 10 != 0`), which may overflow in the result's own type. This
+    /// evaluator checks a reader's arithmetic, not the assertion's.
+    pub(in crate::analysis::classify) fn computes_on_a_call(&self) -> bool {
+        match self {
+            Self::True(expr) => expr.computes_on_a_call(),
+            Self::Eq(left, right) | Self::Ne(left, right) => {
+                left.computes_on_a_call() || right.computes_on_a_call()
+            }
+        }
+    }
+
+    /// Whether an operand does arithmetic on anything but written-out values.
+    pub(in crate::analysis::classify) fn computes(&self) -> bool {
+        match self {
+            Self::True(expr) => expr.computes(),
+            Self::Eq(left, right) | Self::Ne(left, right) => left.computes() || right.computes(),
+        }
+    }
+
     pub(in crate::analysis::classify) fn call_names(&self) -> Vec<String> {
         let mut names = Vec::new();
         match self {
@@ -1369,10 +1486,13 @@ impl Machine<'_> {
             hi: i64::MAX,
             calls: true,
         };
-        let expr = match assertion {
-            Assertion::True(expr) | Assertion::Eq(expr, _) | Assertion::Ne(expr, _) => expr,
+        let call = match assertion {
+            Assertion::True(expr) => expr.first_call(),
+            Assertion::Eq(left, right) | Assertion::Ne(left, right) => {
+                left.first_call().or_else(|| right.first_call())
+            }
         };
-        eval(expr.first_call()?, &scope, Some(self))
+        eval(call?, &scope, Some(self))
     }
 }
 
@@ -1405,7 +1525,8 @@ fn eval(expr: &Expr, scope: &Scope<'_>, machine: Option<&Machine<'_>>) -> Option
             }
             let right = eval(right, scope, machine)?;
             binary(*op, left, right).filter(|value| match value {
-                Value::Int(v) => in_range(*v),
+                // `"ab".len() - 3` underflows.
+                Value::Int(v) => in_range(*v) && (*v >= 0 || !expr.is_length()),
                 _ => true,
             })
         }

@@ -681,6 +681,7 @@ fn action_artifact() -> ValidatedGapArtifact {
     };
     ValidatedGapArtifact::GapDecisionLedger(ValidatedGapDecisionLedgerArtifact {
         common: ValidatedGapArtifactCommon {
+            repair_kind: None,
             root: Some(".".to_string()),
             language: Some(LanguageId::Python),
             language_status: Some(LanguageStatus::Preview),
@@ -785,8 +786,10 @@ fn python_snapshot() -> AnalysisSnapshot {
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     }
 }
 

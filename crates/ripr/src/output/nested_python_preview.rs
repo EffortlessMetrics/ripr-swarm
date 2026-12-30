@@ -4,6 +4,7 @@
 use crate::agent::loop_commands::{bound_root_path, root_path_display, shell_arg};
 use crate::analysis::PreviewLanguageAdvisory;
 use crate::domain::LanguageId;
+use crate::terminal_text::single_line;
 use std::path::{Path, PathBuf};
 
 /// Machine-readable nested-package facts for one not-enabled Python advisory.
@@ -28,7 +29,7 @@ impl NestedPythonDisclosure {
             ),
             [_package] => {
                 let target = self.suggested_check_root.as_ref()?;
-                let target = shell_arg(target);
+                let target = single_line(&shell_arg(target));
                 format!(
                     "\nPython packages found below this root: {names}. Or analyze the package with the changed files directly: `ripr check --root {target}`; tests in the other packages are then not read.\n"
                 )
@@ -47,16 +48,19 @@ impl NestedPythonDisclosure {
         let mut out = String::new();
         out.push_str(&format!(
             "preview_python_nested_packages={}\n",
-            self.packages.join(",")
+            single_line(&self.packages.join(","))
         ));
         if !self.packages_with_changes.is_empty() {
             out.push_str(&format!(
                 "preview_python_nested_changed={}\n",
-                self.packages_with_changes.join(",")
+                single_line(&self.packages_with_changes.join(","))
             ));
         }
         if let Some(root) = self.suggested_check_root.as_ref() {
-            out.push_str(&format!("preview_python_check_root={root}\n"));
+            out.push_str(&format!(
+                "preview_python_check_root={}\n",
+                single_line(root)
+            ));
         }
         out
     }
@@ -75,9 +79,10 @@ impl NestedPythonDisclosure {
                 let Some(target) = self.suggested_check_root.as_ref() else {
                     return String::new();
                 };
-                let target = shell_arg(target);
+                let target = single_line(&shell_arg(target));
                 format!(
-                    " Nested Python packages: {names}. Or run `ripr check --root {target}` for package `{package}` (other packages' tests are then not read)."
+                    " Nested Python packages: {names}. Or run `ripr check --root {target}` for package `{}` (other packages' tests are then not read).",
+                    single_line(package)
                 )
             }
             several => {
@@ -165,7 +170,7 @@ fn absolute_check_root_display(root: &Path, package: &str) -> String {
 fn quoted_package_names(packages: &[String]) -> String {
     packages
         .iter()
-        .map(|package| format!("`{package}`"))
+        .map(|package| format!("`{}`", single_line(package)))
         .collect::<Vec<_>>()
         .join(", ")
 }

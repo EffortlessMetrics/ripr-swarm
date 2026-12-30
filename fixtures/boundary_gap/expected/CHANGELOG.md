@@ -1,5 +1,12 @@
 # Golden Output Changes
 
+## Pending - agent brief next commands are single plain commands (#20656)
+
+`editor-agent-loop/agent-brief.json` drops the `mkdir -p ... &&` prefix from
+`next.inspect_packet`, `next.before_snapshot_command` and
+`next.after_snapshot_command`, which cmd.exe and Windows PowerShell could not
+run. Each `ripr check` command and redirect target is otherwise unchanged.
+
 ## Pending — corpus cache generation 1.254 for agent target-file name indexing (#19135)
 
 The #19135 seam-cache bump advances classified corpus generation from 1.253 to
@@ -2219,6 +2226,17 @@ Updated:
 
 Reason:
 RIPR-SPEC-0001: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — boundary_gap (44)
+
+Reason:
+RIPR-SPEC-0122 (#20283): the Write a test for it block names the inputs its stub already holds, on one added line above the command; no class, route or JSON change. The bless also writes the Evidence terms block at its current place above Start here (#17835), which the comparison already accepted.
 
 Command:
 `cargo xtask goldens bless boundary_gap --reason "..."`

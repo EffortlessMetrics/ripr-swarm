@@ -31,8 +31,8 @@
 //! every call in it keeps its spelling, so the assertion-context reader
 //! (`syntax/owner_pin.rs`) matches one of the two texts it fingerprints.
 //!
-//! A test already written is not judged again: when one run extends its
-//! index in place, a test written under the earlier file set stays written.
+//! A run that extends its index starts again from the parsed facts
+//! (#21723), so every test is judged once against the merged file set.
 //! Nothing written is stored in the on-disk fact cache, so each process
 //! judges from the source.
 

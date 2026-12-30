@@ -19,6 +19,7 @@ mod fold_changelog;
 pub(crate) mod freeze_readiness;
 pub(crate) mod inline_test_modules;
 mod install_receipt;
+mod lib_test_area_uses;
 pub(crate) mod lib_test_areas;
 mod library_selector;
 mod lint_ledger;
@@ -66,7 +67,7 @@ pub(crate) use executable_files::check_executable_files;
 pub(crate) use file_policy::FILE_POLICY_COVERED_BY_BUILD_BUDGET;
 pub(crate) use file_policy::{
     CoverageEnumeration, check_file_policy, check_file_policy_with,
-    is_covered_by_instrument_failure,
+    is_covered_by_instrument_failure, native_compiler_probe, run_native_policy,
 };
 pub(crate) use fold_changelog::fold_changelog;
 pub(crate) use install_receipt::install_receipt;

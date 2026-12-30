@@ -14,6 +14,9 @@ pub(crate) fn render_targeted_test_outcome_md(report: &TargetedTestOutcomeReport
     out.push_str(&format!("- before: {}\n", code_span(&report.before_path)));
     out.push_str(&format!("- after: {}\n", code_span(&report.after_path)));
     out.push_str(&repository_heads_line(report));
+    if let Some(change) = &report.release_change {
+        out.push_str(&format!("- ripr releases: {}\n", inline_prose(change)));
+    }
     out.push('\n');
 
     out.push_str("## Summary\n\n");

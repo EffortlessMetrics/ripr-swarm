@@ -8,7 +8,7 @@
 //! credit, and only when both facts are positively established; anything it
 //! cannot read keeps the ladder verdict.
 
-use super::ts_mask_literals_and_comments;
+use super::classifier::ts_mask_keeping_byte_offsets;
 
 /// Lower-case fragments that may make a call throw or reject, explicitly or
 /// through bad input. Deliberately generous: any hit keeps the ladder verdict.
@@ -107,7 +107,7 @@ pub(crate) fn catch_arm_guarding_json_parse(
         && target
             .trim()
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .all(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
     {
         rest = value.trim_start();
     }
@@ -149,11 +149,7 @@ fn catch_guarded_code(
     line_text: &str,
 ) -> Option<Vec<String>> {
     let wanted = line_text.trim();
-    if wanted.is_empty()
-        || wanted.starts_with('}')
-        || owner_source.contains('\r')
-        || !owner_source.is_ascii()
-    {
+    if wanted.is_empty() || wanted.starts_with('}') || owner_source.contains('\r') {
         return None;
     }
     let lines: Vec<&str> = owner_source.lines().collect();
@@ -161,7 +157,7 @@ fn catch_guarded_code(
         .checked_sub(start_line)
         .filter(|at| lines.get(*at).is_some_and(|line| line.trim() == wanted))?;
     let target: usize = lines.iter().take(index).map(|line| line.len() + 1).sum();
-    let masked = ts_mask_literals_and_comments(owner_source);
+    let masked = ts_mask_keeping_byte_offsets(owner_source);
     if masked.len() != owner_source.len() {
         return None;
     }
@@ -267,7 +263,7 @@ fn is_plain_statement(statement: &str, params: &[String]) -> bool {
     let rest = strip_word(statement, "return");
     let rest = strip_word(rest, "await");
     let name_len = rest
-        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
         .unwrap_or(rest.len());
     let (name, after) = rest.split_at(name_len);
     if name.is_empty() || !params.iter().any(|p| p == name) {
@@ -281,7 +277,9 @@ fn is_plain_statement(statement: &str, params: &[String]) -> bool {
         return false;
     };
     args.chars().all(|c| {
-        c.is_alphanumeric() || c.is_whitespace() || matches!(c, '_' | '$' | ',' | '"' | '\'' | '`')
+        crate::analysis::is_name_letter(c)
+            || c.is_whitespace()
+            || matches!(c, '_' | '$' | ',' | '"' | '\'' | '`')
     })
 }
 

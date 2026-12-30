@@ -161,6 +161,9 @@ pub struct RustIndex {
     /// as the renamed-import pass read them; `None` when there are none. Not
     /// serialized. Read it through [`Self::root_reexports_read_by`].
     pub(super) root_reexports: Option<crate::analysis::syntax::renamed_import::RootReexports>,
+    /// What a package-narrowed index leaves out (#21287); `None` when it
+    /// leaves out nothing or the caller did not say. Not serialized.
+    pub(crate) package_scope: Option<std::sync::Arc<super::PackageScope>>,
     /// `package_names` plus the crate names of workspace members that have
     /// at least one indexed file. Only the trusted-macro binding scan reads
     /// it: a glob import from such a crate brings in macros whose
@@ -195,6 +198,12 @@ pub struct RustIndex {
     /// composition pass; transient like `execution_module_parents`, and
     /// cleared on any membership change so a stale verdict cannot linger.
     pub(crate) cfg_kani_module_files: BTreeSet<PathBuf>,
+    /// #18314: some parsed out-of-line `mod name;` (default or literal
+    /// `#[path]`) names a child file the index does not hold (an unindexed
+    /// symlink or hidden-directory module, a missing file). Files that child
+    /// mounts get no module edge and would look orphaned. Set by the
+    /// composition pass; transient like `execution_module_parents`.
+    pub(crate) unresolved_module_declaration: bool,
     /// Files whose tests composition withheld because every execution root
     /// is a target `cargo test` does not run (#14962: `[lib] test = false`
     /// and kin, from cargo metadata). Transient like
@@ -206,7 +215,24 @@ pub struct RustIndex {
     /// part of its includer's compilation unit, so name scans that read the
     /// indexed sources (unseen-reach) must read this text too. Transient:
     /// rebuilt by role composition, never serialized.
+    ///
+    /// It also holds each file that [`Self::external_docs_read`] stands for.
     pub(crate) unindexed_fragment_sources: BTreeMap<PathBuf, String>,
+    /// `None` for an index that spans the workspace, which may decide from
+    /// its own sources that nothing names a function. `Some(..)` for an
+    /// index built from a few files (`FileSeamIndex`): its sources cannot
+    /// rule out a caller in another file, so the value is what the caller's
+    /// workspace-wide reading says about the one owner it asks about
+    /// (#20755). Transient, never serialized.
+    pub(crate) uncalled_owner_vouch: Option<bool>,
+    /// The root the composition pass ran against, for readers that must
+    /// look at files the index does not hold (#20863). `None` for an index
+    /// assembled without that pass.
+    pub(crate) workspace_root: Option<PathBuf>,
+    /// The text of the Rust files on disk that this index does not hold
+    /// ([`super::skipped_sources::skipped_rust_sources`]), read on first
+    /// use. `None` inside is doubt. Cleared on any membership change.
+    pub(crate) skipped_rust_sources: std::sync::OnceLock<Option<std::sync::Arc<[String]>>>,
     pub include_parents: BTreeMap<PathBuf, ResolvedIncludeParent>,
     pub include_limitations: Vec<RustIncludeLimitation>,
     pub non_utf8_sources: BTreeSet<PathBuf>,
@@ -231,6 +257,11 @@ pub struct RustIndex {
     /// `assert_*snapshot` macros any workspace file defines, read on first
     /// use (#12720). Not serialized, like the listing.
     pub(crate) local_snapshot_macros: crate::analysis::rust_snapshot_files::LocalSnapshotMacrosCell,
+    /// Files whose external docs are all literal `include_str!` files whose
+    /// text is in [`Self::unindexed_fragment_sources`] (#21271), so the
+    /// unseen-reach scan reads that text instead of assuming that the docs
+    /// call every function. Transient, like the map it describes.
+    pub(crate) external_docs_read: BTreeSet<PathBuf>,
     /// Run-scoped blanket-impl proxy map, built once per index and reused by
     /// every withheld finding (#13041 review). A cloned index copies the
     /// populated map, and every method that changes the index's functions
@@ -676,6 +707,12 @@ impl RustIndex {
             order: Some(&self.function_order),
         }
     }
+    /// Read the doc examples of `other`, an index of the same files at another
+    /// time, as this index's own. Each is a crate of its own in `other`'s lines.
+    pub(crate) fn adopt_doctests_of(&mut self, other: &Self) {
+        self.doctest_sources = other.doctest_sources.clone();
+    }
+
     /// The synthetic source of `test` when it is a registered doc example
     /// (`facts::doctests`), else `None`. The source declares one `#[test]`
     /// function named [`super::DOCTEST_FUNCTION_NAME`] spanning the test's
@@ -730,6 +767,8 @@ impl RustIndex {
     /// equal names, coordinates and bodies never collapse two occurrences.
     pub fn insert_file(&mut self, path: PathBuf, facts: FileFacts, flat: bool) {
         self.execution_module_parents = None;
+        self.unresolved_module_declaration = false;
+        self.skipped_rust_sources = std::sync::OnceLock::new();
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
         self.clear_function_derived_memos();
@@ -834,6 +873,8 @@ impl RustIndex {
         };
         self.clear_function_derived_memos();
         self.execution_module_parents = None;
+        self.unresolved_module_declaration = false;
+        self.skipped_rust_sources = std::sync::OnceLock::new();
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
         // Purge the flat memberships too: `finalize` keeps every record a

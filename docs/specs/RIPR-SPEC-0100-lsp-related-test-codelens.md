@@ -77,11 +77,19 @@ static-language vocabulary:
 | Condition | Required phrasing |
 |---|---|
 | `snapshot == None` | Return empty `Vec` (no lens at all) |
-| class is `no_static_path` | `"ripr: no static test path found (no path) · static, cached"` |
+| class is `no_static_path` | `"ripr: no static test path found (no path) · static"` |
 | `N == 0`, class is not `no_static_path` | `"ripr: no related tests found (CLASS)"` |
-| `N >= 1`, class is `exposed` | `"ripr: N related tests (exposed) · static, cached"` |
-| `N >= 1`, class is not `exposed` | `"ripr: N related tests, no static check of this change (CLASS) · static, cached"` |
+| `N >= 1`, class is `exposed` | `"ripr: N related tests (exposed) · static"` |
+| `N >= 1`, class is not `exposed` | `"ripr: N related tests, no static check of this change (CLASS) · static"` |
+| any | No snapshot age: an editor keeps a rendered title until it asks again, so an age in it goes wrong at once. The hover states the age |
 | Any TS/Python finding (preview) | Prefix with `"preview: "`; the class in parentheses does not repeat "preview" (#14462) |
+
+After a refresh that ends without a result (it failed, was cancelled, or a
+broken `ripr.toml` paused analysis), lenses still come from the retained
+snapshot. Their titles then start with `stale · `, and the client is asked to
+fetch them again once (#20781). The marker belongs to that snapshot: the next
+committed snapshot clears it, and a refresh that is only queued or running
+never adds or removes it.
 
 Forbidden words in any codeLens title (enforced by `check-static-language`):
 `killed`, `survived`, `proven`, `adequate`, `covered`, `passing`, and the
@@ -301,21 +309,21 @@ result:   [] (empty array, not a 0-count lens)
 
 ```
 finding:  class=exposed, related_tests.len()=3, language_status=None, no navigable related test
-title:    "ripr: 3 related tests (exposed) · static, cached · refresh saved workspace"
+title:    "ripr: 3 related tests (exposed) · static · refresh saved workspace"
 ```
 
 ### Rust NoStaticPath, 0 related tests
 
 ```
 finding:  class=no_static_path, related_tests.len()=0, language_status=None
-title:    "ripr: no static test path found (no path) · static, cached · refresh saved workspace"
+title:    "ripr: no static test path found (no path) · static · refresh saved workspace"
 ```
 
 ### TypeScript Preview, Exposed, 1 related test
 
 ```
 finding:  class=exposed, related_tests.len()=1, language_status=Some(Preview), no navigable related test
-title:    "preview: 1 related test (exposed) · static, cached · refresh saved workspace"
+title:    "preview: 1 related test (exposed) · static · refresh saved workspace"
 ```
 
 ### URI mismatch — filter works
@@ -328,22 +336,22 @@ result:   [lens for a.rs only]
 
 ## Test Mapping
 
-- `crates/ripr/src/lsp/lens.rs::tests::code_lens_response_no_snapshot_emits_nothing`
-- `crates/ripr/src/lsp/lens.rs::tests::code_lens_response_filters_to_requested_file`
-- `crates/ripr/src/lsp/lens.rs::tests::code_lens_response_zero_related_tests_is_honest`
-- `crates/ripr/src/lsp/lens.rs::tests::related_test_lens_title_no_static_path_names_the_static_limit`
-- `crates/ripr/src/lsp/lens.rs::tests::code_lens_response_reports_real_related_test_count`
-- `crates/ripr/src/lsp/lens.rs::tests::code_lens_response_collapses_identical_lenses_on_one_line`
-- `crates/ripr/src/lsp/lens.rs::tests::code_lens_response_collapses_identical_lenses_within_one_function`
-- `crates/ripr/src/lsp/lens.rs::tests::lens_click_never_opens_a_proximity_only_test_over_a_calling_one`
-- `crates/ripr/src/domain/diagnostic_witness.rs::tests::fix_site_prefers_a_call_bearing_test_over_a_proximity_only_oracle`
-- `crates/ripr/src/domain/diagnostic_witness.rs::tests::fix_site_prefers_a_calling_test_over_a_stronger_name_only_test`
-- `crates/ripr/src/domain/diagnostic_witness.rs::tests::a_suggested_proximity_only_test_is_not_the_fix_site`
-- `crates/ripr/src/domain/diagnostic_witness.rs::tests::proximity_only_related_tests_never_become_the_fix_site`
+- `crates/ripr/src/lsp/lens/tests.rs::code_lens_response_no_snapshot_emits_nothing`
+- `crates/ripr/src/lsp/lens/tests.rs::code_lens_response_filters_to_requested_file`
+- `crates/ripr/src/lsp/lens/tests.rs::code_lens_response_zero_related_tests_is_honest`
+- `crates/ripr/src/lsp/lens/tests.rs::related_test_lens_title_no_static_path_names_the_static_limit`
+- `crates/ripr/src/lsp/lens/tests.rs::code_lens_response_reports_real_related_test_count`
+- `crates/ripr/src/lsp/lens/tests.rs::code_lens_response_collapses_identical_lenses_on_one_line`
+- `crates/ripr/src/lsp/lens/tests.rs::code_lens_response_collapses_identical_lenses_within_one_function`
+- `crates/ripr/src/lsp/lens/tests.rs::lens_click_never_opens_a_proximity_only_test_over_a_calling_one`
+- `crates/ripr/src/domain/diagnostic_witness/tests.rs::fix_site_prefers_a_call_bearing_test_over_a_proximity_only_oracle`
+- `crates/ripr/src/domain/diagnostic_witness/tests.rs::fix_site_prefers_a_calling_test_over_a_stronger_name_only_test`
+- `crates/ripr/src/domain/diagnostic_witness/tests.rs::a_suggested_proximity_only_test_is_not_the_fix_site`
+- `crates/ripr/src/domain/diagnostic_witness/tests.rs::proximity_only_related_tests_never_become_the_fix_site`
 - `crates/ripr/src/lsp/tests.rs::seam_code_actions_skip_proximity_only_related_tests`
-- `crates/ripr/src/lsp/lens.rs::tests::code_lens_response_preview_finding_softens`
-- `crates/ripr/src/lsp/lens.rs::tests::code_lens_response_uncertain_class_does_not_claim_grip`
-- `crates/ripr/src/lsp/lens.rs::tests::code_lens_response_static_language_clean`
+- `crates/ripr/src/lsp/lens/tests.rs::code_lens_response_preview_finding_softens`
+- `crates/ripr/src/lsp/lens/tests.rs::code_lens_response_uncertain_class_does_not_claim_grip`
+- `crates/ripr/src/lsp/lens/tests.rs::code_lens_response_static_language_clean`
 - `crates/ripr/src/lsp/tests/bare_cr_origin_tests.rs::analysis_snapshot_lens_rows_use_captured_editor_row`
 - `crates/ripr/src/lsp/tests/bare_cr_origin_tests.rs::analysis_snapshot_published_hover_matches_captured_row`
 - `crates/ripr/src/lsp/tests/bare_cr_origin_tests.rs::analysis_snapshot_unpublished_line_lookup_uses_captured_row`
@@ -352,7 +360,7 @@ result:   [lens for a.rs only]
 - `crates/ripr/src/lsp/tests.rs::backend_code_lens_handler_delegates_to_lens_helper`
 - `crates/ripr/src/lsp/tests.rs::code_lens_is_withdrawn_for_an_unsaved_buffer_and_restored_when_buffer_matches_analyzed_content`
 
-- `crates/ripr/src/lsp/lens.rs::tests::code_lens_wire_advertises_an_honest_registered_refresh` — actual serialized nonempty lens has advertised refresh command and honest label.
+- `crates/ripr/src/lsp/lens/tests.rs::code_lens_wire_advertises_an_honest_registered_refresh` — actual serialized nonempty lens has advertised refresh command and honest label.
 - `crates/ripr/src/lsp/tests.rs::framed_code_lens_refresh_follows_semantic_lens_view_changes` — executes the command returned by the real lens response; unchanged input coalesces, changed saved source refreshes the view.
 
 ## Implementation Mapping

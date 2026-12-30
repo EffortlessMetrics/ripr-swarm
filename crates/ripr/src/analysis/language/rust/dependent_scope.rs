@@ -371,6 +371,10 @@ impl AdmissionQuery {
         if !unseen.may_reach_unseen(owner) || classify::is_assertion_shaped_owner(owner, index) {
             self.mentioned.extend(names.iter().cloned());
         }
+        // A dependent that names a function of an uncalled chain may enter it.
+        if let Some(chain) = unseen.uncalled_chain(owner, index) {
+            self.mentioned.extend(chain.names);
+        }
         let same_named = index
             .functions()
             .iter()
@@ -480,7 +484,7 @@ pub(super) fn admission_query(
             (changed.path.clone(), lines)
         })
         .collect::<Vec<_>>();
-    let cached = build_index(root, core_files, test_harnesses, consumed)?;
+    let cached = build_admission_core(root, core_files, test_harnesses, consumed)?;
     let query = AdmissionQuery::from_core_index(&cached.index, &changed_lines);
     Ok((query, cached))
 }
@@ -717,6 +721,10 @@ pub(super) fn admit_dependents(
     let mut composition = ComposedTargets::default();
     composition.note_all(root, &admitted)?;
     let drop_ins = crate::analysis::facts::drop_in::DropInManifests::new(root);
+    // #11613: a withheld file whose text a stored scan holds, and whose
+    // recorded questions still get the recorded answers, is not parsed again
+    // for its macro bindings.
+    let stored_macro_scans = classify::WithheldMacroBindings::stored_scans(&drop_ins);
     let members = crate::analysis::facts::member_crates::MemberCrates::new(root);
     // A package nested under a changed one relates like the owner's own, so
     // it is read first: its local empty macros join the query.
@@ -815,12 +823,16 @@ pub(super) fn admit_dependents(
                     tokens.insert_scanned(id, file_tokens);
                     withheld.push((*file).clone());
                     if !bindings_saturated {
-                        bindings_saturated = withheld_macro_bindings.absorb_with_members(
+                        // Read as the index does: a leading byte-order mark is
+                        // not source, and left in place it made the whole file
+                        // read as unparsed, refusing every trusted name.
+                        bindings_saturated = withheld_macro_bindings.absorb_with_stored_scans(
                             file,
-                            &String::from_utf8_lossy(bytes),
+                            &crate::analysis::facts::rust_source_text(bytes).text,
                             &query.package_names,
                             &drop_ins,
                             &members,
+                            stored_macro_scans.as_deref(),
                         );
                     }
                 }
@@ -1427,6 +1439,23 @@ fn build_index(
 ) -> Result<crate::analysis::facts::CachedRustIndex, String> {
     let loaded = load(root, files, consumed)?;
     crate::analysis::rust_index::build_analysis_index_from_loaded_files(
+        root,
+        &loaded,
+        test_harnesses,
+    )
+}
+
+/// [`build_index`] for the admission core, the one index the main build
+/// later extends: it keeps its parsed copy for that extension (#21723). The
+/// reach indexes are read as built, so they do not pay for the copy.
+fn build_admission_core(
+    root: &Path,
+    files: &[PathBuf],
+    test_harnesses: &[crate::config::TestHarnessRegistration],
+    consumed: &mut ConsumedRustSources,
+) -> Result<crate::analysis::facts::CachedRustIndex, String> {
+    let loaded = load(root, files, consumed)?;
+    crate::analysis::rust_index::build_extensible_analysis_index_from_loaded_files(
         root,
         &loaded,
         test_harnesses,
