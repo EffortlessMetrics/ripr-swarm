@@ -1191,6 +1191,8 @@ route of that name to one view. A test file that mentions `ROOT_URLCONF` or
 `exposed`: the finding lists the test and reads `static_unknown`, with
 `missing_import_graph` when no other limit applies, because the response is not
 compared with the change.
+A class view keeps the older relation of its method name (`self.client.get(...)`
+spells `get`), which is read first.
 
 A top-level `click.command` or `click.group` function that no test calls is
 related, with the weak `cli_runner_invoke` relation, to a test that passes it

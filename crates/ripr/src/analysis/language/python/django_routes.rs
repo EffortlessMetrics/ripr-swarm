@@ -136,16 +136,17 @@ pub(super) fn attach_django_views(
     }
     let mut by_file: BTreeMap<PathBuf, Vec<&mut PythonTest>> = BTreeMap::new();
     for test in tests {
-        if test.body_text.contains("lient") && !test.doctest_example {
+        if !test.doctest_example {
             by_file.entry(test.file.clone()).or_default().push(test);
         }
     }
     for (file, tests) in by_file {
         // `@override_settings(ROOT_URLCONF=...)` gives the test another table.
-        if sources
-            .get(&file)
-            .is_none_or(|source| source.contains("ROOT_URLCONF") || source.contains("urlconf"))
-        {
+        if sources.get(&file).is_none_or(|source| {
+            !source.contains("client") && !source.contains("Client")
+                || source.contains("ROOT_URLCONF")
+                || source.contains("urlconf")
+        }) {
             continue;
         }
         let Some(module) = reader.module(&file) else {

@@ -37,8 +37,8 @@ impl Project {
         self
     }
 
-    /// The views the tests of `source` request, and that each gives its owner
-    /// the reach-only relation.
+    /// The views the tests of `source` request. A function among them must have
+    /// the reach-only relation, and no other function may.
     fn views(&self, source: &str) -> Result<Vec<String>, String> {
         let test_file = Path::new("shop/tests/test_views.py");
         let views_file = Path::new("shop/views.py");
@@ -53,13 +53,21 @@ impl Project {
             views_file,
             sources.get(views_file).ok_or("the views file is missing")?,
         );
-        let mut found = Vec::new();
+        let mut found: Vec<String> = tests
+            .iter()
+            .flat_map(|test| test.django_views.iter().map(|(_, view)| view.clone()))
+            .collect();
+        // A method's name (`get`) is also spelled by the request itself, which
+        // an older relation reads first; a function shows this one.
         for owner in &owners {
-            for candidate in related_test_candidates(owner, &tests) {
-                if candidate.relation == PythonRelationKind::DjangoViewRequest {
-                    assert!(!candidate.relation.uses_oracle());
-                    found.push(owner.qualified_name.clone());
-                }
+            if owner.owner_kind == Some(OwnerKind::Function) {
+                let related = related_test_candidates(owner, &tests)
+                    .iter()
+                    .any(|candidate| {
+                        candidate.relation == PythonRelationKind::DjangoViewRequest
+                            && !candidate.relation.uses_oracle()
+                    });
+                assert_eq!(related, found.contains(&owner.qualified_name), "{source}");
             }
         }
         found.sort();
