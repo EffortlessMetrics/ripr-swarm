@@ -1,5 +1,5 @@
-#![cfg(not(ripr_lib_test_skip = "output::gate::summary_cap_warning_tests"))]
-//! Focused #21622 coverage without pulling the full `output::gate::tests` module.
+#![cfg(not(ripr_lib_test_skip = "output"))]
+//! Focused #21622 coverage in its own module under `output::gate`.
 
 use super::*;
 use crate::app::Mode;
