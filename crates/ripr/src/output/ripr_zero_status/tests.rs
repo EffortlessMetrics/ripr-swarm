@@ -318,14 +318,158 @@ fn ripr_zero_status_evaluates_iso_review_after_and_fails_closed_on_incomparable(
     assert!(
         warning_text
             .iter()
-            .any(|warning| warning.contains("stale review metadata")),
+            .any(|warning| warning.contains("past-due review metadata")),
         "{warning_text:?}"
     );
     assert!(
-        warning_text
-            .iter()
-            .any(|warning| { warning.contains("unparseable or incomparable review metadata") }),
+        warning_text.iter().any(|warning| {
+            warning.contains("not-a-deadline")
+                && warning.contains("YYYY-MM-DD")
+                && warning.contains("not a comparable deadline")
+        }),
         "{warning_text:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn ripr_zero_status_names_human_review_after_and_expected_format() -> Result<(), String> {
+    let baseline = r#"{
+          "schema_version": "0.1",
+          "kind": "gate_baseline",
+          "created_at": "unix_ms:0",
+          "entries": [
+            {"identity": {"seam_id": "human-date"}, "path": "src/human.rs", "review": {"owner": "t", "reason": "baseline", "created_at": "unix_ms:0", "review_after": "June 30, 2027"}}
+          ]
+        }"#;
+    let delta = r#"{
+          "schema_version": "0.1",
+          "tool": "ripr",
+          "kind": "baseline_debt_delta",
+          "baseline": {"path": ".ripr/gate-baseline.json", "entries": 1},
+          "delta": {"still_present": 0, "resolved": 0, "new_policy_eligible": 0, "acknowledged": 0, "suppressed": 0, "stale_baseline_entry": 0, "invalid_baseline_entry": 0, "missing_current_input": 0},
+          "items": [],
+          "warnings": []
+        }"#;
+    let report = build_ripr_zero_status_report(RiprZeroStatusInput {
+        root: ".".to_string(),
+        generated_at: RUN_AT_2026_10_05_NOON.to_string(),
+        baseline_path: Some(".ripr/gate-baseline.json".to_string()),
+        delta_path: "target/ripr/reports/baseline-debt-delta.json".to_string(),
+        gap_ledger_path: None,
+        gate_path: None,
+        pr_guidance_path: None,
+        recommendation_calibration_path: None,
+        baseline_json: Some(Ok(baseline.to_string())),
+        delta_json: Ok(delta.to_string()),
+        gap_ledger_json: None,
+        gate_json: None,
+        pr_guidance_json: None,
+        recommendation_calibration_json: None,
+    });
+    let markdown = render_ripr_zero_status_markdown(&report);
+    assert!(
+        markdown.contains("Past-due review entries | 0"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("Baseline entries not confirmed | 0"),
+        "{markdown}"
+    );
+    let rendered = render_ripr_zero_status_json(&report)?;
+    let warnings = rendered.contains("June 30, 2027")
+        && rendered.contains("YYYY-MM-DD")
+        && rendered.contains("human-date");
+    assert!(warnings, "{rendered}");
+    Ok(())
+}
+
+#[test]
+fn ripr_zero_status_keeps_aggregate_unknown_review_without_review_after() -> Result<(), String> {
+    let baseline = r#"{
+          "schema_version": "0.1",
+          "kind": "gate_baseline",
+          "created_at": "unix_ms:0",
+          "entries": [
+            {"identity": {"seam_id": "a"}, "path": "src/a.rs", "review": "later"},
+            {"identity": {"seam_id": "b"}, "path": "src/b.rs", "review": "later"}
+          ]
+        }"#;
+    let delta = r#"{
+          "schema_version": "0.1",
+          "tool": "ripr",
+          "kind": "baseline_debt_delta",
+          "baseline": {"path": ".ripr/gate-baseline.json", "entries": 2},
+          "delta": {"still_present": 0, "resolved": 0, "new_policy_eligible": 0, "acknowledged": 0, "suppressed": 0, "stale_baseline_entry": 0, "invalid_baseline_entry": 0, "missing_current_input": 0},
+          "items": [],
+          "warnings": []
+        }"#;
+    let report = build_ripr_zero_status_report(RiprZeroStatusInput {
+        root: ".".to_string(),
+        generated_at: RUN_AT_2026_10_05_NOON.to_string(),
+        baseline_path: Some(".ripr/gate-baseline.json".to_string()),
+        delta_path: "target/ripr/reports/baseline-debt-delta.json".to_string(),
+        gap_ledger_path: None,
+        gate_path: None,
+        pr_guidance_path: None,
+        recommendation_calibration_path: None,
+        baseline_json: Some(Ok(baseline.to_string())),
+        delta_json: Ok(delta.to_string()),
+        gap_ledger_json: None,
+        gate_json: None,
+        pr_guidance_json: None,
+        recommendation_calibration_json: None,
+    });
+    let rendered = render_ripr_zero_status_json(&report)?;
+    assert!(
+        rendered.contains("2 baseline entries have unparseable or incomparable review metadata"),
+        "{rendered}"
+    );
+    Ok(())
+}
+
+#[test]
+fn ripr_zero_status_dedupes_duplicate_identities_for_metadata_counts() -> Result<(), String> {
+    let baseline = r#"{
+          "schema_version": "0.1",
+          "kind": "gate_baseline",
+          "created_at": "unix_ms:0",
+          "entries": [
+            {"identity": {"canonical_gap_id": "gap:same"}, "path": "src/a.rs", "line": 1},
+            {"identity": {"canonical_gap_id": "gap:same"}, "path": "src/a.rs", "line": 1}
+          ]
+        }"#;
+    let delta = r#"{
+          "schema_version": "0.1",
+          "tool": "ripr",
+          "kind": "baseline_debt_delta",
+          "baseline": {"path": ".ripr/gate-baseline.json", "entries": 2},
+          "delta": {"still_present": 0, "resolved": 0, "new_policy_eligible": 0, "acknowledged": 0, "suppressed": 0, "stale_baseline_entry": 0, "invalid_baseline_entry": 0, "missing_current_input": 0},
+          "items": [],
+          "warnings": []
+        }"#;
+    let report = build_ripr_zero_status_report(RiprZeroStatusInput {
+        root: ".".to_string(),
+        generated_at: RUN_AT_2026_10_05_NOON.to_string(),
+        baseline_path: Some(".ripr/gate-baseline.json".to_string()),
+        delta_path: "target/ripr/reports/baseline-debt-delta.json".to_string(),
+        gap_ledger_path: None,
+        gate_path: None,
+        pr_guidance_path: None,
+        recommendation_calibration_path: None,
+        baseline_json: Some(Ok(baseline.to_string())),
+        delta_json: Ok(delta.to_string()),
+        gap_ledger_json: None,
+        gate_json: None,
+        pr_guidance_json: None,
+        recommendation_calibration_json: None,
+    });
+    let rendered = render_ripr_zero_status_json(&report)?;
+    let value: Value = serde_json::from_str(&rendered).map_err(|error| error.to_string())?;
+    assert_eq!(value["baseline"]["entries"], 1, "{rendered}");
+    assert_eq!(
+        value["baseline"]["metadata"]["missing_metadata"], 1,
+        "{rendered}"
     );
     Ok(())
 }

@@ -758,7 +758,7 @@ fn zero_status_keeps_the_wall_clock_under_a_pinned_generated_at() -> Result<(), 
     ];
     let pinned = stamped_write(&root, &args, Some(PIN), &report)?;
     let text = String::from_utf8_lossy(&pinned);
-    if text.contains(PIN) || !text.contains("1 baseline entries have stale review metadata") {
+    if text.contains(PIN) || !text.contains("1 baseline entries have past-due review metadata") {
         return Err(format!(
             "zero status under a pin must stamp the run time and keep the overdue review stale:\n{text}"
         ));
