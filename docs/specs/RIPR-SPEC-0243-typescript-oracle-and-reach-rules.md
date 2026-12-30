@@ -4406,8 +4406,13 @@ another way are refused on purpose: `require.main === module`, UMD
 `process.mainModule` all make `module.exports` unknowable, as do
 `arguments`, a `require` that is not called directly (`const r = require`,
 `require['main']`), bracket access on `process` and the string `'module'`.
-Two reads are not routes to the module object and are read as blank by the
-gate, by their parsed spans (#20506). An `arguments` reference inside a
+Three reads are not routes to the module object and are read as blank by the
+gate, by their parsed spans (#20506). The first is text that is only text: the
+string and template literals of an error's or `console`'s arguments, of an
+equality comparison, of a `case` and of a returned value (`throw new
+TypeError('wrong number of arguments')`, `return 'arguments'`). A key
+(`f['arguments']`), an argument of any other call and a returned `eval` stay
+visible, and so does all text in a file that names `caller`. An `arguments` reference inside a
 non-arrow function is that function's own object, not the CommonJS wrapper's,
 so only module-level `arguments` (and arrows there) refuses; a file that names
 `callee` or `caller` keeps the refusal for every `arguments`, since sloppy
@@ -4418,8 +4423,8 @@ The gate must hold on two masks, the regex-aware one and a division-only one,
 so a `/` the regex heuristic misreads (`t! / 2`, `a = {} / 2`) cannot hide a
 write. A named import or member of a function export (`const { triple } =
 require(...)`, `k.triple`) is a property of the function, not the owner.
-The gate text keeps strings, templates and regex literals visible beside the
-two masks, so a string spelling `module.exports = x` refuses the file (fail
+The gate text keeps other strings, templates and regex literals visible beside
+the two masks, so a string spelling `module.exports = x` refuses the file (fail
 closed). Known limits: a default binding of a function export (`const { default: f } = require(...)`, and an ES `import f from` of the same module, which the adapter cannot tell apart) is refused rather than credited; overload-style repeated `function name` declarations and any `require.resolve` use refuse the file.
 
 Amended 2026-11-18 (#15092): `module.exports = Name;` of one top-level class
