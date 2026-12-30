@@ -6037,6 +6037,9 @@ fn registration_object_is_active(
 ) -> bool {
     if let Some(admission) = admission
         && let Expression::Identifier(ident) = expression.get_inner_expression()
+        // An import under its own name (`test`) is not an alias: the plain
+        // reading below keeps naming it when the file reassigns `test.for`.
+        && !root.matches_identifier(ident.name.as_str())
         && admission.binds_renamed_registration_root(ident.name.as_str(), |member| {
             root.matches_identifier(member)
         })

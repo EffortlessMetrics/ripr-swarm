@@ -964,6 +964,16 @@ fn untracked_and_counted_ignored_routed_paths(
         ],
         git_timeout,
     )?;
+    // The strict reading answers a tree with nothing local without asking Git
+    // for the prefix, so a failed prefix read cannot fail that check. Any other
+    // status needs the prefix, which may skip a neighbour above a nested root.
+    if parse_porcelain_z(&status, "").is_ok_and(|records| {
+        records.untracked.is_empty()
+            && records.ignored_files.is_empty()
+            && records.ignored_directories.is_empty()
+    }) {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let prefix = String::from_utf8(git_bytes(
         root,
         &["rev-parse", "--show-prefix"],
