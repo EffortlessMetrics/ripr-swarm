@@ -2,7 +2,8 @@
 use super::is_python_declaration;
 use crate::config::RiprConfig;
 use crate::domain::{
-    ExposureClass, Finding, LanguageId, LanguageStatus, ProbeFamily, SourceLocation, SymbolId,
+    ExposureClass, Finding, LanguageId, LanguageStatus, ProbeFamily, SourceCurrentness,
+    SourceLocation, SymbolId,
 };
 use crate::output::human::triage::select_human_triage;
 use crate::output::human::triage::tests::{test_finding, test_output};
@@ -111,6 +112,7 @@ fn a_changed_raise_comes_before_the_message_it_shows() {
         let mut found = vec![python(4, "function", message), python(5, "function", raise)];
         for finding in &mut found {
             finding.class = ExposureClass::WeaklyExposed;
+            finding.source_currentness = SourceCurrentness::CandidateCurrent;
             finding.probe.owner = Some(SymbolId("python:app/core.py::area".to_string()));
         }
         found[1].probe.family = ProbeFamily::ErrorPath;
