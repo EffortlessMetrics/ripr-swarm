@@ -139,7 +139,7 @@ fn one_commit_is_said_plainly_and_reads_an_uncommitted_edit() -> Result<(), Stri
     // The note's claim: an uncommitted tracked edit is enough.
     write(&root, "src/lib.rs", EDITED_LIB)?;
     let (_, check) = recommended_runs(&root, "ripr check --base HEAD --worktree")?;
-    if !check.contains("1 changed file(s)") {
+    if !check.contains("Counts: 1 changed file,") {
         return Err(format!("the uncommitted edit was not read: {check}"));
     }
     cleanup(&root)
@@ -150,7 +150,7 @@ fn two_commits_compare_the_last_commit() -> Result<(), String> {
     let root = repository("two-commits", "trunk")?;
     second_commit(&root)?;
     let (_, check) = recommended_runs(&root, "ripr check --base HEAD~1")?;
-    if !check.contains("1 changed file(s)") {
+    if !check.contains("Counts: 1 changed file,") {
         return Err(format!("the last commit was not read: {check}"));
     }
     cleanup(&root)
@@ -165,7 +165,7 @@ fn a_branch_with_work_of_its_own_names_the_other_branch() -> Result<(), String> 
     if !doctor.contains("`trunk` lacks 1 commit of HEAD") {
         return Err(format!("the chosen branch is not named: {doctor}"));
     }
-    if !check.contains("1 changed file(s)") {
+    if !check.contains("Counts: 1 changed file,") {
         return Err(format!("the branch's change was not read: {check}"));
     }
     cleanup(&root)
@@ -178,7 +178,7 @@ fn a_branch_that_contains_head_is_not_recommended() -> Result<(), String> {
     second_commit(&root)?;
     git(&root, &["checkout", "-q", "--detach"])?;
     let (_, check) = recommended_runs(&root, "ripr check --base HEAD~1")?;
-    if !check.contains("1 changed file(s)") {
+    if !check.contains("Counts: 1 changed file,") {
         return Err(format!("the last commit was not read: {check}"));
     }
     cleanup(&root)
