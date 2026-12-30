@@ -78,7 +78,8 @@ pub(in crate::analysis) struct ChangedLineCounts {
     by_file: BTreeMap<String, (usize, usize)>,
     /// The words that follow `fn` on a removed line of any file (#21971).
     removed_functions: BTreeSet<String>,
-    /// A removed line ends in `fn`, so its name is on a line not read here.
+    /// A removed line ends in `fn`, so its name is on a line not read here, or
+    /// also holds a block comment, which may stand before the name.
     removes_unread_function: bool,
 }
 
@@ -100,6 +101,8 @@ impl ChangedLineCounts {
                     if word != "fn" {
                         continue;
                     }
+                    // `fn /* note */ name(`: a word of the comment follows.
+                    removes_unread_function |= removed.text.contains("/*");
                     match words.peek() {
                         // `fn r(` or `fn r#name(`: the split drops the `#`,
                         // so both words count.

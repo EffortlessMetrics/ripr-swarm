@@ -17,6 +17,7 @@
 //!   disclosure (#4103 shape 4: `vi.spyOn(module, name).mockReturnValue(...)`;
 //!   the fabricated value is observed, not the changed sink)
 
+use super::build_output::{BuildOutput, build_output_of};
 use super::*;
 
 mod omitted_assertion;
@@ -405,10 +406,22 @@ fn relative_import_gap(
             }) {
                 continue;
             }
-            format!(
-                "test `{}` name-calls owner `{}` via relative specifier `{}`, which resolves to no workspace file (module renamed or moved without updating the import?); the test is therefore excluded from trusted relations, so `no_static_path` for this owner can be a false negative",
-                test.name, owner.name, import.source
-            )
+            let joined = base.as_deref().map(normalized_path).unwrap_or_default();
+            match build_output_of(workspace_root, &joined).1 {
+                // Followed to its source: the import is not the gap.
+                BuildOutput::Source(_) => continue,
+                BuildOutput::Unmapped(cause) => {
+                    let (cause, action) = cause.parts();
+                    format!(
+                        "test `{}` calls `{}` from build output (`{}`) that ripr could not tie to a source file, because {cause}; {action}",
+                        test.name, owner.name, import.source
+                    )
+                }
+                BuildOutput::Elsewhere => format!(
+                    "test `{}` name-calls owner `{}` via relative specifier `{}`, which resolves to no workspace file (module renamed or moved without updating the import?); the test is therefore excluded from trusted relations, so `no_static_path` for this owner can be a false negative",
+                    test.name, owner.name, import.source
+                ),
+            }
         };
         return Some(RelativeImportGap {
             limitation: TypeScriptNamedLimitation {
@@ -916,7 +929,13 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
     // fabricated-call string literal or a default-import binding), so the
     // indexed candidates are a sound superset of potential producers.
     for &test in candidates {
-        if test_fabricates_owner_spy(test, owner, reexport_index) {
+        // #21730: `spyOn(raf, 'default')` replaces the default export of the
+        // module `raf` names, not every default-exported function.
+        let other_default = |local: &str| {
+            reexport_index.is_other_default_spy(test, owner, local)
+                || reexport_index.spies_other_own_default(test, owner, local)
+        };
+        if fabricates_owner_spy_beside(test, owner, &other_default) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
@@ -938,7 +957,7 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
             continue;
         }
         if let Some(replacement) =
-            super::function_replacement::owner_replacement_in_file(test, owner, reexport_index)
+            super::function_replacement::owner_replacement_beside(test, owner, &other_default)
         {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",

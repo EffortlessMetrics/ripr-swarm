@@ -784,6 +784,15 @@
             "minLength": 1
           }
         },
+        "gitattributes_excluded_files": {
+          "description": "Changed files `.gitattributes` marks `linguist-generated` or `linguist-vendored`, so nothing was judged for them (#21941). Present only when at least one such file exists.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "config_changed_files": {
           "description": "The ripr.toml files that apply to the root and that the reviewed range changes, relative to the root, so `../ripr.toml` for one above it (#21216). Present only when at least one such file exists.",
           "type": "array",

@@ -18,11 +18,12 @@ Start here:
     fully trace (macros, generics, trait dispatch, or depth greater than 5). This is a named
     limitation, not a coverage claim
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
-  Next step: ripr cannot trace entry `read_as_object` -> owner `as_object` through a transitive Rust
-    helper path, so it cannot tell whether the existing tests notice this change. `as_object` is
-    declared in src/lib.rs, where the test `subject` already lives: a test there that calls it
-    directly and asserts its result is one ripr can read. Inspect the existing assertions first;
-    this limitation does not establish a missing test
+  Next step: No test is seen calling `as_object` directly, but `src/lib.rs` uses `read_as_object`,
+    and ripr matched calls from `read_as_object` to `as_object` by name only. ripr cannot tell
+    whether that test would notice this change. Read `subject` (line 13). If it would not fail when
+    this line is wrong, add a test that would. `as_object` is declared in src/lib.rs, where the test
+    `subject` already lives: a test there that calls it directly and asserts its result is one ripr
+    can read. This limitation does not establish a missing test
   Evidence: reach weak · infection yes · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: No test is seen calling as_object; tests share only its file or a name token: subject
