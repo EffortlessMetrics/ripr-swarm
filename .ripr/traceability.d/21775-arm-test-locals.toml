@@ -2,10 +2,10 @@
 [[extend]]
 id = "RIPR-SPEC-0229"
 tests = [
-  "crates/ripr/tests/arm_result_local_21775.rs::a_plain_local_reads_as_the_value_it_holds",
-  "crates/ripr/tests/arm_result_local_21775.rs::a_local_that_does_not_show_the_changed_arm_leaves_it_weak",
-  "crates/ripr/tests/arm_result_local_21775.rs::a_local_spelled_like_the_variant_does_not_select_its_arm",
-  "crates/ripr/tests/arm_result_local_21775.rs::a_result_that_a_macro_operand_may_change_earns_nothing",
+  "crates/ripr/tests/changed_arm_local_21775.rs::a_plain_local_reads_as_the_value_it_holds",
+  "crates/ripr/tests/changed_arm_local_21775.rs::a_local_that_does_not_show_the_changed_arm_leaves_it_weak",
+  "crates/ripr/tests/changed_arm_local_21775.rs::a_local_spelled_like_the_variant_does_not_select_its_arm",
+  "crates/ripr/tests/changed_arm_local_21775.rs::a_result_that_a_macro_operand_may_change_earns_nothing",
 ]
 fixtures = [
   "fixtures/match_arm_local_named_like_variant_control",
