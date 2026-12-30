@@ -1,0 +1,10 @@
+diff --git a/src/label.ts b/src/label.ts
+--- a/src/label.ts
++++ b/src/label.ts
+@@ -1,5 +1,5 @@
+ export function label(value?: string | null): string {
+   let text = "";
+-  text = value == null ? "none" : "some";
++  text = value === null ? "none" : "some";
+   return text;
+ }

@@ -139,7 +139,10 @@ pub(super) fn repair_card_hover_lines(card: &RepairCardV1) -> Vec<String> {
         lines.push("Next action: none (no producer-owned route)".to_string());
     } else {
         match &card.next_action {
-            Some(action) => lines.push(format!("Next action: `{}`", action.display)),
+            Some(action) => lines.push(format!(
+                "Next action: {}",
+                crate::output::markdown::code_span(&action.display)
+            )),
             None => lines.push("Next action: none (route gate closed)".to_string()),
         }
     }
