@@ -6711,15 +6711,21 @@ Field contract:
   headline-eligible seam records.
 - `metrics.raw_actionable_seam_records` - raw seam records whose canonical item
   is actionable and carries a repair route and a verify command.
-- `metrics.unsuppressed_exposure_gaps` - unique actionable canonical gap count.
-  This is the summary counterpart of the public repo badge basis: both read
-  the same complete classified report, so on one tree they and the unique
-  actionable canonical gaps of `repo-exposure-json` agree (#18294). A run whose
+- `metrics.unsuppressed_exposure_gaps` - unique actionable canonical gap count,
+  without the gaps that `.ripr/suppressions.toml` accepts. This is the summary
+  counterpart of the public repo badge basis: both read the same complete
+  classified report and apply the same `exposure_gap` entries (#20382), so they
+  agree on one tree. With no such entry they also equal the unique actionable
+  canonical gaps of `repo-exposure-json`, which lists every gap (#18294). A run whose
   seam-evidence pass failed is refused rather than counted, and a seam-capped
   run adds `limits.seam_limit` (below) so its partial count is not read as a
   full scan.
-- `metrics.suppressed_exposure_gaps` - raw seam records classified as
-  `suppressed`.
+- `metrics.suppressed_exposure_gaps` - unique actionable canonical gaps whose
+  every actionable seam a live `exposure_gap` entry accepts, as in the badge's
+  `counts.suppressed_exposure_gaps` (#20382). The `reason_breakdown`
+  actionability and seam-kind maps leave them out.
+- `warnings` - present only when a suppression entry could not be applied; one
+  sentence per entry, as in the badge's `warnings`.
 - `metrics.grip_class` - all 11 `SeamGripClass` count buckets.
 - `reason_breakdown.actionability` - unique actionable canonical gap counts by
   canonical item actionability, such as `add_focused_test`,
@@ -6742,7 +6748,7 @@ Field contract:
 - `top_files[]` - bounded file summaries sorted by actionable canonical gap
   count, then headline-eligible raw seams, raw seams, and file path. File-level
   `unsuppressed_exposure_gaps` counts unique actionable canonical gap IDs within
-  that file.
+  that file, and `suppressed_exposure_gaps` the ones accepted there.
 
 The summary format is additive. It does not replace `repo-exposure-json`, which
 remains the full per-seam evidence artifact for deep debugging and downstream
@@ -20755,7 +20761,11 @@ program source) and do not say Rust code was checked, including beside another
 language's route. The exit code stays `0`. A source file that was read but has
 no behavior to check is an analyzed scope and keeps the ordinary no-gap close.
 `ripr agent status` reports `pilot_found_no_code_to_analyze` with the same
-reason and offers no next command.
+reason and offers no next command. When pilot ranked no gap and `ripr check`
+cannot run at the root (`route: "needs_git_work_tree"`), status warns
+`pilot_check_blocked_no_repair_target` with pilot's own next step, rebuilt from
+the root as it is now; once the root is a Git work tree the warning is gone
+(#21095).
 
 When the inventory's own seam-evidence pass fails (#13340), `pilot-summary.json`
 carries an optional top-level `inventory_evidence_limitations` array, the same
@@ -23484,7 +23494,7 @@ targeted-rerun receipt shape:
     "invalidation_status": "not_available",
     "input_fingerprint": {
       "schema_version": "1.254",
-      "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
+      "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+linked-languages-v1:11110+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",
       "cfg_features_hash": "…",
@@ -23566,8 +23576,15 @@ targeted-rerun receipt shape:
 }
 ```
 
-`input_fingerprint.analyzer_version` names the source build and its compiled
-language features, not only the package version. Its source prefix is
+`input_fingerprint.analyzer_version` binds the source build, the languages
+reported available by the linked `ripr-contract` and the compiled features
+of `ripr`. Cargo can enable a feature on the dependency alone. The linked
+component `+linked-languages-v1:11110` in this example records availability
+for Rust, TypeScript, JavaScript, Python and Perl in that order. A `1` means
+available and a `0` means unavailable. This component sits between the source
+prefix and the compiled feature list. Older entries without it miss on reuse.
+
+The source prefix is
 `<version>+<commit>` for a clean build,
 `<version>+<commit>-dirty+src:<digest>` for uncommitted source changes, or
 `<version>+unknown+src:<digest>` when no commit is recorded. If a dirty or
