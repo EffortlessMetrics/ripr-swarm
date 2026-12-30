@@ -173,10 +173,21 @@ fn assertion_on_an_unrelated_value_is_not_credited() -> Result<(), String> {
     Ok(())
 }
 
+/// #22713: a constant object that is the whole export is what `require()`
+/// returns, so its owner is marked like a function's.
+#[test]
+fn a_constant_that_is_the_whole_export_is_marked() {
+    assert_eq!(
+        marks("const obj = { a: 1 };\nmodule.exports = obj;\n"),
+        [("obj".to_string(), true, true)]
+    );
+}
+
 #[test]
 fn other_export_shapes_are_not_default_function_exports() {
     for source in [
-        "const obj = { a: 1 };\nmodule.exports = obj;\n",
+        "let obj = { a: 1 };\nmodule.exports = obj;\n",
+        "const obj = { a: 1 };\nmodule.exports = { obj };\n",
         "function f(x) { return x; }\nmodule.exports = { f };\n",
         "exports.x = function (x) {\n  return x;\n};\n",
         "const triple = (x) => x * 3;\nmodule.exports = triple;\n",
