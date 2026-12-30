@@ -487,9 +487,6 @@ pub(crate) fn build_gate_decision_report_for(
             .into_iter()
             .map(str::to_string),
     );
-    // #21179: a change that only takes assertions out of tests has no changed
-    // behavior to judge. It never blocks, and it never reads as `pass`.
-    warnings.extend(weakened_tests_warnings(&pr_guidance).map(str::to_string));
     let policy = GatePolicy {
         mode: input.mode,
         threshold: DEFAULT_THRESHOLD.to_string(),
@@ -498,6 +495,9 @@ pub(crate) fn build_gate_decision_report_for(
     };
     let gate_root = display_path(&input.root);
     let today = crate::output::suppressions::current_iso_date();
+    // #21179: a change that only takes assertions out of tests has no changed
+    // behavior to judge. It never blocks, and it never reads as `pass`.
+    warnings.extend(weakened_tests_warnings(&pr_guidance).map(str::to_string));
     let legacy_acknowledgement_label = acknowledgement_label(&policy, &labels);
     let mut acknowledgement_match_counters = structured_acknowledgements::MatchCounters::default();
     let structured_loaded = structured_acknowledgements.is_some();
