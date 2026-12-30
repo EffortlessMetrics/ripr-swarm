@@ -17,7 +17,21 @@ pub(crate) fn withheld_source_disables_crate_root_routing(_path: &Path, bytes: &
     // Read the file as the index and rustc do: a leading byte-order mark is
     // dropped, so it is not a parse error that disables routing.
     let source = crate::analysis::facts::rust_source_text(bytes);
-    source.not_utf8 || parse_clean_source_file(&source.text).is_none()
+    if source.not_utf8 {
+        return true;
+    }
+    // #13754: whether the decoded text parses cleanly is pure in that text,
+    // and a narrowed run asks it of every withheld file on every save; a
+    // long-lived server keeps the answer.
+    static KEPT: std::sync::LazyLock<
+        crate::analysis::process_text_memo::ProcessTextMemo<(), bool>,
+    > = std::sync::LazyLock::new(Default::default);
+    crate::analysis::process_text_memo::kept_by_text(
+        &KEPT,
+        &source.text,
+        |_| 1,
+        || parse_clean_source_file(&source.text).is_none(),
+    )
 }
 
 /// Lexical superset: `include !`, `# [ path ..]`, comments in the attribute

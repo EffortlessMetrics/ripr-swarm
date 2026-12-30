@@ -2166,6 +2166,23 @@ pub(crate) fn shadow_facts_for_body_text(body: &str) -> (Vec<String>, Vec<LetBin
 /// `mod name;` declarations, through the producer the index uses. `None`
 /// when the source is not parser-valid.
 pub(crate) fn module_path_targets(source: &str) -> Option<Vec<ModulePathTarget>> {
+    // #13754: pure in the text; a long-lived server keeps the answer.
+    static KEPT: std::sync::LazyLock<
+        crate::analysis::process_text_memo::ProcessTextMemo<(), Option<Vec<ModulePathTarget>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    crate::analysis::process_text_memo::kept_by_text(
+        &KEPT,
+        source,
+        |targets| {
+            targets
+                .as_ref()
+                .map_or(1, |targets| 1 + targets.len() * 128)
+        },
+        || module_path_targets_uncached(source),
+    )
+}
+
+fn module_path_targets_uncached(source: &str) -> Option<Vec<ModulePathTarget>> {
     let parse = parse_clean_source_file(source)?;
     let line_index = LineIndex::new(source);
     Some(

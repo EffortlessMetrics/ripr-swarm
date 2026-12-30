@@ -1180,8 +1180,25 @@ impl ModuleDeclarations {
             .collect()
     }
 
-    /// The reading of one declaring file alone.
+    /// The reading of one declaring file alone. It is a function of the
+    /// file's path and text only, and every save reads every declaring file
+    /// again, so a long-lived server keeps it by exact text and path
+    /// (#13754).
     fn read_declaring_file(file: &Path, source: &str) -> Self {
+        static KEPT: std::sync::LazyLock<
+            crate::analysis::process_text_memo::ProcessTextMemo<PathBuf, ModuleDeclarations>,
+        > = std::sync::LazyLock::new(Default::default);
+        crate::analysis::process_text_memo::answer_through(
+            crate::analysis::process_text_memo::enabled(&KEPT),
+            source,
+            &file.to_path_buf(),
+            // The reading holds names and scopes the text spells.
+            |_| source.len(),
+            || Self::read_declaring_file_uncached(file, source),
+        )
+    }
+
+    fn read_declaring_file_uncached(file: &Path, source: &str) -> Self {
         let mut reading = Self::default();
         let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
             reading.unreadable = true;
@@ -3194,3 +3211,52 @@ thread_local! {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod kept_reading_tests {
+    use super::*;
+    use crate::analysis::process_text_memo::with_memos_enabled;
+
+    /// #13754: a kept declaring-file reading equals a fresh one. The path is
+    /// part of the question (retarget targets and macro scopes are built
+    /// from it), so one text under two paths keeps two readings.
+    #[test]
+    fn a_kept_declaring_reading_equals_a_fresh_one_per_path_and_text() {
+        let source = "#[path = \"moved/inner.rs\"]\nmod inner;\n#[cfg(unix)]\nmod gated;\nmod plain;\nmacro_rules! concat { () => {}; }\n";
+        let edited = "mod plain;\n";
+        let one = Path::new("crates/a/src/lib.rs");
+        let other = Path::new("crates/b/src/nested/mod.rs");
+        let fresh_one = ModuleDeclarations::read_declaring_file_uncached(one, source);
+        let fresh_other = ModuleDeclarations::read_declaring_file_uncached(other, source);
+        assert!(fresh_one.retargeted, "fixture premise: a `#[path]` module");
+        assert!(
+            fresh_one.gated.contains("gated"),
+            "fixture premise: a gated module"
+        );
+        assert_ne!(
+            fresh_one, fresh_other,
+            "fixture premise: the reading depends on the path"
+        );
+        with_memos_enabled(|| {
+            for _ in 0..2 {
+                assert_eq!(
+                    ModuleDeclarations::read_declaring_file(one, source),
+                    fresh_one
+                );
+                assert_eq!(
+                    ModuleDeclarations::read_declaring_file(other, source),
+                    fresh_other
+                );
+                assert_eq!(
+                    ModuleDeclarations::read_declaring_file(one, edited),
+                    ModuleDeclarations::read_declaring_file_uncached(one, edited)
+                );
+            }
+        });
+        // Outside an enabled process the route reads directly.
+        assert_eq!(
+            ModuleDeclarations::read_declaring_file(one, source),
+            fresh_one
+        );
+    }
+}

@@ -88,10 +88,28 @@ pub(crate) fn expand_local_test_macros(source: &str) -> Vec<ExpandedLocalTestMac
         return Vec::new();
     }
     // Pure in the source text; every overlapping index of a diff run expands
-    // the same files again (#5363).
-    super::run_memo::memoize(super::run_memo::Product::LocalTestMacros, 0, source, || {
-        expand_local_test_macros_uncached(source)
-    })
+    // the same files again (#5363), on pool workers that hold no run scope
+    // too, so a long-lived server also keeps the expansion by exact text
+    // (#13754).
+    static KEPT: std::sync::LazyLock<
+        crate::analysis::process_text_memo::ProcessTextMemo<(), Vec<ExpandedLocalTestMacro>>,
+    > = std::sync::LazyLock::new(Default::default);
+    crate::analysis::process_text_memo::kept_by_text(
+        &KEPT,
+        source,
+        |expanded| {
+            expanded
+                .iter()
+                .map(|one| one.text.len() + 64)
+                .sum::<usize>()
+                + 1
+        },
+        || {
+            super::run_memo::memoize(super::run_memo::Product::LocalTestMacros, 0, source, || {
+                expand_local_test_macros_uncached(source)
+            })
+        },
+    )
 }
 
 /// [`expand_local_test_macros`] for a file that sees `imported` macro

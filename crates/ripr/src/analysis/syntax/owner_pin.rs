@@ -5190,6 +5190,19 @@ pub(crate) fn local_empty_macro_names(source: &str) -> BTreeSet<String> {
     if !source.contains("macro_rules") {
         return BTreeSet::new();
     }
+    // #13754: pure in the text; a long-lived server keeps the answer.
+    static KEPT: std::sync::LazyLock<
+        crate::analysis::process_text_memo::ProcessTextMemo<(), BTreeSet<String>>,
+    > = std::sync::LazyLock::new(Default::default);
+    crate::analysis::process_text_memo::kept_by_text(
+        &KEPT,
+        source,
+        |names| 1 + names.iter().map(|name| name.len() + 32).sum::<usize>(),
+        || local_empty_macro_names_uncached(source),
+    )
+}
+
+fn local_empty_macro_names_uncached(source: &str) -> BTreeSet<String> {
     parse_clean_source_file(source)
         .map(|parse| {
             local_empty_macros(parse.tree().syntax())

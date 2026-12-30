@@ -212,7 +212,43 @@ pub(crate) fn enable_process_text_memos() {
 pub(crate) fn enabled<K, V>(
     memo: &'static std::sync::LazyLock<ProcessTextMemo<K, V>>,
 ) -> Option<&'static ProcessTextMemo<K, V>> {
+    #[cfg(test)]
+    if ENABLED_ON_THIS_THREAD.with(std::cell::Cell::get) {
+        return Some(&**memo);
+    }
     ENABLED.load(Ordering::Acquire).then(|| &**memo)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by [`with_memos_enabled`]: this thread reads through the process
+    /// memos as an enabled process would.
+    static ENABLED_ON_THIS_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `work` with this thread reading through the process text memos, so a
+/// test can drive a reading's production route. The memos are shared with
+/// every other test thread, which is sound because each answer is pure in
+/// its text and key; a test must not count readings through this route.
+#[cfg(test)]
+pub(crate) fn with_memos_enabled<T>(work: impl FnOnce() -> T) -> T {
+    let earlier = ENABLED_ON_THIS_THREAD.with(|enabled| enabled.replace(true));
+    let result = work();
+    ENABLED_ON_THIS_THREAD.with(|enabled| enabled.set(earlier));
+    result
+}
+
+/// A whole-file reading that is a pure function of the text alone, kept by
+/// a long-lived server between index builds: `read`'s answer for exactly
+/// `source` from `memo` when this process enabled the memos, and `read()`
+/// itself otherwise. `weight` is what the answer is charged.
+pub(crate) fn kept_by_text<V: Clone>(
+    memo: &'static std::sync::LazyLock<ProcessTextMemo<(), V>>,
+    source: &str,
+    weight: impl FnOnce(&V) -> usize,
+    read: impl FnOnce() -> V,
+) -> V {
+    answer_through(enabled(memo), source, &(), weight, read)
 }
 
 /// `read`'s answer through `memo` when there is one, and `read()` itself
