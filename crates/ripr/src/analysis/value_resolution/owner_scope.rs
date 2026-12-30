@@ -16,7 +16,8 @@
 //! - an item of an inline module `m` beside the owner, when the owner's
 //!   module holds exactly one named import of the name and it is spelled
 //!   `use m::NAME;` (or `self::m::NAME`, also inside a `{..}` group), or an
-//!   item of the module around the owner's, imported as `use super::NAME;`.
+//!   item of the module around the owner's, imported as `use super::NAME;`. With
+//!   no named import, `use m::*;` and `use super::*;` do the same.
 //!
 //! `Self::NAME` is a name of its own: only an associated constant answers to
 //! it, in the owner's own `impl` or in an inherent `impl` of the same type in
@@ -141,8 +142,11 @@ fn declaration_is_in_owner_scope(
         return Some(true);
     }
     let imported_from_parent = enclosing_module(&owner_module).as_ref() == Some(&declaring_module)
-        && imported_by_path(&owner_module, name, &[&["super", name]]);
-    Some(imported_from_parent || imported_from_child_module(&owner_module, &declaring_module, name))
+        && imported_by_path(&owner_module, name, &["super"], true);
+    Some(
+        imported_from_parent
+            || imported_from_child_module(&owner_module, &declaring_module, &declaration, name),
+    )
 }
 
 /// Whether `Self::NAME` in `owner` is `declaration`: an item of the owner's
@@ -173,6 +177,7 @@ fn is_associated_with_owner(declaration: &SyntaxNode, owner: &SyntaxNode) -> boo
 fn imported_from_child_module(
     owner_module: &SyntaxNode,
     declaring_module: &SyntaxNode,
+    declaration: &SyntaxNode,
     name: &str,
 ) -> bool {
     let Some(child) = ast::Module::cast(declaring_module.clone()) else {
@@ -195,29 +200,41 @@ fn imported_from_child_module(
     {
         return false;
     }
-    imported_by_path(
-        owner_module,
-        name,
-        &[&[&child_name, name], &["self", &child_name, name]],
-    )
+    // A glob brings in only what the child lets out.
+    let is_public = ast::Const::cast(declaration.clone())
+        .and_then(|item| item.visibility())
+        .or_else(|| ast::Static::cast(declaration.clone()).and_then(|item| item.visibility()))
+        .is_some_and(|visibility| visibility.syntax().text() != "pub(self)");
+    imported_by_path(owner_module, name, &[&child_name], is_public)
+        || imported_by_path(owner_module, name, &["self", &child_name], is_public)
 }
 
-/// Whether `module` binds `name` by exactly one named import, spelled as one
-/// of `paths`.
-fn imported_by_path(module: &SyntaxNode, name: &str, paths: &[&[&str]]) -> bool {
-    let mut bindings = Vec::new();
+/// Whether `module` binds `name` to the item of the module at `path`: by
+/// exactly one named import, `use path::NAME`, or with `glob_reaches` and no
+/// named import by `use path::*`. A second glob that brings in another item of
+/// the name leaves it ambiguous, which does not compile (E0659).
+fn imported_by_path(module: &SyntaxNode, name: &str, path: &[&str], glob_reaches: bool) -> bool {
+    let mut imports = Imports::default();
     for item in module_items(module) {
         if let Some(tree) = ast::Use::cast(item).and_then(|item| item.use_tree()) {
-            named_imports(&tree, &mut Vec::new(), name, &mut bindings);
+            named_imports(&tree, &mut Vec::new(), name, &mut imports);
         }
     }
-    match bindings.as_slice() {
-        [Some(path)] => {
-            let path = path.iter().map(String::as_str).collect::<Vec<_>>();
-            paths.contains(&path.as_slice())
-        }
+    match imports.named.as_slice() {
+        [Some(named)] => named.split_last().is_some_and(|(_, module)| module == path),
+        [] => glob_reaches && imports.globs.iter().any(|module| module == path),
         _ => false,
     }
+}
+
+/// What the `use` items of one module say about one name.
+#[derive(Default)]
+struct Imports {
+    /// The path of each named import of it, or `None` when the leaf cannot be
+    /// read as a plain path (a rename to the name, a missing path).
+    named: Vec<Option<Vec<String>>>,
+    /// The module of each glob import.
+    globs: Vec<Vec<String>>,
 }
 
 /// The direct items of a module or of the file.
@@ -231,15 +248,8 @@ fn module_items(module: &SyntaxNode) -> Vec<SyntaxNode> {
     }
 }
 
-/// Every leaf of `tree` that binds `name`: its full path, or `None` when the
-/// leaf cannot be read as a plain path (a rename to `name`, a missing path).
-/// Globs bind nothing a named import does not shadow, so they are skipped.
-fn named_imports(
-    tree: &ast::UseTree,
-    prefix: &mut Vec<String>,
-    name: &str,
-    bindings: &mut Vec<Option<Vec<String>>>,
-) {
+/// Adds every leaf of `tree` that binds `name`, and every glob.
+fn named_imports(tree: &ast::UseTree, prefix: &mut Vec<String>, name: &str, imports: &mut Imports) {
     let pushed = match tree.path() {
         Some(path) => {
             let segments = path
@@ -254,18 +264,20 @@ fn named_imports(
     };
     if let Some(list) = tree.use_tree_list() {
         for inner in list.use_trees() {
-            named_imports(&inner, prefix, name, bindings);
+            named_imports(&inner, prefix, name, imports);
         }
-    } else if tree.star_token().is_none() {
+    } else if tree.star_token().is_some() {
+        imports.globs.push(prefix.clone());
+    } else {
         match tree.rename() {
             Some(rename) => {
                 if rename.name().is_some_and(|alias| alias.text() == name) {
-                    bindings.push(None);
+                    imports.named.push(None);
                 }
             }
             None => {
                 if prefix.last().is_some_and(|last| last == name) {
-                    bindings.push(Some(prefix.clone()));
+                    imports.named.push(Some(prefix.clone()));
                 }
             }
         }

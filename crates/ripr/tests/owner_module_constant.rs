@@ -121,6 +121,15 @@ fn a_constant_in_another_module_lends_no_boundary_through_a_local() -> Result<()
     Ok(())
 }
 
+/// The one declaration in the file is private to its module, so the glob does
+/// not bring it in and the owner reads the other module's.
+#[test]
+fn a_glob_brings_in_no_private_constant() -> Result<(), String> {
+    let lib = "mod limits;\nuse limits::*;\nuse other::*;\npub fn over(x: u32) -> bool {\n    x >= LIMIT\n}\nmod other {\n    const LIMIT: u32 = 10;\n    pub const LOW: u32 = LIMIT;\n}\n";
+    assert_ne!(classes(lib, FAR_TEST)?.0, "exposed");
+    Ok(())
+}
+
 #[test]
 fn a_constant_in_the_owners_module_keeps_its_boundary() -> Result<(), String> {
     let direct = "const LIMIT: u32 = 10;\n/// Whether `x` is over the limit.\n#[inline]\npub fn over(x: u32) -> bool {\n    x >= LIMIT\n}\n";
@@ -132,6 +141,22 @@ fn a_constant_in_the_owners_module_keeps_its_boundary() -> Result<(), String> {
     assert_eq!(classes(through_a_local, BOUNDARY_TEST)?.0, "exposed");
     let imported_by_name = "pub mod config {\n    pub const LIMIT: u32 = 10;\n}\nuse config::LIMIT;\npub fn over(x: u32) -> bool {\n    x >= LIMIT\n}\n";
     assert_eq!(classes(imported_by_name, BOUNDARY_TEST)?.0, "exposed");
+    for import in ["use config::*;", "use self::config::{*};"] {
+        let by_glob = format!(
+            "pub mod config {{\n    pub const LIMIT: u32 = 10;\n}}\n{import}\npub fn over(x: u32) -> bool {{\n    x >= LIMIT\n}}\n"
+        );
+        assert_eq!(classes(&by_glob, BOUNDARY_TEST)?.0, "exposed", "{import}");
+    }
+    for import in ["use super::LIMIT;", "use super::*;"] {
+        let from_parent = format!(
+            "const LIMIT: u32 = 10;\nmod inner {{\n    {import}\n    pub fn over(x: u32) -> bool {{\n        x >= LIMIT\n    }}\n}}\npub use inner::over;\n"
+        );
+        assert_eq!(
+            classes(&from_parent, BOUNDARY_TEST)?.0,
+            "exposed",
+            "{import}"
+        );
+    }
     let declared_after =
         "pub fn over(x: u32) -> bool {\n    x >= LIMIT\n}\npub const LIMIT: u32 = 10;\n";
     assert_eq!(classes(declared_after, BOUNDARY_TEST)?.0, "exposed");

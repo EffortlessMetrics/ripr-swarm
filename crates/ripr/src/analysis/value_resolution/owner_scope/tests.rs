@@ -111,6 +111,8 @@ fn a_child_modules_constant_is_read_through_the_owners_one_named_import() {
         "use config::{LIMIT, OTHER};",
         "use config::{\n    OTHER,\n    LIMIT,\n};",
         "use config::LIMIT;\nuse limits::*;",
+        "use config::*;",
+        "use self::config::{*};",
     ] {
         let source = format!(
             "pub mod config {{\n    pub const LIMIT: u32 = 10;\n    pub const OTHER: u32 = 1;\n}}\n{import}\npub fn over(x: u32) -> bool {{\n    x > LIMIT\n}}\n"
@@ -129,8 +131,9 @@ fn an_import_that_is_not_that_one_path_reads_nothing() {
         "use limits::LIMIT;",
         "use config::OTHER;",
         "use config::OTHER as LIMIT;",
-        "use config::*;",
+        "use limits::*;",
         "use crate::config::LIMIT;",
+        "use config::*;\nuse limits::LIMIT;",
         "use config::inner::LIMIT;",
         "use limits::{config::LIMIT};",
         "use config::LIMIT as CAP;",
@@ -216,11 +219,12 @@ fn the_spelling_is_self_only_when_every_use_is() {
 }
 
 #[test]
-fn a_parent_modules_constant_is_read_through_a_named_super_import() {
+fn a_parent_modules_constant_is_read_through_a_super_import() {
     for (import, read) in [
         ("use super::LIMIT;", true),
         ("use super::{LIMIT, Other};", true),
-        ("use super::*;", false),
+        ("use super::*;", true),
+        ("use super::*;\n    use limits::LIMIT;", false),
         ("use super::super::LIMIT;", false),
     ] {
         let source = format!(
@@ -231,6 +235,10 @@ fn a_parent_modules_constant_is_read_through_a_named_super_import() {
         } else {
             NamedConstant::OtherModule
         };
-        assert_eq!(bare(&source, "LIMIT", 4), expected, "{import}");
+        let line = source
+            .lines()
+            .position(|line| line.contains("pub fn over"))
+            .map_or(0, |at| at + 1);
+        assert_eq!(bare(&source, "LIMIT", line), expected, "{import}");
     }
 }
