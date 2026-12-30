@@ -272,6 +272,9 @@ fn hoist_suite_values_and_requires(
     hoisted.filter(parses).or(copied)
 }
 
+/// Rewrites a parsed file, `None` when nothing in it qualifies.
+type Rewrite = fn(&[Statement<'_>], &str) -> Option<String>;
+
 /// `source` with rethrowing wrappers unwrapped, then the loops over forwarding
 /// generators written out (#20485), and then `expand` applied, when any of them
 /// changes it.
@@ -279,9 +282,9 @@ fn assertion_calls_expanded(
     file: &Path,
     source: &str,
     allocator: &Allocator,
-    expand: fn(&[Statement<'_>], &str) -> Option<String>,
+    expand: Rewrite,
 ) -> Option<String> {
-    let steps: [fn(&[Statement<'_>], &str) -> Option<String>; 3] = [
+    let steps: [Rewrite; 3] = [
         super::rethrow_wrapper::expand_rethrow_wrappers,
         super::generator_yield_forward::expand_generator_yield_for_of,
         expand,
