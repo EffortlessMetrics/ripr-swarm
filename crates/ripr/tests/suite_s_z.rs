@@ -46,6 +46,8 @@ mod smoke_only_repair_start_17378;
 mod snapshot_field_admission;
 #[path = "snapshot_return_admission.rs"]
 mod snapshot_return_admission;
+#[path = "sole_error_message.rs"]
+mod sole_error_message;
 #[path = "spec0236_7958.rs"]
 mod spec0236_7958;
 #[path = "spec_b_binding_contracts.rs"]

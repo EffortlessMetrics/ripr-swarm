@@ -3866,10 +3866,9 @@ impl RustAdapter {
         unreadable_unchanged_paths.extend(unreadable_files);
         unreadable_unchanged_paths.sort();
         let discovered_rust_file_count = rust_files.len();
-        let analyzable_rust_files = rust_files
+        let (generated_rust_files, analyzable_rust_files): (Vec<_>, Vec<_>) = rust_files
             .into_iter()
-            .filter(|path| !generated_sources.contains(path))
-            .collect::<Vec<_>>();
+            .partition(|path| generated_sources.contains(path));
         // #10894 review: a whole-diff retry indexes at least every file the
         // mode selects for all changed Rust files, before any dependent
         // package joins. When that floor is over the index guard the retry
@@ -5191,7 +5190,22 @@ impl RustAdapter {
                     );
                 }
                 // #22620: the test already checks the error by its message.
-                asserted_message::point_at_the_test(&mut finding, &probe, &index);
+                // #22889: where only this line can produce it, the test is credited.
+                if !asserted_message::sole_source::credit_the_test(
+                    &mut finding,
+                    &probe,
+                    &index,
+                    &analyzable_changed_files,
+                    &asserted_message::sole_source::Unindexed {
+                        root: &options.root,
+                        files: &analyzable_rust_files,
+                        indexed: &index_file_set,
+                        generated: &generated_rust_files,
+                        every_file_is_readable: unreadable_unchanged_paths.is_empty(),
+                    },
+                ) {
+                    asserted_message::point_at_the_test(&mut finding, &probe, &index);
+                }
                 if let Some(edges) = &dependency_edges {
                     edges.disclose_dependent_test_host(&mut finding, &changed.path);
                 }

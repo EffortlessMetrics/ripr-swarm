@@ -4,8 +4,11 @@
 //! nor the variant that `return Err(E::Empty)` returns, so the advice on that
 //! line asks for a check the test already makes (#22620). This module reads the
 //! message of the returned error and finds a related test that holds it whole.
-//! It changes the advice only: another path may return the same message, so
-//! nothing is credited and no class moves (RIPR-SPEC-0259).
+//! It changes the advice only, because another path may return the same
+//! message (RIPR-SPEC-0259). Where no other code can, [`sole_source`] credits
+//! the test (#22889).
+
+pub(super) mod sole_source;
 
 use crate::analysis::classify::is_ignored;
 use crate::analysis::extract::mask_comments_and_strings;
@@ -15,6 +18,7 @@ use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::domain::{ExposureClass, Finding, Probe, ProbeFamily};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, AstToken, SourceFile, SyntaxNode, SyntaxToken, TextSize};
+use std::path::PathBuf;
 
 /// Advice that asks for a check of the error, which the test may already make.
 /// Any other step says something more exact and stays.
@@ -111,9 +115,18 @@ impl Message {
 /// The message the changed line's error prints.
 struct Returned {
     message: Message,
-    /// Whether only this variant of its type prints the message. A literal
-    /// may be spelled in other functions as well.
-    is_of_one_variant: bool,
+    /// The variant whose message it is, when only this variant of its type
+    /// prints it. A literal may be spelled in other functions as well.
+    variant: Option<DeclaredVariant>,
+}
+
+/// A variant with an `#[error("..")]` text, where its enum declares it.
+struct DeclaredVariant {
+    type_name: String,
+    name: String,
+    file: PathBuf,
+    item: ast::Enum,
+    entry: ast::Variant,
 }
 
 /// Names a related test that expects the message of the changed error. Returns
@@ -138,11 +151,7 @@ pub(super) fn point_at_the_test(finding: &mut Finding, probe: &Probe, index: &Ru
     {
         return false;
     }
-    let Some(owner) = probe
-        .owner
-        .as_ref()
-        .and_then(|id| index.functions().iter().find(|function| function.id == *id))
-    else {
+    let Some(owner) = owner_of(probe, index) else {
         return false;
     };
     let Some(returned) = returned_message(&probe.expression, owner, index) else {
@@ -151,7 +160,7 @@ pub(super) fn point_at_the_test(finding: &mut Finding, probe: &Probe, index: &Ru
     let expecting = finding.related_tests.iter().find_map(|related| {
         // Any function may spell the same literal, so the test must reach this
         // one. The message of one variant is evidence by itself.
-        if !returned.is_of_one_variant
+        if returned.variant.is_none()
             && !related
                 .relation_reason
                 .is_some_and(|reason| reason.establishes_reach(true))
@@ -176,6 +185,11 @@ pub(super) fn point_at_the_test(finding: &mut Finding, probe: &Probe, index: &Ru
         returned.message.shown(),
     ));
     true
+}
+
+fn owner_of<'a>(probe: &Probe, index: &'a RustIndex) -> Option<&'a FunctionSummary> {
+    let id = probe.owner.as_ref()?;
+    index.functions().iter().find(|function| function.id == *id)
 }
 
 fn returned_message(
@@ -204,20 +218,20 @@ fn returned_message(
         }
         _ => return None,
     };
-    let (message, is_of_one_variant) = match spelled_message(&error) {
+    let (message, variant) = match spelled_message(&error) {
         // A second exit with the same literal would make the advice a guess.
         Some((message, literal)) => {
             if owner.body.matches(literal.as_str()).count() != 1 {
                 return None;
             }
-            (message, false)
+            (message, None)
         }
-        None => (variant_message(&error, owner, index)?, true),
+        None => {
+            let (message, variant) = variant_message(&error, owner, index)?;
+            (message, Some(variant))
+        }
     };
-    (message.fixed_len() >= SHORTEST_MESSAGE).then_some(Returned {
-        message,
-        is_of_one_variant,
-    })
+    (message.fixed_len() >= SHORTEST_MESSAGE).then_some(Returned { message, variant })
 }
 
 /// The message an expression spells itself, with the literal as written.
@@ -273,7 +287,7 @@ fn variant_message(
     error: &ast::Expr,
     owner: &FunctionSummary,
     index: &RustIndex,
-) -> Option<Message> {
+) -> Option<(Message, DeclaredVariant)> {
     let path = match error {
         ast::Expr::PathExpr(value) => value.path(),
         ast::Expr::CallExpr(value) => match value.expr()? {
@@ -297,17 +311,18 @@ fn variant_message(
         .files()
         .iter()
         .filter(|(_, facts)| facts.source.contains(&declaration))
-        .filter_map(|(_, facts)| parse_clean_source_file_memoized(&facts.source))
-        .flat_map(|parsed| {
+        .filter_map(|(file, facts)| Some((file, parse_clean_source_file_memoized(&facts.source)?)))
+        .flat_map(|(file, parsed)| {
             parsed
                 .tree()
                 .syntax()
                 .descendants()
                 .filter_map(ast::Enum::cast)
+                .map(|item| (file, item))
                 .collect::<Vec<_>>()
         })
-        .filter(|item| item.name().is_some_and(|name| name.text() == type_name));
-    let (Some(item), None) = (declared.next(), declared.next()) else {
+        .filter(|(_, item)| item.name().is_some_and(|name| name.text() == type_name));
+    let (Some((file, item)), None) = (declared.next(), declared.next()) else {
         return None;
     };
     let mut own = None;
@@ -315,32 +330,41 @@ fn variant_message(
     for entry in item.variant_list()?.variants() {
         let message = error_attribute(&entry);
         if entry.name().is_some_and(|name| name.text() == variant) {
-            own = message;
+            own = message.map(|message| (message, entry));
         } else {
             others.extend(message);
         }
     }
-    let own = own?;
+    let (own, entry) = own?;
     let printed = |message: &Message| message.0.join("_");
     (!others
         .iter()
         .any(|other| other.is_held_by(&printed(&own)) || own.is_held_by(&printed(other))))
-    .then_some(own)
+    .then(|| {
+        let variant = DeclaredVariant {
+            type_name,
+            name: variant,
+            file: file.clone(),
+            item,
+            entry,
+        };
+        (own, variant)
+    })
 }
 
 fn error_attribute(variant: &ast::Variant) -> Option<Message> {
+    Message::template(&error_text(variant)?.value().ok()?)
+}
+
+fn error_text(variant: &ast::Variant) -> Option<ast::String> {
     let attribute = variant
         .attrs()
         .find(|attribute| attribute.simple_name().is_some_and(|name| name == "error"))?;
-    Message::template(
-        &leading_string(
-            &attribute
-                .syntax()
-                .descendants()
-                .find_map(ast::TokenTree::cast)?,
-        )?
-        .value()
-        .ok()?,
+    leading_string(
+        &attribute
+            .syntax()
+            .descendants()
+            .find_map(ast::TokenTree::cast)?,
     )
 }
 

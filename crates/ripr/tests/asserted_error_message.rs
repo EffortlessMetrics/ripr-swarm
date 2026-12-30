@@ -33,6 +33,10 @@ pub fn open(path: &str) -> Result<usize, PathError> {
     check_length(path)?;
     Ok(path.len())
 }
+
+pub fn rename(path: &str) -> Result<(), PathError> {
+    Err(PathError::TooLong(path.into()))
+}
 "#;
 
 const FRAME: &str = r#"pub enum Error {

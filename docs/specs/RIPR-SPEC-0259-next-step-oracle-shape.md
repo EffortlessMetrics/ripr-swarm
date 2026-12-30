@@ -16,6 +16,8 @@ Support-tier impact: None
 
 The change is guidance wording only. Exposure classes, stage states, evidence
 facts, oracle admission and support tiers are unchanged.
+Where only the changed line can produce a message, RIPR-SPEC-0094 (#22889)
+credits the test, and no step is given.
 
 Policy impact: no dependency, network, workflow or security-policy changes.
 

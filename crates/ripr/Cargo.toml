@@ -556,6 +556,7 @@ test = [
   { name = "smoke_only_repair_start_17378", path = "tests/smoke_only_repair_start_17378.rs", test = false },
   { name = "snapshot_field_admission", path = "tests/snapshot_field_admission.rs", test = false },
   { name = "snapshot_return_admission", path = "tests/snapshot_return_admission.rs", test = false },
+  { name = "sole_error_message", path = "tests/sole_error_message.rs", test = false },
   { name = "spec0236_7958", path = "tests/spec0236_7958.rs", test = false },
   { name = "spec_b_binding_contracts", path = "tests/spec_b_binding_contracts.rs", test = false },
   { name = "spelled_inherent_owner_path", path = "tests/spelled_inherent_owner_path.rs", test = false },

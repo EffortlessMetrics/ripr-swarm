@@ -2093,3 +2093,46 @@ back to the owner, or a macro in the caller keeps the stand-down. A
 module-level alias that shadows a primitive name (`use Size as u64`) is not
 read; that is a known limit. The honesty corpus pins the reading
 (`rust_repo_proximity_constant_token_other_type_trait_caller_withheld`).
+
+## A message only the changed line can produce (#22889)
+
+The guard asks an assertion to name what changed. A test that expects the
+printed message of a new error names neither the function nor the variant, and
+often reaches the line through callers, a closure or the built program. When
+the changed line is the only code that can produce the message, a passing test
+that requires the message requires the line to have run, and the old version had
+no way to print it. Such a test is credited without a reading of the call: the
+finding is `exposed`, each stage names the test and the message, and the test
+leads `related_tests` with its assertion as an `exact_value` oracle.
+
+This applies to an `error_path` or `return_value` finding that is
+`weakly_exposed`, `reachable_unrevealed` or `propagation_unknown` and names no
+static limit. RIPR-SPEC-0259 (#22620) defines the message of a returned error.
+Every condition below must hold, and what cannot be read refuses the credit.
+
+- **One source.** The longest fixed part of the message has at least eight
+  letters or digits. One string literal outside the test functions holds it: the
+  literal on the changed line, or the `#[error("..")]` attribute of the variant
+  that line builds. The variant is built nowhere else. A pattern does not build
+  it. Its enum has no attribute or derive that could build it
+  (`#[from]`, `Deserialize`, `Default`), and its message shows each of its
+  values. Every Rust file of the workspace is searched, also a generated file
+  and one outside the index.
+- **New.** The diff adds the line, removes no line that holds the text or the
+  variant's name, and does not rename a variant under an unchanged attribute.
+- **Required.** The test holds the whole message, with something in place of its
+  last value, as one side of `assert_eq!` or `assert_str_eq!`, as the inline
+  snapshot of `assert_snapshot!`, or in `assert!(text.contains(..))`,
+  `starts_with` or `ends_with`, written there or in an immutable `let`. The
+  assertion is a statement of the test function itself. The other side reads
+  something else.
+- **No other copy.** The test uses its text only in such assertions, does not
+  name the variant, and has no `return` and no macro that could end it early.
+  It is a plain `#[test]`, `#[tokio::test]` or `#[async_std::test]` under no
+  `cfg` but `cfg(test)`.
+
+The condition above the return keeps its own finding: a test that requires the
+error says nothing about the exact limit. Repo exposure does not read this.
+
+Tests: `tests/sole_error_message.rs`. Code:
+`analysis/language/rust/asserted_message/sole_source.rs`.
