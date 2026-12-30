@@ -21959,6 +21959,15 @@ fn caller_reach_missing(
     reach: &super::caller_reach::CallerReach,
 ) -> String {
     let test = normalized_path(&reach.test_file);
+    // `new TestCart().apply(..)` of a class the test file derives (#22994).
+    if let (Some(class), Some((subclass, _))) =
+        (owner.class_name.as_deref(), reach.caller.split_once('.'))
+    {
+        return format!(
+            "`{test}` uses `{}`, which `{subclass}` inherits from `{class}`. ripr does not follow a class declared in a test file, so it cannot tell whether that test would notice this change.",
+            reach.caller,
+        );
+    }
     // `utils.toJSONObject(..)` through an object the owner is a member of.
     if reach.caller.rsplit('.').next() == Some(owner.name.as_str()) {
         return format!(

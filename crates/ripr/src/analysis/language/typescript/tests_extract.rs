@@ -620,8 +620,11 @@ fn extract_tests_expanding_suite_factories(
         }
         let code = blank_ranges(source, &masked);
         let masked_file_text: Shared<String> = Shared::from(vec![code.clone()]);
+        let class_heritage: Shared<super::class_heritage::ClassHeritageFact> =
+            super::class_heritage::class_heritage_facts(&ret.program.body, source).into();
         for test in &mut tests {
             test.masked_file_text = masked_file_text.clone();
+            test.class_heritage_in_file = class_heritage.clone();
         }
         let enum_use = (!imports.is_empty())
             .then(|| enum_member_guard::EnumMemberUse::new(&ret.program.body, source));
@@ -4855,6 +4858,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         mocks_in_file: Default::default(),
         imports_in_file: Default::default(),
         masked_file_text: Default::default(),
+        class_heritage_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         stable_static_class_imports: Default::default(),
         scope_bindings: Default::default(),

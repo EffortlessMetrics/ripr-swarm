@@ -1,0 +1,7 @@
+# Registers the test-file subclass tests (#22994) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/inherited_and_factory_receiver_tests.rs::a_method_called_on_a_test_file_subclass_is_not_called_untested",
+  "crates/ripr/src/analysis/language/typescript/tests/inherited_and_factory_receiver_tests.rs::a_test_file_subclass_that_does_not_run_the_method_gives_no_path",
+]

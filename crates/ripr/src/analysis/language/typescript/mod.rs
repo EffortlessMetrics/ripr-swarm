@@ -655,7 +655,19 @@ fn changed_owner_line_context<'a>(
     }
     // #21293: read only for an owner that would say "no test found".
     if context.related_candidates.is_empty() {
-        context.caller_reach = caller_reach.caller_reach_of(owner);
+        context.caller_reach = caller_reach.caller_reach_of(owner).or_else(|| {
+            // #22994: a method called on a class the test file itself derives.
+            let (test, caller) = related_tests::test_file_subclass_call(
+                all_tests,
+                owner,
+                module_graph.alias_map,
+                Some(workspace_root),
+            )?;
+            Some(caller_reach::CallerReach {
+                caller,
+                test_file: test.file.clone(),
+            })
+        });
     }
     context.untied_build_output =
         untied_build_loads.disclosure(workspace_root, &owner.file, &owner.name);

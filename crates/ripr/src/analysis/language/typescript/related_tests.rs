@@ -5008,8 +5008,13 @@ fn class_name_bound_to_other_import(
 /// recognizes `const|let|var|function` declarators, not class declarations).
 fn body_declares_class_named(body_text: &str, name: &str) -> bool {
     let masked = super::classifier::ts_mask_literals_and_comments(body_text);
-    masked.match_indices("class").any(|(at, keyword)| {
-        let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    class_declarations_named(&masked, name) > 0
+}
+
+/// How often `masked` code writes `class <name>`.
+fn class_declarations_named(masked: &str, name: &str) -> usize {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let declares = |at: usize, keyword: &str| {
         let before_ok = masked
             .get(..at)
             .and_then(|before| before.chars().next_back())
@@ -5023,7 +5028,11 @@ fn body_declares_class_named(body_text: &str, name: &str) -> bool {
                 .chars()
                 .next()
                 .is_none_or(|c| !is_ident(c))
-    })
+    };
+    masked
+        .match_indices("class")
+        .filter(|(at, keyword)| declares(*at, keyword))
+        .count()
 }
 
 /// `true` when the test body or an enclosing scope declares its own binding
@@ -6406,6 +6415,106 @@ pub(crate) fn constructor_names_for_method_owner(
     names
 }
 
+/// The first asserting test that calls the method `owner` on an instance of a
+/// class its own file declares, and the name it calls it by (#22994):
+/// `TestCart.apply` for `new TestCart().apply(5)` after `class TestCart
+/// extends Cart {}`.
+///
+/// This relates no test and earns no credit. It only says that "no test
+/// found" would be wrong, so a class that declares or may replace the member
+/// gives nothing, and so does a test that replaces it.
+pub(crate) fn test_file_subclass_call<'t>(
+    tests: &'t [TypeScriptTest],
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<(&'t TypeScriptTest, String)> {
+    if owner.owner_kind != OwnerKind::Method {
+        return None;
+    }
+    tests
+        .iter()
+        .filter(|test| !test.class_heritage_in_file.is_empty() && !test.assertions.is_empty())
+        .find_map(|test| {
+            if inherited_member_replaced(test, owner)
+                || super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+                || test_mocks_owner_module(test, owner, alias_map, workspace_root)
+            {
+                return None;
+            }
+            let bases = constructor_names_for_method_owner(test, owner, alias_map, workspace_root);
+            test_file_subclass_names(test, owner, &bases)
+                .into_iter()
+                .find(|name| calls_on_instance(test, owner, std::slice::from_ref(name)))
+                .map(|name| (test, format!("{name}.{}", owner.name)))
+        })
+}
+
+/// Whether `test` calls `owner`, or reads it when it is a getter, on an
+/// instance of one of `classes`.
+fn calls_on_instance(test: &TypeScriptTest, owner: &TypeScriptOwner, classes: &[String]) -> bool {
+    let getter = owner.method_kind == TypeScriptMethodKind::Getter;
+    constructed_method_receivers(test, classes)
+        .iter()
+        .any(|receiver| {
+            if getter {
+                contains_member_read_name(&test.body_text, receiver, &owner.name)
+            } else {
+                contains_member_call_name(&test.body_text, receiver, &owner.name)
+            }
+        })
+        || if getter {
+            contains_inline_new_member_read(&test.body_text, classes, &owner.name)
+        } else {
+            contains_inline_new_member_call(&test.body_text, classes, &owner.name)
+        }
+}
+
+/// The test file's own classes that inherit `owner` unchanged from a class
+/// named in `bases`. A class name written twice in the file, or bound again
+/// around the test, gives no name.
+fn test_file_subclass_names(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    bases: &[String],
+) -> Vec<String> {
+    let file_text = test.masked_file_text.first().map_or("", String::as_str);
+    let mut names: Vec<String> = Vec::new();
+    for _ in 0..MAX_SUBCLASS_DEPTH {
+        for fact in test.class_heritage_in_file.iter() {
+            if !fact.opaque
+                && !names.contains(&fact.name)
+                && (bases.contains(&fact.base) || names.contains(&fact.base))
+                && !fact.members.iter().any(|member| member == &owner.name)
+                && class_declarations_named(file_text, &fact.name) == 1
+                && !enclosing_scope_shadows(test, &fact.name)
+                && !local_identifier_declared_in_test_body(&test.body_text, &fact.name)
+                && !local_destructured_in_test_body(&test.body_text, &fact.name)
+            {
+                names.push(fact.name.clone());
+            }
+        }
+    }
+    names
+}
+
+/// `true` when `owner` is not an ordinary method or getter, or when the test
+/// or its file can replace the member of that name.
+fn inherited_member_replaced(test: &TypeScriptTest, owner: &TypeScriptOwner) -> bool {
+    let replaced = |name: &str| test.member_replacements_in_file.iter().any(|n| n == name);
+    !matches!(
+        owner.method_kind,
+        TypeScriptMethodKind::Ordinary | TypeScriptMethodKind::Getter
+    ) || replaced(super::tests_extract::MEMBER_REPLACEMENT_ANY)
+        || replaced(&owner.name)
+        || test_spies_owner_with_fabrication_for_owner(test, &owner.name, false)
+        || spies_on_member_named(&test.body_text, &owner.name)
+        || class_entries::assigns_member_named(
+            &super::classifier::ts_mask_literals_and_comments(&test.body_text),
+            &owner.name,
+        )
+}
+
 /// The names the test constructs a class that INHERITS the owner under
 /// (#15924): `SpecialCart` for `class SpecialCart extends BaseCart` when the
 /// owner is a `BaseCart` method `SpecialCart` does not redefine
@@ -6431,24 +6540,7 @@ fn inheriting_constructor_names(
         })
         .filter_map(|entry| entry.cross_module.as_ref().map(|link| (entry, link)))
         .collect();
-    if subclasses.is_empty()
-        || !matches!(
-            owner.method_kind,
-            TypeScriptMethodKind::Ordinary | TypeScriptMethodKind::Getter
-        )
-    {
-        return Vec::new();
-    }
-    let replaced = |name: &str| test.member_replacements_in_file.iter().any(|n| n == name);
-    if replaced(super::tests_extract::MEMBER_REPLACEMENT_ANY)
-        || replaced(&owner.name)
-        || test_spies_owner_with_fabrication_for_owner(test, &owner.name, false)
-        || spies_on_member_named(&test.body_text, &owner.name)
-        || class_entries::assigns_member_named(
-            &super::classifier::ts_mask_literals_and_comments(&test.body_text),
-            &owner.name,
-        )
-    {
+    if subclasses.is_empty() || inherited_member_replaced(test, owner) {
         return Vec::new();
     }
     let skeleton = owner_skeleton(owner);

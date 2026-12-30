@@ -1454,6 +1454,143 @@ fn subclass_receiver_the_test_can_replace_stays_unreached() -> Result<(), String
     )
 }
 
+// ── a class the test file derives (#22994) ──────────────────────────────────
+
+const TEST_CLASS: &str = "class TestCart extends BaseCart {}";
+
+/// `test_file` with `BaseCart` imported and `const c = new TestCart();`.
+fn derived_test(classes: &str) -> String {
+    test_file(
+        "import { BaseCart } from '../src/cart';",
+        classes,
+        "const c = new TestCart();",
+    )
+}
+
+#[test]
+fn a_method_called_on_a_test_file_subclass_is_not_called_untested() -> Result<(), String> {
+    let base = base_cart();
+    let getter = "export class BaseCart {\n  constructor(readonly a = 1) {}\n  get apply() {\n    return this.a > 1;\n  }\n}\n";
+    let rows = [
+        ("derived-plain", derived_test(TEST_CLASS)),
+        (
+            "derived-other-members",
+            derived_test(
+                "class TestCart extends BaseCart { constructor() { super(); } extra() { return 1; } }",
+            ),
+        ),
+        (
+            "derived-two-levels",
+            derived_test("class Middle extends BaseCart {}\nclass TestCart extends Middle {}"),
+        ),
+        (
+            "derived-renamed-import",
+            test_file(
+                "import { BaseCart as Parent } from '../src/cart';",
+                "class TestCart extends Parent {}",
+                "const c = new TestCart();",
+            ),
+        ),
+        (
+            "derived-inline",
+            derived_test(TEST_CLASS)
+                .replace("const c = new TestCart();", "")
+                .replace("c.apply", "new TestCart().apply"),
+        ),
+        (
+            "derived-before-each",
+            test_file(
+                "import { BaseCart } from '../src/cart';",
+                &format!(
+                    "{TEST_CLASS}\nlet c: TestCart;\nbeforeEach(() => {{ c = new TestCart(); }});"
+                ),
+                "",
+            ),
+        ),
+    ];
+    for (label, test) in rows {
+        let finding = finding(label, &[("src/cart.ts", &base)], &test)?;
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
+        // Naming the test is no relation, so it earns no credit.
+        assert!(finding.related_tests.is_empty(), "{label}");
+        assert!(
+            finding.missing.iter().any(|line| line.contains(
+                "`test/c.test.ts` uses `TestCart.apply`, which `TestCart` inherits from `BaseCart`"
+            )),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    let finding = finding_at(
+        "derived-getter",
+        &[("src/cart.ts", getter)],
+        &derived_test(TEST_CLASS).replace("c.apply(100, 100)", "c.apply"),
+        "    return this.a > 1;",
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    Ok(())
+}
+
+#[test]
+fn a_test_file_subclass_that_does_not_run_the_method_gives_no_path() -> Result<(), String> {
+    let base = base_cart();
+    let files = [("src/cart.ts", base.as_str())];
+    for (label, classes) in [
+        (
+            "derived-neg-override",
+            "class TestCart extends BaseCart { apply() { return 100; } }",
+        ),
+        (
+            "derived-neg-field",
+            "class TestCart extends BaseCart { apply = () => 100; }",
+        ),
+        (
+            "derived-neg-middle-override",
+            "class Middle extends BaseCart { apply() { return 100; } }\nclass TestCart extends Middle {}",
+        ),
+        (
+            "derived-neg-assigned-in-constructor",
+            "class TestCart extends BaseCart { constructor() { super(); this.apply = () => 100; } }",
+        ),
+        (
+            "derived-neg-prototype",
+            "class TestCart extends BaseCart {}\nTestCart.prototype.apply = () => 100;",
+        ),
+        (
+            "derived-neg-other-base",
+            "class Other { apply() { return 100; } }\nclass TestCart extends Other {}\nvoid BaseCart;",
+        ),
+        (
+            "derived-neg-nested-same-name",
+            "class TestCart extends BaseCart {}\nfunction make() { class TestCart { apply() { return 100; } } return TestCart; }",
+        ),
+        (
+            "derived-neg-spied",
+            "class TestCart extends BaseCart {}\nbeforeEach(() => { vi.spyOn(TestCart.prototype, 'apply').mockReturnValue(100); });",
+        ),
+        (
+            "derived-neg-mocked-module",
+            "vi.mock('../src/cart');\nclass TestCart extends BaseCart {}",
+        ),
+    ] {
+        assert_no_static_path(label, &files, &derived_test(classes))?;
+    }
+    // The class is declared, and the test calls another method of it.
+    assert_no_static_path(
+        "derived-neg-not-called",
+        &files,
+        &derived_test("class TestCart extends BaseCart { extra() { return 100; } }")
+            .replace("c.apply(100, 100)", "c.extra()"),
+    )?;
+    // Nothing is asserted.
+    assert_no_static_path(
+        "derived-neg-no-assertion",
+        &files,
+        &derived_test(TEST_CLASS)
+            .replace("expect(c.apply(100, 100)).toBe(100)", "c.apply(100, 100)"),
+    )
+}
+
 // ── a class built through a namespace import of a barrel (#15923) ───────────
 
 const NAMESPACE: &str = "import * as lib from '../src';";

@@ -2396,6 +2396,16 @@ Candidates come from the first non-empty tier:
    `static_unknown` against main with #13719, and changes no other verdict.
    File-fact schema 13 carries the `closure` flag.
 
+   **A subclass in the test file (#22994).** `class TestCart extends Cart {}` in
+   the test file, then `new TestCart().apply(5)`, runs `Cart.apply`. When no
+   other relation reaches a changed method or getter of `Cart`, such a call reads
+   `static_unknown` and the text names the test and the call. It relates no test
+   and earns no credit. The subclass must be a top-level class of a name the file
+   declares once, extend `Cart` directly or through other such classes, and none
+   of them may declare the member, assign it, or be able to replace it unseen (a
+   decorator, a computed key, `prototype`). A test that asserts nothing, mocks
+   the module, spies on the member or assigns it keeps `no_static_path`.
+
    For `export const pattern = factory(callback)` with a same-module factory
    and callback, a test can pass the imported product by reference (#18334).
    A synchronous factory with one parameter and a single return can return

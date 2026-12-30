@@ -317,6 +317,11 @@ pub(crate) struct TypeScriptTest {
     /// (#20491: default-export plugins passed to `extend(plugin, Cls)`).
     #[serde(default)]
     pub(crate) masked_file_text: Shared<String>,
+    /// The test file's own top-level classes that extend a plain identifier
+    /// (#22994): `new TestCart()` after `class TestCart extends Cart {}` runs
+    /// the methods of `Cart` that `TestCart` does not redefine.
+    #[serde(default)]
+    pub(crate) class_heritage_in_file: Shared<super::class_heritage::ClassHeritageFact>,
     /// Explicitly erased import locals cannot supply a callable for repair.
     #[serde(default)]
     pub(crate) type_only_import_locals: Shared<String>,
