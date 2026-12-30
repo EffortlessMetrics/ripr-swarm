@@ -625,10 +625,10 @@ pub(crate) fn ignored_untracked_paths(root: &Path) -> Option<IgnoredUntrackedPat
         None,
     )
     .ok()?;
-    let records = parse_porcelain_z(&status).ok()?;
     let prefix =
         String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], None).ok()?).ok()?;
     let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let records = parse_porcelain_z(&status, prefix).ok()?;
     let below_root = |paths: Vec<String>| -> Vec<String> {
         paths
             .into_iter()
@@ -1225,7 +1225,7 @@ fn status_records(
     }
     args.extend(parent_specs.iter().map(String::as_str));
     let status = git_bytes(root, &args, deadline)?;
-    Ok(parse_porcelain_z(&status)?)
+    Ok(parse_porcelain_z(&status, prefix)?)
 }
 
 /// Select immediate files, including deleted names absent from read_dir.
@@ -1342,11 +1342,14 @@ fn untracked_and_counted_ignored_routed_paths(
         ],
         git_timeout,
     )?;
-    let records = parse_porcelain_z(&status)?;
-    if records.untracked.is_empty()
-        && records.ignored_files.is_empty()
-        && records.ignored_directories.is_empty()
-    {
+    // The strict reading answers a tree with nothing local without asking Git
+    // for the prefix, so a failed prefix read cannot fail that check. Any other
+    // status needs the prefix, which may skip a neighbour above a nested root.
+    if parse_porcelain_z(&status, "").is_ok_and(|records| {
+        records.untracked.is_empty()
+            && records.ignored_files.is_empty()
+            && records.ignored_directories.is_empty()
+    }) {
         return Ok((Vec::new(), Vec::new()));
     }
     let prefix = String::from_utf8(git_bytes(
@@ -1359,6 +1362,13 @@ fn untracked_and_counted_ignored_routed_paths(
             .to_string()
     })?;
     let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let records = parse_porcelain_z(&status, prefix)?;
+    if records.untracked.is_empty()
+        && records.ignored_files.is_empty()
+        && records.ignored_directories.is_empty()
+    {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let below_root = |paths: Vec<String>| {
         paths
             .into_iter()
@@ -1764,7 +1774,27 @@ fn ripr_output_path(path: &[u8]) -> bool {
             .any(|window| window == b"/target/ripr/")
 }
 
-fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
+/// Whether a repository-relative `git status` path lies under `selected_prefix`
+/// when the probe's working directory is that prefix (empty = repository top).
+fn status_path_within_selected_root(path: &[u8], selected_prefix: &str) -> bool {
+    if selected_prefix.is_empty() {
+        return true;
+    }
+    let prefix = selected_prefix.as_bytes();
+    let prefix = prefix.strip_suffix(b"/").unwrap_or(prefix);
+    path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.first() == Some(&b'/'))
+}
+
+fn non_utf8_routed_may_skip(path: &[u8], index_status: u8, selected_prefix: &str) -> bool {
+    (index_status == b'?' || index_status == b'!')
+        && (routed(path) || cargo_authority_input(path))
+        && !status_path_within_selected_root(path, selected_prefix)
+}
+
+fn parse_porcelain_z(bytes: &[u8], selected_prefix: &str) -> Result<StatusRecords, String> {
     let mut out = StatusRecords::default();
     let mut records = bytes.split(|byte| *byte == 0);
     while let Some(record) = records.next() {
@@ -1798,10 +1828,18 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
                 // nothing about it, and dropping it would leave every pinned
                 // dependency unknown, so the one on disk stays readable.
                 if overlay_input(path) && !cargo_lock_input(path) {
-                    out.ignored_files.push(utf8_path(path)?);
+                    match utf8_path(path) {
+                        Ok(named) => out.ignored_files.push(named),
+                        Err(_error) if non_utf8_routed_may_skip(path, b'!', selected_prefix) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
                 if snapshot_input(path) {
-                    out.snapshot_inputs.push(utf8_path(path)?);
+                    match utf8_path(path) {
+                        Ok(named) => out.snapshot_inputs.push(named),
+                        Err(_error) if non_utf8_routed_may_skip(path, b'!', selected_prefix) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
                 if !overlay_input(path)
                     && let Ok(path) = utf8_path(path)
@@ -1829,7 +1867,17 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
             out.snapshot_inputs.push(utf8_path(path)?);
         }
         if overlay_input(path) {
-            let named = utf8_path(path)?;
+            // A tracked routed path must decode: the overlay reads it by
+            // name. An untracked (`??`) neighbour above a nested root only
+            // keys a note and cannot be opened, so skip it instead of failing
+            // an otherwise clean tree (#21214).
+            let named = match utf8_path(path) {
+                Ok(named) => named,
+                Err(_error) if non_utf8_routed_may_skip(path, *index_status, selected_prefix) => {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             // #5258: `??` marks an untracked path — no adapter-routed read
             // of it can be covered by either diff mode.
             if *index_status == b'?' && routed(path) {
@@ -1839,7 +1887,12 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
         }
         if let Some(original) = original {
             if overlay_input(original) {
-                out.dirty.push(utf8_path(original)?);
+                match utf8_path(original) {
+                    Ok(named) => out.dirty.push(named),
+                    Err(_error)
+                        if non_utf8_routed_may_skip(original, *index_status, selected_prefix) => {}
+                    Err(error) => return Err(error),
+                }
             }
             if snapshot_input(original) {
                 out.snapshot_inputs.push(utf8_path(original)?);
