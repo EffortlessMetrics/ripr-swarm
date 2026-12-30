@@ -270,6 +270,10 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// a class statement over builtin exceptions, never an alias of a builtin
     /// (`exception_variant::imported_raise_class_distinct`, #15356 residual).
     pub(super) imported_raise_class_distinct: bool,
+    /// The changed line is an argument of a call to an imported function or
+    /// class whose source leaves nothing behind but its result
+    /// (`unread_call_argument::imported_callee_is_inert`, #21521).
+    pub(super) imported_inert_callee: bool,
     /// What a multi-line diff does to this owner's loop headers. Without an
     /// isolated old-body witness, sibling edits cannot borrow oracle credit
     /// from a replaced header.
@@ -1395,6 +1399,18 @@ fn classify_change_for_owner_inner<'a>(
         super::result_unread_store::UnreadStore::of(source, owner, line, line_text, old_line_text)
             .filter(|store| store.unseen_by(&related_candidates, all_tests, owner, source))
     });
+    let unread_argument = owner_source.and_then(|source| {
+        super::unread_call_argument::UnreadArgument::of(
+            source,
+            owner,
+            owners,
+            line,
+            old_line_text,
+            no_behavior.imported_inert_callee,
+        )
+        .filter(|argument| argument.unseen_by(&related_candidates, owner))
+    });
+    let change_unread = unread_store.is_some() || unread_argument.is_some();
     let line_facts = ChangedLineFacts {
         equality_blind,
         guard_entered,
@@ -1456,7 +1472,7 @@ fn classify_change_for_owner_inner<'a>(
             unreturned_field_store,
             self_returned_fields,
             fields_apart: fields_apart.as_ref(),
-            unread_store: unread_store.is_some(),
+            unread_store: change_unread,
         },
         SinkAlignmentChange {
             line_text,
@@ -3841,6 +3857,8 @@ fn classify_change_for_owner_inner<'a>(
                 )
             } else if let Some(store) = &unread_store {
                 store.missing_summary(&owner.name)
+            } else if let Some(argument) = &unread_argument {
+                argument.missing_summary(&owner.name)
             } else {
                 output_not_observed_missing(owner)
             }],
@@ -3971,7 +3989,7 @@ fn classify_change_for_owner_inner<'a>(
                 unreturned_field_store,
                 self_returned_fields,
                 fields_apart: fields_apart.as_ref(),
-                unread_store: unread_store.is_some(),
+                unread_store: change_unread,
             },
             SinkAlignmentChange {
                 line_text,
@@ -4325,6 +4343,8 @@ fn classify_change_for_owner_inner<'a>(
         && has_oracle_eligible_relation
         && !unproven_list_equality
         && !imported_literal_gap
+        // No check can show an argument that nothing reads (#21521).
+        && unread_argument.is_none()
         && !repair_withheld_by_existing_assertion
     {
         if let Some(reading) = masked_environment {
@@ -4802,6 +4822,7 @@ fn classify_change_for_owner_inner<'a>(
     let presentation_allowed = missing_discriminators.is_empty();
     let mut repair_placement = (!unproven_list_equality
         && !imported_literal_gap
+        && unread_argument.is_none()
         && !repair_withheld_by_existing_assertion)
         .then(|| {
             // #19813: the changed raise's builtin class, so an error-path card
@@ -5084,7 +5105,7 @@ fn classify_change_for_owner_inner<'a>(
             unreturned_field_store,
             self_returned_fields,
             fields_apart: fields_apart.as_ref(),
-            unread_store: unread_store.is_some(),
+            unread_store: change_unread,
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,

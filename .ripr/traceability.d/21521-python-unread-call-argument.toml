@@ -1,0 +1,14 @@
+# A changed argument of a call that leaves nothing the owner's result carries earns no result credit (#21521), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/unread_call_argument/tests.rs::a_call_that_leaves_nothing_behind_is_read",
+  "crates/ripr/src/analysis/language/python/unread_call_argument/tests.rs::an_unread_argument_asks_for_no_check",
+  "crates/ripr/src/analysis/language/python/unread_call_argument/tests.rs::a_local_that_may_be_read_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/unread_call_argument/tests.rs::a_callee_with_an_effect_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/unread_call_argument/tests.rs::an_edit_beyond_one_harmless_value_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/unread_call_argument/tests.rs::an_imported_callee_is_read_from_its_one_source",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/unread_call_argument.rs",
+]

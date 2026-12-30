@@ -45,8 +45,8 @@
 //! reading. A receiver supplied by a fixture or a setup hook is not read.
 
 use super::super::{
-    CallRow, PythonModuleConstant, PythonOwner, PythonRelatedCandidate, name_rebound_in_owner,
-    resolve_gate_operand,
+    CallRow, CaseReading, PythonModuleConstant, PythonOwner, PythonRelatedCandidate,
+    name_rebound_in_owner, resolve_gate_operand,
 };
 use super::{
     candidate_call_rows, class_definition, class_scope_bindings, collect_stores,
@@ -471,8 +471,15 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
         {
             continue;
         }
-        let (built, gaps, unread) =
-            candidate_call_rows(&stand_in, constants, candidate, false, 0, false, None);
+        let (built, gaps, unread) = candidate_call_rows(
+            &stand_in,
+            constants,
+            candidate,
+            false,
+            0,
+            false,
+            CaseReading::ALL,
+        );
         let [build] = built.as_slice() else {
             continue;
         };

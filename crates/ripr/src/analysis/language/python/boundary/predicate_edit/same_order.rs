@@ -19,8 +19,8 @@ use crate::analysis::language::python as py;
 use crate::domain::OwnerKind;
 use py::PythonOwner;
 use py::boundary::{
-    BoundaryActivation, CallRow, PythonBoundaryEvidence, candidate_call_rows, resolve_operand,
-    unrebound_constants,
+    BoundaryActivation, CallRow, CaseReading, PythonBoundaryEvidence, candidate_call_rows,
+    resolve_operand, unrebound_constants,
 };
 use py::imported_call_operator::same_expression;
 use py::module_constants::PythonModuleConstant;
@@ -85,7 +85,7 @@ pub(in crate::analysis::language::python) fn evidence(
             method,
             usize::from(method),
             false,
-            None,
+            CaseReading::ALL,
         );
         if gaps {
             return None;

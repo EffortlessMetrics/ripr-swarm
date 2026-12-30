@@ -42,9 +42,9 @@
 use super::guarded_rebinding::owner_function;
 use super::inserted_guard::{EnteringLength, Filled};
 use super::{
-    AddedCode, BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence, call_form,
-    candidate_call_names, candidate_call_rows, discarded_call, predicate_condition, setup_side,
-    strong_owner_call_rows_detail, test_body_after_header, unrebound_constants,
+    AddedCode, BoundaryActivation, CallRow, CaseReading, ObservedCalls, PythonBoundaryEvidence,
+    call_form, candidate_call_names, candidate_call_rows, discarded_call, predicate_condition,
+    setup_side, strong_owner_call_rows_detail, test_body_after_header, unrebound_constants,
 };
 use crate::analysis::language::python::approx_band::parse_expression;
 use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
@@ -1314,8 +1314,14 @@ pub(super) fn evidence(
     guard.entering_is_enough = entering.is_some();
     guard.arm_is_new = added.all_new;
     let constants = unrebound_constants(owner, related_candidates);
-    let detail =
-        strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false, None);
+    let detail = strong_owner_call_rows_detail(
+        owner,
+        &constants,
+        related_candidates,
+        focus,
+        false,
+        Some(source),
+    );
     let rows: Vec<(&CallRow, Option<usize>)> = detail
         .rows
         .iter()
@@ -1345,8 +1351,15 @@ pub(super) fn evidence(
             );
             // A gap beside an unread call is a call that gave no row. An unread
             // argument of a call with a row may be another parameter's.
-            let (rows, gaps, unread) =
-                candidate_call_rows(owner, &constants, candidate, method_call, skip, false, None);
+            let (rows, gaps, unread) = candidate_call_rows(
+                owner,
+                &constants,
+                candidate,
+                method_call,
+                skip,
+                false,
+                CaseReading::ALL,
+            );
             guard.settled_unread |= raises && gaps && unread;
             for row in &rows {
                 match row_length(row, &guard.parameter, guard.length_of_none) {

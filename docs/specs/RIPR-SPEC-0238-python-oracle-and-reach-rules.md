@@ -1744,7 +1744,17 @@ file that spells one, or a `with` object the test checks whose maker ripr
 cannot find in the workspace; a maker it can find is judged by the output words
 of its file and of the test helpers that file imports. A `capsys` or `capfd` the
 test never reads (`capsys.readouterr()` as a statement of its own) shows none.
-A free-function owner's identity, delta-token and
+A changed
+argument of a call, on one line or several, reaches no result either when the
+call stands alone or binds a local nothing else in the owner mentions, and its
+callee leaves nothing behind (#21521): a same-module function, or one imported
+once from a single unshadowed workspace source, that is an undecorated function
+which only binds locals and returns, a plain class whose `__init__` only stores
+on `self`, or a plain dataclass without `__post_init__`. Neither value may run
+code, and neither the argument nor the callee may raise on one version only. A
+callee that calls, raises, mutates an argument, or writes module or class state
+keeps the credit, as does any other statement in it, a rebound or patched
+callee, and a related test that names it. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
@@ -2369,8 +2379,27 @@ mutant calibrates the rule; ripr reports only the static shape.
     is a falsy literal (`if False:`, `if 0:`), the `else` of an `if` whose
     condition is a truthy literal, and the rest of a block after an
     unconditional `return`, `raise`, `break`, `continue` or test-framework
-    skip or fail. Any other condition is not evaluated, so a branch that
-    may run keeps its call (#19737, `python_dead_branch_boundary_row`).
+    skip or fail (#19737, `python_dead_branch_boundary_row`). Any other
+    condition is evaluated once per `parametrize` case, over the case's
+    scalar literals and the test's own locals bound once to a literal, and a
+    case that certainly fails it places no input (#21693,
+    `python_parametrize_case_skips_boundary_call`). The conditions read are
+    an enclosing `if`, `elif`, `else` or `while`, and an earlier `if` of the
+    same block whose arm always leaves it (`if not enabled: return`). They
+    are evaluated through `not`, `and`, `or`, comparisons, `in` over a
+    written list, tuple, set or string, `is` against `None`, `True` or
+    `False`, and `len` of a string or of an untouched local list or tuple.
+    When no case runs any owner call and no extracted assertion runs either,
+    the test passes no input at all. A condition over anything else (a
+    fixture, a call, a rebound name, a constructed case value) is not
+    decided, so its call keeps placing the case's input. A case that makes
+    the call and runs no assertion places no input either, when every
+    statement it runs is a plain assignment, an owner call, a decided `if`
+    or an exit, and nothing in the owner can raise for its values or write
+    outside the owner's locals; any other statement keeps the input.
+    Every case keeps its input when some strong test passes the owner a value
+    the reader cannot read, or names the owner without calling it
+    (`map(fee, rows)`), since that test may stand on the boundary itself.
     When one end of a range check moves between its inclusive and exclusive
     form (`0 <= n < 10` -> `0 <= n <= 10`, or the same comparisons joined by
     `and`, under any number of `not`), a call is on the boundary when that

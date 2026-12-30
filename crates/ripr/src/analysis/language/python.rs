@@ -417,6 +417,7 @@ mod type_checking_block;
 mod type_guard;
 mod uncredited_bool_boundary;
 mod unevaluated_expression;
+mod unread_call_argument;
 mod verify_interpreter;
 mod version_run;
 mod wrapped_call;
@@ -3423,6 +3424,36 @@ impl PythonAdapter {
                                     },
                                 )
                             }),
+                    imported_inert_callee: workspace_read
+                        .sources
+                        .get(&changed.path)
+                        .zip(owner_for_changed_line(
+                            &changed.path,
+                            added.line,
+                            &all_owners,
+                        ))
+                        .is_some_and(|(source, owner)| {
+                            unread_call_argument::imported_callee_is_inert(
+                                source,
+                                owner,
+                                added.line,
+                                old_line_text,
+                                &workspace_read.sources,
+                                |file| {
+                                    let foreign = foreign_index.excluding(file);
+                                    import_identity::module_import_unshadowed(
+                                        &options.root,
+                                        file,
+                                        &workspace_read.sources,
+                                        &import_roots,
+                                        extension_names.as_ref(),
+                                        import_path_admission,
+                                        &foreign,
+                                    )
+                                    .then_some(foreign)
+                                },
+                            )
+                        }),
                     loop_edit: owner_for_changed_line(&changed.path, added.line, &all_owners)
                         .and_then(|owner| compound_loop_owners.get(&owner.symbol_id()).copied())
                         .unwrap_or_default(),

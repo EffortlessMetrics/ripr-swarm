@@ -562,7 +562,7 @@ fn field_value(value: &Expr) -> Option<Value> {
 
 /// Exactly one bare `@dataclass` / `@dataclasses.dataclass` that the module
 /// imports from `dataclasses` and binds nowhere else.
-fn plain_dataclass_decorator(module: &[Stmt], decorators: &[Expr]) -> bool {
+pub(super) fn plain_dataclass_decorator(module: &[Stmt], decorators: &[Expr]) -> bool {
     let [decorator] = decorators else {
         return false;
     };
