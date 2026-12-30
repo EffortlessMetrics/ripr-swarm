@@ -1802,6 +1802,7 @@ impl RiprConfig {
             && let Some(path) = suppressions.path
         {
             config.suppressions.path = parse_relative_path("suppressions.path", &path)?;
+            config.suppressions_path_explicit = true;
         }
         if let Some(languages) = raw.languages {
             if let Some(enabled) = languages.enabled {
