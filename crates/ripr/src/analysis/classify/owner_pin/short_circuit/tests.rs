@@ -616,11 +616,7 @@ fn mask_refusal_skips_parenthesized_two_operand_chains_only() {
     use super::unpaired_return_mask_refusal_applies;
     assert!(!unpaired_return_mask_refusal_applies("(x >= 100) && flag"));
     assert!(!unpaired_return_mask_refusal_applies("!(x >= 100) && flag"));
-    assert!(!unpaired_return_mask_refusal_applies("open && level >= 3"));
-    assert!(super::unpaired_return_table_style_credit_preserved("open && level >= 3"));
-    assert!(!super::unpaired_return_table_style_credit_preserved("level >= 3 && open"));
-    assert!(!super::unpaired_return_table_style_credit_preserved("x >= 100 && f"));
-    assert!(!super::unpaired_return_table_style_credit_preserved("(x >= 100) && flag"));
+    assert!(unpaired_return_mask_refusal_applies("open && level >= 3"));
     assert!(unpaired_return_mask_refusal_applies("x >= 100 && f && g"));
     assert!(unpaired_return_mask_refusal_applies("x >= 100 && (f || g)"));
     assert!(unpaired_return_mask_refusal_applies("(x >= 100) | f"));

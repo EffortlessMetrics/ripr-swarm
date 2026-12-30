@@ -72,11 +72,23 @@ enum Atom {
 /// each chain is unchanged.
 pub(in crate::analysis::classify) struct GuardedReturnChange<'a> {
     pub(in crate::analysis::classify) gate_name: String,
+    changed_operand: usize,
     before_tail: &'a ShortCircuitTail,
     after_tail: &'a ShortCircuitTail,
 }
 
 impl GuardedReturnChange<'_> {
+    pub(in crate::analysis::classify) fn paired_through_gate(
+        &self,
+        test: &TestSummary,
+        arguments: &[String],
+        line: usize,
+        owner: &str,
+    ) -> bool {
+        self.witnessed_by(test, arguments, line, owner)
+            || self.behavior_preserving_limit_row(test, arguments, line, owner)
+    }
+
     pub(in crate::analysis::classify) fn witnessed_by(
         &self,
         test: &TestSummary,
@@ -95,6 +107,48 @@ impl GuardedReturnChange<'_> {
                 ),
                 (Some(old), Some(new)) if old != new
             )
+        })
+    }
+
+    /// A behavior-preserving comparison rewrite (`level >= 3` to `3 <= level`)
+    /// still credits when some observed call passes the limit through an open
+    /// bool gate (#7969 table rows); calls that never pass the limit stay on
+    /// main's `propagation_unknown` reading.
+    fn behavior_preserving_limit_row(
+        &self,
+        test: &TestSummary,
+        arguments: &[String],
+        line: usize,
+        owner: &str,
+    ) -> bool {
+        let Some(before) = self.before_tail.operands.get(self.changed_operand) else {
+            return false;
+        };
+        let Some(after) = self.after_tail.operands.get(self.changed_operand) else {
+            return false;
+        };
+        if !integer_compare_membership_equivalent(
+            before,
+            after,
+            self.before_tail.parameters.len(),
+        ) {
+            return false;
+        }
+        let Some((parameter, limit)) = integer_compare_threshold(before) else {
+            return false;
+        };
+        let Some(runs) = argument_runs(test, None, arguments, line, owner) else {
+            return false;
+        };
+        runs.iter().any(|row| {
+            self.after_tail
+                .operands_reach(self.changed_operand, row)
+                && row.get(parameter).is_some_and(|value| {
+                    value
+                        .as_deref()
+                        .and_then(|text| Value::read(text))
+                        .is_some_and(|parsed| matches!(parsed, Value::Integer(integer) if integer == limit))
+                })
         })
     }
 }
@@ -168,6 +222,7 @@ impl ShortCircuitTail {
             .unwrap_or_else(|| "operands".to_string());
         Some(GuardedReturnChange {
             gate_name,
+            changed_operand: changed,
             before_tail: before,
             after_tail: self,
         })
@@ -203,6 +258,17 @@ impl ShortCircuitTail {
     }
 
     /// Evaluate this chain on one owner-call argument row.
+    fn operands_reach(&self, operand: usize, values: &[Option<String>]) -> bool {
+        if operand >= self.operands.len() {
+            return false;
+        }
+        match self.operator {
+            "&&" => (0..operand).all(|index| self.operands[index].evaluate(values) == Some(true)),
+            "||" => (0..operand).all(|index| self.operands[index].evaluate(values) == Some(false)),
+            _ => false,
+        }
+    }
+
     pub(in crate::analysis::classify) fn evaluate_run(
         &self,
         values: &[Option<String>],
@@ -857,6 +923,61 @@ impl Value {
     }
 }
 
+fn integer_compare_threshold(operand: &Operand) -> Option<(usize, i128)> {
+    let OperandKind::Compare {
+        left,
+        operator: _,
+        right,
+    } = &operand.kind
+    else {
+        return None;
+    };
+    match (left, right) {
+        (Atom::Parameter(parameter), Atom::Literal(literal)) => {
+            let Value::Integer(limit) = Value::read(literal)? else {
+                return None;
+            };
+            Some((*parameter, limit))
+        }
+        (Atom::Literal(literal), Atom::Parameter(parameter)) => {
+            let Value::Integer(limit) = Value::read(literal)? else {
+                return None;
+            };
+            Some((*parameter, limit))
+        }
+        _ => None,
+    }
+}
+
+fn integer_compare_membership_equivalent(
+    before: &Operand,
+    after: &Operand,
+    parameter_count: usize,
+) -> bool {
+    let Some((parameter, limit)) = integer_compare_threshold(before) else {
+        return false;
+    };
+    if integer_compare_threshold(after) != Some((parameter, limit)) {
+        return false;
+    }
+  let probes = [limit.saturating_sub(1), limit, limit.saturating_add(1), limit.saturating_add(2)];
+  probes.iter().all(|probe| {
+    evaluate_compare_operand(before, parameter, parameter_count, *probe)
+      == evaluate_compare_operand(after, parameter, parameter_count, *probe)
+  })
+}
+
+fn evaluate_compare_operand(
+    operand: &Operand,
+    parameter: usize,
+    parameter_count: usize,
+    value: i128,
+) -> Option<bool> {
+    let mut row = vec![Some("true".to_string()); parameter_count];
+    row[parameter] = Some(value.to_string());
+    operand.evaluate(&row)
+}
+
 fn compare(left: &Value, operator: &str, right: &Value) -> Option<bool> {
     let ordering = match (left, right) {
         (Value::Integer(left), Value::Integer(right)) => left.cmp(right),
@@ -962,54 +1083,8 @@ pub(in crate::analysis::classify) fn unpaired_return_mask_refusal_applies(
     !is_two_operand_controlled_comparison(first, second)
 }
 
-/// A bool gate that short-circuits before the comparison (`open && level >= 3`,
-/// RIPR-SPEC-0197 table rows), not `comparison && bool_mask` chains (#22257).
-fn is_table_style_bool_comparison_operand_pair(first: &str, second: &str) -> bool {
-    is_bare_bool_parameter(first) && is_plain_comparison_operand(second)
-}
-
 fn is_two_operand_controlled_comparison(first: &str, second: &str) -> bool {
-    is_table_style_bool_comparison_operand_pair(first, second)
-        || (is_parenthesized_grouped_comparison_operand(first) && is_bare_bool_parameter(second))
-}
-
-/// #7969 table rows such as `open && level >= 3` already credit via the
-/// short-circuit witness; #22257's unpaired gate must not run for them at all.
-pub(in crate::analysis::classify) fn unpaired_return_table_style_credit_preserved(
-    chain_text: &str,
-) -> bool {
-    let plain = super::super::arm_selection::without_comments(chain_text)
-        .unwrap_or_else(|| chain_text.to_string());
-    let masked = mask_comments_and_strings(&plain);
-    let Some(operator) = detect_unpaired_operator(&masked) else {
-        return false;
-    };
-    if matches!(operator, "&" | "|") {
-        return false;
-    }
-    let Some(slices) = split_unpaired_operands(&plain, &masked, operator) else {
-        return false;
-    };
-    if slices.len() != 2 {
-        return false;
-    }
-    is_table_style_bool_comparison_operand_pair(slices[0].trim(), slices[1].trim())
-}
-
-fn is_plain_comparison_operand(text: &str) -> bool {
-    let mut text = text.trim();
-    while let Some(rest) = text.strip_prefix('!') {
-        if rest.starts_with('=') {
-            return false;
-        }
-        text = rest.trim_start();
-    }
-    if text.starts_with('(') {
-        return false;
-    }
-    let masked = mask_comments_and_strings(text);
-    !(masked.contains("&&") || masked.contains("||"))
-        && COMPARISONS.iter().any(|op| masked.contains(op))
+    is_parenthesized_grouped_comparison_operand(first) && is_bare_bool_parameter(second)
 }
 
 fn is_parenthesized_grouped_comparison_operand(text: &str) -> bool {
