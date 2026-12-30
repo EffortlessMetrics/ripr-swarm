@@ -668,9 +668,9 @@ fn only_credited_local_macros_supply_an_oracle(finding: &Finding) -> bool {
         }
         let macro_call = oracle.split_once('!').is_some_and(|(name, rest)| {
             !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == ':')
+                && name.chars().all(|c| {
+                    crate::analysis::name_letter::is_settled_name_letter(c) || c == '_' || c == ':'
+                })
                 && rest.trim_start().starts_with(['(', '[', '{'])
         });
         if !(macro_call

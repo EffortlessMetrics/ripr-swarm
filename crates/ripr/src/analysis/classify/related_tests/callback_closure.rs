@@ -185,8 +185,8 @@ impl<'a> Callbacks<'a> {
         let name = path.syntax().text().to_string();
         if name.is_empty()
             || !name
-                .bytes()
-                .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
+                .chars()
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         {
             return None;
         }

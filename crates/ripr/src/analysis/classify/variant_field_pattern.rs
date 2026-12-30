@@ -363,9 +363,9 @@ fn direct_owner_call_qualifier(scrutinee: &str, owner: &str) -> Option<Vec<Strin
     let prefix = &scrutinee[..at];
     let path_ok = prefix.is_empty()
         || prefix.ends_with("::")
-            && prefix
-                .chars()
-                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':');
+            && prefix.chars().all(|ch| {
+                crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_' || ch == ':'
+            });
     if !path_ok
         || !closes_at_end(&scrutinee[at + head.len() - 1..])
         || !literal_arguments(&scrutinee[at + head.len()..scrutinee.len() - 1])
@@ -521,9 +521,9 @@ fn is_value_literal(value: &str) -> bool {
     }
     let digits = value.strip_prefix('-').unwrap_or(value);
     digits.chars().next().is_some_and(|ch| ch.is_ascii_digit())
-        && digits
-            .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.')
+        && digits.chars().all(|ch| {
+            crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_' || ch == '.'
+        })
 }
 
 #[cfg(test)]

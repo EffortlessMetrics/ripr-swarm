@@ -2332,8 +2332,8 @@ fn mutably_borrowed_before(segment: &str, at: usize) -> bool {
         && let Some(name) = trimmed.get(tick + 1..)
         && !name.is_empty()
         && name
-            .bytes()
-            .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         && !trimmed[..tick].ends_with('\'')
     {
         trimmed = trimmed[..tick].trim_end();
@@ -2719,7 +2719,7 @@ fn argument_list_activates_boundary(
         && !field.is_empty()
         && field
             .chars()
-            .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
+            .all(|ch| ch == '_' || crate::analysis::name_letter::is_settled_name_letter(ch))
         && let Some(argument) = arguments.get(index)
         && let Some(initializer) =
             super::activation::record_field_argument(owner, parameter, field, argument)
@@ -3039,7 +3039,7 @@ fn argument_is_plain_identifier(text: &str) -> bool {
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
         && text
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
 }
 
 fn argument_is_whole_scalar_literal(argument: &str) -> bool {

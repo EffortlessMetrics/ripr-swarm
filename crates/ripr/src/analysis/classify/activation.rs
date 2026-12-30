@@ -827,9 +827,9 @@ fn receiver_constructor_boundary_facts(
             .strip_prefix("self.")
             .filter(|field| {
                 !field.is_empty()
-                    && field
-                        .chars()
-                        .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+                    && field.chars().all(|ch| {
+                        crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_'
+                    })
             })
             .map(str::to_string)
     };
@@ -2937,7 +2937,7 @@ fn may_be_a_type_parameter(
     if name.is_empty()
         || !name
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
     {
         return false;
     }
@@ -3114,7 +3114,7 @@ pub(crate) fn resolve_direct_call(
             !name.is_empty()
                 && name
                     .chars()
-                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+                    .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         })?
         .to_string();
     if !trimmed.contains('(') || !trimmed.ends_with(')') {
@@ -3366,7 +3366,7 @@ fn owner_declares_local(owner: &FunctionSummary, operand: &str, predicate_line: 
         .is_some_and(|first| first.is_alphabetic() || first == '_')
         && operand
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_');
     if !is_identifier {
         return false;
     }
@@ -3411,7 +3411,7 @@ fn owner_rebinds_operand(owner: &FunctionSummary, operand: &str, predicate_line:
         .is_some_and(|first| first.is_alphabetic() || first == '_')
         && operand
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_');
     if !is_identifier {
         return false;
     }
@@ -9952,7 +9952,7 @@ fn weak_read_sides<'a>(masked: &'a str, path: &str) -> Option<(String, &'a str)>
         let bare = !binding.is_empty()
             && binding
                 .chars()
-                .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
+                .all(|ch| ch == '_' || crate::analysis::name_letter::is_settled_name_letter(ch))
             && !binding.starts_with(|ch: char| ch.is_ascii_digit());
         (bare && field == path).then(|| binding.to_string())
     };
@@ -13834,7 +13834,7 @@ fn added_equality_disjunct<'a>(
             .is_some_and(|first| first.is_alphabetic() || first == '_')
             && segment
                 .chars()
-                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
     });
     // An escape can spell one value two ways (`"A"` and `"\x41"`), which the
     // textual literal comparison would read as different values.
@@ -14619,7 +14619,7 @@ fn is_plain_identifier(text: &str) -> bool {
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
         && text
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
 }
 
 pub(in crate::analysis) fn has_observed_boundary_equality(activation: &ActivationEvidence) -> bool {

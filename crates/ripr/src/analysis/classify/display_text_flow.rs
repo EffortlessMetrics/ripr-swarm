@@ -1388,8 +1388,8 @@ fn formatted_value(operand: &ast::Expr) -> Option<ast::Expr> {
                 return parse_expression(value.trim_end_matches(','));
             }
             let name = inner.trim().strip_prefix("\"{")?.strip_suffix("}\"")?;
-            name.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || !byte.is_ascii() || byte == b'_')
+            name.chars()
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
                 .then(|| parse_expression(name))?
         }
         _ => None,

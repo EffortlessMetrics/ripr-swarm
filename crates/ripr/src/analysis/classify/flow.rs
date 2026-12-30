@@ -1580,9 +1580,10 @@ fn bare_name_returned_tail(
         .chars()
         .next()
         .is_some_and(|ch| ch == '_' || crate::analysis::starts_value_name(ch))
-        && name
-            .chars()
-            .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch) && !ch.is_uppercase())
+        && name.chars().all(|ch| {
+            ch == '_'
+                || crate::analysis::name_letter::is_settled_name_letter(ch) && !ch.is_uppercase()
+        })
         && !matches!(name.as_str(), "_" | "self" | "true" | "false");
     if !is_identifier || probe.after.as_deref().map(code).as_deref() != Some(name.as_str()) {
         return None;
@@ -2105,7 +2106,7 @@ fn is_plain_identifier(text: &str) -> bool {
     !text.is_empty()
         && text
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         && text
             .chars()
             .next()
@@ -3147,7 +3148,9 @@ fn owner_error_type_names_variant_enum(owner_fn: Option<&FunctionSummary>, varia
     let error_type = local_path(error_type);
     !error_type.is_empty()
         && error_type.chars().all(|character| {
-            crate::analysis::is_name_letter(character) || character == '_' || character == ':'
+            crate::analysis::name_letter::is_settled_name_letter(character)
+                || character == '_'
+                || character == ':'
         })
         && error_type == enum_path
         && fn_generic_parameters(&function.body).is_some_and(|names| !names.contains(&error_type))
@@ -3370,7 +3373,7 @@ fn looks_like_field_assignment(text: &str) -> bool {
     !field.is_empty()
         && field
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         && field
             .chars()
             .next()

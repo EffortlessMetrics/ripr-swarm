@@ -1093,9 +1093,10 @@ fn qualified_annotation_names(
     if qualifier.is_empty()
         || !named.chain(std::iter::once(last)).all(|segment| {
             !segment.is_empty()
-                && segment
-                    .chars()
-                    .all(|character| crate::analysis::is_name_letter(character) || character == '_')
+                && segment.chars().all(|character| {
+                    crate::analysis::name_letter::is_settled_name_letter(character)
+                        || character == '_'
+                })
         })
         || last != ty
     {
@@ -1503,9 +1504,9 @@ fn trait_qualified_receiver<'t>(
     }
     let plain = |part: &str| {
         !part.is_empty()
-            && part
-                .chars()
-                .all(|character| crate::analysis::is_name_letter(character) || character == '_')
+            && part.chars().all(|character| {
+                crate::analysis::name_letter::is_settled_name_letter(character) || character == '_'
+            })
             && !part.starts_with(|character: char| character.is_ascii_digit())
     };
     if plain(argument) {
@@ -1520,9 +1521,10 @@ fn trait_qualified_receiver<'t>(
     let field = rest.strip_prefix('.').is_some_and(|field| {
         field.split('.').all(|part| {
             !part.is_empty()
-                && part
-                    .chars()
-                    .all(|character| crate::analysis::is_name_letter(character) || character == '_')
+                && part.chars().all(|character| {
+                    crate::analysis::name_letter::is_settled_name_letter(character)
+                        || character == '_'
+                })
         })
     });
     let indexed = rest.starts_with('[') && rest.ends_with(']');
@@ -2388,9 +2390,9 @@ fn returns_the_type_owned(base: &str, constructor: &str, index: &RustIndex) -> b
 fn owned_path_names(returned: &str, base: &str) -> bool {
     let path = returned.split('<').next().unwrap_or(returned).trim();
     !path.is_empty()
-        && path
-            .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
+        && path.chars().all(|ch| {
+            crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_' || ch == ':'
+        })
         && path.rsplit("::").next() == Some(base)
 }
 

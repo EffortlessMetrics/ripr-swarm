@@ -314,14 +314,14 @@ fn is_type_name(text: &str) -> bool {
     text.starts_with(|ch: char| ch.is_ascii_uppercase())
         && text
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
 }
 
 fn is_field_name(text: &str) -> bool {
     text.starts_with(|ch: char| crate::analysis::starts_value_name(ch) || ch == '_')
         && text
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
 }
 
 fn strip_unsafe_wrapper(tail: &str) -> &str {
@@ -334,9 +334,9 @@ fn strip_unsafe_wrapper(tail: &str) -> &str {
 
 fn is_plain_path(text: &str) -> bool {
     !text.is_empty()
-        && text
-            .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.')
+        && text.chars().all(|ch| {
+            crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_' || ch == '.'
+        })
         && !text.starts_with('.')
         && !text.ends_with('.')
 }

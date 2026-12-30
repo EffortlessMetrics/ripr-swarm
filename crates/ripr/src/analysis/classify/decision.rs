@@ -787,7 +787,7 @@ fn whole_path_call(operand: &str, owner: &str) -> Option<Vec<String>> {
             !segment.is_empty()
                 && segment
                     .chars()
-                    .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
+                    .all(|ch| ch == '_' || crate::analysis::name_letter::is_settled_name_letter(ch))
         })
         // The call's own parenthesis closes the operand, so
         // `owner(a) && other` or `owner(a).not()` is not this shape.

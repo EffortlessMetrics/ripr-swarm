@@ -1427,7 +1427,7 @@ fn is_plain_extern_crate(text: &str) -> bool {
                     .is_some_and(|c| c.is_alphabetic() || c == '_')
                 && name
                     .chars()
-                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
+                    .all(|c| crate::analysis::name_letter::is_settled_name_letter(c) || c == '_')
         })
 }
 
@@ -1457,7 +1457,7 @@ fn is_visible_module_declaration(text: &str) -> bool {
             !name.is_empty()
                 && name
                     .chars()
-                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
+                    .all(|c| crate::analysis::name_letter::is_settled_name_letter(c) || c == '_')
         })
 }
 

@@ -249,9 +249,10 @@ fn bare_binding(pattern: &str) -> Option<String> {
     let first = characters.next()?;
     (name != "_"
         && (crate::analysis::starts_value_name(first) || first == '_')
-        && name
-            .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) && !ch.is_uppercase() || ch == '_')
+        && name.chars().all(|ch| {
+            crate::analysis::name_letter::is_settled_name_letter(ch) && !ch.is_uppercase()
+                || ch == '_'
+        })
         && !matches!(
             name,
             "true" | "false" | "self" | "ref" | "mut" | "box" | "r#"
@@ -607,7 +608,7 @@ fn direct_call(text: &str) -> Option<()> {
     if name.is_empty()
         || !name
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         || !trimmed.contains('(')
         || !trimmed.ends_with(')')
     {

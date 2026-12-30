@@ -145,9 +145,9 @@ pub(super) fn bare_owner_call<'a>(operand: &'a str, name: &str) -> Option<&'a st
     let qualifier = path.strip_suffix(name)?;
     let path_only = qualifier.is_empty()
         || (qualifier.ends_with("::")
-            && qualifier
-                .chars()
-                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'));
+            && qualifier.chars().all(|ch| {
+                crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_' || ch == ':'
+            }));
     operand.get(qualifier.len()..).filter(|_| path_only)
 }
 

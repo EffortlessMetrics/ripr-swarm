@@ -470,7 +470,7 @@ fn matches_template(tokens: &[String], template: &[String]) -> bool {
             if token.starts_with(|ch: char| ch.is_ascii_digit())
                 || !token
                     .chars()
-                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+                    .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
             {
                 return false;
             }

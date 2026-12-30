@@ -180,8 +180,8 @@ fn tokens_bind_no_type_name(
         }
         // `name!(..)`, `name![..]` or `name!{..}`: a macro call.
         let is_word = text
-            .bytes()
-            .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
             && !text.is_empty();
         let through_metavariable = position
             .checked_sub(1)

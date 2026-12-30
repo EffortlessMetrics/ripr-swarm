@@ -231,9 +231,9 @@ fn bounded_impl_type_parameters(
                     }
                     let name = text.rsplit("::").next()?.trim_start_matches("r#");
                     if name.is_empty()
-                        || !name
-                            .chars()
-                            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+                        || !name.chars().all(|ch| {
+                            crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_'
+                        })
                     {
                         return None;
                     }
@@ -590,7 +590,7 @@ fn unbounded_impl_parameters(source: &str, site: ImplSite<'_>) -> Option<Vec<Str
         }
         if !parameter
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         {
             return None;
         }

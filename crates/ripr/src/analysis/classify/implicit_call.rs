@@ -550,7 +550,7 @@ fn impl_self_type_is_unqualified(owner_id: &str) -> bool {
     !bare.is_empty()
         && bare
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
 }
 
 /// How the language reaches the owner without a call that names it.

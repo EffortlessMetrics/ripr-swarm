@@ -47,7 +47,7 @@ fn reference_owner_rebinds_operand(
         .is_some_and(|first| first.is_alphabetic() || first == '_')
         && operand
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_');
     if !is_identifier {
         return false;
     }

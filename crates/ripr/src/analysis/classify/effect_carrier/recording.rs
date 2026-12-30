@@ -32,7 +32,7 @@ fn ident(value: &str) -> bool {
         && !value.starts_with(|c: char| c.is_ascii_digit())
         && value
             .chars()
-            .all(|c| c == '_' || crate::analysis::is_name_letter(c))
+            .all(|c| c == '_' || crate::analysis::name_letter::is_settled_name_letter(c))
 }
 fn function(body: &str) -> Option<ast::Fn> {
     parse_clean_source_file(body)?

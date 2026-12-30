@@ -141,8 +141,8 @@ fn owner_literal_runs(
         let name = name.trim();
         if name.is_empty()
             || !name
-                .bytes()
-                .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
+                .chars()
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         {
             return None;
         }
@@ -3144,9 +3144,10 @@ fn no_literal_boundary_summary(expression: &str) -> String {
 /// cleanly out of a compound predicate such as `ready && total < base * 3`.
 fn is_plain_path(operand: &str) -> bool {
     !operand.is_empty()
-        && operand
-            .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '.' | ':'))
+        && operand.chars().all(|ch| {
+            crate::analysis::name_letter::is_settled_name_letter(ch)
+                || matches!(ch, '_' | '.' | ':')
+        })
         && !operand.starts_with(|ch: char| ch.is_ascii_digit())
 }
 

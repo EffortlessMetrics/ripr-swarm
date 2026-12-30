@@ -265,7 +265,7 @@ pub(super) fn folded_argument(
     let text = argument.trim();
     if text.is_empty()
         || !text.chars().all(|ch| {
-            crate::analysis::is_name_letter(ch)
+            crate::analysis::name_letter::is_settled_name_letter(ch)
                 || ch == '_'
                 || ch.is_whitespace()
                 || matches!(ch, '+' | '-' | '*' | '/' | '%' | '(' | ')')
@@ -355,7 +355,7 @@ pub(super) fn folded_hop_argument(
     let text = argument.trim();
     if text.is_empty()
         || !text.chars().all(|ch| {
-            crate::analysis::is_name_letter(ch)
+            crate::analysis::name_letter::is_settled_name_letter(ch)
                 || ch == '_'
                 || ch.is_whitespace()
                 || matches!(ch, '+' | '-' | '*' | '/' | '%' | '(' | ')')

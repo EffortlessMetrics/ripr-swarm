@@ -1005,7 +1005,7 @@ fn is_ident(token: &str) -> bool {
     token.starts_with(|ch: char| ch.is_alphabetic() || ch == '_')
         && token
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
 }
 
 /// Whether a pattern inside `node` binds `name` (a `let`, closure parameter

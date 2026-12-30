@@ -165,7 +165,7 @@ fn bare_identifier(operand: &str) -> Option<&str> {
         && !rest.starts_with(|ch: char| ch.is_ascii_digit())
         && rest
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         && !matches!(rest, "self" | "true" | "false");
     identifier.then_some(rest)
 }

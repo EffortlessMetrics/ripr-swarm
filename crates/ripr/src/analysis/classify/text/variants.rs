@@ -79,7 +79,7 @@ pub(in crate::analysis) fn plain_enum_variant_path(text: &str) -> Option<(&str, 
         segment.starts_with(char::is_alphabetic)
             && segment
                 .chars()
-                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
     };
     (plain(owner) && plain(variant) && !["Self", "self", "super", "crate"].contains(&owner))
         .then_some((owner, variant))

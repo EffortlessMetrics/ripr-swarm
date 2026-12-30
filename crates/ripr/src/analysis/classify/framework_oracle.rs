@@ -285,7 +285,7 @@ fn is_ident(text: &str) -> bool {
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
         && text
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
 }
 
 /// Whether `needle` appears in `text` as a whole path segment or name.
@@ -450,9 +450,9 @@ fn is_literal(text: &str) -> bool {
             && !text[1..text.len() - 1].contains('"'))
         || (number.starts_with(|ch: char| ch.is_ascii_digit())
             && !number.contains("..")
-            && number
-                .chars()
-                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'))
+            && number.chars().all(|ch| {
+                crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_' || ch == '.'
+            }))
 }
 
 /// Whether masked `text` holds a closure: a `|` or `||` that opens an

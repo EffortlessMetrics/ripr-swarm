@@ -505,8 +505,8 @@ fn name(expr: &ast::Expr) -> Option<String> {
     let text = path.syntax().text().to_string();
     (!text.is_empty()
         && text
-            .bytes()
-            .all(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_'))
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_'))
     .then_some(text)
 }
 fn mentions(node: &ra_ap_syntax::SyntaxNode, binding: &str) -> bool {
@@ -812,8 +812,8 @@ fn local_dispatch_type(
 fn plain_receiver_type(source: &str, self_ty: &str, admitted: impl Fn(&str) -> bool) -> bool {
     if self_ty.is_empty()
         || !self_ty
-            .bytes()
-            .all(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_')
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
     {
         return false;
     }

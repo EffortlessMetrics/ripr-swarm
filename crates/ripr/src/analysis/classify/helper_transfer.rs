@@ -3489,7 +3489,7 @@ pub(crate) fn helper_return_value(
             .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
         && tail
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_');
     if !is_identifier {
         return None;
     }
@@ -5753,9 +5753,11 @@ fn receiver_is_whole_expression(receiver: &str) -> bool {
             if depth == 0 {
                 let head = receiver[..at].trim_end();
                 return !head.is_empty()
-                    && head
-                        .chars()
-                        .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == ':')
+                    && head.chars().all(|c| {
+                        crate::analysis::name_letter::is_settled_name_letter(c)
+                            || c == '_'
+                            || c == ':'
+                    })
                     && head
                         .chars()
                         .next()
@@ -6685,7 +6687,7 @@ pub(super) fn is_identifier(text: &str) -> bool {
         .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
         && text
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
 }
 
 fn contains_word(text: &str, word: &str) -> bool {

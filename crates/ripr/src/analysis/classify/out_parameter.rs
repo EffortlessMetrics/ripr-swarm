@@ -1411,7 +1411,7 @@ fn is_plain_ident(text: &str) -> bool {
         .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
         && text
             .chars()
-            .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
+            .all(|ch| ch == '_' || crate::analysis::name_letter::is_settled_name_letter(ch))
 }
 
 fn is_word_byte(byte: u8) -> bool {

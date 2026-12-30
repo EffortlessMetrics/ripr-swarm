@@ -713,7 +713,7 @@ fn same_type_name_pairs(tree: &ast::SourceFile) -> Vec<(String, String)> {
             && !matches!(last, "self" | "Self" | "super" | "crate")
             && last
                 .chars()
-                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_'))
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_'))
         .then(|| last.to_string())
     };
     let ident = |text: &str| text.strip_prefix("r#").unwrap_or(text).to_string();
@@ -1131,8 +1131,8 @@ impl ReturnedArray {
         let index = index?;
         let type_name = path?;
         if !type_name
-            .bytes()
-            .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         {
             return None;
         }

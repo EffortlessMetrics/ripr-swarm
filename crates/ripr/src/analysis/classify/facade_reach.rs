@@ -174,8 +174,8 @@ fn manifest_lib_crate_name(root: &Path, directory: &str) -> Option<String> {
     let identifier = !name.is_empty()
         && !name.as_bytes()[0].is_ascii_digit()
         && name
-            .bytes()
-            .all(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_');
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_');
     (identifier
         && !matches!(
             name.as_str(),
@@ -511,7 +511,7 @@ fn pub_use_tree(statement: &str) -> Option<String> {
     // means the statement splitter swallowed more than one item.
     tree.chars()
         .all(|c| {
-            crate::analysis::is_name_letter(c)
+            crate::analysis::name_letter::is_settled_name_letter(c)
                 || c.is_whitespace()
                 || matches!(c, '_' | ':' | '{' | '}' | ',' | '*')
         })

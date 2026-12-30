@@ -610,7 +610,7 @@ fn is_plain_identifier(text: &str) -> bool {
         .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
         && text
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         && text != "mut"
 }
 

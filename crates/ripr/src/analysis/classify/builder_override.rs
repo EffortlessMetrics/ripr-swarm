@@ -1875,9 +1875,9 @@ fn is_plain_literal(text: &str) -> bool {
         || quoted('"')
         || quoted('\'')
         || (text.starts_with(|ch: char| ch.is_ascii_digit())
-            && text
-                .chars()
-                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'))
+            && text.chars().all(|ch| {
+                crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_' || ch == '.'
+            }))
 }
 
 fn is_path_named(expression: &ast::Expr, name: &str) -> bool {

@@ -112,7 +112,7 @@ fn is_plain_text_test(condition: &str) -> bool {
         && !receiver.starts_with(|ch: char| ch.is_ascii_digit())
         && receiver
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_');
     is_name
         && match method {
             "is_empty" => argument.is_empty(),

@@ -1263,8 +1263,8 @@ fn fmt_only_dispatch_types(
         if base.is_empty()
             || generic_self
             || !base
-                .bytes()
-                .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
+                .chars()
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         {
             return None;
         }

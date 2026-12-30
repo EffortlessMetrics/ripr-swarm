@@ -1692,7 +1692,9 @@ fn bare_literal_body(text: &str) -> Option<&str> {
             .next()
             .is_some_and(|first| first.is_ascii_digit())
         && digits.chars().all(|character| {
-            crate::analysis::is_name_letter(character) || character == '_' || character == '.'
+            crate::analysis::name_letter::is_settled_name_letter(character)
+                || character == '_'
+                || character == '.'
         });
     numeric.then_some(body)
 }

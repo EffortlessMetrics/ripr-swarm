@@ -508,7 +508,8 @@ fn factory_returns_trait_value(binding: &str, trait_name: &str, index: &RustInde
         && !callee[..name_start].trim_end().ends_with("..");
     if !method
         && !callee.chars().all(|character| {
-            crate::analysis::is_name_letter(character) || matches!(character, '_' | ':')
+            crate::analysis::name_letter::is_settled_name_letter(character)
+                || matches!(character, '_' | ':')
         })
     {
         return false;
@@ -1118,7 +1119,8 @@ fn local_concrete_type(
         .trim();
     if closes_at_end
         && constructor.chars().all(|character| {
-            crate::analysis::is_name_letter(character) || matches!(character, '_' | ':')
+            crate::analysis::name_letter::is_settled_name_letter(character)
+                || matches!(character, '_' | ':')
         })
         && declares_type(head, index)
     {
@@ -1192,7 +1194,8 @@ fn initializer_returns_typed(
     if !is_plain_identifier(name)
         || (!method
             && !callee.chars().all(|character| {
-                crate::analysis::is_name_letter(character) || matches!(character, '_' | ':')
+                crate::analysis::name_letter::is_settled_name_letter(character)
+                    || matches!(character, '_' | ':')
             }))
     {
         return Vec::new();

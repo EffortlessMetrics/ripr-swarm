@@ -700,7 +700,7 @@ fn is_simple_identifier(text: &str) -> bool {
     !text.is_empty()
         && text
             .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
 }
 

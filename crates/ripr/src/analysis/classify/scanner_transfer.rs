@@ -224,9 +224,9 @@ fn normalize_state_token(text: &str) -> Option<String> {
         return None;
     }
     if trimmed.contains("::")
-        && trimmed
-            .chars()
-            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
+        && trimmed.chars().all(|ch| {
+            crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_' || ch == ':'
+        })
     {
         return Some(trimmed.to_string());
     }
