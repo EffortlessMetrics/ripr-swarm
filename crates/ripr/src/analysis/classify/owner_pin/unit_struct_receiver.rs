@@ -69,35 +69,6 @@ pub(super) fn names_only_the_unit_struct(
         && declaring_file_spellings_safe(name, &site, index, syntax)
 }
 
-/// #8782: `let binding = Name` may use a cross-file unit struct only when the
-/// declaring site is in the test's own file. Bare `Name` paths after a scoped
-/// import still use [`names_only_the_unit_struct`].
-pub(super) fn unit_struct_let_initializer_value(
-    name: &str,
-    test: &TestSummary,
-    index: &RustIndex,
-    syntax: &OwnerPinSyntax,
-) -> bool {
-    if !names_only_the_unit_struct(name, test, index, syntax) {
-        return false;
-    }
-    let Some(file_facts) = index.files().get(&test.file) else {
-        return false;
-    };
-    let test_source = file_facts.data().source.as_ref();
-    let Some(scopes) = syntax.file_scopes(index, &test.file) else {
-        return false;
-    };
-    let Some(scope) = scopes.scope_of_test(test_source, test) else {
-        return false;
-    };
-    let Some(site) = declaring_site(name, scope, &test.file, test_source, &scopes, index, syntax)
-    else {
-        return false;
-    };
-    site.file == test.file
-}
-
 fn scope_import_or_twin_blocks_name(name: &str, scope: &ModuleScope, module_text: &str) -> bool {
     let (bindings, globs) = partition_name_uses(&scope.uses, name);
     if module_scope_declares_unit_struct(name, module_text) {

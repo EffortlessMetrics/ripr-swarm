@@ -23580,15 +23580,6 @@ pub(super) fn unit_struct_value(
     value
 }
 
-pub(super) fn unit_struct_let_initializer_value(
-    name: &str,
-    test: &TestSummary,
-    index: &RustIndex,
-    syntax: &OwnerPinSyntax,
-) -> bool {
-    unit_struct_receiver::unit_struct_let_initializer_value(name, test, index, syntax)
-}
-
 /// Whether bare `name` in the test's module is a variant of the one workspace enum
 /// `enum_name`, brought in by exactly one non-aliased `use` of that enum's
 /// glob or of the variant itself (#9676). Fail-closed: a prelude spelling,

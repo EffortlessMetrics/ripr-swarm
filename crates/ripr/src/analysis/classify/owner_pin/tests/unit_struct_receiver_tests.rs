@@ -150,37 +150,6 @@ fn out_of_line_test_module_super_import_resolves_parent_unit_struct() {
 }
 
 #[test]
-fn let_initializer_unit_struct_requires_declaring_site_in_test_file() {
-    let lib = "pub struct Request;\nimpl Request { pub fn tick(&self) -> u32 { 1 } }\n";
-    let tests = "use demo::Request;\n#[test]\nfn calls() { let _r = Request; }\n";
-    let index = summarize_index(&[(LIB, lib), (TESTS, tests)], "demo");
-    let test = index
-        .tests()
-        .iter()
-        .find(|test| test.file == Path::new(TESTS))
-        .unwrap();
-    assert_eq!(admits(&index, "Request", TESTS), Some(true));
-    assert!(
-        !unit_struct_let_initializer_value(
-            "Request",
-            test,
-            &index,
-            &OwnerPinSyntax::default(),
-        )
-    );
-    let lib_inline =
-        "pub struct Unit;\nimpl Unit { pub fn tick(&self) -> u32 { 1 } }\n#[test]\nfn calls() { let _u = Unit; }\n";
-    let index = summarize_index(&[(LIB, lib_inline)], "demo");
-    let test = index.tests().iter().find(|test| test.file == Path::new(LIB)).unwrap();
-    assert!(unit_struct_let_initializer_value(
-        "Unit",
-        test,
-        &index,
-        &OwnerPinSyntax::default(),
-    ));
-}
-
-#[test]
 fn destructure_field_rename_in_body_refuses() {
     let lib = "pub struct Unit;\nimpl Unit { pub fn tick(&self) -> u32 { 1 } }\npub struct Kind { pub a: Unit }\n";
     let tests = "use demo::{Kind, Unit};\n#[test]\nfn calls() {\n    let kind = Kind { a: Unit };\n    let Kind { a: Unit } = kind;\n    assert_eq!(Unit.tick(), 1);\n}\n";

@@ -85,12 +85,20 @@ fn names_call_built_input(finding: &Value) -> bool {
 }
 
 fn assert_call_built(body: &str, built: bool) -> Result<(), String> {
+    assert_call_built_classification(body, built, None)
+}
+
+fn assert_call_built_classification(
+    body: &str,
+    built: bool,
+    when_not_built: Option<&str>,
+) -> Result<(), String> {
     let finding = predicate_finding(body)?;
     assert_eq!(names_call_built_input(&finding), built, "{body}: {finding}");
     let expected = if built {
         "infection_unknown"
     } else {
-        "reachable_unrevealed"
+        when_not_built.unwrap_or("reachable_unrevealed")
     };
     assert_eq!(finding["classification"], expected, "{body}");
     Ok(())
@@ -112,15 +120,20 @@ fn ufcs_call_reads_the_argument_after_the_receiver() -> Result<(), String> {
         false,
     )?;
     // Control: a plain variable argument is not call-built.
-    assert_call_built("    assert_eq!(Scorer::score(&scorer, x), 25);", false)
+    assert_call_built_classification(
+        "    assert_eq!(Scorer::score(&scorer, x), 25);",
+        false,
+        Some("weakly_exposed"),
+    )
 }
 
 #[test]
 fn rescore_call_is_not_the_owner_call() -> Result<(), String> {
     // `rescore(big())` contains `score(`; the owner call is `score(x)`.
-    assert_call_built(
+    assert_call_built_classification(
         "    assert_eq!(scorer.rescore(big()) + scorer.score(x), 25);",
         false,
+        Some("weakly_exposed"),
     )?;
     // Control: the real owner call after `rescore` is still read.
     assert_call_built(
@@ -153,5 +166,9 @@ fn lifetime_self_receiver_and_turbofish_controls() -> Result<(), String> {
     )?;
     assert!(names_call_built_input(&finding), "{finding}");
     // A turbofish spelling is not located: unresolved, not call-built.
-    assert_call_built("    assert_eq!(scorer.score::<>(big()), 25);", false)
+    assert_call_built_classification(
+        "    assert_eq!(scorer.score::<>(big()), 25);",
+        false,
+        Some("weakly_exposed"),
+    )
 }

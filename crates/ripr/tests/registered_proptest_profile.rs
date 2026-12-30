@@ -405,18 +405,12 @@ fn ordinary_nonfree_equal_typed_arguments_keep_existing_boundary_pairing() -> Re
             let [seam] = matching.as_slice() else {
                 return Err(format!("expected one {style} boundary: {result}"));
             };
-            // The bounded inherent-receiver rule (#7415) admits the
-            // associated UFCS spelling and refuses the receiver spelling's
-            // `let price = Price;` binding, because `Price` reaches the test
-            // only through a cross-file import whose identity this bounded
-            // admission cannot resolve; restoring that credit is owned by
-            // #8782. The associated pairing stays pinned; the receiver
-            // spelling pins the disclosed honest refusal until it lands.
-            let (grip_class, activate, discriminate, missing_pairing) = if style == "associated" {
-                ("activation_unknown", "unknown", "yes", missing)
-            } else {
-                ("ungripped", "no", "no", true)
-            };
+            // #7415 / #21449: both spellings reach the owner once a scoped import
+            // can name the unit struct (`use lib_proptest::Price` plus `let price =
+            // Price;` or UFCS). Nonfree boundary pairing still differs when the
+            // two scalar arguments use different text (`100i32` vs `100`).
+            let (grip_class, activate, discriminate, missing_pairing) =
+                ("activation_unknown", "unknown", "yes", missing);
             assert_eq!(seam["grip_class"], grip_class, "{label}: {result}");
             assert_eq!(seam["evidence"]["activate"], activate, "{label}: {result}");
             assert_eq!(
