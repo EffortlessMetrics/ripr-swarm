@@ -4,6 +4,7 @@
 //! Callbacks inside a merely constructed program donate no assertions. The
 //! semantic interpreter separately proves that an assertion observes a change.
 
+use super::vitest_reexport::EFFECT_ADAPTER;
 use super::*;
 
 /// Binding identifiers are declarations, not escapes of a runner value.
@@ -92,7 +93,7 @@ pub(super) fn registration<'s>(
     let (root, members) = chain(callee)?;
     let import = imports
         .iter()
-        .find(|import| import.local == root && import.source == "@effect/vitest")?;
+        .find(|import| import.local == root && import.source == EFFECT_ADAPTER)?;
     let members = if import.namespace {
         match members.as_slice() {
             ["it", rest @ ..] => rest,
@@ -224,7 +225,7 @@ pub(super) fn layer_body<'s, 'a>(
     let (root, members) = chain(&factory.callee)?;
     let import = imports
         .iter()
-        .find(|import| import.local == root && import.source == "@effect/vitest")?;
+        .find(|import| import.local == root && import.source == EFFECT_ADAPTER)?;
     let valid = if import.namespace {
         members.as_slice() == ["layer"] || members.as_slice() == ["it", "layer"]
     } else {
@@ -304,7 +305,7 @@ pub(super) fn unextracted_registration(
     };
     let Some(import) = imports
         .iter()
-        .find(|import| import.local == root && import.source == "@effect/vitest")
+        .find(|import| import.local == root && import.source == EFFECT_ADAPTER)
     else {
         return false;
     };

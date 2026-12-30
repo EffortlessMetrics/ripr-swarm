@@ -14,7 +14,22 @@ use std::path::Path;
 ///
 /// `@effect/vitest` adds methods to `it` (`it.effect`) and changes nothing
 /// about a plain `it(..)` or `expect(..)`.
-pub(crate) const VITEST_REEXPORTS: &[&str] = &["vite-plus/test", "@effect/vitest"];
+pub(crate) const VITEST_REEXPORTS: &[&str] = &["vite-plus/test", EFFECT_ADAPTER];
+
+/// The adapter whose added methods [`super::effect_vitest`] reads.
+pub(super) const EFFECT_ADAPTER: &str = "@effect/vitest";
+
+/// Stands after the name `vitest` where the file names the adapter. It fills
+/// the eight bytes the shorter name leaves, so the reader of the added methods
+/// can still tell this import from Vitest's own.
+const EFFECT_ADAPTER_MARK: &str = "/*@eff*/";
+
+/// Whether the import whose module ends at `end` of the parsed text names the
+/// Effect adapter in the file.
+pub(super) fn names_effect_adapter(text: &str, end: usize) -> bool {
+    text.get(end..)
+        .is_some_and(|rest| rest.starts_with(EFFECT_ADAPTER_MARK))
+}
 
 /// `source` with each import or export from a re-export naming `vitest`
 /// instead. Only the module of a top-level declaration changes: the same words
@@ -47,7 +62,12 @@ pub(crate) fn with_vitest_imports<'s>(file: &Path, source: &'s str) -> Cow<'s, s
             .get(written.clone())
             .and_then(|text| text.chars().next());
         if let Some(quote) = quote {
-            let named = format!("{quote}vitest{quote}");
+            let mark = if module.value == EFFECT_ADAPTER {
+                EFFECT_ADAPTER_MARK
+            } else {
+                ""
+            };
+            let named = format!("{quote}vitest{quote}{mark}");
             let padded = format!("{named:<width$}", width = written.len());
             text.to_mut().replace_range(written, &padded);
         }

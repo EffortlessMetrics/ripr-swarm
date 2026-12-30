@@ -336,3 +336,19 @@ fn adapter_file_left_out_by_the_vitest_config_earns_no_credit() -> Result<(), St
     }
     Ok(())
 }
+
+/// The adapter's own `it` and `expect` are Vitest's, so a plain test keeps its
+/// credit in a file that also registers Effect tests.
+#[test]
+fn a_plain_test_from_the_adapter_keeps_credit_beside_an_effect_test() -> Result<(), String> {
+    let workspace = Workspace::new(
+        "import { it, expect } from '@effect/vitest';\nimport { Effect } from 'effect';\nit.effect('program', () => Effect.sync(() => expect(value(1)).toBe(3)));\nit('exact', () => expect(value(1)).toBe(3));",
+    )?;
+    let finding = workspace.finding()?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    assert_eq!(
+        finding["typescript_preview_card"]["related_test"]["name"], "exact",
+        "{finding}"
+    );
+    Ok(())
+}

@@ -61,14 +61,17 @@ pub(crate) fn assess(
     let resolution_gap = compatible
         .then(|| {
             let root = root?;
+            // The file's own imports hold the adapter as `vitest`.
+            let mut test_imports = test.imports_in_file.to_vec();
+            test_imports.push(TypeScriptImport {
+                source: super::vitest_reexport::EFFECT_ADAPTER.to_string(),
+                imported: Some("it".to_string()),
+                local: "it".to_string(),
+                namespace: false,
+            });
             super::effect_resolution::limitation(&owner.file, &owner.imports, alias_map, root)
                 .or_else(|| {
-                    super::effect_resolution::limitation(
-                        &test.file,
-                        &test.imports_in_file,
-                        alias_map,
-                        root,
-                    )
+                    super::effect_resolution::limitation(&test.file, &test_imports, alias_map, root)
                 })
         })
         .flatten();

@@ -74,6 +74,7 @@
 //! Test activation (skip / todo / Vitest `fails` / Node `expectFailure`,
 //! #3506, #4638, #5433) is a separate fact and is not folded into this state.
 
+use super::vitest_reexport::EFFECT_ADAPTER;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -117,6 +118,10 @@ pub(crate) struct TypeScriptAdmissionContext {
     imports: Vec<TypeScriptImport>,
     /// Actual local imports, excluding re-exports recorded for owner graphs.
     registration_imports: Vec<TypeScriptImport>,
+    /// The imports the reader of Effect's added test methods resolves names
+    /// by. The adapter has its own name here; every other list holds it as
+    /// `vitest`, whose API it hands on.
+    effect_imports: Vec<TypeScriptImport>,
     /// A Layer callback supplies the non-live adapter methods only.
     effect_layer_locals: BTreeSet<String>,
     /// An enclosing Layer provider may fail before any registered test runs.
@@ -249,43 +254,14 @@ impl TypeScriptAdmissionContext {
                 .unwrap_or_default(),
             ..Self::default()
         };
-        if context.registration_imports.iter().any(|import| {
-            matches!(
-                import.source.as_str(),
-                "@effect/vitest" | "effect" | "effect/Effect" | "effect/Layer"
-            )
-        }) {
-            let code = super::effect_vitest::registration_use_code(statements, program.source_text);
-            context.registration_imports.retain(|import| {
-                if !matches!(
-                    import.source.as_str(),
-                    "@effect/vitest" | "effect" | "effect/Effect" | "effect/Layer"
-                ) {
-                    return true;
-                }
-                let Some(code) = code.as_deref() else {
-                    return false;
-                };
-                let declaration = statements.iter().find_map(|statement| {
-                    let Statement::ImportDeclaration(declaration) = statement else {
-                        return None;
-                    };
-                    declaration
-                        .specifiers
-                        .iter()
-                        .flatten()
-                        .any(|specifier| specifier.local().name.as_str() == import.local.as_str())
-                        .then_some(declaration.span)
-                });
-                declaration.is_some_and(|span| {
-                    if import.source == "@effect/vitest" {
-                        local_uses_are_calls(code, &import.local, span)
-                    } else {
-                        super::effect_vitest::api_root_is_read_only(code, import, span)
-                    }
-                })
-            });
-        }
+        context.effect_imports = effect_imports(program, &context.registration_imports);
+        context.registration_imports.retain(|import| {
+            !is_effect_api(&import.source)
+                || context
+                    .effect_imports
+                    .iter()
+                    .any(|kept| kept.local == import.local)
+        });
         context
             .registration_imports
             .extend(verified_extended_registrations(program, &esm_imports));
@@ -486,10 +462,10 @@ impl TypeScriptAdmissionContext {
             .filter(|import| {
                 import.imported.is_some()
                     || self.tap_test_receivers.contains(&import.local)
-                    || matches!(
-                        import.source.as_str(),
-                        "@effect/vitest" | "effect" | "effect/Effect" | "effect/Layer"
-                    )
+                    || self
+                        .effect_imports
+                        .iter()
+                        .any(|effect| effect.local == import.local)
             })
             .cloned()
             .collect();
@@ -506,6 +482,7 @@ impl TypeScriptAdmissionContext {
                 .chain(self.reexport_names.iter().cloned())
                 .collect(),
             imports,
+            effect_imports: self.effect_imports.clone(),
             effect_layer_locals: self.effect_layer_locals.clone(),
             effect_layer_unresolved: self.effect_layer_unresolved,
             test_dir: self.test_dir.clone(),
@@ -558,7 +535,7 @@ impl TypeScriptAdmissionContext {
         call: &oxc_ast::ast::CallExpression<'_>,
         names: &RegistrationNames,
     ) -> Option<TypeScriptEffectTestExecution> {
-        let (root, execution) = super::effect_vitest::registration(call, &self.imports)?;
+        let (root, execution) = super::effect_vitest::registration(call, &self.effect_imports)?;
         if self.effect_layer_locals.contains(root) && super::effect_vitest::uses_live_method(call) {
             return None;
         }
@@ -572,9 +549,9 @@ impl TypeScriptAdmissionContext {
     pub(super) fn effect_layer_is_known(&self, root: &str, names: &RegistrationNames) -> bool {
         !names.binds(root, &self.imports)
             && self
-                .imports
+                .effect_imports
                 .iter()
-                .any(|import| import.local == root && import.source == "@effect/vitest")
+                .any(|import| import.local == root && import.source == EFFECT_ADAPTER)
     }
 
     pub(super) fn effect_layer_provider_is_known(
@@ -609,19 +586,26 @@ impl TypeScriptAdmissionContext {
         context
             .registration_imports
             .retain(|import| import.local != local);
+        context
+            .effect_imports
+            .retain(|import| import.local != local);
         let import = TypeScriptImport {
-            source: "@effect/vitest".to_string(),
+            source: "vitest".to_string(),
             imported: Some("it".to_string()),
             local: local.to_string(),
             namespace: false,
         };
         context.imports.push(import.clone());
-        context.registration_imports.push(import);
+        context.registration_imports.push(import.clone());
+        context.effect_imports.push(TypeScriptImport {
+            source: EFFECT_ADAPTER.to_string(),
+            ..import
+        });
         Some(context)
     }
 
     pub(super) fn effect_imports(&self) -> &[TypeScriptImport] {
-        &self.imports
+        &self.effect_imports
     }
 
     /// Whether `root` is bound, in a context from `registration_context`, by
@@ -1511,6 +1495,58 @@ pub(crate) fn is_runner_module_source(source: &str) -> bool {
     matches!(classify_source(source, &[]), ImportClass::Runner)
 }
 
+/// The modules of Effect itself that a test's registration can name.
+fn is_effect_api(source: &str) -> bool {
+    matches!(source, "effect" | "effect/Effect" | "effect/Layer")
+}
+
+/// The imports of the Effect test adapter and of Effect's own API whose names
+/// the file only calls or reads. A name it writes to no longer means what the
+/// package exports.
+fn effect_imports(
+    program: &oxc_ast::ast::Program<'_>,
+    imports: &[TypeScriptImport],
+) -> Vec<TypeScriptImport> {
+    let text = program.source_text;
+    let mut code = None;
+    let mut kept = Vec::new();
+    for statement in &program.body {
+        let Statement::ImportDeclaration(declaration) = statement else {
+            continue;
+        };
+        let adapter = super::vitest_reexport::names_effect_adapter(
+            text,
+            declaration.source.span.end as usize,
+        );
+        if !adapter && !is_effect_api(&declaration.source.value) {
+            continue;
+        }
+        let Some(code) = code
+            .get_or_insert_with(|| super::effect_vitest::registration_use_code(&program.body, text))
+            .as_deref()
+        else {
+            break;
+        };
+        for specifier in declaration.specifiers.iter().flatten() {
+            let local = specifier.local().name.as_str();
+            let Some(import) = imports.iter().find(|import| import.local == local) else {
+                continue;
+            };
+            if adapter && local_uses_are_calls(code, local, declaration.span) {
+                kept.push(TypeScriptImport {
+                    source: EFFECT_ADAPTER.to_string(),
+                    ..import.clone()
+                });
+            } else if !adapter
+                && super::effect_vitest::api_root_is_read_only(code, import, declaration.span)
+            {
+                kept.push(import.clone());
+            }
+        }
+    }
+    kept
+}
+
 fn classify_source(source: &str, test_dir: &[String]) -> ImportClass {
     if source.starts_with('.') || source.starts_with('/') {
         return if is_test_support_path(&resolve_relative(test_dir, source)) {
@@ -1998,7 +2034,8 @@ impl<'c> Scan<'c> {
         &self,
         call: &'b oxc_ast::ast::CallExpression<'a>,
     ) -> Option<Registration<'a, 'b>> {
-        if let Some((root, _)) = super::effect_vitest::registration(call, &self.context.imports)
+        if let Some((root, _)) =
+            super::effect_vitest::registration(call, &self.context.effect_imports)
             && matches!(self.resolve(root), Name::Import(_))
         {
             return Some(Registration {
@@ -2029,7 +2066,13 @@ impl<'c> Scan<'c> {
                 && matches!(import.imported.as_deref(), Some("default") | None))
             .then_some(RegistrationKind::Test)?,
             Name::Import(import) if self.context.import_class(import) == ImportClass::Runner => {
-                if import.source == "@effect/vitest" && import.namespace {
+                if import.namespace
+                    && self
+                        .context
+                        .effect_imports
+                        .iter()
+                        .any(|effect| effect.local == import.local)
+                {
                     return None;
                 }
                 // tap.test has no Jest-style .only/.each registration API.
