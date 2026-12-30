@@ -1,4 +1,3 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Whether some test of the run may notice a changed constructor argument,
 //! whatever the assertion at hand reads (#20798 review).
 //!
