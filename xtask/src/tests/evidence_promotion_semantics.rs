@@ -1096,6 +1096,26 @@ fn evidence_promotion_human_oracle_line_accepts_unclassified_ungraded_wording() 
 }
 
 #[test]
+fn evidence_promotion_human_oracle_line_reads_a_row_shared_by_findings() {
+    let line = "  E2 [findings 1, 2]: related test src/lib.rs:10 t uses strong exact value oracle: assert_eq!(f(), 1);";
+    assert!(crate::evidence_promotion_human_oracle_line_matches(
+        line,
+        "exact_value",
+        "strong"
+    ));
+    assert!(!crate::evidence_promotion_human_oracle_line_matches(
+        line,
+        "exact_value",
+        "weak"
+    ));
+    assert!(!crate::evidence_promotion_human_oracle_line_matches(
+        "E2 [findings 1, 2]: source assertion argument value true at line 11",
+        "exact_value",
+        "strong"
+    ));
+}
+
+#[test]
 fn evidence_promotion_human_oracle_line_accepts_multi_word_test_names() {
     let line = "- related test tests/lib.test.js:3 escaped receiver uses no oracle";
     assert!(crate::evidence_promotion_human_oracle_line_matches(

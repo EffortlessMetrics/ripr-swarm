@@ -3398,7 +3398,15 @@ pub(crate) fn evidence_promotion_human_oracle_line_matches(
     let expected_strength = expected_strength.to_ascii_lowercase();
     let normalized = line.trim().to_ascii_lowercase();
 
-    if let Some(related_test) = normalized.strip_prefix("- related test ") {
+    // A row that several findings share is printed once, as
+    // `E2 [findings 1, 2]: related test ..`.
+    let shared_row = normalized
+        .strip_prefix('e')
+        .and_then(|rest| rest.split_once(" [findings "))
+        .filter(|(number, _)| number.parse::<usize>().is_ok())
+        .and_then(|(_, rest)| rest.split_once("]: "))
+        .and_then(|(_, row)| row.strip_prefix("related test "));
+    if let Some(related_test) = normalized.strip_prefix("- related test ").or(shared_row) {
         // A multi-word kind that already leads with the strength word is not
         // doubled: `smoke_only`/`smoke` reads "smoke only oracle" (#8711).
         let kind_label = expected_kind.replace('_', " ");
