@@ -46,6 +46,8 @@ mod typescript_bom_source;
 mod typescript_boolean_projection;
 #[path = "typescript_callback_argument.rs"]
 mod typescript_callback_argument;
+#[path = "typescript_class_field_initializer.rs"]
+mod typescript_class_field_initializer;
 #[path = "typescript_class_source_prototype_writes.rs"]
 mod typescript_class_source_prototype_writes;
 #[path = "typescript_clause_boundary_witness.rs"]
@@ -122,6 +124,8 @@ mod typescript_named_object_calls;
 mod typescript_namespace_member_chain;
 #[path = "typescript_nested_package_verify_cwd.rs"]
 mod typescript_nested_package_verify_cwd;
+#[path = "typescript_new_default_mock.rs"]
+mod typescript_new_default_mock;
 #[path = "typescript_no_config_detection.rs"]
 mod typescript_no_config_detection;
 #[path = "typescript_node_test_member_registration.rs"]
