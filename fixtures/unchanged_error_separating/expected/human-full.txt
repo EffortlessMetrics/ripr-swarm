@@ -1,0 +1,84 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/unchanged_error_separating/input
+
+Summary: 2 changed behavior(s) checked: 2 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+INFO ./src/lib.rs:7
+  id: probe:src_lib.rs:error_path:2cbb3367
+
+Changed
+  before: if n < 5 { return Err(ParseError::Low); }
+  after:  return Err(ParseError::Low)
+
+Change type
+  error handling changed
+  family: error_path
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::parse
+  gap id (for scripts): gap:rust:src/lib.rs:parse:error_variant:error_path:err_parseerror_low
+
+Static exposure
+  exposed (info, confidence 1.00)
+
+Evidence
+  - reach yes: Related tests appear to reach parse: low
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Complete propagation witness reaches error variant: Result::Err(ParseError::Low)
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator yes: Strong oracle found: exact error variant assertion
+  - local flow reaches error variant: Result::Err(ParseError::Low) (line 7)
+  - related test src/lib.rs:16 low uses strong exact error variant oracle: assert_eq!(parse(5), Err(ParseError::Low));
+  - source enum variant value ParseError::Low at line 17
+  - source function argument value n = 5 at line 17
+  - source assertion argument value 9 at line 18
+  - source function argument value n = 9 at line 18
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/unchanged_error_separating/input --diff <cwd>/fixtures/unchanged_error_separating/diff.patch --mode fast probe:src_lib.rs:error_path:2cbb3367
+  ripr context --root <cwd>/fixtures/unchanged_error_separating/input --diff <cwd>/fixtures/unchanged_error_separating/diff.patch --mode fast --at probe:src_lib.rs:error_path:2cbb3367
+
+INFO ./src/lib.rs:7
+  id: probe:src_lib.rs:predicate:0396c160
+
+Changed
+  before: n < 5
+  after:  n <= 5
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::parse
+  gap id (for scripts): gap:rust:src/lib.rs:parse:predicate_boundary:predicate:n==5
+
+Static exposure
+  exposed (info, confidence 1.00)
+
+Evidence
+  - reach yes: Related tests appear to reach parse: low
+  - infection yes: Detected related test input at the changed boundary
+  - propagation yes: Changed behavior appears to influence error variant: Result::Err(ParseError::Low)
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator yes: Strong oracle found: exact error variant assertion
+  - local flow reaches error variant: Result::Err(ParseError::Low) (line 7)
+  - related test src/lib.rs:16 low uses strong exact error variant oracle: assert_eq!(parse(5), Err(ParseError::Low));
+  - related test src/lib.rs:16 low uses strong exact value oracle: assert_eq!(parse(9), Ok(9));
+  - source enum variant value ParseError::Low at line 17
+  - source function argument value n = 5 at line 17
+  - source function argument value n == 5 at line 17
+  - source assertion argument value 9 at line 18
+  - source function argument value n = 9 at line 18
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/unchanged_error_separating/input --diff <cwd>/fixtures/unchanged_error_separating/diff.patch --mode fast probe:src_lib.rs:predicate:0396c160
+  ripr context --root <cwd>/fixtures/unchanged_error_separating/input --diff <cwd>/fixtures/unchanged_error_separating/diff.patch --mode fast --at probe:src_lib.rs:predicate:0396c160
