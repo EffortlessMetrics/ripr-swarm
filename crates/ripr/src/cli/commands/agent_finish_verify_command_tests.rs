@@ -235,7 +235,7 @@ fn a_fifo_packet_is_refused_without_blocking_on_either_route() -> Result<(), Str
         let shown = line(&root.0, &bound);
         writer
             .join()
-            .map_err(|_| "fifo writer thread panicked".to_string())?;
+            .map_err(|panic| format!("fifo writer thread panicked: {panic:?}"))?;
         assert_eq!(shown, None, "FIFO packet must be refused: {artifact}");
     }
     Ok(())
