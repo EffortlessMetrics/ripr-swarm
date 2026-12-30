@@ -167,8 +167,16 @@ fn sole_compared_operand(old: &str, new: &str) -> Option<String> {
     let old_pair = left(old)?;
     match left(new) {
         Some(new_pair) => (old_pair == new_pair).then_some(new_pair.1),
-        None => Some(old_pair.1),
+        None if !line_has_comparison(new) => Some(old_pair.1),
+        None => None,
     }
+}
+
+fn line_has_comparison(line: &str) -> bool {
+    if ["&&", "||", "?"].iter().any(|joiner| line.contains(joiner)) {
+        return true;
+    }
+    typescript_boundary_comparison_parts(line).is_some()
 }
 
 /// The local of `owner` that an operand of `boundary` (`word.length == 1`)
@@ -223,9 +231,23 @@ fn comparison_alternate_site<'a>(
     let line = owner
         .source_text
         .as_deref()
-        .and_then(|source| comparison_line_for_owner_text(owner, source, old))
-        .unwrap_or(comparison_line);
+        .map_or(comparison_line, |source| {
+            if matching_owner_lines(source, old) != 1 {
+                return comparison_line;
+            }
+            comparison_line_for_owner_text(owner, source, old)
+                .filter(|&found| found == comparison_line)
+                .unwrap_or(comparison_line)
+        });
     Some((line, old))
+}
+
+fn matching_owner_lines(source: &str, line_text: &str) -> usize {
+    let needle = line_text.trim_end_matches('\r');
+    source
+        .lines()
+        .filter(|line| line.trim_end_matches('\r') == needle)
+        .count()
 }
 
 fn comparison_line_for_owner_text(
@@ -237,6 +259,16 @@ fn comparison_line_for_owner_text(
     source.lines().enumerate().find_map(|(index, line)| {
         (line.trim_end_matches('\r') == needle).then_some(owner.source_start_line() + index)
     })
+}
+
+fn owner_line_text_at(owner: &TypeScriptOwner, comparison_line: usize) -> Option<String> {
+    let source = owner.source_text.as_deref()?;
+    let line_index = comparison_line.checked_sub(owner.source_start_line())?;
+    let line_byte = source_line_byte_offset(source, line_index)?;
+    source
+        .get(line_byte..)
+        .and_then(|tail| tail.split('\n').next())
+        .map(|line| line.trim_end_matches('\r').to_string())
 }
 
 /// Every name in the parameter list of masked `code`, for an owner whose
@@ -298,12 +330,49 @@ fn comparison_local_use_offset(
     alternate_comparison: Option<(usize, &str)>,
     identifier: &str,
 ) -> Option<usize> {
-    use_offset_on_comparison_line(owner, comparison_line, comparison_line_text, identifier).or_else(
-        || {
-            let (line, text) = alternate_comparison?;
-            use_offset_on_comparison_line(owner, line, text, identifier)
-        },
-    )
+    if let Some(offset) = use_offset_on_comparison_line(
+        owner,
+        comparison_line,
+        comparison_line_text,
+        identifier,
+        false,
+    ) {
+        return Some(offset);
+    }
+    let candidate = owner_line_text_at(owner, comparison_line)?;
+    if line_has_comparison(&candidate) {
+        if candidate.trim_end() != comparison_line_text.trim_end()
+            && let Some(offset) = use_offset_on_comparison_line(
+                owner,
+                comparison_line,
+                &candidate,
+                identifier,
+                false,
+            )
+        {
+            return Some(offset);
+        }
+        return None;
+    }
+    if line_has_comparison(comparison_line_text)
+        && let Some(offset) = use_offset_on_comparison_line(
+            owner,
+            comparison_line,
+            comparison_line_text,
+            identifier,
+            true,
+        )
+    {
+        return Some(offset);
+    }
+    let (line, text) = alternate_comparison?;
+    if line != comparison_line {
+        let candidate = owner_line_text_at(owner, line)?;
+        if line_has_comparison(&candidate) {
+            return None;
+        }
+    }
+    use_offset_on_comparison_line(owner, line, text, identifier, true)
 }
 
 fn use_offset_on_comparison_line(
@@ -311,6 +380,7 @@ fn use_offset_on_comparison_line(
     comparison_line: usize,
     comparison_line_text: &str,
     identifier: &str,
+    removed_comparison: bool,
 ) -> Option<usize> {
     let source = owner.source_text.as_deref()?;
     let body = owner_body_from_mask(source)?;
@@ -320,12 +390,14 @@ fn use_offset_on_comparison_line(
     let line_text = source
         .get(line_byte..)
         .and_then(|tail| tail.split('\n').next())?;
-    let scan_text =
-        if line_text.trim_end_matches('\r') == comparison_line_text.trim_end_matches('\r') {
-            line_text
-        } else {
-            comparison_line_text
-        };
+    let matches = line_text.trim_end_matches('\r') == comparison_line_text.trim_end_matches('\r');
+    let scan_text = if matches {
+        line_text
+    } else if removed_comparison {
+        comparison_line_text
+    } else {
+        return None;
+    };
     identifier_use_offset_on_line(scan_text, line_byte, body_start, identifier)
 }
 
