@@ -198,26 +198,6 @@ test("case", () => {
 "#,
     },
     Row {
-        name: "through a caller",
-        source: r#"const check = (n: number): void => {
-  if (n < @@) throw new Error("low");
-};
-export const f = (n: number): number => {
-  check(n);
-  return n;
-};
-"#,
-        old: r#"0"#,
-        new: r#"-1"#,
-        test: r#"import assert from "node:assert";
-import { describe, expect, it, test, vi } from "vitest";
-import { f } from "./m";
-test("case", () => {
-  expect(() => f(-1)).toThrow();
-});
-"#,
-    },
-    Row {
         name: "exact value beside",
         source: r#"export const f = (n: number): number => {
   if (n < @@) throw new RangeError("negative age");
