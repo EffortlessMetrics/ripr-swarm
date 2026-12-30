@@ -51,6 +51,11 @@ fn a_text_that_goes_elsewhere_keeps_its_reading() {
         "    message = \"old text\"\n    warnings.warn(message)\n    n = f\"{message}\"",
         "    message = \"old text\"\n    warnings.warn(message)\n    print(locals())",
         "    message = \"old text\"",
+        // The name is not the module here.
+        "    warnings = n\n    warnings.warn(\"old text\")",
+        "    def g(warnings):\n        warnings.warn(\"old text\")\n        return warnings.value",
+        // The changed line holds another statement.
+        "    warnings.warn(\"old text\"); n = take(n)",
         // An argument may do something of its own.
         "    warnings.warn(\"old text\" + take(n))",
         "    n = str(\"old text\")",
@@ -118,6 +123,9 @@ fn code_beside_the_tests_may_watch_for_messages() {
     let test = "def test_f():\n    assert f(-3) == 3\n";
     for (beside, watches) in [
         ("import logging\nfrom src.catalog import f", false),
+        ("# mock the logger output later", false),
+        ("from pytest import warns as expect", true),
+        ("from src.catalog import f as call", false),
         ("def call(n):\n    return f(n)", false),
         (
             "def call(n):\n    with warnings.catch_warnings(record=True) as seen:\n        return f(n)",

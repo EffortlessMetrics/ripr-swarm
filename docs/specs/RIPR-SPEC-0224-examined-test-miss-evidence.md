@@ -699,7 +699,10 @@ changed line, not its strongest assertion overall (#5572):
    kept. The call may span lines, and its arguments are names, literals,
    attributes, subscripts, operators, formatting and pure builtins. A local
    counts as part of the message when nothing but such calls reads it
-   (`message = "..."`, then `warnings.warn(message)`). Every assertion is kept
+   (`message = "..."`, then `warnings.warn(message)`). An edit that only swaps
+   one integer literal for another (`stacklevel=2` to `stacklevel=3`) is not
+   taken here and keeps the reading of #9226, and neither is a line that holds
+   another statement as well. Every assertion is kept
    when a related test may look at a message: its text, decorators or fixtures
    name warnings, logs, captured output, a mock or a patch; code of its file
    outside the tests records them (a `setUp` that adds a handler, a helper with

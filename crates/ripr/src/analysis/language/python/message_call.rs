@@ -12,12 +12,14 @@
 //! that may do something else, when the old line was something else, and when a
 //! related test may see the message in any way ([`watches_messages`]).
 
+use super::admission::nested_blocks;
+use super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::raised_local::{Words, inert_names, plain_assignment, text_of};
 use super::related_tests::PythonRelatedCandidate;
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
-use super::{PythonTest, expr_full_name, module_constants::visit_statements};
-use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+use super::{PythonTest, expr_full_name};
+use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Ranged, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -79,9 +81,17 @@ fn emits_at(source: &str, line: usize) -> bool {
         (line_for_range_start(&text, stmt.range())..=line_for_range_end(&text, stmt.range()))
             .contains(&line)
     };
-    let mut function: Option<Stmt> = None;
+    let mut functions: Vec<Stmt> = Vec::new();
     let mut found: Option<Stmt> = None;
+    // `); return n` on the changed line is code of its own.
+    let mut on_line = 0usize;
     let mut warns = Vec::new();
+    visit_statements(&module.body, &mut |stmt| {
+        on_line += usize::from(holds(stmt) && nested_blocks(stmt).is_empty());
+    });
+    if on_line != 1 {
+        return false;
+    }
     visit_statements(&module.body, &mut |stmt| match stmt {
         Stmt::Import(import) => warns.extend(
             import
@@ -108,16 +118,20 @@ fn emits_at(source: &str, line: usize) -> bool {
             );
         }
         Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) if holds(stmt) => {
-            function = Some(stmt.clone());
+            functions.push(stmt.clone());
         }
         Stmt::Expr(_) | Stmt::Assign(_) | Stmt::AnnAssign(_) if holds(stmt) => {
             found = Some(stmt.clone());
         }
         _ => {}
     });
-    let (Some(function), Some(changed)) = (function, found) else {
+    let (Some(function), Some(changed)) = (functions.last().cloned(), found) else {
         return false;
     };
+    warns.retain(|callee| {
+        let root = callee.split('.').next().unwrap_or(callee);
+        !functions.iter().any(|function| binds(function, root))
+    });
     if message_names(&changed, &warns).is_some() {
         return true;
     }
@@ -151,6 +165,30 @@ fn emits_at(source: &str, line: usize) -> bool {
         }
     });
     said > 0 && given + said == words.mentions
+}
+
+/// Whether `function` gives `name` a value of its own, as a parameter or in its
+/// body. An import is not counted: it is what makes the name a warning call.
+fn binds(function: &Stmt, name: &str) -> bool {
+    let (arguments, body) = match function {
+        Stmt::FunctionDef(def) => (&def.args, &def.body),
+        Stmt::AsyncFunctionDef(def) => (&def.args, &def.body),
+        _ => return true,
+    };
+    let mut bound = arguments
+        .posonlyargs
+        .iter()
+        .chain(&arguments.args)
+        .chain(&arguments.kwonlyargs)
+        .map(|argument| &argument.def)
+        .chain(arguments.vararg.as_deref())
+        .chain(arguments.kwarg.as_deref())
+        .any(|argument| argument.arg.as_str() == name);
+    visit_exprs_in_statements(body, &mut |expr| {
+        bound |= matches!(expr, Expr::Name(given)
+            if given.id.as_str() == name && given.ctx != ExprContext::Load);
+    });
+    bound
 }
 
 /// The names a warning or logging call reads; `None` for any other statement.
@@ -256,10 +294,14 @@ pub(super) fn mark_watching_files(tests: &mut [PythonTest], sources: &HashMap<Pa
                 source.lines().enumerate().any(|(index, line)| {
                     let line = line.to_ascii_lowercase();
                     let has = |word: &str| line.contains(word);
-                    (FILE_WATCHERS.iter().any(|word| has(word))
-                        || (has("patch") || has("setattr") || has("mock"))
-                            && (has("log") || has("warn")))
-                        && !bodies.iter().any(|body| body.contains(&(index + 1)))
+                    if line.trim_start().starts_with('#') {
+                        return false;
+                    }
+                    renames_a_watcher(&line)
+                        || (FILE_WATCHERS.iter().any(|word| has(word))
+                            || (has("patch") || has("setattr") || has("mock"))
+                                && (has("log") || has("warn")))
+                            && !bodies.iter().any(|body| body.contains(&(index + 1)))
                 })
             })
         })
@@ -268,6 +310,26 @@ pub(super) fn mark_watching_files(tests: &mut [PythonTest], sources: &HashMap<Pa
     for test in tests {
         test.file_watches_messages = watching.contains(&test.file);
     }
+}
+
+/// `from pytest import warns as expect`: the tests then name no watcher.
+fn renames_a_watcher(line: &str) -> bool {
+    let watches = |name: &str| WATCHERS.iter().any(|word| name.contains(word));
+    let line = line.trim_start();
+    if ["with ", "async ", "except"]
+        .iter()
+        .any(|start| line.starts_with(start))
+    {
+        return false;
+    }
+    line.match_indices(" as ").any(|(at, joint)| {
+        let given = line[..at].split_whitespace().next_back().unwrap_or("");
+        let name = line[at + joint.len()..]
+            .split([',', ')', ' '])
+            .next()
+            .unwrap_or("");
+        watches(given) && !watches(name)
+    })
 }
 
 #[cfg(test)]
