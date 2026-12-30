@@ -59,10 +59,12 @@ impl SkippedErrorReturn {
         })
     }
 
-    /// Whether the assertion calls the owner, and no such call runs the
+    /// Whether the assertion's compared operands call the owner, and no such call runs the
     /// changed return.
     pub(in crate::analysis) fn skipped_by(&self, assertion: &OracleFact) -> bool {
-        let text = mask_comments_and_strings(&assertion.text);
+        // A call in the message only builds the text of a failure.
+        let compared = super::reveal::return_confirmation_operands(&assertion.text);
+        let text = mask_comments_and_strings(compared.as_deref().unwrap_or(&assertion.text));
         let Some(mut calls) = literal_calls(&text, &self.name) else {
             return false;
         };

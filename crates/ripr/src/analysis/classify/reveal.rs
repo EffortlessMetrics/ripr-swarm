@@ -10181,7 +10181,9 @@ pub(in crate::analysis) fn contains_as_whole_word(text: &str, token: &str) -> bo
 /// delimiter (`assert_eq![..]`, `assert_eq!{..}`, #19539). `None` for any
 /// other statement shape, including a macro under another path, whose
 /// operands this reading cannot tell from its diagnostic.
-fn return_confirmation_operands(assertion_text: &str) -> Option<String> {
+pub(in crate::analysis::classify) fn return_confirmation_operands(
+    assertion_text: &str,
+) -> Option<String> {
     const MACROS: &[&str] = &[
         "assert",
         "assert_eq",

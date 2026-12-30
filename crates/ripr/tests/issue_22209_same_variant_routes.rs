@@ -362,6 +362,23 @@ fn the_exit_that_the_input_takes_decides() -> Result<(), String> {
             "assert_eq!(run(98), Err(E::Bad));\n    assert_eq!(run(2), Err(E::Bad));",
             true,
         ),
+        // The message of an assertion compares nothing.
+        (
+            "x > 50",
+            "x > 1",
+            "x: i32",
+            one,
+            "let got = check(2);\n    assert_eq!(got, Err(E::Bad), \"unlike {:?}\", check(98));",
+            true,
+        ),
+        (
+            "x > 50",
+            "x > 1",
+            "x: i32",
+            one,
+            "assert_eq!(check(98), Err(E::Bad), \"unlike {:?}\", check(2));",
+            false,
+        ),
     ] {
         let repo = TempRepo::with_workspace(
             &guarded_lib(first, second, parameters, callers),
