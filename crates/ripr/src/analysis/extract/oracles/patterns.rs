@@ -847,7 +847,17 @@ pub(super) fn is_whole_object_equality_assertion(line: &str) -> bool {
     if masked.contains('{') {
         return true;
     }
-    if !line.contains('{') {
+    // A raw literal's contents, including quoted JSON, cannot introduce a
+    // struct operand.
+    let mut start = 0;
+    let mut outside_raw = false;
+    for (open, close, raw) in super::super::mask::string_literal_spans(line) {
+        if raw {
+            outside_raw |= line[start..open].contains('{');
+            start = close + 1;
+        }
+    }
+    if !outside_raw && !line[start..].contains('{') {
         return false;
     }
     // A `{` only inside strings or comments is not a struct literal operand.
