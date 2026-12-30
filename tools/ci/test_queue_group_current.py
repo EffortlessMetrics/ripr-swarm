@@ -320,6 +320,61 @@ class QueueGroupCurrent(unittest.TestCase):
         f.respond([f.row()])
         self.assert_withheld(f, f.run(), "stale_descendant:" + ahead)
 
+    def large_namespace(self, fixture, count=222):
+        # GitHub includes an opaque node_id and both URLs with every queue ref.
+        return [
+            fixture.row(ref=f"refs/heads/gh-readonly-queue/main/pr-{20000 + i}-{i:040x}",
+                        sha=f"{i + 1:040x}") | {"node_id": "R" * 120}
+            for i in range(count)
+        ]
+
+    def test_large_complete_namespace_still_checks_exact_ref_and_predecessors(self):
+        f, ahead, middle = self.descendant()
+        rows = self.large_namespace(f)
+        rows.extend([
+            f.row(ref=self.predecessor_ref("b" * 40), sha=ahead),
+            f.row(ref=self.predecessor_ref("c" * 40), sha=middle),
+        ])
+        f.respond(rows)
+        self.assertGreater(f.frame.stat().st_size, 65536)
+        self.assert_withheld(f, f.run(), "exact_ref_absent")
+        f.respond(rows + [f.row(sha="4" * 40)])
+        self.assert_withheld(f, f.run(), "exact_ref_changed")
+        f.respond(rows + [f.row()])
+        self.assert_continues(f, f.run(), "current")
+        f.respond(rows[:-2] + [f.row()])
+        self.assert_withheld(f, f.run(), "stale_descendant:" + ahead)
+
+    def test_large_incomplete_or_ambiguous_namespace_cannot_withhold_proof(self):
+        f = Fixture()
+        rows = self.large_namespace(f)
+        f.respond(rows, headers='Link: <https://api.github.com/next>; rel="next"\r\n')
+        self.assert_continues(f, f.run())
+        f.respond(rows + [rows[-1]])
+        self.assert_continues(f, f.run())
+        f.respond(rows + [f.row() | {"url": "wrong"}])
+        self.assert_continues(f, f.run())
+        body = json.dumps(rows).encode()
+        f.respond(body[:-1])
+        self.assert_continues(f, f.run())
+        f.respond(body[:-2] + b', "node_id": "duplicate"}]')
+        self.assert_continues(f, f.run())
+
+    def test_queue_byte_allowance_requires_rows_and_remains_bounded(self):
+        f = Fixture()
+        for count, limit in ((1, 65536 + 768), (257, 262144)):
+            with self.subTest(count=count):
+                f.respond(self.large_namespace(f, count))
+                frame = f.frame.read_bytes()
+                self.assertLess(len(frame), limit)
+                f.frame.write_bytes(frame.ljust(limit))
+                self.assert_withheld(f, f.run(), "exact_ref_absent")
+                f.frame.write_bytes(frame.ljust(limit + 1))
+                self.assert_continues(f, f.run())
+        f.respond([f.row()])
+        f.main.write_bytes(f.main.read_bytes().ljust(65537))
+        self.assert_continues(f, f.run())
+
     def test_stale_queue_ref_on_a_74_group_chain(self):
         f = Fixture()
         for _ in range(72):
@@ -1442,6 +1497,8 @@ class QueuePredecessorResult(unittest.TestCase):
                 policy = job(name).split("    steps:", 1)[0].split("    uses:", 1)[0]
                 self.assertIn("needs.admission.result == 'success'", policy)
         self.assertIn("needs.vscode-select.result == 'success'", job("vscode-e2e"))
+        self.assertIn("needs: [vscode-select, admission]", job("vscode-e2e"))
+        self.assertIn('[[ "$EXPECTED_REQUEST" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]', job("result"))
         self.assertIn("github.event_name == 'pull_request'", job("admission-refusal-hygiene").split("    runs-on:", 1)[0])
 
     def test_predecessor_guard_has_no_write_or_cancel_authority(self):

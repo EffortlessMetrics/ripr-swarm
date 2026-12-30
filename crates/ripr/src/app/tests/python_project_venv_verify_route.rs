@@ -264,6 +264,7 @@ fn assert_surfaces_agree(fixture: &Fixture, command: &str, confidence: &str) -> 
             repo_exposure_byte_bound: None,
             inventory_evidence_limitations: &[],
             requested_base: None,
+            refused_starts: None,
         },
     );
     let pilot: serde_json::Value =

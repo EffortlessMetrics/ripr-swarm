@@ -15,6 +15,17 @@ use super::*;
 /// function or arrow declaration as-is, a class member inside a class body.
 const WRAPPERS: [(&str, &str); 2] = [("", ""), ("class __ripr_owner__ {\n", "\n}")];
 
+/// What the edit does to the default value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DefaultEdit {
+    /// `ms = 500` becomes `ms = 1000`.
+    Moved,
+    /// `ms: number` becomes `ms = 1000` (#21843).
+    Added,
+    /// `ms = 1000` becomes `ms: number`.
+    Removed,
+}
+
 /// The one owner parameter whose default value the edit changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChangedDefault {
@@ -22,6 +33,7 @@ pub(crate) struct ChangedDefault {
     pub(crate) index: usize,
     /// The parameter as written before its default (`wcag2`, `{ a, b }`).
     pub(crate) name: String,
+    pub(crate) edit: DefaultEdit,
     /// #14817: every earlier parameter binds a plain identifier and has no
     /// default or one whose evaluation completes, so binding the earlier
     /// arguments cannot throw before this default is read. A destructured
@@ -39,8 +51,9 @@ pub(crate) struct ChangedDefaultBinding {
 }
 
 /// `Some` when the old and new owner sources (the changed 0-based line
-/// `changed`, whose whole file line is `new_line`, replaced by `old_line`) differ only in the default value of one
-/// parameter of the owner's own signature, and the changed line lies inside
+/// `changed`, whose whole file line is `new_line`, replaced by `old_line`)
+/// differ only in the default value of one parameter of the owner's own
+/// signature, which may be there on one side only, and the changed line lies inside
 /// that parameter. Any other difference, a rest parameter at or before that
 /// position, or a parse failure yields `None`.
 pub(crate) fn changed_default_parameter(
@@ -94,7 +107,7 @@ pub(crate) fn changed_default_binding(
             return None;
         }
         if new.default != old.default {
-            if changed_param.is_some() || new.default.is_none() || old.default.is_none() {
+            if changed_param.is_some() {
                 return None;
             }
             changed_param = Some(index);
@@ -107,8 +120,16 @@ pub(crate) fn changed_default_binding(
     if changed < param.first_line || changed > param.last_line || changed > new_params.body_line {
         return None;
     }
-    let ((new_start, new_end), (old_start, old_end)) =
-        (param.default_span?, old_params.params[index].default_span?);
+    let old_param = &old_params.params[index];
+    let (edit, (new_start, new_end), (old_start, old_end)) =
+        match (param.default_span, old_param.default_span) {
+            (Some(new), Some(old)) => (DefaultEdit::Moved, new, old),
+            // Between the name and the end of the parameter stand only its
+            // type, `?` and the default. The first two are erased at run time.
+            (Some(_), None) => (DefaultEdit::Added, param.tail_span, old_param.tail_span),
+            (None, Some(_)) => (DefaultEdit::Removed, param.tail_span, old_param.tail_span),
+            (None, None) => return None,
+        };
     if new_source.get(..new_start)? != old_source.get(..old_start)?
         || new_source.get(new_end..)? != old_source.get(old_end..)?
     {
@@ -125,6 +146,7 @@ pub(crate) fn changed_default_binding(
         change: ChangedDefault {
             index,
             name: param.binding.clone(),
+            edit,
             earlier_bindings_complete,
         },
         old_defaults: old_params
@@ -212,7 +234,7 @@ pub(crate) fn argument_is_definitely_defined(argument: &str) -> bool {
 /// The expression under trailing TypeScript casts (`x as T`,
 /// `x satisfies T`, `x!`), which do not change the runtime value. Only a
 /// plain type name, dotted, with optional `[]`, is read as the cast type.
-fn strip_type_casts(argument: &str) -> &str {
+pub(super) fn strip_type_casts(argument: &str) -> &str {
     let mut argument = argument;
     loop {
         let before = argument;
@@ -343,6 +365,8 @@ struct Param {
     default: Option<String>,
     /// Byte span of the default value in the unwrapped source.
     default_span: Option<(usize, usize)>,
+    /// Byte span from the end of the binding to the end of the parameter.
+    tail_span: (usize, usize),
     first_line: usize,
     last_line: usize,
 }
@@ -376,19 +400,23 @@ fn signature(file: &Path, source: &str) -> Option<Signature> {
                 return None;
             }
             let signature = reader.found?;
+            let unwrapped = |(start, end): (usize, usize)| {
+                Some((start.checked_sub(prefix_len)?, end.checked_sub(prefix_len)?))
+            };
             Some(Signature {
                 params: signature
                     .params
                     .into_iter()
-                    .map(|param| Param {
-                        default_span: param.default_span.and_then(|(start, end)| {
-                            Some((start.checked_sub(prefix_len)?, end.checked_sub(prefix_len)?))
-                        }),
-                        first_line: param.first_line.saturating_sub(prefix_lines),
-                        last_line: param.last_line.saturating_sub(prefix_lines),
-                        ..param
+                    .map(|param| {
+                        Some(Param {
+                            default_span: param.default_span.and_then(unwrapped),
+                            tail_span: unwrapped(param.tail_span)?,
+                            first_line: param.first_line.saturating_sub(prefix_lines),
+                            last_line: param.last_line.saturating_sub(prefix_lines),
+                            ..param
+                        })
                     })
-                    .collect(),
+                    .collect::<Option<Vec<_>>>()?,
                 body_line: signature.body_line.saturating_sub(prefix_lines),
             })
         })
@@ -454,6 +482,7 @@ impl SignatureReader<'_> {
                     let span = initializer.span();
                     (span.start as usize, span.end as usize)
                 }),
+                tail_span: (item.pattern.span().end as usize, item.span.end as usize),
                 first_line: self.line_of(item.span.start),
                 last_line: self.line_of(item.span.end.saturating_sub(1)),
             });

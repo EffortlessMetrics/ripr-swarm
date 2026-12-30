@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_one_line_return.rs|Command::new|1|typescript-preview|#22299: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove a comparison returned by a one-line function is credited only where the two versions differ; no shell, network, or user-repository mutation.

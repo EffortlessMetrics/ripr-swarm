@@ -13,6 +13,7 @@ use crate::domain::{
     ExposureClass, OracleKind, OracleStrength, OwnerKind, ProbeFamily, RelatedTest,
 };
 use rayon::prelude::*;
+use rustpython_parser::ast::{Expr, Ranged, Stmt};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -202,11 +203,11 @@ impl PythonRelationKind {
 pub(super) struct PythonRelatedCandidate<'a> {
     pub(super) test: &'a PythonTest,
     pub(super) relation: PythonRelationKind,
-    /// The test calls this same-module forwarder of the owner instead of the
+    /// The test calls this pure forwarder of the owner instead of the
     /// owner (`parse` in `def parse(s): return to_int(s)`), and its calls are
     /// read as owner calls (`caller_rows.rs`, #19203). `None` for every
     /// ordinary relation.
-    pub(super) forwarder: Option<&'a str>,
+    pub(super) forwarder: Option<super::forwarder_rows::PythonForwarder<'a>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1797,6 +1798,82 @@ pub(super) fn cross_module_callers_exceed_cap(owner: &PythonOwner, owners: &[Pyt
     cross_module_callers(owner, owners).len() > MAX_CROSS_MODULE_CALLERS
 }
 
+/// Whether a test in a file `is_read_file` does not name may reach the owner
+/// unseen (#21846): it binds the owner, a name of its module that `may_reach`
+/// it, or the whole module (`getattr(m, "check")`), or imports a module that
+/// imports the owner's module, directly or through further modules. A method,
+/// a lambda, a table or a constant there may call the owner with an input no
+/// direct test call shows (`Service().run(5)` calling `check(0, 5)`). The
+/// caller walks above follow functions only.
+pub(super) fn unread_test_may_reach_owner(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &[PythonTest],
+    may_reach: impl Fn(&str) -> bool,
+    is_read_file: impl Fn(&Path) -> bool,
+) -> bool {
+    let unread: Vec<&PythonTest> = all_tests
+        .iter()
+        .filter(|test| !is_read_file(&test.file))
+        .collect();
+    if unread.is_empty() {
+        return false;
+    }
+    // `import m`, `from pkg import m`.
+    let binds_module = |import: &PythonImport, modules: &[String]| {
+        if import.source_module.is_empty() {
+            modules.contains(&import.imported)
+        } else {
+            modules.contains(&format!("{}.{}", import.source_module, import.imported))
+        }
+    };
+    let imports_from = |imports: &[PythonImport], file: &Path, target: &PythonOwner| {
+        let modules = owner_import_modules_for(target, file);
+        imports.iter().any(|import| {
+            modules.contains(&import.source_module)
+                || binds_module(import, &modules)
+                || (import.imported == target.name
+                    && target.reexport_modules.contains(&import.source_module))
+        })
+    };
+    // `from m import *` binds the owner and all else the module defines (#21863).
+    if unread.iter().any(|test| {
+        let modules = owner_import_modules_for(owner, &test.file);
+        test.imports.iter().any(|import| {
+            let source = &import.source_module;
+            binds_module(import, &modules)
+                || (may_reach(&import.imported) && modules.contains(source))
+                || (import.imported == "*"
+                    && (modules.contains(source) || owner.reexport_modules.contains(source)))
+        })
+    }) {
+        return true;
+    }
+    // One owner of each file stands for its module; every owner of a file
+    // carries the file's imports.
+    let mut files = HashSet::from([owner.file.as_path()]);
+    let mut remaining: Vec<&PythonOwner> = owners
+        .iter()
+        .filter(|other| files.insert(other.file.as_path()))
+        .collect();
+    let mut frontier = vec![owner];
+    while let Some(target) = frontier.pop() {
+        let (importers, others): (Vec<_>, Vec<_>) = remaining
+            .into_iter()
+            .partition(|other| imports_from(&other.imports, &other.file, target));
+        remaining = others;
+        if importers.iter().any(|importer| {
+            unread
+                .iter()
+                .any(|test| imports_from(&test.imports, &test.file, importer))
+        }) {
+            return true;
+        }
+        frontier.extend(importers);
+    }
+    false
+}
+
 fn same_package_factory_callees_for_dunder(
     test: &PythonTest,
     caller: &PythonOwner,
@@ -2853,12 +2930,19 @@ pub(super) fn fixture_owner_call(test: &PythonTest, owner: &PythonOwner) -> bool
             return false;
         }
         let mut view = test.clone();
+        // A conftest resolves class names in its own module, even when a
+        // class of the same name in the test file is an inert double.
+        if test.file != def.file {
+            view.module_classes = Default::default();
+        }
         view.file = def.file.clone();
         view.body_text = def.body_text.clone();
         view.imports = def.imports.clone();
         view.assertions.clear();
         view.fixtures.clear();
         view.fixture_defs.clear();
+        // The test module's clients are not the fixture module's names.
+        view.constant_rebinding.module_route_clients = Default::default();
         related_test_relation(&view, owner).is_some_and(PythonRelationKind::uses_oracle)
     })
 }
@@ -3880,6 +3964,143 @@ pub(super) fn binding_target_for_construction(
     Some(name.to_string())
 }
 
+/// Whether `var`, bound more than once, holds an instance built by
+/// `class_local(...)` after every binding: each binding is a `var =
+/// class_local(...)` statement of the test function itself, with that call as
+/// the whole value. Such a test rebuilds its receiver (`k = K(); ...; k =
+/// K(100)`), so whichever instance a later call sees, it is the class's.
+///
+/// That is a claim about the class a call on `var` runs on, not about one
+/// instance: a reader of state the call left behind must not use it.
+///
+/// Refuses every other shape it reads: another value (a mock, another class,
+/// a factory, a conditional expression), a binding under `if`, `for`, `while`,
+/// `with`, `try` or `match`, any other binding form of `var`, `var` as a
+/// parameter, a body that binds the class spelling itself, a body that spells
+/// the letters `nonlocal` or `global` anywhere, a body with a `;`, a line
+/// ending in `\`, or a control character or blank other than a space, a tab
+/// and a line feed (with its carriage return) anywhere, strings and comments
+/// included, and a construction that does not start its own line as
+/// `var = ...`. A binding spelled with a compatibility form of `var` that
+/// Python normalises to it (a full-width `v`) is not read, here or by the
+/// single-binding rule.
+fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
+    let root = class_local.split('.').next().unwrap_or(class_local);
+    // A nested scope reaches this one only through `nonlocal` or `global`,
+    // and either may list `var` or the class after other names
+    // (`nonlocal other, v`), which the keyword scan below does not read.
+    if text_contains(body, "nonlocal") || text_contains(body, "global") {
+        return false;
+    }
+    if keyword_or_operator_binds_text(body, var, true)
+        || plain_assignment_lines(body, root) > 0
+        || keyword_or_operator_binds_text(body, root, false)
+    {
+        return false;
+    }
+    let Some((parameters, statements)) = super::sink_alignment::parse_test_function_scope(body)
+    else {
+        return false;
+    };
+    if parameters.iter().any(|parameter| parameter == var) {
+        return false;
+    }
+    // Any other statement that binds the class spelling. The scope walk asks
+    // for two bindings, so it reads the statements twice. An unaliased import
+    // of the name is the import the class is read from; for a dotted
+    // spelling only `import pkg.mod` is, since `from other import pkg` binds
+    // the root to another object.
+    let dotted = root != class_local;
+    let mut twice: Vec<Stmt> = statements
+        .iter()
+        .filter(|statement| !is_unaliased_import(statement, dotted))
+        .cloned()
+        .collect();
+    twice.extend_from_within(..);
+    if super::module_constants::body_rebinds_name(&twice, root) {
+        return false;
+    }
+    let constructs = |statement: &Stmt| {
+        let Stmt::Assign(assign) = statement else {
+            return false;
+        };
+        let ([Expr::Name(target)], Expr::Call(call)) =
+            (assign.targets.as_slice(), assign.value.as_ref())
+        else {
+            return false;
+        };
+        // The statement begins with the name itself: `(v) = Cls()`, on one
+        // line or several, binds `v` but is left with the other statements,
+        // where the scope walk below counts it as a further binding.
+        target.id.as_str() == var
+            && target.range().start() == assign.range().start()
+            && spelled_as(call.func.as_ref(), class_local)
+    };
+    let (built, mut rest): (Vec<Stmt>, Vec<Stmt>) = statements.into_iter().partition(constructs);
+    // Each construction starts a physical line of its own as `var = ...`.
+    // Readers that scan the test's lines for a binding of `var` then see
+    // every one of them, as they see a single binding. A construction is a
+    // top-level statement that begins with its bare target (`constructs`), so
+    // with no `;`, no `\` continuation and no line break or blank other than
+    // the ones `str::lines` and the line counter read, it is one counted
+    // line; equal counts then leave no look-alike line (in a string, or a
+    // keyword argument) for the readers to take as a further binding.
+    if text_contains(body, ";")
+        || has_unread_line_break_or_blank(body)
+        || body.lines().any(|line| line.trim_end().ends_with('\\'))
+        || built.len() != plain_assignment_lines(body, var)
+    {
+        return false;
+    }
+    // Keeping one construction, any further binding of `var` left in the
+    // body makes the shared scope walk see it bound twice.
+    let Some(first) = built.into_iter().next() else {
+        return false;
+    };
+    rest.push(first);
+    !super::module_constants::body_rebinds_name(&rest, var)
+}
+
+/// Whether `body` has a line break `str::lines` does not split on, or a
+/// blank other than a space or a tab: a bare carriage return, a form feed,
+/// any other control character, or a non-ASCII space. Python (or the parser)
+/// may end a line or skip a blank there where the line scans do not.
+fn has_unread_line_break_or_blank(body: &str) -> bool {
+    let mut chars = body.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let read = match ch {
+            ' ' | '\t' | '\n' => true,
+            '\r' => chars.peek() == Some(&'\n'),
+            _ => !ch.is_control() && !ch.is_whitespace(),
+        };
+        if !read {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_unaliased_import(statement: &Stmt, dotted: bool) -> bool {
+    let names = match statement {
+        Stmt::Import(import) => &import.names,
+        Stmt::ImportFrom(import) if !dotted => &import.names,
+        _ => return false,
+    };
+    names.iter().all(|alias| alias.asname.is_none())
+}
+
+/// Whether `callee` is the name or dotted attribute path `spelled`. A call
+/// inside the path (`K()()`, `factory().K()`) is another callee.
+fn spelled_as(callee: &Expr, spelled: &str) -> bool {
+    match callee {
+        Expr::Name(name) => name.id.as_str() == spelled,
+        Expr::Attribute(attribute) => spelled.rsplit_once('.').is_some_and(|(value, attr)| {
+            attribute.attr.as_str() == attr && spelled_as(&attribute.value, value)
+        }),
+        _ => false,
+    }
+}
+
 /// Counts the test body's bindings of `name` by assignment, so a reassigned
 /// binding is rejected. The count is the plain `name = ...` lines; one such
 /// line counts as two when the parsed scope holds another binding of the
@@ -4086,7 +4307,7 @@ pub(super) fn owner_method_result_locals(
 ) -> Vec<String> {
     let body = test.body_text.as_str();
     let class_locals = owner_class_locals(test, owner, class);
-    let mut receivers = owner_method_bound_locals(test, owner, class, method);
+    let mut receivers = owner_method_called_locals(test, owner, class, method);
     receivers.extend(setup_bound_receivers(test, owner, class, method));
     let needle = format!(".{method}(");
     let bound_receiver = |receiver: &str| {
@@ -5133,6 +5354,30 @@ fn client_app_source(
         }
         return Some((app, test.imports.clone(), test.file.clone()));
     }
+    // A module-level client (#20397). The module read already refused every
+    // shadow and rebinding of its name and application, and every dynamic
+    // namespace writer.
+    let bindings = &test.constant_rebinding;
+    if let Some(client) = bindings
+        .module_route_clients
+        .iter()
+        .find(|client| client.name == receiver)
+    {
+        let app = client.application.spelled_name();
+        // Another workspace file can assign onto this test's module.
+        // A file that imports it holds the very client object the test uses.
+        if bindings.assigns_attribute(&client.name)
+            || bindings.assigns_attribute(app)
+            || bindings.imported_by_another_file()
+        {
+            return None;
+        }
+        return Some((
+            client.application.clone(),
+            test.imports.clone(),
+            test.file.clone(),
+        ));
+    }
     // A fixture parameter: the client alias leads back to it, nothing in the
     // body rebinds it, and a class-level fixture override (which is not
     // recorded) cannot apply because the test is a module-level function.
@@ -5819,13 +6064,17 @@ pub(super) fn body_calls_method_on_owner_bound_receiver(
         return true;
     }
     // Pattern 3: `v = Local(...); v.method(` — an unambiguous local binding
-    // (direct assignment, one assignment of the bound local) then a method
-    // call on that local. Other constructions of the class do not make the
-    // binding ambiguous (`expected = Local(...)` or an inline `Local(...)`
-    // operand, #17495): the bound local's single assignment fixes its class.
+    // (direct assignment; one assignment of the bound local, or every
+    // assignment a construction of the class, #20533) then a method call on
+    // that local. Other constructions of the class do not make the binding
+    // ambiguous (`expected = Local(...)` or an inline `Local(...)` operand,
+    // #17495): the bound local's assignments fix its class.
     constructions.iter().any(|&idx| {
         binding_target_for_construction(body, idx).is_some_and(|var| {
-            assignment_count(body, &var) == 1
+            (assignment_count(body, &var) == 1 || rebuilt_only_by(body, &var, local))
+                // `(v := Other())`, `nonlocal v` and the like are not counted
+                // above.
+                && !keyword_or_operator_binds_text(body, &var, true)
                 && !repair_receiver::nested_parameter_named(body, &var)
                 && !nested_parameter_named_in_body(body, &var)
                 && contains_attribute_call(body, &var, method)
@@ -5842,6 +6091,33 @@ pub(super) fn owner_method_bound_locals(
     owner: &PythonOwner,
     class: &str,
     method: &str,
+) -> Vec<String> {
+    bound_locals(test, owner, class, method, false)
+}
+
+/// [`owner_method_bound_locals`], plus a local the test rebuilds from the
+/// class ([`rebuilt_only_by`], #20533). Such a local names an instance of the
+/// class at every call, but not one instance: `v.add(5); v = Cls(); assert
+/// v.total == 0` reads a receiver the call never ran on. Only a reader that
+/// asks which class a `v.method(...)` call runs on may use this list; a
+/// reader of the receiver's state or effects needs the one-binding list.
+/// A gate that asks whether the test calls the owner at all must use this
+/// one, or it stands down for a call the relation layer credits.
+pub(super) fn owner_method_called_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    method: &str,
+) -> Vec<String> {
+    bound_locals(test, owner, class, method, true)
+}
+
+fn bound_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    method: &str,
+    rebuilt: bool,
 ) -> Vec<String> {
     let body = test.body_text.as_str();
     let mut locals = Vec::new();
@@ -5860,7 +6136,8 @@ pub(super) fn owner_method_bound_locals(
         // local's single assignment to the class unambiguous.
         for &construction in &constructions {
             if let Some(var) = binding_target_for_construction(body, construction)
-                && assignment_count(body, &var) == 1
+                && (assignment_count(body, &var) == 1
+                    || (rebuilt && rebuilt_only_by(body, &var, &class_local)))
                 && !binds_other_than_assignment(test, &var)
                 && !nested_parameter_named_in_test(test, &var)
                 && contains_attribute_call(body, &var, method)
@@ -5949,7 +6226,7 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
 ) -> bool {
     let needle = format!(".{method}");
     let class_locals = owner_class_locals(test, owner, class);
-    let bound_locals = owner_method_bound_locals(test, owner, class, method);
+    let bound_locals = owner_method_called_locals(test, owner, class, method);
     let mut saw_call = false;
     for (dot, _) in assertion_text.match_indices(&needle) {
         // `.total` must end the attribute name: `.totals` is another one.
@@ -5998,7 +6275,9 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
 /// `client.get("/")`), and there is at least one such call (#17644). Such a
 /// call dispatches to the test class's method, never to a same-named owner
 /// method, so it does not relate the test to the owner. Any other receiver,
-/// including an unresolved one, keeps the call.
+/// including an unresolved one, keeps the call, as does a class name the test
+/// binds itself in any form (a parameter, `FakeClient, _ = ...`, a `match`
+/// capture).
 pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method: &str) -> bool {
     let classes: Vec<&super::local_receivers::TestModuleClass> = test
         .module_classes
@@ -6009,10 +6288,19 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
         return false;
     }
     let body = test.body_text.as_str();
+    let needle = format!(".{method}(");
+    if !body.contains(&needle) {
+        return false;
+    }
+    let Some((parameters, statements)) = super::sink_alignment::parse_test_function_scope(body)
+    else {
+        return false;
+    };
     let is_test_class = |name: &str| {
         classes.iter().any(|class| class.name == name)
-            && !keyword_or_operator_binds_text(body, name, true)
-            && assignment_count(body, name) == 0
+            && !test_binds_local(test, name)
+            && !parameters.iter().any(|parameter| parameter == name)
+            && !super::module_callees::own_scope_binds(&statements, name)
     };
     let local_instance = |receiver: &str| {
         assignment_count(body, receiver) == 1
@@ -6025,12 +6313,12 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
                             python_callee_start_has_boundary(body, *idx)
                                 && !line_prefix_looks_like_comment_or_string(body, *idx)
                         })
-                        .any(|(idx, _)| {
+                        .any(|(idx, construct)| {
                             binding_target_for_construction(body, idx).as_deref() == Some(receiver)
+                                && construction_is_whole_value(body, idx, construct)
                         })
             })
     };
-    let needle = format!(".{method}(");
     let mut saw_call = false;
     for (dot, _) in body.match_indices(&needle) {
         if line_prefix_looks_like_comment_or_string(body, dot) {
@@ -6039,7 +6327,10 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
         saw_call = true;
         let before = body[..dot].trim_end();
         let foreign = if before.ends_with(')') {
-            inline_construct_callee(before).is_some_and(is_test_class)
+            // A parenthesis inside a string argument
+            // (`make_view("FakeClient(")`) opens no call.
+            let code = super::route_client::blank_strings_and_comments(before);
+            inline_construct_callee(code.trim_end()).is_some_and(is_test_class)
         } else {
             let start = before
                 .rfind(|ch: char| !is_python_identifier_char(ch))

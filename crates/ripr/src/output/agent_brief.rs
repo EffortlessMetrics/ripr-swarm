@@ -1,8 +1,7 @@
 use crate::agent::loop_commands::{
     WORKFLOW_AFTER_SNAPSHOT_ARTIFACT, WORKFLOW_AGENT_SEAM_PACKETS_ARTIFACT,
     WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT, agent_seam_packets_command, agent_verify_command,
-    anchored_redirect_target, bound_root, check_repo_exposure_command, display_path,
-    root_path_display, shell_arg,
+    bound_root, check_repo_exposure_command, display_path, root_path_display,
 };
 use crate::analysis::canonical_gap::canonical_gap_identities;
 use crate::app::Mode;
@@ -20,8 +19,6 @@ use std::path::Path;
 mod line_ranges;
 
 pub(crate) const AGENT_BRIEF_SCHEMA_VERSION: &str = "0.2";
-
-const WORKFLOW_DIR: &str = "target/ripr/workflow";
 
 /// Says which side of the diff the seam values describe. In a real-agent
 /// trial an agent read `arm_result: "450"`, doubted the change and pinned the
@@ -139,32 +136,28 @@ fn agent_brief_value(
             .zip(brief_recommendations(&selection.top_seams))
             .map(|(entry, recommendation)| top_seam_json(entry, recommendation, config, causal_projection.as_ref()))
             .collect::<Vec<_>>(),
+        // Each command is one plain command with one redirect, as in the
+        // seam packet's `next` block (#4330, #20656): a `mkdir -p &&` prefix
+        // does not run on cmd.exe or PowerShell. The redirect creates no
+        // directory, so the CLI adapter creates `target/ripr/workflow` before
+        // rendering; this renderer creates no directory.
         "next": {
-            "inspect_packet": prepare_workflow_command(
+            "inspect_packet": agent_seam_packets_command(
                 &command_root,
-                agent_seam_packets_command(
-                    &command_root,
-                    mode.as_str(),
-                    WORKFLOW_AGENT_SEAM_PACKETS_ARTIFACT,
-                ),
+                mode.as_str(),
+                WORKFLOW_AGENT_SEAM_PACKETS_ARTIFACT,
             ),
             // #13673: the snapshot and verify commands are identical for every
             // seam, so they are stated once here instead of per top seam.
-            "before_snapshot_command": prepare_workflow_command(
+            "before_snapshot_command": check_repo_exposure_command(
                 &command_root,
-                check_repo_exposure_command(
-                    &command_root,
-                    mode.as_str(),
-                    WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT,
-                ),
+                mode.as_str(),
+                WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT,
             ),
-            "after_snapshot_command": prepare_workflow_command(
+            "after_snapshot_command": check_repo_exposure_command(
                 &command_root,
-                check_repo_exposure_command(
-                    &command_root,
-                    mode.as_str(),
-                    WORKFLOW_AFTER_SNAPSHOT_ARTIFACT,
-                ),
+                mode.as_str(),
+                WORKFLOW_AFTER_SNAPSHOT_ARTIFACT,
             ),
             "verify_after_edit": agent_verify_command(
                 &command_root,
@@ -415,15 +408,6 @@ fn verification_json(recommended_name: &str) -> Value {
         "suggested_test_command": (recommended_name != "not_applicable")
             .then(|| format!("cargo test {recommended_name}")),
     })
-}
-
-/// Each artifact command may be pasted first in a fresh checkout. Bind its
-/// directory preparation to the same selected root as the shell redirect.
-fn prepare_workflow_command(root: &str, command: String) -> String {
-    format!(
-        "mkdir -p {} && {command}",
-        shell_arg(&anchored_redirect_target(root, WORKFLOW_DIR)),
-    )
 }
 
 fn display_text_path(path: &str) -> String {
