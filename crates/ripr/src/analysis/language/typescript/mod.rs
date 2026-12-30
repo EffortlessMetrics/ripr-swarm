@@ -172,6 +172,7 @@ mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
 mod strictness_edit;
 mod tap;
+mod then_handler_rejected;
 mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod bodiless_signatures;
@@ -237,6 +238,7 @@ mod local_constant_tests;
 mod local_initializer;
 mod lookup_table_guard;
 mod loop_bound_guard;
+mod loop_exit_guard;
 mod loose_literal_guard;
 mod match_object_guard;
 #[cfg(test)]
@@ -315,6 +317,7 @@ mod plain_blanks;
 mod probe_shape;
 mod pure_reads;
 mod rebound_export_names;
+mod reindented_lines;
 #[cfg(test)]
 mod rejection_equality_tests;
 mod related_tests;
@@ -476,6 +479,7 @@ pub(crate) use literal_arm_return_guard::*;
 pub(crate) use literal_matcher_guard::*;
 pub(crate) use lookup_table_guard::*;
 pub(crate) use loop_bound_guard::*;
+pub(crate) use loop_exit_guard::*;
 pub(crate) use loose_literal_guard::*;
 pub(crate) use match_object_guard::*;
 pub(crate) use mock_payload_guard::*;
@@ -2138,6 +2142,7 @@ impl TypeScriptAdapter {
                 counterparts.retain(|added_line, _| !codeless.contains(added_line));
             }
             let counterparts = counterparts;
+            let first_finding_of_file = findings.len();
             // #20251: an unexported name renamed throughout this file.
             let renamed_lines = private_rename::private_rename_lines(
                 changed,
@@ -2852,6 +2857,22 @@ impl TypeScriptAdapter {
                 test_index_consumed = true;
                 finding.evidence.extend(discovery_evidence.clone());
                 findings.push(finding);
+            }
+            // #21326: a line the diff only re-indented is not the change.
+            if let Some(kept) = source_by_normalized.get(&changed_norm).and_then(|source| {
+                reindented_lines::drop_reindented_line_findings(
+                    changed,
+                    source,
+                    &counterparts,
+                    &mut findings,
+                    first_finding_of_file,
+                )
+            }) {
+                minted_owners = kept
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(now, before)| Some((now, minted_owners.remove(before)?)))
+                    .collect();
             }
         }
         let mut changed_files_by_language = Vec::new();
