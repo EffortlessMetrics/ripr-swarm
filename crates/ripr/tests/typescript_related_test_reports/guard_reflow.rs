@@ -270,15 +270,10 @@ fn consecutive_block_comments_do_not_restore_credit_for_the_same_exit() -> Resul
         let above = predicate(&old_inline, &new_block, "0", "expect(f(12)).toBe(1);")?;
         no_credit(&above);
         assert_eq!(above["missing_discriminators"][0]["value"], "v == 11");
-        if current.is_empty() {
-            assert_eq!(
-                above["typescript_repair_packet"]["assertion_shape"],
-                "expect(f(11)).toBe(expected)"
-            );
-        } else {
-            assert!(above["typescript_repair_packet"].is_null(), "{above}");
-            assert_eq!(above["preview_actionability"]["repair_packet_ready"], false);
-        }
+        assert_eq!(
+            above["typescript_repair_packet"]["assertion_shape"],
+            "expect(f(11)).toBe(expected)"
+        );
         let old_block = format!("  {previous}if (v > 10) {{\n    return 1;\n  }}");
         let new_inline = format!("  {current}if (v > 11) return 1;");
         let below = predicate(&old_block, &new_inline, "0", "expect(f(10)).toBe(0);")?;
@@ -294,22 +289,36 @@ fn consecutive_block_comments_do_not_restore_credit_for_the_same_exit() -> Resul
 }
 
 /// #22886: the line reads as the same code without the comment, and shows the
-/// text as it is written.
+/// text as it is written. New indentation changes the reading as little.
 #[test]
 fn a_comment_in_front_of_a_changed_line_leaves_its_reading_alone() -> Result<(), String> {
     for (old, new, tail) in [
         (INLINE, "if (v > 11) return 1;", "0"),
         ("  return v + 2;", "return v + 1;", ""),
         ("  const k = v > 10;", "const k = v > 12;", "k ? 1 : 0"),
+        ("  return v > 10 ? 1 : 0;", "return v > 11 ? 1 : 0;", ""),
+        (
+            "  if (v > 10) throw new Error('a');",
+            "if (v > 11) throw new Error('a');",
+            "0",
+        ),
     ] {
         for assertions in ["expect(f(50)).toBe(1);", "expect(f(11)).toBe(0);"] {
-            let bare = inspect(old, &format!("  {new}"), tail, assertions)?;
-            for comment in ["/* limit */ ", "/* a *//* b */ ", "\u{feff}/* a */"] {
+            let uncommented = format!("  {new}");
+            let bare = inspect(old, &uncommented, tail, assertions)?;
+            for comment in ["/* limit */ ", "/* a *//* b */ ", "\u{feff}/* a */", "    "] {
                 let line = format!("  {comment}{new}");
                 let rows = inspect(old, &line, tail, assertions)?;
                 assert_eq!(rows.len(), bare.len(), "{line}");
                 for (row, bare) in rows.iter().zip(&bare) {
-                    assert_eq!(row["probe"]["expression"], line.as_str());
+                    // Another expression is a part of the line (`throw ..`).
+                    let shown = &bare["probe"]["expression"];
+                    let expected = if *shown == uncommented {
+                        &Value::from(line.as_str())
+                    } else {
+                        shown
+                    };
+                    assert_eq!(&row["probe"]["expression"], expected, "{line}");
                     assert_eq!(row["probe"]["family"], bare["probe"]["family"], "{line}");
                     assert_eq!(row["classification"], bare["classification"], "{line}");
                     assert_eq!(

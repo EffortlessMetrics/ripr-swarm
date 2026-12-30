@@ -17083,8 +17083,6 @@ fn spec_0027_ambiguous_fallback_is_never_exposed_and_punctuation_is_ignored() ->
         let empty = matches!(code, "" | "}" | "// b");
         assert_eq!(should_ignore_typescript_changed_line(line), empty, "{line}");
     }
-    assert_eq!(blank_leading_comments(" /* é */ f();"), "          f();");
-    assert_eq!(blank_leading_comments("  f(); /* a */"), "  f(); /* a */");
     for kept in [
         "  if (x) {",
         "  } else {",

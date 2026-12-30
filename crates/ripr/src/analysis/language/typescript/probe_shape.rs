@@ -665,18 +665,6 @@ pub(crate) fn code_after_leading_comments(line_text: &str) -> &str {
     code
 }
 
-/// `line_text` with spaces in place of the comments it opens with, so a shape
-/// is read from the code at its own column.
-pub(crate) fn blank_leading_comments(line_text: &str) -> std::borrow::Cow<'_, str> {
-    let code = code_after_leading_comments(line_text);
-    let end = line_text.trim_end().len();
-    let start = end - code.len();
-    if line_text[..start].trim().is_empty() {
-        return line_text.into();
-    }
-    format!("{}{}", " ".repeat(start), &line_text[start..]).into()
-}
-
 /// Returns `true` for an added TypeScript/JavaScript line that carries no
 /// behavior of its own: blank, comment-only, or punctuation-only (`}`, `});`,
 /// `)`, `],`). Mirrors the Rust `should_ignore_changed_line` filter; such a

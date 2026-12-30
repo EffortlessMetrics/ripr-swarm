@@ -224,6 +224,9 @@ mod instance_class_guard;
 mod instance_factories;
 mod join_separator;
 mod jsx_render;
+mod leading_comments;
+#[cfg(test)]
+mod leading_comments_tests;
 #[cfg(test)]
 mod line_index_tests;
 mod literal_arm_return_guard;
@@ -1057,13 +1060,19 @@ impl TypeScriptAdapter {
         // (bounded_read.rs, mirroring the edit_cage contract). Files over
         // either bound become named limitations; plain IO failures feed the
         // read-failure disclosure lane (#4099) as skipped files.
-        let workspace_read = read_diff_sources_capped(
+        let mut workspace_read = read_diff_sources_capped(
             &options.root,
             &workspace_files,
             &changed_sources,
             file_read_limit,
             workspace_read_budget,
         );
+        // #22886: a changed line is judged on its code and shown as written.
+        let (changed_files, written_lines) =
+            leading_comments::blank(&changed_sources, changed_files, &mut workspace_read.sources);
+        let changed_files = changed_files.as_ref();
+        let _judged =
+            leading_comments::Judged::of(&options.root, &written_lines, &workspace_read.sources);
         let source_cache = workspace_read.sources;
         let consumed_sources = workspace_read.consumed;
         // #17556: a file named like a test (`src/scripts/test.js`) that a
@@ -2504,8 +2513,8 @@ impl TypeScriptAdapter {
                         classify_resolved_owner(
                             &changed.path,
                             added.line,
-                            &blank_leading_comments(&added.text),
-                            old_line_text.map(blank_leading_comments).as_deref(),
+                            &added.text,
+                            old_line_text,
                             owner,
                             owner_plan.owners(),
                             context,
@@ -2530,8 +2539,6 @@ impl TypeScriptAdapter {
                         )
                     });
                 if let Some(mut finding) = resolved_finding {
-                    // The line is judged on its code and shown as written.
-                    finding.probe.expression.clone_from(&added.text);
                     test_index_consumed = true;
                     let best_test = crate::domain::typescript_script_preview_related_test(&finding)
                         .map(|test| (test.file.clone(), test.line));
@@ -3228,6 +3235,7 @@ impl TypeScriptAdapter {
             }
         }
         dedup_typescript_probe_ids(&mut findings, &minted_owners);
+        leading_comments::show_as_written(&mut findings, &written_lines);
         limitations.extend(super::unparsed_test_files::limitation_for_unparsed_tests(
             &unparsed_tests,
             &findings,

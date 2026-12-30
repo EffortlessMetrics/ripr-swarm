@@ -16,10 +16,6 @@ fn a_trailing_comment_or_trailing_whitespace_edit_is_a_no_op() {
     assert!(noop("  return price; // a", "  return price; // b"));
     assert!(noop("  return `n=${n}`;", "  return `n=${n}`;   "));
     assert!(noop("  return price;   ", "  return price;"));
-    // The same for a block comment in front of the code (#22886).
-    assert!(noop("  return price;", "  /* a */ return price;"));
-    assert!(noop("  /* a */ return price;", "  /* b */ return price;"));
-    assert!(!noop("  return price;", "  /* a */ return cost;"));
 }
 
 #[test]

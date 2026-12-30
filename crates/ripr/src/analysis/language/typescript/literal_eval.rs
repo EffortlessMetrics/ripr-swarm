@@ -723,7 +723,8 @@ pub(super) fn isolated_floor_return(
         let bytes = crate::analysis::committed_source::read_source_bytes(root, path).ok()??;
         String::from_utf8(bytes).ok()
     };
-    let Some(source) = read(&owner.file) else {
+    let judged = super::leading_comments::judged_text(&root.join(&owner.file));
+    let Some(source) = judged.or_else(|| read(&owner.file)) else {
         return false;
     };
     if owner.name == "Math" || param == "Math" || owner.params != [param] {
