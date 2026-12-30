@@ -147,7 +147,7 @@ pub(super) fn review_card_repair_start(
                 "{}:{}: {}. Inspect the changed behavior and its tests before selecting a repair.",
                 row["file"].as_str().unwrap_or_default(),
                 row["line"],
-                digest::limitation_label(row)
+                digest::limitation_label(row).trim_end_matches('.')
             ),
             Some(format!(
                 "ripr check --root {} --base {} --format human-full",

@@ -49,6 +49,7 @@ import {
   firstPrRegenerationGuidance,
   firstPrTopRepairableGapLines,
   firstPrBlockedPacketLines,
+  firstPrManualReviewLines,
   firstPrSuppressedMessage,
   firstPrHasRepairPacket,
   firstPrPacketAllowsSummary,
@@ -4075,6 +4076,8 @@ function firstPrPacketStatusLines(
       ];
     case 'blocked':
       return firstPrBlockedPacketLines(packet);
+    case 'manualReview':
+      return firstPrManualReviewLines(packet);
     case 'found':
       return [
         `First PR packet: found; ${packet.relativePath} is advisory.`,

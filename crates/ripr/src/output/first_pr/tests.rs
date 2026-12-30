@@ -3741,12 +3741,20 @@ fn first_pr_reads_changed_line_limitations_without_promoting_context() -> Result
     assert!(
         packet["selected"]["message"]
             .as_str()
-            .is_some_and(|s| s.contains("no_static_path for discount"))
+            .is_some_and(|s| s.contains("no_static_path for discount. Inspect the changed"))
     );
     assert!(
         packet["selected"]["next_command"]
             .as_str()
             .is_some_and(|s| s.contains("--base origin/main --format human-full"))
+    );
+    // A row message that already ends its sentence gets no second full stop.
+    report["suppressed"][0]["message"] = json!("no_static_path for discount.");
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report.clone())?;
+    let sentence = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(
+        sentence["selected"]["message"], packet["selected"]["message"],
+        "{sentence}"
     );
     report["suppressed"][0]
         .as_object_mut()
