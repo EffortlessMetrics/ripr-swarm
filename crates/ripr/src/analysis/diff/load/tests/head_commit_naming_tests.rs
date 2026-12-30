@@ -1,4 +1,3 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::diff::head_commit_naming"))]
 use super::super::{
     AnalyzedRevisions, HeadCommitNaming, head_commit_naming_limitation,
     merge_head_commit_naming_limitation, resolve_analyzed_revisions,

@@ -2,10 +2,10 @@
 [[extend]]
 id = "RIPR-SPEC-0116"
 tests = [
-  "crates/ripr/src/analysis/diff/load/head_commit_naming_tests.rs::loaded_head_commit_is_reused_without_a_fresh_rev_parse",
-  "crates/ripr/src/analysis/diff/load/head_commit_naming_tests.rs::unanswered_head_probe_records_a_naming_limitation",
-  "crates/ripr/src/analysis/diff/load/head_commit_naming_tests.rs::confirmed_unborn_head_discloses_absence_without_a_naming_limitation",
-  "crates/ripr/src/analysis/diff/load/head_commit_naming_tests.rs::failed_head_commit_peel_with_resolved_ref_is_not_treated_as_disclosed",
-  "crates/ripr/src/analysis/diff/load/head_commit_naming_tests.rs::merge_head_commit_naming_limitation_marks_a_complete_outcome_partial",
+  "crates/ripr/src/analysis/diff/load/tests/head_commit_naming_tests.rs::loaded_head_commit_is_reused_without_a_fresh_rev_parse",
+  "crates/ripr/src/analysis/diff/load/tests/head_commit_naming_tests.rs::unanswered_head_probe_records_a_naming_limitation",
+  "crates/ripr/src/analysis/diff/load/tests/head_commit_naming_tests.rs::confirmed_unborn_head_discloses_absence_without_a_naming_limitation",
+  "crates/ripr/src/analysis/diff/load/tests/head_commit_naming_tests.rs::failed_head_commit_peel_with_resolved_ref_is_not_treated_as_disclosed",
+  "crates/ripr/src/analysis/diff/load/tests/head_commit_naming_tests.rs::merge_head_commit_naming_limitation_marks_a_complete_outcome_partial",
   "crates/ripr/src/analysis/diff/load/tests.rs::resolve_analyzed_revisions_prefers_the_loader_ids_over_fresh_probes",
 ]

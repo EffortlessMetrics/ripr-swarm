@@ -1,5 +1,4 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
-#[path = "head_commit_naming_tests.rs"]
 mod head_commit_naming_tests;
 use super::*;
 use std::fs;
