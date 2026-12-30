@@ -32,7 +32,8 @@ pub(crate) use process_readings::enable_process_assertion_readings;
 use super::parse_clean_source_file;
 use super::ra::{
     LineIndex, assertion_root_binding_is_unrebound, drop_in_assertion_leaf, expect_test_receiver,
-    is_expect_test_comparison, slice_macro_call_text, slice_text, std_macro_root_is_unrebound,
+    is_expect_test_comparison, slice_macro_call_text, slice_text,
+    std_macro_explicit_root_unrebound, std_macro_root_is_unrebound,
     use_tree_binds_name,
 };
 pub(crate) use super::tolerance_macro::ToleranceCall;
@@ -11210,7 +11211,7 @@ fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&st
     path.rsplit("::")
         .next()
         .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
-        && std_macro_root_is_unrebound(&path, call.syntax())
+        && std_macro_explicit_root_unrebound(&path, call.syntax())
 }
 
 /// `pretty_assertions::assert_eq!` (or `assert_ne!`) under a root nothing in

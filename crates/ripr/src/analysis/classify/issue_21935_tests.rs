@@ -14,6 +14,10 @@ struct Repo {
 
 impl Repo {
     fn create(lib_and_test: &str, patch: &str) -> Result<Self, String> {
+        Self::create_files(&[(("src/lib.rs", lib_and_test))], patch)
+    }
+
+    fn create_files(files: &[(&str, &str)], patch: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-issue-21935-{}-{}",
@@ -21,14 +25,36 @@ impl Repo {
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         let repo = Self { root };
-        std::fs::create_dir_all(repo.root.join("src")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&repo.root).map_err(|e| e.to_string())?;
         std::fs::write(
             repo.root.join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
         )
         .map_err(|e| e.to_string())?;
-        std::fs::write(repo.root.join("src/lib.rs"), lib_and_test).map_err(|e| e.to_string())?;
+        for (path, contents) in files {
+            let full = repo.root.join(path);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(full, contents).map_err(|e| e.to_string())?;
+        }
         std::fs::write(repo.root.join("diff.patch"), patch).map_err(|e| e.to_string())?;
+        crate::git::run_git(&repo.root, &["init", "-q"]).map_err(|e| e.to_string())?;
+        crate::git::run_git(&repo.root, &["add", "."]).map_err(|e| e.to_string())?;
+        crate::git::run_git(
+            &repo.root,
+            &[
+                "-c",
+                "user.email=ripr@example.com",
+                "-c",
+                "user.name=ripr",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(repo)
     }
 
@@ -98,9 +124,13 @@ const LIST_BODY: &str = "pub fn f(path: &str) -> Vec<String> {\n    vec![\n     
 
 const LIST_PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -3,3 +3,3 @@\n         \"--quiet\".to_string(),\n-        \"--depth=1\".to_string(), // shallow\n+        \"--depth=2\".to_string(), // shallow\n         path.to_string(),\n";
 
-const MATCH_BODY: &str = "pub fn f(x: i32) -> i32 {\n    match x {\n        7 => 9,\n        _ => 0,\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(f(7), 9);\n        std::assert_eq!(1, 1);\n    }\n}\n";
+const MATCH_LIB: &str = "pub fn f(x: i32) -> i32 {\n    match x {\n        7 => 9,\n        _ => 0,\n    }\n}\n";
+
+const MATCH_INTEGRATION_TEST: &str = "use app::*;\n\n#[test]\nfn t() {\n    assert_eq!(f(7), 9);\n    std::assert_eq!(1, 1);\n}\n";
 
 const MATCH_PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,3 +2,3 @@\n     match x {\n-        7 => 8,\n+        7 => 9,\n         _ => 0,\n";
+
+const MATCH_LIB_UNIT_TEST: &str = "pub fn f(x: i32) -> i32 {\n    match x {\n        7 => 9,\n        _ => 0,\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(f(7), 9);\n        std::assert_eq!(1, 1);\n    }\n}\n";
 
 #[test]
 fn trailing_comment_on_a_changed_vec_entry_stays_exposed() -> Result<(), String> {
@@ -110,20 +140,30 @@ fn trailing_comment_on_a_changed_vec_entry_stays_exposed() -> Result<(), String>
 
 #[test]
 fn unrelated_std_assert_eq_after_glob_import_keeps_match_arm_exposed() -> Result<(), String> {
-    let repo = Repo::create(MATCH_BODY, MATCH_PATCH)?;
+    let repo = Repo::create_files(
+        &[
+            ("src/lib.rs", MATCH_LIB),
+            ("tests/match_arm.rs", MATCH_INTEGRATION_TEST),
+        ],
+        MATCH_PATCH,
+    )?;
     repo.all_exposed_on_line(ProbeFamily::MatchArm, 3)
 }
 
 #[test]
-fn same_line_std_assert_eq_before_glob_import_assert_eq_stays_fail_closed() -> Result<(), String> {
-    let body = "pub fn f(x: i32) -> i32 {\n    match x {\n        7 => 9,\n        _ => 0,\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        std::assert_eq!(1, 1); assert_eq!(f(7), 9);\n    }\n}\n";
-    let repo = Repo::create(body, MATCH_PATCH)?;
-    let classes = repo.classes_on_line(ProbeFamily::MatchArm, 3)?;
-    assert!(
-        classes.iter().all(|class| *class != ExposureClass::Exposed),
-        "{classes:?}"
-    );
-    Ok(())
+fn same_line_std_assert_eq_before_glob_import_assert_eq_stays_exposed() -> Result<(), String> {
+    let integration = "use app::*;\n\n#[test]\nfn t() {\n    std::assert_eq!(1, 1); assert_eq!(f(7), 9);\n}\n";
+    let repo = Repo::create_files(
+        &[("src/lib.rs", MATCH_LIB), ("tests/match_arm.rs", integration)],
+        MATCH_PATCH,
+    )?;
+    repo.all_exposed_on_line(ProbeFamily::MatchArm, 3)
+}
+
+#[test]
+fn unit_test_with_super_import_still_keeps_match_arm_exposed() -> Result<(), String> {
+    let repo = Repo::create(MATCH_LIB_UNIT_TEST, MATCH_PATCH)?;
+    repo.all_exposed_on_line(ProbeFamily::MatchArm, 3)
 }
 
 #[test]
