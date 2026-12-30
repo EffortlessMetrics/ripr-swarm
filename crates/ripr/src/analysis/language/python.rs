@@ -524,6 +524,7 @@ use discriminators::{
     python_return_dict_field_discriminator, python_string_literal_value, split_python_assignment,
     top_level_python_segments,
 };
+pub(crate) use no_behavior::def_line_has_parameter_default;
 use no_behavior::{
     BracketEvidence, header_param_line_defaults, is_annotation_only_header_line_change,
     is_python_import_line, is_python_structural_line, is_structural_def_header_text,
