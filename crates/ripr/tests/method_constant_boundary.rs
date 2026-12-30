@@ -58,10 +58,14 @@ fn classes(lib: &str, body: &str) -> Result<Vec<String>, String> {
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-{old_line}\n+{new_line}\n"
     );
     let changed = lib.replacen(old_line, &new_line, 1);
+    let other = if body.contains("Other") {
+        ", Other"
+    } else {
+        ""
+    };
     let test = format!(
-        "#[allow(unused_imports)]\nuse k::*;\n#[test]\nfn pins() {{\n    #[allow(unused_variables)]\n    let limits = Limits::new(1);\n    {body}\n}}\n"
-    )
-    .replace("use k::*;", "use k::{Limits, Other};");
+        "use k::{{Limits{other}}};\n#[test]\nfn pins() {{\n    let limits = Limits::new(1);\n    {body}\n}}\n"
+    );
     for (relative, text) in [
         (
             "Cargo.toml",
