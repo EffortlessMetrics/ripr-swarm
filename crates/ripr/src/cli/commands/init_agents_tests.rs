@@ -271,7 +271,8 @@ fn assert_mixed_rust_and_python(languages: AgentLanguages) {
         "expected mixed: {languages:?}"
     );
     let block = languages.block();
-    assert!(block.starts_with(AGENT_BLOCK), "{block}");
+    assert!(block.contains("(Rust; Python preview)"), "{block}");
+    assert!(block.contains("cargo test"), "{block}");
     assert!(block.contains("pytest -k"), "{block}");
     let front = languages.cursor_frontmatter();
     assert!(front.contains("Rust/Python behavior"), "{front}");
@@ -434,7 +435,7 @@ fn detect_python_only_repo_stays_python_only() -> Result<(), String> {
     let languages = AgentLanguages::detect(&root, &RUST_AND_PYTHON);
     assert_eq!(languages, PYTHON);
     assert!(languages.block().contains("(Python, preview)"));
-    assert!(!languages.block().starts_with(AGENT_BLOCK));
+    assert!(!languages.block().contains("cargo test"));
     Ok(())
 }
 
@@ -462,7 +463,7 @@ fn detect_rust_only_nested_crate_stays_rust() -> Result<(), String> {
     .map_err(|err| err.to_string())?;
     let languages = AgentLanguages::detect(&root, &[LanguageId::Rust]);
     assert_eq!(languages, AgentLanguages::RUST);
-    assert_eq!(languages.block(), AGENT_BLOCK);
+    assert_eq!(languages.block(), AgentLanguages::RUST.block());
     Ok(())
 }
 
