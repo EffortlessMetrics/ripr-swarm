@@ -955,27 +955,8 @@ fn classify_with_owner(
         .zip(changed_file)
         .zip(context.owner_sole_change.as_deref())
         .and_then(|((owner, changed), old_line)| {
-            let new_line = changed
-                .added_lines
-                .iter()
-                .find(|added| added.new_side_line == probe.location.line)?;
             let tests = context.related_test_summaries();
-            // #19799: a bare returned comparison is its predicate (#16114),
-            // so its moved threshold reads the same stand-in, kept in the
-            // `return_value` family.
-            let returned = super::classify::returned_comparison_view(probe).map(|mut view| {
-                view.family = ProbeFamily::Predicate;
-                view
-            });
-            let mut stand_in = super::classify::moved_threshold_boundary_probe(
-                returned.as_ref().unwrap_or(probe),
-                owner,
-                &tests,
-                old_line,
-                &new_line.text,
-            )?;
-            stand_in.family = probe.family.clone();
-            Some(stand_in)
+            moved_threshold_stand_in(probe, owner, changed, old_line, &tests)
         });
     context.owner_file_changed_lines = changed_file.map(|changed| {
         changed
@@ -1868,10 +1849,43 @@ fn restore_reveal_misses(
     }
 }
 
+/// #19067: the probe a moved comparison threshold reads its boundary from,
+/// for a predicate and for a bare returned comparison alike. `old_line` is
+/// [`owner_sole_change`] for the probe's line. The diff path and the review
+/// path (#20561) both read the move here, so they name one value.
+pub(in crate::analysis) fn moved_threshold_stand_in(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    changed: &crate::analysis::diff::ChangedFile,
+    old_line: &str,
+    tests: &[&TestSummary],
+) -> Option<Probe> {
+    let new_line = changed
+        .added_lines
+        .iter()
+        .find(|added| added.new_side_line == probe.location.line)?;
+    // #19799: a bare returned comparison is its predicate (#16114), so its
+    // moved threshold reads the same stand-in, kept in the `return_value`
+    // family.
+    let returned = super::classify::returned_comparison_view(probe).map(|mut view| {
+        view.family = ProbeFamily::Predicate;
+        view
+    });
+    let mut stand_in = super::classify::moved_threshold_boundary_probe(
+        returned.as_ref().unwrap_or(probe),
+        owner,
+        tests,
+        old_line,
+        &new_line.text,
+    )?;
+    stand_in.family = probe.family.clone();
+    Some(stand_in)
+}
+
 /// #14387: the old text of `line` when it is the one line of `owner` the diff
 /// replaces: exactly one added line inside the owner, at `line`, paired with
 /// exactly one removed line inside it.
-fn owner_sole_change(
+pub(in crate::analysis) fn owner_sole_change(
     changed: &crate::analysis::diff::ChangedFile,
     owner: &crate::analysis::rust_index::FunctionSummary,
     line: usize,

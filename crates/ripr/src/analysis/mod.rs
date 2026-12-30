@@ -265,6 +265,7 @@ pub(crate) use syntax::fn_signature::{
 };
 pub(crate) use syntax::governed_cfg_test_modules;
 pub(crate) use syntax::{parse_clean_source_file, share_parses};
+pub(crate) use test_grip_evidence::ChangedLineReading;
 #[cfg(test)]
 pub(crate) use test_grip_evidence::EVIDENCE_SEAMS_EVALUATED;
 

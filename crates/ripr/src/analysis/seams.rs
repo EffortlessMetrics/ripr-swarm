@@ -662,6 +662,39 @@ impl RepoSeam {
         self
     }
 
+    /// This boundary seam read at `comparison` instead of the comparison the
+    /// source spells (#20561): the expression the evidence stages read and
+    /// the required boundary both become `comparison`. The ID does not hold
+    /// either, so the identity is unchanged.
+    pub(crate) fn read_at_boundary(&self, comparison: String) -> Self {
+        let mut read = self.clone();
+        if let RequiredDiscriminator::BoundaryValue { description } =
+            &mut read.required_discriminator
+        {
+            description.clone_from(&comparison);
+        }
+        read.expression = comparison;
+        read
+    }
+
+    /// Whether this boundary seam is read at another comparison than the one
+    /// its source spells ([`Self::read_at_boundary`]). A seam read from the
+    /// head source alone never is: its required boundary is its expression.
+    pub(crate) fn boundary_read_differs_from_source(&self) -> bool {
+        matches!(
+            &self.required_discriminator,
+            RequiredDiscriminator::BoundaryValue { description } if *description != self.expression
+        )
+    }
+
+    /// This seam spelled as `source` spells it: after
+    /// [`Self::read_at_boundary`], the seam a card shows keeps the changed
+    /// line's own text while its required boundary stays the one read.
+    pub(crate) fn spelled_as(mut self, source: &RepoSeam) -> Self {
+        self.expression.clone_from(&source.expression);
+        self
+    }
+
     /// Carry source coverage without changing display, ID or calibration span.
     pub(crate) fn with_source_lines(mut self, lines: Option<(usize, usize)>) -> Self {
         self.source_lines = lines;

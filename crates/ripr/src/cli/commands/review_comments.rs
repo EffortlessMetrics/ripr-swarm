@@ -930,6 +930,13 @@ fn review_comments_with_admission(
         &options.base,
         &options.head,
     );
+    // #20561: changed-line seams are read against this diff, so a moved
+    // threshold names the value `ripr check` names for it.
+    let changed_line_reading = analysis::ChangedLineReading::new(
+        &input.root,
+        &parsed.changed_files,
+        config.analysis().test_harnesses(),
+    );
     let owner_files = changed_lines
         .iter()
         .map(|line| line.file.clone())
@@ -1038,7 +1045,8 @@ fn review_comments_with_admission(
     )
     .map_err(|error| {
         record_review_comments_error(&mut receipt, &receipt_path, "canonical_analysis", error)
-    })?;
+    })?
+    .reading_changed_lines(changed_line_reading);
     let prepared_workspace_decision = resolve_review_guidance_prepared_workspace(
         options.check_output.as_deref(),
         &input.root,
