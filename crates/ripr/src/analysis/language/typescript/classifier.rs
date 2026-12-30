@@ -13798,8 +13798,17 @@ fn classify_resolved_owner_once(
     } else {
         None
     };
+    let mut display_observer = display_observer;
     if let Some(TsRenderReading::Seen(test, assertion)) = &render_reading {
         pin_facts.credit(&test.file, assertion);
+        // The row, the card and the oracle name the check that notices the
+        // change, not a stronger one beside it that does not.
+        for (index, (row, projected)) in row_evidence.iter_mut().zip(&mut related).enumerate() {
+            if display_observer.is_none() && std::ptr::eq(row.candidate.test, *test) {
+                row.project_credit(projected, assertion, OracleKind::ExactValue);
+                display_observer = Some((index, *test, *assertion));
+            }
+        }
     }
     if !pin_facts.is_empty() {
         project_credited_pin_rows(&mut related, &mut row_evidence, &pin_facts);
@@ -18794,9 +18803,11 @@ fn ts_render_reading<'a>(
         else {
             return None;
         };
-        let assertion = test.assertions.iter().find(|assertion| {
+        let mut there = test.assertions.iter().filter(|assertion| {
             (first..=last).contains(&assertion.line) && assertion.observed_expression.is_some()
-        })?;
+        });
+        // Lines do not tell two checks on one line apart.
+        let assertion = there.next().filter(|_| there.next().is_none())?;
         Some(TsRenderReading::Seen(test, assertion))
     });
     if seen.is_some() {

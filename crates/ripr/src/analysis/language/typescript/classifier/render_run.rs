@@ -14,7 +14,9 @@ mod files;
 mod hooks;
 mod library;
 mod names;
+mod quiet;
 mod react;
+mod shared;
 mod value;
 
 use super::super::tsconfig::TsAliasMap;
@@ -24,6 +26,7 @@ use hooks::Tree;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
+use quiet::OnLoad;
 use std::cell::RefCell;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -204,6 +207,7 @@ struct Module<'a> {
     program: &'a Program<'a>,
     source: &'a str,
     scope: Scope<'a>,
+    sharing: shared::Sharing,
     /// Module bindings being evaluated, to stop at a cycle.
     pending: Vec<&'a str>,
 }
@@ -221,6 +225,8 @@ struct Machine<'a> {
     /// Some test of the file gives a mock a result.
     changes_mock_results: bool,
     tree: Tree<'a>,
+    /// The module and suite objects the run used: the file and the name.
+    shared: Vec<(usize, String)>,
     steps: usize,
     depth: usize,
     /// The next call is the test callback, which may be `async`.
@@ -275,6 +281,7 @@ fn run_test(
             changes_mock_results: ["mockReturn", "mockImpl", "mockRes", "mockRej"]
                 .iter()
                 .any(|setter| test.source.contains(setter)),
+            shared: Vec::new(),
             tree: Tree::default(),
             steps: 0,
             depth: 0,
@@ -293,7 +300,10 @@ fn run_test(
             let module = load(given, machine.modules.len(), allocator)?;
             machine.modules.push(module);
         }
-        let ended = machine.run(test_line);
+        let ended = match machine.run(test_line) {
+            Err(Stop::Unknown(why)) => Err(Stop::Unknown(why)),
+            ended => machine.shared_objects_hold().and(ended),
+        };
         failed = machine.failed;
         wanted = machine.wanted.take();
         ended?;
@@ -348,6 +358,7 @@ fn load<'a>(given: &RunSource, index: usize, allocator: &'a Allocator) -> Run<Mo
             parent: None,
             module: index,
         }),
+        sharing: shared::Sharing::read(program, index == 0),
         pending: Vec::new(),
     })
 }
@@ -385,61 +396,6 @@ fn body_of<'a>(function: &'a Expression<'a>) -> Option<&'a [Statement<'a>]> {
             .map(|body| body.statements.as_slice()),
         _ => None,
     }
-}
-
-/// Whether a suite only registers tests, hooks and constants.
-fn quiet_suite(call: &CallExpression<'_>) -> bool {
-    let Some(body) = call.arguments.last().and_then(|callback| {
-        match callback.as_expression().map(unwrapped)? {
-            Expression::ArrowFunctionExpression(arrow) => Some(&arrow.body.statements),
-            Expression::FunctionExpression(function) => Some(&function.body.as_ref()?.statements),
-            _ => None,
-        }
-    }) else {
-        return false;
-    };
-    body.iter().all(|statement| match statement {
-        Statement::ExpressionStatement(expression) => {
-            let Expression::CallExpression(call) = &expression.expression else {
-                return false;
-            };
-            let mut callee = &call.callee;
-            loop {
-                callee = match callee {
-                    Expression::Identifier(name) => {
-                        return match name.name.as_str() {
-                            "it" | "test" | "beforeEach" | "beforeAll" | "afterEach"
-                            | "afterAll" => true,
-                            "describe" => quiet_suite(call),
-                            _ => false,
-                        };
-                    }
-                    Expression::CallExpression(inner) => &inner.callee,
-                    Expression::StaticMemberExpression(member) => &member.object,
-                    _ => return false,
-                };
-            }
-        }
-        Statement::VariableDeclaration(declared) => declared.declarations.iter().all(|one| {
-            one.init.as_ref().is_none_or(|value| {
-                matches!(
-                    unwrapped(value),
-                    Expression::ArrowFunctionExpression(_)
-                        | Expression::FunctionExpression(_)
-                        | Expression::StringLiteral(_)
-                        | Expression::NumericLiteral(_)
-                        | Expression::BooleanLiteral(_)
-                        | Expression::ObjectExpression(_)
-                        | Expression::ArrayExpression(_)
-                )
-            })
-        }),
-        Statement::FunctionDeclaration(_)
-        | Statement::TSTypeAliasDeclaration(_)
-        | Statement::TSInterfaceDeclaration(_)
-        | Statement::EmptyStatement(_) => true,
-        _ => false,
-    })
 }
 
 impl<'a> Machine<'a> {
@@ -506,7 +462,46 @@ impl<'a> Machine<'a> {
             .get(at..)
             .and_then(|rest| rest.find('\n'))
             .map_or(source.len(), |end| at + end);
+        // Imports run first.
+        self.on_load(1)?;
+        self.on_load(0)?;
         self.suite(&program.body, &scope, at as u32, line_end as u32, true)
+    }
+
+    /// Names are read on use, so a first value that calls other code is worked
+    /// out here, whether or not the test uses it.
+    pub(super) fn on_load(&mut self, index: usize) -> Run<()> {
+        let Some(module) = self.modules.get(index) else {
+            return unknown("module");
+        };
+        let program = module.program;
+        let shown = self.tree.roots.len();
+        for statement in &program.body {
+            match quiet::on_load(statement, program, index == 0) {
+                OnLoad::Nothing => {}
+                OnLoad::Other => return unknown("module statement"),
+                OnLoad::Values(declared) => {
+                    for one in &declared.declarations {
+                        let mut names = Vec::new();
+                        shared::bound(&one.id, &mut names);
+                        for name in names.iter().filter(|_| one.init.is_some()) {
+                            self.module_value(index, name)?;
+                        }
+                    }
+                }
+            }
+        }
+        self.page_is_as_before(shown)
+    }
+
+    /// A page rendered outside `beforeEach` and the test is gone after the
+    /// first test, and which test ran first is not read.
+    fn page_is_as_before(&self, shown: usize) -> Run<()> {
+        if self.tree.roots.len() == shown {
+            Ok(())
+        } else {
+            unknown("page rendered before the tests")
+        }
     }
 
     /// Run the hooks and declarations around the test, then the test itself.
@@ -525,6 +520,12 @@ impl<'a> Machine<'a> {
                     let Expression::CallExpression(call) = &expression.expression else {
                         return unknown("suite statement");
                     };
+                    let program = self.modules.first().map(|module| module.program);
+                    let Some(program) = program.filter(|program| {
+                        (top && is_module_mock(call)) || quiet::only_registers(call, program)
+                    }) else {
+                        return unknown("suite call");
+                    };
                     let name = call_name(call);
                     match name {
                         Some("beforeEach" | "beforeAll") => {
@@ -533,7 +534,11 @@ impl<'a> Machine<'a> {
                             };
                             let hook = self.eval(hook, scope)?;
                             self.entering_test = true;
+                            let shown = self.tree.roots.len();
                             self.call(&hook, Vec::new())?;
+                            if name == Some("beforeAll") {
+                                self.page_is_as_before(shown)?;
+                            }
                         }
                         Some("it" | "test") if (at..=line_end).contains(&call.span.start) => {
                             inner = Some((*call).as_ref());
@@ -542,7 +547,9 @@ impl<'a> Machine<'a> {
                             inner = Some((*call).as_ref());
                         }
                         // Its body runs before any test does.
-                        Some("describe") if !quiet_suite(call) => return unknown("suite call"),
+                        Some("describe") if !quiet::quiet_suite(call, program) => {
+                            return unknown("suite call");
+                        }
                         Some("it" | "test" | "describe" | "afterEach" | "afterAll") => {}
                         None if top && is_module_mock(call) => {}
                         _ => {
@@ -551,7 +558,8 @@ impl<'a> Machine<'a> {
                             if !["it.", "test.", "describe."]
                                 .iter()
                                 .any(|other| written.starts_with(other))
-                                || (written.starts_with("describe.") && !quiet_suite(call))
+                                || (written.starts_with("describe.")
+                                    && !quiet::quiet_suite(call, program))
                             {
                                 return unknown("suite call");
                             }
@@ -562,7 +570,19 @@ impl<'a> Machine<'a> {
                 _ if top => {}
                 Statement::VariableDeclaration(_) | Statement::FunctionDeclaration(_) => {
                     let one = std::slice::from_ref(statement);
+                    let shown = self.tree.roots.len();
                     self.block(one, scope)?;
+                    self.page_is_as_before(shown)?;
+                    if let Statement::VariableDeclaration(declared) = statement {
+                        let mut names = Vec::new();
+                        for one in &declared.declarations {
+                            shared::bound(&one.id, &mut names);
+                        }
+                        for name in names {
+                            let value = self.read_name(&name, scope)?;
+                            self.outlives_tests(&value, 0, &name);
+                        }
+                    }
                 }
                 Statement::TSTypeAliasDeclaration(_)
                 | Statement::TSInterfaceDeclaration(_)
@@ -736,12 +756,61 @@ impl<'a> Machine<'a> {
             if let Some(module) = self.modules.get_mut(index) {
                 module.pending.pop();
             }
+            self.outlives_tests(&value, index, name);
             self.bind(&declarator.id, value, scope)?;
             if let Some(value) = scope.read(name) {
                 return Ok(Some(value));
             }
         }
         Ok(None)
+    }
+
+    /// Notes an object that code before the judged test may have changed.
+    fn outlives_tests(&mut self, value: &Val<'a>, index: usize, name: &str) {
+        if matches!(value, Val::Arr(_) | Val::Obj(_)) {
+            self.shared.push((index, name.to_string()));
+        }
+    }
+
+    /// Stops when an object the run used may not be what its file says. Every
+    /// file of the run is read by now.
+    fn shared_objects_hold(&mut self) -> Run<()> {
+        if self.shared.is_empty() {
+            return Ok(());
+        }
+        let Some(test) = self.modules.first().map(|module| module.program) else {
+            return unknown("test file");
+        };
+        let shared = std::mem::take(&mut self.shared);
+        // A helper of the test file can change what a file exports.
+        let exported = shared.iter().any(|(index, name)| {
+            *index > 0
+                && self
+                    .modules
+                    .get(*index)
+                    .is_some_and(|module| shared::exports(module.program, name))
+        });
+        let mut taken = Vec::new();
+        if exported {
+            for (from, import) in shared::project_imports(test) {
+                if let Some(index) = self.file_behind(0, from)? {
+                    taken.push((index, import));
+                }
+            }
+        }
+        let files: Vec<_> = self
+            .modules
+            .iter()
+            .map(|module| (module.program, &module.sharing))
+            .collect();
+        if shared
+            .iter()
+            .all(|(index, name)| shared::holds(&files, &taken, *index, name))
+        {
+            Ok(())
+        } else {
+            unknown("object that other code may change")
+        }
     }
 
     fn exported(&mut self, index: usize, name: &str) -> Run<Val<'a>> {

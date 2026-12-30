@@ -1,0 +1,537 @@
+//! Objects that outlive one test.
+//!
+//! An object or array of a module or a suite is there before the judged test
+//! starts, so an earlier test, a hook or a helper may have changed it. Its
+//! written value holds only when no code of the run's files writes to an
+//! object that outlives a render, and no other code is given it.
+
+use oxc_ast::ast::{
+    Argument, AssignmentExpression, AssignmentTarget, BindingPattern, CallExpression, Declaration,
+    Expression, ForInStatement, ForOfStatement, ForStatementLeft, FormalParameter, Function,
+    ImportDeclaration, ImportDeclarationSpecifier, Program, SimpleAssignmentTarget, Statement,
+    TaggedTemplateExpression, UnaryExpression, UpdateExpression, VariableDeclarator,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::{operator::UnaryOperator, scope::ScopeFlags};
+
+use super::quiet::{MAKERS, from_project};
+use super::value::unwrapped;
+
+/// Methods that change their receiver.
+const WRITERS: &[&str] = &[
+    "add",
+    "assign",
+    "clear",
+    "copyWithin",
+    "defineProperties",
+    "defineProperty",
+    "delete",
+    "fill",
+    "pop",
+    "push",
+    "reverse",
+    "set",
+    "setPrototypeOf",
+    "shift",
+    "sort",
+    "splice",
+    "unshift",
+];
+
+/// Array and text methods that only read their receiver and arguments.
+const LOOKUPS: &[&str] = &[
+    "at",
+    "concat",
+    "endsWith",
+    "every",
+    "filter",
+    "find",
+    "findIndex",
+    "flat",
+    "flatMap",
+    "forEach",
+    "includes",
+    "indexOf",
+    "join",
+    "map",
+    "padEnd",
+    "padStart",
+    "reduce",
+    "repeat",
+    "replace",
+    "slice",
+    "some",
+    "split",
+    "startsWith",
+    "toFixed",
+    "toLocaleString",
+    "toLowerCase",
+    "toSorted",
+    "toString",
+    "toUpperCase",
+    "trim",
+];
+
+/// Libraries that leave the objects they are given as they are.
+const READERS: &[&str] = &[
+    "react",
+    "vitest",
+    "@jest/globals",
+    "@testing-library/react",
+    "@testing-library/user-event",
+];
+
+/// What one file does to objects that outlive a render.
+#[derive(Clone, Default)]
+pub(super) struct Sharing {
+    /// It writes to an object it did not just make.
+    writes: bool,
+    /// Names it hands to code of another file.
+    given_away: Vec<String>,
+}
+
+impl Sharing {
+    pub(super) fn read(program: &Program<'_>, in_test_file: bool) -> Self {
+        let mut names = Names::default();
+        names.visit_program(program);
+        for statement in &program.body {
+            let declared = match statement {
+                Statement::VariableDeclaration(declared) => declared,
+                Statement::ExportNamedDeclaration(export) => match &export.declaration {
+                    Some(Declaration::VariableDeclaration(declared)) => declared,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            for one in &declared.declarations {
+                if let BindingPattern::BindingIdentifier(id) = &one.id {
+                    names.of_module.push(id.name.to_string());
+                }
+            }
+        }
+        let mut seen = Writes {
+            program,
+            names,
+            in_test_file,
+            sharing: Self::default(),
+        };
+        seen.visit_program(program);
+        seen.sharing
+    }
+}
+
+/// Whether the object `name` of file `index` still is what the file says when
+/// the judged test starts. File 0 is the test file; `taken` lists what it
+/// imports from the other files.
+pub(super) fn holds(
+    files: &[(&Program<'_>, &Sharing)],
+    taken: &[(usize, &ImportDeclaration<'_>)],
+    index: usize,
+    name: &str,
+) -> bool {
+    let Some((program, _)) = files.get(index) else {
+        return false;
+    };
+    let takes_component = |one: &ImportDeclarationSpecifier<'_>| match one {
+        ImportDeclarationSpecifier::ImportSpecifier(one) => {
+            one.import_kind.is_type() || !is_plain_value(program, &one.imported.name())
+        }
+        ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => true,
+        ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => false,
+    };
+    files.iter().enumerate().all(|(other, (reader, sharing))| {
+        !sharing.writes
+            && !sharing.given_away.iter().any(|given| {
+                (other == index && given == name)
+                    || (other != index && imports_as(reader, name, given))
+            })
+    }) && taken
+        .iter()
+        .filter(|(from, _)| *from == index)
+        .all(|(_, import)| import.specifiers.iter().flatten().all(takes_component))
+}
+
+/// Whether `reader` imports something called `name` as `local`.
+fn imports_as(reader: &Program<'_>, name: &str, local: &str) -> bool {
+    project_imports(reader).any(|(_, import)| {
+        import.specifiers.iter().flatten().any(|one| {
+            one.local().name == local
+                && match one {
+                    ImportDeclarationSpecifier::ImportSpecifier(one) => one.imported.name() == name,
+                    _ => true,
+                }
+        })
+    })
+}
+
+/// The imports of values from other files of the project, by path.
+pub(super) fn project_imports<'p, 'a>(
+    program: &'p Program<'a>,
+) -> impl Iterator<Item = (&'p str, &'p ImportDeclaration<'a>)> {
+    program.body.iter().filter_map(|statement| {
+        let Statement::ImportDeclaration(import) = statement else {
+            return None;
+        };
+        let from = import.source.value.as_str();
+        (from_project(from) && !import.import_kind.is_type()).then_some((from, &**import))
+    })
+}
+
+/// Whether the file exports `name`, or a value that may hold it.
+pub(super) fn exports(program: &Program<'_>, name: &str) -> bool {
+    program.body.iter().any(|statement| match statement {
+        Statement::ExportNamedDeclaration(export) => {
+            matches!(&export.declaration, Some(Declaration::VariableDeclaration(declared))
+                if declared.declarations.iter().any(|one| binds(&one.id, name)))
+                || export.specifiers.iter().any(|one| one.local.name() == name)
+        }
+        Statement::ExportDefaultDeclaration(export) => !matches!(
+            &export.declaration,
+            oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(_)
+        ),
+        _ => false,
+    })
+}
+
+/// Whether `component` exports `name` as something other than a component.
+fn is_plain_value(component: &Program<'_>, name: &str) -> bool {
+    if !name.starts_with(|first: char| first.is_ascii_uppercase()) {
+        return true;
+    }
+    component.body.iter().any(|statement| {
+        let declared = match statement {
+            Statement::VariableDeclaration(declared) => declared,
+            Statement::ExportNamedDeclaration(export) => match &export.declaration {
+                Some(Declaration::VariableDeclaration(declared)) => declared,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        declared.declarations.iter().any(|one| {
+            binds(&one.id, name)
+                && !matches!(
+                    one.init.as_ref().map(unwrapped),
+                    Some(
+                        Expression::ArrowFunctionExpression(_)
+                            | Expression::FunctionExpression(_)
+                            | Expression::CallExpression(_)
+                    )
+                )
+        })
+    })
+}
+
+fn binds(pattern: &BindingPattern<'_>, name: &str) -> bool {
+    match pattern {
+        BindingPattern::BindingIdentifier(id) => id.name == name,
+        _ => true,
+    }
+}
+
+/// The names a file gives to values it makes and to functions it writes, those
+/// of the module itself, and all its other names.
+#[derive(Default)]
+struct Names {
+    made: Vec<String>,
+    functions: Vec<String>,
+    of_module: Vec<String>,
+    others: Vec<String>,
+}
+
+impl<'a> Visit<'a> for Names {
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        let made = match it.init.as_ref().map(unwrapped) {
+            Some(
+                Expression::ArrayExpression(_)
+                | Expression::ObjectExpression(_)
+                | Expression::NewExpression(_),
+            ) => true,
+            Some(Expression::CallExpression(call)) => match &call.callee {
+                Expression::Identifier(name) => name.name == "useRef",
+                Expression::StaticMemberExpression(member) => member.property.name == "useRef",
+                _ => false,
+            },
+            _ => false,
+        };
+        if let BindingPattern::BindingIdentifier(id) = &it.id
+            && made
+        {
+            self.made.push(id.name.to_string());
+        } else if let BindingPattern::BindingIdentifier(id) = &it.id
+            && matches!(
+                it.init.as_ref().map(unwrapped),
+                Some(Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_))
+            )
+        {
+            self.functions.push(id.name.to_string());
+        } else {
+            bound(&it.id, &mut self.others);
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        if let Some(id) = &it.id {
+            self.functions.push(id.name.to_string());
+        }
+        walk::walk_function(self, it, flags);
+    }
+
+    fn visit_formal_parameter(&mut self, it: &FormalParameter<'a>) {
+        bound(&it.pattern, &mut self.others);
+        walk::walk_formal_parameter(self, it);
+    }
+}
+
+pub(super) fn bound(pattern: &BindingPattern<'_>, names: &mut Vec<String>) {
+    match pattern {
+        BindingPattern::BindingIdentifier(id) => names.push(id.name.to_string()),
+        BindingPattern::ObjectPattern(object) => {
+            for property in &object.properties {
+                bound(&property.value, names);
+            }
+            if let Some(rest) = &object.rest {
+                bound(&rest.argument, names);
+            }
+        }
+        BindingPattern::ArrayPattern(array) => {
+            for element in array.elements.iter().flatten() {
+                bound(element, names);
+            }
+            if let Some(rest) = &array.rest {
+                bound(&rest.argument, names);
+            }
+        }
+        BindingPattern::AssignmentPattern(default) => bound(&default.left, names),
+    }
+}
+
+struct Writes<'p, 'a> {
+    program: &'p Program<'a>,
+    names: Names,
+    in_test_file: bool,
+    sharing: Sharing,
+}
+
+impl Writes<'_, '_> {
+    /// A write to a member of `object`.
+    fn write(&mut self, object: &Expression<'_>) {
+        let fresh = match unwrapped(object) {
+            Expression::Identifier(name) => {
+                let name = name.name.as_str();
+                // The page and the window hold no object of these files, and a
+                // component's `displayName` is no such object.
+                matches!(name, "document" | "window" | "location")
+                    || (self.names.functions.iter().any(|one| one == name)
+                        && !self.names.others.iter().any(|other| other == name))
+                    || (!self.in_test_file
+                        && self.names.made.iter().any(|made| made == name)
+                        && !self.names.others.iter().any(|other| other == name)
+                        && !self.names.of_module.iter().any(|other| other == name))
+            }
+            Expression::ArrayExpression(_) | Expression::ObjectExpression(_) => true,
+            Expression::StaticMemberExpression(member) => {
+                matches!(&member.object, Expression::Identifier(name)
+                    if matches!(name.name.as_str(), "document" | "window"))
+            }
+            // `rows.slice().sort()`: the copy is new.
+            Expression::CallExpression(call) => {
+                matches!(&call.callee, Expression::StaticMemberExpression(member)
+                if matches!(
+                    member.property.name.as_str(),
+                    "concat" | "filter" | "flatMap" | "from" | "keys" | "map" | "slice"
+                        | "split" | "toSorted" | "values" | "entries"
+                ))
+            }
+            _ => false,
+        };
+        self.sharing.writes |= !fresh;
+    }
+
+    fn write_to(&mut self, target: &AssignmentTarget<'_>) {
+        match target {
+            AssignmentTarget::AssignmentTargetIdentifier(_) => {}
+            AssignmentTarget::StaticMemberExpression(member) => self.write(&member.object),
+            AssignmentTarget::ComputedMemberExpression(member) => self.write(&member.object),
+            _ => self.sharing.writes = true,
+        }
+    }
+
+    /// Whether the callee is code that is known to change nothing it is given,
+    /// or a function of this file, whose writes are seen here.
+    fn is_known(&self, callee: &Expression<'_>) -> bool {
+        let callee = unwrapped(callee);
+        let mut root = callee;
+        let mut members = Vec::new();
+        let name = loop {
+            root = match unwrapped(root) {
+                Expression::Identifier(name) => break Some(name.name.as_str()),
+                Expression::CallExpression(inner) => &inner.callee,
+                Expression::StaticMemberExpression(member) => {
+                    members.push(member.property.name.as_str());
+                    &member.object
+                }
+                _ => break None,
+            };
+        };
+        // `Object.assign.call(null, rows, ..)` runs what stands before it.
+        if members
+            .iter()
+            .any(|member| matches!(*member, "call" | "apply" | "bind"))
+        {
+            return false;
+        }
+        let from = name.and_then(|name| self.imported_from(name));
+        if let Some(from) = from {
+            return READERS.contains(&from);
+        }
+        if members.first().is_some_and(|last| LOOKUPS.contains(last)) {
+            return true;
+        }
+        let Some(name) = name else {
+            return false;
+        };
+        let bound = [&self.names.others, &self.names.made];
+        if bound
+            .iter()
+            .any(|names| names.iter().any(|one| one == name))
+        {
+            return false;
+        }
+        match members.as_slice() {
+            [] if self.names.functions.iter().any(|one| one == name) => true,
+            _ if matches!(name, "expect" | "it" | "test" | "describe") => true,
+            [] => MAKERS.contains(&name),
+            ["entries" | "freeze" | "fromEntries" | "is" | "keys" | "values"]
+                if name == "Object" =>
+            {
+                true
+            }
+            [_] => name == "console" || MAKERS.contains(&name),
+            _ => false,
+        }
+    }
+
+    fn imported_from(&self, name: &str) -> Option<&str> {
+        self.program.body.iter().find_map(|statement| {
+            let Statement::ImportDeclaration(import) = statement else {
+                return None;
+            };
+            import
+                .specifiers
+                .iter()
+                .flatten()
+                .any(|one| one.local().name == name)
+                .then_some(import.source.value.as_str())
+        })
+    }
+
+    fn give(&mut self, arguments: &[Argument<'_>]) {
+        let mut given = Given::default();
+        for argument in arguments {
+            given.visit_argument(argument);
+        }
+        self.sharing.given_away.extend(given.names);
+    }
+
+    /// `for (rows[0] of others)` writes in its head.
+    fn write_in_head(&mut self, head: &ForStatementLeft<'_>) {
+        if let Some(target) = head.as_assignment_target() {
+            self.write_to(target);
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Writes<'_, '_> {
+    fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
+        self.write_to(&it.left);
+        walk::walk_assignment_expression(self, it);
+    }
+
+    fn visit_update_expression(&mut self, it: &UpdateExpression<'a>) {
+        match &it.argument {
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(_) => {}
+            SimpleAssignmentTarget::StaticMemberExpression(member) => self.write(&member.object),
+            SimpleAssignmentTarget::ComputedMemberExpression(member) => self.write(&member.object),
+            _ => self.sharing.writes = true,
+        }
+        walk::walk_update_expression(self, it);
+    }
+
+    fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
+        if it.operator == UnaryOperator::Delete {
+            match unwrapped(&it.argument) {
+                Expression::StaticMemberExpression(member) => self.write(&member.object),
+                Expression::ComputedMemberExpression(member) => self.write(&member.object),
+                _ => self.sharing.writes = true,
+            }
+        }
+        walk::walk_unary_expression(self, it);
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        match unwrapped(&it.callee) {
+            Expression::StaticMemberExpression(member)
+                if WRITERS.contains(&member.property.name.as_str()) =>
+            {
+                match &member.object {
+                    // `Object.assign(rows, ..)` writes to its first argument.
+                    Expression::Identifier(name)
+                        if matches!(name.name.as_str(), "Object" | "Reflect") =>
+                    {
+                        match it.arguments.first().and_then(|first| first.as_expression()) {
+                            Some(target) => self.write(target),
+                            None => self.sharing.writes = true,
+                        }
+                    }
+                    object => self.write(object),
+                }
+            }
+            // `rows[name](..)` may be any method.
+            Expression::ComputedMemberExpression(_) => self.sharing.writes = true,
+            callee if !self.is_known(callee) => {
+                self.give(&it.arguments);
+            }
+            _ => {}
+        }
+        walk::walk_call_expression(self, it);
+    }
+
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        self.write_in_head(&it.left);
+        walk::walk_for_of_statement(self, it);
+    }
+
+    fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
+        self.write_in_head(&it.left);
+        walk::walk_for_in_statement(self, it);
+    }
+
+    fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
+        if !self.is_known(&it.tag) {
+            let mut given = Given::default();
+            given.visit_template_literal(&it.quasi);
+            self.sharing.given_away.extend(given.names);
+        }
+        walk::walk_tagged_template_expression(self, it);
+    }
+
+    fn visit_new_expression(&mut self, it: &oxc_ast::ast::NewExpression<'a>) {
+        if !self.is_known(&it.callee) {
+            self.give(&it.arguments);
+        }
+        walk::walk_new_expression(self, it);
+    }
+}
+
+/// Every name in the arguments of a call.
+#[derive(Default)]
+struct Given {
+    names: Vec<String>,
+}
+
+impl<'a> Visit<'a> for Given {
+    fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.names.push(it.name.to_string());
+    }
+}

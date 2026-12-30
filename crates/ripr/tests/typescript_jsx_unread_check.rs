@@ -288,8 +288,39 @@ fn an_unread_check_of_something_else_keeps_the_gap() -> Result<(), String> {
             "  let sum;\n  sum = total(2);\n  expect(6).toBeCloseToFee(sum);",
             "static_unknown",
         ),
+        // Both checks look at `6`; only the first one is given `sum`.
+        (
+            "  const sum = total(2);\n  expect(6).toBeCloseToFee(sum);\n  expect(6).toBeGreaterThan(0);",
+            "static_unknown",
+        ),
     ] {
         assert_eq!(total_finding(body)?["classification"], class, "{body}");
+    }
+    Ok(())
+}
+
+/// Another module's function of the same name is not the changed one.
+#[test]
+fn a_check_of_another_modules_function_keeps_the_gap() -> Result<(), String> {
+    let imported = |from: &str| {
+        format!(
+            "import {{ expect, it }} from 'vitest';\nimport {{ total }} from './total';\nimport {{ total as second }} from '{from}';\nit('adds up', () => {{\n  expect(total(2)).toBeGreaterThan(0);\n  expect(second(2)).toBeTypeOf('number');\n}});\n"
+        )
+    };
+    for (from, class) in [("./other", "weakly_exposed"), ("./total", "static_unknown")] {
+        let report = check(
+            &[
+                ("src/total.test.ts", &imported(from)),
+                (
+                    "src/other.ts",
+                    "export function total(n: number): number {\n  return n;\n}\n",
+                ),
+            ],
+            "src/total.ts",
+            "export function total(n: number): number {\n  return n * 3;\n}\n",
+            "@@ -2 +2 @@\n-  return n * 2;\n+  return n * 3;\n",
+        )?;
+        assert_eq!(report["findings"][0]["classification"], class, "{from}");
     }
     Ok(())
 }
