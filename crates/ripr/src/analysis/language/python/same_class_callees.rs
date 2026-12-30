@@ -604,19 +604,19 @@ fn push_alias(
     }
     // `getattr(self, .., None) or self.generic`: Python evaluates the operands
     // in order and stops at the first truthy one. A bound method is truthy and
-    // a lookup with no default, or with a bound-method default, returns a
-    // method or raises, so nothing written after either is ever bound; an operand this cannot read may be truthy
-    // too, so one anywhere leaves the whole value unread.
+    // a lookup returns a method, raises or returns its default, so only a
+    // lookup whose default is the literal `None` lets a later operand bind.
+    // An operand this cannot read may be truthy too, so one anywhere leaves
+    // the whole value unread.
     let mut bound = Vec::new();
     for operand in &boolop.values {
         let Some(callee) = read(operand) else {
             return;
         };
         let is_last = matches!(callee, Callee::Method(_))
-            || matches!(operand, Expr::Call(call) if call
-                .args
-                .get(2)
-                .is_none_or(|default| receiver_attribute_name(default, receiver).is_some()));
+            || matches!(operand, Expr::Call(call) if !call.args.get(2).is_some_and(
+                |default| matches!(default, Expr::Constant(constant) if constant.value.is_none())
+            ));
         bound.push((name.to_string(), callee, bound_at));
         if is_last {
             break;
