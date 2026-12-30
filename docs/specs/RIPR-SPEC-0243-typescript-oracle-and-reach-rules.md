@@ -2194,7 +2194,9 @@ Candidates come from the first non-empty tier:
    `forwardRef` count when imported from React or read off its module object
    (`React.memo(...)`), also as the default export itself. A class component
    renders what its `render` method, or a member `render` uses through `this`,
-   renders (2026-12-30). A test in another
+   renders (2026-12-30). What it renders through another component of its own
+   module is named as code that leads to the change, never as a relation. A
+   test in another
    workspace package can reach the owner through that resolved caller when its
    own import and call identify the caller. Sharing a package, filename or
    function name alone supplies no such edge (#12955). A test that mocks

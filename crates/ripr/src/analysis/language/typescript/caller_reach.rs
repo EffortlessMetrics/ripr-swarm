@@ -11,6 +11,7 @@
 //! notices a change: the confident "no test found" becomes "cannot tell", with
 //! the name of the test. What no used code names keeps `no_static_path`.
 
+use super::component_class_entries::{COMPONENT_BASES, COMPONENT_MODULES, MOUNT_METHODS};
 use super::discovery::is_test_file;
 use super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs, import_specifiers};
 use super::parse::parse_on_worker;
@@ -1113,7 +1114,7 @@ impl ModuleNames {
                     Some(value) => declared_value(name, value),
                     None => match &export.declaration {
                         ExportDefaultDeclarationKind::ClassDeclaration(class) => {
-                            declared_class(name, class)
+                            self.component(declared_class(name, class), class)
                         }
                         _ => Declared {
                             name,
@@ -1194,6 +1195,55 @@ impl ModuleNames {
         }
     }
 
+    /// React runs `render` and the mount methods of a class component, and
+    /// what they use through `this`, for everyone who renders the class: no
+    /// code names them, so what they use is the class's own (#20984).
+    fn component(&self, mut declared: Declared, class: &Class<'_>) -> Declared {
+        let react = |local: &str| {
+            self.imports.iter().find(|import| {
+                import.local == local && COMPONENT_MODULES.contains(&import.source.as_str())
+            })
+        };
+        let extends =
+            class
+                .super_class
+                .as_ref()
+                .is_some_and(|parent| match parent.get_inner_expression() {
+                    Expression::Identifier(parent) => react(parent.name.as_str())
+                        .and_then(|import| import.imported.as_deref())
+                        .is_some_and(|name| COMPONENT_BASES.contains(&name)),
+                    Expression::StaticMemberExpression(member) => {
+                        COMPONENT_BASES.contains(&member.property.name.as_str())
+                            && matches!(&member.object, Expression::Identifier(module)
+                            if react(module.name.as_str()).is_some_and(|import| {
+                                import.imported.as_deref().is_none_or(|name| name == DEFAULT)
+                            }))
+                    }
+                    _ => false,
+                });
+        if !extends {
+            return declared;
+        }
+        let mut run: BTreeSet<String> = MOUNT_METHODS.iter().map(ToString::to_string).collect();
+        let mut open: Vec<String> = run.iter().cloned().collect();
+        while let Some(member) = open.pop() {
+            for (_, uses) in declared.members.iter().filter(|(name, _)| *name == member) {
+                open.extend(
+                    (uses.this.iter())
+                        .filter(|next| run.insert((*next).clone()))
+                        .cloned(),
+                );
+                let mut uses = uses.clone();
+                for name in uses.names.values_mut() {
+                    name.handed = true;
+                    name.now = false;
+                }
+                declared.uses.merge_uses(uses);
+            }
+        }
+        declared
+    }
+
     fn declare(&mut self, declaration: &Declaration<'_>) {
         match declaration {
             Declaration::VariableDeclaration(variables) => {
@@ -1243,8 +1293,9 @@ impl ModuleNames {
             }
             Declaration::ClassDeclaration(class) => {
                 if let Some(id) = &class.id {
-                    self.declarations
-                        .push(declared_class(id.name.to_string(), class));
+                    let declared = declared_class(id.name.to_string(), class);
+                    let declared = self.component(declared, class);
+                    self.declarations.push(declared);
                 }
             }
             _ => {}

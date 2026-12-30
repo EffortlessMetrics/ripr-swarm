@@ -189,6 +189,34 @@ fn a_component_rendered_by_a_class_component_relates() -> Result<(), String> {
     Ok(())
 }
 
+/// The class renders a component of its own module, and that one renders `Svg`.
+/// The rendering test is named, and nothing is claimed about what it notices.
+#[test]
+fn a_class_component_leads_to_what_its_own_children_render() -> Result<(), String> {
+    let nested = CLASS_PARENT
+        .replace(
+            "export default class",
+            "const Inner = () => <Svg />\n\nexport default class",
+        )
+        .replace("<Svg {...this.props} />", "<Inner />");
+    let report = edited(&nested, TEST)?;
+    let finding = &report["findings"][0];
+    assert_eq!(finding["classification"], "static_unknown", "{finding}");
+    let missing = finding["missing"].to_string();
+    assert!(missing.contains("whose code leads to it"), "{missing}");
+    // Not when `render` leaves the child out.
+    let unused = nested.replace(
+        "  render() {",
+        "  render() {\n    return <p />\n  }\n\n  image() {",
+    );
+    let report = edited(&unused, TEST)?;
+    assert_eq!(
+        report["findings"][0]["classification"], "no_static_path",
+        "{report}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_component_that_is_not_rendered_there_keeps_no_static_path() -> Result<(), String> {
     let other = FACEBOOK.replace("'./Svg'", "'./Other'");

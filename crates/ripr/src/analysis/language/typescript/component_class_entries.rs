@@ -39,9 +39,10 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::{BTreeMap, BTreeSet};
 
-const COMPONENT_MODULES: &[&str] = &["react", "preact", "preact/compat"];
-const COMPONENT_BASES: &[&str] = &["Component", "PureComponent"];
-const MOUNT_METHODS: &[&str] = &["componentDidMount", "getDerivedStateFromProps", "render"];
+pub(super) const COMPONENT_MODULES: &[&str] = &["react", "preact", "preact/compat"];
+pub(super) const COMPONENT_BASES: &[&str] = &["Component", "PureComponent"];
+pub(super) const MOUNT_METHODS: &[&str] =
+    &["componentDidMount", "getDerivedStateFromProps", "render"];
 /// Static methods React calls on the class itself.
 const REACT_STATIC_METHODS: &[&str] = &["getDerivedStateFromError", "getDerivedStateFromProps"];
 
