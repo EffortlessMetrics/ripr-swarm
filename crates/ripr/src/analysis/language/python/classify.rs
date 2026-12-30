@@ -71,8 +71,9 @@ use super::static_limits::{
     contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
     heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
     module_helper_dunder_caller_dispatch_limit, module_object_rebind_limit,
-    opaque_decorated_caller_limit, removed_decorator_limit, static_limit_for_focused_change,
-    unpinned_equality_dunder_limit, unresolved_pytest_fixture_names,
+    opaque_decorated_caller_limit, reached_through_caller_limit, removed_decorator_limit,
+    static_limit_for_focused_change, unpinned_equality_dunder_limit,
+    unresolved_pytest_fixture_names,
 };
 use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
@@ -3077,6 +3078,15 @@ fn classify_change_for_owner_inner<'a>(
                     .is_some_and(super::oracles::unittest_list::literal_text)
         })
         && !super::oracles::unittest_list::literal_change_discriminated(old_line_text, line_text);
+    // Asked last, so every more specific limit keeps its name (#21313).
+    let static_limit = static_limit.or_else(|| {
+        (!has_oracle_eligible_relation
+            && module_read.is_none()
+            && !imported_literal_gap
+            && environment.is_none())
+        .then(|| reached_through_caller_limit(owner, &related_candidates, &helper_callers))
+        .flatten()
+    });
 
     // When the guard reader can name no input that reaches the line
     // (#20142), keep that refusal even for an inactive operand (#22311).

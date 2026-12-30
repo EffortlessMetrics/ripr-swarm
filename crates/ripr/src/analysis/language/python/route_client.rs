@@ -1089,7 +1089,7 @@ pub(super) fn module_route_clients(source: &str, statements: &[Stmt]) -> Vec<Mod
     if !source.contains("TestClient") && !source.contains("AsyncClient") {
         return Vec::new();
     }
-    let rebound = super::module_constants::module_rebound_names(source, statements);
+    let (rebound, _) = super::module_constants::module_rebound_names(source, statements);
     if rebound.iter().any(|name| name == "*") {
         return Vec::new();
     }
