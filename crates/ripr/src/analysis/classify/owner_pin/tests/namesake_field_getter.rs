@@ -12,16 +12,6 @@ impl Item { pub fn size(&self) -> u64 { self.size } }
 fn make_v() -> Item { Item { size: 2, cap: 5, name: String::new() } }
 ";
 
-const TEST_SRC: &str = "
-use field_read::*;
-
-#[test]
-fn reads_the_field() {
-    let v = make_v();
-    assert_eq!(v.size(), 2);
-}
-";
-
 fn reads_the_field_test(index: &RustIndex) -> Result<&TestSummary, String> {
     index
         .tests()
