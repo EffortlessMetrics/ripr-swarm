@@ -88,12 +88,13 @@ use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
 
+pub(super) mod silent_argument;
+
 pub(super) mod argument_raise;
 pub(super) mod local_read;
 pub(super) mod membership;
 pub(super) mod other_raise;
 mod owner_run;
-pub(super) mod silent_argument;
 
 /// Why a message-only change to a `raise` is not discriminated.
 pub(super) struct MessagePinGap {
