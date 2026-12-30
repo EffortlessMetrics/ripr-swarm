@@ -1765,7 +1765,7 @@ fn body_calls_patch(body: &str, call: &str, imports: &[PythonImport]) -> bool {
 /// Whether the text before `.patch(` ends in `<http client>.`, with the client
 /// name starting at an identifier boundary (`self.client.` and `client.` both,
 /// `other_client.` not).
-fn http_client_receiver(before: &str) -> bool {
+pub(super) fn http_client_receiver(before: &str) -> bool {
     let receiver = before.trim_end_matches('.');
     HTTP_CLIENT_RECEIVERS.iter().any(|name| {
         receiver.strip_suffix(name).is_some_and(|rest| {

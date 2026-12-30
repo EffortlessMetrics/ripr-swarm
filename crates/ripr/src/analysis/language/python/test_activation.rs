@@ -353,6 +353,17 @@ pub(super) fn body_skips_unconditionally(
     parameters: &[String],
     imports: &[PythonImport],
 ) -> bool {
+    body_skips_through(body, parameters, imports, &|_| false)
+}
+
+/// [`body_skips_unconditionally`], where a call that `helper_skips` answers for
+/// skips as well (#22845).
+pub(super) fn body_skips_through(
+    body: &[Stmt],
+    parameters: &[String],
+    imports: &[PythonImport],
+    helper_skips: &dyn Fn(&Expr) -> bool,
+) -> bool {
     let is_local = |root: &str| {
         parameters.iter().any(|parameter| parameter == root)
             || body.iter().any(|stmt| match stmt {
@@ -383,6 +394,9 @@ pub(super) fn body_skips_unconditionally(
         )
     };
     let skip_call = |value: &Expr| -> bool {
+        if helper_skips(value) {
+            return true;
+        }
         let Expr::Call(call) = value else {
             return false;
         };

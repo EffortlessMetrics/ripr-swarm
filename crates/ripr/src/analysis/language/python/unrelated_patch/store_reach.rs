@@ -116,7 +116,10 @@ impl<'a> StoreReach<'a> {
     }
 
     /// Whether `store` may replace something the owner uses, or the test
-    /// itself.
+    /// itself. A store in a helper counts only where it replaces the owner or
+    /// a name of the test: projects fake what the owner depends on that way
+    /// (`monkeypatch.setattr(sys, "platform", "ios")`), and the changed line
+    /// still runs (#22845).
     pub(in super::super) fn may_meet(&self, store: &AttributeStore, test: &PythonTest) -> bool {
         let parts: Vec<&str> = store.origin.split('.').collect();
         let named = |name: &str| self.names.as_ref().is_none_or(|names| names.contains(name));
@@ -125,7 +128,7 @@ impl<'a> StoreReach<'a> {
             store.origin.as_str(),
             "sys.meta_path" | "sys.path_hooks" | "builtins.__import__"
         ) || parts.last() == Some(&"runtest")
-            || matches!(parts[..], ["builtins", name] if named(name))
+            || matches!(parts[..], ["builtins", name] if !store.in_helper && named(name))
         {
             return true;
         }
@@ -148,6 +151,10 @@ impl<'a> StoreReach<'a> {
             let is = |other: &String| same_module(&module, other);
             // `names` holds the owner's own name and that of its class.
             let used = || {
+                if store.in_helper {
+                    return self.is_owner(path)
+                        || path.len() == 1 && mentions_identifier(&test.body_text, first);
+                }
                 named(first)
                     && path
                         .get(1)
@@ -157,11 +164,21 @@ impl<'a> StoreReach<'a> {
                 || (reexports.clone().any(is)
                     && self.owner.qualified_name.split('.').next() == Some(first))
                 || (test_modules.iter().any(is) && mentions_identifier(&test.body_text, first))
-                || self
-                    .imports
-                    .iter()
-                    .any(|import| import_meets(import, &module, path, &named))
+                || !store.in_helper
+                    && self
+                        .imports
+                        .iter()
+                        .any(|import| import_meets(import, &module, path, &named))
         })
+    }
+
+    /// Whether `path`, from the owner's module on, is the owner, its class,
+    /// part of either, or what makes an object of that class.
+    fn is_owner(&self, path: &[&str]) -> bool {
+        let own: Vec<&str> = self.owner.qualified_name.split('.').collect();
+        path.iter().zip(&own).all(|(left, right)| left == right)
+            || path.first() == own.first()
+                && path.get(1).is_some_and(|member| member.starts_with("__"))
     }
 }
 

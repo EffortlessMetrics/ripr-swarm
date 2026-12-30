@@ -22,18 +22,20 @@
 //! imported module) keeps the limit, because the read cannot prove the target
 //! unrelated to the owner. Fixtures that only create data, change directory,
 //! set environment variables or the like use none of these forms and keep
-//! their credit. A helper a fixture calls that itself substitutes is not
-//! followed (a limit of this read, not a claim of absence).
+//! their credit. A helper of the same file that such code calls is followed
+//! (`helpers`, #22845); one imported from another file is not (a limit of this
+//! read, not a claim of absence).
 //!
 //! The same reach answers a second question (#17964): a fixture, a class or
 //! module setup hook or `pytest_runtest_setup` whose body skips
 //! unconditionally before it yields or returns keeps the test body from
 //! running, so the test carries an activation control like a skip mark. Only
-//! a skip that is a direct statement of the hook's body counts; a skip under
-//! an `if`, in a helper the hook calls, or in a setup hook inherited from a
-//! base class is not read. For this question a fixture name means the
+//! a skip that is a direct statement of the hook's body, or of a helper such a
+//! statement calls, counts; a skip under an `if`, or in a helper or base class
+//! of another file, is not read. For this question a fixture name means the
 //! definition pytest runs, the nearest one (`nearest_fixture`).
 
+mod helpers;
 mod nearest_fixture;
 
 use self::nearest_fixture::{ClassRead, ClassReads};
@@ -402,6 +404,7 @@ pub(super) fn collect_substitution_scope(
     scope.patching_classes.dedup();
     scope.skipping_classes.sort();
     scope.skipping_classes.dedup();
+    helpers::follow_helpers(source, statements, module_imports, is_conftest, &mut scope);
     scope
 }
 
