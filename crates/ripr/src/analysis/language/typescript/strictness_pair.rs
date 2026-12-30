@@ -255,7 +255,8 @@ fn loosely_not_strictly_equal(a: &Value, b: &Value) -> Option<bool> {
                 // `NaN` equals nothing.
                 return Some(false);
             };
-            Some(left == right)
+            // Exact numeric equality, as `==` compares; `0` and `-0` are equal.
+            Some(left.partial_cmp(&right) == Some(std::cmp::Ordering::Equal))
         }
     }
 }
