@@ -356,6 +356,7 @@ mod call_chain;
 mod call_failure;
 mod caller_rows;
 mod caplog_text;
+mod cast_only;
 mod chosen_return_lists;
 mod class_attr_pin;
 mod class_attr_reader;
@@ -3163,6 +3164,21 @@ impl PythonAdapter {
                     ranges
                 })
                 .unwrap_or_default();
+            // A statement that only gains, drops or retypes a `typing.cast`
+            // runs as it did, so no test can notice the edit (#21934).
+            let cast_only = workspace_read
+                .sources
+                .get(&changed.path)
+                .filter(|_| !typing_shadowed)
+                .map(|source| {
+                    cast_only::cast_only_lines(
+                        &changed.path,
+                        (source, old_source.as_deref()),
+                        (&changed.added_lines, &changed.removed_lines),
+                        &counterparts,
+                    )
+                })
+                .unwrap_or_default();
             // Type-only literals never override the run's normal coverage.
             literal_edits
                 .added
@@ -3255,6 +3271,7 @@ impl PythonAdapter {
                     && annotation_readers.is_none())
                     || is_added_import(added)
                     || renamed_lines.contains(&added.line)
+                    || cast_only.added.contains(&added.line)
                 {
                     continue;
                 }
@@ -3609,6 +3626,7 @@ impl PythonAdapter {
                     docstrings: &old_docstring_ranges,
                     imports: &old_import_ranges,
                     type_checking_only: &old_type_checking_ranges,
+                    cast_only: &cast_only.removed,
                     literal_edits: &literal_edits.removed,
                     brackets: brackets.old_ranges_for_deleted(),
                     source: old_source.as_deref(),
