@@ -3,7 +3,7 @@
 
 use super::classify::{PythonNoBehaviorContext, classify_change_with_context};
 use super::no_behavior::{
-    boundary_readers_abstain_multiline_string, strict_multiline_string_interior_is_returned_literal,
+    boundary_readers_abstain_multiline_string, multiline_string_return_literal_interior,
 };
 use super::owners_tests::{extract_owners, extract_tests};
 use super::*;
@@ -17,8 +17,13 @@ fn no_behavior_in_string(source: &str, line: usize) -> PythonNoBehaviorContext<'
             Some(source),
             Some(line),
         ),
-        multiline_string_return_literal_interior:
-            strict_multiline_string_interior_is_returned_literal(source, line).unwrap_or(false),
+        multiline_string_return_literal_interior: multiline_string_return_literal_interior(
+            source,
+            line,
+            Some(source),
+            Some(line),
+        )
+        .unwrap_or(false),
         sole_line_replacement: true,
         ..PythonNoBehaviorContext::default()
     }
@@ -151,8 +156,13 @@ fn old_line_inside_a_closing_string_span_abstains_on_both_sides() -> Result<(), 
             Some(old_owner),
             Some(3),
         ),
-        multiline_string_return_literal_interior:
-            strict_multiline_string_interior_is_returned_literal(new_owner, 3).unwrap_or(false),
+        multiline_string_return_literal_interior: multiline_string_return_literal_interior(
+            new_owner,
+            3,
+            Some(old_owner),
+            Some(3),
+        )
+        .unwrap_or(false),
         sole_line_replacement: true,
         ..PythonNoBehaviorContext::default()
     };
@@ -173,5 +183,91 @@ fn old_line_inside_a_closing_string_span_abstains_on_both_sides() -> Result<(), 
     )
     .ok_or_else(|| "expected a finding".to_string())?;
     assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn assigned_multiline_string_content_stays_weakly_exposed() -> Result<(), String> {
+    let owner = "def words(value):\n    text = '''\nif b == 1:\n'''\n    return str(len(text))\n";
+    let finding = classify_string_edit(
+        owner,
+        3,
+        "if b == 1:",
+        "if b == 2:",
+        "from src.check import words\n\n\ndef test_words():\n    assert words(0) == \"16\"\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn return_like_assignment_name_is_not_a_returned_literal() -> Result<(), String> {
+    let owner =
+        "def check():\n    return_value = '''\nif b == 1:\n'''\n    return len(return_value)\n";
+    let finding = classify_string_edit(
+        owner,
+        3,
+        "if b == 1:",
+        "if b == 2:",
+        "from src.check import check\n\n\ndef test_check():\n    assert check() == 12\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn multiline_literal_passed_to_a_call_is_not_returned() -> Result<(), String> {
+    let owner = "def check():\n    return len(log('''\nif b == 1:\n'''))\n\ndef log(value):\n    return value\n";
+    let finding = classify_string_edit(
+        owner,
+        3,
+        "if b == 1:",
+        "if b == 2:",
+        "from src.check import check\n\n\ndef test_check():\n    assert check() == 12\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn parenthesized_return_on_the_next_line_is_exposed() -> Result<(), String> {
+    let owner = "def check():\n    return (\n        \"\"\"\nif b == 1:\n\"\"\"\n    )\n";
+    let finding = classify_string_edit(
+        owner,
+        4,
+        "if b == 1:",
+        "if b == 2:",
+        "from src.check import check\n\n\ndef test_check():\n    assert check() == \"\\nif b == 1:\\n\"\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn conditional_return_block_is_exposed() -> Result<(), String> {
+    let owner =
+        "def check(flag):\n    if flag:\n        return '''\nif b == 1:\n'''\n    return ''\n";
+    let finding = classify_string_edit(
+        owner,
+        4,
+        "if b == 1:",
+        "if b == 2:",
+        "from src.check import check\n\n\ndef test_check():\n    assert check(True) == \"\\nif b == 1:\\n\"\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn assigned_literal_returned_later_stays_conservative() -> Result<(), String> {
+    let owner = "def check():\n    text = '''\nif b == 1:\n'''\n    return text\n";
+    let finding = classify_string_edit(
+        owner,
+        3,
+        "if b == 1:",
+        "if b == 2:",
+        "from src.check import check\n\n\ndef test_check():\n    assert check() == \"\\nif b == 1:\\n\"\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     Ok(())
 }

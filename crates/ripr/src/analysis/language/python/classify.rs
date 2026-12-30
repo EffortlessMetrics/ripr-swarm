@@ -2341,7 +2341,7 @@ fn classify_change_for_owner_inner<'a>(
                 activation: BoundaryActivation::Missing,
                 discriminator: None,
                 reason:
-                    "The changed line is multiline string literal content, not a predicate boundary (#22316)."
+                    "The changed line is multiline string literal data, not executable predicate code (#22316)."
                         .to_string(),
             })
         });

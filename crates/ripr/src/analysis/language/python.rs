@@ -3144,8 +3144,11 @@ impl PythonAdapter {
                         .sources
                         .get(&changed.path)
                         .is_some_and(|source| {
-                            no_behavior::strict_multiline_string_interior_is_returned_literal(
-                                source, added.line,
+                            no_behavior::multiline_string_return_literal_interior(
+                                source,
+                                added.line,
+                                old_source.as_deref(),
+                                old_line.map(|removed| removed.line),
                             )
                             .unwrap_or(false)
                         }),
