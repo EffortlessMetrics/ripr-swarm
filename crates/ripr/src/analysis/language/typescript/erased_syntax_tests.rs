@@ -129,6 +129,21 @@ fn an_import_equals_edit_keeps_its_line() {
     assert_eq!(result.added_lines.into_iter().collect::<Vec<_>>(), [2]);
 }
 
+/// Re-indented lines that hold `!==` or `<` are not an edit of erased syntax:
+/// the rules for moved lines decide them.
+#[test]
+fn a_line_that_only_moved_is_not_read_as_erased_syntax() {
+    let old =
+        "export function f(a: any, b: any) {\n  if (a !== b) {\n    return 1\n  }\n  return 2\n}\n";
+    let new = "export function f(a: any, b: any) {\n    if (a !== b) {\n    return 3\n  }\n  return 2\n}\n";
+    let result = edit("src/t.ts", old, new);
+    assert!(!result.whole_file);
+    assert!(result.added_lines.is_empty());
+    let layout = edit("src/t.ts", &body("return n! + 1"), &body("return  n! + 1"));
+    assert!(!layout.whole_file);
+    assert!(layout.added_lines.is_empty());
+}
+
 #[test]
 fn plain_javascript_is_never_read_this_way() {
     for (old, new) in [

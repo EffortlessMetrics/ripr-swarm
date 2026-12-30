@@ -62,7 +62,7 @@ pub(super) fn erased_syntax_edit(
     let new_lines: Vec<&str> = new_source.lines().collect();
     let new = joined(&new_lines);
     let old = joined(&old_source.lines().collect::<Vec<_>>());
-    if same_javascript(&changed.path, &old, &new) {
+    if only_erased_syntax_differs(&changed.path, &old, &new) {
         return ErasedEdit {
             whole_file: true,
             added_lines: changed.added_lines.iter().map(|line| line.line).collect(),
@@ -91,10 +91,10 @@ pub(super) fn erased_syntax_edit(
         })
         .take(MAX_LINES_TRIED)
         .map(|(&line, removed)| (line, removed.text.as_str()))
-        .filter(|one| same_javascript(&changed.path, &reverted(&[*one]), &new))
+        .filter(|one| only_erased_syntax_differs(&changed.path, &reverted(&[*one]), &new))
         .collect();
     // Each line alone is not enough: put them all back at once.
-    if erased.is_empty() || !same_javascript(&changed.path, &reverted(&erased), &new) {
+    if erased.is_empty() || !only_erased_syntax_differs(&changed.path, &reverted(&erased), &new) {
         return ErasedEdit::default();
     }
     ErasedEdit {
@@ -115,26 +115,31 @@ fn may_hold_erased_syntax(text: &str) -> bool {
             .any(|word| matches!(word, "as" | "satisfies"))
 }
 
-/// Whether two TypeScript sources emit the same JavaScript once the erased
-/// expression syntax is gone. `false` when either cannot be read.
-fn same_javascript(file: &Path, old: &str, new: &str) -> bool {
+/// Whether two TypeScript sources differ as written and emit the same
+/// JavaScript once the erased expression syntax is gone. A change of layout
+/// alone does not differ as written, so other rules keep that line. `false`
+/// when either cannot be read.
+fn only_erased_syntax_differs(file: &Path, old: &str, new: &str) -> bool {
     if nesting_over_budget(old, source_may_contain_jsx(file)).is_some() {
         return false;
     }
     let old = old.to_string();
     parse_on_worker(file, new, move |file, new, allocator| {
-        match (
-            erased_program(file, &old, allocator),
-            erased_program(file, new, allocator),
-        ) {
-            (Some(old), Some(new)) => old.content_eq(&new),
-            _ => false,
-        }
+        let (Some(mut old), Some(mut new)) = (
+            program(file, &old, allocator),
+            program(file, new, allocator),
+        ) else {
+            return false;
+        };
+        !old.content_eq(&new)
+            && erase(&mut old, allocator)
+            && erase(&mut new, allocator)
+            && old.content_eq(&new)
     })
     .unwrap_or(false)
 }
 
-fn erased_program<'a>(file: &Path, source: &str, allocator: &'a Allocator) -> Option<Program<'a>> {
+fn program<'a>(file: &Path, source: &str, allocator: &'a Allocator) -> Option<Program<'a>> {
     let source = allocator.alloc_str(source);
     let parsed = Parser::new(allocator, source, source_type_for(file))
         .with_options(ParseOptions {
@@ -143,16 +148,18 @@ fn erased_program<'a>(file: &Path, source: &str, allocator: &'a Allocator) -> Op
             ..ParseOptions::default()
         })
         .parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
-        return None;
-    }
-    let mut program = parsed.program;
+    (!parsed.panicked && parsed.errors.is_empty()).then_some(parsed.program)
+}
+
+/// Takes the erased syntax out of `program`. `false` when it holds a
+/// decorator, whose metadata reads types.
+fn erase<'a>(program: &mut Program<'a>, allocator: &'a Allocator) -> bool {
     let mut eraser = Eraser {
         allocator,
         decorated: false,
     };
-    eraser.visit_program(&mut program);
-    (!eraser.decorated).then_some(program)
+    eraser.visit_program(program);
+    !eraser.decorated
 }
 
 struct Eraser<'a> {
