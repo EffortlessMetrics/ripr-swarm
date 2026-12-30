@@ -37,8 +37,8 @@ use super::boundary::{
 use super::connective_swap::{Token, operand_truth, plain_string, spellings};
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use crate::domain::OwnerKind;
-use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// Why the edited operand cannot change the chain's value on the read rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

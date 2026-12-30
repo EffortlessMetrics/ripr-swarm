@@ -86,9 +86,9 @@ use super::related_tests::{
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
 use super::{PythonAssertion, PythonOwner};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Parse, Tok, lexer::lex};
 use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
-use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
 
 pub(super) mod silent_argument;

@@ -14,8 +14,8 @@
 //! max_items=1)`), so the call is read once per case with the keywords
 //! written out. Any other unpack stays undecidable.
 
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged};
-use rustpython_parser::{Mode, parse};
 
 use super::super::PythonTest;
 use super::{

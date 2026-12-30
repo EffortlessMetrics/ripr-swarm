@@ -105,7 +105,7 @@ struct PythonIdentityContext<'a> {
 
 impl<'a> PythonIdentityContext<'a> {
     fn new(source: &'a str) -> Option<Self> {
-        use rustpython_parser::{Mode, Tok, lexer::lex};
+        use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
         let mut literals = Vec::new();
         for token in lex(source, Mode::Module) {
             if let (
@@ -442,6 +442,7 @@ mod compound_atom_boundary;
 mod connective_swap;
 mod constant_arithmetic;
 mod constructor_raise;
+mod decimal_integer_budget;
 mod default_equal_keyword;
 mod discriminators;
 mod effect_alignment;
@@ -507,6 +508,7 @@ mod row_discriminator_coverage;
 mod row_discriminator_coverage_tests;
 mod row_miss;
 mod row_reach;
+mod rustpython_substrate;
 mod self_container_reader;
 #[cfg(test)]
 mod self_container_reader_tests;
@@ -1755,9 +1757,14 @@ fn parse_budget_limitation(
             "The Python preview adapter hit a parse budget on a file that looks like fixture or data content you typically should not rewrite. Add a repository-relative glob under `[languages.python] excluded_file_patterns` (for example `tests/syntax-tests/**`) to omit it from preview-language indexing, then re-run the analysis.",
         )?
     } else {
+        let long_number = bounded_detail.contains("decimal integer literal");
         AnalysisRecovery::new(
             AnalysisRecoveryKind::Retry,
-            "Split or simplify the deeply nested Python expression, operator chain, or elif chain, then re-run the analysis.",
+            if long_number {
+                "Shorten the decimal number, for example by computing it or by reading it from a file, then re-run the analysis."
+            } else {
+                "Split or simplify the deeply nested Python expression, operator chain, or elif chain, then re-run the analysis."
+            },
         )?
     };
     Ok(Some(
@@ -1915,7 +1922,7 @@ fn pep758_except_clause(line: &str) -> bool {
     // rewrite the recovery suggests parses; otherwise keep the ordinary
     // parse-failure recovery.
     let rewrite = format!("try:\n    pass\nexcept ({types}):\n    pass\n");
-    rustpython_parser::parse(
+    crate::analysis::language::python::rustpython_substrate::parse(
         &rewrite,
         rustpython_parser::Mode::Module,
         "<pep758-rewrite>",

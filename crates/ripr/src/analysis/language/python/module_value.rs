@@ -633,6 +633,15 @@ pub(super) struct ForeignLexes {
 }
 
 impl ForeignLexes {
+    /// Lex the source for the foreign index, or withhold lexes when the
+    /// substrate budget refuses the file (#20754).
+    pub(super) fn for_workspace(source: &str) -> Option<Self> {
+        if super::rustpython_substrate::rustpython_substrate_refusal(source).is_some() {
+            return None;
+        }
+        Some(Self::of(source))
+    }
+
     pub(super) fn of(source: &str) -> Self {
         let lexed = LexedSource::new(source);
         Self {
@@ -994,7 +1003,10 @@ pub(super) fn names_may_differ(source: &str) -> bool {
 }
 
 fn spells_non_ascii_name(source: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
+    if super::rustpython_substrate::rustpython_substrate_refusal(source).is_some() {
+        return true;
+    }
     !source.is_ascii()
         && lex(source, Mode::Module).any(|token| match token {
             Err(_) => true,
@@ -3834,15 +3846,17 @@ const LEAVING_CALLS: [&str; 12] = [
 /// context or calls a skipping function.
 pub(super) fn straight_line_assertion(test: &PythonTest, assertion: &PythonAssertion) -> bool {
     // A call of a generator test does not execute its body.
-    if rustpython_parser::lexer::lex(&test.body_text, rustpython_parser::Mode::Module).any(
-        |token| match token {
-            Ok((rustpython_parser::Tok::Yield, _)) | Err(_) => true,
-            // The lexer keeps formatted expressions inside a string token;
-            // they may contain `yield` before or after this assertion.
-            Ok((rustpython_parser::Tok::String { kind, .. }, _)) => kind.is_any_fstring(),
-            _ => false,
-        },
-    ) {
+    if crate::analysis::language::python::rustpython_substrate::lexer::lex(
+        &test.body_text,
+        rustpython_parser::Mode::Module,
+    )
+    .any(|token| match token {
+        Ok((rustpython_parser::Tok::Yield, _)) | Err(_) => true,
+        // The lexer keeps formatted expressions inside a string token;
+        // they may contain `yield` before or after this assertion.
+        Ok((rustpython_parser::Tok::String { kind, .. }, _)) => kind.is_any_fstring(),
+        _ => false,
+    }) {
         return false;
     }
     let lines: Vec<&str> = test.body_text.lines().collect();
