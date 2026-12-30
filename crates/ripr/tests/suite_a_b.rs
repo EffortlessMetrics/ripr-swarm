@@ -46,6 +46,8 @@ mod agentic_bench_provider;
 mod aggregate_binding_return;
 #[path = "agreeing_pushed_payload.rs"]
 mod agreeing_pushed_payload;
+#[path = "arm_of_returned_variant_21796.rs"]
+mod arm_of_returned_variant_21796;
 #[path = "array_row_argument_step.rs"]
 mod array_row_argument_step;
 #[path = "artifact_reuse_properties.rs"]

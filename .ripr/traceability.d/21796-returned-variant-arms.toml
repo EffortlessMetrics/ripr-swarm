@@ -2,12 +2,12 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
-  "crates/ripr/tests/returned_variant_arm_21796.rs::a_changed_condition_over_variants_on_their_own_lines_is_judged",
-  "crates/ripr/tests/returned_variant_arm_21796.rs::a_changed_variant_arm_is_credited_only_when_the_call_takes_it",
-  "crates/ripr/tests/returned_variant_arm_21796.rs::a_hand_written_equality_keeps_the_variant_unknown",
-  "crates/ripr/tests/returned_variant_arm_21796.rs::std_ordering_and_self_variants_are_judged",
-  "crates/ripr/tests/returned_variant_arm_21796.rs::a_guard_and_a_tail_variant_follow_the_same_rule",
-  "crates/ripr/tests/returned_variant_arm_21796.rs::other_closed_values_are_credited_on_the_changed_line",
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::a_changed_condition_over_variants_on_their_own_lines_is_judged",
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::a_changed_variant_arm_is_credited_only_when_the_call_takes_it",
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::a_hand_written_equality_keeps_the_variant_unknown",
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::std_ordering_and_self_variants_are_judged",
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::a_guard_and_a_tail_variant_follow_the_same_rule",
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::other_closed_values_are_credited_on_the_changed_line",
   "crates/ripr/src/analysis/classify/flow/returned_path/tests.rs::a_condition_over_variants_on_their_own_lines_names_the_variant_it_returns",
   "crates/ripr/src/analysis/classify/flow/returned_path/tests.rs::a_condition_whose_arms_may_agree_or_do_more_is_not_read",
   "crates/ripr/src/analysis/classify/flow/returned_path/tests.rs::a_changed_variant_is_returned_only_from_a_returned_position",
