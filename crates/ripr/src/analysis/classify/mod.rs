@@ -17,6 +17,9 @@ pub(in crate::analysis) use constant_tail_change::{
     is_equal_constant_respelling, whole_body_unit_variant_tail,
 };
 #[cfg(feature = "lang-rust")]
+mod removed_call;
+#[cfg(feature = "lang-rust")]
+pub(in crate::analysis) use removed_call::name_test_calling_removed_function;
 mod tier_flow;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use tier_flow::{TierFlow, evaluate_tier_flow};
@@ -138,7 +141,7 @@ pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
 #[cfg(feature = "lang-python")]
 pub(in crate::analysis) use activation::sort_value_facts;
 pub(in crate::analysis) use activation::{
-    LocalBoundary, TestValueFacts, UnselectedArm, activation_and_boundary_input,
+    LocalBoundary, MovedThreshold, TestValueFacts, UnselectedArm, activation_and_boundary_input,
     assigned_field_gap_is_placed, assigned_field_is_unread, assigned_field_of,
     assigned_field_read_confirms, assigned_field_seed_is_visible, assigned_field_weak_read_start,
     call_parameter_names, case_table_budget_exhausted, case_table_budget_reason,
