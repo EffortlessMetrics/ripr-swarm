@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: an added `pub use` of the receiver struct in the same diff as a field-boundary fix no longer withholds `exposed` when the re-export names the file's only struct of that name without a rename or a competing glob in the same module. Renamed, removed, changed, or ambiguous re-exports still fail closed (#20909).
