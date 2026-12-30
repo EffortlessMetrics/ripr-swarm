@@ -6,6 +6,7 @@
 //! ambiguity record, so a name identifies the owner only for a test under the
 //! owner's project root.
 
+use super::super::module_value;
 use super::super::source_utils::normalized_path;
 use super::{
     AmbiguousSrcModule, PythonOwner, module_name_identifies_owner_for, owner_module_paths,
@@ -323,7 +324,9 @@ impl ProjectNameIndex {
     /// of an installable project, or the name of a package directory at its
     /// root (`liba`, [`Self::is_only_package_named`]), that no other workspace
     /// file produces under any root. A test in another project that imports it loads this file
-    /// once the owner's project is installed; nothing else answers to it.
+    /// once the owner's project is installed; nothing else answers to it. A
+    /// name of the standard library (`time`, `email.utils`) is Python's own
+    /// module there, so it never counts.
     ///
     /// "Any root" includes a directory only a test run puts on `sys.path`
     /// (#17879): a pytest `pythonpath` entry, a `conftest.py` that inserts a
@@ -339,6 +342,7 @@ impl ProjectNameIndex {
         rival_roots: &[PathBuf],
     ) -> bool {
         if !rival_roots.is_empty()
+            || module_value::names_stdlib_module(module)
             || !(module.contains('.') || self.is_only_package_named(file, module))
         {
             return false;

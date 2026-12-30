@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0028"
 tests = [
   "crates/ripr/tests/python_installed_package_cross_project.rs::a_sibling_project_test_through_the_packages_reexport_is_credited",
   "crates/ripr/tests/python_installed_package_cross_project.rs::a_package_name_something_else_answers_to_gives_no_credit",
+  "crates/ripr/tests/python_installed_package_cross_project.rs::a_package_named_like_the_standard_library_gives_no_credit",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/related_tests/project_names.rs",

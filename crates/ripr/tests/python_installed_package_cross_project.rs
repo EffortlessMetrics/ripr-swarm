@@ -268,6 +268,55 @@ fn a_package_name_something_else_answers_to_gives_no_credit() -> Result<(), Stri
     Ok(())
 }
 
+/// `libs/a/<package>/__init__.py` re-exports the changed function, and the test
+/// in `libs/b` imports it with `<import>`.
+fn named(label: &str, package: &str, import: &str) -> Result<Vec<String>, String> {
+    let init = format!("libs/a/{package}/__init__.py");
+    let module = format!("libs/a/{package}/clock.py");
+    let test = format!("{import}\n\n\ndef test_floor():\n    assert floor(1) == 1\n");
+    let root = workspace(
+        label,
+        &[
+            ("libs/a/pyproject.toml", PROJECT),
+            (&init, "from .clock import floor\n"),
+            (&module, "def floor(n):\n    return n * 1\n"),
+            ("libs/b/pyproject.toml", PROJECT),
+            ("libs/b/tests/test_b.py", &test),
+        ],
+    )?;
+    classes(
+        &root,
+        &format!(
+            "diff --git a/{module} b/{module}\n--- a/{module}\n+++ b/{module}\n@@ -2 +2 @@\n-    return n * 2\n+    return n * 1\n"
+        ),
+    )
+}
+
+/// `from math import floor` loads Python's own `math`, whatever a sibling
+/// project calls its package.
+#[test]
+fn a_package_named_like_the_standard_library_gives_no_credit() -> Result<(), String> {
+    for (label, package, import, credited) in [
+        ("control", "maths", "from maths import floor", true),
+        (
+            "control-module",
+            "maths",
+            "from maths.clock import floor",
+            true,
+        ),
+        ("package", "math", "from math import floor", false),
+        ("module", "math", "from math.clock import floor", false),
+    ] {
+        let found = named(label, package, import)?;
+        if found.iter().any(|class| class == "exposed") != credited {
+            return Err(format!(
+                "{label}: expected credit {credited}, got {found:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// #22752: `libs/b/libb/__init__.py` hands on what `liba` defines.
 fn handed_on(label: &str, line: usize, init: &str, test: &str) -> Result<Vec<String>, String> {
     reexported(
