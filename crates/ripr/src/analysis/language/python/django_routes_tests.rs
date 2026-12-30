@@ -360,6 +360,10 @@ fn a_request_that_may_run_the_method_keeps_the_name_match() -> Result<(), String
         CLASSES.replace("Price(View)", "Price(Unknown)"),
         CLASSES.replace("return n + 1", "return Order.as_view()(request, n=n)"),
         CLASSES.replace("return n + 1", "return Order().get(request, n)"),
+        // Code that is no routed view, by name or by text, and a subclass.
+        format!("{CLASSES}\ndef show(request):\n    return Order().get(request, 3)\n"),
+        format!("{CLASSES}\nVIEWS = [import_string(\"shop.views.Order\")]\n"),
+        format!("{CLASSES}\n\nclass Late(Order):\n    pass\n\n\nVIEWS = [Late]\n"),
     ] {
         assert_eq!(
             relation(&views, ROUTED, "Order.get", price)?,
@@ -373,11 +377,18 @@ fn a_request_that_may_run_the_method_keeps_the_name_match() -> Result<(), String
         "urlpatterns = [\n    re_path(\"^p\", other),",
     );
     assert_eq!(relation(CLASSES, &unread, "Order.get", price)?, kept);
+    let handler = format!("{ROUTED}handler404 = views.Order.as_view()\n");
+    assert_eq!(relation(CLASSES, &handler, "Order.get", price)?, kept);
     // Reading the request and calling the base are no other view.
     let plain = CLASSES.replace(
         "return n + 1",
         "return super().get(request, n) + request.GET.get(\"tax\")",
     );
     assert_eq!(relation(&plain, ROUTED, "Order.get", price)?, None);
+    // Nor is a subclass that nothing uses, or `super(...)`.
+    let subclass = format!(
+        "{CLASSES}\n\nclass Late(Order):\n    def get(self, request, n):\n        return super(Late, self).get(request, n)\n"
+    );
+    assert_eq!(relation(&subclass, ROUTED, "Order.get", price)?, None);
     Ok(())
 }

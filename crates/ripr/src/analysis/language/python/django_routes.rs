@@ -20,7 +20,8 @@
 //! A request also spells the method of a class view: `self.client.get(...)` is
 //! no call of every `get` (#22567). `spell_only_requests` says when each such
 //! call of a test is a request whose outcome is known and runs no other code of
-//! the class.
+//! the class. A view class that production code uses outside a route, as in
+//! `Order.as_view()(request)` in a middleware, keeps the name match.
 //!
 //! The record is reach evidence only. The relation it gives never uses an
 //! oracle, so it can list a test but never make a finding `exposed`.
@@ -29,7 +30,7 @@ use super::owners_tests::collect_imports_from_statements;
 use super::source_facts::parse_module_result;
 use super::test_activation::binding_count;
 use super::{PythonImport, PythonOwner, PythonTest, expr_full_name};
-use rustpython_parser::ast::{self, Constant, Expr, Mod, Operator, Stmt};
+use rustpython_parser::ast::{self, Constant, Expr, Mod, Operator, Ranged, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -104,7 +105,8 @@ pub(super) struct DjangoRequests {
     pub(super) views: Vec<(PathBuf, String)>,
     /// The verbs every call of which in the test is a request with a known
     /// outcome, each with the workspace classes whose code those requests may
-    /// run: the views' classes and their bases.
+    /// run: the views' classes and their bases, and the changed classes that
+    /// other code uses.
     verbs: BTreeMap<String, BTreeSet<(PathBuf, String)>>,
 }
 
@@ -171,6 +173,7 @@ pub(super) fn attach_django_requests(
     if reader.cut || !leads_to_a_change {
         return;
     }
+    let used = reader.classes_used_outside_routes(changed);
     let mut by_file: BTreeMap<PathBuf, Vec<&mut PythonTest>> = BTreeMap::new();
     for test in tests {
         if !test.doctest_example {
@@ -191,6 +194,9 @@ pub(super) fn attach_django_requests(
         };
         for test in tests {
             test.django_requests = requests_of_test(&module, test, &mut reader);
+            for classes in test.django_requests.verbs.values_mut() {
+                classes.extend(used.iter().cloned());
+            }
         }
     }
 }
@@ -608,6 +614,109 @@ impl Reader<'_> {
         }
         Some(classes)
     }
+
+    /// The classes of the `changed` files with a method named like a verb that
+    /// production code may run other than by a route.
+    fn classes_used_outside_routes(
+        &mut self,
+        changed: &BTreeSet<&Path>,
+    ) -> BTreeSet<(PathBuf, String)> {
+        let mut used = BTreeSet::new();
+        for file in changed {
+            let Some(module) = self.module(file) else {
+                continue;
+            };
+            for statement in &module.statements {
+                let Stmt::ClassDef(class) = statement else {
+                    continue;
+                };
+                let answers = class.body.iter().any(|member| {
+                    function_of(member).is_some_and(|(name, ..)| VERBS.contains(&name))
+                });
+                if answers && self.used_outside_routes(class.name.as_str(), &mut BTreeSet::new()) {
+                    used.insert((file.to_path_buf(), class.name.to_string()));
+                }
+            }
+        }
+        used
+    }
+
+    /// Whether production code names the class `name`, or a subclass, outside
+    /// `path(...)`, `super(...)` and its imports. The name decides: another
+    /// class of the same name counts too.
+    fn used_outside_routes(&mut self, name: &str, seen: &mut BTreeSet<String>) -> bool {
+        if !seen.insert(name.to_string()) {
+            return false;
+        }
+        let mut files: Vec<PathBuf> = self
+            .sources
+            .iter()
+            .filter(|(file, source)| {
+                !super::is_test_file(file) && super::admission::mentions_word(source, name)
+            })
+            .map(|(file, _)| file.clone())
+            .collect();
+        files.sort();
+        let mut subclasses = BTreeSet::new();
+        for file in files {
+            let Some(module) = self.module(&file) else {
+                return true;
+            };
+            if module
+                .imports
+                .iter()
+                .any(|import| import.imported == name && import.alias != name)
+                || names_class_outside_routes(&module.statements, name, &mut subclasses)
+            {
+                return true;
+            }
+        }
+        subclasses
+            .iter()
+            .any(|subclass| self.used_outside_routes(subclass, seen))
+    }
+}
+
+/// Whether `statements` name the class `name` outside `path(...)` and
+/// `super(...)`. A class that has it as a base is added to `subclasses`.
+fn names_class_outside_routes(
+    statements: &[Stmt],
+    name: &str,
+    subclasses: &mut BTreeSet<String>,
+) -> bool {
+    let mut allowed = Vec::new();
+    let mut named = Vec::new();
+    super::module_constants::visit_statements(statements, &mut |statement| {
+        if let Stmt::ClassDef(class) = statement {
+            for base in &class.bases {
+                if expr_full_name(base).is_some_and(|base| base.rsplit('.').next() == Some(name)) {
+                    subclasses.insert(class.name.to_string());
+                    allowed.push(base.range());
+                }
+            }
+        }
+        super::module_constants::visit_statement_exprs(statement, &mut |expr| match expr {
+            Expr::Name(found) if found.id.as_str() == name => named.push(expr.range()),
+            Expr::Attribute(found) if found.attr.as_str() == name => named.push(expr.range()),
+            Expr::Constant(text)
+                if matches!(&text.value, Constant::Str(text)
+                    if text.rsplit('.').next() == Some(name)) =>
+            {
+                named.push(expr.range());
+            }
+            Expr::Call(call)
+                if callee(call).is_some_and(|callee| {
+                    matches!(callee.as_str(), "path" | "re_path" | "url" | "super")
+                }) =>
+            {
+                allowed.push(expr.range());
+            }
+            _ => {}
+        });
+    });
+    named
+        .iter()
+        .any(|range| !allowed.iter().any(|call| call.contains_range(*range)))
 }
 
 /// Whether the code of a view may call another view.

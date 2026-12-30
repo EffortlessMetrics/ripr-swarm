@@ -1198,7 +1198,10 @@ relation above, or to another view or no route. The other view must not be able
 to run the method: its class and bases are read, down to classes of `django` or
 `rest_framework`, and do not include the method's class, and its code neither
 mentions `as_view` nor calls a method named like a request verb, apart from
-`super()` and the data of `request`. A request with `follow=` or `**options`, an
+`super()` and the data of `request`. Nor may other production code name the
+method's class, or a subclass of it, outside `path(...)`, `re_path(...)`,
+`super(...)` and imports: a middleware or a `handler404` that builds the view
+keeps the older relation. A request with `follow=` or `**options`, an
 unread URL, or a call of the name on any other object keeps the older relation
 by name.
 
