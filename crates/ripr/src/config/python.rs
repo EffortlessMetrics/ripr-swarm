@@ -375,10 +375,7 @@ fn collect_nested_python_roots(
         let Some(name) = name.to_str() else {
             continue;
         };
-        if !file_type.is_dir()
-            || is_nested_python_walk_skipped(name)
-            || skip(name)
-        {
+        if !file_type.is_dir() || is_nested_python_walk_skipped(name) || skip(name) {
             continue;
         }
         let child = relative.join(name);
