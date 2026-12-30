@@ -628,6 +628,15 @@ fn changed_return_reads_structure_for_unambiguous_structure_lines() {
             "{expression}"
         );
     }
+    for expression in [
+        "cart.dirty = false;",
+        "text = value === null ? \"none\" : \"some\";",
+    ] {
+        assert!(
+            !changed_return_reads_structure(expression, &ProbeFamily::FieldConstruction),
+            "{expression}"
+        );
+    }
 }
 
 #[test]

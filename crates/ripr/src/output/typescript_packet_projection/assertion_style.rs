@@ -308,10 +308,11 @@ fn structural_equality(
 /// the suggestion beside a structural, partial or type check uses structural
 /// equality (#20864, #22301).
 pub(super) fn changed_return_reads_structure(expression: &str, family: &ProbeFamily) -> bool {
-    if matches!(family, ProbeFamily::FieldConstruction) {
-        return true;
-    }
     let trimmed = expression.trim_start();
+    if matches!(family, ProbeFamily::FieldConstruction) {
+        return changed_object_field_line(trimmed)
+            || multiline_return_continuation_line(trimmed);
+    }
     if let Some(expr) = one_line_return_expression(trimmed) {
         return return_expression_builds_structure(expr);
     }
