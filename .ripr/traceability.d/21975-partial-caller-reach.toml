@@ -8,6 +8,12 @@ tests = [
   "crates/ripr/src/analysis/language/rust/tests/narrowed_chain.rs::complete_scope_can_still_rule_out_a_truly_uncalled_chain",
   "crates/ripr/src/analysis/language/rust/tests/narrowed_chain.rs::omitted_files_can_hold_the_first_caller_or_an_intermediate_one",
 ]
+# On the same subject, Draft indexes three of five Rust files for the
+# tracing edit and all five for the edit in its dependency.
+fixtures = [
+  "fixtures/rust-verdict-corpus/cases/atuin-otel-traces-suffix-not.json",
+  "fixtures/rust-verdict-corpus/cases/atuin-ai-history-output-capability.json",
+]
 code = [
   "crates/ripr/src/analysis/classify/context.rs",
   "crates/ripr/src/analysis/language/rust/mod.rs",
