@@ -5916,8 +5916,14 @@ fn missing_boundary_discriminator_in(
                             related_tests,
                             helper_chain,
                             index,
-                            &unknown_operands,
-                            [None, None],
+                            UnresolvedBoundaryOperands {
+                                unknown: &unknown_operands,
+                                parameters: [None, None],
+                                predicate_body_line: probe
+                                    .location
+                                    .line
+                                    .saturating_sub(owner.start_line),
+                            },
                         )
                     })
                     .flatten()
@@ -6269,8 +6275,11 @@ fn missing_boundary_discriminator_in(
         related_tests,
         helper_chain,
         index,
-        &unknown_operands,
-        [left_parameter.as_deref(), right_parameter.as_deref()],
+        UnresolvedBoundaryOperands {
+            unknown: &unknown_operands,
+            parameters: [left_parameter.as_deref(), right_parameter.as_deref()],
+            predicate_body_line: probe.location.line.saturating_sub(owner.start_line),
+        },
     ) {
         *unresolved = Some(reason);
         return None;
@@ -6806,6 +6815,13 @@ fn unresolved_call_identity(
 pub(super) const UNRESOLVED_CALL_IDENTITY: &str =
     "call identity does not resolve to the owner, so ripr cannot establish the boundary inputs";
 
+struct UnresolvedBoundaryOperands<'a> {
+    unknown: &'a [&'a str],
+    parameters: [Option<&'a str>; 2],
+    /// Zero-based line in `owner.body` for the changed comparison.
+    predicate_body_line: usize,
+}
+
 /// Why a changed boundary's inputs cannot be read, when they cannot
 /// (#6674, #6693, #6672): an operand that is neither a parameter, a
 /// value the bounded evaluator folds from a row, a literal, nor a named
@@ -6817,9 +6833,13 @@ fn unresolved_boundary_input(
     related_tests: &[&TestSummary],
     helper_chain: Option<&super::helper_transfer::HelperChain>,
     index: &crate::analysis::rust_index::RustIndex,
-    unknown_operands: &[&str],
-    operand_parameters: [Option<&str>; 2],
+    operands: UnresolvedBoundaryOperands<'_>,
 ) -> Option<String> {
+    let UnresolvedBoundaryOperands {
+        unknown: unknown_operands,
+        parameters: operand_parameters,
+        predicate_body_line,
+    } = operands;
     if !unknown_operands.is_empty() {
         // A predicate the operand splitter cannot cut cleanly (a `let`
         // statement, a closure with its own comparison) is not named.
@@ -6835,14 +6855,22 @@ fn unresolved_boundary_input(
         return Some(match unknown_operands {
             // #20297: a loop makes this value anew on each pass, so no
             // literal test input sits on either side of the boundary.
-            [unmapped] if loop_operand::operand_is_loop_bound(&owner.body, unmapped) => format!(
-                "boundary operand `{unmapped}` is {} in `{}` and changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",
-                loop_operand::LOOP_BOUND_MARK,
-                owner.name
-            ),
-            _ if unknown_operands
-                .iter()
-                .any(|operand| loop_operand::operand_is_loop_bound(&owner.body, operand)) =>
+            [unmapped]
+                if loop_operand::operand_is_loop_bound(
+                    &owner.body,
+                    unmapped,
+                    predicate_body_line,
+                ) =>
+            {
+                format!(
+                    "boundary operand `{unmapped}` is {} in `{}` and changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",
+                    loop_operand::LOOP_BOUND_MARK,
+                    owner.name
+                )
+            }
+            _ if unknown_operands.iter().any(|operand| {
+                loop_operand::operand_is_loop_bound(&owner.body, operand, predicate_body_line)
+            }) =>
             {
                 format!(
                     "boundary operands {} read a value {} in `{}` that changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",

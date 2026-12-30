@@ -99,6 +99,21 @@ deleted-statement rule in RIPR-SPEC-0156 applies. If either role cannot
 be verified or the per-file allowance runs out, this role check leaves
 the previous classification in place.
 
+The extra comparisons share a 1 MiB allowance per file. In a triple-quoted
+f-string, a plain row after the final brace can still be identified as
+printed text when there is no room for another parse. Check that boundary
+on each side. To compare an earlier row, omit the same complete plain rows
+at the end of both temporary strings. Keep every field, escape, embedded
+quote, the newline before the cut and the closing quotes. A replacement
+with a quote or backslash needs the whole token.
+
+First reserve space for comparisons in the same order and at the same
+full token sizes as before. After the last role check, use the bytes
+saved by omitting plain text to revisit rows that did not fit. A shorter
+comparison must never crowd out a later finding. If neither the string
+boundary nor a comparison establishes a row's role, leave its previous
+classification in place. Findings use the original lines and byte spans.
+
 When a line gains or loses only a trailing comma, the reader
 checks the comma and its insertion point against each file's string tokens.
 If the comma is data, the edit keeps its own source line, even beside a

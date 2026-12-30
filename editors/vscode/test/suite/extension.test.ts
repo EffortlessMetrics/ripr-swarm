@@ -4137,6 +4137,37 @@ suite('Extension Smoke', () => {
       assert.strictEqual(await verifyPacketState(verify), 'unsafeCommand', verify);
     }
 
+    // The package-local config the package's own script names, once and in the
+    // producer's place (#17346).
+    for (const verify of [
+      'npx --no-install jest --config ./scripts/jest/Jest.config.js --coverage=false tests/a.test.ts',
+      "yarn jest --config 'conf/unit jest.js' --coverage=false tests/a.test.ts",
+      'pnpm exec vitest run --config vite.test.config.ts src/util.test.ts'
+    ]) {
+      assert.strictEqual(await verifyPacketState(verify), 'topRepairableGap', verify);
+    }
+    for (const verify of [
+      'npx --no-install jest --config a.js tests/a.test.ts',
+      'npx --no-install jest --coverage=false --config a.js tests/a.test.ts',
+      'npx --no-install jest --config ../jest.config.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config .. --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config /tmp/jest.config.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config ~/jest.config.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config --watch --coverage=false tests/a.test.ts',
+      "npx --no-install jest --config '$HOME/jest.js' --coverage=false tests/a.test.ts",
+      'npx --no-install jest --config a.js --config b.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config a.js --coverage=false --config b.js tests/a.test.ts',
+      'npx --no-install jest --config=a.js --coverage=false tests/a.test.ts',
+      'npx --no-install jest --config a.js --coverage=false --watch tests/a.test.ts',
+      'npx --no-install jest --config',
+      'npx jest --config a.js --coverage=false tests/a.test.ts',
+      'npx --no-install mocha --config a.js tests/a.test.ts',
+      'npx --no-install vitest run --config ../vite.config.ts tests/a.test.ts',
+      'npx --no-install vitest run --config a.ts --config b.ts tests/a.test.ts'
+    ]) {
+      assert.strictEqual(await verifyPacketState(verify), 'unsafeCommand', verify);
+    }
+
     // #4265: the CLI anchors the packet redirect at --root; a redirect that
     // leaves the workspace is refused even though no metacharacter is.
     const agentPacketTo = (target: string) => firstPrPacket({
@@ -7440,7 +7471,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showReceiptStatus shows not_available message when LSP returns not_available fields', async () => {
+  test('showReceiptStatus says it has no receipt to show when LSP returns not_available fields', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7454,7 +7485,10 @@ suite('Extension Smoke', () => {
       await context.controller.showReceiptStatus();
 
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr receipt status: ripr has no receipt to show for the top gap.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showReceiptStatus must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7570,7 +7604,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showRouteQuality shows not_available message when LSP returns not_available', async () => {
+  test('showRouteQuality says it has no report to show when LSP returns not_available', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7582,7 +7616,10 @@ suite('Extension Smoke', () => {
       await context.controller.showRouteQuality();
 
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr route quality: ripr has no route quality report to show.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7604,8 +7641,10 @@ suite('Extension Smoke', () => {
       await context.controller.start();
       await context.controller.showRouteQuality();
 
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
-      assert.ok(!context.infoMessages.at(-1)?.includes('attempted=0'));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr route quality: ripr has no route quality report to show.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7756,7 +7795,7 @@ suite('Extension Smoke', () => {
       {
         name: 'showReceiptStatus',
         run: (controller) => controller.showReceiptStatus(),
-        includes: 'not_available'
+        includes: 'ripr has no receipt to show'
       }
     ];
     for (const command of cases) {
