@@ -701,6 +701,7 @@ test = [
   { name = "typescript_one_line_method", path = "tests/typescript_one_line_method.rs", test = false },
   { name = "typescript_operand_comparison_far_input", path = "tests/typescript_operand_comparison_far_input.rs", test = false },
   { name = "typescript_owner_first_related_tests", path = "tests/typescript_owner_first_related_tests.rs", test = false },
+  { name = "typescript_package_test_script", path = "tests/typescript_package_test_script.rs", test = false },
   { name = "typescript_paths_case_variant", path = "tests/typescript_paths_case_variant.rs", test = false },
   { name = "typescript_paths_directory_target", path = "tests/typescript_paths_directory_target.rs", test = false },
   { name = "typescript_preview_refusal_circle", path = "tests/typescript_preview_refusal_circle.rs", test = false },
