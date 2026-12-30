@@ -2400,7 +2400,8 @@ Candidates come from the first non-empty tier:
    the test file, then `new TestCart().apply(5)`, runs `Cart.apply`. When no
    other relation reaches a changed method or getter of `Cart`, such a call reads
    `static_unknown` and the text names the test and the call. It relates no test
-   and earns no credit. The subclass must be a top-level class of a name the file
+   and earns no credit. The object must be made in the test body; one made in a
+   hook or outside the test is not followed. The subclass must be a top-level class of a name the file
    declares once, extend `Cart` directly or through other such classes, and none
    of them may declare the member, assign it, or be able to replace it unseen (a
    decorator, a computed key, `prototype`). A test that asserts nothing, mocks

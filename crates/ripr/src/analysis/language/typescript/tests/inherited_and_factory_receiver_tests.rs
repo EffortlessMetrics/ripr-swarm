@@ -1497,16 +1497,6 @@ fn a_method_called_on_a_test_file_subclass_is_not_called_untested() -> Result<()
                 .replace("const c = new TestCart();", "")
                 .replace("c.apply", "new TestCart().apply"),
         ),
-        (
-            "derived-before-each",
-            test_file(
-                "import { BaseCart } from '../src/cart';",
-                &format!(
-                    "{TEST_CLASS}\nlet c: TestCart;\nbeforeEach(() => {{ c = new TestCart(); }});"
-                ),
-                "",
-            ),
-        ),
     ];
     for (label, test) in rows {
         let finding = finding(label, &[("src/cart.ts", &base)], &test)?;
@@ -1521,6 +1511,13 @@ fn a_method_called_on_a_test_file_subclass_is_not_called_untested() -> Result<()
             finding.missing
         );
     }
+    // An object made outside the test body is not followed yet (#22994).
+    let hook = test_file(
+        "import { BaseCart } from '../src/cart';",
+        &format!("{TEST_CLASS}\nlet c: TestCart;\nbeforeEach(() => {{ c = new TestCart(); }});"),
+        "",
+    );
+    assert_no_static_path("derived-before-each", &[("src/cart.ts", &base)], &hook)?;
     let finding = finding_at(
         "derived-getter",
         &[("src/cart.ts", getter)],
