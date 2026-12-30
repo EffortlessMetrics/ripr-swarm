@@ -2113,17 +2113,45 @@ values defined in RIPR-SPEC-0026:
   belongs to no owner. Class decorators are not covered (#18097)
 - `mocked_module` (e.g., `@patch(...)`, `patch.object(...)` (#4565) or `monkeypatch.setattr(...)`
   observed at the related-test call site). A related test whose every mock
-  site is a single-line literal dotted target sharing no segment with the
-  owner's file's identifiers, callees, imports, re-exporting modules or
-  module stem is not this limit for that owner (#9098), when the owner is an
+  site is a single-line literal dotted target that replaces nothing the owner
+  runs is not this limit for that owner (#9098, #21999). The owner must be an
   undecorated top-level function that runs only code of its own file: every
   call in it, and in the functions of that file it names, is of such a
-  function, of a value builtin or of a method the builtin values have
-  (`text.strip()`, #20401), and it reads no other attribute and no imported name.
-  The values it works on are literals too: the test calls the owner by name
+  function, of a value builtin or of a method of the built-in values
+  (`strip`, `join`, `append`; not `format` or `encode`), and it reads no other
+  attribute and no imported name. The names those functions read, `except`
+  types included, are then
+  everything a patch could change under the owner, so no segment of a target
+  may be one of them. `setattr(demo, "greet", ...)` is not this limit for a
+  `demo.apnumber` that never reads `greet`; a patch of `apnumber`, of a
+  function or constant it reads, or of a builtin it calls (`demo.str`) is.
+  All of this holds for the file before the edit too, because a patch of
+  `suffix` hides `return suffix()` -> `return "th"`; an earlier version that
+  cannot be rebuilt keeps the limit.
+  The last segment may also not be a dunder (`__code__`), nor a name the test
+  finds the owner through (a segment of its module, of the call's receiver or
+  of the import behind it), and the call may not go through a local or a
+  fixture.
+  The values the owner works on are literals too: the test calls the owner by name
   with literal arguments, defaults are literals, and a module variable it reads
   is bound once, at the top level, to an immutable literal. Any other value can
   bring another file's code along, as in `map(fs, [x])` or `t[x]`.
+  The test's own check may read the patched name, as in
+  `assert words(10) == demo.greet()`, so the owner's answer must stand beside
+  literals only: each expression that holds it is made of the answer, literals,
+  value builtins and their methods, pytest's `approx` and the value checks of
+  `unittest.TestCase`. A local may carry it. The test spells the owner one way:
+  beside `demo.words(10)`, a call of `other.words(0)` is another function. From the first patch until the
+  answer is last read, the test may only set up more patches, mocks, locals and
+  functions from values that run no code, or stand in a patch's `with`,
+  `pytest.raises`, `self.assertRaises` or `self.subTest()`: any other code may
+  skip the test on the patched name. `new_callable`, `**options`, an assertion
+  message that runs code and a dotted name that may be a property count as such
+  code, and so does patching an attribute of a local, which reads it. An error
+  frame closes last, so nothing else may follow the answer inside it. What runs
+  before the first patch is free. Not read: the import a second patch's string
+  target causes, a builtin the test file redefines, and what kind of object an
+  imported name or a test parameter holds.
   The substitution then cannot stand in for the owner. An owner that leaves
   its file keeps this limit, because code there may reach the patched name.
   Non-literal or concatenated targets, `patch.dict`, `patch.multiple`,
@@ -2490,11 +2518,45 @@ computed to return the old value (`v == -1`), or the condition itself when
 neither operand is a number (`a < b`), when a part of it is not read, or when a
 call whose result is asserted already passes that value. An arm whose body the result does not show (a
 log line, a nested `if` that may do nothing), or a call that is not read, names
-no input. These keep the equality rule: an inclusive comparison (`v <= 0`), a
-comparison under `not`, a condition over several lines, a guard wrapped around
-old code, a guard in a loop, `except`, `finally` or `match` body, an
-`async def` owner, and an operand the owner rebinds above the guard or a call
-that passes no argument for it.
+no input. The equality rule still applies to an inclusive comparison in a
+wholly new arm, a strict guard around old code, a comparison under `not`, a
+condition over several lines, a guard in a loop, `except`, `finally` or `match`
+body, and an `async def` owner. The strict rule also leaves out an operand
+the owner rebinds above the guard and a call that passes no argument for it.
+
+For an inclusive comparison around old code, equality enters the arm and
+runs that code as before (#22074). A single-line `if` or `elif` comparing
+a parameter with a numeric bound using `<=` or `>=`, in either order, needs
+an observed call at the bound and a second one that skips the body. The
+change must move whole statements removed at this edit into the arm, or
+replace `else:` with `elif` over the entire retained suite. Adjacent
+edits can share the same diff block. A later edit to the old `else` body
+means the suite changed. Both calls must reach the header.
+An earlier branch can take the nearest input outside the bound. The same
+search as for a new strict arm then looks farther. A wrapped guard needs
+positive evidence that the requested input reaches it. A later call can
+supply the other arguments when an earlier call misses the header. A
+simple return in an `elif`, in an `else` or after the chain can give
+the old result. So can a local assigned immediately before the guard or
+on the other path and returned after the chain. Skip those inputs too.
+A discarded result supplies neither input. A call in an assertion
+message, such as `pick(6)` in `assert pick(5) == "a", pick(6)`,
+is evaluated only if the assertion fails and supplies no input either.
+A unittest comparison reads its operands, even when its message includes
+another call. Selecting one element of a literal tuple or list at a fixed
+index does not observe the other elements.
+
+For `if n <= 5:`, a test only at 5 leaves the header `weakly_exposed` and
+the request names `n == 6`. A test only at 6 leaves `n == 5`. When both are
+missing, one request names `n == 5 and 6, one assertion each`. Any observed
+call past 5 that reaches the condition and can distinguish the change
+supplies the second input. An unread call can withhold the request.
+If a truthiness check already covers the missing input and an exact
+assertion covers the other, the header stays weak. The advice points to
+the existing check, including when the two checks live in separate tests.
+The exact check can call a function that simply forwards its arguments
+and returns the result. A discarded call or a function that substitutes
+a constant does not supply the other input.
 
 A rebinding that no read call can run does not count (#18203): when every
 store of the operand in the parsed owner sits in the body of a top-level `if`
@@ -2557,7 +2619,23 @@ side of the changed `if`, at the top of the function's body, always ends in a
 other side holds no `raise` or `assert`. When the check reads the message, the
 other side may call only builtins such as `int` and `len` (`max` and `min` only
 of two or more arguments, since they have a message for one empty argument),
-with no keyword argument and no string literal. Otherwise the other side must
+with no keyword argument and no string literal, and may pass `int` and `float`
+only numbers, since their error quotes the text they are given. The same holds
+for the key of a lookup (`table[key]`, `table[key] += 1`, `del table[key]`) when
+the test names `KeyError`, `LookupError`, `Exception` or `BaseException` outside
+its strings. A
+number is a written one, a comparison or `not`, the result of `abs`, `bool`,
+`float`, `int`, `len`, `round` or `sum`, `max` or `min` of numbers, arithmetic,
+`and`, `or` or a conditional expression over numbers, or a name that holds one:
+a parameter the call or its default gives a number, `True` or `False`, a module
+constant that is one, a local, or the variable of a loop or a comprehension over
+`range` or over a parameter given a list of numbers that is otherwise only
+measured, when no statement outside the raising side binds the name to anything
+else. A name a nested `def` or `class` binds is another one unless it is read
+there. Any value will do when no text can arrive:
+outside the raising side the function writes no string, has no `try`, and reads
+no attribute, no parameter given text and no name whose value is not known
+(#22326). Otherwise the other side must
 hold nothing but `return`, `pass`, assignments to names and `if`, over names,
 literals, comparisons and their sums, differences and products, and the test
 must name the raised class and none of `TypeError`, `NameError`,
@@ -2584,7 +2662,11 @@ string literal. A parametrize row's list counts only when the test body names
 its argname once. A call in a test that holds a `with` or `try`
 block or a `raises` check is read only when nothing above the condition can
 raise: a docstring, a readable length condition, a constant or an empty
-display bound to a name, or a plain, `str`, `list` or `tuple` copy. Every mention of the name up to the condition must be `len`,
+display bound to a name, `n = len(p)`, a plain, `str`, `list` or `tuple` copy,
+or a line that only reports (#22262): a `print`, `logging.info` or a call on a
+name the module binds once to `logging.getLogger(...)`, with constants, names,
+`len(p)` and f-strings of these. An argument whose own string conversion raises
+is not told apart. Below the condition `len(p)` there may raise. Every mention of the name up to the condition must be `len`,
 one of those copies, a subscript read, a loop or comprehension iterable, or a
 truth test, so nothing the owner does can change the length first. One statement
 of the owner body may fill in a missing value (#22304): `if p is None: p = []`,
@@ -2618,7 +2700,7 @@ that may expect an exception (a `with` or `try` block, or the word `raises`):
 what that test pins is not read. When a step above the condition may raise, such
 a test does not count if the code below the condition and outside its body plainly
 cannot raise (it only returns, assigns or names literals and names, or tests a
-length). A call there whose length is not read, other than `None`, counts
+length, or only reports). A call there whose length is not read, other than `None`, counts
 as one, and so does a call asserted empty (`assert f(x) is None`,
 `assert not f(x)`) where no condition, empty loop or uncalled function can keep
 it from running. A skipped test counts for neither. Only that last length is waived: the bound and an entering
@@ -2631,6 +2713,51 @@ too (#22262): `len(items) == 5`, or, when both are missing,
 `len(items) == 5 and 6, one assertion each`. None is named when a strong call passes an input the
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
+
+When the same diff also changes how the owner obtains that length (#22360),
+the reader places each call at both conditions. For example, after replacing
+`ys = xs[1:]` with `ys = list(xs)`, a two-item list gives length one to
+`len(ys) > 1` and length two to `len(ys) > 2`. Both are false. The call
+cannot witness this edit. A change to a `None` fill affects calls that use
+the fill, while a passed list keeps its own length. If the diff removes
+a helper's write to the default, the function or a builtin, the new
+bindings cannot establish what the earlier call measured.
+
+The two versions must bind the same parameter in the same owner. Alongside
+the copies and fills above, a single leading assignment of `p[n:]` to the
+measured name immediately before the condition can be read here. The start
+must be a nonnegative integer literal. The call must reach both comparisons,
+switch branches and have a direct equality assertion that distinguishes the
+selected literal returns. Other assertions in the test must pass on the
+same version. An unknown transformation on either side supplies no witness.
+A decorator that may replace the test body or a decorated owner leaves the
+call unplaced, even if the decorator has no readable name. A class decorator,
+metaclass or later write to the method can replace the assertion that the
+runner collects. A mark known to be inactive or a write to an unrelated class
+attribute still leaves that assertion available. The same check excludes
+a read before assignment, an unknown earlier comparison or a setup that can
+raise. A print of a local count needs its earlier assignment. A logging call
+can still prevent the comparison from running. Even a copy that appears to
+preserve the length needs the original builtin on both versions. A leading
+`ys = sorted(xs)` immediately before the guard can preserve a literal list
+or tuple's length when all items are simple integers or all are strings.
+A changed input has no single suggested boundary length. An unchanged length
+mapping and path keep the ordinary comparison reading unless the two branches
+can return the same literal. When Git leaves the old header under a different
+function or the changed lines are unpaired, only the same owner's final
+two-return condition over the same measured name can recover a comparison.
+
+When a single edit adds a boolean parameter beside an unchanged length
+comparison, the added flag can decide the result (#22359). For example,
+`if len(xs) > 2 or strict:` changes the branch for `f([], True)`. A plain
+function with two direct returns can earn credit from an exact equality
+on a literal call when that assertion accepts exactly one return and its
+companion assertions can pass on the same version. The reader checks the
+length and the flag on that one call and reports both values, including
+a defaulted flag. Either operand order works for
+`and` and `or`, including matching parentheses, `bool(...)` and `not (...)`.
+An unread input, a masked flag or a check that accepts both returns
+supplies no witness. See `fixtures/python_length_operand_observed`.
 
 A readable list display is not a placed input for a condition the reader cannot
 split into two simple operands (#20275): one side is computed (`len(items) >= 5`
@@ -3391,43 +3518,103 @@ precedence. It corrects three oracle lines in place above: `!=`,
 exact-value oracles, but the code records all three as
 `relational_check` / weak, and no broad-type kind exists.
 
-## Helper Inlining Amendment (2026-10-22, #9636)
+## Helper Inlining Amendment (2026-10-22, #9636; widened 2026-12-27, #21506)
 
-A plain test that calls a same-file assertion helper with literal arguments
-(`check_pass(50, True)` over `def check_pass(score, want): assert passes(score) == want`)
-reads as the helper's `assert` statements with each parameter replaced by its
-literal argument, on the call's own line (every line number is unchanged). The
-rewrite is credit or unknown only: the substituted asserts pass through the
-ordinary oracle admission, so a weak or unrecognised assert is no stronger than
-when written inline; no new finding kind or repair rule is added and the
-ordinary classifier applies. It applies only to
-test files, and only when all of these hold; otherwise the call reads as before:
+A test that calls an assertion helper of its own file, such as `check_pass(50,
+True)` over `def check_pass(score, want): assert passes(score) == want`, reads
+as the helper's statements with each parameter replaced by its argument,
+`;`-joined where the call stood; every other line keeps its number. The rewrite
+is credit or unknown only: the substituted asserts pass through the ordinary
+oracle admission, so a weak or unrecognised assert is no stronger than when
+written inline; no new finding kind or repair rule is added and the ordinary
+classifier applies. It applies only to test files, and only where both spellings
+run the same code. All of these must hold; otherwise the call reads as before:
 
-- the helper is a module-level, undecorated, synchronous `def`, spelled
-  `def NAME` exactly once in the file (and never also a `class NAME`), with plain positional parameters (no
-  default, `*args`, keyword-only or `**kwargs`), whose body is only `assert`
-  statements (and an optional leading docstring), one per line; every mention
-  of its name is its definition or a direct call;
-- the file does not use `globals(`, `setattr(`, `exec(`, `eval(`, a star import
-  or `__getattr__`;
-- the call is a top-level expression statement, alone on its line, of a
-  module-level `test*` function with no parameters and no decorators, whose
-  body holds only expression and `assert` statements and no walrus, with
-  exactly one argument per parameter, each a string, number, boolean or `None`
-  literal (a signed number is parenthesised);
-- a parameter is used in the asserts only as a plain value: not as an
-  attribute name, keyword, inside a string, or as the object of a member access
-  or call when the argument is a number, or directly followed by a quote
-  (a string prefix); the asserts hold no `lambda`, comprehension, walrus,
-  `await`, `yield`, backslash, or any `[` or `{` (every one is refused). A
-  rewrite that does not parse is discarded and the original source is read.
+- the helper is an undecorated, synchronous `def` of the module, or a method of
+  the test's class called on the test's own `self`, with no `*args` or
+  `**kwargs` and only literal defaults. Its class is the only one of its name
+  and has no decorator but `pytest.mark`, and neither it nor a base of this file
+  spells `__dict__`, `__getattribute__` or `vars(` or takes a keyword such as
+  `metaclass=`, nor is a base a name the module assigns or a call of its
+  function; a base class in another file that replaces its methods is not seen.
+  A test that a class of another file inherits keeps its `self.` calls, since
+  that class may define the method again. The file defines the name once, and
+  mentions it otherwise only in direct calls, comments and docstrings;
+- the helper's body, after an optional docstring, only binds plain names, each
+  once and none a parameter, asserts, or calls something as a statement, with at
+  least one assertion or call of another helper. It holds no `lambda`,
+  comprehension, f-string, walrus, `await` or `yield`; an assert message that is
+  not a plain name or literal is left out. A name bound to one plain call is
+  replaced by that call (`assert total(0) == False`) when the next statement
+  alone reads it, once and first, and asserts on it as it is: whole, after
+  `not`, in one comparison or as an argument of an assertion. A computed value
+  or assert, such as `total(size) // 10` or `str(out)[0]`, keeps the binding: it
+  can hide a change of the result. Another name stays its own statement, for one
+  call per test, only when neither the test spells that name nor a helper of the
+  file reads it from the module;
+- the file does not use `globals(`, `exec(`, `eval(`, a star import or
+  `__getattr__`, or a `setattr` whose target name is not a string;
+- every call of the helper in the file is read, here or through another helper.
+  If one stays, the inputs it may pass are unknown, so only the simplest shape
+  is read: a function of asserts alone, none with `{` or `[`, that a
+  module-level test of calls and asserts gives positional literals;
+- neither the helper nor an argument spells a name that the module imports and
+  then binds again at its top level, such as `fee = Mock()`, except in that
+  simplest shape;
+- the call is a whole statement of a `test*` function or method, nested blocks
+  included, but not one in a `raises` block. A call of several lines is alone on
+  them but for a comment. Several statements are not written after `if ready:`
+  or on the first line of a longer statement. The test holds no `match` and
+  binds no name that the helper reads from the module;
+- each argument stands where it means the same. A literal can stand anywhere.
+  Any other argument can raise, so the helper must read its parameter, and not
+  only in an assert message: a plain name (that no function declares `global` or
+  `nonlocal`) or a capitalized attribute of an imported or module-level class or
+  module (`Color.RED`), taken not to change, any number of times; a list, tuple,
+  dict, set or new object of such a capitalized class once; any other call or
+  attribute, or a dict with `**`, at most one per call, once and before the
+  helper runs anything. The result of a call must also be asserted on as it is.
+  Inside a `with` or `try` block, or under a decorator other than a plain
+  `pytest.mark`, which may handle the error, that last rule also holds for every
+  call and attribute, a dict key or set element that is not a literal, and a
+  name bound neither in the module nor earlier in the test, by an assignment,
+  loop or `with` of the call's own block or one around it. A name that the test
+  deletes, or binds with `except ... as`, does not count. A name that the test
+  binds only later is not bound there, although the module binds it too, and a
+  `with` of several items binds its names in its own block.
 
-A helper in another file (#9419), a call under `if`/loop/`with`, a computed
-argument or a helper with control flow stays `no_static_path`.
+The names that a helper's kept bindings leave in the test are read with the rest
+of its bindings: `first = f(n)` and `assert f(n) == first` compare the function
+with itself, and stay a weak check.
 
-This differs from `helper_assertions` (#9419, #9711): it is a same-file,
-literal-argument, multi-assert source rewrite that runs first, so
-`helper_assertions` then sees no call to resolve.
+A helper that calls nothing but builtins and assertions, such as `assert
+obj.writes == want`, takes literal arguments only: `helper_assertions` (#9419,
+#9711) reads its other calls and also asks whether the object still holds what
+the test ran. A helper that calls another is read through up to three calls, and
+a call whose statements would make its line longer than 4,000 bytes stays. A
+rewrite that does not parse is discarded and the original source is read.
+
+Statements that `;` joins on one line, by this rewrite or by hand, are read one
+by one when the boundary and removed-term rules look for what observes a call: a
+strong assertion beside a bare `total(0)` or `assertIsNotNone(total(0))`
+observes its own call only.
+
+The arithmetic rule needs every input the tests pass, and stands down when code
+outside the test functions names the changed function (#16973). A helper whose
+every call was replaced is not such code: its calls are read in the tests
+(#22204). It still is when nothing in the file called it, when a call of its
+simplest shape was read beside one that stayed, or when another test file may
+call it: an import statement of that file, at any depth, names this file or a
+folder of its path that has `test` in its name. A helper handed on another way,
+by a support module elsewhere, a `conftest.py` of a sibling folder or a module
+imported by a string, is not seen, and neither is a test file in which RIPR
+reads no test of its own (its only test stands under `if`, is made by a call, or
+is inherited). An input passed there is missed, so the change reads
+`weakly_exposed`: chosen over an `exposed` for every helper whose inputs cannot
+tell the versions apart.
+
+A helper in another file (#9419), a helper with control flow, and a helper that
+returns a value (related through #15350) are not inlined.
 
 ## Predicate Swap Amendment (2026-10-30, #9186)
 
@@ -3815,6 +4002,14 @@ on it.
 Where the whole-condition reading above (#18203) finds the same edit unnoticed,
 this rule words the finding, because it names the operand and the input that
 reaches it; the class is the same under both.
+
+When an earlier guard sends every strong related call away before the
+chain, the reason names that guard (#22311). With mixed or uncertain passage,
+the reason describes what the inputs do if the call reaches the chain.
+The operand finding keeps its `weakly_exposed` class and stage states,
+including inside `bool(...)`. It keeps the input that separates the chains
+unless the guard reader can name no input that runs the changed line
+(RIPR-SPEC-0260). In that case it offers no missing input or repair card.
 
 Tests: `crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it`,
 `crates/ripr/tests/python_operand_activation.rs::an_operand_inside_a_wrapped_chain_is_read_like_a_plain_one`,

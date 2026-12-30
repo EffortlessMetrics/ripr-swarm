@@ -7449,3 +7449,60 @@ that contains `mut` is treated as an unread value, because the copy may be
 changed first, and so is a local the test binds more than once.
 
 The tests are `crates/ripr/tests/item_receiver_pin.rs`.
+
+### An exit of an owner with text (#21380)
+
+`return format!("{s}_{x}");` inside `if x > 100 { .. }` is noticed by
+`assert_eq!(label(101, "ab"), "ab_101")` and not by a call that passes 100.
+The closed integer reading (#14387) does not cover it, because the owner takes
+a text and returns one. ripr runs such an owner itself: the old and the new
+version, on the literal arguments of the pinned call. The pin is credited only
+when both results are known, they differ, and the pinned value is one of them.
+
+The owner must be a plain free function whose parameters are integers of one
+type, `bool` or `&str`, and which returns an integer, `bool`, `&str` or
+`String`. Its body is `if` statements and `return`s before a last expression.
+A value is a literal, a parameter, integer arithmetic that stays inside the
+type, a comparison, `&&`, `||`, `!`, `to_string()`, `to_owned()`,
+`String::from(..)`, `String::new()`, or `format!` with `{}`, `{0}` or `{name}`.
+The changed line is a whole `return`, or the last expression of the body or of
+a branch that ends it, and it is the only line of the owner the diff changes.
+
+There is no credit when:
+
+- an argument or the pinned value is not a literal;
+- the call runs a `let`, a loop, a macro other than `format!`, a format
+  specification such as `{x:>4}`, or any other form not listed above, in
+  either version. Such a form in a branch the call does not take is not read;
+- the owner's file gives `String`, `str`, `bool`, `format!` or an integer type
+  another meaning, or calls a macro where items stand (outside a
+  `#[cfg(test)]` module), since that macro may declare one of them;
+- the file starts from `use super::*` and the file that mounts it does any of
+  this, or `ripr` cannot tell which file that is;
+- the workspace declares its own `to_string` or `to_owned`, or hands either
+  name to such a macro;
+- the call runs `to_string()` or `to_owned()` on anything but a `&str`
+  parameter or a string literal, and the owner's file, or a file its root
+  `use super::*` opens, imports from anywhere but the standard library, since a
+  dependency's trait may answer first;
+- any of these held before the diff: each changed file is read again in its old
+  text. A changed Rust file whose old text ripr cannot rebuild, and a removed
+  `macro_use` or `extern crate` line, count as such a case;
+- ripr does not read the whole diff, for example because `--path` leaves a
+  changed file out or the diff deletes one, since a definition may be gone there.
+
+The same two runs answer for a last expression such as `!(x >= 100) && flag`,
+where no other reading shows that the changed line reaches the caller. When
+both versions give one value, for example because `flag` is `false`, the pin
+stays uncredited (#21370 withholds the same case on the lines other readings
+credit). Where this witness is the only one, no other reading of an assertion
+stands in for the pin.
+
+The refusal for a call that never lets the changed comparison decide (#19523)
+also reads `(x >= 100) && flag` and `!(x >= 100) || flag` (#21403), in any
+number of parentheses and with comments inside, and there it only takes back
+credit: a finding that already reads as a gap stays one. As in the form without
+parentheses, only a call that is a whole operand of the assertion, or a local
+bound to it, with a literal `flag` settles it: `own(100, true) as u8` and
+`own(100, on)` read `propagation_unknown`. A chain of three operands, `&`, and
+a call or a compound group as the other operand are not read.

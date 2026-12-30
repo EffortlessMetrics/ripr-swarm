@@ -22,7 +22,7 @@
 //!
 //! Every shape that cannot be read keeps the earlier placement.
 
-mod readers;
+pub(super) mod readers;
 #[cfg(test)]
 mod tests;
 
@@ -333,7 +333,7 @@ fn is_text_with(expr: &Expr, message: &str) -> bool {
 
 /// Whether the module binds `name` in another way than one `def`: an import
 /// (a compiled twin), an assignment or a `del`.
-fn bound_again(module: &[Stmt], name: &str) -> bool {
+pub(super) fn bound_again(module: &[Stmt], name: &str) -> bool {
     let mut definitions = 0;
     let mut again = false;
     visit_statements(module, &mut |stmt| match stmt {
@@ -474,7 +474,7 @@ fn leaves(body: &[Stmt]) -> bool {
 
 /// Whether nothing after `stmt` in its block can run. A `try`, a `match` or an
 /// endless loop that may leave counts as one that does.
-fn always_leaves(stmt: &Stmt) -> bool {
+pub(super) fn always_leaves(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Return(_) | Stmt::Raise(_) | Stmt::Continue(_) | Stmt::Break(_) => true,
         Stmt::If(node) => leaves(&node.body) && leaves(&node.orelse),

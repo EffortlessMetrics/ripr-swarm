@@ -2102,10 +2102,9 @@ pub(super) fn sink_alignment_and_rows(
     // owner class and be an asserted operand, directly or under materializers.
     let protocol_entry_observed = |unit: &AlignmentUnit<'_>| {
         is_method_owner
-            && unit.test.is_some_and(|test| {
-                oracle_operand_protocol_entry(&unit.text, test, owner)
-                    && !super::bound_receiver_guard::setup_replaces_method(test, owner)
-            })
+            && unit
+                .test
+                .is_some_and(|test| oracle_operand_protocol_entry(&unit.text, test, owner))
     };
     // Receiver/value identity for an attribute-assignment changed sink. The bare
     // attribute token (`status`) is collision-prone: a same-named field on an
@@ -2338,6 +2337,12 @@ pub(super) fn sink_alignment_and_rows(
                         !super::effect_alignment::test_may_read_effect(effect, test, owner)
                     })
     };
+    // Code outside the test may put a stand-in where the owner was: what the
+    // test then reads says nothing about the owner (#22176, #22236).
+    let replaced_in_setup = per_related_test(|unit: &AlignmentUnit<'_>| {
+        unit.test
+            .is_some_and(|test| super::bound_receiver_guard::setup_replaces_owner(test, owner))
+    });
     // The branches that read the call's result (name, method, alias, protocol
     // entry, module call). The changed-token branch reads the written field
     // itself and keeps `gates_ok` alone.
@@ -2345,6 +2350,7 @@ pub(super) fn sink_alignment_and_rows(
         !result_cannot_observe_write
             && !changed_local_unread
             && !unread_by_test(unit)
+            && !replaced_in_setup(unit)
             && gates_ok(unit)
     };
     // What each related test can read of the changed effect, with its owner
@@ -2371,6 +2377,10 @@ pub(super) fn sink_alignment_and_rows(
             && field_construction_credit_ok(unit)
             && fstring_credit_ok(unit)
             && !assertion_calls_stand_in(unit, owner)
+            // A stand-in can store the field too (#22236).
+            && !unit.test.is_some_and(|test| {
+                super::bound_receiver_guard::setup_replaces_storing_owner(test, owner)
+            })
     };
     // A route handler returning a changed dict literal is observed by an
     // identified client's response (#13869, #10237 gap 5): the JSON body of
@@ -2500,7 +2510,7 @@ pub(super) fn sink_alignment_and_rows(
                     && !unit.test.is_some_and(|test| {
                         method_name_token.as_ref().is_some_and(|method| {
                             super::bound_receiver_guard::test_replaces_method(test, method)
-                        }) || super::bound_receiver_guard::setup_replaces_method(test, owner)
+                        })
                     })
                     && !asserts_foreign_receiver(unit)
                     && result_gates_ok(unit)
@@ -2554,9 +2564,7 @@ pub(super) fn sink_alignment_and_rows(
                     || global_target_read(unit))
                     && change_only_credit_ok(unit)
                     // A stand-in can return the changed text too (#22176).
-                    && !unit.test.is_some_and(|test| {
-                        super::bound_receiver_guard::setup_replaces_method(test, owner)
-                    })
+                    && !replaced_in_setup(unit)
                     // A changed token in an assertion reads the channel only
                     // through the effect branch below (#17962).
                     && !unread_by_test(unit)
@@ -2930,7 +2938,7 @@ pub(super) fn parse_test_function_scope(body_text: &str) -> Option<(Vec<String>,
     }
 }
 
-fn argument_names(args: &ast::Arguments) -> Vec<String> {
+pub(super) fn argument_names(args: &ast::Arguments) -> Vec<String> {
     args.posonlyargs
         .iter()
         .chain(&args.args)

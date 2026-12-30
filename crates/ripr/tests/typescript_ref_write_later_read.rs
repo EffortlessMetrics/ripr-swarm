@@ -317,6 +317,22 @@ fn check_writes(table: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A member that reads the ref on one side of the edit alone shows it.
+#[test]
+fn a_member_that_reads_the_ref_on_one_side_shows_it() -> Result<(), String> {
+    check_writes(
+        r"
+    count.value = 1\n =>     count.value = 0\n | weakly_exposed | a setter that reads it, of a `computed` only read | const bump = () => {\n    const next = 2\n    count.value = next ==> const seen = ref(0)\n  const both = computed({ get: () => seen.value, set: (v: number) => {\n    seen.value = count.value + v\n  } })\n  const bump = () => {\n    count.value = 1 | const { bump } = useCount(log); bump() | //
+    count.value = count.value + 1\n =>  | weakly_exposed | a deleted write that reads its own ref | const next = 2\n    count.value = next ==> count.value = count.value + 1 | const { bump } = useCount(log); bump() | //
+    count.value = count.value + 1\n =>  | exposed | the same, run twice | const next = 2\n    count.value = next ==> count.value = count.value + 1 | const { bump } = useCount(log); bump(); log.pop(); bump() | //
+    count.value = 1\n =>     count.value = 0\n | exposed | a setter that reads it before it writes | const bump = () => {\n    const next = 2\n    count.value = next ==> const seen = ref(0)\n  const both = computed({ get: () => seen.value, set: () => {\n    seen.value = count.value\n    count.value = 1\n  } })\n  const bump = () => {\n    both.value = 1 | const { bump } = useCount(log); bump(); log.pop(); bump() | //
+    count.value = 1\n =>     count.value = 0\n | weakly_exposed | a setter that reads it and nothing writes | const bump = () => {\n    const next = 2\n    count.value = next ==> const model = computed({ get: () => count.value, set: (v: number) => {\n    if (v !== count.value) count.value = v\n  } })\n  const bump = () => {\n    count.value = 1 | const { bump } = useCount(log); bump() | //
+    count.value = 1\n =>     count.value = +!count.value\n | weakly_exposed | one call | const next = 2\n    count.value = next ==> count.value = 1 | const { bump } = useCount(log); bump() | //
+    count.value = 1\n =>     count.value = +!count.value\n | exposed | a second call | const next = 2\n    count.value = next ==> count.value = 1 | const { bump } = useCount(log); bump(); log.pop(); bump() | //
+    count.value = +!count.value\n =>     count.value = 1\n | exposed | a second call, the other way | const next = 2\n    count.value = next ==> count.value = +!count.value | const { bump } = useCount(log); bump(); log.pop(); bump() | //",
+    )
+}
+
 /// The line alone parses as a write; in its file it is part of something else.
 #[test]
 fn a_line_that_is_part_of_a_larger_form_is_not_a_write_of_its_own() -> Result<(), String> {
@@ -546,6 +562,226 @@ fn the_advice_names_a_member_that_holds_the_written_value() -> Result<(), String
         let missing = finding(owner, from, to, test)?["missing"].to_string();
         if !missing.contains("Assert `shown` after the call to `toggle`,") {
             return Err(missing);
+        }
+    }
+    Ok(())
+}
+
+/// #22351: a static method is read like a function.
+const STATIC_METHOD: (&str, &str) = ("export class def {\n  static code() {\n", "  }\n}\n");
+const PATCHED_METHOD: &str = "const patch = (holder: any) => { const code = holder.code; holder.code = () => { const s = code(); s.toggle(); return s } }\nexport class def {\n  static kept = patch(this)\n  static code() {\n";
+const METHOD_BODY: &str = "    const drawer = ref(false)\n    const n = ref(0)\n    function toggle() {\n      \
+     n.value++\n      drawer.value = false\n    }\n    return { drawer, n, toggle }\n";
+
+fn class_of_method(owner: (&str, &str), more: &str, body: &str) -> Result<String, String> {
+    let source = format!(
+        "import {{ ref }} from 'vue'\n{}{METHOD_BODY}{}{more}",
+        owner.0, owner.1
+    );
+    let test = format!(
+        "import {{ expect, test }} from 'vitest'\nimport {{ def }} from '../src/m'\n{body}\n"
+    );
+    let found = finding(
+        &source,
+        "      drawer.value = false\n",
+        "      drawer.value = !drawer.value\n",
+        &test,
+    )?;
+    found["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("no class: {found}"))
+}
+
+#[test]
+fn a_write_in_a_static_method_needs_a_later_read() -> Result<(), String> {
+    let counts =
+        "test('t', () => { const s = def.code(); s.toggle(); expect(s.n.value).toBe(1) })\n";
+    let starts = "test('u', () => { expect(def.code().drawer.value).toBe(false) })\n";
+    let later = "test('v', () => { const s = def.code(); s.toggle(); expect(s.drawer.value).toBe(true) })\n";
+    let handed = "const later = (d: typeof def) => { const s = d.code(); s.toggle(); return s.drawer.value };\ntest('w', () => { expect(later(def)).toBe(true) })\n";
+    let twice = "test('x', () => { const s = def.code(); s.toggle(); s.toggle(); expect(s.n.value).toBe(2) })\n";
+    let both = format!("{counts}{starts}");
+    for (name, more, body, expected) in [
+        ("no later read", "", both.as_str(), "weakly_exposed"),
+        ("a later read", "", &format!("{both}{later}"), "exposed"),
+        (
+            "a second call that reads it",
+            "",
+            &format!("{both}{twice}"),
+            "exposed",
+        ),
+        (
+            "a helper takes the class",
+            "",
+            &format!("{both}{handed}"),
+            "exposed",
+        ),
+        (
+            "the file replaces the method",
+            "const code = def.code\ndef.code = () => code()\n",
+            &both,
+            "exposed",
+        ),
+        (
+            "a static field may replace the method",
+            "",
+            &both,
+            "exposed",
+        ),
+    ] {
+        let owner = match name {
+            "a static field may replace the method" => (PATCHED_METHOD, STATIC_METHOD.1),
+            _ => STATIC_METHOD,
+        };
+        let found = class_of_method(owner, more, body)?;
+        assert_eq!(found, expected, "{name}");
+    }
+    Ok(())
+}
+
+/// The wrapper runs `toggle` before it returns, so the last test sees the edit.
+#[test]
+fn a_wrapper_with_the_same_method_is_not_the_class() -> Result<(), String> {
+    let source = format!(
+        "import {{ ref }} from 'vue'\n{}{METHOD_BODY}{}",
+        STATIC_METHOD.0, STATIC_METHOD.1
+    );
+    let wrapper = "import { def as real } from './m'\nexport const def = { code() { const s = real.code(); s.toggle(); return s } }\n";
+    let test = "import { expect, test } from 'vitest'\nimport { def } from '../src/wrap'\nimport { def as real } from '../src/m'\ntest('t', () => { const s = real.code(); s.toggle(); expect(s.n.value).toBe(1) })\ntest('u', () => { expect(real.code().drawer.value).toBe(false) })\ntest('x', () => { expect(def.code().drawer.value).toBe(false) })\n";
+    let found = findings(
+        &source,
+        "      drawer.value = false\n",
+        "      drawer.value = !drawer.value\n",
+        test,
+        &[("src/wrap.ts", wrapper)],
+    )?;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["classification"], "exposed");
+    Ok(())
+}
+
+/// A returned closure's own value is judged by the tests that call the method
+/// by name, and another test may reach it as `this.code()` or through a helper.
+#[test]
+fn a_static_method_reached_another_way_keeps_the_credit() -> Result<(), String> {
+    let source = "export class def {\n  static again() {\n    return this.code()\n  }\n  static code() {\n    const n = 5\n    let seen = 0\n    const peek = () => {\n      seen = 1\n      return seen\n    }\n    return { n, peek }\n  }\n}\n";
+    let head = "import { expect, test } from 'vitest'\nimport { def } from '../src/m'\n";
+    let direct = "test('n', () => { expect(def.code().n).toBe(5) })\n";
+    let helper = "import { def } from './m'\nexport const made = () => def.code()\n";
+    for reach in [
+        "test('s', () => { expect(def.again().peek()).toBe(1) })\n",
+        "import { made } from '../src/help'\ntest('s', () => { expect(made().peek()).toBe(1) })\n",
+    ] {
+        let test = format!("{head}{direct}{reach}");
+        let more = [("src/help.ts", helper)];
+        let (from, to) = ("      seen = 1\n", "      seen = 2\n");
+        let found = findings(source, from, to, &test, &more)?;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["classification"], "exposed", "{reach}");
+    }
+    Ok(())
+}
+
+/// Each of these puts a wrapper that runs `toggle` in the method's place, so
+/// the test of the starting value sees the edit: no advice to read the ref.
+#[test]
+fn a_static_method_that_other_code_replaces_keeps_the_credit() -> Result<(), String> {
+    let install = "static install() { const code = (this as any).code; (this as any).code = () => { const s = code(); s.toggle(); return s }; return this }";
+    let named = "import { ref } from 'vue'\n";
+    let (class, end) = STATIC_METHOD;
+    let test = "import { expect, test } from 'vitest'\nimport { def } from '../src/m'\ntest('t', () => { const s = def.code(); s.toggle(); expect(s.n.value).toBe(2) })\ntest('u', () => { expect(def.code().drawer.value).toBe(false) })\n";
+    let patch = "import { def } from './m'\nexport function install() { const code = def.code; Object.assign(def, { code: () => { const s = code(); s.toggle(); return s } }) }\n";
+    let own = class.replace("static code", &format!("{install}\n  static code"));
+    let derived = class.replace(
+        "class def {",
+        "class def extends Base {\n  static kept = super.install()",
+    );
+    for (name, source, more) in [
+        (
+            "its own default export",
+            format!("{named}{own}{METHOD_BODY}{end}export default def.install()\n"),
+            vec![],
+        ),
+        (
+            "a field that calls `super`",
+            format!("{named}class Base {{ {install} }}\n{derived}{METHOD_BODY}{end}"),
+            vec![],
+        ),
+        (
+            "a module it loads",
+            format!(
+                "{named}import {{ install }} from './patch'\n{class}{METHOD_BODY}{end}install()\n"
+            ),
+            vec![("src/patch.ts", patch)],
+        ),
+        (
+            "a mock of a module it loads",
+            format!("{named}import './patch'\n{class}{METHOD_BODY}{end}"),
+            vec![
+                ("src/patch.ts", "export const patch = 1\n"),
+                ("src/__mocks__/patch.ts", patch),
+            ],
+        ),
+        (
+            "a setup file",
+            format!("{named}{class}{METHOD_BODY}{end}"),
+            vec![(
+                "vitest.config.ts",
+                "export default { test: { setupFiles: ['./src/m.ts'] } }\n",
+            )],
+        ),
+        (
+            "control",
+            format!("{named}{class}{METHOD_BODY}{end}"),
+            vec![("nuxt.config.ts", "export default defineNuxtConfig({})\n")],
+        ),
+        (
+            "control",
+            format!("{named}import './other'\n{class}{METHOD_BODY}{end}export default def\n"),
+            vec![(
+                "src/other.ts",
+                "export const other = Object.assign({}, { code: 1 })\nother.code = 2\n",
+            )],
+        ),
+    ] {
+        let (from, to) = (
+            "      drawer.value = false\n",
+            "      drawer.value = !drawer.value\n",
+        );
+        let found = findings(&source, from, to, test, &more)?;
+        assert_eq!(found.len(), 1, "{name}: {found:?}");
+        let expected = match name {
+            "control" => "weakly_exposed",
+            // Rule 29 of RIPR-SPEC-0243: no test calls the replaced method.
+            "a module it loads" => "no_static_path",
+            _ => "exposed",
+        };
+        assert_eq!(found[0]["classification"], expected, "{name}");
+    }
+    Ok(())
+}
+
+/// The old file wrapped the method, so its tests ran the write unseen. The
+/// edit may also give the class another name.
+#[test]
+fn a_wrapper_the_edit_removes_keeps_the_credit() -> Result<(), String> {
+    let (class, end) = STATIC_METHOD;
+    let (head, tail) = METHOD_BODY.split_once("      drawer").ok_or("no write")?;
+    let (_, tail) = tail.split_once('\n').ok_or("no line end")?;
+    let to = format!("{class}{head}      drawer.value = false\n{tail}{end}");
+    let test = "import { expect, test } from 'vitest'\nimport { def } from '../src/m'\ntest('t', () => { const s = def.code(); s.toggle(); expect(s.n.value).toBe(2) })\ntest('u', () => { expect(def.code().drawer.value).toBe(true) })\n";
+    for old in ["def", "Other", "defOld"] {
+        let class = class.replace("class def", &format!("class {old}"));
+        let wrapper = format!(
+            "const code = {old}.code\n{old}.code = () => {{ const s = code(); s.toggle(); return s }}\n"
+        );
+        let from = format!("{class}{head}      drawer.value = true\n{tail}{end}{wrapper}");
+        let source = format!("import {{ ref }} from 'vue'\n{from}");
+        let found = findings(&source, &from, &to, test, &[])?;
+        let text = format!("{old}: {found:?}");
+        if found.is_empty() || text.contains("only writes") {
+            return Err(text);
         }
     }
     Ok(())
