@@ -2422,7 +2422,9 @@ fn python_repair_instructions_target(
     let card = data.get("python_repair_card")?;
     let verify_command = string_at(card, &["verify", "command"])?;
     let test_file = string_at(card, &["suggested_location", "test_file"])?;
-    if !workspace_path_is_safe(root, test_file) {
+    // A command that spans lines cannot be copied as the one line it is
+    // shown on, and escaping it would change what it runs.
+    if !workspace_path_is_safe(root, test_file) || verify_command.chars().any(char::is_control) {
         return None;
     }
 
@@ -2449,8 +2451,9 @@ fn python_repair_instructions_target(
 }
 
 /// The clipboard text of the Python repair-instructions action, worded from
-/// the card's own fields.
-fn python_repair_instructions(
+/// the card's own fields. Each entry is one line: source text that spans lines
+/// is joined, so no file or test name can add an instruction of its own.
+pub(super) fn python_repair_instructions(
     root: &Path,
     card: &Value,
     test_file: &str,
@@ -2515,7 +2518,15 @@ fn python_repair_instructions(
     lines.push(
         "This is static preview evidence, not a test result or proof of correctness.".to_string(),
     );
-    lines.join("\n")
+    lines
+        .iter()
+        .map(|line| {
+            crate::terminal_text::single_line(
+                &crate::output::related_test_miss::single_line_evidence_text(line),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn python_test_name_for_skeleton(data: &Value, route: &Value, verify_command: &str) -> String {

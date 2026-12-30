@@ -259,11 +259,6 @@ fn a_python_start_sees_every_finding_that_shares_its_gap() {
     let config = crate::config::RiprConfig::default();
     assert!(startable_python_gap_record(&output, &config, &finding).is_none());
     assert!(startable_python_finding_ids(&output, &config).is_empty());
-
-    // Control: the same finding alone is a start on both routes.
-    let alone = crate::app::tests::check_output_with(vec![finding.clone()]);
-    assert!(startable_python_gap_record(&alone, &config, &finding).is_some());
-    assert!(startable_python_finding_ids(&alone, &config).contains(&finding.id));
 }
 
 #[test]
