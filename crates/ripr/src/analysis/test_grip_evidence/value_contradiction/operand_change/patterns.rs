@@ -1,6 +1,7 @@
 //! #21660, #21662: what a pattern takes, and the names it binds.
 
 use super::body_owner::plain_binding;
+use super::std_values::ordering;
 use super::{BTreeMap, Operand, Reading, Scope, Version, literal_value};
 use ra_ap_syntax::{
     AstNode, ast,
@@ -90,6 +91,9 @@ impl Reading<'_> {
             ast::Pat::PathPat(pattern) => {
                 let path = pattern.path()?.syntax().text().to_string();
                 match value {
+                    Operand::Path(of) if let Some(order) = ordering(of) => {
+                        ordering(&path).map(|path| path == order)
+                    }
                     Operand::Path(of) | Operand::Record(of, _) => {
                         self.types().is_same_variant(&path, of)
                     }

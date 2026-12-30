@@ -7755,6 +7755,32 @@ function (#21819), and `type Err = ..;` in an `impl` gives `Err` no other meanin
 
 The tests are `crates/ripr/tests/changed_function_forms_21660.rs`.
 
+### More of the standard library in the changed function (#21662, #21789)
+
+The run on both versions computes these too:
+
+- **Numbers.** Bit counts and rotations, `abs_diff`, `div_ceil`, `isqrt`, `ilog2`,
+  `overflowing_add` and its siblings, `T::try_from(n)`, `T::from_str_radix(text, radix)`
+  and `text.parse::<T>()`. A result that depends on the width of `usize` is not read.
+- **Decimals.** `sqrt`, a power of whole numbers that stays whole, `hypot` with a
+  whole result, `min`, `max`, `clamp`, sums, and the fixed points of the other
+  functions, such as `exp` at 0. Std leaves the last digit of their other results
+  open, so those are not read.
+- **Orders.** `cmp`, `partial_cmp` and the methods and patterns of `Ordering`.
+- **Durations.** The constructors of `Duration`, its parts, sums and comparisons.
+- **Lists and texts.** `fold`, `filter_map`, `enumerate`, `zip`, `take_while`, `find`,
+  `position`, `flatten`, `split_at`, `windows`, `splitn`, `strip_prefix`, `replace`,
+  `join` and similar methods; a closure of one or two patterns, a closure held in a
+  local, or a named function of std; and `sort`, `sort_by_key`, `dedup`, `retain`,
+  `reverse`, `truncate` and `extend` as statements.
+- **Texts from `format!`.** A sign, `#`, another radix, `{:?}` of numbers, texts,
+  options, results and lists, and arguments and widths given by name or number.
+  `{:?}` of a text of one letter is not read, because a `char` has other quotes.
+
+`collect()` gives a list, a `String`, or a `Result` or an `Option` of a list, as the
+type argument or the declared type says. A set, a map or a queue holds other values
+than it was given, so it is not read.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

@@ -695,6 +695,12 @@ impl Seeds {
             let Some(parse) = parse_clean_source_file_memoized(source) else {
                 continue;
             };
+            // Numbers for a text that is parsed.
+            if source.contains("parse") || source.contains("from_str_radix") {
+                for number in ["1", "12", "10", "-3", "300"] {
+                    keep(&mut seeds.texts, number.to_string());
+                }
+            }
             for token in parse
                 .tree()
                 .syntax()
@@ -713,9 +719,14 @@ impl Seeds {
                     if let Ok(value) = number.value_string().parse() {
                         keep(&mut seeds.decimals, value);
                     }
+                } else if let Some(letter) = ast::Char::cast(token.clone()) {
+                    if let Ok(letter) = letter.value() {
+                        keep_cut(&mut seeds.texts, &letter.to_string());
+                    }
                 } else if let Some(text) = ast::String::cast(token)
                     && let Ok(text) = text.value()
                 {
+                    keep_cut(&mut seeds.texts, &text);
                     keep(&mut seeds.texts, text.into_owned());
                 }
             }
@@ -726,6 +737,22 @@ impl Seeds {
             keep(&mut seeds.texts, text.to_ascii_lowercase());
         }
         seeds
+    }
+
+    /// The letters of the texts, then one of each usual kind.
+    pub(super) fn letters(&self) -> impl Iterator<Item = char> {
+        let mut letters: Vec<char> = Vec::new();
+        for letter in self
+            .texts
+            .iter()
+            .flat_map(|text| text.chars())
+            .chain("aZ1 _é".chars())
+        {
+            if !letters.contains(&letter) && letters.len() < MAX_SEEDS {
+                letters.push(letter);
+            }
+        }
+        letters.into_iter()
     }
 
     /// The decimals, and the whole numbers with a half after each.
@@ -741,6 +768,15 @@ impl Seeds {
             .filter_map(|value| Float::literal(value, None)?.held(ty))
             .map(Operand::Float)
             .collect()
+    }
+}
+
+/// A text that `mark` cuts in three, and one with it at both ends, when it is
+/// one or two signs.
+fn keep_cut(kept: &mut Vec<String>, mark: &str) {
+    if (1..=2).contains(&mark.len()) && mark.chars().all(|sign| sign.is_ascii_punctuation()) {
+        keep(kept, format!("a{mark}b{mark}c"));
+        keep(kept, format!("{mark}a{mark}"));
     }
 }
 

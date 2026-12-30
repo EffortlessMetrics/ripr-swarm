@@ -76,6 +76,11 @@ pub(super) enum Declared {
     /// `[u32; 3]`, whose length may be a parameter.
     Array(Box<Declared>, Option<usize>),
     Tuple(Vec<Declared>),
+    /// One letter, held as a text of it.
+    Char,
+    /// A set, a map or a queue, which holds other values than it was given, or
+    /// in another order.
+    Collection,
     /// A struct whose fields are read, or an enum.
     Record(Rc<Shape>),
     /// A type parameter that keeps the value the call spells.
@@ -432,19 +437,24 @@ impl Declared {
     /// spells: a number or a text, or a list or an `Option` of them.
     pub(super) fn is_typed(&self) -> bool {
         match self {
-            Self::Scalar(_) | Self::Float(_) | Self::Text | Self::Record(_) | Self::Any => true,
+            Self::Scalar(_)
+            | Self::Float(_)
+            | Self::Text
+            | Self::Char
+            | Self::Record(_)
+            | Self::Any => true,
             Self::List(element) | Self::Array(element, _) | Self::Maybe(element) => {
                 !matches!(**element, Self::Outcome(_)) && element.is_typed()
             }
             Self::Tuple(parts) => parts.iter().all(Self::is_typed),
-            Self::Outcome(_) | Self::Other => false,
+            Self::Outcome(_) | Self::Collection | Self::Other => false,
         }
     }
 
     /// Whether `==` of two such values is that of their parts.
     pub(super) fn is_plain(&self) -> bool {
         match self {
-            Self::Scalar(_) | Self::Text => true,
+            Self::Scalar(_) | Self::Text | Self::Char => true,
             Self::List(element) | Self::Array(element, _) | Self::Maybe(element) => {
                 element.is_plain()
             }
@@ -464,6 +474,9 @@ impl Declared {
         }
         if let Some(width) = Width::named(&text) {
             return Self::Float(width);
+        }
+        if text == "char" {
+            return Self::Char;
         }
         match ty {
             ast::Type::RefType(reference) if reference.mut_token().is_none() => {
@@ -515,6 +528,14 @@ impl Declared {
                     (Some("Result"), Some(payload)) => Self::Outcome(payload),
                     (Some("Vec"), Some(payload)) => Self::List(payload),
                     (Some("Box" | "Rc" | "Arc"), Some(payload)) => *payload,
+                    (Some("Cow"), _) if text.ends_with("str>") => Self::Text,
+                    (
+                        Some(
+                            "HashSet" | "BTreeSet" | "HashMap" | "BTreeMap" | "VecDeque"
+                            | "BinaryHeap" | "IndexSet" | "IndexMap" | "LinkedList",
+                        ),
+                        _,
+                    ) => Self::Collection,
                     _ => Self::Other,
                 }
             }
@@ -540,10 +561,21 @@ impl Declared {
             }
             (Self::Scalar(Scalar::Bool), value @ Operand::Bool(_))
             | (Self::Text, value @ Operand::Text(_)) => value,
+            // `collect()` into a `String`.
+            (Self::Text, Operand::Vector(parts)) => super::std_values::joined(&parts, "")?,
+            (Self::Char, Operand::Text(text)) if text.chars().count() == 1 => Operand::Text(text),
+            // `collect()` into a `Result` or an `Option` of a list.
+            (Self::Outcome(payload) | Self::Maybe(payload), Operand::Vector(values))
+                if matches!(**payload, Self::List(_)) && !values.is_empty() =>
+            {
+                return self.held(super::std_values::all_or_first(&values)?, whole);
+            }
             (Self::Float(width), Operand::Float(value)) => Operand::Float(value.held(*width)?),
             (Self::Record(shape), value) => shape.hold(value, whole)?,
             (Self::Any, value) => return value.is_read().then_some(value),
-            (Self::Scalar(_) | Self::Float(_) | Self::Text, _) => return None,
+            (Self::Scalar(_) | Self::Float(_) | Self::Text | Self::Char | Self::Collection, _) => {
+                return None;
+            }
             (Self::Maybe(payload), Operand::Maybe(None)) => match payload.default_value() {
                 Some(default) => Operand::Empty(Box::new(default)),
                 None => Operand::Maybe(None),
@@ -601,6 +633,10 @@ impl Declared {
             Self::Scalar(Scalar::Bool) => vec![Operand::Bool(false), Operand::Bool(true)],
             Self::Float(width) => seeds.floats(*width),
             Self::Text => seeds.texts.iter().cloned().map(Operand::Text).collect(),
+            Self::Char => seeds
+                .letters()
+                .map(|one| Operand::Text(one.into()))
+                .collect(),
             Self::List(element) => {
                 let elements = element.samples(seeds);
                 let runs = (1..=3).flat_map(|length| elements.windows(length));
@@ -638,7 +674,7 @@ impl Declared {
                     .filter_map(|value| self.hold(value))
                     .collect()
             }
-            Self::Outcome(_) | Self::Other => Vec::new(),
+            Self::Outcome(_) | Self::Collection | Self::Other => Vec::new(),
         }
     }
 
@@ -664,7 +700,12 @@ impl Declared {
                 .map(Self::default_value)
                 .collect::<Option<_>>()
                 .map(Operand::List),
-            Self::Array(..) | Self::Outcome(_) | Self::Any | Self::Other => None,
+            Self::Array(..)
+            | Self::Outcome(_)
+            | Self::Char
+            | Self::Collection
+            | Self::Any
+            | Self::Other => None,
         }
     }
 }
@@ -727,6 +768,16 @@ fn run_statements(
                     // `let paid;` is filled later, which is a write to no name.
                     return None;
                 };
+                if matches!(given, ast::Expr::ClosureExpr(_)) {
+                    // Read at its calls. It may not hide a value of that name.
+                    let ast::Pat::IdentPat(name) = binding.pat()? else {
+                        return None;
+                    };
+                    if names.contains_key(&plain_binding(&name)?) {
+                        return None;
+                    }
+                    continue;
+                }
                 let value = reading.eval(&given, version, Scope::Owner(names), 0)?;
                 let value = match binding.ty() {
                     Some(ty) => {
@@ -1070,7 +1121,7 @@ fn write(
         ast::Expr::MethodCallExpr(call) => {
             let method = call.name_ref()?.text().to_string();
             if !matches!(method.as_str(), "push" | "push_str" | "insert" | "clear") {
-                return None;
+                return super::reordering::rewrite(reading, version, call, &method, names);
             }
             let read = || {
                 let place = call.receiver()?;
@@ -1141,7 +1192,10 @@ fn place_names(place: &ast::Expr) -> Option<(String, Vec<String>)> {
     }
 }
 
-fn held_at<'a>(place: &ast::Expr, names: &'a BTreeMap<String, Operand>) -> Option<&'a Operand> {
+pub(super) fn held_at<'a>(
+    place: &ast::Expr,
+    names: &'a BTreeMap<String, Operand>,
+) -> Option<&'a Operand> {
     let (name, fields) = place_names(place)?;
     let mut held = names.get(&name)?;
     for field in &fields {
@@ -1153,7 +1207,7 @@ fn held_at<'a>(place: &ast::Expr, names: &'a BTreeMap<String, Operand>) -> Optio
     Some(held)
 }
 
-fn place_in<'a>(
+pub(super) fn place_in<'a>(
     place: &ast::Expr,
     names: &'a mut BTreeMap<String, Operand>,
 ) -> Option<&'a mut Operand> {
@@ -1186,7 +1240,12 @@ pub(super) fn standard_value(
             } else if text.contains("::") && !text.contains('<') {
                 // A constant or a unit variant: one value wherever it is
                 // spelled the same way.
-                Some(Some(limit(&text).unwrap_or(Operand::Path(text))))
+                let settled = limit(&text)
+                    .or_else(|| super::durations::constant(&text))
+                    .or_else(|| {
+                        super::std_values::ordering(&text).map(|name| Operand::Path(name.into()))
+                    });
+                Some(Some(settled.unwrap_or(Operand::Path(text))))
             } else {
                 None
             }
@@ -1273,113 +1332,12 @@ pub(super) fn tuple_struct(call: &ast::CallExpr, arguments: Vec<Operand>) -> Opt
     Some(Operand::Record(path, fields))
 }
 
-/// A closure of one named argument, `|n| n + 2`, in the scope it is written in.
-pub(super) struct OneArgument<'a> {
-    name: String,
-    body: ast::Expr,
-    names: &'a BTreeMap<String, Operand>,
-}
-
-/// Reads an expression with the given names in scope.
-type Eval<'a> = dyn Fn(&ast::Expr, &BTreeMap<String, Operand>) -> Option<Operand> + 'a;
-
-impl<'a> OneArgument<'a> {
-    pub(super) fn read(
-        closure: &ast::ClosureExpr,
-        names: &'a BTreeMap<String, Operand>,
-    ) -> Option<Self> {
-        let mut parameters = closure.param_list()?.params();
-        let (Some(parameter), None) = (parameters.next(), parameters.next()) else {
-            return None;
-        };
-        if closure.async_token().is_some() {
-            return None;
-        }
-        let mut pattern = parameter.pat()?;
-        // `|&n|` names the value behind the reference.
-        if let ast::Pat::RefPat(reference) = &pattern {
-            pattern = reference.pat()?;
-        }
-        let name = match pattern {
-            ast::Pat::IdentPat(pattern) => plain_binding(&pattern)?,
-            // No expression reads `_`.
-            ast::Pat::WildcardPat(_) => String::from("_"),
-            _ => return None,
-        };
-        Some(Self {
-            name,
-            body: closure.body()?,
-            names,
-        })
-    }
-
-    /// `receiver.map(..)`, `.filter(..)`, `.any(..)` or `.all(..)`, and the
-    /// methods of `Option` and `Result` that hand their closure the payload.
-    pub(super) fn each(
-        &self,
-        method: &str,
-        receiver: &Operand,
-        eval: &Eval<'_>,
-    ) -> Option<Operand> {
-        let at = |value: &Operand| {
-            let mut names = self.names.clone();
-            names.insert(self.name.clone(), value.clone());
-            eval(&self.body, &names)
-        };
-        let holds = |value: &Operand| match at(value)? {
-            Operand::Bool(holds) => Some(holds),
-            _ => None,
-        };
-        match (method, receiver) {
-            ("map", Operand::Maybe(Some(value))) => {
-                Some(Operand::Maybe(Some(Box::new(at(value)?))))
-            }
-            ("map" | "and_then", Operand::Maybe(None) | Operand::Empty(_)) => {
-                Some(Operand::Maybe(None))
-            }
-            ("and_then", Operand::Maybe(Some(value)) | Operand::Outcome(Ok(value)))
-            | ("unwrap_or_else", Operand::Outcome(Err(value))) => at(value),
-            ("map", Operand::Outcome(Ok(value))) => {
-                Some(Operand::Outcome(Ok(Box::new(at(value)?))))
-            }
-            ("map_err", Operand::Outcome(Err(value))) => {
-                Some(Operand::Outcome(Err(Box::new(at(value)?))))
-            }
-            ("map" | "and_then", Operand::Outcome(Err(_)))
-            | ("map_err", Operand::Outcome(Ok(_))) => Some(receiver.clone()),
-            ("unwrap_or_else", Operand::Outcome(Ok(value))) => Some(value.as_ref().clone()),
-            ("is_some_and", Operand::Maybe(Some(value)))
-            | ("is_ok_and", Operand::Outcome(Ok(value))) => holds(value).map(Operand::Bool),
-            ("is_some_and", Operand::Maybe(None) | Operand::Empty(_))
-            | ("is_ok_and", Operand::Outcome(Err(_))) => Some(Operand::Bool(false)),
-            ("map", Operand::Vector(values)) => values
-                .iter()
-                .map(at)
-                .collect::<Option<_>>()
-                .map(Operand::Vector),
-            ("filter" | "any" | "all", Operand::Vector(values)) => {
-                let kept = values.iter().map(holds).collect::<Option<Vec<_>>>()?;
-                Some(match method {
-                    "any" => Operand::Bool(kept.contains(&true)),
-                    "all" => Operand::Bool(!kept.contains(&false)),
-                    _ => Operand::Vector(
-                        values
-                            .iter()
-                            .zip(kept)
-                            .filter(|(_, kept)| *kept)
-                            .map(|(value, _)| value.clone())
-                            .collect(),
-                    ),
-                })
-            }
-            _ => None,
-        }
-    }
-}
-
 /// The sum or the product of integers. A total out of range, on the way or at
 /// the end, panics or wraps, so it is not read.
 fn total(name: &str, values: &[Operand]) -> Option<Operand> {
+    if let Some(Operand::Float(_)) = values.first() {
+        return Float::total(name, values);
+    }
     let mut value: i128 = if name == "sum" { 0 } else { 1 };
     let mut ty = None;
     for element in values {
@@ -1421,21 +1379,11 @@ pub(super) fn standard_constructor(path: &str, arguments: &[Operand]) -> Option<
         ("Vec::new", []) => Some(Operand::Vector(Vec::new())),
         // A box or a counted pointer is held as the value in it.
         ("Box::new" | "Rc::new" | "Arc::new", [held]) => Some(held.clone()),
+        ("Cow::Owned" | "Cow::Borrowed" | "Cow::from", [held @ Operand::Text(_)]) => {
+            Some(held.clone())
+        }
         _ => None,
     }
-}
-
-/// `|| 5`, the fallback of `unwrap_or_else`: a closure that reads nothing.
-pub(super) fn constant_closure(expr: &ast::Expr) -> Option<ast::Expr> {
-    let ast::Expr::ClosureExpr(closure) = expr else {
-        return None;
-    };
-    if closure.param_list()?.params().next().is_some() || closure.async_token().is_some() {
-        return None;
-    }
-    closure
-        .body()
-        .filter(|body| matches!(body, ast::Expr::Literal(_)))
 }
 
 /// Whether std gives this method to an iterator and not to a slice or a vector.
@@ -1459,6 +1407,25 @@ pub(super) fn only_iterators_have(method: &str) -> bool {
             | "next"
             | "min"
             | "max"
+            | "enumerate"
+            | "zip"
+            | "chain"
+            | "flatten"
+            | "step_by"
+            | "fold"
+            | "reduce"
+            | "filter_map"
+            | "flat_map"
+            | "find"
+            | "find_map"
+            | "position"
+            | "partition"
+            | "take_while"
+            | "skip_while"
+            | "min_by"
+            | "max_by"
+            | "min_by_key"
+            | "max_by_key"
     )
 }
 
@@ -1483,6 +1450,27 @@ pub(super) fn is_iterator_call(receiver: &ast::Expr) -> bool {
                     | "filter"
                     | "copied"
                     | "cloned"
+                    | "enumerate"
+                    | "zip"
+                    | "chain"
+                    | "flatten"
+                    | "step_by"
+                    | "filter_map"
+                    | "flat_map"
+                    | "take_while"
+                    | "skip_while"
+                    | "windows"
+                    | "chunks"
+                    | "chunks_exact"
+                    | "char_indices"
+                    | "matches"
+                    | "split_whitespace"
+                    | "split_ascii_whitespace"
+                    | "split_inclusive"
+                    | "split_terminator"
+                    | "splitn"
+                    | "rsplitn"
+                    | "rsplit"
             )
         }),
         _ => false,

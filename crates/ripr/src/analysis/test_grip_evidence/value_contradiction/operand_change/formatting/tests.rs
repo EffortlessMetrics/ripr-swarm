@@ -1,10 +1,16 @@
 //! #21438: every specification that is read prints what `format!` prints.
 
 use super::super::float::Float;
-use super::{Operand, Spec};
+use super::{Arguments, Operand, Spec};
 
 fn printed(spec: &str, value: &Operand) -> Option<String> {
-    Spec::read(spec)?.print(value)
+    let given = Arguments {
+        placed: Vec::new(),
+        named: Vec::new(),
+        next: 0,
+        eval: &|_| None,
+    };
+    Spec::read(spec, &given)?.print(value)
 }
 
 fn double(value: f64) -> Operand {
@@ -34,7 +40,8 @@ fn a_specification_that_is_read_prints_what_format_prints() {
         },
         [0_i64, 7, -7, 123, -12345],
         [
-            "", "3", "03", "<4", ">4", "^4", "*^9", "*<9", "->9", "<04", "?", "4?", "04?", "x>6"
+            "", "3", "03", "<4", ">4", "^4", "*^9", "*<9", "->9", "<04", "?", "4?", "04?", "x>6",
+            "+", "+5", "+05", "x", "X", "#x", "o", "b", "08b", "#010b", "#06X", "*^12b"
         ]
     );
     assert_prints_alike!(
@@ -53,7 +60,8 @@ fn a_specification_that_is_read_prints_what_format_prints() {
         double,
         [0.0_f64, 1.5, -1.5, 2.675, 0.125, 1e21],
         [
-            "", "6", "06", ".0", ".1", ".2", "8.2", "08.2", "<8.1", "*^9.3"
+            "", "6", "06", ".0", ".1", ".2", "8.2", "08.2", "<8.1", "*^9.3", "+", "+.2", "+09.2",
+            "?"
         ]
     );
 }
@@ -64,7 +72,7 @@ fn a_specification_that_is_not_held_prints_nothing() {
         value: 5,
         ty: Some("i64"),
     };
-    for spec in ["+", "#", "x", "#x", "#?", "w$", ".*", ".1", "999"] {
+    for spec in ["#", "#?", "+?", "w$", ".*", ".1", "999"] {
         assert_eq!(printed(spec, &int), None, "{{:{spec}}}");
     }
     let text = Operand::Text("a".to_string());

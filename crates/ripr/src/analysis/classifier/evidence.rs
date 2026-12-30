@@ -86,7 +86,7 @@ fn probe_change<'a>(
 /// change that another input tells apart, so that none of them observes it.
 /// A `CallDeletion` probe asks whether a test notices the call gone, which two
 /// versions that both hold it say nothing about, so it is asked only about a
-/// call the diff did take away (#21474).
+/// call the diff did take away (#21474) or add (#21675).
 /// #21006: a changed condition is asked about too. Its finding is credited only
 /// where a test reaches the input that separates it, and without one the
 /// infection reading already says what is missing.
@@ -108,7 +108,9 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
     let old_owner = old_owner_text(context);
     if context.probe.family == ProbeFamily::CallDeletion
         && !old_owner.as_deref().is_some_and(|old| {
-            crate::analysis::classify::loses_a_call(&context.probe.expression, old, &owner.body)
+            let (call, new) = (&context.probe.expression, owner.body.as_str());
+            crate::analysis::classify::loses_a_call(call, old, new)
+                || crate::analysis::classify::loses_a_call(call, new, old)
         })
     {
         return false;

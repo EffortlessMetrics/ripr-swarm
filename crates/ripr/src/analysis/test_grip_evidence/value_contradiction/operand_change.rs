@@ -40,7 +40,9 @@ use std::rc::Rc;
 mod agreement;
 mod body_owner;
 mod cases;
+mod closures;
 mod constants;
+mod durations;
 mod file_functions;
 mod float;
 mod formatting;
@@ -48,6 +50,8 @@ mod linked_items;
 mod part_read;
 mod patterns;
 mod receiver;
+mod reordering;
+mod std_values;
 mod types;
 mod written;
 
@@ -291,6 +295,9 @@ pub(in crate::analysis) fn rebinds_a_read_name(source: &str, returned_values: bo
         }
         if ast::Fn::can_cast(declared.kind()) {
             return name == "Some"
+                || returned_values
+                    && std_values::found_through_a_reference(name)
+                    && std_values::of_a_type_of_std(&declared)
                 || (matches!(name, "to_string" | "clone")
                     || returned_values && name == "to_owned")
                     && declared
@@ -469,6 +476,17 @@ impl Operand {
             Self::List(held) | Self::Vector(held) => held.iter().all(Self::is_read),
             Self::Record(_, fields) => fields.values().all(Self::is_read),
             _ => true,
+        }
+    }
+
+    /// Whether some number in the value may be rounded another way elsewhere.
+    fn is_rough(&self) -> bool {
+        match self {
+            Self::Float(value) => value.is_rough(),
+            Self::Maybe(Some(held)) | Self::Outcome(Ok(held) | Err(held)) => held.is_rough(),
+            Self::List(held) | Self::Vector(held) => held.iter().any(Self::is_rough),
+            Self::Record(_, fields) => fields.values().any(Self::is_rough),
+            _ => false,
         }
     }
 
@@ -681,6 +699,8 @@ impl Reading<'_> {
             (!names_a_cfg(self.test_body)
                 && test_has_one_immutable_let_before(self.test_body, name, at))
             .then(|| let_initializer_at(self.test_body, name, Some(at)))?
+            // `let seen: HashSet<_> = ..` holds other values than it is given.
+            .filter(|_| !declares_a_collection(self.test_body, name))
         };
         let initializer = read();
         self.initializers
@@ -896,6 +916,16 @@ impl Reading<'_> {
                     return Some(Operand::Bool(*left));
                 }
                 let right = eval(binary.rhs())?;
+                if let Some(value) = durations::binary(op, &left, &right) {
+                    return value;
+                }
+                if let (BinaryOp::CmpOp(op), Some(left), Some(right)) = (
+                    op,
+                    std_values::as_ordering(&left),
+                    std_values::as_ordering(&right),
+                ) {
+                    return Some(Operand::Bool(compare(op, &left, &right)));
+                }
                 if let BinaryOp::CmpOp(CmpOp::Eq { negated }) = op
                     && let Operand::Path(of) | Operand::Record(of, _) = &left
                 {
@@ -1004,21 +1034,20 @@ impl Reading<'_> {
             }
             ast::Expr::MethodCallExpr(call) => {
                 let name = call.name_ref()?;
-                let total = match call.generic_arg_list() {
+                // `.sum::<u64>()`: any other method's type argument may
+                // choose what it does.
+                let chosen = match call.generic_arg_list() {
                     None => None,
-                    // The value is held as the vector it came from, whatever
-                    // it is collected into.
-                    Some(_) if name.text() == "collect" => None,
-                    // `.sum::<u64>()`: any other method's type argument may
-                    // choose what it does.
-                    Some(list) if matches!(name.text(), "sum" | "product") => {
+                    Some(list)
+                        if matches!(name.text(), "sum" | "product" | "collect" | "parse") =>
+                    {
                         let mut arguments = list.generic_args();
                         let (Some(ast::GenericArg::TypeArg(of)), None) =
                             (arguments.next(), arguments.next())
                         else {
                             return None;
                         };
-                        Some(Scalar::named(&of.ty()?.syntax().text().to_string())?)
+                        Some(of.ty()?)
                     }
                     Some(_) => return None,
                 };
@@ -1038,20 +1067,21 @@ impl Reading<'_> {
                     Scope::Test if self.body_owner.is_some() => Some(&none),
                     Scope::Test | Scope::Wrapper(..) => None,
                 };
-                if let Some(names) = names
-                    && let Some(ast::Expr::ClosureExpr(closure)) = call.arg_list()?.args().next()
-                    && let Some(run) = body_owner::OneArgument::read(&closure, names)
+                if let Some((plain, run)) = closures::function_argument(call)
+                    && let Some(names) = names.or_else(|| run.reads_nothing().then_some(&none))
                 {
-                    return run.each(name.text(), &receiver, &|body, names| {
-                        self.eval(body, version, Scope::Owner(names), depth + 1)
+                    let plain: Vec<Operand> = plain
+                        .into_iter()
+                        .map(|argument| eval(Some(argument)))
+                        .collect::<Option<_>>()?;
+                    return closures::applied(name.text(), &receiver, &plain, &|given| {
+                        run.at(self, version, names, depth, given)
                     });
                 }
                 let arguments = call
                     .arg_list()?
                     .args()
-                    .map(|argument| {
-                        eval(body_owner::constant_closure(&argument).or(Some(argument)))
-                    })
+                    .map(|argument| eval(Some(argument)))
                     .collect::<Option<Vec<_>>>()?;
                 if let (Scope::Test, Some(declared), Some(body)) =
                     (scope, &self.receiver, &self.body_owner)
@@ -1060,22 +1090,35 @@ impl Reading<'_> {
                         .first()
                         .is_some_and(|owner| *owner == name.text())
                 {
-                    return body.at(
-                        self,
-                        version,
-                        Some(declared.shape().hold(receiver, false)?),
-                        arguments,
-                    );
+                    return body
+                        .at(
+                            self,
+                            version,
+                            Some(declared.shape().hold(receiver, false)?),
+                            arguments,
+                        )
+                        .filter(|value| !value.is_rough());
+                }
+                if let Some(value) = converted(name.text(), chosen.as_ref(), &receiver) {
+                    return value;
                 }
                 let value = body_owner::container_method(name.text(), &receiver, &arguments)
                     .or_else(|| part_read::part_method(call, name.text(), &receiver, &arguments))
-                    .or_else(|| method_value(name.text(), receiver, &arguments))?;
-                match (total, value) {
-                    (None, value) => Some(value),
-                    (Some(Scalar::Int(of)), Operand::Int { value, ty }) => {
-                        integer(value, shared_type(ty, Some(of))?)
-                    }
-                    (Some(_), _) => None,
+                    .or_else(|| durations::method(name.text(), &receiver, &arguments))
+                    .or_else(|| method_value(name.text(), receiver.clone(), &arguments))
+                    .or_else(|| std_values::method(name.text(), &receiver, &arguments))?;
+                match chosen {
+                    None => Some(value),
+                    Some(of) => match (Scalar::named(&of.syntax().text().to_string()), value) {
+                        (Some(Scalar::Int(of)), Operand::Int { value, ty }) => {
+                            integer(value, shared_type(ty, Some(of))?)
+                        }
+                        (None, Operand::Float(value)) => {
+                            let of = float::Width::named(&of.syntax().text().to_string())?;
+                            value.held(of).map(Operand::Float)
+                        }
+                        _ => None,
+                    },
                 }
             }
             ast::Expr::CallExpr(call) => {
@@ -1116,6 +1159,12 @@ impl Reading<'_> {
                     Scope::Owner(_) => {}
                 }
                 let arguments = arguments()?;
+                if let Scope::Owner(names) = scope
+                    && let Some(name) = plain_name(&call.expr()?)
+                    && let Some(run) = closures::held_closure(call, &name)
+                {
+                    return run.at(self, version, names, depth, &arguments);
+                }
                 if let (Scope::Test, Some(receiver)) = (scope, &self.receiver)
                     && let Some(value) =
                         receiver.constructed(self, version, &call.expr()?, arguments.clone())
@@ -1230,7 +1279,9 @@ impl Reading<'_> {
     ) -> Option<Operand> {
         let Some(below) = position.checked_sub(1) else {
             if let Some(body) = &self.body_owner {
-                return body.at(self, version, None, arguments);
+                return body
+                    .at(self, version, None, arguments)
+                    .filter(|value| !value.is_rough());
             }
             let arguments = arguments
                 .into_iter()
@@ -1416,7 +1467,14 @@ fn negate(op: ast::UnaryOp, value: Operand) -> Option<Operand> {
             integer(value.checked_neg()?, ty)
         }
         // A reference is held as the value behind it.
-        (ast::UnaryOp::Deref, value @ (Operand::Int { .. } | Operand::Bool(_))) => Some(value),
+        (
+            ast::UnaryOp::Deref,
+            value @ (Operand::Int { .. }
+            | Operand::Bool(_)
+            | Operand::Float(_)
+            | Operand::Text(_)
+            | Operand::Path(_)),
+        ) => Some(value),
         (ast::UnaryOp::Neg, Operand::Float(value)) => Some(Operand::Float(value.negated())),
         _ => None,
     }
@@ -1558,7 +1616,27 @@ fn standard_call(call: &ast::CallExpr, arguments: &[Operand]) -> Option<Operand>
     if let Some(value) = body_owner::standard_constructor(&path, arguments) {
         return Some(value);
     }
+    if let Some(value) = durations::built(&path, arguments) {
+        return Some(value);
+    }
     let (scope, name) = path.rsplit_once("::")?;
+    if let (
+        "from_str_radix",
+        Some(Scalar::Int(to)),
+        [Operand::Text(text), Operand::Int { value, .. }],
+    ) = (name, Scalar::named(scope), arguments)
+    {
+        return std_values::parsed(text, to, Some(u32::try_from(*value).ok()?));
+    }
+    if let (Some(width), Some((receiver @ Operand::Float(_), rest))) =
+        (float::Width::named(scope), arguments.split_first())
+    {
+        // `f64::max(a, b)`
+        let Operand::Float(value) = receiver else {
+            return None;
+        };
+        return value.held(width)?.method(name, rest);
+    }
     let (receiver, rest) = arguments.split_first()?;
     let Operand::Int { value, ty } = receiver.clone() else {
         return None;
@@ -1570,11 +1648,36 @@ fn standard_call(call: &ast::CallExpr, arguments: &[Operand]) -> Option<Operand>
             Scalar::Int(named) if name == "from" && rest.is_empty() => {
                 return integer(value, Some(named));
             }
+            Scalar::Int(named) if name == "try_from" && rest.is_empty() => {
+                return std_values::tried(value, named);
+            }
             Scalar::Int(named) => integer(value, shared_type(ty, Some(named))?)?,
             Scalar::Bool => return None,
         },
     };
-    method_value(name, receiver, rest)
+    method_value(name, receiver.clone(), rest).or_else(|| std_values::method(name, &receiver, rest))
+}
+
+/// `collect()` and `parse::<T>()`, whose type argument says what they give.
+/// The outer `None` when `name` is neither.
+fn converted(name: &str, to: Option<&ast::Type>, receiver: &Operand) -> Option<Option<Operand>> {
+    match (name, receiver) {
+        ("parse", Operand::Text(text)) => {
+            Some(to.and_then(|to| std_values::parsed(text, &to.syntax().text().to_string(), None)))
+        }
+        // The caller holds what an unnamed target gives by the type it declares.
+        ("collect", Operand::Vector(_)) => {
+            let Some(to) = to else {
+                return Some(Some(receiver.clone()));
+            };
+            let declared = body_owner::Declared::read(to, &|_| None);
+            Some(match declared {
+                body_owner::Declared::Other => None,
+                declared => declared.hold(receiver.clone()),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// A standard method of an evaluated value. Inherent methods win over any
@@ -1682,6 +1785,16 @@ fn pointer_sized_range(ty: &str, rounding: &str, exact: i128) -> Option<(i128, i
     let (low, high) = readable_range(ty)?;
     ((low..=high).contains(&exact) || (ty == "usize" && exact < 0 && rounding != "wrapping"))
         .then_some((low, high))
+}
+
+/// Whether a `let` of `body` declares `name` as a set, a map or a queue.
+fn declares_a_collection(body: &str, name: &str) -> bool {
+    body.split(&format!("let {name}:")).skip(1).any(|declared| {
+        let ty = declared.split('=').next().unwrap_or_default();
+        ["Set<", "Map<", "Heap<", "Deque<"]
+            .iter()
+            .any(|collection| ty.contains(collection))
+    })
 }
 
 /// Whether an attribute in `body` may compile a statement out. `#[r#cfg(..)]`

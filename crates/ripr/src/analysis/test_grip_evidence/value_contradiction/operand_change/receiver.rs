@@ -211,7 +211,7 @@ fn without_parameters(ty: &str) -> String {
 }
 
 /// The text of `node` with the type's name in place of `Self`.
-fn spelled_out(node: &SyntaxNode, name: &str) -> String {
+pub(super) fn spelled_out(node: &SyntaxNode, name: &str) -> String {
     node.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .map(|token| match token.text() {

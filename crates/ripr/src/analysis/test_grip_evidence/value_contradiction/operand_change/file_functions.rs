@@ -8,6 +8,7 @@
 
 use super::body_owner::Body;
 use super::constants::{has_one_meaning, path_of, touches};
+use super::receiver::spelled_out;
 use super::types::Types;
 use super::{
     BTreeMap, Operand, Reading, Version, count_name_tokens, parse_clean_source_file_memoized,
@@ -91,8 +92,10 @@ impl FileFunctions {
             && has_one_meaning(file, name)
             && !touches(&self.source, function.syntax(), &self.changed))
         .then(|| {
+            // `Self { cents }` of `Money::of` is a `Money`.
+            let of = path.rsplit_once("::").map_or(path, |(of, _)| of);
             Body::read(
-                &function.syntax().text().to_string(),
+                &spelled_out(function.syntax(), of),
                 &Types::of(&self.source, Some(&self.changed)),
             )
         })?
@@ -108,6 +111,8 @@ pub(super) struct Calls {
     other_test: Option<String>,
     /// The functions declared in the body that is running.
     inner: RefCell<BTreeMap<String, Rc<Body>>>,
+    /// How many bodies of the owner's file are running inside each other.
+    running: Cell<usize>,
     nested: Cell<usize>,
     made: Cell<usize>,
 }
@@ -118,6 +123,7 @@ impl Calls {
             file,
             other_test,
             inner: RefCell::default(),
+            running: Cell::new(0),
             nested: Cell::new(0),
             made: Cell::new(0),
         }
@@ -126,10 +132,12 @@ impl Calls {
     /// Have the functions a body declares at hand, and give back those of the
     /// body that called it.
     pub(super) fn enter(&self, inner: &BTreeMap<String, Rc<Body>>) -> BTreeMap<String, Rc<Body>> {
+        self.running.set(self.running.get() + 1);
         self.inner.replace(inner.clone())
     }
 
     pub(super) fn leave(&self, outer: BTreeMap<String, Rc<Body>>) {
+        self.running.set(self.running.get().saturating_sub(1));
         self.inner.replace(outer);
     }
 }
@@ -152,6 +160,8 @@ impl Reading<'_> {
         let inner = self.calls.inner.borrow().get(&path).cloned();
         if names.contains_key(&path)
             || inner.is_none()
+                // A body of the owner's file names that file's functions.
+                && self.calls.running.get() == 0
                 && self.calls.other_test.as_ref().is_some_and(|test| {
                     path.rsplit("::")
                         .next()

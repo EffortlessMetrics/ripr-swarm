@@ -1,0 +1,19 @@
+{
+  "id": "21900-rust-method-builds-with-constructor-separating",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/method_builds_with_constructor_separating",
+  "vector": "a_method_that_builds_with_a_constructor_at_an_input_that_separates_the_versions",
+  "control": "must_stay_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
