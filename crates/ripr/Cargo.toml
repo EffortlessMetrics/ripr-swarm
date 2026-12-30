@@ -261,6 +261,7 @@ test = [
   { name = "invisible_change_let_bound_argument", path = "tests/invisible_change_let_bound_argument.rs", test = false },
   { name = "invisible_change_prose_mentions", path = "tests/invisible_change_prose_mentions.rs", test = false },
   { name = "invisible_change_repeated_local_argument", path = "tests/invisible_change_repeated_local_argument.rs", test = false },
+  { name = "issue_22209_same_variant_routes", path = "tests/issue_22209_same_variant_routes.rs", test = false },
   { name = "iterator_adaptor_propagation", path = "tests/iterator_adaptor_propagation.rs", test = false },
   { name = "iterator_call_credit", path = "tests/iterator_call_credit.rs", test = false },
   { name = "javascript_commonjs_untaken_branch", path = "tests/javascript_commonjs_untaken_branch.rs", test = false },
