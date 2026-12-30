@@ -2211,6 +2211,67 @@ fn diff_only_rust_files_names_build_scripts_and_automation_only() -> Result<(), 
     Ok(())
 }
 
+/// #21746: untracked `build.rs` after a removal commit is diff-only Rust.
+#[test]
+fn untracked_diff_only_rust_files_names_untracked_build_script() -> Result<(), String> {
+    use super::untracked_diff_only_rust_files;
+    use super::workspace::DiffOnlySource;
+    let temp = make_tempdir("untracked-build")?;
+    let root = temp.join("crate");
+    write_file(
+        &root.join("Cargo.toml"),
+        "[package]\nname = 'c'\nversion = '0.1.0'\nedition = '2024'\n",
+    )?;
+    write_file(&root.join("src/lib.rs"), "pub fn a() {}\n")?;
+    write_file(&root.join("build.rs"), "fn main() {}\n")?;
+    crate::git::run_git(&root, &["init", "-q"]).map_err(|err| format!("git init: {err}"))?;
+    crate::git::run_git(&root, &["add", "-A"]).map_err(|err| format!("git add: {err}"))?;
+    crate::git::run_git(
+        &root,
+        &[
+            "-c",
+            "user.email=a@b.c",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
+    )
+    .map_err(|err| format!("git commit: {err}"))?;
+    crate::git::run_git(&root, &["rm", "-q", "build.rs"])
+        .map_err(|err| format!("git rm: {err}"))?;
+    crate::git::run_git(
+        &root,
+        &[
+            "-c",
+            "user.email=a@b.c",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-m",
+            "drop build",
+        ],
+    )
+    .map_err(|err| format!("git commit drop: {err}"))?;
+    write_file(&root.join("build.rs"), "fn main() { println!(\"x\"); }\n")?;
+    write_file(&root.join("notes.txt"), "ignore me\n")?;
+    let named = untracked_diff_only_rust_files(
+        &root,
+        &RiprConfig::default(),
+        Some(std::time::Duration::from_secs(30)),
+    )
+    .map_err(|err| err.to_string())?;
+    let _ = std::fs::remove_dir_all(&temp);
+    assert_eq!(
+        named,
+        vec![(PathBuf::from("build.rs"), DiffOnlySource::BuildScript)]
+    );
+    Ok(())
+}
+
 /// Rewrite `path` with identical content until the inode change time
 /// advances, so ctime-based assertions hold on filesystems with coarse
 /// timestamp granularity. Bounded so a filesystem that never bumps

@@ -91,9 +91,13 @@ pub(in crate::analysis) struct OperandFiles<'a> {
 /// functions. `change` is the baseline and the current text of the changed
 /// expression. `false` when the operand keeps the versions apart, when it is
 /// not read, when several operands or several calls are involved, and when the
-/// call itself has one value on both versions (its input reaches no
-/// difference, which is another reading's to say) unless the change is to a
-/// returned value and every compared operand is read.
+/// call itself has one integer or `bool` value on both versions (its input
+/// reaches no difference, which is another reading's to say) unless the change
+/// is to a returned value and every compared operand is read. No other reading
+/// evaluates a returned string, list, `Option` or `Result`, so one such value
+/// is `true` here where the changed condition answers differently at the
+/// call's arguments (#22524). Where it answers the same, the input is far from
+/// the change, and the finding should name the input that is missing.
 pub(in crate::analysis) fn asserted_operand_hides_change(
     owner: &FunctionSummary,
     forwarders: &[&FunctionSummary],
@@ -142,6 +146,9 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
             reading.body_owner = versions(reading.receiver.as_deref(), current, baseline);
         }
     }
+    // The changed expression on each version, when both parse alone.
+    reading.edit =
+        change.and_then(|(before, after)| parse_operand(before).zip(parse_operand(after)));
     let collapses =
         || parse_operand(operand).and_then(|operand| reading.collapses(&operand, 0)) == Some(true);
     let mut hides = collapses();
@@ -484,6 +491,8 @@ struct Reading<'a> {
     body_owner: Option<Rc<BodyOwner>>,
     /// The type the owner is a method of.
     receiver: Option<Rc<Receiver>>,
+    /// The changed expression, baseline first.
+    edit: Option<(ast::Expr, ast::Expr)>,
     test_body: &'a str,
     /// The assertion's text, read where it occurs once in the body.
     assertion: &'a str,
@@ -528,6 +537,7 @@ impl<'a> Reading<'a> {
             owner: None,
             body_owner: None,
             receiver: None,
+            edit: None,
             test_body: test.body.as_str(),
             assertion: oracle_text.trim(),
             initializers: RefCell::default(),
@@ -590,8 +600,11 @@ impl Reading<'_> {
     }
 
     /// Whether some expression from the call out to `operand` has one value
-    /// on both versions while the call has two. `None` when `operand` does not
-    /// hold exactly one readable call whose value differs.
+    /// on both versions while the call has two. A changed condition can also
+    /// pick another branch that returns the same value: see
+    /// [`asserted_operand_hides_change`]. `None` when `operand` does not hold
+    /// exactly one readable call, or one local that holds it and is read any
+    /// number of times.
     fn collapses(&self, operand: &ast::Expr, depth: usize) -> Option<bool> {
         if depth >= MAX_DEPTH {
             return None;
@@ -643,11 +656,20 @@ impl Reading<'_> {
         let source = match sources.as_slice() {
             [] if holds_masked_local => return Some(true),
             [source] => source,
+            // `r * r` reads one value twice. Two calls stay two sources.
+            [source, others @ ..]
+                if plain_name(source).is_some()
+                    && others
+                        .iter()
+                        .all(|other| plain_name(other) == plain_name(source)) =>
+            {
+                source
+            }
             _ => return None,
         };
         let (changed, unchanged) = self.on_both(source)?;
         if changed.same(&unchanged) {
-            return None;
+            return self.reaches_the_edit(source, 0).then_some(true);
         }
         let whole = operand.syntax().text_range();
         // Every expression on the way out has to be read: one that is not may
@@ -659,9 +681,49 @@ impl Reading<'_> {
                 .skip(1)
                 .take_while(|node| whole.contains_range(node.text_range()))
                 .filter_map(ast::Expr::cast)
-                .map_while(|around| self.on_both(&around))
-                .any(|(changed, unchanged)| changed.same(&unchanged)),
+                .map_while(|around| Some((self.on_both(&around)?, around)))
+                .any(|((changed, unchanged), around)| {
+                    // Beside `r.min(1)`, another read of `r` may still show
+                    // the change.
+                    let range = around.syntax().text_range();
+                    changed.same(&unchanged)
+                        && sources
+                            .iter()
+                            .all(|read| range.contains_range(read.syntax().text_range()))
+                }),
         )
+    }
+
+    /// Whether the changed condition answers differently on the two versions
+    /// at the arguments of the owner's own call in `source`.
+    fn reaches_the_edit(&self, source: &ast::Expr, depth: usize) -> bool {
+        if depth >= MAX_DEPTH {
+            return false;
+        }
+        match source {
+            ast::Expr::CallExpr(call) if self.callee(call) == Some(0) => {
+                self.body_owner.as_ref().is_some_and(|owner| {
+                    call.arg_list()
+                        .and_then(|list| {
+                            list.args()
+                                .map(|argument| {
+                                    self.eval(&argument, Version::Current, Scope::Test, 0)
+                                })
+                                .collect::<Option<Vec<_>>>()
+                        })
+                        .zip(self.edit.as_ref())
+                        .is_some_and(|(arguments, edit)| {
+                            owner.condition_differs(self, edit, arguments)
+                        })
+                })
+            }
+            // A local: the one call that its initializer holds.
+            ast::Expr::PathExpr(_) => plain_name(source)
+                .and_then(|name| self.initializer(&name))
+                .and_then(|text| parse_operand(&text))
+                .is_some_and(|value| self.reaches_the_edit(&value, depth + 1)),
+            _ => false,
+        }
     }
 
     fn on_both(&self, expr: &ast::Expr) -> Option<(Operand, Operand)> {

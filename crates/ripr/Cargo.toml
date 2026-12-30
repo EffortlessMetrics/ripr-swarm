@@ -105,6 +105,7 @@ test = [
   { name = "collected_results_21131", path = "tests/collected_results_21131.rs", test = false },
   { name = "collection_out_parameter_repair", path = "tests/collection_out_parameter_repair.rs", test = false },
   { name = "collection_read_non_discriminating", path = "tests/collection_read_non_discriminating.rs", test = false },
+  { name = "committed_config_reads", path = "tests/committed_config_reads.rs", test = false },
   { name = "committed_name_only_test_target", path = "tests/committed_name_only_test_target.rs", test = false },
   { name = "compile_error_probe_family", path = "tests/compile_error_probe_family.rs", test = false },
   { name = "completions_command", path = "tests/completions_command.rs", test = false },
@@ -666,6 +667,7 @@ test = [
   { name = "typescript_spy_other_method", path = "tests/typescript_spy_other_method.rs", test = false },
   { name = "typescript_structural_sibling_oracle", path = "tests/typescript_structural_sibling_oracle.rs", test = false },
   { name = "typescript_subpath_imports", path = "tests/typescript_subpath_imports.rs", test = false },
+  { name = "typescript_testing_modules", path = "tests/typescript_testing_modules.rs", test = false },
   { name = "typescript_throw_snapshot_boundary", path = "tests/typescript_throw_snapshot_boundary.rs", test = false },
   { name = "typescript_truncated_discovery", path = "tests/typescript_truncated_discovery.rs", test = false },
   { name = "typescript_tsc_outdir_ignored_emit", path = "tests/typescript_tsc_outdir_ignored_emit.rs", test = false },
@@ -942,6 +944,7 @@ lang-rust = ["dep:ra_ap_syntax", "dep:unicode-properties", "ripr-contract/lang-r
 lang-typescript = ["dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_ast_visit", "dep:oxc_parser", "dep:oxc_span", "dep:oxc_syntax", "ripr-contract/lang-typescript"]
 lang-python = ["dep:rustpython-parser", "ripr-contract/lang-python"]
 lang-perl = ["ripr-contract/lang-perl"]
+go-identity-preview = ["ripr-contract/go-identity-preview"]
 
 [dev-dependencies]
 # ADR 0027: facade tests import shared fixtures from the contract crate.
