@@ -125,6 +125,7 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
         crate::analysis::test_grip_evidence::tests_agree_on_the_change(change, question)
     }) && !owner_value_runs_drop_code(owner, old_owner.as_deref(), context.index)
         && !some_code_is_not_indexed(context.index)
+        && !another_file_may_run(owner, context)
 }
 
 /// #21263: whether the deleted call only sets a limit, and no related test may
@@ -142,6 +143,7 @@ pub(in crate::analysis) fn limit_call_unseen(context: &ProbeContext<'_>) -> bool
     !ask_the_related_tests(context, owner, Some(&call.without), |question| {
         crate::analysis::test_grip_evidence::a_test_may_tell_apart(&call.without, question)
     }) && !some_code_is_not_indexed(context.index)
+        && !another_file_may_run(owner, context)
 }
 
 /// #21272: whether the change only moves the capacity of a collection, and
@@ -178,6 +180,10 @@ fn no_file_reads_a_capacity(context: &ProbeContext<'_>, owner: &FunctionSummary)
                     facts.data().source.as_ref(),
                 ))
             }))
+        // A caller elsewhere may have its capacity read by a test of its own.
+        && (!context.index.files().values().any(|facts| {
+            mask_comments_and_strings(facts.data().source.as_ref()).contains("capacity()")
+        }) || !another_file_may_run(owner, context))
 }
 
 /// `test` with each call of its checks and each row of its tables written out
@@ -256,6 +262,18 @@ fn some_code_is_not_indexed(index: &RustIndex) -> bool {
         .files()
         .iter()
         .any(|(path, file)| reads_code_outside_the_index(path, &file.data().source, index))
+}
+
+/// Whether a test that is not among the related ones may run `owner` through a
+/// function that calls it.
+fn another_file_may_run(owner: &FunctionSummary, context: &ProbeContext<'_>) -> bool {
+    let read: BTreeSet<&PathBuf> = context
+        .related_tests
+        .iter()
+        .map(|(test, _)| &test.file)
+        .chain([&owner.file])
+        .collect();
+    crate::analysis::test_grip_evidence::runs_from_another_file(owner, &read, context.index)
 }
 
 /// Whether a value either version builds may run a destructor of the workspace,
