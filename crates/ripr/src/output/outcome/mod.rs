@@ -15,6 +15,7 @@ mod heads;
 use heads::{OutcomeHeadIdentity, ReportedHead};
 mod markdown;
 mod path;
+mod release_change;
 mod render_json;
 mod review;
 
@@ -166,6 +167,8 @@ pub(crate) struct TargetedTestOutcomeReport {
     /// one (#6031). A head-carrying pair that disagrees renders the
     /// mismatch in the receipt itself instead of leaving it on stderr only.
     heads: OutcomeHeadIdentity,
+    /// Set when the snapshots show they came from different ripr releases.
+    release_change: Option<String>,
     before_counts: BTreeMap<String, usize>,
     after_counts: BTreeMap<String, usize>,
     moved: Vec<TargetedTestOutcomeMovement>,
@@ -277,13 +280,23 @@ pub(crate) fn targeted_test_outcome_report_from_json(
     before_path: String,
     after_path: String,
 ) -> Result<TargetedTestOutcomeReport, String> {
-    let (before, before_head) = read_outcome_snapshot(before_json, "before", &before_path)?;
-    let (after, after_head) = read_outcome_snapshot(after_json, "after", &after_path)?;
+    let before = parse_snapshot_json(before_json, "before", &before_path)?;
+    let before_snapshot = parse_static_snapshot(&before)?;
+    let after = parse_snapshot_json(after_json, "after", &after_path)?;
+    let after_snapshot = parse_static_snapshot(&after)?;
     let heads = OutcomeHeadIdentity {
-        before: before_head,
-        after: after_head,
+        before: ReportedHead::read(&before),
+        after: ReportedHead::read(&after),
     };
-    build_targeted_test_outcome_report_from_snapshots(before, after, before_path, after_path, heads)
+    let mut report = build_targeted_test_outcome_report_from_snapshots(
+        before_snapshot,
+        after_snapshot,
+        before_path,
+        after_path,
+        heads,
+    )?;
+    report.release_change = release_change::release_change(&before, &after);
+    Ok(report)
 }
 
 /// Agent verification supplies the heads validated by its artifact contract.
@@ -524,15 +537,6 @@ fn repo_exposure_seam_owners(seams: &[Value]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn read_outcome_snapshot(
-    json: &str,
-    role: &str,
-    path: &str,
-) -> Result<(StaticSnapshot, ReportedHead), String> {
-    let value = parse_snapshot_json(json, role, path)?;
-    Ok((parse_static_snapshot(&value)?, ReportedHead::read(&value)))
-}
-
 fn parse_repo_exposure_static_snapshot(
     json: &str,
     role: &str,
@@ -542,11 +546,15 @@ fn parse_repo_exposure_static_snapshot(
 }
 
 fn parse_snapshot_json(json: &str, role: &str, path: &str) -> Result<Value, String> {
-    serde_json::from_str(json).map_err(|err| {
+    let mut value: Value = serde_json::from_str(json).map_err(|err| {
         format!(
             "{role} snapshot {path} is not valid JSON: {err}; regenerate it with the same command as the other snapshot, either `ripr check --format repo-exposure-json` or `ripr check --json`, so both sides use one format"
         )
-    })
+    })?;
+    // A `json-terse` file codes and indexes repeated text; read it as `json`.
+    crate::output::json::restore_terse_document(&mut value)
+        .map_err(|err| format!("{role} snapshot {path}: {err}"))?;
+    Ok(value)
 }
 
 fn parse_static_snapshot(value: &Value) -> Result<StaticSnapshot, String> {
@@ -732,7 +740,7 @@ fn static_seam_record_from_check_finding(finding: &Value) -> Option<StaticSeamRe
     let (oracle_kind, oracle_strength) = strongest_related_oracle(finding);
     let evidence_path = check_output_ripr_stages(finding);
     let related_tests_total = related_tests_total(None, finding);
-    let observed_values = observed_value_strings(finding);
+    let (observed_values, observed_values_decoded) = check_output_observed_values(finding);
     let missing_discriminators = missing_discriminator_strings(finding);
     // A well-formed empty array is recorded (and satisfiable); a missing key
     // or a malformed value is unrecorded, never `[]` promoted to satisfied.
@@ -749,7 +757,8 @@ fn static_seam_record_from_check_finding(finding: &Value) -> Option<StaticSeamRe
         oracle_kind,
         oracle_strength,
         observed_values,
-        observed_values_complete: finding.get("observed_values_total").is_none(),
+        observed_values_complete: observed_values_decoded
+            && finding.get("observed_values_total").is_none(),
         missing_discriminators,
         missing_discriminators_present,
         contradicted_related_tests: contradicted_related_tests(finding),
@@ -902,6 +911,7 @@ fn build_targeted_test_outcome_report_from_snapshots(
         before_path,
         after_path,
         heads,
+        release_change: None,
         before_counts: targeted_outcome_class_counts(before),
         after_counts: targeted_outcome_class_counts(after),
         moved,
@@ -1382,6 +1392,29 @@ fn observed_value_strings(seam: &Value) -> Vec<String> {
     }
 }
 
+/// Check output only defines integer rows as terse table indexes. A valid
+/// terse input has already been restored before this parser runs, so any
+/// integer still present is not evidence of that value; drop it and mark the
+/// list incomplete rather than inventing a value-level delta.
+fn check_output_observed_values(seam: &Value) -> (Vec<String>, bool) {
+    let Some(items) = seam.get("observed_values").and_then(Value::as_array) else {
+        return (Vec::new(), true);
+    };
+    let mut decoded = true;
+    let values = items
+        .iter()
+        .filter_map(|item| {
+            if item.as_u64().is_some() {
+                decoded = false;
+                return None;
+            }
+            json_scalar_as_string(item)
+                .or_else(|| item.get("value").and_then(json_scalar_as_string))
+        })
+        .collect::<Vec<_>>();
+    (values, decoded)
+}
+
 fn missing_discriminator_strings(seam: &Value) -> Vec<String> {
     match seam.get("missing_discriminators").and_then(Value::as_array) {
         Some(items) => items
@@ -1772,10 +1805,15 @@ fn collect_snapshot_heads(value: &Value, heads: &mut BTreeSet<String>) {
 
 impl TargetedTestOutcomeReport {
     pub(crate) fn head_provenance_disclosure(&self) -> String {
-        format!(
+        let mut line = format!(
             "ripr outcome: comparison matches seams/findings by id. {}",
             self.heads.disclosure()
-        )
+        );
+        if let Some(change) = &self.release_change {
+            line.push(' ');
+            line.push_str(change);
+        }
+        line
     }
 }
 

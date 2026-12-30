@@ -1,0 +1,162 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_earlier_loop_return_takes_the_input/input",
+  "config_path": "<cwd>/fixtures/python_earlier_loop_return_takes_the_input/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:4ee86eae6124210143247af3d2bf29a2e15f303730ac1bc523c88c702b7afa0d","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.py:python_preview:fd282dc5",
+      "canonical_gap_id": "gap:python:src/lib.py:pairs:field_value:field_construction:return_a_10_b_7",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/lib.py:pairs:field_value:field_construction:return_a_10_b_7",
+        "language": "python",
+        "file": "src/lib.py",
+        "owner": "pairs",
+        "behavior_kind": "field_value",
+        "probe_kind": "field_construction",
+        "normalized_discriminator": "return_a_10_b_7"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_lib.py:python_preview:fd282dc5",
+        "family": "field_construction",
+        "delta": "value",
+        "file": "src/lib.py",
+        "line": 4,
+        "expression": "    return {\"a\": 10, \"b\": 7}",
+        "owner": "python:src/lib.py::pairs"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `pairs`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python field construction can propagate through returned or retained object state; exact runtime object flow is not resolved."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `pairs`", "infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.", "propagation weak: Changed Python field construction can propagate through returned or retained object state; exact runtime object flow is not resolved.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches constructed field: return {\"a\": 10, \"b\": 7} (line 4)", "related test tests/test_lib.py:4 test_pairs uses strong exact value oracle: assert pairs([1, 2, 3])[\"a\"] == 1", "missing discriminator not (len(xs) > 0): each strong related test input satisfies at least one preceding early-exit condition (`len(xs) > 0`) and exits the owner before the changed line; the changed line never executes under an observed input"],
+      "flow_sinks": [
+        {"kind":"struct_field","text":"return {\"a\": 10, \"b\": 7}","line":4}
+      ],
+      "evidence": ["owner: pairs", "owner_kind: function", "missing_discriminator: not (len(xs) > 0)", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_pairs", "suggested_test_node_id: tests/test_lib.py::test_pairs", "suggested_verify_command: python -m pytest tests/test_lib.py::test_pairs", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_pairs)", "test_verify_command: python -m pytest tests/test_lib.py::test_pairs (test_pairs)", "related_test_relation: syntactic_call (test_pairs)", "test_oracle: exact_value strong (test_pairs)", "test_oracle_shape: field_assertion (test_pairs)"],
+      "missing": ["A strong Python oracle reaches `pairs`, but static evidence does not place a related test input inside the guarding arm `not (len(xs) > 0)`; every observed input leaves the changed line unexecuted (observation_unverified). Add a test input that satisfies the guarding condition."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "not (len(xs) > 0)",
+            "reason": "each strong related test input satisfies at least one preceding early-exit condition (`len(xs) > 0`) and exits the owner before the changed line; the changed line never executes under an observed input",
+            "flow_sink": {"kind":"struct_field","text":"return {\"a\": 10, \"b\": 7}","line":4}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "not (len(xs) > 0)",
+          "reason": "each strong related test input satisfies at least one preceding early-exit condition (`len(xs) > 0`) and exits the owner before the changed line; the changed line never executes under an observed input",
+          "flow_sink": {"kind":"struct_field","text":"return {\"a\": 10, \"b\": 7}","line":4}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_pairs",
+          "file": "tests/test_lib.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert pairs([1, 2, 3])[\"a\"] == 1"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_lib.py",
+        "suggested_test_name": "test_pairs",
+        "suggested_test_node_id": "tests/test_lib.py::test_pairs",
+        "verify_command": "python -m pytest tests/test_lib.py::test_pairs",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:src/lib.py:pairs:field_value:field_construction:return_a_10_b_7",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "pairs",
+        "changed_behavior": "field_value changed at src/lib.py:4: `return {\"a\": 10, \"b\": 7}`",
+        "current_test_evidence": "tests/test_lib.py:4 test_pairs currently has oracle_strength=strong, oracle_kind=exact_value: assert pairs([1, 2, 3])[\"a\"] == 1",
+        "missing_discriminator": "not (len(xs) > 0)",
+        "recommended_test_shape": "Strengthen the existing pytest field/object assertion for `not (len(xs) > 0)`.",
+        "suggested_assertion": "Assert the returned object or field satisfies `not (len(xs) > 0)`.",
+        "suggested_location": {
+          "test_file": "tests/test_lib.py",
+          "test_name": "test_pairs",
+          "pytest_node_id": "tests/test_lib.py::test_pairs"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_lib.py::test_pairs",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a field/object assertion for the missing check `not (len(xs) > 0)`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a field/object assertion for the missing check `not (len(xs) > 0)`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "observed_sink": "assert pairs([1, 2, 3])[\"a\"] == 1",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/lib.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/lib.py","digest":"sha256:5f13fc5ad86b58b4d7617c9a38b8ba2f06c2eb977d3d76a652d0d7890f537011"},{"path":"tests/test_lib.py","digest":"sha256:d1dd75db3719902246b2e5ceedd2e1531eb47d98aba6dc47bfc8c8b01542b1c5"}]}
+}

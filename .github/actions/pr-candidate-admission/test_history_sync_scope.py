@@ -309,9 +309,14 @@ class NativeAdmissionTests(WorkflowFixture):
         values = dict(ADMISSION_RESULT='success', PROOF_PHASE='qualification',
                       ADMISSION_STATUS='admitted', DOCS_DETECT_RESULT='success',
                       DOCS_ONLY='false', EVENT_NAME='merge_group', LABEL_NAME='',
-                      SELECT_RESULT='success', SELECTED='true', CANCELLED='false')
+                      SELECT_RESULT='success', SELECTED='true', CANCELLED='false',
+                      RUN_ID='52017411829', ATTEMPT='1', REQUEST='52017411829-1',
+                      REPOSITORY='EffortlessMetrics/ripr-swarm')
         values.update(overrides)
+        values['CURRENT_REQUEST'] = f"{values['RUN_ID']}-{values['ATTEMPT']}"
         atoms = {
+            'needs.admission.outputs.request': 'REQUEST',
+            "format('{0}-{1}', github.run_id, github.run_attempt)": 'CURRENT_REQUEST',
             'needs.admission.result': 'ADMISSION_RESULT',
             'needs.admission.outputs.proof_phase': 'PROOF_PHASE',
             'needs.admission.outputs.status': 'ADMISSION_STATUS',
@@ -321,6 +326,8 @@ class NativeAdmissionTests(WorkflowFixture):
             'needs.vscode-select.outputs.selected': 'SELECTED',
             'github.event_name': 'EVENT_NAME',
             'github.event.label.name': 'LABEL_NAME',
+            # policy/repository-guard.toml: product jobs run only in ripr-swarm.
+            'github.repository': 'REPOSITORY',
         }
         for atom, variable in atoms.items():
             expression = expression.replace(atom, f'"${variable}"')
@@ -414,6 +421,9 @@ class NativeAdmissionTests(WorkflowFixture):
         for phase in ('qualification',):
             for job in ('rust-github', 'rust-github-tests', 'vscode-select', 'vscode-e2e'):
                 self.assertTrue(self.allocated(job, PROOF_PHASE=phase), job)
+                # The repository guard keeps the swarm portfolio out of public ripr.
+                self.assertFalse(self.allocated(job, PROOF_PHASE=phase,
+                                                REPOSITORY='EffortlessMetrics/ripr'), job)
             self.assertFalse(self.allocated('docs-gate', PROOF_PHASE=phase))
             self.assertTrue(self.allocated('docs-gate', PROOF_PHASE=phase, DOCS_ONLY='true'))
             for job in ('rust-github', 'rust-github-tests'):
@@ -423,6 +433,18 @@ class NativeAdmissionTests(WorkflowFixture):
                 self.assertFalse(self.allocated(job, CANCELLED='true'))
                 for unknown in ('', 'unknown'):
                     self.assertFalse(self.allocated(job, PROOF_PHASE=unknown))
+
+        # Failed-job retries retain successful admission outputs. A rerun with
+        # a fresh admission on the same attempt still needs every selected job.
+        for job in ('rust-github', 'rust-github-tests', 'docs-gate', 'vscode-e2e'):
+            with self.subTest(job=job):
+                scope = dict(DOCS_ONLY='true' if job == 'docs-gate' else 'false')
+                self.assertFalse(self.allocated(job, ATTEMPT='2', **scope))
+                self.assertFalse(self.allocated(job, RUN_ID='52017411830', **scope))
+                self.assertFalse(self.allocated(job, REQUEST='', **scope))
+                self.assertTrue(self.allocated(job, ATTEMPT='2', REQUEST='52017411829-2', **scope))
+                self.assertTrue(self.allocated(job, EVENT_NAME='pull_request',
+                                               LABEL_NAME='merge-ready', REQUEST='', **scope))
 
     def test_h_admission_requires_positive_metadata_verdicts(self) -> None:
         for name in ('ADMISSION_RESULT', 'DOCS_DETECT_RESULT',

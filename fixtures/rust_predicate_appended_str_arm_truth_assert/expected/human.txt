@@ -18,7 +18,7 @@ Start here:
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach is_verbose: long_flag_is_verbose
-    - infection yes: A related test passes "--verbose", which makes the added `||` arm true while every original string-equality arm is false, so the input reaches the change
+    - infection yes: `flag == "-v"` and `flag == "-v" || flag == "--verbose"` give different answers at `is_verbose("--verbose")`, which a related test calls
     - 9 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
