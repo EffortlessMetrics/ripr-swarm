@@ -3987,9 +3987,9 @@ mod constructor_receiver;
 mod enum_cast_receiver;
 mod evaluated_std_call;
 mod file_shadow;
-mod guarded_tail;
 #[cfg(test)]
 mod file_shadow_tests;
+mod guarded_tail;
 mod helper_call;
 mod item_receiver_change;
 pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
