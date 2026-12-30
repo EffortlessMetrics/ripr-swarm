@@ -1025,8 +1025,9 @@ fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
             axis.extend(Value::array(items.iter().rev().cloned().collect()));
             axis.extend(Value::array(Vec::new()));
             if items.is_empty() {
-                let numbers = vec![Value::Num(2.0), Value::Num(3.0)];
-                axis.extend(Value::array(numbers));
+                for numbers in [[2.0, 3.0], [2.0, 2.0]] {
+                    axis.extend(Value::array(numbers.map(Value::Num).to_vec()));
+                }
                 axis.extend(text("a").and_then(|word| Value::array(vec![word])));
             }
             // Sorted as text, 10 stands before 9.
