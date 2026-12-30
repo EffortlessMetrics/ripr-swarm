@@ -661,20 +661,23 @@ fn an_optional_serde_derive_keeps_the_credit() -> Result<(), String> {
     if kept.iter().any(|class| *class != ExposureClass::Exposed) {
         return Err(format!("optional serde: {kept:?}"));
     }
-    // A derive that is not known may declare another `Version`.
-    let unknown = format!(
-        "{}#[cfg_attr(feature = \"x\", derive(Clone), derive(Magic))]\npub struct Seed;\n",
-        FREE.replace("crate::error::DemoError", "crate::error::*")
-    );
+    // A derive that is not known may declare another `Version`. A second place
+    // holds the text, so that only the reading of `fmt` can credit the pin.
     let row = Row {
         name: "unknown derive",
         imports: "use demo::p::parse;",
         value: r#"parse("").unwrap_err()"#,
         ..ROW
     };
-    let open = classes(&row, &[("src/p.rs", &unknown)])?;
-    if open.contains(&ExposureClass::Exposed) {
-        return Err(format!("unknown derive: {open:?}"));
+    for (derive, credited) in [("Debug", true), ("Magic", false)] {
+        let source = format!(
+            "{}#[cfg_attr(feature = \"x\", derive(Clone), derive({derive}))]\npub struct Seed;\npub const SECOND: &str = \"duration was empty\";\n",
+            FREE.replace("crate::error::DemoError", "crate::error::*")
+        );
+        let open = classes(&row, &[("src/p.rs", &source)])?;
+        if open.contains(&ExposureClass::Exposed) != credited {
+            return Err(format!("derive({derive}): {open:?}"));
+        }
     }
     // Without its derive, `error` is an attribute macro that may rewrite the
     // function or add a `to_string` to the type.
@@ -685,7 +688,10 @@ fn an_optional_serde_derive_keeps_the_credit() -> Result<(), String> {
         ),
         ("pub enum", "#[error]\npub enum"),
     ] {
-        let rewritten = ERROR.replace(from, to);
+        let rewritten = format!(
+            "{}pub const SECOND: &str = \"duration was empty\";\n",
+            ERROR.replace(from, to)
+        );
         let open = classes(&ROW, &[("src/error.rs", &rewritten), ("diff.patch", &diff)])?;
         if open.contains(&ExposureClass::Exposed) {
             return Err(format!("attribute macro on {to}: {open:?}"));

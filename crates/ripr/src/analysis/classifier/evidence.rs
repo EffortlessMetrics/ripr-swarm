@@ -395,6 +395,25 @@ impl ClassifiedProbeEvidence {
         self.finish_exact_pin(&flow.test, &flow.file, flow.line, &flow.assertion)
     }
 
+    /// #22858: replace the stage evidence of a changed text with the check
+    /// that needs it.
+    pub(in crate::analysis) fn apply_distinct_text_flow(
+        &mut self,
+        flow: &crate::analysis::classify::DistinctTextFlow,
+    ) -> ExposureClass {
+        let stage =
+            |summary: String| StageEvidence::new(StageState::Yes, Confidence::Medium, summary);
+        self.reach = stage(format!(
+            "`{}` needs {:?}, which stands only on the changed line",
+            flow.test, flow.text
+        ));
+        self.infect = stage(format!("No removed line held {:?}", flow.text));
+        self.propagate = stage("The test reads the text the changed line writes".to_string());
+        self.observe = stage(format!("`{}` requires the text", flow.assertion));
+        self.discriminate = stage(format!("`{}` fails without the text", flow.assertion));
+        self.finish_exact_pin(&flow.test, &flow.file, flow.line, &flow.assertion)
+    }
+
     /// Cite `assertion` as the exact check that every stage above names.
     fn finish_exact_pin(
         &mut self,

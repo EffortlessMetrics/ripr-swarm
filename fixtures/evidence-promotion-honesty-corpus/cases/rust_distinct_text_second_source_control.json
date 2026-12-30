@@ -1,0 +1,24 @@
+{
+  "id": "rust_distinct_text_second_source_control",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_distinct_text_second_source_control",
+  "vector": "a_text_with_another_source_does_not_credit_the_changed_line",
+  "probe_family": "match_arm",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

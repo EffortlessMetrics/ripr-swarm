@@ -76,6 +76,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #5334: a test pins the whole text the changed line of a `Display`
     /// `fmt` writes, on the error of a workspace function it calls.
     pub display_text_flow: Option<super::DisplayTextFlow>,
+    /// #22858: the check that needs a text only the changed line holds.
+    pub distinct_text_flow: Option<super::DistinctTextFlow>,
     /// #5334: the assertion that notices a changed `from_str` arm.
     pub from_str_flow: Option<super::FromStrFlow>,
     /// #14852: the owner's whole-body constant tail replaced a different
@@ -243,6 +245,7 @@ impl<'a> ProbeContext<'a> {
             workspace_root: None,
             scip_bindings: None,
             display_text_flow: None,
+            distinct_text_flow: None,
             from_str_flow: None,
             constant_tail_change: None,
             deleted_guard_agreement: None,

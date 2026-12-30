@@ -1,0 +1,4 @@
+[package]
+name = "rust_distinct_text_second_source_control"
+version = "0.1.0"
+edition = "2024"

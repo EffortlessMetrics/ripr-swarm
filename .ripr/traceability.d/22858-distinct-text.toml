@@ -1,0 +1,20 @@
+# Registers a new fixed text that one check of a test needs (#22858) under RIPR-SPEC-0297.
+[[extend]]
+id = "RIPR-SPEC-0297"
+tests = [
+  "crates/ripr/tests/distinct_text.rs::a_check_that_needs_the_new_text_notices_the_line",
+  "crates/ripr/tests/distinct_text.rs::the_text_is_read_in_other_kinds_of_lines",
+  "crates/ripr/tests/distinct_text.rs::a_check_that_may_not_run_or_does_not_need_the_text_says_nothing",
+  "crates/ripr/tests/distinct_text.rs::a_text_with_another_source_says_nothing",
+  "crates/ripr/tests/distinct_text.rs::a_line_that_changes_more_than_the_text_stays_open",
+  "crates/ripr/tests/distinct_text.rs::a_program_or_a_snapshot_check_needs_the_text",
+]
+fixtures = [
+  "fixtures/rust_distinct_text_behind_trait",
+  "fixtures/rust_distinct_text_second_source_control",
+]
+code = [
+  "crates/ripr/src/analysis/classify/distinct_text.rs",
+  "crates/ripr/src/analysis/classify/distinct_text/expected.rs",
+  "crates/ripr/src/analysis/classify/distinct_text/sources.rs",
+]

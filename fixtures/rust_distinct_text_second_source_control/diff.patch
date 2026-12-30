@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,7 +8,7 @@
+ impl fmt::Display for E {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         match self {
+-            E::Drop => write!(f, "bad"),
++            E::Drop => write!(f, "formatting would drop a comment"),
+             E::Other(n) => write!(f, "other {n}"),
+         }
+     }
