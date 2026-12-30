@@ -1,5 +1,7 @@
 //! Change classifier for the TypeScript preview adapter.
 
+mod unread_check;
+
 pub(super) mod added_guard;
 mod blanked_bodies;
 #[cfg(test)]
@@ -23,7 +25,6 @@ pub(super) use owner_mentions::CallerText;
 
 mod class_field;
 mod nullish_param_guard;
-mod unread_check;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
 
