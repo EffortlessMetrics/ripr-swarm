@@ -511,24 +511,55 @@ fn stat_says_gone(is_dir: std::io::Result<bool>) -> bool {
     }
 }
 
-/// A failure met after the repository root vanished, replaced by the restart
-/// route. A failure that already carries it keeps its own detail, and a
-/// cancelled attempt stays cancelled.
-fn root_gone_or(root: &Path, failure: AttemptFailure) -> AttemptFailure {
-    if !root_is_gone(root)
-        || crate::analysis::cancellation::current_abort_kind().is_some()
-        || failure.recovery == RESTART_ROOT_GONE_RECOVERY
-    {
-        return failure;
-    }
+/// The restart route for an attempt whose repository root vanished.
+fn root_gone_failure(root: &Path) -> AttemptFailure {
+    let state = if root_is_gone(root) {
+        "does not exist or is not a directory"
+    } else {
+        "lost its `.git` entry while the refresh ran (the directory was deleted or replaced)"
+    };
     AttemptFailure::new(
         CODE_ANALYSIS_FAILED,
         format!(
-            "repository root {} does not exist or is not a directory, so this refresh could not finish",
+            "repository root {} {state}, so this refresh could not finish",
             root.display()
         ),
         RESTART_ROOT_GONE_RECOVERY,
     )
+}
+
+/// Whether `root` held a `.git` entry when the attempt started. A root that
+/// had one and lost it was deleted, even where a late write (the cache under
+/// `target/ripr`) has since recreated the directory itself.
+fn root_git_entry(root: &Path) -> bool {
+    matches!(root.join(".git").try_exists(), Ok(true))
+}
+
+/// The attempt's result, read once the root is known to be there still
+/// (#21582). An attempt can finish after the root was deleted, because its
+/// late steps read what earlier ones held; it then describes a repository no
+/// later call can read, so it fails with the restart route and commits no
+/// snapshot. A failure met after the root vanished takes the same route in
+/// place of that stage's retry (#20434); one that already carries it keeps
+/// its own detail. `had_git_entry` is [`root_git_entry`] from before the
+/// attempt. A cancelled attempt stays cancelled.
+fn settle_against_root<T>(
+    root: &Path,
+    had_git_entry: bool,
+    result: Result<T, AttemptFailure>,
+) -> Result<T, AttemptFailure> {
+    let live = || crate::analysis::cancellation::current_abort_kind().is_none();
+    let deleted = || {
+        root_is_gone(root) || (had_git_entry && matches!(root.join(".git").try_exists(), Ok(false)))
+    };
+    match result {
+        Ok(_done) if live() && deleted() => Err(root_gone_failure(root)),
+        Ok(done) => Ok(done),
+        Err(failure) if failure.recovery != RESTART_ROOT_GONE_RECOVERY && live() && deleted() => {
+            Err(root_gone_failure(root))
+        }
+        Err(failure) => Err(failure),
+    }
 }
 
 /// The command that fetches a shallow clone's missing history, with the root
@@ -3463,8 +3494,10 @@ pub(crate) fn run_check_cancellable(
     #[cfg(not(unix))]
     let own_token: Option<AnalysisCancellationToken> = None;
     // Whichever stage first meets a vanished root (#20434), the answer is the
-    // restart route, not that stage's retry.
-    let attempt = || attempt().map_err(|failure| root_gone_or(root, failure));
+    // restart route, not that stage's retry; an attempt that finished without
+    // meeting it is refused the same way (#21582).
+    let had_git_entry = root_git_entry(root);
+    let attempt = || settle_against_root(root, had_git_entry, attempt());
     let Some(token) = explicit_token.or(own_token.as_ref()) else {
         return attempt();
     };

@@ -286,6 +286,37 @@ fn source_movement_between_findings_and_inventory_withholds_the_card() -> Result
     Ok(())
 }
 
+/// #21582: a root deleted while the refresh runs fails the attempt with the
+/// restart route from whichever step is running, including a refresh whose
+/// remaining steps would all have finished.
+#[test]
+fn a_root_deleted_during_the_refresh_fails_with_the_restart_route() -> Result<(), String> {
+    let fixture = install_fixture("deleted-root")?;
+    let root = fixture.root.clone();
+    after_worktree_findings_hook::install(move || {
+        let _ = std::fs::remove_dir_all(&root);
+    });
+    let failure = match run_check(
+        &fixture.root,
+        Some(ROOT_IDENTITY),
+        None,
+        RefreshSource::Worktree,
+    ) {
+        Ok(_snapshot) => return Err("a refresh over a deleted root reported success".to_string()),
+        Err(failure) => failure,
+    };
+    if fixture.root.join(".git").exists() {
+        return Err("the hook did not delete the fixture repository".to_string());
+    }
+    if failure.recovery != super::workspace::RESTART_ROOT_GONE_RECOVERY {
+        return Err(format!(
+            "expected the restart route: {} / {}",
+            failure.detail, failure.recovery
+        ));
+    }
+    Ok(())
+}
+
 /// The same control for a consumed test file (the oracle side of the card).
 #[test]
 fn test_oracle_movement_between_findings_and_inventory_withholds_the_card() -> Result<(), String> {
