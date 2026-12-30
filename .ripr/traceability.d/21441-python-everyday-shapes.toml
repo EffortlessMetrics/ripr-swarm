@@ -5,4 +5,5 @@ tests = [
   "crates/ripr/src/analysis/language/python/everyday_shapes_tests.rs::one_member_written_over_another_needs_one_of_the_two",
   "crates/ripr/src/analysis/language/python/everyday_shapes_tests.rs::a_table_column_of_true_and_false_is_an_exact_expectation",
   "crates/ripr/src/analysis/language/python/everyday_shapes_tests.rs::a_table_of_the_same_name_in_another_module_is_that_modules_own",
+  "crates/ripr/src/analysis/language/python/everyday_shapes_tests.rs::a_changed_elif_an_earlier_arm_keeps_the_call_from_is_not_noticed",
 ]

@@ -110,3 +110,37 @@ fn a_table_of_the_same_name_in_another_module_is_that_modules_own() -> Check {
     }
     Ok(())
 }
+
+#[test]
+fn a_changed_elif_an_earlier_arm_keeps_the_call_from_is_not_noticed() -> Check {
+    let shapes = [
+        "    elif x in <EDIT>:\n",
+        "    elif x in (\n        1,\n        <EDIT>,\n    ):\n",
+        "    elif x == <EDIT>:\n",
+    ];
+    for (index, elif) in shapes.into_iter().enumerate() {
+        let edit = if index == 0 {
+            ("(1, 2)", "(1, 3)")
+        } else {
+            ("2", "3")
+        };
+        for (arms, wanted) in [
+            ("    if x > 1:\n        return \"low\"\n", false),
+            (
+                "    if x < 0:\n        return \"low\"\n    elif x > 1:\n        return \"low\"\n",
+                false,
+            ),
+            ("    if x > 5:\n        return \"low\"\n", true),
+        ] {
+            let source =
+                format!("def f(x):\n{arms}{elif}        return \"hit\"\n    return \"no\"\n");
+            let result = if wanted { "hit" } else { "low" };
+            let test = format!("def test_f():\n    assert f(3) == \"{result}\"\n");
+            let class = class_of(&source, edit, "f", &test, &[])?;
+            if (class == ExposureClass::Exposed) != wanted {
+                return Err(format!("{class:?} for\n{source}"));
+            }
+        }
+    }
+    Ok(())
+}

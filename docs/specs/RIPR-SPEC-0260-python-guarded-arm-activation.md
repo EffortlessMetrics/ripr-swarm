@@ -137,6 +137,11 @@ bind:
   `with` body, and an exit nested deeper (a `return` under an `if` inside a
   loop) are not read and keep the existing verdict, as does a run with no
   readable call row.
+- Changed `elif` (#21441): its condition is tested only for inputs that no
+  earlier arm of the chain takes, so those arms are read as the chain
+  conditions of an `else` arm are. In `if x > 1: ... elif x in (1, 3):` the
+  call `f(3)` never makes the changed comparison, and the reason says that the
+  line is reached only when no earlier arm is taken.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain
