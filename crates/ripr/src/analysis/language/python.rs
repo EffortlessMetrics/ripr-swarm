@@ -476,6 +476,7 @@ mod property_read;
 mod raised_local;
 mod raised_message;
 mod reexports;
+mod reindented_lines;
 mod related_tests;
 mod replaced_checks;
 mod repo;
@@ -3474,6 +3475,20 @@ impl PythonAdapter {
                 );
                 publish_production_finding(&mut findings, finding);
             }
+            // #21333: a line the diff only re-indented is not the change.
+            if let (Some(new_source), Some(old_source)) = (
+                workspace_read.sources.get(&changed.path),
+                old_source.as_deref(),
+            ) {
+                reindented_lines::drop_reindented_line_findings(
+                    changed,
+                    new_source,
+                    old_source,
+                    &counterparts,
+                    &mut findings,
+                    file_start,
+                );
+            }
         }
         new_function_test::place_each(
             &mut findings,
@@ -3742,6 +3757,9 @@ mod literal_fixture_tests;
 
 #[cfg(test)]
 mod param_fixture_tests;
+
+#[cfg(test)]
+mod case_keywords_tests;
 
 #[cfg(test)]
 mod dunder_class_method_relation_tests;

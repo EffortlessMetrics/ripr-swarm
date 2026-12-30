@@ -5,6 +5,8 @@ mod blanked_bodies;
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
 mod changed_constant;
+#[cfg(test)]
+mod field_read_tests;
 mod owner_mentions;
 mod unseen_change;
 
@@ -2192,7 +2194,8 @@ fn ts_effect_call_after_name(tail: &str) -> Option<&str> {
 fn ts_effect_reads_a_field(code: &str) -> bool {
     let mut at = 0;
     while let Some(byte) = code.as_bytes().get(at) {
-        let rest = &code[at + 1..];
+        // Empty inside a multi-byte character, which no arm below reads.
+        let rest = code.get(at + 1..).unwrap_or_default();
         match byte {
             b'(' | b'{' => match ts_effect_matching_close(rest) {
                 Some(close) => at += close + 1,
@@ -6142,6 +6145,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         && super::returned_value_witness::runs_straight_through(&ts_mask_literals_and_comments(
             &candidate.test.body_text,
         ));
+    let loop_exits = std::cell::OnceCell::new();
     for assertion in &candidate.test.assertions {
         let pins_class =
             pin_facts.is_some_and(|facts| facts.credits(&candidate.test.file, assertion));
@@ -6314,6 +6318,18 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                     &owner.params,
                 )
             } else {
+                // #21365: a loop above the comparison may end the call first.
+                let runs_past_loops = || {
+                    let expected = matches!(
+                        assertion.oracle_kind,
+                        OracleKind::ExactValue | OracleKind::WholeObjectEquality
+                    )
+                    .then_some(assertion.expected_value_or_variant.as_deref())
+                    .flatten();
+                    !loop_exits
+                        .get_or_init(|| ts_loop_exits_before(owner, source_line))
+                        .may_give(expected)
+                };
                 literals.iter().any(|literal| {
                     boundary_literal_reaches_read_argument(
                         &arguments,
@@ -6322,6 +6338,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                         &effective_right,
                         owner,
                         strict_numeric_kind,
+                        &runs_past_loops,
                     )
                 })
             };
@@ -6693,6 +6710,7 @@ pub(crate) fn ts_arm_change_witnessed(
     ts_conditional_call_witnessed(
         &ConditionalCallWitness {
             param_index: change.param_index,
+            loop_exits: &change.loop_exits,
             expected_is_dead: &|expected| change.expected_is_dead(expected),
             selects: &|argument, test| {
                 change.selects_changed_arm(argument, |test_path, owner_path| {
@@ -6729,6 +6747,7 @@ pub(crate) fn ts_threshold_move_witnessed(
     ts_conditional_call_witnessed(
         &ConditionalCallWitness {
             param_index: change.param_index,
+            loop_exits: &change.loop_exits,
             expected_is_dead: &|expected| change.expected_is_dead(expected),
             selects: &|argument, _test| change.flips(argument),
         },
@@ -6743,6 +6762,7 @@ pub(crate) fn ts_threshold_move_witnessed(
 /// parameter its call must set, and how a literal argument is judged.
 struct ConditionalCallWitness<'a> {
     param_index: usize,
+    loop_exits: &'a LoopExits,
     expected_is_dead: &'a dyn Fn(&str) -> bool,
     selects: &'a dyn Fn(&str, &TypeScriptTest) -> bool,
 }
@@ -6780,6 +6800,9 @@ fn ts_conditional_call_witnessed(
                     .expected_value_or_variant
                     .as_deref()
                     .is_some_and(|expected| (witness.expected_is_dead)(expected))
+                || witness
+                    .loop_exits
+                    .may_give(assertion.expected_value_or_variant.as_deref())
             {
                 return false;
             }
@@ -10563,6 +10586,7 @@ fn boundary_literal_reaches_read_argument(
     right: &str,
     owner: &TypeScriptOwner,
     strict_numeric_kind: bool,
+    runs_past_loops: &dyn Fn() -> bool,
 ) -> bool {
     let operand = if is_boundary_literal(right) {
         left
@@ -10585,7 +10609,8 @@ fn boundary_literal_reaches_read_argument(
                 .is_some_and(|argument| {
                     object_argument_pins_literal(argument, field, literal, strict_numeric_kind)
                         || (field == "length"
-                            && argument_pins_length(owner, base, argument, literal))
+                            && argument_pins_length(owner, base, argument, literal)
+                            && runs_past_loops())
                 });
     }
     if !can_read_positional_argument(operand, owner) {
@@ -15360,6 +15385,39 @@ fn classify_resolved_owner_once(
                 ),
             });
         }
+    }
+    // #21650: a `.then` fulfilment handler runs only when its promise
+    // fulfils; a rejected input on every related call never enters it.
+    if matches!(
+        verdict.class,
+        ExposureClass::Exposed | ExposureClass::WeaklyExposed
+    ) && let Some(parameter) = super::then_handler_rejected::parameter_rejected_on_every_call(
+        line,
+        line_text,
+        old_line_text.filter(|_| context.single_line_replacement),
+        owner,
+        related_candidates,
+        all_tests,
+        super::then_handler_rejected::WorkspaceReach {
+            sources: sources.filter(|_| context.collection_member_scan.workspace_read_complete),
+            reexport_index,
+            alias_map,
+            workspace_root,
+        },
+    ) {
+        verdict.class = ExposureClass::ReachableUnrevealed;
+        verdict.discriminate_state = StageState::Unknown;
+        verdict.missing = vec![format!(
+            "The change to `{}` sits inside a `.then` fulfilment handler: the related test calls that were read each pass `{parameter}` a `Promise.reject(..)`, so those calls do not run the handler holding this line. Add a case whose `{parameter}` fulfils, and assert on what the handler produces.",
+            owner.name
+        )];
+        infection = Some(TsInfectionVerdict {
+            state: StageState::No,
+            shape: "branch_not_entered",
+            summary: format!(
+                "No related test call that was read runs the `.then` handler: each passes `{parameter}` a rejected promise."
+            ),
+        });
     }
     // #17065: after `default_applied` infection, promote to `exposed` when
     // value-aware evaluation shows the exact assertion tracks the old vs new

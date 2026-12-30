@@ -3212,6 +3212,69 @@ fn candidate_call_rows(
                     expand_loops,
                 )
                 else {
+                    // The binder refuses every unpack. `**kwargs` over a
+                    // parametrize column of dict literals runs the call each
+                    // case spells (#21647).
+                    if let Some(parametrize) = &candidate.test.parametrize
+                        && let Some(arglists) =
+                            case_keywords::case_keyword_arglists(candidate.test, arglist)
+                    {
+                        let line = first_line + text[..offset].matches('\n').count();
+                        let arglist_end =
+                            arglist.as_ptr().addr() - text.as_ptr().addr() + arglist.len();
+                        let shown = call_line_text(text, offset, arglist_end + 1 - offset);
+                        let mut case_rows = Vec::new();
+                        let mut unread = false;
+                        for (index, (case, spelled)) in
+                            parametrize.cases.iter().zip(&arglists).enumerate()
+                        {
+                            let Some((
+                                bindings,
+                                case_arguments,
+                                elements,
+                                dict_keys,
+                                unread_name,
+                                _,
+                                lengths,
+                            )) = bind_call_arguments(
+                                owner,
+                                constants,
+                                candidate.test,
+                                skip,
+                                spelled,
+                                call_start,
+                                false,
+                            )
+                            else {
+                                case_rows.clear();
+                                break;
+                            };
+                            unread |= unread_name
+                                || case_arguments.iter().any(|(_, argname)| {
+                                    case.get(argname).is_some_and(|value| {
+                                        literal_value(value).is_none() && is_bare_name(value.trim())
+                                    })
+                                });
+                            case_rows.push(parametrize_case_row(
+                                &candidate.test.file,
+                                line,
+                                &shown,
+                                &bindings,
+                                (&elements, &dict_keys, &lengths),
+                                &case_arguments,
+                                (index, case),
+                            ));
+                        }
+                        if case_rows.is_empty() {
+                            gaps = true;
+                            unbound = true;
+                        } else {
+                            unbound |= unread;
+                            candidate_rows += 1;
+                            rows.extend(case_rows);
+                        }
+                        continue;
+                    }
                     gaps = true;
                     unbound = true;
                     continue;
@@ -4190,6 +4253,7 @@ fn test_body_after_header(text: &str) -> Option<&str> {
     text.get(colon + 1..)
 }
 
+mod case_keywords;
 mod constructor_rows;
 mod derived_numeric_local;
 mod moved_bound;
