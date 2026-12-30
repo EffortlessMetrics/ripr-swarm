@@ -7569,8 +7569,11 @@ mod bound_wrapped_operand;
 mod collection_view;
 mod helper_literal_argument;
 mod local_namesake;
+mod opaque_ranges;
 mod twin_resolve;
 mod use_tree;
+
+use opaque_ranges::OpaqueRanges;
 
 mod moved_expectation;
 pub(in crate::analysis) use self::moved_expectation::MovedExpectations;
@@ -7921,14 +7924,11 @@ fn match_arm_pattern_has_guard(expression: &str) -> bool {
 /// and comments. A fat arrow inside literal content or a comment never
 /// separates a match arm from its body.
 pub(super) fn find_fat_arrow(text: &str) -> Option<usize> {
-    let opaque = lex_opaque_ranges(text);
+    let mut opaque = OpaqueRanges::of(text);
     let bytes = text.as_bytes();
     let mut index = 0usize;
     while index + 1 < bytes.len() {
-        if opaque
-            .iter()
-            .any(|(start, end)| index >= *start && index < *end)
-        {
+        if opaque.covers(index) {
             index += 1;
             continue;
         }
@@ -7943,14 +7943,11 @@ pub(super) fn find_fat_arrow(text: &str) -> Option<usize> {
 /// True when a whole-word `if` occurs outside string/character literals and
 /// comments. Raw-string contents (including `r#"if"#`) never count.
 fn contains_guard_if(pattern: &str) -> bool {
-    let opaque = lex_opaque_ranges(pattern);
+    let mut opaque = OpaqueRanges::of(pattern);
     let bytes = pattern.as_bytes();
     let mut index = 0usize;
     while index < bytes.len() {
-        if opaque
-            .iter()
-            .any(|(start, end)| index >= *start && index < *end)
-        {
+        if opaque.covers(index) {
             index += 1;
             continue;
         }
@@ -8026,50 +8023,6 @@ fn match_arm_string_values(text: &str) -> Vec<String> {
     values.sort();
     values.dedup();
     values
-}
-
-/// Byte ranges of every lexically opaque region in `text`: string literals
-/// (cooked and raw), character literals, line comments, and (nesting-aware)
-/// block comments. Structural scans skip these ranges so literal contents
-/// never read as syntax.
-fn lex_opaque_ranges(text: &str) -> Vec<(usize, usize)> {
-    let mut opaque = Vec::new();
-    for (start, end, _) in lex_strings(text) {
-        opaque.push((start, end));
-    }
-    let mut index = 0usize;
-    let bytes = text.as_bytes();
-    while index < bytes.len() {
-        if opaque
-            .iter()
-            .any(|(start, end)| index >= *start && index < *end)
-        {
-            index += 1;
-            continue;
-        }
-        let rest = rest_at(text, index);
-        if rest.starts_with("//") {
-            let end = rest.find('\n').map_or(text.len(), |offset| index + offset);
-            opaque.push((index, end));
-            index = end;
-            continue;
-        }
-        if rest.starts_with("/*") {
-            let end = block_comment_end(text, index);
-            opaque.push((index, end));
-            index = end;
-            continue;
-        }
-        if rest.starts_with('\'')
-            && let Some(end) = char_literal_end(text, index)
-        {
-            opaque.push((index, end));
-            index = end;
-            continue;
-        }
-        index += 1;
-    }
-    opaque
 }
 
 /// End byte index of the nesting-aware block comment opening at `start`.
@@ -8317,16 +8270,13 @@ fn char_literal_end(text: &str, start: usize) -> Option<usize> {
 /// direct string-literal argument. Qualified paths, methods, wrappers,
 /// conditionals, blocks, variables, and transformed/nested inputs fail closed.
 pub(super) fn split_top_level_arguments(text: &str) -> Option<Vec<&str>> {
-    let opaque = lex_opaque_ranges(text);
+    let mut opaque = OpaqueRanges::of(text);
     let mut arguments = Vec::new();
     let mut start = 0usize;
     let mut stack = Vec::new();
 
     for (index, ch) in text.char_indices() {
-        if opaque
-            .iter()
-            .any(|(range_start, range_end)| index >= *range_start && index < *range_end)
-        {
+        if opaque.covers(index) {
             continue;
         }
 
@@ -8364,15 +8314,12 @@ pub(super) fn split_top_level_arguments(text: &str) -> Option<Vec<&str>> {
 }
 
 pub(super) fn matching_parenthesis(text: &str, opening: usize) -> Option<usize> {
-    let opaque = lex_opaque_ranges(text);
+    let mut opaque = OpaqueRanges::of(text);
     let mut depth = 0usize;
 
     for (relative, ch) in text[opening..].char_indices() {
         let index = opening + relative;
-        if opaque
-            .iter()
-            .any(|(range_start, range_end)| index >= *range_start && index < *range_end)
-        {
+        if opaque.covers(index) {
             continue;
         }
 
