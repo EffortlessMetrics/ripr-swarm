@@ -36,7 +36,7 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach adult: boundary_value_sits_on_the_field_the_owner_reads"},
-        "infect": {"state":"yes","confidence":"medium","summary":"Detected related test input at the changed boundary"},
+        "infect": {"state":"yes","confidence":"medium","summary":"`p.age > 18` and `p.age >= 18` give different answers at `adult(&P { age: 18, score: 7 })`, which a related test calls"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: p.age >= 18"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: whole-object equality assertion"}
@@ -48,11 +48,11 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach adult: boundary_value_sits_on_the_field_the_owner_reads", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: p.age >= 18", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: whole-object equality assertion", "local flow reaches returned value: p.age >= 18 (line 7)", "related test tests/check.rs:4 boundary_value_sits_on_the_field_the_owner_reads uses strong whole object equality oracle: assert_eq!(adult(&P { age: 18, score: 7 }), true);", "source assertion argument value true at line 5", "source function argument value p = 18 at line 5", "source function argument value p.age == 18 at line 5"],
+      "evidence_path": ["reach yes: Related tests appear to reach adult: boundary_value_sits_on_the_field_the_owner_reads", "infection yes: `p.age > 18` and `p.age >= 18` give different answers at `adult(&P { age: 18, score: 7 })`, which a related test calls", "propagation yes: Changed behavior appears to influence returned value: p.age >= 18", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: whole-object equality assertion", "local flow reaches returned value: p.age >= 18 (line 7)", "related test tests/check.rs:4 boundary_value_sits_on_the_field_the_owner_reads uses strong whole object equality oracle: assert_eq!(adult(&P { age: 18, score: 7 }), true);", "source assertion argument value true at line 5", "source function argument value p = 18 at line 5", "source function argument value p.age == 18 at line 5"],
       "flow_sinks": [
         {"kind":"return_value","text":"p.age >= 18","line":7}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: p.age >= 18", "Detected related test input at the changed boundary", "Related tests appear to reach adult: boundary_value_sits_on_the_field_the_owner_reads", "Strong oracle found: whole-object equality assertion"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: p.age >= 18", "Related tests appear to reach adult: boundary_value_sits_on_the_field_the_owner_reads", "Strong oracle found: whole-object equality assertion", "`p.age > 18` and `p.age >= 18` give different answers at `adult(&P { age: 18, score: 7 })`, which a related test calls"],
       "missing": [],
       "assertion_texts": {
         "5": "assert_eq!(adult(&P { age: 18, score: 7 }), true);"

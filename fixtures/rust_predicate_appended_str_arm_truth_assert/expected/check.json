@@ -36,7 +36,7 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach is_verbose: long_flag_is_verbose"},
-        "infect": {"state":"yes","confidence":"medium","summary":"A related test passes \"--verbose\", which makes the added `||` arm true while every original string-equality arm is false, so the input reaches the change"},
+        "infect": {"state":"yes","confidence":"medium","summary":"`flag == \"-v\"` and `flag == \"-v\" || flag == \"--verbose\"` give different answers at `is_verbose(\"--verbose\")`, which a related test calls"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: flag ==      || flag =="},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
@@ -48,11 +48,11 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach is_verbose: long_flag_is_verbose", "infection yes: A related test passes \"--verbose\", which makes the added `||` arm true while every original string-equality arm is false, so the input reaches the change", "propagation yes: Changed behavior appears to influence returned value: flag ==      || flag ==", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: flag ==      || flag == (line 2)", "related test src/lib.rs:9 long_flag_is_verbose uses strong relational check oracle: assert!(is_verbose(\"--verbose\"));", "related test src/lib.rs:9 long_flag_is_verbose uses weak relational check oracle: assert!(!is_verbose(\"-q\"));", "source function argument value flag = \"--verbose\" at line 10", "source function argument value flag == \"--verbose\" at line 10", "source function argument value flag = \"-q\" at line 11"],
+      "evidence_path": ["reach yes: Related tests appear to reach is_verbose: long_flag_is_verbose", "infection yes: `flag == \"-v\"` and `flag == \"-v\" || flag == \"--verbose\"` give different answers at `is_verbose(\"--verbose\")`, which a related test calls", "propagation yes: Changed behavior appears to influence returned value: flag ==      || flag ==", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: flag ==      || flag == (line 2)", "related test src/lib.rs:9 long_flag_is_verbose uses strong relational check oracle: assert!(is_verbose(\"--verbose\"));", "related test src/lib.rs:9 long_flag_is_verbose uses weak relational check oracle: assert!(!is_verbose(\"-q\"));", "source function argument value flag = \"--verbose\" at line 10", "source function argument value flag == \"--verbose\" at line 10", "source function argument value flag = \"-q\" at line 11"],
       "flow_sinks": [
         {"kind":"return_value","text":"flag ==      || flag ==","line":2}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "A related test passes \"--verbose\", which makes the added `||` arm true while every original string-equality arm is false, so the input reaches the change", "Changed behavior appears to influence returned value: flag ==      || flag ==", "Related tests appear to reach is_verbose: long_flag_is_verbose", "Strong oracle found: exact value or pattern assertion"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: flag ==      || flag ==", "Related tests appear to reach is_verbose: long_flag_is_verbose", "Strong oracle found: exact value or pattern assertion", "`flag == \"-v\"` and `flag == \"-v\" || flag == \"--verbose\"` give different answers at `is_verbose(\"--verbose\")`, which a related test calls"],
       "missing": [],
       "assertion_texts": {
         "10": "assert!(is_verbose(\"--verbose\"));",

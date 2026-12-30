@@ -4,7 +4,7 @@
 
 use super::super::{
     fold_condition, fold_expression, line_of_offset, normalized_expression,
-    parameter_is_rebound_or_mutated, seam_branch_reached_by_call, single_compared_owner_call,
+    parameter_is_rebound_or_mutated, seam_branch_reached_by_call, single_compared_owner_call_in,
 };
 use super::BRANCH_INDEX_READS;
 use crate::analysis::facts::TestFact as TestSummary;
@@ -29,7 +29,8 @@ pub(super) fn reference_seam_branch_reached_by_call(
     // The assertion may pin a local the call was bound to
     // (`let got = owner(..); assert_eq!(got, 50)`), so resolve the compared
     // operands through their `let` initializers before looking for the call.
-    let call_arguments = single_compared_owner_call(owner, oracle_text, test, true)?;
+    let call_arguments =
+        single_compared_owner_call_in(owner, oracle_text, test.body.as_str(), true)?;
     let mut values = Vec::with_capacity(call_arguments.len());
     for argument in &call_arguments {
         values.push(fold_expression(argument, &BTreeMap::new())?);

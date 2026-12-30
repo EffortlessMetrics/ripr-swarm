@@ -5,7 +5,8 @@
 //! The condition reads one element, so it is judged at each element that the
 //! call's list spells, and the answers are combined as the function does.
 
-use super::ChangedCondition;
+use super::super::operand_change::a_known_result_shows_change;
+use super::{ChangedCondition, INTEGER_SUFFIXES};
 use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -17,8 +18,10 @@ use ra_ap_syntax::{
 /// What the function returns, given which elements the condition accepts.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
-    /// Grows with each accepted element: a count, or a list of them.
+    /// How many are accepted.
     Number,
+    /// A list with one entry for each accepted element.
+    List,
     /// Whether one is accepted.
     Any,
     /// Whether all are accepted.
@@ -28,16 +31,26 @@ enum Outcome {
 }
 
 impl Outcome {
-    fn differs(self, new: &[bool], old: &[bool]) -> bool {
-        let number = |answers: &[bool]| answers.iter().filter(|accepted| **accepted).count();
+    /// What the function returns, as source text, when the condition accepts
+    /// the `accepted` ones of its elements. `ty` is its return type.
+    fn result(self, accepted: &[bool], ty: &str, kept: impl Fn(usize) -> String) -> String {
+        let count = accepted.iter().filter(|accepted| **accepted).count();
         match self {
-            Self::Number => number(new) != number(old),
-            Self::Any => new.contains(&true) != old.contains(&true),
-            Self::All => new.contains(&false) != old.contains(&false),
-            Self::First => {
-                let first = |answers: &[bool]| answers.iter().position(|accepted| *accepted);
-                first(new) != first(old)
+            Self::Number if INTEGER_SUFFIXES.contains(&ty) => format!("{count}{ty}"),
+            Self::Number => count.to_string(),
+            Self::List => {
+                let kept = (0..accepted.len())
+                    .filter(|at| accepted.get(*at) == Some(&true))
+                    .map(kept)
+                    .collect::<Vec<_>>();
+                format!("vec![{}]", kept.join(", "))
             }
+            Self::Any => (count > 0).to_string(),
+            Self::All => (count == accepted.len()).to_string(),
+            Self::First => accepted
+                .iter()
+                .position(|accepted| *accepted)
+                .map_or_else(|| "None".to_string(), |at| format!("Some({at}usize)")),
         }
     }
 }
@@ -48,16 +61,21 @@ struct ElementCondition {
     element: String,
     condition: TextRange,
     outcome: Outcome,
+    /// Whether a list holds the accepted elements themselves.
+    keeps_elements: bool,
 }
 
 /// Whether `current` and `baseline`, which differ only in that condition,
-/// return different values for the `arguments` that `test` passes, in a row of
-/// a table. `None` when either is another kind of function or anything is not
+/// return values that an assertion of `test` on the call with `arguments` tells
+/// apart, in a row of a table: `f(&[6, 5])[0]` is 6 for `[6]` and `[6, 5]`.
+/// `None` when either is another kind of function or anything is not
 /// read.
 pub(super) fn separates_at(
+    name: &str,
     (current, baseline): (&str, &str),
     test: &TestSummary,
-    arguments: &[String],
+    (arguments, by_path): (&[String], bool),
+    rebind_a_read_name: &dyn Fn(bool) -> bool,
     index: Option<&RustIndex>,
     constant: &dyn Fn(&str) -> Option<String>,
 ) -> Option<bool> {
@@ -78,17 +96,41 @@ pub(super) fn separates_at(
     let (new_condition, old_condition) = (of_element(current, &new)?, of_element(baseline, &old)?);
     let (position, owner) = with_element_parameter(current, &new)?;
     let change = ChangedCondition::over(&owner, (&new_condition, &old_condition), index, constant)?;
+    let ty = owner_of(current)?
+        .ret_type()?
+        .ty()?
+        .syntax()
+        .text()
+        .to_string();
     let mut separates = false;
     for run in super::runs_of(test, arguments)? {
         let mut answers = (Vec::new(), Vec::new());
-        for element in elements_of(run.get(position)?)? {
+        let elements = elements_of(run.get(position)?)?;
+        for element in &elements {
             let mut with_element = run.clone();
-            with_element.push(element);
+            with_element.push(element.clone());
             let (new, old) = change.answers(&with_element)?;
             answers.0.push(new);
             answers.1.push(old);
         }
-        separates |= new.outcome.differs(&answers.0, &answers.1);
+        // Where the list holds something else, only its length is known.
+        let shows = |known: bool| {
+            let kept = |at: usize| match elements.get(at) {
+                Some(element) if known => element.clone(),
+                _ => "()".to_string(),
+            };
+            let results =
+                [&answers.0, &answers.1].map(|accepted| new.outcome.result(accepted, &ty, kept));
+            let [current, baseline] = &results;
+            a_known_result_shows_change(
+                name,
+                (current, baseline),
+                test,
+                (arguments, by_path),
+                rebind_a_read_name,
+            )
+        };
+        separates |= shows(false) || (new.keeps_elements && shows(true));
     }
     Some(separates)
 }
@@ -108,7 +150,8 @@ pub(in crate::analysis) fn list_result_of_condition(
     let tail = body.tail_expr()?;
     // A loop that returns early has its own exit to name.
     let whole = body.stmt_list()?.statements().next().is_none();
-    (whole || found.outcome == Outcome::Number).then(|| tail.syntax().text().to_string())
+    (whole || matches!(found.outcome, Outcome::Number | Outcome::List))
+        .then(|| tail.syntax().text().to_string())
 }
 
 fn owner_of(function: &str) -> Option<ast::Fn> {
@@ -141,6 +184,7 @@ fn read_chain(tail: &ast::Expr, returns_vec: bool) -> Option<ElementCondition> {
     let ast::Expr::MethodCallExpr(last) = tail else {
         return None;
     };
+    let mut keeps_elements = false;
     let method = |call: &ast::MethodCallExpr| Some(call.name_ref()?.text().to_string());
     let (call, outcome) = match method(last)?.as_str() {
         "any" => (last.clone(), Outcome::Any),
@@ -151,14 +195,24 @@ fn read_chain(tail: &ast::Expr, returns_vec: bool) -> Option<ElementCondition> {
             if method(last)? == "collect" && !returns_vec {
                 return None;
             }
+            let outcome = if method(last)? == "collect" {
+                keeps_elements = true;
+                Outcome::List
+            } else {
+                Outcome::Number
+            };
             let mut from = last.receiver()?;
             loop {
                 let ast::Expr::MethodCallExpr(call) = from else {
                     return None;
                 };
                 match method(&call)?.as_str() {
-                    "filter" => break (call, Outcome::Number),
-                    "map" | "copied" | "cloned" => from = call.receiver()?,
+                    "filter" => break (call, outcome),
+                    "copied" | "cloned" => from = call.receiver()?,
+                    "map" => {
+                        keeps_elements = false;
+                        from = call.receiver()?;
+                    }
                     _ => return None,
                 }
             }
@@ -178,6 +232,7 @@ fn read_chain(tail: &ast::Expr, returns_vec: bool) -> Option<ElementCondition> {
         element: element_name(&parameter.pat()?)?,
         condition: closure.body()?.syntax().text_range(),
         outcome,
+        keeps_elements,
     })
 }
 
@@ -214,7 +269,11 @@ fn read_loop(statements: &[ast::Stmt], tail: &ast::Expr) -> Option<ElementCondit
                 && accepted_text.starts_with(&format!("{tail}.push("))
                 && matches!(start.as_str(), "Vec::new()" | "vec![]");
             let counts = accepted_text == format!("{tail}+=1") && start.starts_with('0');
-            (pushes || counts).then_some(Outcome::Number)?
+            match (pushes, counts) {
+                (true, _) => Outcome::List,
+                (_, true) => Outcome::Number,
+                _ => return None,
+            }
         }
         (None, ast::Expr::ReturnExpr(returned)) => {
             let returned = returned.expr()?.syntax().text().to_string();
@@ -225,11 +284,17 @@ fn read_loop(statements: &[ast::Stmt], tail: &ast::Expr) -> Option<ElementCondit
         }
         _ => return None,
     };
+    let element = element_name(&repeated.pat()?)?;
+    let pushed = compact(accepted.syntax());
+    let keeps_elements = [format!("({element})"), format!("(*{element})")]
+        .iter()
+        .any(|kept| pushed == format!("{tail}.push{kept}"));
     Some(ElementCondition {
         list: iterated_list(&repeated.iterable()?)?,
-        element: element_name(&repeated.pat()?)?,
+        element,
         condition: branch.condition()?.syntax().text_range(),
         outcome,
+        keeps_elements,
     })
 }
 

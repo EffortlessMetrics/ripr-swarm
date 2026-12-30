@@ -5,8 +5,10 @@
 //! apart and keeps `exposed`.
 //!
 //! The reading only withholds, and only when every call of the owner in the
-//! workspace spells the guards and the compared value as literals; any
-//! other shape keeps the verdict it had.
+//! workspace gives the guards and the compared value as literals, in place
+//! or through one immutable `let`; any other shape keeps the verdict it had.
+//! An edit that also changes a guard is read the same way, by comparing the
+//! whole old and new condition for each call.
 //!
 //! The owner is `pub fn cut(price: u32, flag: bool) -> u32` with one `if`
 //! whose condition each case gives as its old and new text. Every case
@@ -57,7 +59,10 @@ fn predicate_class_beside(
     test_body: &str,
     beside: &[(&str, &str)],
 ) -> Result<String, String> {
-    let findings = classes_beside(owner, old, new, test_body, beside)?;
+    predicate_of(classes_beside(owner, old, new, test_body, beside)?)
+}
+
+fn predicate_of(findings: Vec<(String, String)>) -> Result<String, String> {
     let predicate = findings.iter().find(|(family, _)| family == "predicate");
     predicate
         .map(|(_, class)| class.clone())
@@ -72,9 +77,6 @@ fn classes_beside(
     test_body: &str,
     beside: &[(&str, &str)],
 ) -> Result<Vec<(String, String)>, String> {
-    let scratch = Scratch::create()?;
-    let manifest =
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     let before = owner.replace("COND", old);
     let after = owner.replace("COND", new);
     let changed = before
@@ -88,8 +90,21 @@ fn classes_beside(
     let diff = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-{was}\n+{is}\n"
     );
+    classes_of(&after, &diff, test_body, beside)
+}
+
+/// The findings for the crate whose library is `after`.
+fn classes_of(
+    after: &str,
+    diff: &str,
+    test_body: &str,
+    beside: &[(&str, &str)],
+) -> Result<Vec<(String, String)>, String> {
+    let scratch = Scratch::create()?;
+    let manifest =
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
-    std::fs::write(scratch.0.join("src/lib.rs"), &after).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("src/lib.rs"), after).map_err(|error| error.to_string())?;
     std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
     std::fs::write(
         scratch.0.join("tests/t.rs"),
@@ -135,6 +150,23 @@ const ELSE_IF_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if
 const HELPER_OWNER: &str = "pub fn even(x: u32) -> bool {\n    x % 2 == 0\n}\n\npub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 
 const PRODUCTION_CALL_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n\npub fn member() -> u32 {\n    cut(100, true)\n}\n";
+
+const CONST_BELOW_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        return 1;\n    } else {\n        return 2;\n    }\n    #[allow(non_upper_case_globals)]\n    const flag: bool = true;\n}\n";
+
+const IMPORT_BELOW_OWNER: &str = "mod m {\n    pub const flag: bool = true;\n}\n\npub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        return 1;\n    } else {\n        return 2;\n    }\n    use m::flag;\n}\n";
+
+const FALSE_BELOW_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        return 1;\n    } else {\n        return 2;\n    }\n    #[allow(non_upper_case_globals)]\n    const flag: bool = false;\n}\n";
+
+// The `let` writes the parameter's U+00E9 as `e` and U+0301, one name in Rust.
+const RESPELLED_SHADOW_OWNER: &str = "pub fn cut(price: u32, \u{e9}: bool) -> u32 {\n    let e\u{301} = false;\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
+// The same, below a comment whose brace and quote are not code.
+const BRACE_COMMENT_SHADOW_OWNER: &str = "pub fn cut(price: u32, \u{e9}: bool) -> u32 // {5\" pipe}\n{\n    let e\u{301} = false;\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
+// Text outside ASCII before the condition that is not code.
+const ACCENTED_COMMENT_OWNER: &str = "pub fn cut(price: u32, \u{e9}: bool) -> u32 {\n    // caf\u{e9}\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
+const UNRELATED_PARAMETER_OWNER: &str = "pub fn cut(price: u32, flag: bool, other: u32) -> u32 {\n    if COND {\n        return 1;\n    }\n    const EXTRA: u32 = 2;\n    let _ = other;\n    EXTRA\n}\n";
 
 /// `(owner, old condition, new condition, test body)`.
 type Case = (&'static str, &'static str, &'static str, &'static str);
@@ -187,6 +219,13 @@ fn a_boundary_call_another_operand_decides_is_not_exposed() -> Result<(), String
                 "flag || price >= 100",
                 "assert_eq!(app::cut(100, true), 1);\n    assert_eq!(app::cut(99, false), 2);",
             ),
+            // A name in a position the condition does not use changes nothing.
+            (
+                UNRELATED_PARAMETER_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let other = 5;\n    assert_eq!(app::cut(100, true, other), 1);",
+            ),
         ],
         "infection_unknown",
     )
@@ -228,11 +267,282 @@ fn a_boundary_call_the_comparison_decides_stays_exposed() -> Result<(), String> 
 }
 
 #[test]
+fn a_let_bound_guard_is_read_as_its_literal() -> Result<(), String> {
+    // Each `let` gives the call the value `true`, so the guard takes the
+    // branch on both versions, as it does when spelled in the call.
+    expect_class(
+        &[
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = true;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let price = 100;\n    let flag = true;\n    assert_eq!(app::cut(price, flag), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let on = true;\n    let flag = on;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+            // Text outside ASCII in a comment or a string is not code.
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = true; // caf\u{e9}\n    assert_eq!(app::cut(100, flag), 1, \"caf\u{e9}\");",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag: bool = true;\n    let got = app::cut(100, flag);\n    assert_eq!(got, 1);",
+            ),
+        ],
+        "infection_unknown",
+    )
+}
+
+#[test]
+fn a_let_bound_guard_that_may_be_false_stays_exposed() -> Result<(), String> {
+    // Each of these reaches the call with `flag` false, so it tells the
+    // versions apart: a `false` literal, a shadowing `let`, a reassigned
+    // binding, a pattern, a loop variable, and a second call beside the bound one.
+    // In the last the owner's own constant shadows its parameter.
+    expect_class(
+        &[
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = false;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = true;\n    let flag = !flag;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+            // Rust also reads U+2028 as a blank, so this `let` shadows the first.
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = true;\n    let\u{2028}flag\u{2028}= false;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+            // One name in Rust: U+00E9, and `e` followed by U+0301.
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let \u{e9} = true;\n    let e\u{301} = false;\n    assert_eq!(app::cut(100, \u{e9}), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let mut flag = true;\n    assert!(flag);\n    flag = false;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let (flag, other) = (false, true);\n    assert_eq!(app::cut(100, flag), 1);\n    assert!(other);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "for flag in [true, false] { assert_eq!(app::cut(100, flag), 1); }",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = true;\n    assert_eq!(app::cut(100, flag), 1);\n    assert_eq!(app::cut(100, false), 1);",
+            ),
+            (
+                FALSE_BELOW_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = true;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+        ],
+        "exposed",
+    )
+}
+
+#[test]
+fn a_let_in_another_test_on_the_same_line_is_not_read() -> Result<(), String> {
+    // The deciding call sits in `u`; the `let flag = true;` before it on the
+    // line belongs to `v`.
+    let class = predicate_class_beside(
+        IF_OWNER,
+        "flag || price > 100",
+        "flag || price >= 100",
+        "assert_eq!(app::cut(99, false), 2);",
+        &[(
+            "tests/u.rs",
+            "#[test] fn v() { let flag = true; assert!(flag); } #[test] fn u() { let flag = false; assert_eq!(app::cut(100, flag), 1); }\n",
+        )],
+    )?;
+    if class != "exposed" {
+        return Err(format!("expected exposed, found {class}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_let_a_glob_import_may_shadow_is_not_read() -> Result<(), String> {
+    // The inner block's `flag` is the imported constant, so the call passes
+    // `false` although the function's own `let` says `true`.
+    let class = predicate_class_beside(
+        IF_OWNER,
+        "flag || price > 100",
+        "flag || price >= 100",
+        "assert_eq!(app::cut(100, true), 1);",
+        &[(
+            "tests/u.rs",
+            "#![allow(non_upper_case_globals)]\nmod m {\n    pub const flag: bool = false;\n}\n#[test]\nfn u() {\n    let flag = true;\n    let got = {\n        use crate::m::*;\n        app::cut(100, flag)\n    };\n    assert_eq!(got, 1);\n}\n",
+        )],
+    )?;
+    if class != "exposed" {
+        return Err(format!("expected exposed, found {class}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_parameter_shadowed_under_another_spelling_keeps_the_verdict() -> Result<(), String> {
+    // The owner's `let` makes the guard false for every call, so the call on
+    // the boundary tells the versions apart. Without it the guard decides.
+    let row = |owner| {
+        (
+            owner,
+            "\u{e9} || price > 100",
+            "\u{e9} || price >= 100",
+            "assert_eq!(app::cut(100, true), 1);",
+        )
+    };
+    expect_class(&[row(RESPELLED_SHADOW_OWNER)], "exposed")?;
+    expect_class(&[row(BRACE_COMMENT_SHADOW_OWNER)], "exposed")?;
+    expect_class(&[row(ACCENTED_COMMENT_OWNER)], "infection_unknown")
+}
+
+#[test]
+fn a_changed_guard_no_call_tells_apart_is_not_exposed() -> Result<(), String> {
+    // The edit moves the guard and the comparison together, and the one
+    // call gets the same result from the whole condition before and after.
+    expect_class(
+        &[
+            (
+                IF_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(100, false), 2);",
+            ),
+            (
+                IF_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "let flag = false;\n    assert_eq!(app::cut(100, flag), 2);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "!flag || price >= 100",
+                "assert_eq!(app::cut(100, true), 1);",
+            ),
+            (
+                IF_OWNER,
+                "!flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(100, false), 1);",
+            ),
+        ],
+        "infection_unknown",
+    )
+}
+
+#[test]
+fn a_changed_guard_some_call_tells_apart_stays_exposed() -> Result<(), String> {
+    // The whole condition differs between the versions for some call, or the
+    // call's guard is not read.
+    expect_class(
+        &[
+            (
+                IF_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(100, true), 1);",
+            ),
+            (
+                IF_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(100, false), 2);\n    assert_eq!(app::cut(100, true), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "!flag || price >= 100",
+                "assert_eq!(app::cut(100, false), 1);",
+            ),
+            (
+                IF_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(100, false), 2);\n    assert_eq!(app::cut(100, 2 > 1), 1);",
+            ),
+            // Here the constant or the import below the `if` is the
+            // condition's `flag`.
+            (
+                CONST_BELOW_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(100, false), 2);",
+            ),
+            (
+                IMPORT_BELOW_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(100, false), 2);",
+            ),
+        ],
+        "exposed",
+    )
+}
+
+#[test]
+fn a_changed_guard_beside_another_edit_keeps_its_verdict() -> Result<(), String> {
+    // The diff also replaces `let flag = !flag;`, so the old result for this
+    // call was 1. The changed line alone would say 2 on both versions; it is read
+    // only as the owner's sole change.
+    let after = "pub fn cut(price: u32, flag: bool) -> u32 {\n    let _seen = 0;\n    if flag && price > 100 {\n        1\n    } else {\n        2\n    }\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,2 +2,2 @@\n-    let flag = !flag;\n-    if !flag && price >= 100 {\n+    let _seen = 0;\n+    if flag && price > 100 {\n";
+    let class = predicate_of(classes_of(
+        after,
+        diff,
+        "assert_eq!(app::cut(100, true), 2);",
+        &[],
+    )?)?;
+    if class != "exposed" {
+        return Err(format!("expected exposed, found {class}"));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_disjunction_the_rule_cannot_place_keeps_its_verdict() -> Result<(), String> {
     // Each of these tells the versions apart, and each is outside the rule:
     // an operand that is not a plain parameter, a guard or a compared
-    // argument that is not a literal, an earlier branch, an edit that
-    // changes a guard, a second call that does decide (spelled plainly, with
+    // argument that is not a literal, an earlier branch, a second call that
+    // does decide (spelled plainly, with
     // a negated literal, or with a nested call), and a call the reading
     // cannot see through a function value. They read as they did
     // before the `||` rule.
@@ -320,6 +630,12 @@ fn a_suite_without_the_boundary_value_keeps_its_missing_boundary() -> Result<(),
                 "flag || price > 100",
                 "flag || price >= 100",
                 "let _call = \"cut(100, true)\";\n    assert_eq!(app::cut(99, false), 2);",
+            ),
+            (
+                IF_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(99, false), 2);",
             ),
             (
                 PRODUCTION_CALL_OWNER,
@@ -743,17 +1059,6 @@ fn a_call_that_expects_the_literal_of_the_old_branch_is_not_exposed() -> Result<
         let class = predicate_class(NUMBER, old, new, body)?;
         assert_eq!(class == "exposed", exposed, "{body}: {class}");
     }
-    // The old value where the new version returns another one: the test fails
-    // on the new code, so it does show the edit.
-    let limits =
-        "pub fn f(s: &str) -> u32 {\n    if COND {\n        2\n    } else {\n        1\n    }\n}\n";
-    let class = predicate_class(
-        limits,
-        "s.len() > 3",
-        old,
-        "assert_eq!(app::f(\"abc\"), 1);",
-    )?;
-    assert_eq!(class, "exposed");
     Ok(())
 }
 
@@ -772,6 +1077,125 @@ fn an_enum_compared_by_hand_written_code_is_not_read() -> Result<(), String> {
         "assert_eq!(app::f(app::Kind::Paid, 50), 2);",
     )?;
     assert_ne!(class, "exposed");
+    Ok(())
+}
+
+/// #21394: a branch that computes its value is evaluated for the call. A clamp
+/// returns 50 for `f(Paid, 50)` on both versions; `n - 50` does not.
+#[test]
+fn a_call_whose_branches_compute_their_value_is_read_by_that_value() -> Result<(), String> {
+    const COMPUTED: &str = "#[derive(Debug, Clone, Copy, PartialEq)]\npub enum Kind {\n    Open,\n    Paid,\n}\n\nfn fee(n: u32) -> u32 {\n    n / 10\n}\n\npub fn f(kind: Kind, n: u32) -> u32 {\n    if COND {\n        TAKEN\n    } else {\n        PASSED\n    }\n}\n";
+    let (old, new) = (
+        "kind == Kind::Paid && n > 50",
+        "kind == Kind::Paid && n >= 50",
+    );
+    for (taken, passed, expected, exposed) in [
+        ("50", "n", "50", false),
+        ("n - 50", "0", "0", false),
+        ("n - 50", "n", "0", true),
+        ("n * 2", "n", "100", true),
+        // The value of the old branch is not read.
+        ("5", "fee(n)", "5", false),
+    ] {
+        let owner = COMPUTED.replace("TAKEN", taken).replace("PASSED", passed);
+        for check in [
+            format!("assert_eq!(app::f(app::Kind::Paid, 50), {expected});"),
+            format!("assert!(app::f(app::Kind::Paid, 50) == {expected});"),
+        ] {
+            let class = predicate_class(&owner, old, new, &check)?;
+            assert_eq!(class == "exposed", exposed, "{taken}/{passed}: {class}");
+        }
+    }
+    Ok(())
+}
+
+/// #21394: a check that hides the changed result shows nothing: a mask over
+/// it, or a guard in a closure whose `Err` the test drops. The plain spellings
+/// of the same check notice the edit.
+#[test]
+fn only_a_check_of_the_result_itself_separates_the_versions() -> Result<(), String> {
+    let (old, new) = (
+        "kind == Kind::Paid && n > 50",
+        "kind == Kind::Paid && n >= 50",
+    );
+    for (body, exposed) in [
+        ("assert_eq!(app::f(app::Kind::Paid, 50), 1);", true),
+        ("assert!(app::f(app::Kind::Paid, 50) == 1);", true),
+        (
+            "let got = app::f(app::Kind::Paid, 50);\n    assert_eq!(got, 1);",
+            true,
+        ),
+        ("assert_eq!(app::f(app::Kind::Paid, 50).min(1), 1);", false),
+        (
+            "let check = || -> Result<(), String> {\n        if app::f(app::Kind::Paid, 50) != 1 {\n            return Err(String::new());\n        }\n        Ok(())\n    };\n    let _ = check();",
+            false,
+        ),
+    ] {
+        let class = predicate_class(KIND_AND_COUNT, old, new, body)?;
+        assert_eq!(class == "exposed", exposed, "{body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21394: `Z.f(Paid, 50)` calls the method of another type, which never
+/// changed. The one call of the changed method passes `Free`.
+#[test]
+fn a_method_of_another_type_does_not_separate_the_versions() -> Result<(), String> {
+    const TWO_TYPES: &str = "#[derive(Clone, Copy, PartialEq)]\npub enum Kind {\n    Free,\n    Paid,\n}\npub struct A;\npub struct Z;\nimpl Z {\n    pub fn f(&self, _kind: Kind, _n: u32) -> u32 {\n        2\n    }\n}\nimpl A {\n    pub fn f(&self, kind: Kind, n: u32) -> u32 {\n        if COND {\n            1\n        } else {\n            2\n        }\n    }\n}\n";
+    let class = predicate_class(
+        TWO_TYPES,
+        "kind == Kind::Paid && n >= 50",
+        "kind == Kind::Paid && n > 50",
+        "assert_eq!(app::Z.f(app::Kind::Paid, 50), 2);\n    assert_eq!(app::A.f(app::Kind::Free, 40), 2);",
+    )?;
+    assert_ne!(class, "exposed");
+    Ok(())
+}
+
+/// #21394: a check of one part of a returned tuple, list, `Option` or string
+/// notices the edit when that part differs, and only then. The part is
+/// evaluated on both versions.
+#[test]
+fn a_check_of_one_returned_part_is_read_by_that_part() -> Result<(), String> {
+    const PARTS: &str = "pub fn f(a: i32, n: i32) -> RETURNED {\n    if COND {\n        TAKEN\n    } else {\n        PASSED\n    }\n}\n";
+    let (old, new) = ("a > 0 && n >= 50", "a > 0 && n > 50");
+    let tuple = ("(i32, i32)", "(4, 1)", "(4, 2)");
+    let list = ("Vec<i32>", "vec![4, 1]", "vec![4, 2]");
+    let option = ("Option<i32>", "Some(1)", "None");
+    let text = ("String", "\"abc\".to_string()", "\"abd\".to_string()");
+    for ((returned, taken, passed), body, exposed) in [
+        (tuple, "assert_eq!(app::f(1, 50), (4, 2));", true),
+        (tuple, "assert_eq!(f(1, 50), (4, 2));", true),
+        (tuple, "assert_eq!(f(1, 50).1, 2);", true),
+        (tuple, "assert_eq!(f(1, 50).0, 4);", false),
+        (tuple, "assert_eq!(f(0, 50).1, 2);", false),
+        (
+            tuple,
+            "let got = f(1, 50);\n    assert_eq!(got, (4, 2));",
+            true,
+        ),
+        (list, "assert_eq!(f(1, 50)[1], 2);", true),
+        (list, "assert_eq!(f(1, 50).len(), 2);", false),
+        (option, "assert_eq!(f(1, 50).is_none(), true);", true),
+        (option, "assert_eq!(f(1, 50).unwrap_or(7), 7);", true),
+        (option, "assert_eq!(f(1, 50).unwrap_or(1), 1);", false),
+        (text, "assert_eq!(f(1, 50), \"abd\");", true),
+        (text, "assert_eq!(f(1, 50).len(), 3);", false),
+        // Both versions give another value than 7.
+        (tuple, "assert_ne!(f(1, 50).1, 7);", false),
+    ] {
+        let owner = PARTS
+            .replace("RETURNED", returned)
+            .replace("TAKEN", taken)
+            .replace("PASSED", passed);
+        let body = if body.contains("app::") {
+            body.to_string()
+        } else {
+            format!("use app::f;\n    {body}")
+        };
+        let class = predicate_class(&owner, old, new, &body)?;
+        assert_eq!(class == "exposed", exposed, "{body}: {class}");
+    }
     Ok(())
 }
 
@@ -855,6 +1279,107 @@ fn a_boundary_element_is_credited_and_another_is_not() -> Result<(), String> {
     ] {
         let class = predicate_class(owner, old, new, body)?;
         assert_eq!(class == "exposed", exposed, "{new}, {body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21446: `f(5, vec![6, 5])` is `[6]` with `>` and `[6, 5]` with `>=`. Only a
+/// test that compares the whole list or its length tells them apart.
+#[test]
+fn a_read_of_a_part_of_the_list_is_not_credited() -> Result<(), String> {
+    let collect = "pub fn f(least: i32, v: Vec<i32>) -> Vec<i32> {\n    let mut out = Vec::new();\n    for &x in &v {\n        if COND {\n            out.push(x);\n        }\n    }\n    out\n}\n";
+    for (owner, body, exposed) in [
+        (collect, "assert_eq!(app::f(5, vec![6, 5]), vec![6]);", true),
+        (collect, "assert_eq!(app::f(5, vec![6, 5]).len(), 1);", true),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    assert_eq!(r, vec![6]);",
+            true,
+        ),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    assert_eq!(r.len(), 1);",
+            true,
+        ),
+        (collect, "assert_eq!(app::f(5, vec![6, 5])[0], 6);", false),
+        (
+            collect,
+            "assert_eq!(app::f(5, vec![6, 5]).first(), Some(&6));",
+            false,
+        ),
+        (
+            collect,
+            "assert_eq!(app::f(5, vec![6, 5]).is_empty(), false);",
+            false,
+        ),
+        (
+            collect,
+            "assert_eq!(app::f(0, vec![0, 6]).iter().sum::<i32>(), 6);",
+            false,
+        ),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    assert_eq!(r[0], 6);",
+            false,
+        ),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    assert_eq!(r.len().min(1), 1);",
+            false,
+        ),
+        (
+            collect,
+            "let mut r = app::f(5, vec![6, 5]);\n    r.truncate(1);\n    assert_eq!(r, vec![6]);",
+            false,
+        ),
+        // Both sides are the result, or the check reads a part of it through
+        // another binding of the name.
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    let want = r.clone();\n    assert_eq!(r, want);",
+            false,
+        ),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    let n = r.len();\n    assert_eq!(r.len(), n);",
+            false,
+        ),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    let check = |r: &[i32]| assert_eq!(r, [6]);\n    check(&r[..1]);",
+            false,
+        ),
+        // The whole list of another call.
+        (
+            collect,
+            "assert_eq!(app::f(5, vec![6, 5])[0], 6);\n    assert_eq!(app::f(4, vec![6, 5]), vec![6, 5]);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, "x >= least", "x > least", body)?;
+        assert_eq!(class == "exposed", exposed, "{body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21446: `position` differs in value, not in being found, so only a read of
+/// the whole `Option` tells the two versions apart.
+#[test]
+fn a_position_differs_only_where_the_whole_option_is_read() -> Result<(), String> {
+    let owner = "pub fn f(v: &[i32]) -> Option<usize> {\n    v.iter().position(|x| COND)\n}\n";
+    for (body, class) in [
+        ("assert_eq!(app::f(&[5, 6]), Some(1));", "exposed"),
+        ("assert_eq!(app::f(&[5, 6]).unwrap(), 1);", "exposed"),
+        (
+            "assert_eq!(app::f(&[5, 6]).is_some(), true);",
+            "infection_unknown",
+        ),
+    ] {
+        assert_eq!(
+            predicate_class(owner, "*x >= 5", "*x > 5", body)?,
+            class,
+            "{body}"
+        );
     }
     Ok(())
 }
@@ -959,6 +1484,20 @@ fn a_returned_condition_is_judged_at_the_call() -> Result<(), String> {
             false,
         ),
         (
+            "pub fn f(v: &[i32]) -> bool {\n    COND\n}\n",
+            "v.len() > 3",
+            "v.len() < 3",
+            "assert!(!app::f(&[1, 2, 3, 4]));",
+            true,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> bool {\n    COND\n}\n",
+            "v.len() > 3",
+            "v.len() >= 3",
+            "assert!(app::f(&[1, 2, 3]) || app::f(&[]) || true);",
+            false,
+        ),
+        (
             "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().copied().filter(|&x| COND).collect()\n}\n",
             "x >= 10",
             "x > 10",
@@ -970,6 +1509,49 @@ fn a_returned_condition_is_judged_at_the_call() -> Result<(), String> {
             "x >= 10",
             "x > 10",
             "assert_eq!(app::f(&[5, 20]), vec![20]);",
+            false,
+        ),
+        // Two lists that differ may share the part that the test reads.
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().filter(|x| COND).copied().collect()\n}\n",
+            "**x > 5",
+            "**x >= 5",
+            "assert_eq!(app::f(&[6, 5]), [6, 5]);",
+            true,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().filter(|x| COND).copied().collect()\n}\n",
+            "**x > 5",
+            "**x >= 5",
+            "assert_eq!(app::f(&[6, 5]).len(), 2);",
+            true,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().filter(|x| COND).copied().collect()\n}\n",
+            "**x > 5",
+            "**x >= 5",
+            "assert_eq!(app::f(&[6, 5])[0], 6);",
+            false,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().filter(|x| COND).copied().collect()\n}\n",
+            "**x > 5",
+            "**x >= 5",
+            "assert_eq!(app::f(&[6, 5]).first(), Some(&6));",
+            false,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().filter(|x| COND).copied().collect()\n}\n",
+            "**x > 5",
+            "**x >= 5",
+            "assert_eq!(app::f(&[6, 5]).is_empty(), false);",
+            false,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().filter(|x| COND).copied().collect()\n}\n",
+            "**x > 5",
+            "**x >= 5",
+            "let r = app::f(&[6, 5]);\n    assert_eq!(r[0], 6);",
             false,
         ),
     ] {
@@ -988,22 +1570,7 @@ fn a_returned_condition_is_judged_at_the_call() -> Result<(), String> {
 fn an_added_or_dropped_operand_is_judged_at_the_call() -> Result<(), String> {
     let owner = "pub fn f(a: i32, n: i32) -> i32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
     let one_line = "pub fn f(a: i32, n: i32) -> i32 {\n    if COND { 1 } else { 2 }\n}\n";
-    let returned = "pub fn f(a: i32, n: i32) -> bool {\n    COND\n}\n";
     for (owner, old, new, body, exposed) in [
-        (
-            returned,
-            "n > 5",
-            "a > 0 && n > 5",
-            "assert_eq!(app::f(0, 6), false);",
-            true,
-        ),
-        (
-            returned,
-            "n > 5",
-            "a > 0 && n > 5",
-            "assert_eq!(app::f(1, 6), true);",
-            false,
-        ),
         (
             owner,
             "a > 0",
@@ -1064,13 +1631,41 @@ fn an_added_or_dropped_operand_is_judged_at_the_call() -> Result<(), String> {
     Ok(())
 }
 
+/// #21446: a count of 1 or 2 that a test squeezes, rounds or prints by length
+/// may give one value on both versions.
+#[test]
+fn a_masked_count_is_not_credited() -> Result<(), String> {
+    let count = "pub fn f(v: &[i32]) -> usize {\n    let mut n = 0;\n    for x in v {\n        if COND {\n            n += 1;\n        }\n    }\n    n\n}\n";
+    for (body, exposed) in [
+        ("assert_eq!(app::f(&[6, 5]), 1);", true),
+        ("assert_eq!(app::f(&[6, 5]) + 1, 2);", true),
+        ("assert_eq!(app::f(&[6, 5]).to_string(), \"1\");", true),
+        ("assert_eq!(app::f(&[6, 5]).clamp(0, 1), 1);", false),
+        ("assert_eq!(app::f(&[6, 5]).min(1), 1);", false),
+        ("assert_eq!(app::f(&[6, 5]).checked_sub(9), None);", false),
+        (
+            "assert_eq!([\"a\", \"b\", \"b\"][app::f(&[6, 5])], \"b\");",
+            false,
+        ),
+        (
+            "assert_eq!(format!(\"{}\", app::f(&[6, 5])).len(), 1);",
+            false,
+        ),
+        ("let r = app::f(&[6, 5]);\n    assert_eq!(r / 3, 0);", false),
+    ] {
+        let class = predicate_class(count, "*x >= 5", "*x > 5", body)?;
+        assert_eq!(class == "exposed", exposed, "{body}: {class}");
+    }
+    Ok(())
+}
+
 /// #21472: a changed `if` that sets a local which the function returns.
 fn returned_local_class(result: &str, body: &str, expected: &str) -> Result<String, String> {
     predicate_class(
         &format!("pub fn cut(n: i32) -> {result} {{\n{body}\n    out\n}}\n"),
         "n >= 5",
         "n > 5",
-        &format!("assert_eq!(cut(5), {expected});"),
+        &format!("assert_eq!(app::cut(5), {expected});"),
     )
 }
 

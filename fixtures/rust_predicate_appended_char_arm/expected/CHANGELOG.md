@@ -92,3 +92,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_predicate_appended_char_arm (9)
+
+Reason:
+RIPR-SPEC-0001: the finding names the test call at which the old and the new condition give different answers (#21440)
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_char_arm --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

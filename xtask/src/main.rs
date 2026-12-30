@@ -58,6 +58,7 @@ mod release_crates_io_transaction;
 mod release_github_transaction;
 mod source_package_contents;
 mod source_traceability;
+mod spec_addenda;
 // #4544: one definition of the gap `source_subject` contract, shared with the
 // ripr crate's LSP validator without widening ripr's public API.
 mod current_state;
@@ -101,6 +102,7 @@ pub(crate) use policy_root::{
 mod portable_consumer;
 mod pr_admission_preflight;
 mod precommit_formatting;
+mod precommit_relocation_owners;
 mod product_gate_plan;
 mod product_route_parity;
 mod provider_review_observations;
@@ -116,6 +118,7 @@ mod ripr_agent_disposition;
 mod schema_compat;
 mod schema_pattern;
 mod size_scaling;
+mod staged_clippy;
 mod termination_qualification;
 #[cfg(test)]
 mod test_binary;
@@ -143,6 +146,7 @@ mod rust_judged_panel;
 mod rust_region_scan;
 mod schema_cut_replay;
 mod schema_producer_sweep;
+mod trace_test_symbols;
 mod verification_allocation_adapter;
 mod verification_allocation_policy;
 mod verification_allocation_shadow;
@@ -825,6 +829,8 @@ fn precommit_policy_remaining(
         Some(_) => {}
         None => check_workflows()?,
     }
+    // #19956: seconds here, or an ejection after the queue's full test build.
+    precommit_relocation_owners::run(collect_all)?;
     check_droid_review_config()?;
     check_spec_format()?;
     check_spec_numbering()?;
@@ -6921,6 +6927,7 @@ fn check_spec_format() -> Result<(), String> {
             ));
         }
     }
+    violations.extend(spec_addenda::spec_addenda_violations(Path::new("."))?);
 
     finish_policy_report(
         PolicyReportSpec {
@@ -6932,6 +6939,7 @@ fn check_spec_format() -> Result<(), String> {
                 "Update the spec to match docs/SPEC_FORMAT.md.",
                 "Use docs/templates/SPEC_TEMPLATE.md for new behavior specs.",
                 "Keep planned specs explicit when implementation mapping is not available yet.",
+                "Name an addendum docs/specs/RIPR-SPEC-NNNN.d/<pr-or-issue>-<slug>.md and start it with `# RIPR-SPEC-NNNN addendum: <change>`.",
             ],
             rerun_command: "cargo xtask check-spec-format",
             exception_template: None,
@@ -7320,14 +7328,22 @@ fn check_traceability() -> Result<(), String> {
 
     let specs = collect_spec_statuses()?;
     let mut behavior_ids = BTreeSet::new();
+    let mut symbols = trace_test_symbols::TestSymbols::default();
     for behavior in &behaviors {
         validate_trace_behavior(
             behavior,
             &mut behavior_ids,
+            &mut symbols,
             &mut violations,
             &mut advisories,
         )?;
     }
+
+    symbols.judge(
+        &trace_test_symbols::known_unresolved()?,
+        &mut violations,
+        &mut advisories,
+    );
 
     for spec_id in specs.keys() {
         if !behavior_ids.contains(spec_id) {
@@ -7359,8 +7375,8 @@ fn finish_traceability_report(violations: &[String], advisories: &[String]) -> R
         "A pass checks the authored `[[behavior]]` entries, spec coverage, fixture spec IDs, \
          and the file paths named by registered references. It does not enumerate Rust tests. \
          It does not require every newly added test to appear in `.ripr/traceability.toml`. \
-         A `::symbol` suffix remains advisory and is not proof that the symbol exists, has \
-         a test role, ran, or establishes the behavior (see #2345). \
+         Rust file-qualified test references must resolve to function declarations, except those \
+         listed in `policy/traceability-unresolved-tests.txt`. Other symbol suffixes remain advisory. A declaration does not establish a test role, execution, or oracle strength (see #2345). \
          An explicit planned test mapping may satisfy an accepted contract's mapping obligation; \
          it is not an existing evidence reference, implementation, executed proof, or support promotion.\n\n",
     );
@@ -7428,6 +7444,7 @@ fn traceability_recommended_fixes() -> &'static [&'static str] {
         "Keep every docs/specs/RIPR-SPEC-*.md file represented in the manifest.",
         "Use valid RIPR-SPEC-NNNN IDs (exactly 4 digits) in specs, fixtures, and manifest entries.",
         "List only existing paths in current reference arrays; leave those arrays empty until artifacts exist.",
+        "Point each Rust `tests` reference at a function that exists in the named file or its test module. Repair the reference; do not add a line to policy/traceability-unresolved-tests.txt.",
         "For an accepted contract without current tests or fixtures, declare named obligations under `Planned tests:` in its Test Mapping section.",
     ]
 }
@@ -7435,6 +7452,7 @@ fn traceability_recommended_fixes() -> &'static [&'static str] {
 fn validate_trace_behavior(
     behavior: &TraceBehavior,
     behavior_ids: &mut BTreeSet<String>,
+    symbols: &mut trace_test_symbols::TestSymbols,
     violations: &mut Vec<String>,
     advisories: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -7480,10 +7498,14 @@ fn validate_trace_behavior(
         );
     }
 
-    validate_trace_paths(id, "tests", &behavior.tests, violations, advisories);
-    validate_trace_paths(id, "fixtures", &behavior.fixtures, violations, advisories);
-    validate_trace_paths(id, "code", &behavior.code, violations, advisories);
-    validate_trace_paths(id, "outputs", &behavior.outputs, violations, advisories);
+    for (field, paths) in [
+        ("tests", &behavior.tests),
+        ("fixtures", &behavior.fixtures),
+        ("code", &behavior.code),
+        ("outputs", &behavior.outputs),
+    ] {
+        validate_trace_paths(id, field, paths, symbols, violations, advisories)?;
+    }
 
     if behavior.metrics.is_empty() && spec_status.as_deref() != Some("deprecated") {
         violations.push(format!("{id} has no metrics"));
@@ -7843,9 +7865,10 @@ fn validate_trace_paths(
     id: &str,
     field: &str,
     values: &[String],
+    symbols: &mut trace_test_symbols::TestSymbols,
     violations: &mut Vec<String>,
     advisories: &mut Vec<String>,
-) {
+) -> Result<(), String> {
     for value in values {
         let (path_text, suffix) = split_trace_reference(value);
         if path_text.trim().is_empty() {
@@ -7856,21 +7879,20 @@ fn validate_trace_paths(
             violations.push(format!("{id} `{field}` path does not exist: {path_text}"));
             continue;
         }
-        // #2345 Phase 1: if the reference carries a `::symbol` suffix, emit an
-        // advisory that the suffix is not structurally verified. This replaces
-        // the previous silent truncation (the suffix was discarded without
-        // any signal). The advisory does NOT fail the gate — it surfaces the
-        // unverified symbol so a human or agent knows the reference is
-        // file-existence-verified only, not symbol-resolved (#2549).
-        if let Some(suffix) = suffix
-            && !suffix.trim().is_empty()
-        {
+        let Some(suffix) = suffix else { continue };
+        let path = Path::new(path_text);
+        if field == "tests" && path.extension().is_some_and(|ext| ext == "rs") {
+            if !symbols.contains(path, suffix)? {
+                symbols.record_unresolved(value, id);
+            }
+        } else if !suffix.trim().is_empty() {
             advisories.push(format!(
                 "{id} `{field}` symbol suffix `{suffix}` is not verified by the structural checker \
                  (file `{path_text}` exists; symbol resolution is a planned cargo-proof provider, see #2345)"
             ));
         }
     }
+    Ok(())
 }
 
 /// Split a trace reference into (path, optional_symbol_suffix).
@@ -15006,6 +15028,12 @@ fn check_workspace_shape() -> Result<(), String> {
     let tracked = tracked_files()?;
     // #17737: a source file no module tree reaches never compiles.
     violations.extend(policy::unreached_sources::violations(&tracked)?);
+    let ripr_manifest = fs::read_to_string("crates/ripr/Cargo.toml")
+        .map_err(|error| format!("read crates/ripr/Cargo.toml: {error}"))?;
+    violations.extend(repo_policy::test_file_layout::separate_program_violation(
+        &tracked,
+        &ripr_manifest,
+    ));
     for file in tracked {
         if !file.ends_with("Cargo.toml") {
             continue;
@@ -15580,7 +15608,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 16] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 18] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
@@ -15599,6 +15627,10 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // #5577: a gated trait's syntax in a test-file helper counts for any
         // type, like a test's; in production code only for types it names.
         "crates/ripr/src/analysis/test_grip_evidence/reach_limit.rs",
+        // #20645: an error a test file builds is not a second production
+        // source of the error a guard returns. The layout authority stays
+        // `is_test_file` and the module decides no role of its own.
+        "crates/ripr/src/analysis/test_grip_evidence/error_guard_pin.rs",
         // #4775: consulted unchanged lexical-fallback files that live under
         // `tests/**` are test evidence even when the lexical scanner extracted
         // no TestFact. The layout authority stays `is_test_file`; this module
@@ -15628,7 +15660,24 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // the TypeScript and Python `is_test_file`) and decides no role of
         // its own; it only orders the budget walk.
         "crates/ripr/src/analysis/language/rust/partial_test_tier.rs",
+        // #21323: tests that run the program; no role is decided.
+        "crates/ripr/src/analysis/language/rust/program_tests.rs",
     ];
+
+    /// #20854: an expected value moves only when the diff changes a production
+    /// declaration, and a test file of its own may shadow that declaration's
+    /// name. The layout authority stays `is_test_file`; the modules decide no
+    /// role of their own.
+    const MOVED_EXPECTATION_CONSUMERS: [&str; 2] = [
+        "crates/ripr/src/analysis/classify/reveal/moved_expectation.rs",
+        "crates/ripr/src/analysis/diff/moved_declarations.rs",
+    ];
+
+    /// #5334: the old code that a `from_str` test is checked against holds the
+    /// diff's test files as they are now, so the base reader leaves them out
+    /// of the old sources. The layout authority stays `is_test_file` and the
+    /// module decides no role of its own.
+    const BASE_READER: &str = "crates/ripr/src/analysis/diff/base_owner.rs";
 
     let files = tracked_files()?;
     // #15193: unit tests move to out-of-line `#[cfg(test)] mod tests;` files.
@@ -15686,7 +15735,11 @@ fn check_rust_source_role_authority() -> Result<(), String> {
                 "{file} re-derives source role with `{pattern}` outside the producer modules\n  owner: {owner}\n  reason: #3534 - consumers receive typed role facts; path, attribute, and string heuristics may not become role authorities"
             ));
         }
-        if scanned.contains("is_test_file(") && !IS_TEST_FILE_CONSUMERS.contains(&file.as_str()) {
+        if scanned.contains("is_test_file(")
+            && !IS_TEST_FILE_CONSUMERS.contains(&file.as_str())
+            && !MOVED_EXPECTATION_CONSUMERS.contains(&file.as_str())
+            && file.as_str() != BASE_READER
+        {
             violations.push(format!(
                 "{file} calls `rust_index::is_test_file` outside the approved consumer inventory\n  owner: `rust_index::is_test_file` is the typed test-file authority; extend the inventory in `check_rust_source_role_authority` with a reviewed reason or route through `SourceRoleContext`\n  reason: #3534 - role consumers stay reviewable against the producer contract"
             ));
@@ -16497,6 +16550,10 @@ fn check_doc_artifacts_with_unregistered_baseline(
     let mut unregistered: Vec<(String, String)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
+        // `RIPR-SPEC-NNNN.d` is a spec's addenda directory, not another spec.
+        if path.is_dir() {
+            continue;
+        }
         if let Some(spec_id) = spec_id_from_path(&path)
             && !registered.contains(&spec_id)
         {
@@ -18504,6 +18561,10 @@ fn require_index_mentions_files_in(
         if excluded_names.contains(&name) {
             continue;
         }
+        // A spec addendum takes its spec's index row (docs/SPEC_FORMAT.md).
+        if spec_addenda::is_addendum_path(&path) {
+            continue;
+        }
         if !index.contains(name) {
             violations.push(format!(
                 "{index_label} does not index {}",
@@ -18962,6 +19023,7 @@ const PROOF_PACK_RELEASE_REQUIRED_PATHS: &[&str] = &[
     "editors/vscode/package.json",
     "editors/vscode/package-lock.json",
     ".github/workflows/publish-extension.yml",
+    ".github/workflows/release-vsix.yml",
     ".github/workflows/release-server-binaries.yml",
     ".github/workflows/package-family-qualification.yml",
 ];
@@ -20090,6 +20152,7 @@ fn is_plan_path(path: &str) -> bool {
 
 fn is_analysis_path(path: &str) -> bool {
     path.starts_with("crates/ripr/src/analysis/")
+        || path.starts_with("crates/ripr-contract/src/analysis/")
 }
 
 fn is_output_surface_path(path: &str) -> bool {
@@ -21300,9 +21363,7 @@ fn pr_shape_warnings(changes: &[ChangedPath]) -> Vec<String> {
         );
     }
 
-    let analysis_changed = changes
-        .iter()
-        .any(|change| change.path.starts_with("crates/ripr/src/analysis/"));
+    let analysis_changed = changes.iter().any(|change| is_analysis_path(&change.path));
     let analysis_evidence = changes.iter().any(|change| {
         is_spec_path(&change.path)
             || is_test_path(&change.path)
@@ -21776,7 +21837,7 @@ fn detected_surface_rows(changes: &[ChangedPath]) -> Vec<(&'static str, Vec<Stri
     vec![
         (
             "Rust product code",
-            paths_matching(changes, |path| path.starts_with("crates/ripr/src/")),
+            paths_matching(changes, is_rust_product_path),
         ),
         (
             "Rust tests",
@@ -21945,8 +22006,12 @@ fn reviewer_focus(changes: &[ChangedPath]) -> Vec<String> {
     focus
 }
 
+fn is_rust_product_path(path: &str) -> bool {
+    path.starts_with("crates/ripr/src/") || path.starts_with("crates/ripr-contract/src/")
+}
+
 fn is_production_path(path: &str) -> bool {
-    path.starts_with("crates/ripr/src/") || path.starts_with("editors/vscode/src/")
+    is_rust_product_path(path) || path.starts_with("editors/vscode/src/")
 }
 
 fn is_evidence_path(path: &str) -> bool {
@@ -23375,6 +23440,16 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
             "The optional dependency seed must validate landed native provenance and restore before Cargo builds workspace binaries; runner-provided stdlib Python avoids compiling its own cache reader. Its source, archive, workflow and native Cargo freshness controls run through the Rust-owned dependency_seed integration target (#7827).",
         );
     }
+    if path == "tools/ci/packed-nextest.py" {
+        return Some(
+            "The packed runner captures Nextest's native Cargo graph and executable list, then checks its pinned product before each reader. It records actual commands and refuses a changed producer or CLI before starting Nextest (#8194).",
+        );
+    }
+    if path == "tools/ci/run-packed-partitions.sh" {
+        return Some(
+            "The packed Actions step uses Bash wait and native exit statuses to retain each Nextest partition's receipts before reporting failure. The Linux shard_verifier_artifact tests exercise the launcher and missing-reader refusals (#8194).",
+        );
+    }
     if matches!(
         path,
         "tools/ci/main-qualification.py" | "tools/ci/test_main_qualification.py"
@@ -23481,6 +23556,16 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
 
     if matches!(
         path,
+        "benchmarks/mutation_spot_check/replay_stryker.py"
+            | "benchmarks/mutation_spot_check/test_replay_stryker.py"
+    ) {
+        return Some(
+            "The Stryker survivor replay edits a throwaway copy of a pinned package and runs that package's own Vitest; it is stdlib-only and runs only in the dispatch-only TypeScript mutation workflow, and the Rust-owned mutation_spot_check tests own the limitation reasons it reports (#17470).",
+        );
+    }
+
+    if matches!(
+        path,
         "tools/python/installed-wheel-identity/verify_installed_wheel.py"
             | "tools/python/installed-wheel-identity/test_verify.py"
     ) {
@@ -23514,6 +23599,18 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     {
         return Some(
             "Exact-head merge guard runs from an agent session at merge time with only gh and stdlib Python; its fake-API tests are executed by the Rust-owned guarded_merge_selftest (#11781).",
+        );
+    }
+
+    if matches!(
+        path,
+        "fixtures/effect-corpus/runtime/replay.mjs"
+            | "fixtures/effect-corpus/runtime/harness.test.mjs"
+            | "fixtures/effect-corpus/runtime/static-contract.test.mjs"
+            | "fixtures/effect-corpus/runtime/test-support.mjs"
+    ) {
+        return Some(
+            "The opt-in Effect semantic corpus replays pinned Vitest runtimes and challenges its Node subprocess instrument. These four Node modules never run during ordinary analysis; Rust-owned fixture contracts retain their required inputs.",
         );
     }
 

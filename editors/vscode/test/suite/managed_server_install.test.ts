@@ -10,6 +10,7 @@ import {
   ManagedServerInstallRequest,
   readManagedServerInstallation,
   reclaimStaleLock,
+  renameDirectoryWithRetry,
   sweepOrphanInstallDirs
 } from '../../src/managedServerInstall';
 
@@ -59,6 +60,40 @@ suite('Managed Server Installation', () => {
     assert.deepStrictEqual(first.receipt, second.receipt);
     const siblings = await fs.promises.readdir(path.join(request.serversRoot, request.version));
     assert.deepStrictEqual(siblings, [request.platformTarget]);
+  });
+
+  test('a Windows rename waits out a short hold and nothing else (#20660)', async () => {
+    const attempt = async (platform: NodeJS.Platform, code: string, refusals: number, lostAt = Infinity) => {
+      let renames = 0;
+      let checks = 0;
+      const outcome = await renameDirectoryWithRetry(
+        'from',
+        'to',
+        async () => {
+          checks += 1;
+          if (checks >= lostAt) {
+            throw new Error('lock lost');
+          }
+        },
+        platform,
+        async () => {
+          renames += 1;
+          if (renames <= refusals) {
+            throw Object.assign(new Error(code), { code });
+          }
+        }
+      ).then(() => 'renamed', (error: Error) => error.message);
+      return { outcome, renames };
+    };
+
+    for (const code of ['EPERM', 'EBUSY', 'EACCES']) {
+      assert.deepStrictEqual(await attempt('win32', code, 3), { outcome: 'renamed', renames: 4 });
+      assert.deepStrictEqual(await attempt('linux', code, 1), { outcome: code, renames: 1 });
+    }
+    assert.deepStrictEqual(await attempt('win32', 'ENOENT', 1), { outcome: 'ENOENT', renames: 1 });
+    assert.deepStrictEqual(await attempt('win32', 'EPERM', 3, 2), { outcome: 'lock lost', renames: 1 });
+    // A hold that never ends still fails with its own error.
+    assert.deepStrictEqual(await attempt('win32', 'EPERM', Infinity), { outcome: 'EPERM', renames: 8 });
   });
 
   test('failed upgrade leaves no eligible partial cache and preserves the prior usable version', async () => {

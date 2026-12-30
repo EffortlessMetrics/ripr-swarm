@@ -92,6 +92,13 @@ fn a_condition_that_gives_one_answer_at_every_call_is_read() -> Result<(), Strin
         ),
         // Two widths, compared but not computed with.
         ("a: u8, n: i64", EDIT, "owner(0, 5);", "owner(0, 5)"),
+        // Only `a` is computed with, so its width alone holds the arithmetic.
+        (
+            "a: i32, n: i64",
+            ("a + 1 > 5 && n > 5", "a + 1 > 5 && n >= 5"),
+            "owner(0, 5);",
+            "owner(0, 5)",
+        ),
     ] {
         assert_eq!(
             agreement(parameters, edit, body)?.as_deref(),
@@ -229,18 +236,32 @@ fn only_one_changed_condition_and_nothing_else_is_compared() {
 
 #[test]
 fn calls_are_whole_names_in_code() {
-    let calls = owner_calls("// f(1)\nf(2); xf(3); f_x(4); \"f(5)\"; m::f(6, ',');", "f");
+    let calls = owner_calls(
+        "// f(1)\nf(2); xf(3); f_x(4); \"f(5)\"; m::f(6, ','); x.f(7);",
+        "f",
+    );
     let texts = calls
         .into_iter()
         .flatten()
-        .map(|(text, arguments)| (text, arguments.len()))
+        .map(|call| {
+            (
+                call.text,
+                call.arguments.len(),
+                call.path,
+                call.on_a_receiver,
+            )
+        })
         .collect::<Vec<_>>();
     assert_eq!(
         texts,
-        [("f(2)".to_string(), 1), ("f(6, ',')".to_string(), 2)]
+        [
+            ("f(2)".to_string(), 1, vec![], false),
+            ("f(6, ',')".to_string(), 2, vec!["m".to_string()], false),
+            ("f(7)".to_string(), 1, vec![], true),
+        ]
     );
-    assert_eq!(owner_calls("f(1); let g = f;", "f"), None);
-    assert_eq!(owner_calls("g(1);", "f"), None);
+    assert!(owner_calls("f(1); let g = f;", "f").is_none());
+    assert!(owner_calls("g(1);", "f").is_none());
 }
 
 #[test]
@@ -285,5 +306,41 @@ fn leading_early_returns_become_one_expression() {
         ),
     ] {
         assert_eq!(with_early_returns_joined(written).as_deref(), Some(joined));
+    }
+}
+
+#[test]
+fn two_values_are_apart_only_when_both_are_known() {
+    use super::expected_value::other_value;
+    for (left, right) in [
+        ("1", "2"),
+        ("0x10", "17"),
+        ("\"a\"", "\"b\""),
+        ("true", "false"),
+        ("Ok(3)", "Err(\"no\")"),
+        ("None", "Some(4)"),
+        ("Some(4)", "Some(5)"),
+        ("Kind::Small", "Kind::Large"),
+        ("Err(Kind::Small)", "Err(Kind::Large)"),
+    ] {
+        assert!(other_value(left, right), "{left} {right}");
+        assert!(other_value(right, left), "{right} {left}");
+    }
+    for (left, right) in [
+        ("16", "0x10"),
+        ("\"a\"", "\"\\x61\""),
+        // Another kind, a call or a name may hold the same value.
+        ("1", "1.0"),
+        ("1", "LIMIT"),
+        ("1", "one()"),
+        ("Some(4)", "Some(n)"),
+        ("Some(4)", "wrap(4)"),
+        // One variant, by its path and by an import.
+        ("Kind::Small", "Small"),
+        ("Kind::Small", "demo::Kind::Small"),
+        ("Pair(1, 2)", "Pair(1, 3)"),
+    ] {
+        assert!(!other_value(left, right), "{left} {right}");
+        assert!(!other_value(right, left), "{right} {left}");
     }
 }

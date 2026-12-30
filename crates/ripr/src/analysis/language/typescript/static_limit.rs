@@ -17,6 +17,7 @@
 //!   disclosure (#4103 shape 4: `vi.spyOn(module, name).mockReturnValue(...)`;
 //!   the fabricated value is observed, not the changed sink)
 
+use super::build_output::{BuildOutput, build_output_of};
 use super::*;
 
 mod omitted_assertion;
@@ -173,6 +174,7 @@ fn conditional_registration_named(
         sample_source: format!("{}:{}", normalized_path(file), line),
         // #17986: a file the `node --test` script leaves out has its own text.
         why_not_actionable: super::node_test_selection::why_not_actionable(file, condition)
+            .or_else(|| super::vitest_config_selection::why_not_actionable(file, condition))
             .unwrap_or_else(|| format!(
             "the recognized test file `{}` registers a test under the unevaluated condition or loop `{condition}` (e.g. a platform or environment guard, or a loop over data static analysis cannot enumerate); static analysis cannot tell whether, or how many times, that registration runs, so the test is indexed for reach but its assertions earn no credit",
             normalized_path(file),
@@ -322,70 +324,116 @@ pub(crate) fn named_limitations_for_relative_import_unresolved(
     workspace_root: &Path,
     alias_map: Option<&TsAliasMap>,
 ) -> Vec<TypeScriptNamedLimitation> {
-    let mut limitations: Vec<TypeScriptNamedLimitation> = Vec::new();
-    for test in all_tests {
-        if !limitations.is_empty() {
-            break;
-        }
-        if owner_was_credited(test) {
-            // Already credited — no gap to disclose.
+    all_tests
+        .iter()
+        // Already credited: no gap to disclose.
+        .filter(|test| !owner_was_credited(test))
+        .find_map(|test| relative_import_gap(owner, test, workspace_root, alias_map))
+        .map(|gap| gap.limitation)
+        .into_iter()
+        .collect()
+}
+
+/// The disclosure for the first of `tests` whose relative import of the owner
+/// lands on its package's own build output (#15342). A specifier that resolves
+/// to no workspace file is not this kind.
+pub(crate) fn build_output_import_limitation<'a>(
+    owner: &TypeScriptOwner,
+    tests: impl IntoIterator<Item = &'a TypeScriptTest>,
+    workspace_root: &Path,
+    alias_map: Option<&TsAliasMap>,
+) -> Option<TypeScriptNamedLimitation> {
+    tests
+        .into_iter()
+        .filter_map(|test| relative_import_gap(owner, test, workspace_root, alias_map))
+        .find(|gap| gap.build_output)
+        .map(|gap| gap.limitation)
+}
+
+/// A relative import of the owner that static analysis cannot attribute.
+struct RelativeImportGap {
+    limitation: TypeScriptNamedLimitation,
+    /// The specifier lands on the package's own build output, rather than on
+    /// no workspace file at all.
+    build_output: bool,
+}
+
+/// The first unattributable relative import of the owner in `test`'s file.
+fn relative_import_gap(
+    owner: &TypeScriptOwner,
+    test: &TypeScriptTest,
+    workspace_root: &Path,
+    alias_map: Option<&TsAliasMap>,
+) -> Option<RelativeImportGap> {
+    for import in &test.imports_in_file {
+        if !is_relative_specifier(&import.source) {
             continue;
         }
-        for import in &test.imports_in_file {
-            if !is_relative_specifier(&import.source) {
+        let name_matches = match &import.imported {
+            Some(name) if name == "default" => import.local == owner.name,
+            Some(name) => name == &owner.name,
+            // Namespace imports cannot pin a single owner name — skip.
+            None => false,
+        };
+        if !name_matches {
+            continue;
+        }
+        // An escaping join cannot name an in-workspace package. It
+        // still needs the unresolved-import disclosure.
+        let base = relative_import_base(&test.file, &import.source);
+        let entry = base.as_deref().and_then(|path| {
+            let module = normalized_path(path);
+            alias_map
+                .and_then(|map| map.own_build_entry(&test.file, &module))
+                .filter(|_| !file_module_exists(workspace_root, &module))
+        });
+        let build_output = entry.is_some();
+        let why_not_actionable = if let Some(entry) = entry {
+            match entry.source.as_deref() {
+                Some(source) if normalized_path_eq(&owner.file, source) => format!(
+                    "test `{}` imports `{}`, whose package main `{}` is build output outside the source index. RIPR found the tracked source `{}`, but could not attribute this test to it",
+                    test.name, import.source, entry.main, source
+                ),
+                Some(_) => continue,
+                None => format!(
+                    "test `{}` imports `{}`, whose package main `{}` is build output outside the source index. No unique tracked source entry could be attributed to this import",
+                    test.name, import.source, entry.main
+                ),
+            }
+        } else {
+            if base.as_deref().is_some_and(|path| {
+                relative_import_resolves_to_workspace_file(workspace_root, path)
+            }) {
                 continue;
             }
-            let name_matches = match &import.imported {
-                Some(name) if name == "default" => import.local == owner.name,
-                Some(name) => name == &owner.name,
-                // Namespace imports cannot pin a single owner name — skip.
-                None => false,
-            };
-            if !name_matches {
-                continue;
-            }
-            // An escaping join cannot name an in-workspace package. It
-            // still needs the unresolved-import disclosure.
-            let base = relative_import_base(&test.file, &import.source);
-            let entry = base.as_deref().and_then(|path| {
-                let module = normalized_path(path);
-                alias_map
-                    .and_then(|map| map.own_build_entry(&test.file, &module))
-                    .filter(|_| !file_module_exists(workspace_root, &module))
-            });
-            let why_not_actionable = if let Some(entry) = entry {
-                match entry.source.as_deref() {
-                    Some(source) if normalized_path_eq(&owner.file, source) => format!(
-                        "test `{}` imports `{}`, whose package main `{}` is build output outside the source index. RIPR found the tracked source `{}`, but could not attribute this test to it",
-                        test.name, import.source, entry.main, source
-                    ),
-                    Some(_) => continue,
-                    None => format!(
-                        "test `{}` imports `{}`, whose package main `{}` is build output outside the source index. No unique tracked source entry could be attributed to this import",
-                        test.name, import.source, entry.main
-                    ),
+            let joined = base.as_deref().map(normalized_path).unwrap_or_default();
+            match build_output_of(workspace_root, &joined).1 {
+                // Followed to its source: the import is not the gap.
+                BuildOutput::Source(_) => continue,
+                BuildOutput::Unmapped(cause) => {
+                    let (cause, action) = cause.parts();
+                    format!(
+                        "test `{}` calls `{}` from build output (`{}`) that ripr could not tie to a source file, because {cause}; {action}",
+                        test.name, owner.name, import.source
+                    )
                 }
-            } else {
-                if base.as_deref().is_some_and(|path| {
-                    relative_import_resolves_to_workspace_file(workspace_root, path)
-                }) {
-                    continue;
-                }
-                format!(
+                BuildOutput::Elsewhere => format!(
                     "test `{}` name-calls owner `{}` via relative specifier `{}`, which resolves to no workspace file (module renamed or moved without updating the import?); the test is therefore excluded from trusted relations, so `no_static_path` for this owner can be a false negative",
                     test.name, owner.name, import.source
-                )
-            };
-            limitations.push(TypeScriptNamedLimitation {
+                ),
+            }
+        };
+        return Some(RelativeImportGap {
+            limitation: TypeScriptNamedLimitation {
                 name: "typescript_relative_import_unresolved",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
                 why_not_actionable,
                 repair_route: "analysis/typescript-relative-import-resolution",
-            });
-            break;
-        }
+            },
+            build_output,
+        });
     }
-    limitations
+    None
 }
 
 /// Whether the relative import hits an indexed-language extension or index file.
@@ -653,11 +701,63 @@ pub(crate) fn alias_gap_for_unresolved_import(
                 }
             }
             let tsconfig_map = nested_map.or_else(|| alias_map.filter(|map| map.has_tsconfig()));
+            // The module is known; the test just never loads it (#20821).
+            let replaced_by = test
+                .mocks_in_file
+                .iter()
+                .find(|mock| mock.specifier() == import.source);
+            // A workspace package import whose module is known (#20900): the
+            // manifest is right, and what is missing is a call to follow.
+            let resolved_module = package_dir
+                .as_ref()
+                .filter(|_| replaced_by.is_none())
+                .and_then(|_| {
+                    super::related_tests::normalized_relative_import_module(
+                        &test.file,
+                        &import.source,
+                        alias_map,
+                        workspace_root,
+                    )
+                });
             let (cause_text, recovery_hint) = match (tsconfig_map, alias_unavailable) {
+                _ if let Some(mock) = replaced_by => (
+                    format!(
+                        "{} replaces that module for this test (a module mock or a runner alias onto another file)",
+                        mock_site(mock, &test.file)
+                    ),
+                    "add a test that loads the real module, for credit".to_string(),
+                ),
                 _ if nested_unavailable => (
                     "the importing file's nearest package tsconfig.json/jsconfig.json declares compilerOptions.paths but cannot be followed exactly (an unreadable references entry, a package-name extends form, an unreadable or invalid config, or both tsconfig.json and jsconfig.json declaring paths)".to_string(),
                     "declare compilerOptions.paths together with compilerOptions.baseUrl in that package config, or extend only relative config files inside the workspace, for credit".to_string(),
                 ),
+                // The test does call it, and no relation was found: a mock or
+                // a spy of the owner, or a chain ripr cannot follow. Telling
+                // the reader to call it would be untrue.
+                _ if resolved_module.is_some()
+                    && super::related_tests::contains_test_call_name(test, &import.local) =>
+                {
+                    (
+                        format!(
+                            "ripr cannot tell whether the call of `{}` in that test reaches the changed owner (a mock, a spy, a wrapper, a re-export or another function of that name may stand between them)",
+                            import.local
+                        ),
+                        String::new(),
+                    )
+                }
+                _ if let Some(module) = &resolved_module => {
+                    // A default import is known to the reader by its local name.
+                    let name = match import.imported.as_deref() {
+                        Some(name) if name != "default" => name,
+                        _ => &import.local,
+                    };
+                    (
+                        format!(
+                            "ripr found no call of `{name}` from `{module}` that it can follow in that test"
+                        ),
+                        "a direct call there, with the real module loaded, lets ripr check whether the test reaches the changed owner".to_string(),
+                    )
+                }
                 _ if package_dir.is_some() => {
                     let manifest = package_dir
                         .map(|dir| normalized_path(&dir.join("package.json")))
@@ -692,14 +792,20 @@ pub(crate) fn alias_gap_for_unresolved_import(
                 sample_source,
                 why_not_actionable: format!(
                     "test `{}` imports `{}` from non-relative specifier `{}` \
-                     which plausibly targets owner `{}` in `{}`, but the adapter \
-                     could not resolve the specifier to a unique workspace file \
-                     because {cause_text}; {recovery_hint}",
+                     which plausibly targets owner `{}` in `{}`, {}{}",
                     test.name,
                     imported,
                     import.source,
                     owner.name,
                     normalized_path(&owner.file),
+                    if resolved_module.is_some() {
+                        format!("and resolves to a workspace file, but {cause_text}")
+                    } else {
+                        format!(
+                            "but the adapter could not resolve the specifier to a unique workspace file because {cause_text}"
+                        )
+                    },
+                    advice_clause(&recovery_hint),
                 ),
                 repair_route: "analysis/typescript-tsconfig-path-alias-resolution",
             };
@@ -708,12 +814,35 @@ pub(crate) fn alias_gap_for_unresolved_import(
                 test_name: test.name.clone(),
                 imported,
                 specifier: import.source.clone(),
+                resolved: resolved_module.is_some(),
                 cause: cause_text,
                 recovery_hint,
             });
         }
     }
     None
+}
+
+/// `recovery_hint` as a closing clause; nothing when there is no true advice.
+fn advice_clause(recovery_hint: &str) -> String {
+    if recovery_hint.is_empty() {
+        String::new()
+    } else {
+        format!("; {recovery_hint}")
+    }
+}
+
+/// Where `mock` is declared, as `file:line`; the file alone without a line.
+fn mock_site(mock: &TypeScriptMockRegistration, test_file: &Path) -> String {
+    let file = if mock.file.as_os_str().is_empty() {
+        normalized_path(test_file)
+    } else {
+        normalized_path(&mock.file)
+    };
+    match mock.line {
+        0 => format!("`{file}`"),
+        line => format!("`{file}:{line}`"),
+    }
 }
 
 /// The first uncredited, name-matched, non-relative owner import the adapter
@@ -730,6 +859,8 @@ pub(crate) struct TsAliasGapDisclosure {
     test_name: String,
     imported: String,
     specifier: String,
+    /// The specifier resolves; `cause` says what is missing instead (#20900).
+    resolved: bool,
     cause: String,
     recovery_hint: String,
 }
@@ -738,9 +869,21 @@ impl TsAliasGapDisclosure {
     /// No-reach `missing` summary naming the importing test, the specifier
     /// and the typed cause.
     pub(crate) fn no_static_path_missing(&self, owner_name: &str) -> String {
+        // A resolved import may well be called, so only the relation is denied.
+        let (link, rest) = if self.resolved {
+            (
+                "resolves to a workspace file, but",
+                format!("ripr related no test to `{owner_name}`"),
+            )
+        } else {
+            (
+                "ripr did not resolve to a workspace file because",
+                format!("no resolved test references `{owner_name}(`"),
+            )
+        };
         format!(
-            "Test `{}` imports `{}` through non-relative specifier `{}`, which ripr did not resolve to a workspace file because {}; no resolved test references `{}(`.",
-            self.test_name, self.imported, self.specifier, self.cause, owner_name
+            "Test `{}` imports `{}` through non-relative specifier `{}`, which {link} {}; {rest}.",
+            self.test_name, self.imported, self.specifier, self.cause,
         )
     }
 
@@ -748,8 +891,17 @@ impl TsAliasGapDisclosure {
     /// `static_unknown` (#16971).
     pub(crate) fn static_unknown_recommendation(&self) -> String {
         format!(
-            "TypeScript preview advisory: test `{}` imports `{}` through non-relative specifier `{}`, which ripr did not resolve because {}; {}. That evidence cannot show whether a related test reaches the changed owner, so check by hand. No repair packet is emitted.",
-            self.test_name, self.imported, self.specifier, self.cause, self.recovery_hint
+            "TypeScript preview advisory: test `{}` imports `{}` through non-relative specifier `{}`, which {} {}{}. That evidence cannot show whether a related test reaches the changed owner, so check by hand. No repair packet is emitted.",
+            self.test_name,
+            self.imported,
+            self.specifier,
+            if self.resolved {
+                "resolves to a workspace file, but"
+            } else {
+                "ripr did not resolve because"
+            },
+            self.cause,
+            advice_clause(&self.recovery_hint)
         )
     }
 }
@@ -777,7 +929,13 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
     // fabricated-call string literal or a default-import binding), so the
     // indexed candidates are a sound superset of potential producers.
     for &test in candidates {
-        if test_fabricates_owner_spy(test, owner, reexport_index) {
+        // #21730: `spyOn(raf, 'default')` replaces the default export of the
+        // module `raf` names, not every default-exported function.
+        let other_default = |local: &str| {
+            reexport_index.is_other_default_spy(test, owner, local)
+                || reexport_index.spies_other_own_default(test, owner, local)
+        };
+        if fabricates_owner_spy_beside(test, owner, &other_default) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
@@ -792,27 +950,49 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
         // #15939: the same limitation for a replacement the
         // spy guard does not read (a stub, a member assignment, a spy
         // fabricated in a hook).
-        if !matches!(
+        if matches!(
             owner.owner_kind,
             OwnerKind::Method | OwnerKind::ClassMethod | OwnerKind::ModuleFunction
-        ) && super::function_replacement::owner_function_replaced_in_file(
-            test,
-            owner,
-            reexport_index,
         ) {
+            continue;
+        }
+        if let Some(replacement) =
+            super::function_replacement::owner_replacement_beside(test, owner, &other_default)
+        {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
-                why_not_actionable: format!(
-                    "the file of test `{}` replaces `{}` on its module object (a stub, a member assignment or a spy fabricated outside the test body); the observed value does not flow from the changed sink",
-                    test.name, owner.name
-                ),
+                why_not_actionable: replaced_owner_reason(replacement, &test.name, &owner.name),
                 repair_route: "analysis/typescript-spy-oracle-resolution",
             });
             break;
         }
     }
     limitations
+}
+
+/// Why a file-level replacement withholds the owner. Only a replacement
+/// that names the owner says the owner is replaced (#21706).
+fn replaced_owner_reason(
+    replacement: super::function_replacement::OwnerReplacement,
+    test: &str,
+    owner: &str,
+) -> String {
+    use super::function_replacement::OwnerReplacement;
+    let what = match replacement {
+        OwnerReplacement::Named => format!(
+            "replaces `{owner}` on its module object (a stub, a member assignment or a spy fabricated outside the test body)"
+        ),
+        OwnerReplacement::Unnamed => format!(
+            "replaces the module loader or stubs an object that cannot be identified, which may replace `{owner}`"
+        ),
+        OwnerReplacement::ModuleTable => {
+            format!("writes the module cache with a key that may name the module of `{owner}`")
+        }
+    };
+    format!(
+        "the file of test `{test}` {what}; the observed value does not flow from the changed sink"
+    )
 }
 
 /// Test-only convenience: enumerate the relation-index candidates itself.
@@ -1312,10 +1492,11 @@ fn display_mock_path(path: &str) -> String {
     }
 }
 
-pub(crate) fn static_limit_for_change(
+pub(super) fn static_limit_for_change(
     line_text: &str,
     owner: &TypeScriptOwner,
     mock_paths: &[String],
+    hook_edit: Option<&super::react_hook_edit::HookEdit>,
 ) -> Option<TypeScriptStaticLimit> {
     let trimmed = line_text.trim();
     if is_computed_member_call(trimmed) {
@@ -1357,7 +1538,11 @@ pub(crate) fn static_limit_for_change(
     if let Some(limit) = mocked_module_limit(mock_paths) {
         return Some(limit);
     }
-    if let Some(import) = imported_symbol_call(trimmed, &owner.imports) {
+    let imported = match hook_edit {
+        Some(edit) => edit.other_import.as_ref(),
+        None => imported_symbol_call(trimmed, &owner.imports),
+    };
+    if let Some(import) = imported {
         let symbol = if import.namespace {
             format!("{}.*", import.local)
         } else {

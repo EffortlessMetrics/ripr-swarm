@@ -197,6 +197,18 @@ fn finish(_source: &str, rewritten: String) -> String {
 /// The statements of a top-level `test(title, () => {...})` / `it(...)`
 /// callback with no parameters.
 pub(super) fn test_callback_body<'s, 'a>(stmt: &'s Statement<'a>) -> Option<&'s [Statement<'a>]> {
+    callback_body(stmt, false)
+}
+
+/// [`test_callback_body`], also for an `async` callback. Without an `await`
+/// its statements run in the same order, so the caller must refuse one.
+pub(super) fn test_callback_body_or_async<'s, 'a>(
+    stmt: &'s Statement<'a>,
+) -> Option<&'s [Statement<'a>]> {
+    callback_body(stmt, true)
+}
+
+fn callback_body<'s, 'a>(stmt: &'s Statement<'a>, async_too: bool) -> Option<&'s [Statement<'a>]> {
     let Statement::ExpressionStatement(statement) = stmt else {
         return None;
     };
@@ -211,12 +223,14 @@ pub(super) fn test_callback_body<'s, 'a>(stmt: &'s Statement<'a>) -> Option<&'s 
     }
     match call.arguments.get(1)? {
         Argument::ArrowFunctionExpression(arrow)
-            if !arrow.r#async && arrow.params.items.is_empty() && arrow.params.rest.is_none() =>
+            if (async_too || !arrow.r#async)
+                && arrow.params.items.is_empty()
+                && arrow.params.rest.is_none() =>
         {
             Some(arrow.body.statements.as_slice())
         }
         Argument::FunctionExpression(function)
-            if !function.r#async
+            if (async_too || !function.r#async)
                 && !function.generator
                 && function.id.is_none()
                 && function.params.items.is_empty()

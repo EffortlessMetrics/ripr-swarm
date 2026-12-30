@@ -38,7 +38,7 @@ Static exposure
   exposed (info, confidence 1.00)
 Evidence
   shared evidence: E1
-  - infection yes: A related test passes ';', which makes the added `||` arm true while every original char-equality arm is false, so the input reaches the change
+  - infection yes: `c == ','` and `c == ',' || c == ';'` give different answers at `is_separator(';')`, which a related test calls
   - propagation yes: Changed behavior appears to influence returned value: c ==     || c ==
   shared evidence: E2, E3
   - local flow reaches returned value: c ==     || c == (line 2)

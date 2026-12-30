@@ -282,7 +282,11 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
         {
             format!("Every related test calls the owner only with literal inputs at which the changed condition and its baseline give the same answer (for example `{call}`), so no test input reaches a difference")
         }
-        OwnerBaseline::EquivalentRangeCount | OwnerBaseline::AgreeingCondition(_) => return None,
+        OwnerBaseline::AgreeingCondition(_) => return None,
+        OwnerBaseline::EquivalentRangeCount if !owner_has_other_callers => {
+            "Both versions count the same primitive range after the endpoint literals are converted to their element type, so the return value is unchanged".to_owned()
+        }
+        OwnerBaseline::EquivalentRangeCount => return None,
         OwnerBaseline::AgreeingInputs(baseline) => {
             let RangeChangeVisibility::EveryAssertedInputAgrees(call) =
                 owner_change_visibility_at_receiver(

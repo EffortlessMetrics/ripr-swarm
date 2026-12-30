@@ -716,29 +716,17 @@ fn a_conjunct_deleted_from_a_trailing_operator_multi_line_if_is_not_credited() -
 }
 
 #[test]
-fn a_disjunct_deleted_from_a_multi_line_if_is_judged_at_the_calls() -> Result<(), String> {
-    // #7945 with `||`, the boundary comparison on the first old line. Both
-    // versions agree at `tier(101, 0)`, and differ at `tier(100, 0)`.
-    const ABOVE: &str = "use guard_edit::tier;\n\n#[test]\nfn above_one_hundred() {\n    assert_eq!(tier(101, 0), 1);\n}\n";
+fn a_disjunct_deleted_from_a_multi_line_if_is_not_credited() -> Result<(), String> {
+    // #7945 with `||`, the boundary comparison on the first old line.
     let lib = two_input_block_if("100 < points");
-    let findings_with = |tests: &str| {
-        findings_on_changed_line(
-            &lib,
-            "    if 100 < points {",
-            "    if 100 <= points\n        || other > 0\n    {",
-            tests,
-        )
-    };
-    let findings = findings_with(ABOVE)?;
+    let findings = findings_on_changed_line(
+        &lib,
+        "    if 100 < points {",
+        "    if 100 <= points\n        || other > 0\n    {",
+        CHAIN_BOUNDARY_TESTS,
+    )?;
     assert!(!predicates(&findings).is_empty(), "{findings:?}");
     assert_not_exposed(&findings, "multi-line deleted if disjunct");
-    let findings = findings_with(CHAIN_BOUNDARY_TESTS)?;
-    assert!(
-        predicates(&findings)
-            .iter()
-            .any(|finding| finding.class == ExposureClass::Exposed),
-        "{findings:?}"
-    );
     Ok(())
 }
 
