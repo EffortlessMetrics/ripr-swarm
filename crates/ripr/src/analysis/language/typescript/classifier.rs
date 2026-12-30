@@ -14241,16 +14241,21 @@ fn classify_resolved_owner_once(
             return None;
         }
         // The owner without an added line is no version anyone ran when the
-        // edit took other lines out. The real old file has to agree then.
-        let real_old = context.edit_removes_lines.then(|| {
-            context
-                .versions
-                .as_ref()
-                .map(super::result_reach::Versions::old)
-        });
+        // edit took other lines out, and a replaced line may be one that the
+        // edit itself leads the tests to. The real old file decides then.
+        let real_old =
+            (context.edit_removes_lines && !context.single_line_replacement).then(|| {
+                context
+                    .versions
+                    .as_ref()
+                    .map(super::result_reach::Versions::old)
+            });
         let unseen = |old_text: Option<&str>, left_out: Option<(&str, &str)>| {
-            let before_edit = match (old_text, real_old) {
-                (None, Some(known)) => Some(known?),
+            let before_edit = match real_old {
+                Some(known) if left_out.is_none() => match old_text {
+                    None => Some(known?),
+                    Some(_) => known,
+                },
                 _ => None,
             };
             unseen_change::ts_change_unseen_by_tested_inputs(
