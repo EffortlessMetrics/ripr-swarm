@@ -80,6 +80,7 @@ fn the_path_reader_keeps_nested_exit_paths_without_falsifying_the_outer_guard() 
         line,
         line_text,
         "d === null",
+        None,
         &["undefined".to_string()],
     )
     .ok_or("edit")?;
