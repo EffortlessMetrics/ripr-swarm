@@ -235,6 +235,9 @@ struct Use {
 #[derive(Clone, Debug)]
 struct TestUses {
     uses: Uses,
+    /// The name at the root of its call: `it`, or [`UNKNOWN`] for one that a
+    /// parameter holds.
+    runner: String,
     /// It asserts something, or may.
     asserts: bool,
     /// It looks for an error, or may.
@@ -876,14 +879,17 @@ impl<'a> CallerReachIndex<'a> {
         if self.read.contains(&normalized_path(file)) {
             return false;
         }
-        // `it` of a package or a global is a runner ripr does not know.
-        let handed_out = ["it", "test", "specify"].iter().all(|name| {
-            let mut imports = module.imports.iter().filter(|it| it.local == *name);
-            let of_project = imports
-                .any(|import| matches!(self.graph.resolve(file, &import.source), Edge::Module(_)));
-            of_project || !module.loose.names.contains_key(*name)
-        });
-        if handed_out && module.loose.tests.iter().any(|test| test.asserts) {
+        // `it` of a package or a global is a runner ripr does not know, and one
+        // that the file declares may run nothing.
+        let handed_out = |runner: &str| {
+            let mut imports = module.imports.iter().filter(|it| it.local == runner);
+            runner == UNKNOWN
+                || imports.any(|import| {
+                    matches!(self.graph.resolve(file, &import.source), Edge::Module(_))
+                })
+        };
+        let mut tests = module.loose.tests.iter();
+        if tests.any(|test| test.asserts && handed_out(&test.runner)) {
             return true;
         }
         let mut called = module.loose.started.iter().filter(|(_, of)| of.is_none());
@@ -2076,6 +2082,11 @@ impl Uses {
             inner.close_scope(&bound, &unknown, at);
             for test in &mut inner.tests {
                 test.uses.close_scope(&bound, &unknown, at);
+                if unknown.contains(&test.runner) {
+                    test.runner = UNKNOWN.to_string();
+                } else if bound.contains(&test.runner) {
+                    test.runner = format!("{}#{at}", test.runner);
+                }
             }
             for helper in &mut inner.helpers {
                 helper.uses.close_scope(&bound, &unknown, at);
@@ -2173,13 +2184,14 @@ impl Uses {
 
     /// Reads a test's body. `handed` says that the runner hands it something
     /// it could assert with.
-    fn test_body(&mut self, body: &Argument<'_>, handed: bool) {
+    fn test_body(&mut self, runner: &str, body: &Argument<'_>, handed: bool) {
         let mut uses = uses_of(|uses| uses.visit_argument(body));
         for inner in std::mem::take(&mut uses.tests) {
             uses.merge_uses(inner.uses);
         }
         let errors = uses.says(&ERRORS);
         self.tests.push(TestUses {
+            runner: runner.to_string(),
             asserts: handed || errors || uses.says(&ASSERTS),
             errors,
             helpers: BTreeMap::new(),
@@ -2676,7 +2688,9 @@ impl<'a> Visit<'a> for Uses {
             self.visit_expression(&call.callee);
             for argument in &call.arguments {
                 match test_body_kind(&names, argument) {
-                    Some(handed) => self.test_body(argument, handed),
+                    Some(handed) => {
+                        self.test_body(names.last().copied().unwrap_or_default(), argument, handed)
+                    }
                     None => self.visit_argument(argument),
                 }
             }

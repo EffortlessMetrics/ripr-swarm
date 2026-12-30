@@ -110,7 +110,8 @@ that holds a test with an assertion, `defineTests(transform, names)`, or its own
 `it(..)` comes from a parameter or from a module of the project,
 `describeMatrix("utils", (t, { it, expect }) => ..)`. A changed function it uses
 itself reads `static_unknown` with that reason. An `it` of a package ripr does not
-know is the unrecognised-runner rule's to read.
+know is the unrecognised-runner rule's to read, and one the file declares itself may
+run nothing.
 
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind]`), one taken from a parameter
