@@ -8560,34 +8560,6 @@ pub(in crate::analysis) fn method_calls_name_a_rival_receiver(
         })
 }
 
-/// Whether the test body names the owner's inherent method (`M::record`),
-/// including a value-typed fn item, not only a direct call site (#21526).
-fn test_body_names_inherent_owner_method(
-    test: &TestSummary,
-    owner_name: &str,
-    owner: &FunctionSummary,
-) -> bool {
-    let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
-        return false;
-    };
-    let impl_type = self_ty.as_str();
-    let qualified = format!("{impl_type}::{owner_name}");
-    is_qualified_owner_call(&test.body, &qualified)
-        || inherent_owner_method_token_in_body(&test.body, impl_type, owner_name)
-}
-
-/// `Type::method` at token boundaries anywhere in the body (fn items included).
-fn inherent_owner_method_token_in_body(body: &str, impl_type: &str, method: &str) -> bool {
-    if impl_type.is_empty() || method.is_empty() {
-        return false;
-    }
-    let masked = mask_comments_and_strings(body);
-    let qualified = format!("{impl_type}::{method}");
-    masked
-        .match_indices(&qualified)
-        .any(|(start, _)| ident_boundary(&masked, start, start + qualified.len()))
-}
-
 /// An indexed name is not the receiver authority for an inherent method:
 /// dependency methods are absent from the workspace's same-name count (#7415).
 pub(in crate::analysis) fn requires_inherent_receiver_identity(owner: &FunctionSummary) -> bool {
