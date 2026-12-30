@@ -215,26 +215,37 @@ fn rows_after_earlier_guards_drop_sent_away_calls() -> Result<(), String> {
 
 #[test]
 fn unreadable_guard_on_another_parameter_keeps_exposed() -> Result<(), String> {
-    // Two strong calls: one on the boundary (`n == 10`) and one inside the
-    // region, matching other boundary classify fixtures (#22370).
-    let two_boundary_tests = |second: &str| {
-        format!(
-            "from demo import f\n\ndef test_boundary():\n    assert f(10, {second}) == 'in'\n\ndef test_in():\n    assert f(5, {second}) == 'in'\n"
-        )
-    };
-    let cases: &[(&str, String)] = &[
-        ("enabled.startswith(\"x\")", two_boundary_tests("\"ab\"")),
-        ("enabled in (\"x\", \"y\")", two_boundary_tests("\"ab\"")),
-        ("len(enabled) == 0", two_boundary_tests("\"ab\"")),
-        ("enabled.get(\"x\")", two_boundary_tests("{}")),
-        ("n % 7 == 0", two_boundary_tests("False")),
-        ("not isinstance(n, int)", two_boundary_tests("False")),
+    let cases: &[(&str, &str)] = &[
+        (
+            "enabled.startswith(\"x\")",
+            "def test_in():\n    assert f(10, \"ab\") == 'in'\n",
+        ),
+        (
+            "enabled in (\"x\", \"y\")",
+            "def test_in():\n    assert f(10, \"ab\") == 'in'\n",
+        ),
+        (
+            "len(enabled) == 0",
+            "def test_in():\n    assert f(10, \"ab\") == 'in'\n",
+        ),
+        (
+            "enabled.get(\"x\")",
+            "def test_in():\n    assert f(10, {}) == 'in'\n",
+        ),
+        (
+            "n % 7 == 0",
+            "def test_in():\n    assert f(10, False) == 'in'\n",
+        ),
+        (
+            "not isinstance(n, int)",
+            "def test_in():\n    assert f(10, False) == 'in'\n",
+        ),
     ];
     for (guard, tests) in cases {
         let source = format!(
             "{HASHLIB_PREFIX}    if {guard}:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
         );
-        let finding = classify(&source, &tests, 7, "    if n < 10:", "    if n <= 10:")?;
+        let finding = classify(&source, tests, 7, "    if n < 10:", "    if n <= 10:")?;
         assert_eq!(
             finding.class,
             ExposureClass::Exposed,

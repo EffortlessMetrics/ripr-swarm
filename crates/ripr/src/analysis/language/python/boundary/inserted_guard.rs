@@ -1263,12 +1263,14 @@ pub(super) fn evidence(
             // the condition or by an earlier branch.
             (!values.contains(&value)).then(|| format!("{} == {value}", entering.variable))
         });
-    let unplaced = calls.rows.iter().all(|row| {
-        [strict.left, strict.right]
-            .into_iter()
-            .any(|operand| resolve_gate_operand(operand, row, calls.constants).is_none())
-    });
-    let withheld = unread || unplaced || hidden || all_same || calls.setup_side.is_some();
+    let unplaced = !calls.rows.is_empty()
+        && calls.rows.iter().all(|row| {
+            [strict.left, strict.right]
+                .into_iter()
+                .any(|operand| resolve_gate_operand(operand, row, calls.constants).is_none())
+        });
+    let withheld = calls.setup_side.is_some()
+        || (!calls.rows.is_empty() && (unread || unplaced || hidden || all_same));
     let asked = named.unwrap_or_else(|| condition.to_string());
     let reason = if let Some(channel) = calls.setup_side {
         format!(

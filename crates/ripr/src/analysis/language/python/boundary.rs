@@ -866,18 +866,24 @@ fn boundary_evidence_from_test_calls(
                 after_guards::rows_after_earlier_guards(line_text, owner, source, &rows, &constants)
         {
             if kept.is_empty() {
-                return Some(PythonBoundaryEvidence {
-                    activation: BoundaryActivation::Missing,
-                    observed_calls: Default::default(),
-                    discriminator: discriminator.clone(),
-                    observed_values: Vec::new(),
-                    reason: format!(
-                        "no strong related test call to `{}` that static evidence can read gets to the changed boundary of `{condition}`: another condition decides the result for each of them",
-                        owner.name
-                    ),
-                });
-            }
-            if kept.len() < rows.len() {
+                // A strict inserted guard names the added condition as the
+                // missing check; do not return the equality-boundary spelling
+                // early (#21929, #22370).
+                if inserted_guard.is_none() && wrapped_guard.is_none() {
+                    return Some(PythonBoundaryEvidence {
+                        activation: BoundaryActivation::Missing,
+                        observed_calls: Default::default(),
+                        discriminator: discriminator.clone(),
+                        observed_values: Vec::new(),
+                        reason: format!(
+                            "no strong related test call to `{}` that static evidence can read gets to the changed boundary of `{condition}`: another condition decides the result for each of them",
+                            owner.name
+                        ),
+                    });
+                }
+                below_guards = true;
+                rows.clear();
+            } else if kept.len() < rows.len() {
                 below_guards = true;
                 rows = kept;
             }
@@ -935,7 +941,11 @@ fn boundary_evidence_from_test_calls(
     // A changed `!=` comparison is judged on every recognized call, including
     // one that passes nothing and takes the parameter's literal default.
     // A literal default can supply either input to a wrapped guard.
-    if observed_values.is_empty() && ((!negated && wrapped_guard.is_none()) || rows.is_empty()) {
+    if observed_values.is_empty()
+        && inserted_guard.is_none()
+        && wrapped_guard.is_none()
+        && (!negated || rows.is_empty())
+    {
         // A recognized strong call whose arguments went unread (a `*` unpack,
         // a bare name it could not bind) is test-side input the analysis could
         // not see (#15287). A recognized call whose argument is not a literal
