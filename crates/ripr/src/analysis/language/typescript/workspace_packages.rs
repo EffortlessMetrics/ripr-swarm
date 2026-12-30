@@ -67,10 +67,49 @@ pub(crate) struct BuildEntry {
     pub(crate) source: Option<String>,
 }
 
+/// A package a manifest declares as a dependency.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Dependency {
+    Name(String),
+    /// `"ui": "file:../ui"`: the package at a path, whatever its name.
+    Dir(PathBuf),
+}
+
+impl Dependency {
+    /// The package a version text names itself, installed under another name:
+    /// `workspace:@acme/ui@*`, `npm:@acme/ui@1`, `file:../ui`, `link:../ui`.
+    fn renamed(version: &str) -> Option<Self> {
+        if let Some(path) = ["file:", "link:", "portal:"]
+            .iter()
+            .find_map(|protocol| version.strip_prefix(protocol))
+        {
+            return Some(Self::Dir(PathBuf::from(path)));
+        }
+        let target = version
+            .strip_prefix("workspace:")
+            .or_else(|| version.strip_prefix("npm:"))
+            .unwrap_or(version);
+        if target.starts_with("./") || target.starts_with("../") {
+            return Some(Self::Dir(PathBuf::from(target)));
+        }
+        if target == version {
+            return None;
+        }
+        // The `@` that starts a scope is not the one before a version.
+        let name = match target.rfind('@') {
+            Some(at) if at > 0 => &target[..at],
+            _ => target,
+        };
+        Some(Self::Name(name.to_string()))
+    }
+}
+
 /// Workspace packages by `name`; `None` marks a name two manifests share.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WorkspacePackages {
     by_name: BTreeMap<String, Option<WorkspacePackage>>,
+    /// The packages each named package declares as a dependency of any kind.
+    depends_on: BTreeMap<String, BTreeSet<Dependency>>,
     /// An unread root build entry, and its source only when it is unambiguous.
     build_entries: BTreeMap<PathBuf, BuildEntry>,
     /// Normalized workspace-relative paths of the indexed source files.
@@ -128,6 +167,29 @@ impl WorkspacePackages {
             let Some(name) = manifest.get("name").and_then(serde_json::Value::as_str) else {
                 continue;
             };
+            let declared = [
+                "dependencies",
+                "devDependencies",
+                "optionalDependencies",
+                "peerDependencies",
+            ]
+            .iter()
+            .filter_map(|field| manifest.get(*field).and_then(serde_json::Value::as_object))
+            .flatten()
+            .collect::<Vec<_>>();
+            let depends_on = packages.depends_on.entry(name.to_string()).or_default();
+            for (installed_as, version) in declared {
+                depends_on.insert(Dependency::Name(installed_as.clone()));
+                depends_on.extend(
+                    version
+                        .as_str()
+                        .and_then(Dependency::renamed)
+                        .map(|renamed| match renamed {
+                            Dependency::Dir(path) => Dependency::Dir(dir.join(path)),
+                            name => name,
+                        }),
+                );
+            }
             let entry_fields = ["source", "module", "main", "types"]
                 .iter()
                 .filter_map(|field| manifest.get(*field).and_then(serde_json::Value::as_str))
@@ -360,6 +422,66 @@ impl WorkspacePackages {
     pub(crate) fn package_dir_for(&self, specifier: &str) -> Option<&Path> {
         self.package_for(specifier)
             .map(|(package, _)| package.dir.as_path())
+    }
+
+    /// Whether an import of `specifier` may load `file`: the package it names
+    /// holds the file, or depends on the package that does, directly or
+    /// through other workspace packages. What the manifests leave open (a name
+    /// two packages share, a file or a dependency path below no named package)
+    /// counts as yes.
+    pub(crate) fn may_load(&self, root: &Path, specifier: &str, file: &Path) -> bool {
+        let Some((package, _)) = self.package_for(specifier) else {
+            return true;
+        };
+        let Some(holder) = package_root_for_file_path(file, root) else {
+            return true;
+        };
+        let named = |package: &Option<WorkspacePackage>| {
+            package
+                .as_ref()
+                .is_some_and(|package| package.dir == holder)
+        };
+        if package.dir == holder || !self.by_name.values().any(named) {
+            return true;
+        }
+        let mut waiting: Vec<&str> = self
+            .by_name
+            .iter()
+            .filter(|(_, other)| other.as_ref() == Some(package))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        while let Some(name) = waiting.pop() {
+            if !seen.insert(name) {
+                continue;
+            }
+            let Some(package) = self.by_name.get(name) else {
+                continue;
+            };
+            if package.as_ref().is_none_or(|package| package.dir == holder) {
+                return true;
+            }
+            if let Some(declared) = self.depends_on.get(name) {
+                for dependency in declared {
+                    match dependency {
+                        Dependency::Name(name) => waiting.push(name),
+                        Dependency::Dir(dir) => {
+                            let dir = super::tsconfig::normalize_lexically(dir);
+                            let at_dir = self.by_name.iter().find(|(_, package)| {
+                                package
+                                    .as_ref()
+                                    .is_some_and(|package| Some(&package.dir) == dir.as_ref())
+                            });
+                            let Some((name, _)) = at_dir else {
+                                return true;
+                            };
+                            waiting.push(name);
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Whether `specifier` is, or lies below, any workspace package name,
