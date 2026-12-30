@@ -2767,6 +2767,24 @@ fn legacy_next_command(
             });
             return None;
         }
+        // #20825: a root inside a Cargo package analyzes nothing, so pilot
+        // there ranks nothing. Name the root plain `ripr check` resolves, by
+        // the owner `check`, `init` and `doctor` ask.
+        if let Some(enclosing) = crate::analysis::rust_subdirectory_of_cargo_package(root) {
+            let analysis_root = crate::path_text::human_path(&enclosing.analysis_root);
+            return Some(AgentStatusCommand {
+                step: "select_seam".to_string(),
+                artifact: "target/ripr/pilot".to_string(),
+                reason: format!(
+                    "no repair gap is known yet, and the selected root is inside the {} at {}, which analyzes nothing as a root; `ripr pilot` at {} inspects the workspace and selects the gap to repair. Afterwards run `ripr status --root {}`, which reads what that pilot writes",
+                    enclosing.noun(),
+                    crate::path_text::human_path(&enclosing.package_root),
+                    analysis_root,
+                    shell_arg(&analysis_root)
+                ),
+                command: pilot_select_command(&analysis_root),
+            });
+        }
         return Some(AgentStatusCommand {
             step: "select_seam".to_string(),
             artifact: "target/ripr/pilot".to_string(),
