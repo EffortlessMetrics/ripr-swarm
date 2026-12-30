@@ -12659,6 +12659,7 @@ pub(crate) fn classify_resolved_owner(
                 line,
                 line_text,
                 &context.related_candidates,
+                reexport_index,
                 alias_map,
                 workspace_root,
             )

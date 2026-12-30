@@ -629,6 +629,35 @@ fn a_one_line_guard_no_test_enters_reads_as_in_braces() -> Result<(), String> {
     Ok(())
 }
 
+/// A one-line guard after a helper that throws first: the class check passes on
+/// both versions, so it is no credit for the swapped class (#20478).
+#[test]
+fn a_class_check_that_an_earlier_throw_satisfies_is_not_credited() -> Result<(), String> {
+    let owner = |statement: &str| {
+        format!(
+            "function deny(): void {{\n  throw new TypeError(\"width is below zero\");\n}}\n\nexport function area(w: number, h: number): number {{\n  deny();\n  if (w < 0) {statement}\n  return w * h;\n}}\n"
+        )
+    };
+    let guard = repository(&Case {
+        base: owner(OLD),
+        head: owner(NEW),
+        tests: TESTS.replace("toThrow(\"width is below zero\")", "toThrow(TypeError)"),
+        ..Case::default()
+    })?;
+    let json = text(&ripr(
+        guard.0.as_path(),
+        &[
+            "check", "--root", ".", "--base", "HEAD~1", "--format", "json",
+        ],
+    )?);
+    if !json.contains("\"classification\": \"weakly_exposed\"")
+        || json.contains("\"classification\": \"exposed\"")
+    {
+        return Err(json);
+    }
+    Ok(())
+}
+
 /// The named class would pass on both versions, or the tests check it already.
 #[test]
 fn no_start_when_the_class_does_not_tell_the_versions_apart() -> Result<(), String> {
