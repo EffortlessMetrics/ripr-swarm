@@ -116,10 +116,11 @@ fn an_owner_line_that_holds_no_function_reads_nothing() {
 }
 
 #[test]
-fn a_child_modules_constant_is_read_through_the_owners_one_named_import() {
+fn a_child_modules_constant_is_read_through_the_owners_one_import() {
     for import in [
         "use config::LIMIT;",
         "use self::config::LIMIT;",
+        "use crate::config::LIMIT;",
         "use config::{LIMIT, OTHER};",
         "use config::{\n    OTHER,\n    LIMIT,\n};",
         "use config::LIMIT;\nuse limits::*;",
@@ -144,7 +145,7 @@ fn an_import_that_is_not_that_one_path_reads_nothing() {
         "use config::OTHER;",
         "use config::OTHER as LIMIT;",
         "use limits::*;",
-        "use crate::config::LIMIT;",
+        "use crate::limits::LIMIT;",
         "use config::*;\nuse limits::LIMIT;",
         "use config::inner::LIMIT;",
         "use limits::{config::LIMIT};",
