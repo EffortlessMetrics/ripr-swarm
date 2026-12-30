@@ -644,6 +644,23 @@ pub(super) fn render_finding(
             "open=preview-language evidence is advisory, but a related test asserts too weakly to notice this change; tests may still help; static advisory, not runtime proof",
             weak_row,
         )
+    } else if is_unconfirmed_preview_gap(finding)
+        && !finding.activation.missing_discriminators.is_empty()
+        && matches!(
+            finding.language,
+            Some(crate::domain::LanguageId::TypeScript | crate::domain::LanguageId::JavaScript)
+        )
+        && let Some(row) = finding.headline_related_test()
+        && crate::output::preview_actionability::preview_actionability_for(finding)
+            .is_some_and(|action| action.repair_packet_ready)
+    {
+        // #21930: an exact assertion can use the wrong input. Honor the
+        // producer's discriminator and the shared validator just as the
+        // human packet does, without describing the exact matcher as weak.
+        (
+            "open=preview-language evidence is advisory only. Verify the missing check independently in the related test.",
+            Some(row),
+        )
     } else if finding.class == ExposureClass::Exposed && !triage::is_static_limited(finding) {
         // An exposed preview finding has no test-side gap either; it keeps
         // the advisory qualifier instead of falling through to the
@@ -1225,8 +1242,9 @@ fn should_emit_stop(gaps: &[&Finding]) -> bool {
 /// current, `weakly_exposed` or `reachable_unrevealed`, not static-limited.
 /// Preview evidence is advisory, so it is never a counted `gaps=` entry. Like
 /// `gaps=`, membership is by class; explain's `open=` drill-in additionally
-/// needs a missing discriminator and a weak related test, so a preview
-/// finding without those counts here while explain ends in `stop=`.
+/// needs a missing discriminator and a related test with a weak assertion
+/// or a validated TypeScript packet. Other preview findings count here
+/// while explain ends in `stop=`.
 fn is_unconfirmed_preview_gap(finding: &Finding) -> bool {
     finding.is_candidate_actionable()
         && matches!(

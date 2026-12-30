@@ -20152,6 +20152,7 @@ fn is_plan_path(path: &str) -> bool {
 
 fn is_analysis_path(path: &str) -> bool {
     path.starts_with("crates/ripr/src/analysis/")
+        || path.starts_with("crates/ripr-contract/src/analysis/")
 }
 
 fn is_output_surface_path(path: &str) -> bool {
@@ -21362,9 +21363,7 @@ fn pr_shape_warnings(changes: &[ChangedPath]) -> Vec<String> {
         );
     }
 
-    let analysis_changed = changes
-        .iter()
-        .any(|change| change.path.starts_with("crates/ripr/src/analysis/"));
+    let analysis_changed = changes.iter().any(|change| is_analysis_path(&change.path));
     let analysis_evidence = changes.iter().any(|change| {
         is_spec_path(&change.path)
             || is_test_path(&change.path)
@@ -21838,7 +21837,7 @@ fn detected_surface_rows(changes: &[ChangedPath]) -> Vec<(&'static str, Vec<Stri
     vec![
         (
             "Rust product code",
-            paths_matching(changes, |path| path.starts_with("crates/ripr/src/")),
+            paths_matching(changes, is_rust_product_path),
         ),
         (
             "Rust tests",
@@ -22007,8 +22006,12 @@ fn reviewer_focus(changes: &[ChangedPath]) -> Vec<String> {
     focus
 }
 
+fn is_rust_product_path(path: &str) -> bool {
+    path.starts_with("crates/ripr/src/") || path.starts_with("crates/ripr-contract/src/")
+}
+
 fn is_production_path(path: &str) -> bool {
-    path.starts_with("crates/ripr/src/") || path.starts_with("editors/vscode/src/")
+    is_rust_product_path(path) || path.starts_with("editors/vscode/src/")
 }
 
 fn is_evidence_path(path: &str) -> bool {

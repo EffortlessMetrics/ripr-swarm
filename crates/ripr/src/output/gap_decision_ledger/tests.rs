@@ -2814,12 +2814,17 @@ fn check_output_typescript_fail_closed_packet_becomes_non_delegatable_static_lim
 
 #[test]
 fn check_output_typescript_family_unknown_preserves_advisory_limit() -> Result<(), String> {
-    for language in ["typescript", "javascript"] {
+    for (language, class) in [
+        ("typescript", "static_unknown"),
+        ("javascript", "static_unknown"),
+        ("typescript", "infection_unknown"),
+        ("javascript", "infection_unknown"),
+    ] {
         let mut value: Value = serde_json::from_str(&typescript_fail_closed_packet_check_output())
             .map_err(|error| error.to_string())?;
         let finding = &mut value["findings"][0];
         finding["language"] = Value::from(language);
-        finding["classification"] = Value::from("static_unknown");
+        finding["classification"] = Value::from(class);
         finding["preview_actionability"]["gap_state"] = Value::from("unknown");
         let reason = finding["preview_actionability"]["why_not_actionable"].clone();
         let report = check_output_ledger(value.to_string());

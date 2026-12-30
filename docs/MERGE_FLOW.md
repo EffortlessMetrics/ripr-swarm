@@ -58,17 +58,28 @@ The two phases use the same required context and native Actions job lifetime:
 
 | Subject | Phase | Required work |
 | --- | --- | --- |
-| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, then formatting and product-independent workflow and agent-skill source policy plus the `ripr` test-file layout rules (`cargo policy preflight`) on the admitted PR preview. Full native policy and product proof remain pending on G. No product build, test, docs-gate or extension jobs. |
+| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, the indirect-owner check for affected previews, then formatting and product-independent workflow and agent-skill source policy plus the `ripr` test-file layout rules (`cargo policy preflight`) on the admitted PR preview. Full native policy and product proof remain pending on G. No product build, test, docs-gate or extension jobs. |
 | H based on a trusted bundle without the capability | `qualification` | Existing full selected PR qualification. This includes the enabling PR itself. |
 | Actual native G | `qualification` | Existing selected hosted gates and both test shards, or the docs gate, plus applicable extension proof and final constituent currentness checks. |
 | History-sync H or allowed manual main request | `qualification` | Existing full qualification and all route-specific authorization/composition checks. |
+
+**Relocation inventory on H (#19956).** After selecting ordinary admission,
+`Admit PR Candidate` compares the preview with its first parent. A change to
+any tracked `.rs` file (including a deletion or rename), `Cargo.toml`,
+`.gitattributes`, the relocation helper or `policy/relocation-indirect-owners.txt`
+runs the protected first parent's `indirect-owners --check` on the whole preview.
+An unknown comparison, stale inventory or unreadable check fails admission.
+For a stale list, run
+`python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --write`
+and commit the updated list. Product-scoped G still checks its own tree
+in `xtask ci-policy` and the test shard.
 
 **Product-independent H source policy (#17709).** The job `Repository policy
 preflight for the admitted head` checks out only the preview and its parents
 (depth two). It verifies that the second parent of `github.sha` is the admitted
 head, then runs `cargo fmt --check` and
 `cargo run --locked -p repo-policy -- preflight`. These check formatting,
-workflow and agent-skill policy. The job skips the product cache, fixture
+workflow and agent-skill policy, and test-file layout. The job skips the product cache, fixture
 fetch, RIPR build and native test compilation. Result requires success on H
 and a skipped job on every qualification. G still needs its own applicable
 formatting proof.
@@ -246,16 +257,30 @@ readback. No resident polling worker is needed while native CI owns the wait.
 
 ### Focused tests before enqueue
 
-The `ripr` lib test does not build in a 15 GB cloud session container, so a
-change that touches it can otherwise reach the merge queue with its unit tests
-never run. A failing test there ejects the entry and rebuilds every entry behind
-it. Before the final review and enqueue, run the tests the change touches on a
-GitHub-hosted runner with the manual `Focused Tests` workflow
-(`focused-tests.yml`) on the pushed branch:
+Run the tests the change touches during development. On a 15 GB host, try
+the [local test-area route](agent-context/validation.md#lib-unit-tests-on-a-small-host)
+for `ripr` library tests (#17707). This Bash command checks the LSP area.
+
+```bash
+RIPR_LIB_TEST_AREAS=lsp CARGO_INCREMENTAL=0 cargo test --locked -j1 -p ripr --lib -- lsp::
+```
+
+The area limits compilation. The trailing filter limits execution. Check the
+partial-build warning and confirm the intended tests actually ran. Keep the
+variable scoped to that command. For integration tests,
+`cargo test -p ripr --test <name>` still selects one target, including
+a standalone suite member.
+
+If local proof does not fit or you need another platform, the manual
+`Focused Tests` workflow (`focused-tests.yml`) is available on the pushed
+branch. Neither route is a required admission check on H (#17709). Full
+qualification on G remains authoritative. This example requests only the hosted
+library leg for the same area on the current branch.
 
 ```bash
 gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
-  -f ref=<branch> -f 'inputs[packages]=ripr' -f 'inputs[filter]=test(/lsp::/)'
+  -f "ref=$(git branch --show-current)" -f 'inputs[packages]=ripr' -f 'inputs[legs]=lib' \
+  -f 'inputs[filter]=test(/lsp::/)'
 ```
 
 `packages` is a space-separated list of workspace packages (default `ripr`), and
