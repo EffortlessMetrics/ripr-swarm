@@ -1209,7 +1209,9 @@ goes into the one naming the owner, else the nearest after it, else the
 nearest before; modules gated by more than `cfg(test)` are never chosen. Impls
 with type or const generics, impls local to a block, owners behind a cfg in
 their own file that a plain `cargo test` build may not enable, and fields of a
-literal the owner does not return are refused by name.
+literal the owner does not return are refused by name. A cfg on the parent's
+`mod` declaration refuses too, unless the package's default features switch it
+on (#22726): `cargo test` compiles that file.
 
 ### Triage states
 
