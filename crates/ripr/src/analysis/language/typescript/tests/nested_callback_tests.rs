@@ -650,7 +650,8 @@ fn copy_for_identity_change_credits_strict_custom_matcher() -> Result<(), String
         "a refused custom matcher must not carry identity, got {assertion:?}"
     );
     let finding = settings_finding("identity-copy-loose-custom", loose, "  return cfg;")?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    // ripr does not read `==`, so it cannot tell what this check notices.
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
 
     // A literal expected value still pins a branch, not the returned object.
     let literal = "import { ready } from \"../src/settings\";\nexpect.extend({ toBeSame(r, e) { return { pass: r === e }; } });\ntest(\"ready\", () => {\n  const cfg = { ok: true };\n  expect(ready(cfg)).toBeSame(null);\n  expect(ready(cfg)).toEqual(cfg);\n});\n";
