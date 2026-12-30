@@ -1484,3 +1484,117 @@ fn a_macro_naming_assert_eq_in_the_test_file_still_withholds_credit() -> Result<
     }
     Ok(())
 }
+
+const SKIPPED_OWNER_LIB: &str = "pub fn f(a: i32) -> i32 {\n    a + 2\n}\npub mod m;\npub mod n;\n";
+const TESTS_OF_F: &str = "use crate::f;\n#[test]\nfn t() {\n    assert_eq!(f(5), 7);\n}\n";
+const TESTS_MODULE: &str = "#[cfg(test)]\nmod tests;\n";
+
+/// Member `a` skips its unit tests, and `extra` files stand beside it.
+fn skipped_child_tests(extra: &[(&str, &str)]) -> Result<TempCrate, String> {
+    let mut files: Vec<(&str, &str)> = vec![
+        ("a/Cargo.toml", MEMBER_A),
+        ("a/src/lib.rs", SKIPPED_OWNER_LIB),
+        ("a/src/m.rs", TESTS_MODULE),
+        ("a/src/m/tests.rs", TESTS_OF_F),
+        ("b/Cargo.toml", MEMBER_B),
+    ];
+    files.extend_from_slice(extra);
+    TempCrate::create_in(WORKSPACE, &files, "a/src/lib.rs", 1)
+}
+
+/// Instant mode does not read an unchanged test file, so it abstains here.
+fn assert_class_where_test_files_are_read(
+    fixture: &TempCrate,
+    draft_and_fast: ExposureClass,
+    deep_and_ready: ExposureClass,
+    label: &str,
+) -> Result<(), String> {
+    for (mode, class) in [
+        (Mode::Draft, &draft_and_fast),
+        (Mode::Fast, &draft_and_fast),
+        (Mode::Deep, &deep_and_ready),
+        (Mode::Ready, &deep_and_ready),
+    ] {
+        let finding = fixture.finding_in(mode.clone())?;
+        assert_eq!(&finding.class, class, "{label} in {mode:?}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_same_named_module_elsewhere_does_not_restore_skipped_credit() -> Result<(), String> {
+    // #22076: `mod tests;` in another package, or below a sibling module of
+    // the same package, names a file of its own.
+    for (label, extra) in [
+        (
+            "another package with the same layout",
+            &[
+                ("a/src/n.rs", "pub fn g() {}\n"),
+                ("b/src/lib.rs", "pub mod m;\n"),
+                ("b/src/m.rs", TESTS_MODULE),
+                ("b/src/m/tests.rs", "#[test]\nfn u() {}\n"),
+            ][..],
+        ),
+        (
+            "a sibling module of the same package",
+            &[
+                ("a/src/n.rs", TESTS_MODULE),
+                ("a/src/n/tests.rs", "#[test]\nfn u() {}\n"),
+                ("b/src/lib.rs", "\n"),
+            ],
+        ),
+    ] {
+        assert_class_where_test_files_are_read(
+            &skipped_child_tests(extra)?,
+            ExposureClass::NoStaticPath,
+            ExposureClass::NoStaticPath,
+            label,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_module_that_can_reach_the_skipped_file_keeps_its_reading() -> Result<(), String> {
+    // Each second mount compiles `a/src/m/tests.rs` into a target that runs,
+    // without spelling its file name. With two parent modules, Deep and Ready
+    // do not resolve the assertion, but the test is still known to run.
+    for (label, class, extra) in [
+        (
+            "a declared binary beside the file",
+            ExposureClass::StaticUnknown,
+            &[
+                ("a/src/n.rs", "\n"),
+                (
+                    "a/src/m/tool.rs",
+                    "#[cfg(test)]\nmod tests;\npub fn f(a: i32) -> i32 {\n    a + 2\n}\nfn main() {}\n",
+                ),
+                (
+                    "a/Cargo.toml",
+                    "[package]\nname = \"a\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lib]\ntest = false\n\n[[bin]]\nname = \"runner\"\npath = \"src/m/tool.rs\"\n",
+                ),
+                ("b/src/lib.rs", "\n"),
+            ][..],
+        ),
+        (
+            "a module of another package mounted by path",
+            ExposureClass::Exposed,
+            &[
+                ("a/src/n.rs", "\n"),
+                ("a/src/m/side.rs", "#[cfg(test)]\nmod tests;\n"),
+                (
+                    "b/src/lib.rs",
+                    "pub fn f(a: i32) -> i32 {\n    a + 2\n}\n#[path = \"../../a/src/m/side.rs\"]\nmod side;\n",
+                ),
+            ],
+        ),
+    ] {
+        assert_class_where_test_files_are_read(
+            &skipped_child_tests(extra)?,
+            class,
+            ExposureClass::StaticUnknown,
+            label,
+        )?;
+    }
+    Ok(())
+}
