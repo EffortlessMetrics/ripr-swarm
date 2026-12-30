@@ -199,7 +199,11 @@ The ordinary credit checks continue to treat `setattr` as a dynamic writer.
 
 The referrer must be reached by a test: the test relates to the referrer
 directly, reaches it through the weak caller relation (`helper_owner_call`), or
-the referrer is a method that satisfies the same-class trigger above.
+the referrer is a method that satisfies the same-class trigger above. A method
+referrer is also reached when a test relates through a caller outside the class
+to another method of the class whose `self.` calls reach the referrer: `parse`
+returns `Parser().run(x)`, and `run` calls `self.inner(x)`, which holds the
+owner (#21667).
 
 The reference is read from the parse of the referrer's own scope: a comment, a
 string, an attribute (`obj.percentage`), a parameter, a name the referrer binds
@@ -478,6 +482,8 @@ read as written below.
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::table_no_reached_function_reads_stays_silent`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::local_binding_or_parameter_shadowing_the_name_stays_silent`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::attribute_comment_and_string_mentions_stay_silent`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_method_reached_through_an_object_built_in_place_names_the_value_reference`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_method_the_built_objects_call_does_not_reach_stays_silent`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_direct_call_is_not_a_value_reference`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::same_named_function_in_another_module_is_not_the_owner`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_method_handed_on_as_a_value_names_limitation`
