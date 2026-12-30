@@ -1,0 +1,8 @@
+# The Safe next action names the classifier's stop reason over the computed-expected-value advice (#20451).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/typescript_same_module_safe_action.rs::reach_through_a_same_module_caller_names_that_blocker",
+  "crates/ripr/tests/typescript_same_module_safe_action.rs::a_computed_expected_value_alone_keeps_the_literal_advice",
+]
+code = ["crates/ripr/src/output/human/triage.rs"]

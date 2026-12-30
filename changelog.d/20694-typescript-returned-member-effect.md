@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: in a hook, composable or factory that returns several members, a deleted or edited call that only changes one member (`setLocked(true)`, `audit.push('bump')`) no longer reads `exposed` because a test asserts a different member (`expect(result.current.count).toBe(1)`). The same holds for an edit inside a returned closure no test calls, and for a line deleted from a Vue unmount callback when no test asserts anything after an unmount. These findings read `weakly_exposed` and name the member to assert (#20694).

@@ -10,7 +10,8 @@
 //!
 //! This module evaluates the operand's syntax tree instead, once per version,
 //! with every integer held to its own type. The call it starts from is one
-//! bare call of the owner or of a function that forwards the owner's result.
+//! call of the owner or of a function that forwards the owner's result, by its
+//! name or by a path (#20208).
 //! When some expression around that call has one value on both versions while
 //! the call itself has two, nothing outside that expression can tell the
 //! versions apart. A call whose value is not evaluated still counts as two
@@ -25,8 +26,9 @@ use super::{
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
-use crate::analysis::syntax::parse_clean_source_file_memoized;
+use crate::analysis::syntax::{parse_clean_source_file_memoized, rust_nesting_refusal};
 use crate::analysis::value_resolution::test_has_one_immutable_let_before;
+use ra_ap_syntax::ast::RangeItem;
 use ra_ap_syntax::{
     AstNode, ast,
     ast::{ArithOp, BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasName, LogicOp, Ordering},
@@ -39,6 +41,7 @@ mod agreement;
 mod body_owner;
 mod constants;
 mod float;
+mod part_read;
 mod receiver;
 mod written;
 
@@ -497,8 +500,8 @@ struct Reading<'a> {
     /// The type the owner is a method of.
     receiver: Option<Rc<Receiver>>,
     test_body: &'a str,
-    /// Where the assertion starts, when its text occurs once in the body.
-    assertion_at: Option<usize>,
+    /// The assertion's text, read where it occurs once in the body.
+    assertion: &'a str,
     /// Each local's initializer, read once.
     initializers: RefCell<BTreeMap<String, Option<String>>>,
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
@@ -513,7 +516,7 @@ impl<'a> Reading<'a> {
         owner: &'a FunctionSummary,
         forwarders: &[&'a FunctionSummary],
         test: &'a TestSummary,
-        oracle_text: &str,
+        oracle_text: &'a str,
         files: OperandFiles<'a>,
     ) -> Option<Self> {
         let names: Vec<&str> = std::iter::once(owner)
@@ -541,7 +544,7 @@ impl<'a> Reading<'a> {
             body_owner: None,
             receiver: None,
             test_body: test.body.as_str(),
-            assertion_at: single_occurrence(test.body.as_str(), oracle_text.trim()),
+            assertion: oracle_text.trim(),
             initializers: RefCell::default(),
             helper_ignores_argument: files.helper_ignores_argument,
             constants: Rc::default(),
@@ -601,7 +604,7 @@ impl Reading<'_> {
             return known.clone();
         }
         let read = || {
-            let at = self.assertion_at?;
+            let at = single_occurrence(self.test_body, self.assertion)?;
             (!names_a_cfg(self.test_body)
                 && test_has_one_immutable_let_before(self.test_body, name, at))
             .then(|| let_initializer_at(self.test_body, name, Some(at)))?
@@ -628,8 +631,17 @@ impl Reading<'_> {
             .map(ast::Expr::CallExpr)
             .collect();
         // A name outside a parsed call (a macro's tokens, a path, a function
-        // passed by value) may be another call.
-        if calls.len() != self.call_tokens(&operand.syntax().text().to_string()) {
+        // passed by value) may be another call. A module may share the
+        // function's name (`discount::discount(100)`).
+        let read: usize = calls
+            .iter()
+            .filter_map(|call| match call {
+                ast::Expr::CallExpr(call) => call.expr(),
+                _ => None,
+            })
+            .map(|callee| self.call_tokens(&callee.syntax().text().to_string()))
+            .sum();
+        if read != self.call_tokens(&operand.syntax().text().to_string()) {
             return None;
         }
         let mut sources = calls;
@@ -684,9 +696,12 @@ impl Reading<'_> {
             .zip(self.eval(expr, Version::Baseline, Scope::Test, 0))
     }
 
-    /// The position in `names` of a bare call's callee.
+    /// The position in `names` of the callee of a bare or a path call.
+    ///
+    /// The path (`app::owner(100)`, #20208) is not resolved: it is read as
+    /// this function because the reading can only withhold credit.
     fn callee(&self, call: &ast::CallExpr) -> Option<usize> {
-        let name = plain_name(&call.expr()?)?;
+        let name = plain_path_segment(&call.expr()?)?;
         self.names.iter().position(|known| *known == name)
     }
 
@@ -812,6 +827,21 @@ impl Reading<'_> {
                 }
             }
             ast::Expr::IndexExpr(index) => {
+                if let Some(ast::Expr::RangeExpr(range)) = index.index() {
+                    let position = |at: Option<ast::Expr>| match at {
+                        None => Some(None),
+                        Some(at) => match eval(Some(at))? {
+                            Operand::Int { value, .. } => usize::try_from(value).ok().map(Some),
+                            _ => None,
+                        },
+                    };
+                    let start = position(range.start())?;
+                    let end = match (position(range.end())?, range.op_kind()?) {
+                        (Some(end), ast::RangeOp::Inclusive) => Some(end.checked_add(1)?),
+                        (end, _) => end,
+                    };
+                    return part_read::slice(eval(index.base())?, start, end);
+                }
                 let Operand::Int { value, .. } = eval(index.index())? else {
                     return None;
                 };
@@ -883,6 +913,7 @@ impl Reading<'_> {
                     );
                 }
                 let value = body_owner::container_method(name.text(), &receiver, &arguments)
+                    .or_else(|| part_read::part_method(call, name.text(), &receiver, &arguments))
                     .or_else(|| method_value(name.text(), receiver, &arguments))?;
                 match (total, value) {
                     (None, value) => Some(value),
@@ -1004,9 +1035,13 @@ impl Reading<'_> {
     }
 }
 
-/// `text` as one whole expression. The parser reports no error for `n:>4`: it
-/// keeps what follows the `n` under an error root, and `Parse::ok` panics there.
+/// `text` as one whole expression. Text left after the first expression is no
+/// syntax error to the parser, and `Parse::ok` panics on it, so the root is
+/// cast here instead.
 fn parse_operand(text: &str) -> Option<ast::Expr> {
+    if rust_nesting_refusal(text).is_some() {
+        return None;
+    }
     let parse = ast::Expr::parse(text.trim(), ra_ap_syntax::Edition::CURRENT);
     if !parse.errors().is_empty() {
         return None;
@@ -1044,6 +1079,22 @@ fn declared_return(function_text: &str) -> Option<Scalar> {
     let returned = Scalar::named(&function.ret_type()?.ty()?.syntax().text().to_string())?;
     // The owner fold holds its arithmetic to no pointer-sized width.
     (!matches!(returned, Scalar::Int("usize" | "isize"))).then_some(returned)
+}
+
+/// The last name of a path of plain segments (`owner`, `app::fees::owner`).
+/// A generic argument or a qualified type (`<Price as Discount>::owner`) names
+/// something this module does not evaluate.
+fn plain_path_segment(callee: &ast::Expr) -> Option<String> {
+    let ast::Expr::PathExpr(path) = callee else {
+        return None;
+    };
+    std::iter::successors(path.path(), ast::Path::qualifier)
+        .all(|path| {
+            path.segment().is_some_and(|segment| {
+                segment.name_ref().is_some() && segment.generic_arg_list().is_none()
+            })
+        })
+        .then(|| last_segment(callee))?
 }
 
 fn last_segment(callee: &ast::Expr) -> Option<String> {

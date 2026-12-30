@@ -1,0 +1,11 @@
+diff --git a/src/loader.py b/src/loader.py
+index e24e3ba..7833a15 100644
+--- a/src/loader.py
++++ b/src/loader.py
+@@ -3,5 +3,5 @@ def load(fp):
+     try:
+         s = b.decode()
+     except AttributeError:
+-        raise TypeError("File must be opened in binary mode") from None
++        raise TypeError("File should be opened in binary mode") from None
+     return s
