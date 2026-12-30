@@ -303,7 +303,13 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             named.lines.push(assertion.line);
         }
     }
-    let other_names = other_names_of_owner(owner, &versions.new_source);
+    // A member is named by no other name, and a class that is only made does
+    // not run it.
+    let other_names = if owner.class_name.is_none() || owner.name == "constructor" {
+        other_names_of_owner(owner, &versions.new_source)
+    } else {
+        Vec::new()
+    };
     for (file, named) in files.iter().zip(&mut mentions) {
         named.names.extend(other_names.iter().map(String::as_str));
         let expected: Vec<&str> = named.expected.iter().map(String::as_str).collect();
