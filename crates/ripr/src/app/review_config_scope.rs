@@ -1,8 +1,11 @@
-//! Finds what `ripr.toml` kept out of a diff-scoped review (#21216).
+//! Finds what `ripr.toml` and `.gitattributes` kept out of a diff-scoped review
+//! (#21216, #21941).
 
 use crate::analysis::language::GeneratedRustSources;
+use crate::analysis::{partition_linguist_marked, with_attributes_from_head};
 use crate::config::{CONFIG_FILE_NAME, RiprConfig, enclosing_config_directories};
 use crate::output::review_comments::{ReviewConfigScope, display_paths, normalize_path_text};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -10,27 +13,68 @@ use std::time::Duration;
 /// near-instant; the bound only stops a stalled Git.
 const CONFIG_QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(crate) fn review_config_scope(
+/// Exclusions that keep changed paths out of diff-scoped review judgment.
+pub(crate) struct DiffScopedReviewExclusions {
+    pub(crate) scope: ReviewConfigScope,
+    pub(crate) judgment_excluded_paths: BTreeSet<PathBuf>,
+}
+
+pub(crate) fn diff_scoped_review_exclusions(
     root: &Path,
     config: &RiprConfig,
     diff: &crate::analysis::ParsedDiff,
     base: &str,
     head: &str,
-) -> ReviewConfigScope {
+    from_head: bool,
+    git_timeout: Option<Duration>,
+) -> Result<DiffScopedReviewExclusions, String> {
+    let materially_changed = materially_changed_paths(diff);
     let generated = GeneratedRustSources::for_repo(root, &config.languages().rust);
-    let excluded = diff
-        .changed_files
+    let config_excluded = materially_changed
         .iter()
-        .filter(|file| !(file.added_lines.is_empty() && file.removed_lines.is_empty()))
         .map(|file| &file.path)
-        .filter(|path| !diff.deleted_paths.contains(path))
         .filter(|path| generated.is_configured_pattern_exclusion(path))
         .cloned()
         .collect::<Vec<PathBuf>>();
-    ReviewConfigScope {
-        excluded_files: display_paths(&excluded),
-        changed_config_files: changed_config_files(root, diff, base, head),
-    }
+    let linguist = with_attributes_from_head(from_head, move || {
+        partition_linguist_marked(root, materially_changed, git_timeout)
+    })?;
+    let linguist_excluded = linguist
+        .exclusions
+        .iter()
+        .map(|(path, _)| PathBuf::from(path))
+        .collect::<Vec<PathBuf>>();
+    let judgment_excluded_paths: BTreeSet<PathBuf> = config_excluded
+        .iter()
+        .cloned()
+        .chain(linguist_excluded.iter().cloned())
+        .collect();
+    Ok(DiffScopedReviewExclusions {
+        scope: ReviewConfigScope {
+            excluded_files: display_paths(&config_excluded),
+            gitattributes_excluded_files: display_paths(&linguist_excluded),
+            changed_config_files: changed_config_files(root, diff, base, head),
+        },
+        judgment_excluded_paths,
+    })
+}
+
+fn materially_changed_paths(
+    diff: &crate::analysis::ParsedDiff,
+) -> Vec<crate::analysis::ChangedFile> {
+    diff.changed_files
+        .iter()
+        .filter(|file| !(file.added_lines.is_empty() && file.removed_lines.is_empty()))
+        .filter(|file| !diff.deleted_paths.contains(&file.path))
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn path_excluded_from_review_judgment(
+    path: &Path,
+    excluded: &BTreeSet<PathBuf>,
+) -> bool {
+    excluded.contains(path)
 }
 
 /// `ripr.toml` files the range changes among those discovery considers for
@@ -89,3 +133,7 @@ fn range_changes_config(directory: &Path, base: &str, head: &str) -> bool {
     )
     .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
 }
+
+#[cfg(test)]
+#[path = "review_config_scope/tests.rs"]
+mod tests;

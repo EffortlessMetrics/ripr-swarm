@@ -4,7 +4,9 @@ use super::build_output::{BuildOutput, BuildOutputLayouts};
 use super::call_lexer::has_unclosed_quote_or_template;
 use super::tsconfig::{TsAliasMap, config_file_owns_paths};
 use super::*;
+pub(super) use default_spy_modules::default_runner_for_root;
 use std::collections::{BTreeSet, HashMap, HashSet};
+mod commonjs_reach;
 mod default_spy_modules;
 #[cfg(test)]
 mod named_import_tests;
@@ -572,7 +574,6 @@ impl ReExportIndex {
         if self.outbound_calls.is_empty()
             || namespace_functions::member_name(owner).is_some()
             || owner.class_name.is_some()
-            || owner.commonjs_whole_function
         {
             return CrossModuleEntries::default();
         }
@@ -633,6 +634,14 @@ impl ReExportIndex {
             if let Some(aliases) = self.rename_aliases.get(&frame.stand_in.name) {
                 imported_names.extend(aliases.iter().map(String::as_str));
             }
+            // `exports.parse = require('./parse')` forwards the whole export
+            // under a name (#20609).
+            if frame.stand_in.commonjs_whole_function
+                && frame.stand_in.commonjs_default_export
+                && let Some(aliases) = self.rename_aliases.get("default")
+            {
+                imported_names.extend(aliases.iter().map(String::as_str));
+            }
             let candidates: BTreeSet<usize> = imported_names
                 .iter()
                 .filter_map(|name| self.outbound_by_imported.get(*name))
@@ -648,21 +657,42 @@ impl ReExportIndex {
                 if normalized_module_path(file) == target_module {
                     continue;
                 }
-                let Some(visited) = self.import_binding_reaches(
-                    file,
-                    &call.import,
-                    &frame.stand_in,
-                    alias_map,
-                    workspace_root,
-                ) else {
+                let Some(visited) = self
+                    .import_binding_reaches(
+                        file,
+                        &call.import,
+                        &frame.stand_in,
+                        alias_map,
+                        workspace_root,
+                    )
+                    .or_else(|| {
+                        // A read value (#12950) stays with ES bindings.
+                        if frame.value {
+                            return None;
+                        }
+                        self.commonjs_binding_reaches(
+                            file,
+                            &call.import,
+                            &frame.stand_in,
+                            alias_map,
+                            workspace_root,
+                        )
+                    })
+                else {
                     continue;
                 };
                 for exported in &call.entries {
                     let total = frame.hops + 1 + usize::from(exported.hops);
                     // A member of an exported class keys under its class, so
                     // it never collides with another class's member or a
-                    // function export of the same name (#17560).
-                    let key = (normalized_module_path(file), exported.display_name());
+                    // function export of the same name (#17560). A CommonJS
+                    // whole export and a property of the same name are bound
+                    // differently by a test, so they key apart (#20609).
+                    let key = (
+                        normalized_module_path(file),
+                        exported.display_name(),
+                        exported.commonjs_whole,
+                    );
                     let bound = if frame.closure {
                         MODULE_CLOSURE_MAX_HOPS
                     } else {
@@ -710,6 +740,11 @@ impl ReExportIndex {
                         commonjs_whole: false,
                         object_property: None,
                         exported_class: exported.exported_class.clone(),
+                    };
+                    // How a test binds the entry follows its own export (#20609).
+                    let entry = TypeScriptModuleEntry {
+                        commonjs_whole: exported.commonjs_whole,
+                        ..entry
                     };
                     best.insert(key, entry.clone());
                     if best.len() > MAX_CROSS_MODULE_ENTRIES {
@@ -3295,7 +3330,7 @@ fn file_parent_dir(file: &Path, workspace_root: &Path) -> Option<PathBuf> {
 fn package_root_for_dir(start: &Path, workspace_root: &Path) -> Option<PathBuf> {
     let mut current = start.to_path_buf();
     loop {
-        if current.join("package.json").is_file() {
+        if crate::analysis::committed_source::is_file_at(&current.join("package.json")) {
             // Convert back to workspace-relative.
             return current.strip_prefix(workspace_root).ok().map(|rel| {
                 if rel == Path::new("") {
@@ -3314,7 +3349,7 @@ fn package_root_for_dir(start: &Path, workspace_root: &Path) -> Option<PathBuf> 
         }
     }
     // Check workspace root itself.
-    if workspace_root.join("package.json").is_file() {
+    if crate::analysis::committed_source::is_file_at(&workspace_root.join("package.json")) {
         return Some(PathBuf::from("."));
     }
     None
@@ -3922,6 +3957,14 @@ fn owner_call_relation_with_imports(
     // unaffected and still relates.
     if test_fabricates_owner_spy(test, owner, reexport_index) {
         return None;
+    }
+    if super::extend_plugin_reach::default_export_installed_by_test(
+        test,
+        owner,
+        alias_map,
+        workspace_root,
+    ) {
+        return Some(TypeScriptRelationKind::ImportedOwnerCall);
     }
     // #15939: the test file swaps the owner function on its
     // module object (`sinon.stub(ns, 'owner')`, `ns.owner = fake`, a spy
@@ -4687,7 +4730,7 @@ fn match_pattern_slot(
 /// alias or argument can replace the property first. The test itself must
 /// call `local.property(` with no local or enclosing binding of the name: a
 /// call of another property, or of a shadowing object, runs other code.
-fn object_property_entry_called(
+pub(super) fn object_property_entry_called(
     test: &TypeScriptTest,
     stand_in: &TypeScriptOwner,
     property: &str,
@@ -4993,6 +5036,37 @@ fn class_name_shadowed_in_test(test: &TypeScriptTest, class_name: &str) -> bool 
             .scope_bindings
             .iter()
             .any(|binding| binding.name == class_name)
+}
+
+/// A test may bind `Promise` or replace the method it calls (#22431).
+/// Only the built-in wrapper tells us the type of its result.
+pub(super) fn test_binds_promise(test: &TypeScriptTest, method: &str) -> bool {
+    class_name_shadowed_in_test(test, "Promise")
+        || local_destructured_in_test_body(&test.body_text, "Promise")
+        || test
+            .imports_in_file
+            .iter()
+            .any(|import| import.local == "Promise")
+        || test
+            .written_locals_in_file
+            .iter()
+            .any(|name| name == "Promise")
+        || {
+            // Member writes leave the binding untouched. A computed key
+            // can name either method. Ignore comments, strings and calls.
+            let code = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+            super::tests_extract::identifier_occurrences(&code, "Promise").any(|at| {
+                let path = code[at + "Promise".len()..].trim_start();
+                let matches = path.starts_with('[')
+                    || path.strip_prefix('.').is_some_and(|member| {
+                        member
+                            .trim_start()
+                            .strip_prefix(method)
+                            .is_some_and(|tail| !tail.starts_with(is_javascript_identifier_char))
+                    });
+                matches && super::commonjs_default_class::member_chain_is_assigned(path)
+            })
+        }
 }
 
 pub(crate) fn receiver_owner_call_relation(
@@ -6901,7 +6975,7 @@ pub(crate) fn contains_new_constructor_call(text: &str, constructor_name: &str) 
     })
 }
 
-fn test_mocks_owner_module(
+pub(crate) fn test_mocks_owner_module(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
     alias_map: Option<&TsAliasMap>,
@@ -8323,6 +8397,18 @@ pub(crate) fn default_import_owner_locals<'t>(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Vec<&'t str> {
+    default_import_locals(test, owner, alias_map, workspace_root, false)
+}
+
+/// Shadow-checked direct default imports. A proof that starts from an
+/// import binding also needs the same-name local (#21930).
+pub(super) fn default_import_locals<'t>(
+    test: &'t TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+    include_owner_name: bool,
+) -> Vec<&'t str> {
     if !owner.exported_as_default {
         return Vec::new();
     }
@@ -8331,7 +8417,7 @@ pub(crate) fn default_import_owner_locals<'t>(
         .filter(|import| {
             (!import.namespace || commonjs_default_binding(import, owner))
                 && import.imported.as_deref() == Some("default")
-                && import.local != owner.name
+                && (include_owner_name || import.local != owner.name)
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && (contains_bare_call_in(test, test.execution_body(), &import.local)
                     // #20704: rendering `<Local />` runs the default export.
@@ -9903,12 +9989,13 @@ fn nearer_paths_config_dir_uncached(root: &Path, dir: &Path) -> Option<PathBuf> 
     if dir.strip_prefix(root).is_err() {
         return None;
     }
+    use crate::analysis::committed_source::is_file_at;
     let mut dir = dir.to_path_buf();
     for _ in 0..MAX_NEARER_CONFIG_HOPS {
         let ts_config = dir.join("tsconfig.json");
         let js_config = dir.join("jsconfig.json");
-        let declares = (ts_config.is_file() && config_file_owns_paths(root, &ts_config))
-            || (js_config.is_file() && config_file_owns_paths(root, &js_config));
+        let declares = (is_file_at(&ts_config) && config_file_owns_paths(root, &ts_config))
+            || (is_file_at(&js_config) && config_file_owns_paths(root, &js_config));
         if declares {
             return (dir != root).then_some(dir);
         }
@@ -10281,6 +10368,11 @@ pub(super) fn build_output_at(root: &Path, joined: &str, module: &str) -> (Strin
 #[derive(Default)]
 struct RunResolverCache {
     import_files: HashMap<(PathBuf, PathBuf), Option<bool>>,
+    /// What the `.then` handler rule (#21650) asks of a file, once per run.
+    promise_is_global: HashMap<PathBuf, bool>,
+    module_loads:
+        HashMap<PathBuf, Option<std::sync::Arc<super::then_handler_rejected::ModuleLoads>>>,
+    package_manifests: HashMap<PathBuf, Option<std::sync::Arc<serde_json::Value>>>,
     sole_repair_bindings: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     stable_repair_callables: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     directory_modules: HashMap<(PathBuf, String), Option<String>>,
@@ -10458,6 +10550,39 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
         }
     });
     value
+}
+
+/// Per-run memo of whether a test file leaves `Promise` alone.
+pub(super) fn run_cached_promise_is_global(file: &Path, compute: impl FnOnce() -> bool) -> bool {
+    run_memoized(
+        &file.to_path_buf(),
+        |cache| &mut cache.promise_is_global,
+        compute,
+    )
+}
+
+/// Per-run memo of the specifiers one module loads by.
+pub(super) fn run_cached_module_loads(
+    file: &Path,
+    compute: impl FnOnce() -> Option<std::sync::Arc<super::then_handler_rejected::ModuleLoads>>,
+) -> Option<std::sync::Arc<super::then_handler_rejected::ModuleLoads>> {
+    run_memoized(
+        &file.to_path_buf(),
+        |cache| &mut cache.module_loads,
+        compute,
+    )
+}
+
+/// Per-run memo of one parsed `package.json`.
+pub(super) fn run_cached_package_manifest(
+    path: &Path,
+    compute: impl FnOnce() -> Option<std::sync::Arc<serde_json::Value>>,
+) -> Option<std::sync::Arc<serde_json::Value>> {
+    run_memoized(
+        &path.to_path_buf(),
+        |cache| &mut cache.package_manifests,
+        compute,
+    )
 }
 
 /// The alias map in force, the file, and a hash of its text.
@@ -10772,11 +10897,13 @@ pub(super) fn file_module_exists(root: &Path, module: &str) -> bool {
 }
 
 fn is_real_file(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+    use crate::analysis::committed_source::{EntryKind, entry_kind_at};
+    matches!(entry_kind_at(path), Ok(EntryKind::File))
 }
 
 fn is_real_directory(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
+    use crate::analysis::committed_source::{EntryKind, entry_kind_at};
+    matches!(entry_kind_at(path), Ok(EntryKind::Directory))
 }
 
 pub(crate) fn normalized_module_path(path: &Path) -> String {
