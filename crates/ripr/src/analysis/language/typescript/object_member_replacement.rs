@@ -285,7 +285,6 @@ pub(crate) fn test_replaces_object_member(
                     .iter()
                     .chain(&test.runner_setup_hook_bodies),
                 body,
-                whole,
                 receiver,
                 key,
             )
@@ -317,7 +316,6 @@ fn body_prefix_replaces_member(body: &str, whole: &str, receiver: &str, key: &st
 fn setup_hooks_effectively_replace_member<'a>(
     hooks: impl Iterator<Item = &'a String>,
     body: &str,
-    whole: &str,
     receiver: &str,
     key: &str,
 ) -> bool {
@@ -326,19 +324,23 @@ fn setup_hooks_effectively_replace_member<'a>(
     }
     let body_uses = member_uses(body, receiver, key);
     let mut replaces = false;
-    for hook in hooks {
-        for stmt in top_level_statements(hook) {
-            let invalidates = statement_invalidates_member_replacement(stmt, receiver, key);
+    let mut owner_binding_live = true;
+    for entry in hooks {
+        for statement in legacy_hook_entry_statements(entry) {
+            if receiver_redeclared(statement, receiver) || owner_destructured(statement, receiver) {
+                owner_binding_live = false;
+            }
+            let invalidates = statement_invalidates_member_replacement(statement, receiver, key);
             if invalidates {
                 replaces = false;
             }
-            if invalidates {
+            if invalidates || !owner_binding_live {
                 continue;
             }
-            if body_uses.calls > 1 && stmt.contains("Once(") {
+            if body_uses.calls > 1 && statement.contains("Once(") {
                 continue;
             }
-            if statement_applies_fabricated_replacement(stmt, hook, receiver, key) {
+            if statement_applies_fabricated_replacement(statement, receiver, key) {
                 replaces = true;
             }
         }
@@ -346,7 +348,17 @@ fn setup_hooks_effectively_replace_member<'a>(
     replaces
 }
 
-/// Split hook body text on top-level semicolons.
+/// Mocha setup hooks are still one combined body per registration; vitest/jest
+/// runner hooks are one AST statement per entry (#22352).
+fn legacy_hook_entry_statements(entry: &str) -> Vec<&str> {
+    if entry.contains(';') {
+        top_level_statements(entry)
+    } else {
+        vec![entry]
+    }
+}
+
+/// Split legacy combined hook bodies on top-level semicolons.
 fn top_level_statements(text: &str) -> Vec<&str> {
     let mut statements = Vec::new();
     let mut start = 0usize;
@@ -419,23 +431,151 @@ fn statement_invalidates_member_replacement(statement: &str, receiver: &str, key
     RESTORING_WORDS.iter().any(|word| statement.contains(word))
         || receiver_redeclared(statement, receiver)
         || owner_destructured(statement, receiver)
-        || assigns_receiver_member(statement, receiver, key)
+        || assignment_restores_receiver_member(statement, receiver, key)
         || uses.calls > 0
 }
 
-fn statement_applies_fabricated_replacement(
-    statement: &str,
-    whole_hook: &str,
-    receiver: &str,
-    key: &str,
-) -> bool {
-    if statement_opens_control_flow(statement)
-        || receiver_redeclared(statement, receiver)
-        || owner_destructured(statement, receiver)
+/// An assignment of a non-function value puts the real member back.
+fn assignment_restores_receiver_member(statement: &str, receiver: &str, key: &str) -> bool {
+    if !assigns_receiver_member(statement, receiver, key) {
+        return false;
+    }
+    let Some(rhs) = assignment_rhs(statement, receiver, key) else {
+        return false;
+    };
+    let rhs = rhs.trim();
+    !(rhs.starts_with('(') || rhs.starts_with("function") || rhs.starts_with("async "))
+}
+
+fn assignment_rhs<'a>(statement: &'a str, receiver: &str, key: &str) -> Option<&'a str> {
+    let needle = format!("{receiver}.{key}");
+    let index = statement.find(&needle)?;
+    let rest = statement[index + needle.len()..].trim_start();
+    if !is_plain_assignment(rest) {
+        return None;
+    }
+    Some(rest.trim_start_matches('=').trim_start())
+}
+
+fn statement_applies_fabricated_replacement(statement: &str, receiver: &str, key: &str) -> bool {
+    let core = hook_statement_core(statement);
+    if statement_opens_control_flow(core)
+        || declares_local_binding(core)
+        || receiver_redeclared(core, receiver)
+        || owner_destructured(core, receiver)
+        || has_top_level_logical_or_conditional(core)
     {
         return false;
     }
-    prefix_replaces_member(statement, whole_hook, receiver, key)
+    if assigns_receiver_member(core, receiver, key) {
+        return true;
+    }
+    direct_spy_or_stub_replacement(core, statement, receiver, key)
+}
+
+/// A fabricated `spyOn`/`stub` that is the hook statement itself, not nested
+/// under another call or callback.
+fn direct_spy_or_stub_replacement(core: &str, _whole: &str, receiver: &str, key: &str) -> bool {
+    for (word, fabricated) in [("spyOn", true), ("stub", false)] {
+        if direct_runner_call_index(core, word).is_none() {
+            continue;
+        }
+        // Indices in `replacement_call` must live in the same string; `core`
+        // strips leading `await`/`return` from the hook statement slice.
+        if replacement_call(core, core, word, receiver, key, fabricated) {
+            return true;
+        }
+    }
+    false
+}
+
+fn direct_runner_call_index(core: &str, word: &str) -> Option<usize> {
+    let needle = format!("{word}(");
+    let index = core.find(&needle)?;
+    let before = core[..index].trim();
+    if before.is_empty()
+        || before == "vi"
+        || before == "vi."
+        || before == "jest"
+        || before == "jest."
+        || before.ends_with("sinon.")
+    {
+        Some(index)
+    } else {
+        None
+    }
+}
+
+/// Vitest/Jest may prefix a hook statement with `await` or `return`.
+fn hook_statement_core(statement: &str) -> &str {
+    let mut text = statement.trim().trim_end_matches(';').trim();
+    for prefix in ["await ", "return "] {
+        if text.starts_with(prefix) {
+            text = text[prefix.len()..].trim_start();
+        }
+    }
+    text.trim_end_matches(';').trim()
+}
+
+fn declares_local_binding(statement: &str) -> bool {
+    let s = statement.trim_start();
+    ["const ", "let ", "var "]
+        .iter()
+        .any(|keyword| s.starts_with(keyword))
+}
+
+fn has_top_level_logical_or_conditional(text: &str) -> bool {
+    let mut depth = 0u32;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escape = false;
+    let bytes = text.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let ch = bytes[index] as char;
+        if in_single {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '\'' {
+                in_single = false;
+            }
+            index += ch.len_utf8();
+            continue;
+        }
+        if in_double {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            index += ch.len_utf8();
+            continue;
+        }
+        if ch == '\'' {
+            in_single = true;
+            index += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_double = true;
+            index += 1;
+            continue;
+        }
+        match ch {
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => depth = depth.saturating_sub(1),
+            '&' if depth == 0 && bytes.get(index + 1) == Some(&b'&') => return true,
+            '|' if depth == 0 && bytes.get(index + 1) == Some(&b'|') => return true,
+            '?' if depth == 0 => return true,
+            _ => {}
+        }
+        index += ch.len_utf8();
+    }
+    false
 }
 
 fn prefix_replaces_member(prefix: &str, whole: &str, receiver: &str, key: &str) -> bool {

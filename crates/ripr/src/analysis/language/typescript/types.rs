@@ -456,6 +456,11 @@ pub(crate) struct TypeScriptTest {
     /// after the call hold other statements, not the assertion. `None` for a
     /// test written out in the file.
     pub(crate) factory_call_line: Option<usize>,
+    /// #22352: vitest/jest `beforeEach`/`beforeAll` top-level statements in
+    /// registration order across this test's describe chain, when imported
+    /// from a trusted runner; read for exported object-literal replacement.
+    #[serde(default)]
+    pub(crate) runner_setup_hook_bodies: Vec<String>,
     /// RIPR-SPEC-0246 rule 7: the body source of every synchronous mocha
     /// `before`/`beforeEach`/`beforeAll` hook in this test's describe chain
     /// (the file's top level and each enclosing `describe`), outermost first.
@@ -466,12 +471,6 @@ pub(crate) struct TypeScriptTest {
     /// recorded. Internal: it feeds one abstention and never a relation or
     /// credit.
     pub(crate) setup_hook_bodies: Vec<String>,
-    /// #22352: vitest/jest `beforeEach`/`beforeAll` bodies in this test's
-    /// describe chain, outermost first, when imported from a trusted runner.
-    /// Same admission rules as [`setup_hook_bodies`], without mocha-only
-    /// abstention; read for exported object-literal member replacement.
-    #[serde(default)]
-    pub(crate) runner_setup_hook_bodies: Vec<String>,
     /// #10438: the unevaluated `if` condition(s), outermost first and joined
     /// with `&&`, that this test's registration sits under (a platform or
     /// environment guard such as `if (isWindows) { test(...) }`). The test

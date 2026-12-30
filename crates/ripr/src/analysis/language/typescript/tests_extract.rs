@@ -2145,6 +2145,74 @@ fn setup_hook_callback_text(
     }
 }
 
+/// Top-level hook callback statements, one source slice per `Statement`.
+fn setup_hook_callback_statement_texts(
+    argument: &oxc_ast::ast::Argument<'_>,
+    source: &str,
+    admission: SetupHookBodyAdmission,
+) -> Option<Vec<String>> {
+    match (argument, admission) {
+        (
+            oxc_ast::ast::Argument::ArrowFunctionExpression(arrow),
+            SetupHookBodyAdmission::Runner,
+        ) if arrow.params.items.is_empty() && arrow.params.rest.is_none() && arrow.expression => {
+            let body = &arrow.body;
+            if !body.directives.is_empty() {
+                return None;
+            }
+            let [Statement::ExpressionStatement(statement)] = body.statements.as_slice() else {
+                return None;
+            };
+            source
+                .get(statement.span.start as usize..statement.span.end as usize)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| vec![text.to_string()])
+        }
+        (
+            oxc_ast::ast::Argument::ArrowFunctionExpression(arrow),
+            SetupHookBodyAdmission::Runner,
+        ) if arrow.params.items.is_empty() && arrow.params.rest.is_none() && !arrow.expression => {
+            hook_statement_texts(&arrow.body.statements, source, false)
+        }
+        (oxc_ast::ast::Argument::FunctionExpression(function), SetupHookBodyAdmission::Runner)
+            if !function.generator
+                && function.params.items.is_empty()
+                && function.params.rest.is_none() =>
+        {
+            let body = function.body.as_ref()?;
+            hook_statement_texts(&body.statements, source, false)
+        }
+        _ => None,
+    }
+}
+
+fn hook_statement_texts(
+    body: &[Statement<'_>],
+    source: &str,
+    reject_return: bool,
+) -> Option<Vec<String>> {
+    let mut statements = Vec::new();
+    for statement in body {
+        let text = source
+            .get(statement.span().start as usize..statement.span().end as usize)
+            .map(str::trim)
+            .unwrap_or_default();
+        if text.is_empty() {
+            continue;
+        }
+        if reject_return && identifier_in_text(text, "return") {
+            return None;
+        }
+        statements.push(text.to_string());
+    }
+    if statements.is_empty() {
+        None
+    } else {
+        Some(statements)
+    }
+}
+
 fn hook_block_body_text(
     body: &[Statement<'_>],
     source: &str,
@@ -2193,19 +2261,35 @@ fn collect_admitted_setup_hook_bodies(
         let imported_elsewhere = imports
             .iter()
             .any(|import| import.local == hook && !trusted_import(import, hook));
-        if declared || imported_elsewhere || !scope.hook_calls.contains(call) {
+        if declared || imported_elsewhere {
             continue;
         }
         let Some(argument) = call.arguments.last() else {
             continue;
         };
-        let Some(text) = setup_hook_callback_text(argument, source, admission) else {
-            continue;
-        };
-        if text.is_empty() {
+        let runner_callback_admitted = matches!(admission, SetupHookBodyAdmission::Runner)
+            && setup_hook_callback_statement_texts(argument, source, admission).is_some();
+        if !scope.hook_calls.contains(call) && !runner_callback_admitted {
             continue;
         }
-        bodies.push(text);
+        match admission {
+            SetupHookBodyAdmission::Runner => {
+                let Some(statements) =
+                    setup_hook_callback_statement_texts(argument, source, admission)
+                else {
+                    continue;
+                };
+                bodies.extend(statements);
+            }
+            SetupHookBodyAdmission::Mocha => {
+                let Some(text) = setup_hook_callback_text(argument, source, admission) else {
+                    continue;
+                };
+                if !text.is_empty() {
+                    bodies.push(text);
+                }
+            }
+        }
     }
     bodies
 }
@@ -4932,8 +5016,8 @@ pub(crate) fn test_from_statement<'s, 'a>(
         // admission context; fail-closed until then.
         assertion_admission: TypeScriptAssertionAdmission::Unresolved,
         factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         runner_setup_hook_bodies: Vec::new(),
+        setup_hook_bodies: Vec::new(),
         conditional_registration: None,
     };
     if referenced.is_none() {

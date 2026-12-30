@@ -214,6 +214,58 @@ fn setup_hook_guards_match_the_body_path() -> Result<(), String> {
 }
 
 #[test]
+fn setup_hook_direct_replacement_false_positive_stays_exposed() -> Result<(), String> {
+    for (label, hooks) in [
+        (
+            "logical-and-guard",
+            "beforeEach(() => { def.other(0) && vi.spyOn(def, 'code').mockReturnValue(3); });",
+        ),
+        (
+            "conditional-expression",
+            "beforeEach(() => { def.other(0) ? vi.spyOn(def, 'code').mockReturnValue(3) : null; });",
+        ),
+        (
+            "deferred-callback",
+            "beforeEach(() => { const later = () => { vi.spyOn(def, 'code').mockReturnValue(3); }; });",
+        ),
+        (
+            "for-each-callback",
+            "beforeEach(() => { [].forEach(() => { vi.spyOn(def, 'code').mockReturnValue(3); }); });",
+        ),
+        (
+            "asi-conditional",
+            "beforeEach(() => {\n  const on = def.other(0)\n  if (on) { vi.spyOn(def, 'code').mockReturnValue(3) }\n});",
+        ),
+    ] {
+        let source = vitest_prelude(hooks, "  expect(def.code(1)).toBe(3);");
+        assert_eq!(class_of(label, &source)?, ExposureClass::Exposed, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn setup_hook_assign_or_restore_then_spy_withholds_exposed() -> Result<(), String> {
+    for (label, hooks) in [
+        (
+            "restore-then-spy",
+            "beforeEach(() => { vi.restoreAllMocks(); vi.spyOn(def, 'code').mockReturnValue(3); });",
+        ),
+        (
+            "member-assign",
+            "beforeEach(() => { def.code = () => 3; });",
+        ),
+    ] {
+        let source = vitest_prelude(hooks, "  expect(def.code(1)).toBe(3);");
+        assert_eq!(
+            class_of(label, &source)?,
+            ExposureClass::NoStaticPath,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn setup_hook_chain_restore_or_dead_branch_stays_exposed() -> Result<(), String> {
     for (label, hooks) in [
         (

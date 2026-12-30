@@ -37,8 +37,8 @@ fn test_with_body(file: &str, body: &str, imports: Vec<TypeScriptImport>) -> Typ
         assertion_admission: TypeScriptAssertionAdmission::Unresolved,
         conditional_registration: None,
         factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         runner_setup_hook_bodies: Vec::new(),
+        setup_hook_bodies: Vec::new(),
     }
 }
 
