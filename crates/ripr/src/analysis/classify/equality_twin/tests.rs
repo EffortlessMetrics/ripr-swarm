@@ -1,4 +1,4 @@
-use super::graded_as_assert_eq;
+use super::{graded_as_assert_eq, names_a_local_of_two_blocks};
 use crate::analysis::extract::classify_assertion;
 use crate::analysis::facts::OracleFact;
 use crate::domain::{OracleKind, OracleStrength};
@@ -66,5 +66,30 @@ fn another_condition_keeps_its_grade() {
         "assert_eq!(price(50), 3);",
     ] {
         assert_eq!(graded_as_assert_eq(&read(text)), None, "{text}");
+    }
+}
+
+#[test]
+fn a_local_bound_in_two_blocks_is_no_certain_result() {
+    let check = read("assert!(got == 1);");
+    for (body, two) in [
+        ("{ let got = 1; assert!(got == 1); } let got = f(5);", true),
+        (
+            "let got = f(5); let g = |got: i32| assert!(got == 1);",
+            true,
+        ),
+        ("let got = f(5); assert!(got == 1);", false),
+        // The name holds one call after another in the same block.
+        (
+            "let got = f(4); assert!(got == 1); let got = f(5); assert!(got == 1);",
+            false,
+        ),
+        (
+            "{ let other = 1; } let got = f(5); assert!(got == 1);",
+            false,
+        ),
+    ] {
+        let test = format!("fn t() {{ {body} }}");
+        assert_eq!(names_a_local_of_two_blocks(&check, &test), two, "{body}");
     }
 }
