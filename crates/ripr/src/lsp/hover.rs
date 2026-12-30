@@ -122,19 +122,19 @@ pub(super) fn classify_unanalyzed_file(
 pub(super) fn unanalyzed_file_hover_route(cause: UnanalyzedFileCause) -> &'static str {
     match cause {
         UnanalyzedFileCause::NotOnDisk => {
-            "this file is not on disk, so ripr has no saved content to analyze; save it, then refresh (`ripr.refresh`)."
+            "this file is not on disk, so ripr has no saved content to analyze; save it, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
         }
         UnanalyzedFileCause::AttemptInProgress => {
             "an analysis attempt is already queued or running; whether it covers this file is not yet known."
         }
         UnanalyzedFileCause::SnapshotDidNotRecordFile => {
-            "the latest committed analysis did not record this file's saved content; refresh (`ripr.refresh`) to ask again. ripr does not know why it was not recorded."
+            "the latest committed analysis did not record this file's saved content; run `ripr: Refresh Full Analysis` (`ripr.refresh`) to ask again. ripr does not know why it was not recorded."
         }
         UnanalyzedFileCause::LatestAttemptFailed => {
-            "the latest analysis attempt failed and no analysis has committed; resolve the reported failure, then refresh (`ripr.refresh`)."
+            "the latest analysis attempt failed and no analysis has committed; resolve the reported failure, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
         }
         UnanalyzedFileCause::NoCommittedAnalysis => {
-            "no analysis has committed for this workspace, so ripr has not analyzed this file's saved content; refresh (`ripr.refresh`)."
+            "no analysis has committed for this workspace, so ripr has not analyzed this file's saved content; run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
         }
     }
 }
@@ -194,7 +194,7 @@ pub(super) fn hover_response_without_evidence(
             "**ripr** analysis is in progress. ripr estimates static RIPR exposure for changed {language_text} behavior, and the result will appear here when the analysis completes (the first analysis of a large repository can take a while). No action is needed."
         ),
         NoEvidenceState::NotAnalyzed => format!(
-            "ripr estimates static RIPR exposure for changed {language_text} behavior, but has not analyzed this workspace yet. Run the `ripr.refresh` editor command (or `ripr check --format json`) to obtain findings."
+            "ripr estimates static RIPR exposure for changed {language_text} behavior, but has not analyzed this workspace yet. Run `ripr: Refresh Full Analysis` (`ripr.refresh`) (or `ripr check --format json`) to obtain findings."
         ),
     };
     markdown_hover(value)
@@ -410,7 +410,7 @@ pub(super) fn hover_with_analysis_health(
         ) {
             "Wait for saved-workspace analysis to complete."
         } else {
-            "Resolve any reported analysis failure, then run `ripr.refresh` to obtain current saved-workspace evidence."
+            "Resolve any reported analysis failure, then run `ripr: Refresh Full Analysis` (`ripr.refresh`) to obtain current saved-workspace evidence."
         };
         content.value = format!(
             "**ripr retained evidence is not current** (latest attempt: `{}`, run status: `{}`). \
@@ -957,14 +957,19 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
                 oracle_text
             ));
         }
-        let omitted = finding
-            .related_tests
-            .len()
-            .saturating_sub(HOVER_RELATED_TESTS);
+        // A Rust finding keeps only its first rows, so the matched total says
+        // how many are left out and whether `explain` still has them.
+        let total = finding.related_tests_total();
+        let omitted = total.saturating_sub(HOVER_RELATED_TESTS);
         if omitted > 0 {
             let tests = if omitted == 1 { "test" } else { "tests" };
             lines.push(format!(
-                "- {omitted} more related {tests}; `ripr explain` lists them all"
+                "- {omitted} more related {tests}{}",
+                if total == finding.related_tests.len() {
+                    "; `ripr explain` lists them all"
+                } else {
+                    " not shown"
+                }
             ));
         }
     }
