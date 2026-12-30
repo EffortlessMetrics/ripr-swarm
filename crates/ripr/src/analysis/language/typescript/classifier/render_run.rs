@@ -167,11 +167,14 @@ fn run_test(
             machine.modules.push(module);
         }
         machine.run(test_line)?;
-        Ok(machine.asserted)
+        if machine.asserted {
+            Ok(true)
+        } else {
+            Err(Stop::Unknown("no assertion ran"))
+        }
     })();
     match outcome {
-        Ok(true) => Ok(true),
-        Ok(false) => Err("no assertion ran"),
+        Ok(passed) => Ok(passed),
         Err(Stop::Thrown) => Ok(false),
         Err(Stop::Unknown(why)) => Err(why),
     }

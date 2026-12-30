@@ -596,7 +596,7 @@ fn parameter_fields_read(
 /// a `..base` spread (a read field's value may come from the base, which
 /// this text does not show), or when a read field has no written
 /// initializer.
-fn record_argument_fields(
+pub(super) fn record_argument_fields(
     argument: &str,
     read: &std::collections::BTreeSet<String>,
 ) -> Option<Vec<String>> {
@@ -787,31 +787,33 @@ fn value_facts_for_test(
 }
 
 /// Provenance marker of a [`receiver_constructor_boundary_facts`] row; same-test
-/// pairing reads it to admit a zero-argument owner call (#17810).
+/// pairing reads it to admit the call the row was read from (#17810, #20375).
 pub(in crate::analysis::classify) const RECEIVER_CONSTRUCTOR_MARKER: &str =
     " | receiver constructor stores ";
 
-/// #17810: a predicate over the receiver's own tuple field
-/// (`self.0 == 0` in `fn is_zero(&self)`) is reached by the value the test's
-/// receiver constructor stores (`ByteSize::b(0).is_zero()`). The receiver is
-/// the owner's input here, not an argument, so no argument row carries it.
+/// #17810, #20375: a predicate over a field of the receiver (`self.0 == 0` in
+/// `fn is_zero(&self)`, `n > self.limit`) is reached by the value the test's
+/// receiver stores in that field (`ByteSize::b(0).is_zero()`,
+/// `Quota { limit: 2 }.over(2)`). The receiver is the owner's input here, not an
+/// argument, so no argument row carries it.
 ///
-/// Fail closed: the owner is an inherent method taking exactly `self` or
-/// `&self`; one side of the comparison is exactly `self.<tuple index>` and the
-/// other a plain decimal literal or a constant the owner's file declares once
-/// with a plain integer value (#9637); the constructed value is read only by the
-/// shared receiver-value authority (a same-crate tuple struct declared once,
-/// and a unique `const fn` constructor whose whole body is the evaluated
-/// `Self(<expr>)`), on a line where every owner call has an own-type
-/// receiver. The comparison (`==`, or since #9637 any of `!=`, `<`, `<=`, `>`,
-/// `>=` whose pre-edit form answers differently at equality) must be the
-/// owner's whole body, because the generic diversion rule declines a one-line
-/// owner. A constructor that
-/// transforms the argument is evaluated, so `kib(1)` stores `1024` and credits
-/// only a `1024` boundary. A fact is recorded only when the stored value
-/// equals the boundary exactly, and only for a line that carries exactly one
-/// owner call: a second owner call on the same physical line (two assertions,
-/// `a || b`) cannot be told apart from the first, so the line is refused.
+/// Fail closed: the owner is an inherent method taking `self` or `&self`; one
+/// side of the comparison is exactly a field of `self`. The other is a plain
+/// decimal literal, a constant the owner's file declares once with a plain
+/// integer value (#9637), or one of the owner's integer parameters, whose
+/// argument every call gives as a plain integer. The stored value is read only
+/// by the shared receiver-value authority: a tuple field from a same-crate tuple
+/// struct declared once or its unique `const fn` constructor, a named field
+/// through [`super::helper_transfer::RecordType`]. The receiver is written in the
+/// call or bound by one immutable `let`. The comparison (`==`, or since #9637 any
+/// of `!=`, `<`, `<=`, `>`, `>=` whose pre-edit form answers differently at
+/// equality) must be the owner's whole body, because the generic diversion rule
+/// declines a one-line owner. A constructor that transforms the argument is
+/// evaluated, so `kib(1)` stores `1024` and credits only a `1024` boundary. A fact
+/// is recorded only when the stored value equals the boundary exactly, and only
+/// for a line that carries exactly one owner call: a second owner call on the
+/// same physical line (two assertions, `a || b`) cannot be told apart from the
+/// first, so the line is refused.
 fn receiver_constructor_boundary_facts(
     owner: &FunctionSummary,
     left: &str,
@@ -820,16 +822,25 @@ fn receiver_constructor_boundary_facts(
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Vec<ValueFact> {
-    fn is_index(text: &str) -> Option<&str> {
-        text.strip_prefix("self.")
-            .filter(|field| !field.is_empty() && field.chars().all(|ch| ch.is_ascii_digit()))
-    }
-    let (field, boundary) = match (is_index(left.trim()), is_index(right.trim())) {
+    let stored_field = |text: &str| {
+        text.trim()
+            .strip_prefix("self.")
+            .filter(|field| {
+                !field.is_empty()
+                    && field
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            })
+            .map(str::to_string)
+    };
+    let (field, boundary) = match (stored_field(left), stored_field(right)) {
         (Some(field), None) => (field, right.trim()),
         (None, Some(field)) => (field, left.trim()),
         _ => return Vec::new(),
     };
-    let Some(boundary_value) = receiver_boundary_value(owner, boundary, index) else {
+    let field = field.as_str();
+    let tuple_field = field.chars().all(|ch| ch.is_ascii_digit());
+    let Some(boundary) = ReceiverBoundary::read(owner, boundary, index) else {
         return Vec::new();
     };
     // The comparison is the owner's whole body: no earlier branch, return or
@@ -867,28 +878,34 @@ fn receiver_constructor_boundary_facts(
     let equality = inner.contains("==");
     match old_holds {
         Some(old_holds) if old_holds == holds_at_boundary => return Vec::new(),
-        None if !equality => return Vec::new(),
+        None if !equality || !tuple_field || boundary.is_parameter() => return Vec::new(),
         _ => {}
     }
     let plain_self = signature_parameter_texts(owner)
         .first()
         .is_some_and(|first| matches!(first.trim(), "self" | "&self"));
-    if !owner.item.has_self_param
-        || !plain_self
-        || !matches!(
-            owner.item.container,
-            crate::analysis::facts::FunctionContainer::Inherent { .. }
-        )
-    {
+    if !owner.item.has_self_param || !plain_self {
         return Vec::new();
     }
+    let crate::analysis::facts::FunctionContainer::Inherent { self_ty } = &owner.item.container
+    else {
+        return Vec::new();
+    };
+    let record = if tuple_field {
+        None
+    } else {
+        match super::helper_transfer::RecordType::read(index, &owner.file, self_ty, field) {
+            Some(record) => Some(record),
+            None => return Vec::new(),
+        }
+    };
     let mut facts = Vec::new();
     for test in related_tests {
-        let binding = |name: &str| {
-            crate::analysis::value_resolution::test_let_bound_literal(&test.body, name)
-                .filter(|value| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()))
+        let let_bound = |name: &str| {
+            crate::analysis::value_resolution::test_let_initializer(&test.body, name)
                 .filter(|_| let_governs_every_use(&test.body, name))
         };
+        let binding = |name: &str| super::helper_transfer::integer_literal(&let_bound(name)?);
         for call in test.body_calls() {
             if call.name != owner.name {
                 continue;
@@ -901,12 +918,21 @@ fn receiver_constructor_boundary_facts(
             if owner_calls_on_line != 1 {
                 continue;
             }
-            let Some(values) = super::helper_transfer::receiver_field_values_at_entry_calls(
-                index, test, owner, &call.text, field, &binding,
+            let Some((receiver, arguments)) = super::helper_transfer::entry_receiver_and_arguments(
+                index, test, owner, &call.text, &let_bound,
             ) else {
                 continue;
             };
-            if values.contains(&boundary_value) {
+            let stored = match &record {
+                Some(record) => record.stored_value(&receiver, &binding),
+                None => super::helper_transfer::receiver_tuple_field(
+                    index, test, &receiver, field, &binding,
+                ),
+            };
+            let Some(boundary_value) = boundary.value_at(&arguments, &binding) else {
+                continue;
+            };
+            if stored.as_ref() == Some(&boundary_value) {
                 facts.push(ValueFact {
                     file: Some(test.file.clone()),
                     line: call.line,
@@ -918,6 +944,53 @@ fn receiver_constructor_boundary_facts(
         }
     }
     facts
+}
+
+/// Drops the rows of [`receiver_constructor_boundary_facts`] when the diff also
+/// changes something else the old answer depended on (#20375).
+///
+/// Those rows hold the value and the boundary the new code has. The old
+/// comparison ran on the value the old code stored, behind whatever the old
+/// owner did first. So the rows stay only when the owner's file, put back to its
+/// old text, builds and compares the receiver the same way
+/// ([`super::helper_transfer::ReceiverSides`]). A comparison with no old text
+/// of its own keeps the reading it had.
+pub(in crate::analysis) fn drop_receivers_built_by_changed_code(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    changed: Option<(
+        &crate::analysis::diff::ChangedFile,
+        &super::ChangedRustFiles,
+    )>,
+    index: &crate::analysis::rust_index::RustIndex,
+    activation: &mut ActivationEvidence,
+) {
+    let built = |fact: &ValueFact| fact.text.contains(RECEIVER_CONSTRUCTOR_MARKER);
+    let (Some(owner), Some(before)) = (owner_fn, &probe.before) else {
+        return;
+    };
+    if !activation.observed_values.iter().any(built) {
+        return;
+    }
+    let mut sides = changed.and_then(|(changed, files)| {
+        let line = probe.location.line;
+        super::helper_transfer::ReceiverSides::read(index, owner, changed, files, line, before)
+    });
+    let tests = index.tests();
+    activation.observed_values.retain(|fact| {
+        !built(fact)
+            || sides.as_mut().is_some_and(|sides| {
+                tests
+                    .iter()
+                    .find(|test| {
+                        fact.file.as_ref() == Some(&test.file)
+                            && (test.start_line..=test.end_line).contains(&fact.line)
+                    })
+                    .is_some_and(|test| {
+                        sides.owner_is_called_from(index, &test.file) && sides.agree_for(&test.body)
+                    })
+            })
+    });
 }
 
 /// Whether `text` is exactly one comparison of the two compacted operands, in
@@ -938,6 +1011,68 @@ fn comparison_holds_at_equality(text: &str, left: &str, right: &str) -> Option<b
         text == format!("{left}{operator}{right}") || text == format!("{right}{operator}{left}")
     })
     .map(|(_, holds)| holds)
+}
+
+/// The operand a receiver's field is compared with.
+enum ReceiverBoundary {
+    /// A literal or a constant, the same for every call.
+    Value(String),
+    /// #20375: the owner's own integer parameter at this argument position.
+    Parameter(usize),
+}
+
+impl ReceiverBoundary {
+    fn read(
+        owner: &FunctionSummary,
+        operand: &str,
+        index: &crate::analysis::rust_index::RustIndex,
+    ) -> Option<Self> {
+        let parameters = signature_parameter_texts(owner);
+        let parameter = parameters.iter().skip(1).position(|parameter| {
+            parameter.split_once(':').is_some_and(|(name, declared)| {
+                name.trim() == operand && super::helper_transfer::is_integer_type(declared.trim())
+            })
+        });
+        match parameter {
+            // A `cfg` may drop a parameter, so a position names no argument.
+            Some(_) if parameters.iter().any(|text| text.trim().starts_with('#')) => None,
+            Some(position) => Some(Self::Parameter(position)),
+            None => receiver_boundary_value(owner, operand, index).map(Self::Value),
+        }
+    }
+
+    fn is_parameter(&self) -> bool {
+        matches!(self, Self::Parameter(_))
+    }
+
+    /// The boundary at a call with these arguments, unless one of them may leave
+    /// the test before the call (`full(return)`). A parameter needs every
+    /// argument to be an integer literal, or a name `binding` reads as one.
+    fn value_at(
+        &self,
+        arguments: &[String],
+        binding: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        let leaves = |argument: &String| {
+            argument
+                .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                .any(|word| matches!(word, "return" | "break" | "continue" | "yield"))
+        };
+        if arguments.iter().any(leaves) {
+            return None;
+        }
+        let position = match self {
+            Self::Value(value) => return Some(value.clone()),
+            Self::Parameter(position) => *position,
+        };
+        let values = arguments
+            .iter()
+            .map(|argument| {
+                super::helper_transfer::integer_literal(argument).or_else(|| binding(argument))
+            })
+            .collect::<Option<Vec<String>>>()?;
+        values.get(position).cloned()
+    }
 }
 
 /// The decimal value of a receiver-field comparison's other operand (#9637):
@@ -1039,7 +1174,7 @@ fn observed_discriminator_values(
     // #17955: a call whose literal arguments take an earlier return never
     // evaluates the changed comparison, so it is no boundary row.
     let call_values =
-        earlier_exit::reaching_rows(owner, owner_source, probe.location.line, call_values);
+        earlier_exit::reaching_rows(owner, owner_source, probe.location.line, call_values, index);
     let closed_form = admits_closed_form(
         owner,
         probe,
@@ -3708,6 +3843,13 @@ fn missing_discriminator_facts(
     unresolved_boundary: &mut Option<String>,
 ) -> Vec<MissingDiscriminatorFact> {
     let mut missing = Vec::new();
+    // #20375: a receiver the test built on the boundary is such a call. The
+    // reader below sees only arguments, so it cannot know.
+    let built_on_boundary = |fact: &MissingDiscriminatorFact| {
+        observed_values.iter().any(|observed| {
+            observed.value == fact.value && observed.text.contains(RECEIVER_CONSTRUCTOR_MARKER)
+        })
+    };
     if matches!(probe.family, ProbeFamily::Predicate)
         && let Some(fact) = missing_boundary_discriminator(
             probe,
@@ -3719,6 +3861,7 @@ fn missing_discriminator_facts(
             workspace_complete,
             unresolved_boundary,
         )
+        && !built_on_boundary(&fact)
     {
         missing.push(fact);
     }
@@ -3738,6 +3881,7 @@ fn missing_discriminator_facts(
             &mut returned_unresolved,
         )
         && returned_unresolved.is_none()
+        && !built_on_boundary(&fact)
         && !owner_fn.is_some_and(|owner| {
             observed_input_separates_threshold_move(view, owner, related_tests)
         })
@@ -4198,7 +4342,7 @@ pub(in crate::analysis) enum OperatorEditRows {
 
 /// A single comparison `left OP right` with exactly one comparison operator
 /// and no `&&`/`||`, as (operator, left, right).
-fn single_comparison(expression: &str) -> Option<(&'static str, String, String)> {
+pub(super) fn single_comparison(expression: &str) -> Option<(&'static str, String, String)> {
     let text = expression.trim();
     if text.contains("&&") || text.contains("||") {
         return None;
@@ -4258,16 +4402,6 @@ pub(in crate::analysis) fn operator_edit_rows_at_equality(
             return None;
         }
         digits.parse().ok()
-    }
-    fn holds(operator: &str, left: i128, right: i128) -> bool {
-        match operator {
-            ">=" => left >= right,
-            "<=" => left <= right,
-            "==" => left == right,
-            "!=" => left != right,
-            ">" => left > right,
-            _ => left < right,
-        }
     }
     let (old_operator, old_left, old_right) = single_comparison(view.before.as_deref()?)?;
     let (new_operator, new_left, new_right) = single_comparison(&view.expression)?;
@@ -4332,12 +4466,308 @@ pub(in crate::analysis) fn operator_edit_rows_at_equality(
         readable_rows
             .into_iter()
             .find(|&(left, right)| {
-                holds(old_operator, left, right) != holds(new_operator, left, right)
+                comparison_holds(old_operator, left, right)
+                    != comparison_holds(new_operator, left, right)
             })
             .map_or(OperatorEditRows::Unseparated, |(left, right)| {
                 OperatorEditRows::Separates(format!("{new_left} = {left}, {new_right} = {right}"))
             }),
     )
+}
+
+/// #20541: the constant one side of a changed comparison names, whose own
+/// declaration the same diff moves to another integer (`CAP` from 10 to 20
+/// beside `n > CAP` to `n >= CAP`). The source on hand holds only the new
+/// value, so a reading that takes it for both versions misreads the old side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::analysis) struct MovedConstant {
+    /// The operand as the comparison spells it (`CAP`, `Self::CAP`).
+    operand: String,
+    before: i128,
+    after: i128,
+}
+
+impl MovedConstant {
+    pub(in crate::analysis) fn of_comparison(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        changed: &super::ChangedConsts,
+        index: &crate::analysis::rust_index::RustIndex,
+    ) -> Option<Self> {
+        if !matches!(
+            probe.family,
+            ProbeFamily::Predicate | ProbeFamily::ReturnValue
+        ) {
+            return None;
+        }
+        let (_, left, right) = single_comparison(&probe.expression)?;
+        let parameters = function_parameters(owner);
+        [left, right].into_iter().find_map(|operand| {
+            let name = crate::analysis::value_resolution::constant_operand_name(&operand)?;
+            if parameters.iter().any(|parameter| parameter == name) {
+                return None;
+            }
+            let (before, after) = changed.moved_integer(&owner.file, name)?;
+            // The branch value may use it as well (`n - CAP`).
+            let body = crate::analysis::extract::mask_comments_and_strings(&owner.body);
+            if words_named(&body, name) != 1 {
+                return None;
+            }
+            // Another item or local of the name may be the one compared.
+            let source = &index.files().get(&owner.file)?.source;
+            if !declared_once(source, name)
+                || !names_the_declared_constant(source, owner, probe.location.line, &operand, name)
+            {
+                return None;
+            }
+            Some(Self {
+                operand: operand.clone(),
+                before,
+                after,
+            })
+        })
+    }
+
+    /// Whether every owner call of the related tests is read and none of
+    /// them evaluates the old comparison at the old value and the new one at
+    /// the new value differently, although some integer would. A test that
+    /// names the constant may feed the moved value to the owner, so it leaves
+    /// the reading unchanged.
+    pub(in crate::analysis) fn no_row_separates(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+        related_tests: &[&TestSummary],
+    ) -> bool {
+        let name = self.operand.rsplit("::").next().unwrap_or(&self.operand);
+        let comparisons = || {
+            Some((
+                single_comparison(view.before.as_deref()?)?,
+                single_comparison(&view.expression)?,
+            ))
+        };
+        let Some(((old_operator, old_left, old_right), (new_operator, new_left, new_right))) =
+            comparisons()
+        else {
+            return false;
+        };
+        if old_left != new_left
+            || old_right != new_right
+            || related_tests.iter().any(|test| {
+                // `any(over)` and `let f = over;` pass values no call shows.
+                let body = crate::analysis::extract::mask_comments_and_strings(&test.body);
+                super::contains_as_whole_word(&test.body, name)
+                    || words_named(&body, &owner.name) != owner_calls_written(&body, &owner.name)
+            })
+        {
+            return false;
+        }
+        let parameters = function_parameters(owner);
+        let tested = if new_left == self.operand {
+            &new_right
+        } else {
+            &new_left
+        };
+        if !parameters.iter().any(|parameter| parameter == tested)
+            || parameter_may_be_rebound(owner, tested, view.location.line)
+        {
+            return false;
+        }
+        let holds = |operator: &str, tested: i128, constant: i128| {
+            if new_left == self.operand {
+                comparison_holds(operator, constant, tested)
+            } else {
+                comparison_holds(operator, tested, constant)
+            }
+        };
+        // Both sides change value only at the two constants, so these inputs
+        // stand for every integer. A move that cancels the operator change
+        // (`n > 10` to `n >= 11`) is an equivalent rewrite, and an exact pin
+        // on one keeps its reading (#17309), as its literal form does.
+        if [self.before, self.after]
+            .into_iter()
+            .flat_map(|constant| {
+                [
+                    constant.saturating_sub(1),
+                    constant,
+                    constant.saturating_add(1),
+                ]
+            })
+            .all(|value| {
+                holds(old_operator, value, self.before) == holds(new_operator, value, self.after)
+            })
+        {
+            return false;
+        }
+        // Call by call, so a call the row reader leaves out (`over(7 + 8)`)
+        // counts as unread instead of vanishing.
+        let mut calls = related_tests
+            .iter()
+            .flat_map(|test| test.calls.iter())
+            .filter(|call| call.name == owner.name)
+            .peekable();
+        let agrees = |value: &str| {
+            plain_integer(value).is_some_and(|value| {
+                holds(old_operator, value, self.before) == holds(new_operator, value, self.after)
+            })
+        };
+        let Some(position) = parameters.iter().position(|parameter| parameter == tested) else {
+            return false;
+        };
+        calls.peek().is_some()
+            && calls.all(|call| {
+                // The call facts of one line share its text, so each of its
+                // calls is read by itself and has to pass a plain integer.
+                let written = owner_calls_written(&call.text, &owner.name);
+                let read = owner_call_argument_rows(&call.text, &owner.name, is_free(owner));
+                if written > 1 {
+                    return read.len() == written
+                        && read
+                            .iter()
+                            .all(|row| row.get(position).is_some_and(|cell| agrees(cell)));
+                }
+                let rows = owner_call_parameter_values_where(
+                    related_tests,
+                    &owner.name,
+                    is_free(owner),
+                    &parameters,
+                    |_, seen| std::ptr::eq(seen, call),
+                    &ReceiverParameters::none(),
+                );
+                // A `#[case(..)]` row the reader cannot read is left out of
+                // `rows`, so the ones that remain are not all inputs. A loop
+                // in the test repeats each row that is read, so their number
+                // alone does not show it.
+                let reads_every_case = related_tests
+                    .iter()
+                    .filter(|test| test.calls.iter().any(|seen| std::ptr::eq(seen, call)))
+                    .all(|test| {
+                        let cases = crate::analysis::value_resolution::rstest_case_row_count(test);
+                        rows.len() >= cases
+                            && read.iter().flatten().all(|argument| {
+                                let readable = (0..cases)
+                                    .filter(|&at| test_case_scalar_at(test, argument, at).is_some())
+                                    .count();
+                                readable == 0 || readable == cases
+                            })
+                    });
+                !rows.is_empty()
+                    && reads_every_case
+                    && rows.iter().all(|row| {
+                        parameter_value(row, tested).is_some_and(|cell| agrees(&cell.value))
+                    })
+            })
+    }
+}
+
+/// How often the masked source `text` writes the word `name`.
+fn words_named(text: &str, name: &str) -> usize {
+    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| *word == name)
+        .count()
+}
+
+/// How many calls of a function named `name` the line `text` writes.
+fn owner_calls_written(text: &str, name: &str) -> usize {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    masked
+        .match_indices(name)
+        .filter(|(at, _)| {
+            let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+            !masked[..*at].ends_with(is_word)
+                && masked[at + name.len()..]
+                    .trim_start()
+                    .starts_with(['(', ':'])
+        })
+        .count()
+}
+
+/// Whether `operand` in the function of `owner` that covers `line` is the
+/// constant `name` that `source` declares: an item of the function's own
+/// module, or for `Self::NAME` an item of an `impl` of the same type there. A
+/// module that imports another `NAME` declares none itself, and a `use` in
+/// the function's body may bring one in.
+fn names_the_declared_constant(
+    source: &str,
+    owner: &FunctionSummary,
+    line: usize,
+    operand: &str,
+    name: &str,
+) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasName};
+    let module = |node: &SyntaxNode| {
+        node.ancestors().skip(1).find(|node| {
+            ast::ItemList::can_cast(node.kind()) || ast::SourceFile::can_cast(node.kind())
+        })
+    };
+    let implemented = |node: &SyntaxNode| {
+        let self_type = ast::Impl::cast(node.parent()?.parent()?)?.self_ty()?;
+        Some(self_type.syntax().text().to_string())
+    };
+    let read = || {
+        let parse = crate::analysis::syntax::parse_clean_source_file_memoized(source)?;
+        let root = parse.tree().syntax().clone();
+        let covers_the_line = |node: &SyntaxNode| {
+            let range = node.text_range();
+            let line_at = |end: usize| source.get(..end).map(|text| text.matches('\n').count() + 1);
+            line_at(range.start().into()).is_some_and(|first| first <= line)
+                && line_at(range.end().into()).is_some_and(|last| line <= last)
+        };
+        let function = root
+            .descendants()
+            .filter_map(ast::Fn::cast)
+            .filter(|function| {
+                function
+                    .name()
+                    .is_some_and(|bound| bound.text() == owner.name)
+                    && covers_the_line(function.syntax())
+            })
+            .last()?;
+        let constant = root
+            .descendants()
+            .filter_map(ast::Const::cast)
+            .find(|constant| constant.name().is_some_and(|bound| bound.text() == name))?;
+        let (function, constant) = (function.syntax(), constant.syntax());
+        let same_scope = if operand.starts_with("Self::") {
+            implemented(function)? == implemented(constant)?
+        } else {
+            constant.parent() == module(constant)
+        };
+        (same_scope
+            && module(function) == module(constant)
+            && !function
+                .descendants()
+                .any(|node| ast::Use::can_cast(node.kind())))
+        .then_some(())
+    };
+    read().is_some()
+}
+
+/// Whether `source` declares `name` as a `const`, `static` or `let` once.
+fn declared_once(source: &str, name: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(source);
+    let mut words = masked
+        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .filter(|word| !word.is_empty())
+        .peekable();
+    let mut declared = 0;
+    while let Some(word) = words.next() {
+        if matches!(word, "const" | "static" | "let") && words.peek() == Some(&name) {
+            declared += 1;
+        }
+    }
+    declared == 1
+}
+
+fn comparison_holds(operator: &str, left: i128, right: i128) -> bool {
+    match operator {
+        ">=" => left >= right,
+        "<=" => left <= right,
+        "==" => left == right,
+        "!=" => left != right,
+        ">" => left > right,
+        _ => left < right,
+    }
 }
 
 fn plain_integer(text: &str) -> Option<i128> {
@@ -4483,6 +4913,7 @@ fn observed_separating_inputs(
     view: &Probe,
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
+    qualified: bool,
 ) -> Vec<i128> {
     let new_left = moved.left.clone();
     let parameters = function_parameters(owner);
@@ -4493,7 +4924,8 @@ fn observed_separating_inputs(
     }
     // Only unqualified owner calls count: `rival::thr(101)` or `x.thr(101)`
     // may be another function, so a qualified call is never a separating
-    // input. Helper-transferred rows are not read.
+    // input unless the caller checks the callee itself. Helper-transferred
+    // rows are not read.
     let call_pattern = format!("{}(", owner.name);
     owner_call_parameter_values_where(
         related_tests,
@@ -4505,7 +4937,7 @@ fn observed_separating_inputs(
                 !call.text[..start]
                     .chars()
                     .next_back()
-                    .is_some_and(|ch| ch == ':' || ch == '.')
+                    .is_some_and(|ch| (ch == ':' && !qualified) || ch == '.')
             })
         },
         &ReceiverParameters::none(),
@@ -4515,6 +4947,29 @@ fn observed_separating_inputs(
     .filter_map(|cell| moved_threshold::plain_integer(&cell.value))
     .filter(|value| moved.separates(*value))
     .collect()
+}
+
+/// The inputs at which one condition of a compound predicate and its version
+/// before the edit differ, when only its limit moved (#21176): the ones that
+/// the related tests pass, or else the one that
+/// [`moved_threshold::ThresholdMove::separating_input`] names. `None` for any
+/// other edit of the condition.
+pub(super) fn moved_limit_inputs(
+    new: &str,
+    old: &str,
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+) -> Option<Vec<String>> {
+    let moved = moved_threshold::ThresholdMove::read(old, new)?;
+    let named = moved.separating_input()?;
+    // The caller keeps only the values that the activation reading took for
+    // inputs of this owner, so `app::f('a', 6)` is read too.
+    let mut inputs = observed_separating_inputs(&moved, probe, owner, related_tests, true);
+    if inputs.is_empty() {
+        inputs.push(named);
+    }
+    Some(inputs.iter().map(i128::to_string).collect())
 }
 
 /// The probe to read a moved threshold's boundary from (#19067): the new
@@ -4560,7 +5015,7 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     {
         return None;
     }
-    let value = observed_separating_inputs(&moved, probe, owner, related_tests)
+    let value = observed_separating_inputs(&moved, probe, owner, related_tests, false)
         .into_iter()
         .min()
         .unwrap_or(named);
@@ -6329,11 +6784,12 @@ fn unresolved_call_identity(
         || helper_chain
             .and_then(|chain| chain.hops.last())
             .is_some_and(|entry| refused(&entry.caller)))
-    .then(|| {
-        "call identity does not resolve to the owner, so ripr cannot establish the boundary inputs"
-            .to_string()
-    })
+    .then(|| UNRESOLVED_CALL_IDENTITY.to_string())
 }
+
+/// The reason when a call may be another function's.
+pub(super) const UNRESOLVED_CALL_IDENTITY: &str =
+    "call identity does not resolve to the owner, so ripr cannot establish the boundary inputs";
 
 /// Why a changed boundary's inputs cannot be read, when they cannot
 /// (#6674, #6693, #6672): an operand that is neither a parameter, a
@@ -6362,6 +6818,28 @@ fn unresolved_boundary_input(
             );
         }
         return Some(match unknown_operands {
+            // #20297: a loop makes this value anew on each pass, so no
+            // literal test input sits on either side of the boundary.
+            [unmapped] if loop_operand::operand_is_loop_bound(&owner.body, unmapped) => format!(
+                "boundary operand `{unmapped}` is {} in `{}` and changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",
+                loop_operand::LOOP_BOUND_MARK,
+                owner.name
+            ),
+            _ if unknown_operands
+                .iter()
+                .any(|operand| loop_operand::operand_is_loop_bound(&owner.body, operand)) =>
+            {
+                format!(
+                    "boundary operands {} read a value {} in `{}` that changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",
+                    unknown_operands
+                        .iter()
+                        .map(|operand| format!("`{operand}`"))
+                        .collect::<Vec<_>>()
+                        .join(" and "),
+                    loop_operand::LOOP_BOUND_MARK,
+                    owner.name
+                )
+            }
             [unmapped] => format!(
                 "boundary operand `{unmapped}` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches"
             ),
@@ -6957,7 +7435,7 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
 /// cannot settle (`cfg_attr(not(feature = "slow"), ignore)`); a known-false
 /// predicate (`cfg_attr(any(), ignore)`) does not. Arm credit fails closed, so
 /// a test that may not run selects no arm.
-fn test_may_be_ignored(test: &TestSummary) -> bool {
+pub(super) fn test_may_be_ignored(test: &TestSummary) -> bool {
     super::gap_admission::is_ignored(test)
         || test.attrs.iter().any(|attr| {
             crate::analysis::facts::cfg_predicates::attribute_may_introduce(attr, "ignore")
@@ -8000,6 +8478,9 @@ pub(super) fn rebound_scan(
     module_resolved: &dyn Fn(&std::path::Path, usize, &str) -> bool,
 ) -> ReboundSites {
     let mut found = ReboundSites::default();
+    // #11613: a file whose text a stored scan holds is not parsed again, so
+    // a repeat check after an edit reads the edited files.
+    let reuse = super::owner_pin::stored_macro_scans(index);
     for (path, file) in index.files().iter() {
         if file
             .macro_candidates
@@ -8008,7 +8489,8 @@ pub(super) fn rebound_scan(
         {
             continue;
         }
-        for (_, site) in crate::analysis::syntax::trusted_macro_binding_sites(
+        for (_, site) in super::owner_pin::stored_macro_binding_sites(
+            reuse.as_deref(),
             &file.source,
             index.macro_scope_crates(),
             names,
@@ -12309,9 +12791,9 @@ fn top_level_pattern(argument: &str) -> &str {
 /// `self` or path roots.
 fn pattern_bindings(pattern: &str) -> Vec<String> {
     pattern
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .filter(|word| {
-            word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            word.starts_with(|c: char| crate::analysis::starts_value_name(c) || c == '_')
                 && !matches!(*word, "_" | "ref" | "mut" | "self" | "crate" | "super")
         })
         .map(str::to_string)
@@ -13524,6 +14006,9 @@ fn boundary_constant(
 /// The statically visible value of the right-hand boundary operand: its
 /// literal, or the literal value of the same-file constant it names.
 fn visible_operand(operand: &str, constant: Option<&BoundaryConstant>) -> Option<ExactOperand> {
+    if projects_tuple_field(operand) {
+        return None;
+    }
     if let Some(value) = literal_operand_value(operand) {
         return Some(ExactOperand {
             provenance: format!("literal operand {operand} = {value}"),
@@ -13547,6 +14032,29 @@ fn visible_operand(operand: &str, constant: Option<&BoundaryConstant>) -> Option
     Some(ExactOperand {
         provenance: format!("constant {operand} = {value} (same-file const)"),
         value,
+    })
+}
+
+/// Whether `operand` reads a tuple field (`self.0`, `pair().1`, `rows[0].1`,
+/// `p.0.1`). The index names a field; it is not a value the code compares with
+/// (#20424). The point of a float (`1.0`) follows a number that is not itself
+/// a field index.
+fn projects_tuple_field(operand: &str) -> bool {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(operand);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    masked.match_indices('.').any(|(dot, _)| {
+        let index = masked[dot + 1..].trim_start();
+        let head = masked[..dot].trim_end();
+        if !index.starts_with(|ch: char| ch.is_ascii_digit()) || head.ends_with('.') {
+            return false;
+        }
+        let word_at = head.trim_end_matches(is_word).len();
+        let word = &head[word_at..];
+        match word.chars().next() {
+            Some(first) if first.is_ascii_digit() => head[..word_at].ends_with('.'),
+            Some(_) => true,
+            None => head.ends_with([')', ']', '}', '?']),
+        }
     })
 }
 
@@ -14989,13 +15497,26 @@ enum BuilderPattern {
 
 impl BuilderPattern {
     /// Classify a line; `None` when it is not a method-call line at all.
+    ///
+    /// `builder` and `with_` are matched on whole names (#20534):
+    /// `Request::builder()`, `order_builder.total(5)` and `.with_limit(5)`
+    /// count, `rebuilder.run(1)` and `.forthwith_send(1)` do not.
+    ///
+    /// The named setters stay exact method spellings (`.amount(`). Whether
+    /// such a method belongs to a builder cannot be read from one line of
+    /// text, so a user method with one of these names is still read as a
+    /// setter. That only makes the line's values candidates for what the
+    /// test passes; it never credits an assertion.
     fn of(line: &str) -> Option<Self> {
         if !(line.contains('.') && line.contains('(')) {
             return None;
         }
-        if line.contains("builder") {
+        let mut names = line
+            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .filter(|name| !name.is_empty());
+        if line.contains("builder") && names.clone().any(name_has_builder_segment) {
             Some(Self::BuilderCall)
-        } else if line.contains("with_") {
+        } else if line.contains("with_") && names.any(|name| name.starts_with("with_")) {
             Some(Self::WithSetter)
         } else if [".amount(", ".token(", ".threshold("]
             .iter()
@@ -15008,11 +15529,18 @@ impl BuilderPattern {
     }
 }
 
+fn name_has_builder_segment(name: &str) -> bool {
+    super::decision::name_segments(name)
+        .into_iter()
+        .any(|segment| matches!(segment, "builder" | "builders"))
+}
+
 fn looks_like_builder_method(line: &str) -> bool {
     BuilderPattern::of(line).is_some()
 }
 
 mod earlier_exit;
+pub(in crate::analysis::classify) mod loop_operand;
 mod unread_argument;
 pub(in crate::analysis) use unread_argument::definite_unread_argument_reason;
 
