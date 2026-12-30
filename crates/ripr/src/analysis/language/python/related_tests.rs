@@ -3836,22 +3836,28 @@ fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bo
 
 /// [`body_calls_owner`] for a test, except that a method owner's bare
 /// `.name(` match does not count when every such call runs on an instance of
-/// a class the test module defines with its own `name` (#17644), or is a Django
-/// test client request that another relation reads (#22567).
+/// a class the test module defines with its own `name` (#17644).
 fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonOwner) -> bool {
     if !body_calls_owner(&test.body_text, owner) {
         return false;
+    }
+    // Every `.get(` is a Django client request that another relation reads
+    // (#22567).
+    if test.django_requests.spell_only_requests(owner) {
+        return calls_by_bare_name(test, owner);
     }
     let is_method = matches!(
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     );
-    if !is_method
-        || !method_calls_only_on_test_module_classes(test, &owner.name)
-            && !test.django_requests.spell_only_requests(owner)
-    {
+    if !is_method || !method_calls_only_on_test_module_classes(test, &owner.name) {
         return true;
     }
+    calls_by_bare_name(test, owner)
+}
+
+/// Whether the test calls the owner's name with no receiver before it.
+fn calls_by_bare_name(test: &PythonTest, owner: &PythonOwner) -> bool {
     contains_call_name(&test.body_text, &owner.name)
         || (owner.qualified_name != owner.name
             && contains_call_name(&test.body_text, &owner.qualified_name))

@@ -30,6 +30,7 @@ use super::owners_tests::collect_imports_from_statements;
 use super::source_facts::parse_module_result;
 use super::test_activation::binding_count;
 use super::{PythonImport, PythonOwner, PythonTest, expr_full_name};
+use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Operator, Ranged, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -122,12 +123,17 @@ impl DjangoRequests {
     /// request that leads to the owner itself, or to nothing that may run it. A
     /// request that may run it by way of a subclass keeps the name match.
     pub(super) fn spell_only_requests(&self, owner: &PythonOwner) -> bool {
-        self.verbs.get(&owner.name).is_some_and(|classes| {
-            self.lead_to(owner)
-                || !classes
-                    .iter()
-                    .any(|(file, class)| *file == owner.file && *class == owner.class_path)
-        })
+        let is_method = matches!(
+            owner.owner_kind,
+            Some(OwnerKind::Method | OwnerKind::ClassMethod)
+        );
+        is_method
+            && self.verbs.get(&owner.name).is_some_and(|classes| {
+                self.lead_to(owner)
+                    || !classes
+                        .iter()
+                        .any(|(file, class)| *file == owner.file && *class == owner.class_path)
+            })
     }
 }
 
