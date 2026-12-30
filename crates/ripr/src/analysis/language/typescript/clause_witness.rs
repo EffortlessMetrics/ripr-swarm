@@ -1027,7 +1027,11 @@ pub(super) fn held_value(source: &str, name: &str, field: Option<&str>) -> HeldV
                     || head
                         .strip_suffix('=')
                         .is_some_and(|before| before.trim_end().ends_with('}'));
-                shared |= !tested;
+                // `for (const c of s)` / `for (x in s)` read the iterable or
+                // object; they do not change what `s.length` still holds (#21365).
+                if !head.ends_with("of ") && !head.ends_with("in ") {
+                    shared |= !tested;
+                }
             }
             _ => {}
         }
