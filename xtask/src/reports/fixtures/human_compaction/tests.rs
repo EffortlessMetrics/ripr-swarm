@@ -85,7 +85,7 @@ fn an_unconfirmed_related_test_gains_the_settling_step_once() {
     assert_eq!(compact(miss), miss);
 }
 
-const ACTION: &str = "  Safe next action: this TypeScript preview finding's repair packet is not ready (reason A); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand, then rerun `ripr check`";
+const ACTION: &str = "  Safe next action: check by hand, then rerun `ripr check`. No repair is started for this finding (reason A): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it";
 
 fn refusal(reason: &str) -> String {
     format!(
