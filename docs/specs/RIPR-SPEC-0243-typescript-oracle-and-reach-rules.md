@@ -3182,7 +3182,10 @@ the module evaluates and no assertion tells the versions apart.
   owner's file, with literal arguments (literals, arithmetic on number
   literals and plain object literals). The written module gives exactly the
   expected literal (`Object.is`) and the altered module completes with a
-  different value.
+  different value. `assert` is the immediate receiver of its method;
+  `expect` comes from `vitest`, `@jest/globals` or a global, never from another
+  module; `describe`, `it` and `test` come from a runner module under their own
+  names; no import binds `undefined`, `NaN` or `Infinity`.
 - **The assertion runs.** The test file's top level, and the body of every
   `describe` in it, hold only imports (top level), function, type and interface
   declarations, `const`/`let` declarations of literals, and `describe`, `it` or
@@ -3211,7 +3214,9 @@ the module evaluates and no assertion tells the versions apart.
   `var`, class, enum or load-time statement; nothing reassigns a top-level
   name; `Math` and `Number` appear only as property reads. Declarations are
   taken in source order: an initializer that reads or calls a later `const`
-  refuses, as Node throws while loading it.
+  refuses, as Node throws while loading it, and so does `export default name`
+  written before the `const` it names. A declared `undefined`, `NaN` or
+  `Infinity` is never read as the global.
 - **Evaluation.** Number, string, boolean, `null`, `undefined` and literal
   object values; `const`/`let` declarations, blocks, `if` and `return`;
   `+ - * / %`, relational operators on numbers, `===`, `!==`, `!`, unary

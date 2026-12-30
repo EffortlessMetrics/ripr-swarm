@@ -388,9 +388,16 @@ fn a_module_the_evaluator_does_not_fully_read_earns_nothing() -> Result<(), Stri
             both("function helper(", "async function helper("),
         ),
     ];
-    let assertions = "expect(show(100)).toBe('1H');\n  expect(show(100)).toBe('3u');\n  expect(show(100)).toBe('k');\n  expect(show(100)).toBe('y');";
+    // One test each, so a failing assertion silences no other.
+    let assertions: String = ["1H", "3u", "k", "y"]
+        .iter()
+        .map(|expected| {
+            format!("it('{expected}', () => {{ expect(show(100)).toBe('{expected}'); }});\n")
+        })
+        .collect();
+    let assertions = format!("{IMPORTS}{assertions}");
     for (label, (old, new)) in modules {
-        let findings = helper_findings(&old, &new, &test_of(assertions))?;
+        let findings = helper_findings(&old, &new, &assertions)?;
         assert!(!findings.is_empty(), "{label}: no finding");
         assert!(
             findings.iter().all(|(_, _, evaluated)| !evaluated),
@@ -653,12 +660,14 @@ fn a_lookalike_binding_or_receiver_earns_nothing() -> Result<(), String> {
     for (label, test) in [
         (
             "an owner export imported as expect",
-            test_of(&format!("assert.strictEqual(show(3), '3u');\n  {AT_BOUNDARY}"))
-                .replace(
-                    "import { expect, it } from 'vitest';",
-                    "import assert from 'node:assert';\nimport { it } from 'node:test';",
-                )
-                .replace("{ show }", "{ show, pretend as expect }"),
+            test_of(&format!(
+                "assert.strictEqual(show(3), '3u');\n  {AT_BOUNDARY}"
+            ))
+            .replace(
+                "import { expect, it } from 'vitest';",
+                "import assert from 'node:assert';\nimport { it } from 'node:test';",
+            )
+            .replace("{ show }", "{ show, pretend as expect }"),
         ),
         (
             "an owner export imported as it",
