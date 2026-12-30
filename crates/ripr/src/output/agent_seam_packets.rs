@@ -186,30 +186,32 @@ pub(crate) fn render_agent_seam_packets_json(
     render_agent_seam_packets_json_with_causal(classified, limit_info, None, None)
 }
 
-pub(crate) fn render_agent_seam_packets_json_with_causal(
+pub(crate) fn render_agent_seam_packets_json_with_causal<'g>(
     classified: &[ClassifiedSeam],
     limit_info: Option<RepoExposureLimit<'_>>,
     causal_projection: Option<&CausalDeltaArtifact>,
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: impl Into<crate::output::evidence_record::RepairStartVeto<'g>>,
 ) -> String {
+    let repair_start_gate = repair_start_gate.into();
     render_agent_seam_packets_json_with_causal_and_outcome(
         classified,
         limit_info,
         causal_projection,
         None,
         false,
-        repair_start_config,
+        repair_start_gate,
     )
 }
 
-pub(crate) fn render_agent_seam_packets_json_with_causal_and_outcome(
+pub(crate) fn render_agent_seam_packets_json_with_causal_and_outcome<'g>(
     classified: &[ClassifiedSeam],
     limit_info: Option<RepoExposureLimit<'_>>,
     causal_projection: Option<&CausalDeltaArtifact>,
     analysis_outcome: Option<&AnalysisOutcome>,
     analysis_outcome_required: bool,
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: impl Into<crate::output::evidence_record::RepairStartVeto<'g>>,
 ) -> String {
+    let repair_start_gate = repair_start_gate.into();
     render_agent_seam_packets_json_with_root(
         classified,
         limit_info,
@@ -220,7 +222,7 @@ pub(crate) fn render_agent_seam_packets_json_with_causal_and_outcome(
         &[],
         None,
         &[],
-        repair_start_config,
+        repair_start_gate,
     )
 }
 
@@ -247,7 +249,7 @@ pub(crate) fn render_agent_seam_packets_json_for_root(
         declined,
         bound,
         &[],
-        None,
+        None.into(),
     )
 }
 
@@ -306,7 +308,7 @@ fn render_agent_seam_packets_json_with_root(
     declined: &[crate::analysis::DeclinedRustFile],
     bound: Option<PacketBound>,
     evidence_limitations: &[AnalysisLimitation],
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: crate::output::evidence_record::RepairStartVeto<'_>,
 ) -> String {
     let canonical_gaps = canonical_gap_identities(classified);
     let mut out = String::new();
@@ -462,7 +464,7 @@ fn render_agent_seam_packets_json_with_root(
             embedded_verify
                 .as_ref()
                 .map(|(command, root)| (command.as_str(), Path::new(*root))),
-            repair_start_config,
+            repair_start_gate,
         );
         if idx + 1 != rendered.len() {
             out.push_str(",\n");
@@ -642,7 +644,7 @@ pub(crate) fn render_agent_seam_packet_json_with_context(
         &[],
         None,
         &[],
-        None,
+        None.into(),
     )
 }
 
@@ -814,6 +816,7 @@ pub(crate) fn render_agent_gap_record_packet_json_with_causal(
     let allowed_edit_surface = allowed_edit_surface_for_gap_route(route);
     let allowed_files = allowed_edit_surface.clone();
     let rust_test_insertion = uses_rust_test_insertion(record, &allowed_edit_surface);
+    let new_test_beside = adds_python_test_beside_related(record);
     let recommended_file = if rust_test_insertion {
         allowed_edit_surface.first().cloned()
     } else {
@@ -859,8 +862,8 @@ pub(crate) fn render_agent_gap_record_packet_json_with_causal(
     });
     let recommended_test_json = json!({
         "file": if discriminator_gate.allows_targeted_test() { recommended_file } else { None },
-        "name": if discriminator_gate.allows_targeted_test() && !rust_test_insertion { route.related_test.as_deref() } else { None },
-        "reason": recommended_test_reason(route, &discriminator, rust_test_insertion),
+        "name": if discriminator_gate.allows_targeted_test() && !rust_test_insertion && !new_test_beside { route.related_test.as_deref() } else { None },
+        "reason": recommended_test_reason(route, &discriminator, rust_test_insertion || new_test_beside),
     });
     let mut repair_card_json = json!({
         "gap_kind": record.kind.as_str(),
@@ -1903,6 +1906,28 @@ fn non_empty(value: &str) -> Option<String> {
     (!value.trim().is_empty()).then(|| value.to_string())
 }
 
+/// Whether the repair adds a Python test beside the one the route names and
+/// leaves that one as it is (#22006, #21206).
+fn adds_python_test_beside_related(record: &GapRecord) -> bool {
+    use crate::output::gap_decision_ledger::PYTHON_NEW_ERROR_TEST;
+    agent_packet_reason(record) == Some(PYTHON_NEW_ERROR_TEST) || adds_first_python_test(record)
+}
+
+/// Whether the repair adds the first test of a new Python function (#21206).
+/// The test the route names then tests another function of the module.
+fn adds_first_python_test(record: &GapRecord) -> bool {
+    agent_packet_reason(record)
+        == Some(crate::output::gap_decision_ledger::PYTHON_NEW_FUNCTION_TEST)
+}
+
+fn agent_packet_reason(record: &GapRecord) -> Option<&str> {
+    record
+        .projection_eligibility
+        .get("agent_packet")
+        .filter(|_| record.language == "python")
+        .map(|projection| projection.reason.as_str())
+}
+
 fn uses_rust_test_insertion(record: &GapRecord, allowed: &[String]) -> bool {
     record.language == "rust"
         && allowed
@@ -2194,7 +2219,17 @@ fn pasteable_gap_repair_packet(input: GapRepairPacketInput<'_>) -> serde_json::V
     let rust_target = rust_test_insertion
         .then(|| allowed_edit_surface.first().map(String::as_str))
         .flatten();
-    let repair = gap_record_packet_repair(route, discriminator, rust_target);
+    let mut repair = gap_record_packet_repair(route, discriminator, rust_target);
+    if adds_python_test_beside_related(record) {
+        for line in &mut repair {
+            if let Some(check) = line.strip_prefix("Add or strengthen this check: ") {
+                *line = format!("Put this check in one new test: {check}");
+            } else if line.ends_with("its related test target.") {
+                *line = "Keep the repair to the one new test; leave existing tests unchanged."
+                    .to_string();
+            }
+        }
+    }
     let verification = gap_record_packet_verification(record, verify_command);
     let receipt = gap_record_packet_receipt(record);
     let do_not_do = gap_record_packet_do_not_do(record);
@@ -2301,6 +2336,14 @@ fn gap_record_packet_context(
                     "Related test anchor (leave unchanged): `{related_test}`."
                 ));
             }
+        } else if adds_first_python_test(record) {
+            context.push(format!(
+                "Put the new test beside `{related_test}`, which tests another function (leave unchanged)."
+            ));
+        } else if adds_python_test_beside_related(record) {
+            context.push(format!(
+                "Related test anchor (leave unchanged): `{related_test}`."
+            ));
         } else {
             context.push(format!("Related test or proof target: `{related_test}`."));
         }
@@ -2646,7 +2689,7 @@ fn push_packet_json(
     canonical_gap: Option<&CanonicalGapIdentity>,
     causal_projection: Option<&CausalDeltaArtifact>,
     verify: Option<(&str, &Path)>,
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: crate::output::evidence_record::RepairStartVeto<'_>,
 ) {
     let seam = &entry.seam;
     let evidence = &entry.evidence;
@@ -3075,7 +3118,7 @@ fn push_packet_json(
                 |(_, root)| root,
             ),
         )
-        .with_repair_start_config(entry, repair_start_config),
+        .with_repair_start_gate(entry, repair_start_gate),
     );
     out.push_str("      \"evidence_record\": ");
     out.push_str(&evidence_record.to_string());
