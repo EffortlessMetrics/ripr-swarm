@@ -119,8 +119,6 @@ struct ClearPlan {
     /// Set when planning observed a recognized layer and then `NotFound`, for
     /// example because a concurrent clear removed it mid-plan (#20771).
     saw_vanished_layer: bool,
-    /// Every recognized layer marker was absent when planning started (#20771).
-    all_recognized_layers_absent: bool,
 }
 
 /// Parse the shared `--root PATH` flag for `cache status` and `cache clear`
@@ -506,34 +504,9 @@ fn layer_from_status(
     })
 }
 
-/// True when `cache_dir` ends in `target/ripr/cache`, the default layout under a
-/// workspace root.
-fn cache_dir_has_canonical_layout(cache_dir: &Path) -> bool {
-    let components: Vec<_> = cache_dir.components().collect();
-    if components.len() < 3 {
-        return false;
-    }
-    let len = components.len();
-    matches!(
-        (
-            components.get(len - 3),
-            components.get(len - 2),
-            components.get(len - 1)
-        ),
-        (
-            Some(Component::Normal(target)),
-            Some(Component::Normal(ripr)),
-            Some(Component::Normal(cache))
-        ) if *target == OsStr::new("target")
-            && *ripr == OsStr::new("ripr")
-            && *cache == OsStr::new("cache")
-    )
-}
-
 fn build_clear_plan(cache_dir: &Path) -> Result<ClearPlan, String> {
     let mut plan = ClearPlan::default();
     let mut saw_present_layer = false;
-    let mut saw_any_layer_marker = false;
     for &marker in cache_layer_names() {
         let layer_path = cache_dir.join(marker);
         match std::fs::symlink_metadata(&layer_path) {
@@ -551,7 +524,6 @@ fn build_clear_plan(cache_dir: &Path) -> Result<ClearPlan, String> {
             }
             Ok(_) => {
                 saw_present_layer = true;
-                saw_any_layer_marker = true;
                 reject_symlinked_ancestor(&layer_path)?;
                 let status = inspect_cache_dir(&layer_path);
                 if status.state == "not_found" {
@@ -577,7 +549,6 @@ fn build_clear_plan(cache_dir: &Path) -> Result<ClearPlan, String> {
             }
         }
     }
-    plan.all_recognized_layers_absent = !saw_any_layer_marker;
     Ok(plan)
 }
 
@@ -699,17 +670,10 @@ fn clear_cache_dir(cache_dir: &Path, options: ClearOptions) -> Result<String, St
     let plan = build_clear_plan(cache_dir)?;
     if plan.layers.is_empty() {
         if root_has_entries(cache_dir)? {
-            // #20771: treat an empty plan as success when this pass observed a
-            // recognized layer vanish mid-plan, or when every marker was already
-            // gone under the canonical `target/ripr/cache` layout (late concurrent
-            // clear). Arbitrary `RIPR_CACHE_DIR` paths without that layout stay
-            // fail-closed so unknown-only roots are not blessed.
-            if options.force
-                && !options.dry_run
-                && (plan.saw_vanished_layer
-                    || (plan.all_recognized_layers_absent
-                        && cache_dir_has_canonical_layout(cache_dir)))
-            {
+            // #20771: only treat an empty plan as success when this pass
+            // observed a recognized layer vanish mid-plan; unknown-only roots
+            // never set `saw_vanished_layer` and stay fail-closed under `--force`.
+            if options.force && !options.dry_run && plan.saw_vanished_layer {
                 return Ok(format!(
                     "Recognized cache layers at {display} hold no entries; removed nothing."
                 ));

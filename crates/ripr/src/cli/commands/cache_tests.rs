@@ -1695,40 +1695,81 @@ fn help_is_positional_free_for_status_and_clear() -> Result<(), String> {
     Ok(())
 }
 
-/// #20771: parallel `cache clear --force` on one checkout must all succeed
-/// when another clear removes a layer first.
+/// #20771: parallel layer removal must not fail when another caller deletes
+/// the same layer first (`NotFound` is already removed).
 #[test]
-fn concurrent_force_clear_succeeds_when_layers_race() -> Result<(), String> {
+fn concurrent_layer_removal_succeeds_when_layers_race() -> Result<(), String> {
     let (base, cache_dir) = populated_multi_layer_cache("concurrent-clear-20771")?;
-    let options = ClearOptions {
-        dry_run: false,
-        force: true,
-    };
-    let start = Arc::new(Barrier::new(4));
+    let plan = build_clear_plan(&cache_dir)?;
+    let start = Arc::new(Barrier::new(2));
     thread::scope(|scope| {
         let mut handles = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..2 {
             let cache = cache_dir.clone();
+            let plan = plan.clone();
             let start = Arc::clone(&start);
             handles.push(scope.spawn(move || {
                 start.wait();
-                clear_cache_dir(&cache, options)
+                remove_owned_layers_for_host(&cache, &plan, false)
             }));
         }
         for handle in handles {
-            let outcome = handle
+            handle
                 .join()
-                .map_err(|panic| format!("cache clear thread panicked: {panic:?}"))?;
-            outcome?;
+                .map_err(|panic| format!("layer removal thread panicked: {panic:?}"))??;
         }
         Ok::<(), String>(())
     })?;
     let sibling = cache_dir.join("sibling-preserved.txt");
     if !sibling.is_file() {
         remove_base(&base)?;
-        return Err("unrelated sibling was removed during concurrent clear".to_string());
+        return Err("unrelated sibling was removed during concurrent removal".to_string());
     }
     remove_base(&base)?;
+    Ok(())
+}
+
+/// `target/ripr/cache` with only foreign content stays fail-closed for clear,
+/// including under `--force` (#20771 review).
+#[test]
+fn clear_refuses_foreign_only_under_canonical_cache_path() -> Result<(), String> {
+    let base = temp_dir("foreign-canonical-layout");
+    let cache_dir = base.join("target").join("ripr").join("cache");
+    let mine = cache_dir.join("mine");
+    fs::create_dir_all(&mine).map_err(|error| error.to_string())?;
+    fs::write(mine.join("notes.txt"), b"user data").map_err(|error| error.to_string())?;
+    let dry = clear_cache_dir(
+        &cache_dir,
+        ClearOptions {
+            dry_run: true,
+            force: false,
+        },
+    );
+    let force = clear_cache_dir(
+        &cache_dir,
+        ClearOptions {
+            dry_run: false,
+            force: true,
+        },
+    );
+    let preserved = mine.join("notes.txt").is_file();
+    remove_base(&base)?;
+    for (label, result) in [("dry-run", dry), ("--force", force)] {
+        match result {
+            Ok(message) => {
+                return Err(format!(
+                    "{label} accepted foreign-only canonical cache: {message}"
+                ));
+            }
+            Err(error) if !error.contains("no independently recognized") => {
+                return Err(format!("unexpected {label} refusal: {error}"));
+            }
+            Err(_) => {}
+        }
+    }
+    if !preserved {
+        return Err("clear deleted foreign files under canonical cache path".to_string());
+    }
     Ok(())
 }
 
