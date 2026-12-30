@@ -119,6 +119,8 @@ const UNREAD_EXPRESSIONS: &[&str] = &[
     r#""a".encode()"#,
     r#"f"{1.5:.1f}""#,
     r#""%s" % 1"#,
+    r#"f"{'\x01'!r}""#,
+    r#""\x7f""#,
     "2 ** 1000",
     r#""a" * 100000"#,
     r#""a" is "a""#,

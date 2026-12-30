@@ -154,7 +154,7 @@ impl Value {
             Self::Int(value) => value.to_string(),
             Self::Float(value) => float_text(*value)?,
             Self::Str(text) => {
-                if text.contains(['\\', '\n', '\t', '\r']) {
+                if text.contains(|letter: char| letter == '\\' || letter.is_ascii_control()) {
                     return None;
                 }
                 match (text.contains('\''), text.contains('"')) {
