@@ -1,0 +1,18 @@
+# Registers tests that run a whole module without naming its functions (#23066) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/whole_module/tests.rs::a_function_run_without_its_name_is_seen",
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/whole_module/tests.rs::a_function_run_by_its_name_is_no_use_of_the_others",
+]
+fixtures = [
+  "fixtures/typescript_module_loop_cast_control",
+  "fixtures/typescript_module_loop_names_only",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_module_loop_cast_control",
+  "fixtures/typescript_module_loop_names_only",
+]
