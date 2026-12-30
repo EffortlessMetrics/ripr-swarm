@@ -4,6 +4,7 @@
 //! The reading only withdraws credit. It needs one replaced line inside a
 //! plain function, every assertion of every oracle-eligible related test, and
 //! no owner call in test code that ripr did not extract.
+//! [`ts_call_tells_versions_apart`] asks the same of one written call.
 
 use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
@@ -16,7 +17,8 @@ use super::{
 };
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
-    Observed, ObservingFile, OwnerVersions, change_is_unseen,
+    Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen, results_differ,
+    versions_that_return,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -180,6 +182,54 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         "Every related assertion calls `{}` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.{example}",
         owner.name
     ))
+}
+
+/// Whether a call of `owner` with these written arguments returns another
+/// value on the old line than on the new one. `None` when that is not read.
+pub(super) fn ts_call_tells_versions_apart(
+    line: &ReplacedLine<'_>,
+    owner: &TypeScriptOwner,
+    arguments: &[String],
+    workspace_root: Option<&Path>,
+) -> Option<bool> {
+    results_differ(called_versions(line, owner, workspace_root)?, arguments)
+}
+
+/// Which version returns the value `expected` writes for a call with these
+/// written arguments (#22299). `None` when that is not read.
+pub(super) fn ts_versions_that_return(
+    line: &ReplacedLine<'_>,
+    owner: &TypeScriptOwner,
+    arguments: &[String],
+    expected: &str,
+    workspace_root: Option<&Path>,
+) -> Option<ReturnsExpected> {
+    versions_that_return(
+        called_versions(line, owner, workspace_root)?,
+        arguments,
+        expected,
+    )
+}
+
+/// Both versions of a function a test can call.
+fn called_versions(
+    line: &ReplacedLine<'_>,
+    owner: &TypeScriptOwner,
+    workspace_root: Option<&Path>,
+) -> Option<OwnerVersions> {
+    if !matches!(
+        owner.owner_kind,
+        OwnerKind::Function | OwnerKind::ArrowFunction
+    ) {
+        return None;
+    }
+    owner_versions(
+        line.number,
+        line.text,
+        line.old_text?,
+        owner,
+        workspace_root?,
+    )
 }
 
 /// Where `text` first stands in `source` on 1-based `line` or below.

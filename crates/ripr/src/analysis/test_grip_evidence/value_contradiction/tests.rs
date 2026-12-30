@@ -84,6 +84,30 @@ fn wrongval_assertion_of_the_mutants_value_is_contradicted() -> Result<(), Strin
     Ok(())
 }
 
+#[test]
+fn a_quoted_parenthesis_does_not_end_the_call_operand() {
+    assert_eq!(
+        owner_call_arguments("over(')', 10)", "over"),
+        Some(vec!["')'".to_string(), "10".to_string()])
+    );
+    assert_eq!(
+        owner_call_arguments(r##"over(r#"a,b"#, 10)"##, "over"),
+        Some(vec!["r#\"a,b\"#".to_string(), "10".to_string()])
+    );
+}
+
+#[test]
+fn a_quoted_parenthesis_cannot_hide_a_trailing_expression() {
+    for operand in [
+        "over('(', 10) + other(')')",
+        r#"over("(", 10) + other(")")"#,
+        "over(10).abs()",
+        "other::over(10)",
+    ] {
+        assert_eq!(owner_call_arguments(operand, "over"), None, "{operand}");
+    }
+}
+
 /// #15277 review: a turbofish call is the same owner call, so a wrong
 /// literal through it is contradicted, not left not evaluable (which
 /// kept a statically wrong pin at full strength).
