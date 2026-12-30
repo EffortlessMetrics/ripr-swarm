@@ -23181,13 +23181,16 @@ In the affected workspace, `ripr pr-evidence --canonical-delta` writes
 Both compare one canonical repo-exposure snapshot per requested revision.
 The artifact is producer-owned and versioned independently from the check and
 repo-exposure schemas. Native PR evidence qualification gives each revision its own
-120-second capture window. For an advisory experiment, set
+120-second capture window. Set
 `RIPR_PILOT_MAX_COLD_FILES` to limit cold inventory builds in `ripr pilot`,
-including the per-revision snapshots `cargo xtask ripr-pr` takes. The limit
+including the per-revision snapshots `cargo xtask ripr-pr` takes. This
+repository's merge runs set it to 5,000: on a tree of this size both snapshots
+reached the end of their window without a result in every sampled run. The limit
 does not apply to `ripr pr-evidence --canonical-delta`, whose snapshots do not
 read it. An exact classified cache hit remains eligible at any size. An
-oversized miss records the revision as unavailable and reports the selected
-file count and limit. The other revision is evaluated independently.
+oversized miss records the revision as unavailable, with a limitation that
+starts `base snapshot not run:` or `head snapshot not run:` and gives the
+selected file count and limit. The other revision is evaluated independently.
 
 The top-level contract is:
 
