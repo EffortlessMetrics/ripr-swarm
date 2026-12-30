@@ -22,7 +22,7 @@ use crate::analysis::facts::{FunctionContainer, FunctionSummary};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, SyntaxToken,
-    ast::{self, HasGenericParams, HasName, HasVisibility},
+    ast::{self, HasGenericParams, HasModuleItem, HasName, HasVisibility},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -239,15 +239,18 @@ impl ReceiverSides {
             })
             .map(|function| function.name.clone())
             .collect();
+        let owner_path = path_of(new_owner.syntax());
+        let benign_reexport_skip =
+            benign_added_reexport_skip_keys(&new, &old, &owner_path, self_ty);
         Some(Self {
-            new: Side::read(&new, &new_owner, self_ty, index),
-            old: Side::read(&old, &old_owner, self_ty, index),
+            new: Side::read(&new, &new_owner, self_ty, index, &benign_reexport_skip),
+            old: Side::read(&old, &old_owner, self_ty, index, &BTreeSet::new()),
             outside_traits,
             names,
             owner: owner.name.clone(),
             constructors,
             changed_elsewhere,
-            changed_constants: changed_constants(&new, &old, &path_of(new_owner.syntax())),
+            changed_constants: changed_constants(&new, &old, &owner_path, self_ty),
             answers: BTreeMap::new(),
             callers: BTreeMap::new(),
         })
@@ -415,10 +418,18 @@ impl Declaration {
     }
 }
 
+type DeclarationKey = (Vec<String>, String);
+
 impl Side {
-    fn read(file: &ast::SourceFile, owner: &ast::Fn, self_ty: &str, index: &RustIndex) -> Self {
+    fn read(
+        file: &ast::SourceFile,
+        owner: &ast::Fn,
+        self_ty: &str,
+        index: &RustIndex,
+        skip_benign_reexports: &BTreeSet<DeclarationKey>,
+    ) -> Self {
         let owner_name = name_of(owner).unwrap_or_default();
-        let mut reader = SideReader::new(file, &owner_name, self_ty, index);
+        let mut reader = SideReader::new(file, &owner_name, self_ty, index, skip_benign_reexports);
         reader.anchors.insert(0, owner.syntax().clone());
         reader.visit(file.syntax());
         Self {
@@ -469,10 +480,17 @@ struct SideReader<'a> {
     /// owner without an import of the module, which counts as a whole then.
     apart: bool,
     declarations: Vec<Declaration>,
+    skip_benign_reexports: &'a BTreeSet<DeclarationKey>,
 }
 
 impl<'a> SideReader<'a> {
-    fn new(file: &ast::SourceFile, owner: &'a str, self_ty: &'a str, index: &'a RustIndex) -> Self {
+    fn new(
+        file: &ast::SourceFile,
+        owner: &'a str,
+        self_ty: &'a str,
+        index: &'a RustIndex,
+        skip_benign_reexports: &'a BTreeSet<DeclarationKey>,
+    ) -> Self {
         let mut anchors = Vec::new();
         let mut local_traits = Names::new();
         let mut spellings = Names::from([self_ty.to_string()]);
@@ -521,6 +539,7 @@ impl<'a> SideReader<'a> {
             aliases,
             apart: false,
             declarations: Vec::new(),
+            skip_benign_reexports,
         }
     }
 
@@ -619,6 +638,10 @@ impl<'a> SideReader<'a> {
             }
             ast::Item::Use(import) if self.apart && import.visibility().is_none() => return,
             ast::Item::Use(import) => {
+                let key = (path_of(item.syntax()), tokens(node));
+                if self.skip_benign_reexports.contains(&key) {
+                    return;
+                }
                 let any_name = code_tokens(node)
                     .iter()
                     .any(|token| token.kind() == SyntaxKind::STAR)
@@ -915,7 +938,8 @@ impl OutsideTraits {
                     continue;
                 };
                 let file = parse.tree();
-                let mut reader = SideReader::new(&file, owner, self_ty, index);
+                let no_skip = BTreeSet::new();
+                let mut reader = SideReader::new(&file, owner, self_ty, index, &no_skip);
                 reader.learn(&file, &found.aliases);
                 found.add(&file, &reader);
                 found.aliases.extend(reader.aliases);
@@ -1220,48 +1244,351 @@ fn impl_target(block: &ast::Impl) -> Option<Names> {
 /// trait gave the name. An import without `pub` counts in the modules around the
 /// owner, where a test module sees it. Those of a `#[cfg(test)]` module belong to
 /// the test.
-fn changed_constants(new: &ast::SourceFile, old: &ast::SourceFile, owner: &[String]) -> Names {
-    type Declared = BTreeSet<(Vec<String>, String, String)>;
-    let constants = |file: &ast::SourceFile| {
-        let mut found = Declared::new();
-        for item in file.syntax().descendants().filter_map(ast::Item::cast) {
-            let own_text = |name: Option<String>| -> Vec<(String, String)> {
-                name.map(|name| (name, tokens(item.syntax())))
-                    .into_iter()
-                    .collect()
-            };
-            let path = path_of(item.syntax());
-            let named = match &item {
-                ast::Item::Const(item) => own_text(name_of(item)),
-                ast::Item::Static(item) => own_text(name_of(item)),
-                ast::Item::Use(import)
-                    if import.visibility().is_some() || owner.ends_with(&path) =>
-                {
-                    imported(import)
-                }
-                _ => continue,
-            };
-            let mut around = item
-                .syntax()
-                .ancestors()
-                .skip(1)
-                .flat_map(|ancestor| ancestor.children());
-            if around.any(|child| {
-                ast::Attr::can_cast(child.kind())
-                    && attribute_requires_test(&child.text().to_string())
-            }) {
-                continue;
+type DeclaredConstants = BTreeSet<(Vec<String>, String, String)>;
+
+fn declared_constants(file: &ast::SourceFile, owner: &[String]) -> DeclaredConstants {
+    let mut found = DeclaredConstants::new();
+    for item in file.syntax().descendants().filter_map(ast::Item::cast) {
+        let own_text = |name: Option<String>| -> Vec<(String, String)> {
+            name.map(|name| (name, tokens(item.syntax())))
+                .into_iter()
+                .collect()
+        };
+        let path = path_of(item.syntax());
+        let named = match &item {
+            ast::Item::Const(item) => own_text(name_of(item)),
+            ast::Item::Static(item) => own_text(name_of(item)),
+            ast::Item::Use(import) if import.visibility().is_some() || owner.ends_with(&path) => {
+                imported(import)
             }
-            for (name, text) in named {
-                found.insert((path.clone(), name, text));
+            _ => continue,
+        };
+        let mut around = item
+            .syntax()
+            .ancestors()
+            .skip(1)
+            .flat_map(|ancestor| ancestor.children());
+        if around.any(|child| {
+            ast::Attr::can_cast(child.kind()) && attribute_requires_test(&child.text().to_string())
+        }) {
+            continue;
+        }
+        for (name, text) in named {
+            found.insert((path.clone(), name, text));
+        }
+    }
+    found
+}
+
+fn changed_constants(
+    new: &ast::SourceFile,
+    old: &ast::SourceFile,
+    owner: &[String],
+    self_ty: &str,
+) -> Names {
+    let (new_set, old_set) = (
+        declared_constants(new, owner),
+        declared_constants(old, owner),
+    );
+    let mut names = Names::new();
+    for (_, name, _) in old_set.difference(&new_set) {
+        names.insert(name.clone());
+    }
+    for entry in new_set.difference(&old_set) {
+        let (path, name, text) = entry;
+        if names.contains(name) {
+            continue;
+        }
+        if benign_added_reexport(new, path, name, text, self_ty) {
+            continue;
+        }
+        names.insert(name.clone());
+    }
+    names
+}
+
+/// `SideReader` keys for benign added `pub use` items on the new side only.
+fn benign_added_reexport_skip_keys(
+    new: &ast::SourceFile,
+    old: &ast::SourceFile,
+    owner: &[String],
+    self_ty: &str,
+) -> BTreeSet<DeclarationKey> {
+    let (new_set, old_set) = (
+        declared_constants(new, owner),
+        declared_constants(old, owner),
+    );
+    let mut changed = Names::new();
+    for (_, name, _) in old_set.difference(&new_set) {
+        changed.insert(name.clone());
+    }
+    let mut keys = BTreeSet::new();
+    for (path, name, text) in new_set.difference(&old_set) {
+        if changed.contains(name) {
+            continue;
+        }
+        if !benign_added_reexport(new, path, name, text, self_ty) {
+            continue;
+        }
+        let Some((import, _)) = find_pub_use_binding(new, path, name, text) else {
+            continue;
+        };
+        keys.insert((path.clone(), tokens(import.syntax())));
+    }
+    keys
+}
+
+/// A `pub use` the diff only adds, with no rename, that reaches the file's
+/// single struct of that name in the module around the import, does not change
+/// what the test constructs (#20909).
+fn benign_added_reexport(
+    file: &ast::SourceFile,
+    path: &[String],
+    name: &str,
+    text: &str,
+    self_ty: &str,
+) -> bool {
+    if name != self_ty || count_structs_named(file, self_ty) != 1 {
+        return false;
+    }
+    let Some((import, tree)) = find_pub_use_binding(file, path, name, text) else {
+        return false;
+    };
+    if tree.rename().is_some() || last_segment(text) != name {
+        return false;
+    }
+    let segments = import_path_segments(text);
+    if resolve_import_target(&import, &segments).as_deref() != Some(self_ty) {
+        return false;
+    }
+    !competing_pub_export_in_scope(import.syntax(), name)
+}
+
+fn count_structs_named(file: &ast::SourceFile, name: &str) -> usize {
+    file.syntax()
+        .descendants()
+        .filter_map(ast::Struct::cast)
+        .filter(|declared| name_of(declared).as_deref() == Some(name))
+        .count()
+}
+
+fn find_pub_use_binding(
+    file: &ast::SourceFile,
+    path: &[String],
+    name: &str,
+    text: &str,
+) -> Option<(ast::Use, ast::UseTree)> {
+    for item in file.syntax().descendants().filter_map(ast::Item::cast) {
+        let ast::Item::Use(import) = item else {
+            continue;
+        };
+        if import.visibility().is_none() {
+            continue;
+        }
+        if path_of(import.syntax()) != *path {
+            continue;
+        }
+        for (bound, bound_text, tree) in import_bindings(&import) {
+            if bound == name && bound_text == text {
+                return Some((import, tree));
             }
         }
-        found
-    };
-    let (new, old) = (constants(new), constants(old));
-    new.symmetric_difference(&old)
-        .map(|(_, name, _)| name.clone())
+    }
+    None
+}
+
+fn import_bindings(import: &ast::Use) -> Vec<(String, String, ast::UseTree)> {
+    let attributes = import
+        .syntax()
+        .children()
+        .filter_map(ast::Attr::cast)
+        .filter(|attribute| !attribute_keeps_fields(attribute))
+        .map(|attribute| tokens(attribute.syntax()))
+        .collect::<String>();
+    import
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .filter(|tree| tree.use_tree_list().is_none())
+        .filter_map(|tree| {
+            let mut segments = Vec::new();
+            for outer in tree.syntax().ancestors().filter_map(ast::UseTree::cast) {
+                if let Some(path) = outer.path() {
+                    segments.push(tokens(path.syntax()));
+                }
+            }
+            segments.reverse();
+            let name = match tree.rename() {
+                Some(rename) => name_of(&rename)?,
+                None => tree
+                    .syntax()
+                    .ancestors()
+                    .filter_map(ast::UseTree::cast)
+                    .find_map(|tree| identifiers(tree.path()?.syntax()).last())?,
+            };
+            Some((
+                name,
+                format!("{attributes} {}", segments.join(" :: ")),
+                tree,
+            ))
+        })
         .collect()
+}
+
+fn import_path_segments(text: &str) -> Vec<String> {
+    let path = text.split_once(' ').map_or(text, |(_, rest)| rest);
+    path.split("::")
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+enum ResolveScope {
+    Module(ast::Module),
+    FileRoot(SyntaxNode),
+}
+
+fn resolve_import_target(import: &ast::Use, segments: &[String]) -> Option<String> {
+    let node = import.syntax();
+    if segments.is_empty() {
+        return None;
+    }
+    if let Some(module) = node.ancestors().find_map(ast::Module::cast) {
+        resolve_in_scope(ResolveScope::Module(module), segments)
+    } else if let Some(file) = node.ancestors().find_map(ast::SourceFile::cast) {
+        resolve_in_scope(ResolveScope::FileRoot(file.syntax().clone()), segments)
+    } else {
+        None
+    }
+}
+
+fn resolve_in_scope(scope: ResolveScope, segments: &[String]) -> Option<String> {
+    if segments.is_empty() {
+        return None;
+    }
+    match scope {
+        ResolveScope::Module(module) => match segments[0].as_str() {
+            "self" => resolve_in_scope(ResolveScope::Module(module), &segments[1..]),
+            "super" => {
+                let parent = parent_scope(&module)?;
+                resolve_in_scope(parent, &segments[1..])
+            }
+            "crate" => {
+                let file = source_file_of(module.syntax())?;
+                resolve_in_scope(
+                    ResolveScope::FileRoot(file.syntax().clone()),
+                    &segments[1..],
+                )
+            }
+            name if segments.len() == 1 => {
+                scope_declares_struct(&ResolveScope::Module(module), name).then(|| name.to_string())
+            }
+            name => {
+                let child = child_module_named(&module, name)?;
+                resolve_in_scope(ResolveScope::Module(child), &segments[1..])
+            }
+        },
+        ResolveScope::FileRoot(source) => match segments[0].as_str() {
+            "self" | "crate" => resolve_in_scope(ResolveScope::FileRoot(source), &segments[1..]),
+            "super" => None,
+            name if segments.len() == 1 => {
+                scope_declares_struct(&ResolveScope::FileRoot(source.clone()), name)
+                    .then(|| name.to_string())
+            }
+            name => {
+                let file = source_file_of(&source)?;
+                let child = child_module_in_source(&file, name)?;
+                resolve_in_scope(ResolveScope::Module(child), &segments[1..])
+            }
+        },
+    }
+}
+
+fn scope_declares_struct(scope: &ResolveScope, name: &str) -> bool {
+    match scope {
+        ResolveScope::Module(module) => module.item_list().is_some_and(|list| {
+            list.items().any(|item| {
+                matches!(item, ast::Item::Struct(declared)
+                        if name_of(&declared).as_deref() == Some(name))
+            })
+        }),
+        ResolveScope::FileRoot(source) => source_file_of(source).is_some_and(|file| {
+            file.items().any(|item| {
+                matches!(item, ast::Item::Struct(declared)
+                    if name_of(&declared).as_deref() == Some(name))
+            })
+        }),
+    }
+}
+
+fn parent_scope(module: &ast::Module) -> Option<ResolveScope> {
+    if let Some(parent) = module
+        .syntax()
+        .ancestors()
+        .skip(1)
+        .find_map(ast::Module::cast)
+    {
+        return Some(ResolveScope::Module(parent));
+    }
+    let file = source_file_of(module.syntax())?;
+    Some(ResolveScope::FileRoot(file.syntax().clone()))
+}
+
+fn source_file_of(node: &SyntaxNode) -> Option<ast::SourceFile> {
+    node.ancestors().find_map(ast::SourceFile::cast)
+}
+
+fn child_module_named(parent: &ast::Module, name: &str) -> Option<ast::Module> {
+    let list = parent.item_list()?;
+    list.items().find_map(|item| match item {
+        ast::Item::Module(declared) if name_of(&declared).as_deref() == Some(name) => {
+            Some(declared)
+        }
+        _ => None,
+    })
+}
+
+fn child_module_in_source(file: &ast::SourceFile, name: &str) -> Option<ast::Module> {
+    file.items().find_map(|item| match item {
+        ast::Item::Module(declared) if name_of(&declared).as_deref() == Some(name) => {
+            Some(declared)
+        }
+        _ => None,
+    })
+}
+
+fn competing_pub_export_in_scope(use_node: &SyntaxNode, name: &str) -> bool {
+    let Some(parent) = use_node.parent() else {
+        return false;
+    };
+    for child in parent.children_with_tokens() {
+        let Some(node) = child.as_node() else {
+            continue;
+        };
+        if node == use_node {
+            continue;
+        }
+        let Some(item) = ast::Item::cast(node.clone()) else {
+            continue;
+        };
+        let ast::Item::Use(other) = item else {
+            continue;
+        };
+        if other.visibility().is_none() {
+            continue;
+        }
+        if has_glob(&other) && !imports_standard_library(&other) {
+            return true;
+        }
+        if import_bindings(&other)
+            .iter()
+            .any(|(bound, _, _)| bound == name)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Each name an import declares, with the path it stands for and the attributes
@@ -1455,3 +1782,7 @@ fn identifiers(node: &SyntaxNode) -> impl Iterator<Item = String> {
         .filter(|token| token.kind() == SyntaxKind::IDENT)
         .map(|token| plain(token.text()))
 }
+
+#[cfg(test)]
+#[path = "old_side_tests.rs"]
+mod old_side_tests;

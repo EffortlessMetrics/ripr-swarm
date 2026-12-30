@@ -605,7 +605,7 @@ fn on_one_line(text: &str) -> Option<Cow<'_, str>> {
 }
 
 fn word_char(ch: char) -> bool {
-    ch == '_' || ch.is_alphanumeric()
+    ch == '_' || crate::analysis::is_name_letter(ch)
 }
 
 /// Whether `expr`, itself included, holds an expression that `matches`.
