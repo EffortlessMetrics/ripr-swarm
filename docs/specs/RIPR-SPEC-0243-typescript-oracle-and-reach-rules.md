@@ -3571,7 +3571,9 @@ prove its condition costs an abstention or a gap, never a credit.
    assertion (`toBe`, `toEqual`, `toStrictEqual` or an identity assertion) on
    the owner's whole result expects a string literal, and exactly one version
    of the owner can return it for the arguments of that call. The assertion
-   passes on that version, so it fails on the other. What a version can return
+   can fail on both when the expected text occurs in an arm that the
+   tested input skips. For one replaced predicate line, the call reading
+   below can rule out that credit (#22431). What a version can return
    is an over-estimate. It is any sequence of the texts that reach a `return`
    through `+`, templates, names, properties, `join`, `concat` and the
    functions of the same module, whatever the conditions and the order. A text
@@ -3934,6 +3936,46 @@ one-for-one replacement of the owner's complete one-line `return`, the owner
 a synchronous, non-generator function whose changed `return` is its first
 statement (nothing after the opening brace, on the declaration line or
 between it and the return) and which never reassigns a parameter.
+The declaration, the return and the closing brace may share the changed line
+(`function ok(a, b) { return a + 1 <= b; }`) when the return is the whole body
+and only its expression changed. Such a line keeps the comparison the parse
+found, so an input off the boundary earns nothing (#22299).
+For a one-line edit of a comparison, an argument may tell the versions apart
+without spelling the boundary (`n * 2 > 50` called with 25, `n > 50` to `n > 40`
+called with 45), and the comparison may have no boundary the reader can name.
+When both versions of the function can be run on the arguments of an exact
+assertion (RIPR-SPEC-0027, #22276), and the changed one alone returns the expected
+value, that call is a boundary witness (#22299). It is none when a branch, loop or
+early exit in the test may skip the assertion, when the expected value is an array
+or object, or when the edit also changes the signature, an arm of a conditional
+or a second statement of the line, which the test could see instead (a changed
+text counts, also one of the same length). At most 200 different calls of a finding
+are run. The same runs can withdraw credit on a single replaced predicate
+line, including a change to a constant or to both a comparison and its
+returned text (#22431). An exact primitive check cannot witness it when
+neither version returns the expected primitive. A derived input for a
+changed constant must also distinguish the returns. A rewrite that merely
+reverses the operands and operator can keep a passing boundary test.
+A promise check on a plain return fails on both versions. A surrounding
+`Promise.resolve` can wrap that return for `.resolves`. An outer `await`
+unwraps it again. A built-in `Promise.reject` cannot supply a fulfilled value.
+An exact primitive comparison with the wrapped promise itself fails on
+both versions. A test can bind `Promise` or replace the wrapper method.
+In either case the reader cannot infer a promise from the wrapper name.
+A direct check can distinguish an object with a callable `then` from a
+primitive, even when awaiting the object gives that same primitive.
+The reader cannot use the raw comparison to prove what `await` observes.
+For `then: done => done('text')`, the single parameter receives the
+fulfillment function and the only expression calls it with a string
+literal. The reader can compare that string. A block, an additional
+parameter or a computed argument leaves the settled value unknown.
+When a plain value replaces such an object, `await` can still give the
+same string while `.resolves` fails on the plain value.
+After an inner `await` consumes a thenable, a second promise check fails
+unless the test wraps the value again.
+A one-line function that cannot be run (an `async` or generator function,
+destructured parameters, a library call) reads `weakly_exposed`, as the same
+function over several lines does.
 A negated, loose (`equal`), relational, partial or asymmetric matcher, a
 non-literal expected value or argument, a wrapped or partial read of the
 result, a promise modifier anywhere in the test (whitespace after the dot

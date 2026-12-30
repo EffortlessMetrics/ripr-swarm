@@ -141,6 +141,49 @@ pub(crate) fn one_line_function_body(line_text: &str) -> &str {
     }
 }
 
+/// `text` up to the comments it ends with.
+fn without_trailing_comment(text: &str) -> &str {
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(text);
+    match text.split_at_checked(masked.trim_end().len()) {
+        Some((code, rest)) if rest.trim_start().starts_with("//") => code,
+        Some((code, rest)) if rest.trim_start().starts_with("/*") => code,
+        _ => text,
+    }
+}
+
+/// The expression of a function whose whole body is `return <expression>;` on
+/// the line that declares it, with the text before the body (#22299):
+/// `function ok(a, b) { return a + 1 <= b; }` or `const ok = (a, b) => {
+/// return a + 1 <= b; };`. `None` for an `async` function, a generator and
+/// any other body.
+pub(crate) fn one_line_sole_return(line_text: &str) -> Option<(&str, &str)> {
+    let line = without_trailing_comment(line_text.trim());
+    let body = one_line_function_body(line);
+    let body = if body.len() < line.len() {
+        body
+    } else {
+        let masked = super::classifier::ts_mask_keeping_byte_offsets(line);
+        let (head, _) = masked.split_once("=>")?;
+        let after = line.get(head.len() + 2..)?;
+        if masked.get(head.len() + 2..)?.contains("=>") {
+            return None;
+        }
+        after.trim_start().strip_prefix('{')?.trim_start()
+    };
+    let head = line.get(..line.len() - body.len())?;
+    let plain = !head.contains('*')
+        && !head
+            .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
+            .any(|word| word == "async");
+    let statements = body.trim_end_matches(';').trim_end().strip_suffix('}')?;
+    let statements = without_trailing_comment(statements.trim());
+    let expression = statements.strip_prefix("return ")?.trim();
+    let expression = expression.strip_suffix(';').unwrap_or(expression).trim();
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(expression);
+    (plain && !expression.is_empty() && !masked.contains([';', '{', '}']))
+        .then_some((head, expression))
+}
+
 /// The body of a method written on one line (`ok(a: number) { return a > 1; }`,
 /// also with a trailing comma in an object literal), with its closing brace,
 /// as [`one_line_function_body`] gives a function's (#21726).
