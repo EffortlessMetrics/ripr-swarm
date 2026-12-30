@@ -69,7 +69,40 @@ fn singleton_identity_equality_gate(gate_text: &str) -> Option<String> {
     let ([ast::CmpOp::Is], [_]) = (compare.ops.as_slice(), compare.comparators.as_slice()) else {
         return None;
     };
-    Some(format!("assert {}", expr.replacen(" is ", " == ", 1)))
+    let rewritten = replace_top_level_is_with_eq(expr)?;
+    Some(format!("assert {rewritten}"))
+}
+
+/// Replace the first top-level ` is ` operator, ignoring ` is ` inside literals.
+fn replace_top_level_is_with_eq(expr: &str) -> Option<String> {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    let mut is_at: Option<usize> = None;
+    for (index, character) in expr.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == open {
+                quote = None;
+            }
+            continue;
+        }
+        match character {
+            '"' | '\'' => quote = Some(character),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ' ' if depth == 0 && expr[index..].starts_with(" is ") => {
+                is_at = Some(index);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let at = is_at?;
+    Some(format!("{} == {}", &expr[..at], &expr[at + " is ".len()..]))
 }
 
 fn parametrized_singleton_param(

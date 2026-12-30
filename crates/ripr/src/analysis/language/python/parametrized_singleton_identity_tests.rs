@@ -39,6 +39,17 @@ const EXACT: (OracleKind, OracleStrength) = (OracleKind::ExactValue, OracleStren
 const WEAK: (OracleKind, OracleStrength) = (OracleKind::RelationalCheck, OracleStrength::Weak);
 
 #[test]
+fn gate_rewrite_skips_is_inside_string_literals() {
+    let decorators = "@pytest.mark.parametrize(\"expect\", [True])\n";
+    let tests = parametrized_test(decorators, "    assert parse(\"this is yes\") is expect\n");
+    let extracted = extract_tests(Path::new(TESTS), &tests);
+    assert_eq!(
+        extracted[0].assertions[0].gate_text,
+        "assert parse(\"this is yes\") == expect"
+    );
+}
+
+#[test]
 fn is_expect_with_all_bool_parametrize_rows_is_an_exact_pin() {
     let tests = parametrized_test(DEFAULT_DECORATORS, "    assert parse(value) is expect\n");
     let extracted = extract_tests(Path::new(TESTS), &tests);
