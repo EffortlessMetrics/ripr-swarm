@@ -254,6 +254,8 @@ Enqueue authorizes automatic landing if proof succeeds; it is not a neutral
 request for tests. All expected source changes and material review dispositions
 belong before it. The owner still handles ejection, new findings and final
 readback. No resident polling worker is needed while native CI owns the wait.
+After the enqueue readback, do not watch the queue run; read the landing in a
+[spaced snapshot](agent-context/remote-wait-discipline.md#bounded-rechecks).
 
 ### Focused tests before enqueue
 
@@ -447,7 +449,10 @@ exact reviewed head immediately before issuing it:
    successfully on that head. Queued, running, missing or earlier-head results
    do not count.
 2. The final `REVIEW_READY` marker review for that head is posted and admits
-   (see [review marker](#review-marker-read-by-admission)). A source-only
+   (see [review marker](#review-marker-read-by-admission)). While review creation
+   is throttled, the description line
+   `Source review: REVIEW_READY <40-hex head>` meets this condition instead
+   ([rules](#review-marker-while-review-creation-is-throttled)). A source-only
    `SOURCE_REVIEW_READY` attestation admits qualification but is not the final
    review, so it does not satisfy this condition.
 3. The head is unchanged since that review, the PR has no conflict, and no
@@ -645,8 +650,8 @@ and it parses review bodies
   `REPAIR_REQUIRED`; fenced text is scanned for any state token. A state word
   quoted inside ordinary prose is narration and is not read, but the boundary
   is the grammar in `CI.md`, not intuition. The reliable form is an inspection
-  record in prose without those tokens, with any structured record in a
-  Conversation comment.
+  record in prose without those tokens, with any structured record in the PR's
+  one [record comment](agent-context/remote-wait-discipline.md#few-writes-and-stop-when-throttled).
 - Every agent session posts as the same login, and admission reads the latest
   substantive review per login. A later substantive review supersedes an
   earlier admitting one on the same head even when it is positive-intent
@@ -654,8 +659,10 @@ and it parses review bodies
   REVIEW_READY`: neither is an accepted first-line carrier, and the verdict's
   non-`APPROVE` value is a negative statement rather than neutral prose. Empty or
   recognized chatter and a malformed-marker body scored neutral add no
-  statement; any other substantive body does, fail-closed. Post follow-up
-  evidence as a Conversation comment, or post a plain marker review after it.
+  statement; any other substantive body does, fail-closed. Add follow-up
+  evidence by editing the record comment, not by posting another review. If a
+  later review has already superseded the marker and the conclusion still holds,
+  post one fresh plain marker review.
   When readiness is withdrawn, use the machine-read negative `review-pr` exit
   truthful to the result: `REPAIR_REQUIRED` for a defect or
   `REVIEW_INCOMPLETE` for missing evidence. Do not invent markers such as
@@ -710,6 +717,42 @@ head. A refused queue constituent is different: the entry is ejected, relabellin
 does not start a merge-group run, and the PR is enqueued again after the review
 is repaired and the current PR Result is confirmed (see
 [qualification recovery](agent-context/convergence-runbook.md)).
+
+### Review marker while review creation is throttled
+
+When GitHub refuses the marker review because the account is creating content too
+fast, switch at the first refusal. First read the PR's reviews back, because the
+refused call can still have landed. Then edit the PR description to carry exactly
+one line, at column zero and outside code fences and HTML comments:
+
+```text
+Source review: REVIEW_READY <40-hex head>
+```
+
+The same admission script accepts this line for the label request, for each queue
+constituent and at the Result recheck
+([CI source-review semantics](CI.md#merge-queue-request-cutover)). It changes
+where the conclusion is stated, not what must be true:
+
+- Write `REVIEW_READY` only after the final published-head review. Before that,
+  an earned source-only conclusion uses `SOURCE_REVIEW_READY` on the same line,
+  which admits qualification but does not meet the enqueue condition.
+- Give the full lowercase head SHA. A push makes the line stale; rewrite it only
+  after the new head is reviewed.
+- Keep `disposition:` and `VERDICT:` fields and state-token table cells out of the
+  description. With any of them the line attests nothing. Write what was
+  inspected as prose.
+- The line does not clear a trusted reviewer's negative review on that head. That
+  needs a later ready review or approval from the same login, so in that case wait
+  for the limit to end.
+- The line works only for a same-repository PR whose author is an owner, member
+  or collaborator.
+- To withdraw readiness, remove the line, then record the negative result.
+
+Edit the description from its current text so that no other field is lost, read it
+back, and run the check above before labelling or enqueueing. When reviews can be
+posted again, use the native review for the next head. Do not post one only to
+repeat a line that already admits.
 
 ### Result refused at the eligibility recheck
 
