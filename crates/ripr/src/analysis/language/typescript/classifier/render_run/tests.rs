@@ -352,6 +352,16 @@ fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
         "Object.assign(S, { n: 50 });",
         "const same = S; same.n = 50;",
         "for (const one of [S]) one.n = 50;",
+        "for (S.n of [50]) {}",
+        "for ([S.n] of [[50]]) {}",
+        "for ({ n: S.n } of [{ n: 50 }]) {}",
+        "for (S.n in { a: 1 }) {}",
+        "Object.assign.call(null, S, { n: 50 });",
+        "const { assign } = Object; assign(S, { n: 50 });",
+        "const put = Object.assign; put(S, { n: 50 });",
+        "Array.prototype.push.call(S, 50);",
+        "const add = [].push.bind(S); add(50);",
+        "Reflect.set(S, 'n', 50);",
     ] {
         let component = format!("{own}\nexport function Other() {{ {write} return null; }}");
         assert_eq!(run(&component, HEAD, ""), unknown, "{write}");
@@ -364,6 +374,7 @@ fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
         "const out = []; out.push(1);",
         "const box = useRef(null); box.current = 1;",
         "[3, 1].sort();",
+        "const less = (n) => n - S.n; [3, 1].map((n) => less(n) + S.n).join(', '); less(S);",
         "document.title = 'x';",
     ] {
         let component = format!("{own}\nexport function Other() {{ {write} return null; }}");

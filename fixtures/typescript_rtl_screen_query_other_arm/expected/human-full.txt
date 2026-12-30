@@ -36,12 +36,12 @@ Language
 Preview actionability
   authority: preview_advisory_only
   gap state: unknown
-  category: missing_target_shape
+  category: incomplete_repair_packet
   repair packet ready: false
-  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
-  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
-  missing fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
-  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
   raw evidence: src/Badge.tsx:2 (typescript_preview_probe) source=probe:src_Badge.tsx:typescript_preview:67a539da owner=Badge
 
 Static exposure
@@ -58,7 +58,8 @@ Evidence
   - related test src/Badge.test.tsx:5 shows a small count uses strong exact value oracle: expect(...).toBe(...); misses: asserts, but not on the changed value
 
 Weakness
-  - No related test notices the change to `Badge`: with the props that `shows a small count` uses, the old and the new code give every assertion the same answer
+  - propagation_unknown: changed value sinks to the owner return value or constructed object (`<span>{n > 9 ? "10+" : String(n)}</span>`); all strong assertions observe an unrelated expression, not the changed sink; propagation unknown
+  - missing discriminator return value == <span>{n > 9 ? "10+" : String(n)}</span>: changed TypeScript returned-value at line 2 lacks a concrete preview discriminator
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -68,11 +69,12 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at src/Badge.tsx:2: `return <span>{n > 9 ? "10+" : String(n)}</span>;`
   related test: src/Badge.test.tsx:5 shows a small count
   oracle: exact_value (strong)
+  missing discriminator: return value == <span>{n > 9 ? "10+" : String(n)}</span>
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
   verify: npx --no-install vitest run src/Badge.test.tsx
   repair packet ready: false
-  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
-  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -80,14 +82,14 @@ TypeScript preview card (advisory)
 
 TypeScript repair packet (advisory)
   status: not actionable
-  limitation: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
-  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+  limitation: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
 
 Next step
-  Render `Badge` in a test with props for which the old and the new code show something different, and assert what differs
+  TypeScript preview advisory: render `<Badge />` with props that produce the changed output and assert its text with an exact string query, such as `expect(screen.getByText("10+")).toBeInTheDocument()` (a regex or `toHaveTextContent` also matches other text); no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_rtl_screen_query_other_arm/input --diff <cwd>/fixtures/typescript_rtl_screen_query_other_arm/diff.patch --mode fast probe:src_Badge.tsx:typescript_preview:67a539da
   ripr context --root <cwd>/fixtures/typescript_rtl_screen_query_other_arm/input --diff <cwd>/fixtures/typescript_rtl_screen_query_other_arm/diff.patch --mode fast --at probe:src_Badge.tsx:typescript_preview:67a539da
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

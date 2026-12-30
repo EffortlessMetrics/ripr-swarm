@@ -6,12 +6,13 @@
 //! object that outlives a render, and no other code is given it.
 
 use oxc_ast::ast::{
-    AssignmentExpression, AssignmentTarget, BindingPattern, CallExpression, Declaration,
-    Expression, FormalParameter, ImportDeclarationSpecifier, Program, SimpleAssignmentTarget,
-    Statement, UnaryExpression, UpdateExpression, VariableDeclarator,
+    Argument, AssignmentExpression, AssignmentTarget, BindingPattern, CallExpression, Declaration,
+    Expression, ForInStatement, ForOfStatement, ForStatementLeft, FormalParameter, Function,
+    ImportDeclarationSpecifier, Program, SimpleAssignmentTarget, Statement,
+    TaggedTemplateExpression, UnaryExpression, UpdateExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_syntax::operator::UnaryOperator;
+use oxc_syntax::{operator::UnaryOperator, scope::ScopeFlags};
 
 use super::quiet::{MAKERS, from_project};
 use super::value::unwrapped;
@@ -35,6 +36,40 @@ const WRITERS: &[&str] = &[
     "sort",
     "splice",
     "unshift",
+];
+
+/// Array and text methods that only read their receiver and arguments.
+const LOOKUPS: &[&str] = &[
+    "at",
+    "concat",
+    "endsWith",
+    "every",
+    "filter",
+    "find",
+    "findIndex",
+    "flat",
+    "flatMap",
+    "forEach",
+    "includes",
+    "indexOf",
+    "join",
+    "map",
+    "padEnd",
+    "padStart",
+    "reduce",
+    "repeat",
+    "replace",
+    "slice",
+    "some",
+    "split",
+    "startsWith",
+    "toFixed",
+    "toLocaleString",
+    "toLowerCase",
+    "toSorted",
+    "toString",
+    "toUpperCase",
+    "trim",
 ];
 
 /// Libraries that leave the objects they are given as they are.
@@ -70,7 +105,7 @@ impl Sharing {
             };
             for one in &declared.declarations {
                 if let BindingPattern::BindingIdentifier(id) = &one.id {
-                    names.others.push(id.name.to_string());
+                    names.of_module.push(id.name.to_string());
                 }
             }
         }
@@ -185,10 +220,13 @@ fn binds(pattern: &BindingPattern<'_>, name: &str) -> bool {
     }
 }
 
-/// The names a file gives to values it makes, and all its other names.
+/// The names a file gives to values it makes and to functions it writes, those
+/// of the module itself, and all its other names.
 #[derive(Default)]
 struct Names {
     made: Vec<String>,
+    functions: Vec<String>,
+    of_module: Vec<String>,
     others: Vec<String>,
 }
 
@@ -211,10 +249,24 @@ impl<'a> Visit<'a> for Names {
             && made
         {
             self.made.push(id.name.to_string());
+        } else if let BindingPattern::BindingIdentifier(id) = &it.id
+            && matches!(
+                it.init.as_ref().map(unwrapped),
+                Some(Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_))
+            )
+        {
+            self.functions.push(id.name.to_string());
         } else {
             bound(&it.id, &mut self.others);
         }
         walk::walk_variable_declarator(self, it);
+    }
+
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        if let Some(id) = &it.id {
+            self.functions.push(id.name.to_string());
+        }
+        walk::walk_function(self, it, flags);
     }
 
     fn visit_formal_parameter(&mut self, it: &FormalParameter<'a>) {
@@ -263,7 +315,8 @@ impl Writes<'_, '_> {
                 matches!(name, "document" | "window" | "location")
                     || (!self.in_test_file
                         && self.names.made.iter().any(|made| made == name)
-                        && !self.names.others.iter().any(|other| other == name))
+                        && !self.names.others.iter().any(|other| other == name)
+                        && !self.names.of_module.iter().any(|other| other == name))
             }
             Expression::ArrayExpression(_) | Expression::ObjectExpression(_) => true,
             Expression::StaticMemberExpression(member) => {
@@ -293,18 +346,63 @@ impl Writes<'_, '_> {
         }
     }
 
-    /// Whether the callee is code that is known to change nothing.
+    /// Whether the callee is code that is known to change nothing it is given,
+    /// or a function of this file, whose writes are seen here.
     fn is_known(&self, callee: &Expression<'_>) -> bool {
+        let callee = unwrapped(callee);
         let mut root = callee;
+        let mut members = Vec::new();
         let name = loop {
             root = match unwrapped(root) {
-                Expression::Identifier(name) => break name.name.as_str(),
+                Expression::Identifier(name) => break Some(name.name.as_str()),
                 Expression::CallExpression(inner) => &inner.callee,
-                Expression::StaticMemberExpression(member) => &member.object,
-                _ => return false,
+                Expression::StaticMemberExpression(member) => {
+                    members.push(member.property.name.as_str());
+                    &member.object
+                }
+                _ => break None,
             };
         };
-        let imported_from = self.program.body.iter().find_map(|statement| {
+        // `Object.assign.call(null, rows, ..)` runs what stands before it.
+        if members
+            .iter()
+            .any(|member| matches!(*member, "call" | "apply" | "bind"))
+        {
+            return false;
+        }
+        let from = name.and_then(|name| self.imported_from(name));
+        if let Some(from) = from {
+            return READERS.contains(&from);
+        }
+        if members.first().is_some_and(|last| LOOKUPS.contains(last)) {
+            return true;
+        }
+        let Some(name) = name else {
+            return false;
+        };
+        let bound = [&self.names.others, &self.names.made];
+        if bound
+            .iter()
+            .any(|names| names.iter().any(|one| one == name))
+        {
+            return false;
+        }
+        match members.as_slice() {
+            [] if self.names.functions.iter().any(|one| one == name) => true,
+            _ if matches!(name, "expect" | "it" | "test" | "describe") => true,
+            [] => MAKERS.contains(&name),
+            ["entries" | "freeze" | "fromEntries" | "is" | "keys" | "values"]
+                if name == "Object" =>
+            {
+                true
+            }
+            [_] => name == "console" || MAKERS.contains(&name),
+            _ => false,
+        }
+    }
+
+    fn imported_from(&self, name: &str) -> Option<&str> {
+        self.program.body.iter().find_map(|statement| {
             let Statement::ImportDeclaration(import) = statement else {
                 return None;
             };
@@ -314,36 +412,22 @@ impl Writes<'_, '_> {
                 .flatten()
                 .any(|one| one.local().name == name)
                 .then_some(import.source.value.as_str())
-        });
-        match imported_from {
-            Some(from) => READERS.contains(&from),
-            // A function of this file, whose writes are seen here.
-            None => {
-                MAKERS.contains(&name)
-                    || matches!(
-                        name,
-                        "Object" | "console" | "expect" | "it" | "test" | "describe"
-                    )
-                    || self.names.others.iter().any(|other| other == name)
-                    || self.declares_function(name)
-            }
-        }
+        })
     }
 
-    fn declares_function(&self, name: &str) -> bool {
-        self.program.body.iter().any(|statement| {
-            let function = match statement {
-                Statement::FunctionDeclaration(function) => Some(function),
-                Statement::ExportNamedDeclaration(export) => match &export.declaration {
-                    Some(Declaration::FunctionDeclaration(function)) => Some(function),
-                    _ => None,
-                },
-                _ => None,
-            };
-            function
-                .and_then(|function| function.id.as_ref())
-                .is_some_and(|id| id.name == name)
-        })
+    fn give(&mut self, arguments: &[Argument<'_>]) {
+        let mut given = Given::default();
+        for argument in arguments {
+            given.visit_argument(argument);
+        }
+        self.sharing.given_away.extend(given.names);
+    }
+
+    /// `for (rows[0] of others)` writes in its head.
+    fn write_in_head(&mut self, head: &ForStatementLeft<'_>) {
+        if let Some(target) = head.as_assignment_target() {
+            self.write_to(target);
+        }
     }
 }
 
@@ -395,20 +479,35 @@ impl<'a> Visit<'a> for Writes<'_, '_> {
             // `rows[name](..)` may be any method.
             Expression::ComputedMemberExpression(_) => self.sharing.writes = true,
             callee if !self.is_known(callee) => {
-                let mut given = Given::default();
-                given.visit_arguments(&it.arguments);
-                self.sharing.given_away.extend(given.names);
+                self.give(&it.arguments);
             }
             _ => {}
         }
         walk::walk_call_expression(self, it);
     }
 
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        self.write_in_head(&it.left);
+        walk::walk_for_of_statement(self, it);
+    }
+
+    fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
+        self.write_in_head(&it.left);
+        walk::walk_for_in_statement(self, it);
+    }
+
+    fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
+        if !self.is_known(&it.tag) {
+            let mut given = Given::default();
+            given.visit_template_literal(&it.quasi);
+            self.sharing.given_away.extend(given.names);
+        }
+        walk::walk_tagged_template_expression(self, it);
+    }
+
     fn visit_new_expression(&mut self, it: &oxc_ast::ast::NewExpression<'a>) {
         if !self.is_known(&it.callee) {
-            let mut given = Given::default();
-            given.visit_arguments(&it.arguments);
-            self.sharing.given_away.extend(given.names);
+            self.give(&it.arguments);
         }
         walk::walk_new_expression(self, it);
     }
