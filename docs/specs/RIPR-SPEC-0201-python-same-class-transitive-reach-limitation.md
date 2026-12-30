@@ -309,8 +309,8 @@ every method of its class that the name can spell. All of these hold:
   `if not led:` whose body assigns `led = self.method`; the lookup as a
   statement of a top-level `try` whose handlers assign `led = self.method`;
   and `led = getattr(self, .., None) or self.method`, read in written order
-  up to the first operand that always binds (a bound method, or a lookup
-  with no default), and not at all when another kind of operand is present.
+  up to the first operand that always binds (any `self.name`, or a lookup
+  with no default or with a `self.name` default), and not at all when another kind of operand is present.
   Any other binding of the local, anywhere in the method, keeps the lookup
   unread;
 - `getattr` is the builtin: the module does not bind or assign the name and

@@ -999,6 +999,7 @@ fn given_name_local_or_fallback_outside_the_read_shapes_then_unrelated() -> Resu
         "        led = self.generic or getattr(self, '_led_' + text)\n        return led(text)\n",
         "        led = str.upper or getattr(self, '_led_' + text, None)\n        return led(text)\n",
         "        led = getattr(self, 'gen' + text) or getattr(self, '_led_' + text)\n        return led(text)\n",
+        "        led = getattr(self, 'gen' + text, self.generic) or getattr(self, '_led_' + text)\n        return led(text)\n",
         "        led = getattr(self, '_led_' + text, None) and self.generic\n        return led(text)\n",
         // The one-slot name belongs to a nested scope or a comprehension target
         // shadows the local.
