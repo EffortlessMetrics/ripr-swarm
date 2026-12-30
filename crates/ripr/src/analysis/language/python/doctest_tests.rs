@@ -48,6 +48,7 @@ use super::doctest_eval::{Function, Value, literal};
 use super::module_constants::mentions_identifier;
 use super::source_facts::{extract_source_facts, parse_module_result};
 use super::source_utils::SourceText;
+use crate::analysis::committed_source::{committed_text_at, exists_at};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::path::{Component, Path, PathBuf};
 
@@ -327,6 +328,9 @@ impl PytestSection {
 
 fn read_bounded(path: &Path) -> Option<String> {
     use std::io::Read;
+    if let Some(committed) = committed_text_at(path, MAX_CONFIG_BYTES) {
+        return committed.ok();
+    }
     let metadata = std::fs::symlink_metadata(path).ok()?;
     if !metadata.file_type().is_file() || metadata.len() > MAX_CONFIG_BYTES {
         return None;
@@ -348,11 +352,11 @@ fn pytest_section(root: &Path) -> Option<PytestSection> {
     // are not modeled, so their presence leaves collection unknown.
     if [".pytest.ini", "pytest.toml", ".pytest.toml"]
         .iter()
-        .any(|name| root.join(name).exists())
+        .any(|name| exists_at(&root.join(name)))
     {
         return None;
     }
-    if root.join("pytest.ini").exists() {
+    if exists_at(&root.join("pytest.ini")) {
         return section_of(&read_bounded(&root.join("pytest.ini"))?, "[pytest]", false);
     }
     if let Some(text) = read_bounded(&root.join("pyproject.toml"))
@@ -535,7 +539,7 @@ fn conftests_allow_collection(root: &Path, file: &Path) -> bool {
     const MAX_SIBLING_DIRECTORIES: usize = 256;
     let clean = |directory: &Path, refused: &[&str]| {
         let conftest = root.join(directory).join("conftest.py");
-        !conftest.exists()
+        !exists_at(&conftest)
             || read_bounded(&conftest)
                 .is_some_and(|text| !refused.iter().any(|word| text.contains(word)))
     };
@@ -549,7 +553,7 @@ fn conftests_allow_collection(root: &Path, file: &Path) -> bool {
             return false;
         }
     }
-    let Ok(entries) = std::fs::read_dir(root) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(root) else {
         return true;
     };
     // Directory order is arbitrary, so a cap that stopped early would pick

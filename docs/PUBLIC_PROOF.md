@@ -13,7 +13,7 @@ The page is generated. A unit test that CI requires fails when the page no longe
 | `metrics/public-proof/dx-scoreboard.json` | Speed, memory, CI adoption, pasted-command safety, self-contradictions | ripr 0.11.0 (10e5637) | runner `github-hosted-linux-x86_64-4cpu-amd-epyc-7763-64-core-processor` |
 | `metrics/dx-scoreboard/corpus-full-baseline.json` | Corpus lane, used when the scoreboard receipt did not ingest corpus | 10e5637 | runner `github-hosted-linux-x86_64-4cpu-intel-r-xeon-r-platinum-8370c-cpu-2-80ghz` |
 | `metrics/dx-scoreboard/pilot-ranking-baseline.json` | Pilot ranking lane, used when the scoreboard receipt did not ingest ranking | 1ab1bec | runner `local-linux-x86_64-4cpu-amd-epyc-9v74-80-core-processor` |
-| `metrics/public-proof/verdict-corpus.json` | Hand-labeled verdict corpus | 888 cases | RIPR-SPEC-0219 |
+| `metrics/public-proof/verdict-corpus.json` | Hand-labeled verdict corpus | 894 cases | RIPR-SPEC-0219 |
 | `metrics/public-proof/mutation-spot-check.json` | Agreement with real mutation runs | 5 repositories at pinned revisions | cargo-mutants 27.1.0 |
 | `metrics/public-proof/first-run-previous.json` | New-developer walk, earlier release | ripr 0.10.0 | 3 crates |
 | `metrics/public-proof/first-run-current.json` | New-developer walk, later build | ripr 0.11.0 (a7a089e) | 3 crates |
@@ -49,7 +49,7 @@ By board, so the weak areas show before the full table:
 | Trust | Commands that exit 0 when pointed at a missing repository | 0 commands | <= 0 commands | meets the bar | -2 commands since c6ccf9d (was 2 commands) |
 | Trust | Hostile-repository journeys (odd file names, symlink loops, shallow clones, submodules) where ripr neither finds nor refuses cleanly | 0 journeys | <= 0 journeys | meets the bar | no earlier measurement |
 | Trust | Findings or seams whose own evidence contradicts itself | 0 findings | <= 0 findings | meets the bar | -1 finding since c6ccf9d (was 1 finding) |
-| Trust | Wrong verdicts on hand-checked changes from real repositories | 2.4% | <= 5.0% | meets the bar | first receipt (verdict corpus, upstream cases only; all 888 cases: 0.1%) |
+| Trust | Wrong verdicts on hand-checked changes from real repositories | 2.4% | <= 5.0% | meets the bar | first receipt (verdict corpus, upstream cases only; all 894 cases: 0.1%) |
 | Trust | Hand-checked edits the crate's tests fully catch that ripr still flags as a gap | **11.0%** | <= 5.0% | below the bar | no earlier measurement (observed at 2af3f38) |
 | Trust | Hand-checked edits where ripr gives no specific verdict (including abstentions a spec asks for) | **37.1%** | <= 32.0% | below the bar | no earlier measurement (observed at 2af3f38) |
 | Trust | Hand-checked edits where ripr gives no specific verdict and no spec asks it to abstain | **35.9%** | <= 28.0% | below the bar | no earlier measurement |
@@ -116,8 +116,8 @@ Not measured, and why:
 Each line below is computed from the receipts above. Detail sections follow.
 
 - **Wrong gaps.** On changes from real repositories ripr reported a gap on 1 of 22 whose tests caught every listed mutant (4.5%): `serde-format-u8-hundreds`. On the authored cases, which were written to fill empty corpus cells, it did so on 0 of 430 (0.0%).
-  The scoreboard row for this measure reads 11.0% (26 of 236) from a snapshot of the corpus recorded at 2af3f38, which held 477 cases; the counts on this line come from the current verdict-corpus receipt, which holds 888 cases (1 of 452 over all of them).
-- **Mostly unsure.** On real-repository changes it abstained on 26 of 41 cases (63.4%); on the authored cases, 285 of 847 (33.6%). Abstaining is the safe failure, but each abstention is a change ripr gave the developer no help on.
+  The scoreboard row for this measure reads 11.0% (26 of 236) from a snapshot of the corpus recorded at 2af3f38, which held 477 cases; the counts on this line come from the current verdict-corpus receipt, which holds 894 cases (1 of 452 over all of them).
+- **Mostly unsure.** On real-repository changes it abstained on 27 of 41 cases (65.9%); on the authored cases, 283 of 853 (33.2%). Abstaining is the safe failure, but each abstention is a change ripr gave the developer no help on.
 - **How real mutants compare.** Of 12 mutants on seams ripr called ungripped, real mutation testing caught 0 that ripr said nothing would catch; ripr agreed on 12. No false-gap examples are recorded.
 - **Thin ground truth.** Only 75 of 1745 mutants (4.3%) enter an agreement rate. 493 join a ripr seam precisely, and 418 of those still do not enter a rate.
 - **Cold `ripr pilot` to first useful result.** Worst repository: ripr-swarm at 77.6 s; the bar is at most 30.0 s.
@@ -164,7 +164,7 @@ Overclaim examples, as recorded:
 
 ## Verdict corpus
 
-888 hand-labeled changes (RIPR-SPEC-0219). Each has a ground-truth label from real mutants and an ideal verdict; ripr's observed verdict is compared against it. A false actionable verdict is a reported gap on a change whose tests caught every listed mutant. That is the failure that costs a developer's trust, so it is tracked on its own.
+894 hand-labeled changes (RIPR-SPEC-0219). Each has a ground-truth label from real mutants and an ideal verdict; ripr's observed verdict is compared against it. A false actionable verdict is a reported gap on a change whose tests caught every listed mutant. That is the failure that costs a developer's trust, so it is tracked on its own.
 
 This receipt is the report the committed rows describe, not a run, so it names no build. The Rust gates CI job runs `cargo xtask verdict-corpus check-all`, which re-runs every case against the analyzer built from the tree under test and fails when any row moves. At a commit where that gate and `public-proof --check` pass, the rates below are what that commit's analyzer produces. A fresh `cargo xtask verdict-corpus report` names the ripr build it ran in its report.
 
@@ -172,14 +172,14 @@ Only the upstream cases come from real repositories. The authored cases were wri
 
 | Rate | All cases | Upstream (real repositories) | Authored |
 | --- | --- | --- | --- |
-| False verdicts (all cases) | 1/888 (0.1%) | 1/41 (2.4%) | 0/847 (0.0%) |
+| False verdicts (all cases) | 1/894 (0.1%) | 1/41 (2.4%) | 0/853 (0.0%) |
 | False actionable (of discriminated) | 1/452 (0.2%) | 1/22 (4.5%) | 0/430 (0.0%) |
-| False exposed (of not fully discriminated) | 0/436 (0.0%) | 0/19 (0.0%) | 0/417 (0.0%) |
-| False silent (of not fully discriminated) | 0/436 (0.0%) | 0/19 (0.0%) | 0/417 (0.0%) |
-| Ideal verdict | 576/888 (64.9%) | 14/41 (34.1%) | 562/847 (66.4%) |
-| Abstained (limited or silent where acceptable) | 311/888 (35.0%) | 26/41 (63.4%) | 285/847 (33.6%) |
-| Missed credit (abstained on discriminated rows) | 157/452 (34.7%) | 15/22 (68.2%) | 142/430 (33.0%) |
-| Findings with a contradiction | 0/1080 (0.0%) | not split by origin | not split by origin |
+| False exposed (of not fully discriminated) | 0/442 (0.0%) | 0/19 (0.0%) | 0/423 (0.0%) |
+| False silent (of not fully discriminated) | 0/442 (0.0%) | 0/19 (0.0%) | 0/423 (0.0%) |
+| Ideal verdict | 583/894 (65.2%) | 13/41 (31.7%) | 570/853 (66.8%) |
+| Abstained (limited or silent where acceptable) | 310/894 (34.7%) | 27/41 (65.9%) | 283/853 (33.2%) |
+| Missed credit (abstained on discriminated rows) | 156/452 (34.5%) | 15/22 (68.2%) | 141/430 (32.8%) |
+| Findings with a contradiction | 0/1124 (0.0%) | not split by origin | not split by origin |
 
 | Case | Origin | Truth | Ideal | Observed | Static classes | Outcome | Contradictions |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -200,8 +200,8 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `assoc-other-impl-read` | authored | not_discriminated | gap | limited | static_unknown | abstained | none |
 | `assoc-overridden-reader` | authored | not_discriminated | gap | limited | static_unknown | abstained | none |
 | `assoc-unevaluable-condition` | authored | discriminated | credited | limited | static_unknown | abstained | none |
-| `atuin-ai-history-output-capability` | upstream | not_discriminated | gap | gap | infection_unknown, reachable_unrevealed | ideal | none |
-| `atuin-otel-traces-suffix-not` | upstream | not_discriminated | gap | limited | infection_unknown | abstained | none |
+| `atuin-ai-history-output-capability` | upstream | not_discriminated | gap | limited | no_static_path | abstained | none |
+| `atuin-otel-traces-suffix-not` | upstream | not_discriminated | gap | limited | no_static_path | abstained | none |
 | `authored-14087-raw-use-leaf-glob-render` | authored | not_discriminated | gap | limited | static_unknown | abstained | none |
 | `authored-14087-raw-use-leaf-imported-render` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `authored-14158-message-mention-score` | authored | discriminated | credited | credited | exposed | ideal | none |
@@ -297,7 +297,7 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `free-call-clamped-tail` | authored | not_discriminated | gap | limited | propagation_unknown | abstained | none |
 | `free-call-offset-minus` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `free-call-offset-plus` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `free-call-parameter-shadow` | authored | not_discriminated | gap | limited | propagation_unknown | abstained | none |
+| `free-call-parameter-shadow` | authored | not_discriminated | gap | limited | no_static_path | abstained | none |
 | `free-call-swallowed-owner` | authored | not_discriminated | gap | limited | propagation_unknown | abstained | none |
 | `grid-arith-exact` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-arith-helper` | authored | discriminated | credited | credited | exposed | ideal | none |
@@ -457,7 +457,7 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `lib-proptest-percent-bound` | authored | partially_discriminated | gap | limited | static_unknown | abstained | none |
 | `lib-quickcheck-macro-relational-bound` | authored | partially_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `lib-quickcheck-model-comparison` | authored | discriminated | credited | limited | static_unknown | abstained | none |
-| `lib-quickcheck-roundtrip-involution` | authored | partially_discriminated | gap | limited | weakly_exposed | abstained | none |
+| `lib-quickcheck-roundtrip-involution` | authored | partially_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `lib-rstest-case-attribute-expected` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `lib-rstest-fixture-injected-receiver` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `lib-rstest-named-cases-skip-boundary` | authored | partially_discriminated | gap | gap | exposed, weakly_exposed | ideal | none |
@@ -587,6 +587,12 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `qualified-pin-root-entry` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `qualified-pin-swallowed-owner` | authored | not_discriminated | gap | limited | propagation_unknown | abstained | none |
 | `qualified-pin-twin-entry` | authored | not_discriminated | gap | limited | no_static_path | abstained | none |
+| `real-ordered-set-comparator-arguments` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `real-ordered-set-comparator-parts` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `real-ordered-set-default-order` | authored | not_discriminated | gap | limited | no_static_path | abstained | none |
+| `real-ordered-set-sort-key-parts` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `real-route-prefix-text-after-capture` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `real-route-prefix-text-before-capture` | authored | not_discriminated | gap | gap | infection_unknown, weakly_exposed | ideal | none |
 | `regex-syntax-max-scalar-two-byte` | upstream | discriminated | credited | limited | static_unknown | abstained | none |
 | `regex-syntax-word-byte` | upstream | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `roles-cfg-test-helper-input` | authored | discriminated | credited | silent |  | abstained | none |
@@ -677,7 +683,7 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `sibling-pin-insufficient-matches-arm` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `spec-b-0150-comment-only-family` | authored | discriminated | credited | limited | static_unknown | abstained | none |
 | `spec-b-0150-destructured-binding` | authored | discriminated | credited | limited | static_unknown | abstained | none |
-| `spec-b-0150-len-utf8-map-or` | authored | discriminated | credited | limited | infection_unknown | abstained | none |
+| `spec-b-0150-len-utf8-map-or` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `spec-b-0150-map-or-else` | authored | discriminated | credited | limited | infection_unknown | abstained | none |
 | `spec-b-0150-member-lookalike` | authored | discriminated | credited | limited | infection_unknown | abstained | none |
 | `spec-b-0150-missing-owner` | authored | discriminated | credited | limited | static_unknown | abstained | none |
@@ -719,8 +725,8 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `spec-b-0158-strip-prefix-absent` | authored | discriminated | credited | credited | exposed, infection_unknown | ideal | none |
 | `spec-b-0159-binding-tail-helper` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `spec-b-0159-computed-argument` | authored | discriminated | credited | limited | infection_unknown | abstained | none |
-| `spec-b-0159-method-call-site` | authored | discriminated | credited | limited | infection_unknown, weakly_exposed | abstained | none |
-| `spec-b-0159-multiple-callers` | authored | discriminated | credited | limited | infection_unknown, weakly_exposed | abstained | none |
+| `spec-b-0159-method-call-site` | authored | discriminated | credited | limited | infection_unknown, propagation_unknown | abstained | none |
+| `spec-b-0159-multiple-callers` | authored | discriminated | credited | limited | infection_unknown, propagation_unknown | abstained | none |
 | `spec-b-0159-non-unique-callee` | authored | discriminated | credited | limited | infection_unknown, weakly_exposed | abstained | none |
 | `spec-b-0159-path-qualified-call-site` | authored | discriminated | credited | limited | infection_unknown, weakly_exposed | abstained | none |
 | `spec-b-0159-path-qualified-imported-module` | authored | discriminated | credited | limited | infection_unknown, weakly_exposed | abstained | none |
@@ -964,7 +970,7 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `spec0231r8-oracle-dead-if-false-branch` | authored | not_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `spec0231r8-oracle-uncalled-closure` | authored | not_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `spec0236-seam-boundary-direct-assert` | authored | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
-| `spec0236-seam-boundary-unasserted-caller` | authored | not_discriminated | gap | limited | propagation_unknown | abstained | none |
+| `spec0236-seam-boundary-unasserted-caller` | authored | not_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `spec0236-seam-boundary-via-display-impl` | authored | partially_discriminated | gap | limited | propagation_unknown | abstained | none |
 | `spec0236-seam-private-tier-integration-chain` | authored | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `spec0236-seam-private-tier-macro-witness` | authored | partially_discriminated | gap | limited | no_static_path | abstained | none |
