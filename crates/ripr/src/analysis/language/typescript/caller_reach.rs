@@ -1441,6 +1441,8 @@ impl ModuleNames {
             // React may call the one it had.
             (declared.members).retain(|(key, _)| plain(key) != member && !(had && key == RENDERED));
             declared.members.push((member.to_string(), uses.clone()));
+            // A subclass no longer inherits it.
+            declared.replaced.insert(member.to_string());
             declared.functions.remove(member);
             let kind = function_kind(value);
             (declared.functions).extend(kind.map(|kind| (member.to_string(), kind)));
