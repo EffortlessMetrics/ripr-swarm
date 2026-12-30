@@ -70,8 +70,12 @@ the final published-head pass. In either case the first nonblank review line
 must be the bare marker. A legitimate same-account `COMMENT` review is
 supported; it is not a native GitHub approval. Keep the marker body scoped to
 the stated evidence, with no contradictory state text. Put the full inspection
-record and pending final-review evidence in a Conversation comment linked from
-the marker review. It may go in the PR body only when the throttled-write
+record and pending final-review evidence in the PR's one
+[record comment](../../../docs/agent-context/remote-wait-discipline.md#few-writes-and-stop-when-throttled),
+linked from the marker review, and edit that comment at each later pass. While
+review creation is throttled, use the
+[description route](../../../docs/MERGE_FLOW.md#review-marker-while-review-creation-is-throttled).
+The full record may go in the PR body only when the throttled-write
 description carrier is not needed: its `disposition:` field invalidates the
 fallback. See [CI source-review semantics](../../../docs/CI.md#merge-queue-request-cutover).
 
@@ -82,8 +86,10 @@ marked `REVIEW_INCOMPLETE` and positive-intent narrative such as
 `FINAL REVIEW: READY TO ENQUEUE` or `Verdict: REVIEW_READY`: neither narrative
 is an accepted first-line carrier, and the verdict's non-`APPROVE` value is a
 negative statement rather than neutral prose. Empty or recognized chatter and a
-malformed-marker body scored neutral add no statement. Post follow-up evidence
-as a Conversation comment, or post a fresh plain marker after it. When
+malformed-marker body scored neutral add no statement. Add follow-up evidence
+to the record comment, not in another review. If a later review
+has already superseded the marker and the conclusion still holds, post one fresh
+plain marker. When
 readiness is withdrawn, use the machine-read negative exit truthful to the
 result: `REPAIR_REQUIRED` for a defect or `REVIEW_INCOMPLETE` for missing
 evidence. Do not invent a state such as `REVIEW_HELD`; other valid exits,
@@ -174,7 +180,7 @@ Perform directed staged review inline in the owning session's main context by de
    - infrastructure failure;
    - not established.
 7. **Post the inspection record on the exact head.** A clean result documents inspected surfaces, risks, invariants, validation, residual assumptions, missing evidence, and disposition. `LGTM` is not a review record.
-   The admission job parses this review ([review marker](../../../docs/MERGE_FLOW.md#review-marker-read-by-admission)). When the result is ready, the review's first line is exactly `SOURCE_REVIEW_READY` or `REVIEW_READY` and no later line carries a `disposition` label or another state token; write the record as prose there, or post the structured record as a Conversation comment. All sessions share one login, so a later refusing review supersedes an earlier admitting one on the same head.
+   The admission job parses this review ([review marker](../../../docs/MERGE_FLOW.md#review-marker-read-by-admission)). When the result is ready, the review's first line is exactly `SOURCE_REVIEW_READY` or `REVIEW_READY` and no later line carries a `disposition` label or another state token; write the record as prose there, or put the structured record in the PR's one record comment. All sessions share one login, so a later refusing review supersedes an earlier admitting one on the same head.
 8. **Handle author self-review honestly.** GitHub does not allow the author to request changes on their own PR. Submit a `COMMENT` review and state whether the current head is blocking or review-ready. Do not treat the platform limitation as an approval.
 9. **Repair through one candidate.** Return valid findings to `build-candidate`; reply to incorrect findings with source-backed evidence; resolve only after repair or reply. Re-enter `review-pr` for dimensions changed by the repair.
 10. **Route the disposition.** `REVIEW_READY` may enter `finish-pr` merge convergence. An earned `SOURCE_REVIEW_READY` may support the applicable qualification request while final review remains in flight. A committed `REVIEW_INCOMPLETE` candidate may enter publication to obtain missing hosted evidence; it cannot authorize landing. Follow the source-attestation guidance above and retain all other findings or missing proof explicitly.
