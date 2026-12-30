@@ -1389,6 +1389,44 @@ stays strong at extraction and the observation guard refuses it credit.
 Whitespace inside a string literal is significant, so
 `expect("ab").toBe("a b")` is not self-comparing.
 
+**Rule 9d. Both sides of an assertion are read through their bindings
+(#20322, #20323).** A strong exact assertion reads `relational_check` / weak
+when the test file binds its two sides so that it passes on both versions:
+
+- *Same owner call.* After every name is replaced by the one value it is
+  bound to, the actual and the expected side are the same expression and
+  contain a call of the owner. `const first = fee(1); const second = fee(1);
+  expect(second).toBe(first)` compares a call with itself. Names are followed
+  through locals, module constants, a `let` with one write in a hook, a
+  one-line helper of the test file, `[..].map((x) => fee(x))`, and the rows
+  of `it.each(cases)` when `cases` is such a list. The owner must read
+  nothing except its arguments on both versions: two calls of an owner that
+  keeps a cache, a counter or a clock can differ, and comparing them is a
+  real check.
+- *A nearer written value.* The asserted name is declared more than once in
+  the test, and the declaration the assertion reads holds a value the test
+  wrote with literals (`const v = fee(10); for (const v of [2]) {
+  expect(v).toBe(2) }`).
+
+A name that is written twice, changed in place, bound by an import, or handed
+to another call while it holds anything but a primitive is not followed, and
+the assertion keeps its reading. So
+does an expected side written with literals, a comparison between two
+different calls (`expect(fee(2)).toBe(fee(1) + 1)`), and a nearest
+declaration that holds the owner's result. The finding names the assertion
+and the reason. Owner: `typescript/asserted_binding_guard.rs`.
+
+The credit goes only when no other use of the owner in the tests may notice
+the edit. Each use must be observed by an assertion ripr judges, dropped, or
+held by a name whose own uses are all of these kinds. A helper that asserts, a
+hook or condition that reads the result, a caller, and a test file ripr does
+not judge keep the credit. So does a call that ripr cannot run to its end on
+both versions (`x.a?.b` to `x.a.b` fails on the new one), and, for `toBe` and
+`strictEqual`, a call that returns an array, an object or `NaN` on either
+version. This rule only takes credit away. The older reading of tests in which
+every assertion compares one call with another is a separate rule and does not
+look at these other uses.
+
 **Rule 9a. Partial-value equality is not exact (#11522).** A `toBe`,
 `toEqual` or `toStrictEqual` reads `relational_check` / weak, not
 `exact_value` / strong, when either (a) its matcher argument is a
