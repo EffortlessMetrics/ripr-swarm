@@ -23401,8 +23401,7 @@ fn nested_fn_blocks_receiver_let(masked: &str, offset: usize, receiver: &str) ->
     if nested_fn_name_at(masked, offset) == Some(receiver) {
         return true;
     }
-    nested_fn_item_text(masked, offset)
-        .is_some_and(|item| contains_as_whole_word(item, receiver))
+    nested_fn_item_text(masked, offset).is_some_and(|item| contains_as_whole_word(item, receiver))
 }
 
 enum NestedFnOutsideLetPolicy {
@@ -23545,9 +23544,7 @@ fn binds_outside_let_with_policy(
             || ["impl", "trait"]
                 .iter()
                 .any(|keyword| contains_as_whole_word(masked, keyword)));
-    if implicit_calls
-        || nested_fns_refuse_outside_let(masked, name, nested_fns, nested_policy)
-    {
+    if implicit_calls || nested_fns_refuse_outside_let(masked, name, nested_fns, nested_policy) {
         return true;
     }
     // The test's own parameters (`#[case] name: T`) bind the name too.
@@ -24393,11 +24390,6 @@ fn constructor_returns_self(
     } else {
         names_type(&returned)
     }
-}
-
-/// The return type a `fn` definition declares, whitespace-collapsed.
-pub(super) fn test_defines_local_fn(body: &str, name: &str) -> bool {
-    test_body_defines_callee_fn(body, name)
 }
 
 fn returns_borrowed_str(owner: &FunctionSummary) -> bool {

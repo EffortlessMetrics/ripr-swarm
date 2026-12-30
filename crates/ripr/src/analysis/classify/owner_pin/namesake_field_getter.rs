@@ -3,12 +3,10 @@
 //! checks or another type's homonym.
 
 use super::{
-    TestSummary, declared_return_type, is_plain_identifier, let_initializer, owner_call_shape,
-    receiver_is_reassigned, receiver_let_bindings, test_defines_local_fn,
+    TestSummary, is_plain_identifier, let_initializer, owner_call_shape, receiver_is_reassigned,
+    receiver_let_bindings,
 };
 use crate::analysis::extract::mask_comments_and_strings;
-use crate::analysis::facts::FunctionContainer;
-use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::ast::{self, AstNode};
 
@@ -208,84 +206,4 @@ pub(super) fn deref_payload(operand: &str) -> Option<&str> {
     }
     let inner = rest.trim();
     (!inner.is_empty()).then_some(inner)
-}
-
-/// Return type of a same-crate free `callee()` such as `make_v()`.
-pub(super) fn crate_free_fn_call_return_type(
-    _test: &TestSummary,
-    initializer: &str,
-    index: &RustIndex,
-) -> Option<String> {
-    let initializer = initializer.trim();
-    let open = initializer.find('(')?;
-    let callee = initializer[..open].trim();
-    if !is_plain_identifier(callee) {
-        return None;
-    }
-    if receiver_let_bindings(_test, callee).is_some_and(|bindings| !bindings.is_empty()) {
-        return None;
-    }
-    let masked = mask_comments_and_strings(initializer);
-    let close = matching_paren(&masked, open)?;
-    if !initializer[close + 1..].trim().is_empty() {
-        return None;
-    }
-    let candidates: Vec<_> = index
-        .functions()
-        .iter()
-        .filter(|function| function.name == callee)
-        .collect();
-    let free: Vec<_> = candidates
-        .iter()
-        .filter(|function| matches!(function.item.container, FunctionContainer::Free))
-        .copied()
-        .collect();
-    let function = free_fn_call_target(&free)?;
-    declared_return_type(function.body.as_ref())
-}
-
-/// Pick the free `callee` when the index names it more than once: admit only
-/// when every candidate shares one return type.
-fn free_fn_call_target<'a>(
-    candidates: &[&'a crate::analysis::facts::FunctionFact],
-) -> Option<&'a crate::analysis::facts::FunctionFact> {
-    let first = *candidates.first()?;
-    let return_type = declared_return_type(first.body.as_ref())?;
-    for function in candidates.iter().skip(1) {
-        if declared_return_type(function.body.as_ref())? != return_type {
-            return None;
-        }
-    }
-    Some(first)
-}
-
-/// Return type of `callee()` when the test defines `fn callee` once.
-pub(super) fn test_local_call_return_type(test: &TestSummary, initializer: &str) -> Option<String> {
-    let initializer = initializer.trim();
-    let open = initializer.find('(')?;
-    let callee = initializer[..open].trim();
-    if !is_plain_identifier(callee) || !test_defines_local_fn(&test.body, callee) {
-        return None;
-    }
-    let masked = mask_comments_and_strings(&test.body);
-    let mut search = 0usize;
-    while let Some(offset) = masked[search..].find("fn ") {
-        let start = search + offset;
-        let name_start = start + 3;
-        let name = masked[name_start..].trim_start();
-        if let Some(after) = name.strip_prefix(callee)
-            && after
-                .chars()
-                .next()
-                .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
-        {
-            let params_open = masked[start..].find('(')? + start;
-            let params_close = matching_paren(&masked, params_open)?;
-            let body_open = masked[params_close..].find('{')? + params_close;
-            let slice_end = body_open.min(test.body.len().saturating_sub(1));
-            return declared_return_type(&test.body[start..=slice_end]);
-        }
-        search = start + 3;
-    }
-    None
 }
