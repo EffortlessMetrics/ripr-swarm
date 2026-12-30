@@ -2846,15 +2846,22 @@ fn return_value_behind_a_row_transferring_chain_keeps_its_reading() -> Result<()
         Some("helper_owner_call"),
         "{finding}"
     );
+    // #20862: `input.len() > 3` -> `3 < input.len()` respells one
+    // comparison, and #19481 now reads the mirrored side as `input.len() > 3`,
+    // so the boundary reader judges it. No row lands on the boundary, so
+    // `infection_unknown` is the honest reading; main's `infect: yes` came from
+    // reading the literal `3` as the operand. The row transfer still binds
+    // the literal inputs, which the reason names (the abstaining siblings
+    // cannot map them).
+    let summary = finding["ripr"]["infect"]["summary"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(!summary.contains("computed argument"), "{finding}");
     assert!(
-        !finding["ripr"]["infect"]["summary"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("computed argument"),
+        summary.contains("computed from literal inputs"),
         "{finding}"
     );
-    assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
-    assert_eq!(finding["ripr"]["infect"]["state"], "yes", "{finding}");
+    assert_eq!(finding["classification"], "infection_unknown", "{finding}");
     Ok(())
 }
 
@@ -2894,8 +2901,21 @@ fn return_value_behind_a_literal_chain_argument_keeps_its_reading() -> Result<()
         Some("helper_owner_call"),
         "{finding}"
     );
-    assert_eq!(finding["ripr"]["infect"]["state"], "yes", "{finding}");
-    assert_ne!(finding["classification"], "infection_unknown", "{finding}");
+    // #20862: `input.len() > 3` -> `3 < input.len()` respells one
+    // comparison, and #19481 now reads the mirrored side as `input.len() > 3`,
+    // so the boundary reader judges it. No row lands on the boundary, so
+    // `infection_unknown` is the honest reading; main's `infect: yes` came from
+    // reading the literal `3` as the operand. The row transfer still binds
+    // the literal inputs, which the reason names (the abstaining siblings
+    // cannot map them).
+    let summary = finding["ripr"]["infect"]["summary"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        summary.contains("computed from literal inputs"),
+        "{finding}"
+    );
+    assert_eq!(finding["classification"], "infection_unknown", "{finding}");
     Ok(())
 }
 
@@ -2934,7 +2954,11 @@ fn return_value_behind_a_receiver_field_chain_argument_abstains() -> Result<(), 
 fn return_value_behind_a_receiver_tuple_index_keeps_its_reading() -> Result<(), String> {
     let source = receiver_wide_source("self.0", "(&'static str);", "W(\"\")");
     let finding = family_finding(&source, WIDE_DIFF, "return_value")?;
-    assert_ne!(finding["classification"], "infection_unknown", "{finding}");
+    // #20862: the respelled comparison is judged by the boundary reader
+    // (see `return_value_behind_a_literal_chain_argument_keeps_its_reading`),
+    // which does not map the `self.0` row, so this reads `infection_unknown`
+    // too. It must never read `exposed` for an edit no test can notice.
+    assert_eq!(finding["classification"], "infection_unknown", "{finding}");
     Ok(())
 }
 
