@@ -1,0 +1,65 @@
+# Readers that walk deeply nested, cut-off or very long source once (#11738).
+[[extend]]
+id = "RIPR-SPEC-0154"
+tests = [
+  "crates/ripr/src/analysis/extract/oracles/scan/guard_join/tests.rs::joining_row_by_row_matches_a_rescan_of_every_prefix",
+  "crates/ripr/src/analysis/extract/oracles/scan/guard_join/tests.rs::each_row_of_an_unclosed_guard_is_masked_once",
+  "crates/ripr/src/analysis/extract/oracles/scan/guard_join/tests.rs::rows_inside_an_open_literal_are_not_masked_again",
+  "crates/ripr/src/analysis/extract/oracles/scan/guard_join/tests.rs::header_join_stops_at_a_body_that_does_not_return",
+]
+code = [
+  "crates/ripr/src/analysis/extract/oracles/scan/guard_join.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0175"
+tests = [
+  "crates/ripr/src/analysis/extract/oracles/scan/guarded_result_match_tests.rs::next_code_offsets_match_a_scan_from_every_line",
+]
+code = [
+  "crates/ripr/src/analysis/extract/oracles/scan.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0048"
+tests = [
+  "crates/ripr/src/analysis/classify/const_flow/module_scopes/tests.rs::a_line_reads_the_modules_and_blocks_around_it",
+  "crates/ripr/src/analysis/classify/const_flow/module_scopes/tests.rs::separate_blocks_with_the_same_module_names_are_one_scope",
+  "crates/ripr/src/analysis/classify/const_flow/module_scopes/tests.rs::nested_blocks_are_stored_once_each",
+]
+code = [
+  "crates/ripr/src/analysis/classify/const_flow/module_scopes.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/constant_tail_change/tests.rs::a_nested_constant_is_searched_for_attributes_once",
+  "crates/ripr/src/analysis/classify/reveal/opaque_ranges/tests.rs::covers_strings_literals_and_comments_only",
+  "crates/ripr/src/analysis/classify/reveal/opaque_ranges/tests.rs::a_whole_scan_passes_each_range_once",
+]
+code = [
+  "crates/ripr/src/analysis/classify/constant_tail_change.rs",
+  "crates/ripr/src/analysis/classify/reveal/opaque_ranges.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/environment_gate/tests.rs::nested_ifs_without_an_else_are_not_walked_again_per_level",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/tests.rs::the_word_before_a_position_is_read_back_across_whitespace",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/tests.rs::only_a_try_keyword_opens_a_try_block",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::control_arms_are_read_once_across_all_calls",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::a_word_is_matched_only_where_it_starts",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/oracle.rs",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = ["crates/ripr/src/analysis/language/python/later_raise/tests.rs::a_line_is_inside_the_statements_that_cover_it"]
+code = ["crates/ripr/src/analysis/language/python/later_raise.rs"]
