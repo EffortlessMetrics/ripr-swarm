@@ -108,7 +108,7 @@ pub(crate) fn closed_visible_macros(
         let answered_elsewhere = || {
             elsewhere
                 .as_ref()
-                .is_none_or(|names| rule.name().is_none_or(|name| names.contains(&*name.text())))
+                .is_none_or(|names| rule.name().is_none_or(|name| names.contains(name.text())))
         };
         rule.attrs().all(|attr| {
             let text = compact(attr.syntax());
@@ -166,7 +166,7 @@ fn names_from_other_crates(source: &str) -> Option<BTreeSet<String>> {
             .any(|attr| attr.syntax().text().to_string().contains("macro_use"))
             && !item
                 .name_ref()
-                .is_some_and(|name| STANDARD.contains(&&*name.text()))
+                .is_some_and(|name| STANDARD.contains(&name.text()))
     };
     if root
         .syntax()
