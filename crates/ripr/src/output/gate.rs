@@ -1797,6 +1797,18 @@ fn gate_reason(
         {
             "imported mutation calibration keeps this candidate advisory".to_string()
         }
+        // #21194: this mode blocks a new gap only on supporting calibration, so
+        // say that none was found for it and which inputs carry it.
+        _ if context.mode == GateMode::CalibratedGate
+            && !context.recommendation_calibration.available
+            && !context.mutation_calibration.available =>
+        {
+            "new gap stays advisory: calibrated-gate blocks a gap only when calibration \
+             supports it, and no calibration result was supplied for this one; pass \
+             `--recommendation-calibration PATH` or `--mutation-calibration PATH`, or use \
+             `--mode baseline-check` to block every new gap"
+                .to_string()
+        }
         _ => "candidate remains advisory under current policy inputs".to_string(),
     }
 }
