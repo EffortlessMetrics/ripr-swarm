@@ -12,7 +12,7 @@ use crate::analysis::committed_source::{
 };
 use crate::analysis::disk_spelling::entry_kind_exactly;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -31,7 +31,7 @@ const MAX_DIRECTORY_ENTRIES: usize = 4096;
 #[derive(Default)]
 struct ImportCustodyCaches {
     source_initializers: HashMap<PathBuf, Option<bool>>,
-    owner_inert_initializers: HashSet<PathBuf>,
+    owner_inert_initializers: std::collections::HashSet<PathBuf>,
 }
 
 // Directory listings read on this thread, so a test can pin one scan per owner
