@@ -118,19 +118,19 @@ pub(crate) fn changed_line_in_passed_closure(
             .sum::<usize>(),
     )
     .ok()?;
+    let start = line_start + (line.len() - line.trim_start().len());
+    // A comment after the declaration is no code.
+    let code = trimmed.find("; //").map_or(trimmed.len(), |at| at + 1);
+    let on_line = oxc_span::Span::new(
+        u32::try_from(start).ok()?,
+        u32::try_from(line_start + code).ok()?,
+    );
     let owned_source = source.to_string();
     parse_on_worker(file, &owned_source, move |file, source, allocator| {
         let ret = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
         if ret.panicked || !ret.errors.is_empty() {
             return None;
         }
-        let start = line_start + (line.len() - line.trim_start().len());
-        // A comment after the declaration is no code.
-        let code = trimmed.find("; //").map_or(trimmed.len(), |at| at + 1);
-        let on_line = oxc_span::Span::new(
-            u32::try_from(start).ok()?,
-            u32::try_from(line_start + code).ok()?,
-        );
         if let Some(closure) = unreached::unreached_function(&ret.program, owner_start, on_line) {
             return Some(PassedClosure {
                 closure,
