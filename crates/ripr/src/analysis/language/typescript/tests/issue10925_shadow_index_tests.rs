@@ -246,7 +246,7 @@ fn every_shadow_shape_is_actually_exercised() -> Result<(), String> {
 fn names_outside_the_exact_domain_are_left_to_the_scan() -> Result<(), String> {
     let body = BODIES[0];
     let index = BodyShadowIndex::build(body);
-    for name in ["", "a.b", "1abc", "tot al", "é"] {
+    for name in ["", "a.b", "1abc", "tot al", "→"] {
         if index.shadows(body, name).is_some() {
             return Err(format!("{name:?} must fall back to the scan"));
         }

@@ -1,0 +1,12 @@
+# #21534: `#[macro_use] extern crate` of a registry crate whose exported
+# macros were audited at the locked version cannot rebind a trusted name.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_macro_use_audited_crate.rs::an_audited_registry_crate_keeps_the_assertion_credited",
+  "crates/ripr/tests/rust_macro_use_audited_crate.rs::an_unproven_macro_use_crate_keeps_the_refusal",
+]
+code = [
+  "crates/ripr/src/analysis/facts/drop_in.rs",
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+]
