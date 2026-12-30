@@ -435,7 +435,7 @@ pub(crate) fn targeted_typescript_findings_for_scope(
         ));
     }
     let absolute = root.join(file);
-    let source = std::fs::read_to_string(&absolute).map_err(|err| {
+    let source = crate::bounded_input::read_repository_artifact(&absolute).map_err(|err| {
         format!(
             "read TypeScript rerun scope {} failed: {err}",
             absolute.display()

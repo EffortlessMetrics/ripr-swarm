@@ -391,6 +391,7 @@ mod imported_mixins;
 mod integer_expression;
 mod known_equality_helpers;
 mod later_raise;
+mod library_decorators;
 mod line_index;
 mod local_receivers;
 mod loop_entry;
@@ -475,10 +476,12 @@ mod parametrize;
 mod parse_budget;
 mod plain_case_bases;
 mod positional_only_marker;
+mod print_readers;
 mod probe_shape;
 mod property_read;
 mod raised_local;
 mod raised_message;
+mod raised_response;
 mod reexports;
 mod reindented_lines;
 mod related_tests;
@@ -586,6 +589,7 @@ mod result_unread_store;
 mod same_class_callees;
 mod static_limits;
 mod str_affix_guard;
+mod stream_write;
 mod string_transform;
 mod template_registration;
 mod term_activation;
@@ -2298,6 +2302,9 @@ impl PythonAdapter {
             &mut all_tests,
             &module_attribute_writes,
         );
+        print_readers::mark_output_reads(&mut all_tests, &workspace_read.sources, |file| {
+            changed_paths.contains(&normalized_path(file))
+        });
         collection_config::apply_collection_config(
             &mut all_tests,
             &workspace_read.sources,
@@ -2625,6 +2632,7 @@ impl PythonAdapter {
                     .map(|(file, _)| file.as_path())
                     .collect()
             });
+        let library_use = std::cell::OnceCell::new();
         for changed in &python_changed_files {
             let mut foreign = foreign_index.excluding(&changed.path);
             let module_import_unshadowed = import_identity::module_import_unshadowed(
@@ -2693,6 +2701,7 @@ impl PythonAdapter {
                 &changed.path,
                 &workspace_read.sources,
                 &|file, name| foreign_of(file).may_rebind(name, file),
+                &library_use,
             );
             for owner in all_owners
                 .iter_mut()
@@ -2829,6 +2838,10 @@ impl PythonAdapter {
                 .iter()
                 .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
                 .count();
+        let production_changes = python_changed_files
+            .iter()
+            .filter(|changed| !is_test_file(&changed.path))
+            .count();
         let prior_length_writes = boundary::PreviousLength::earlier_writes(
             &python_changed_files,
             &workspace_read.sources,
@@ -3158,6 +3171,8 @@ impl PythonAdapter {
                     || (!counterparts.contains_key(&added.line)
                         && opens_added_definition(&changed.added_lines, added))
             });
+            // One slot per added line: the results below keep each line's context.
+            let raised_literals = vec![std::cell::OnceCell::new(); changed.added_lines.len()];
             let mut additions = Vec::new();
             // Header span per owner, computed once per changed file.
             let mut header_spans: BTreeMap<usize, Option<(usize, usize)>> = BTreeMap::new();
@@ -3218,7 +3233,25 @@ impl PythonAdapter {
                         line_is_direct_header_parameter(source, def_line, added.line)
                             && is_annotation_only_header_line_change(old, &added.text)
                     });
+                let raised_literal = raised_literals[added_index].get_or_init(|| {
+                    if production_changes != 1 || !unshadowed_modules.contains(&changed.path) {
+                        return None;
+                    }
+                    raised_response::raised_literal_edit(
+                        &module_value::ModuleEdit {
+                            file: &changed.path,
+                            line: added.line,
+                            line_text: &added.text,
+                            old_line_text,
+                            new_source: workspace_read.sources.get(&changed.path)?,
+                        },
+                        owner_for_changed_line(&changed.path, added.line, &all_owners)?,
+                        &all_owners,
+                        &workspace_read.sources,
+                    )
+                });
                 let no_behavior = PythonNoBehaviorContext {
+                    raised_literal: raised_literal.as_ref(),
                     old_source: old_source.as_deref(),
                     previous_length: boundary::PreviousLength::may_pair(changed, &added.text)
                         .then_some(boundary::PreviousLength {
@@ -3763,6 +3796,9 @@ mod known_equality_helpers_tests;
 mod collection_config_tests;
 
 #[cfg(test)]
+mod collection_config_nested_project_tests;
+
+#[cfg(test)]
 mod conftest_admission_tests;
 
 #[cfg(test)]
@@ -3959,6 +3995,8 @@ mod tests;
 
 #[cfg(test)]
 mod import_adds_binding_tests;
+#[cfg(test)]
+mod library_decorators_tests;
 #[cfg(test)]
 mod loop_walk_tests;
 #[cfg(test)]
