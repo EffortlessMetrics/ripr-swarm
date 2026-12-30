@@ -341,24 +341,6 @@ impl<'a> Place<'a> {
         for stmt in &function.body {
             match stmt {
                 Stmt::Expr(expr) if matches!(expr.value.as_ref(), Expr::Constant(_)) => {}
-                Stmt::Expr(_) => {
-                    use crate::analysis::language::python::module_constants::visit_exprs_in_statements;
-                    let mut loads_parameter = false;
-                    visit_exprs_in_statements(std::slice::from_ref(stmt), &mut |subexpr| {
-                        if let Expr::Name(name) = subexpr
-                            && matches!(name.ctx, ast::ExprContext::Load)
-                            && owner
-                                .parameters
-                                .iter()
-                                .any(|parameter| parameter.name == name.id.as_str())
-                        {
-                            loads_parameter = true;
-                        }
-                    });
-                    if loads_parameter {
-                        return None;
-                    }
-                }
                 Stmt::Import(import)
                     if import.names.iter().all(|alias| {
                         // `import a.b` binds `a`.

@@ -54,11 +54,9 @@ fn classify(
     .ok_or_else(|| "expected a finding".to_string())
 }
 
-const HASHLIB_PREFIX: &str =
-    "import hashlib\n\ndef f(n, enabled):\n    hashlib.md5(b'x').hexdigest()\n";
+const HASHLIB_PREFIX: &str = "import hashlib\n\ndef f(n, enabled):\n";
 
-const HASHLIB_THREE_ARG: &str =
-    "import hashlib\n\ndef f(n, flag, enabled):\n    hashlib.md5(b'x').hexdigest()\n";
+const HASHLIB_THREE_ARG: &str = "import hashlib\n\ndef f(n, flag, enabled):\n";
 
 #[test]
 fn truthy_guard_on_another_parameter_sends_boundary_call_away() -> Result<(), String> {
@@ -66,7 +64,7 @@ fn truthy_guard_on_another_parameter_sends_boundary_call_away() -> Result<(), St
         "{HASHLIB_PREFIX}    if enabled:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
     );
     let tests = "def test_guarded():\n    assert f(10, True) == 0\n\ndef test_in():\n    assert f(5, False) == 'in'\n";
-    let finding = classify(&source, tests, 7, "    if n < 10:", "    if n <= 10:")?;
+    let finding = classify(&source, tests, 6, "    if n < 10:", "    if n <= 10:")?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
@@ -77,7 +75,7 @@ fn none_guard_on_another_parameter_sends_boundary_call_away() -> Result<(), Stri
         "{HASHLIB_PREFIX}    if enabled is None:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
     );
     let tests = "def test_guarded():\n    assert f(10, None) == 0\n\ndef test_in():\n    assert f(5, False) == 'in'\n";
-    let finding = classify(&source, tests, 7, "    if n < 10:", "    if n <= 10:")?;
+    let finding = classify(&source, tests, 6, "    if n < 10:", "    if n <= 10:")?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
@@ -91,7 +89,7 @@ fn chained_range_after_guard_on_another_parameter_is_weakly_exposed() -> Result<
     let finding = classify(
         &source,
         tests,
-        7,
+        6,
         "    if 0 <= n < 10:",
         "    if 0 <= n <= 10:",
     )?;
@@ -105,10 +103,10 @@ fn inserting_guard_while_widening_comparison_is_weakly_exposed() -> Result<(), S
         "{HASHLIB_PREFIX}    if enabled:\n        return 0\n    if n <= 10:\n        return 'in'\n    return 'out'\n"
     );
     let guarded = "from demo import f\n\ndef test_guarded():\n    assert f(10, True) == 0\n\ndef test_in():\n    assert f(5, False) == 'in'\n";
-    let finding = classify(&source, guarded, 7, "    if n < 10:", "    if n <= 10:")?;
+    let finding = classify(&source, guarded, 6, "    if n < 10:", "    if n <= 10:")?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     let passing = "from demo import f\n\ndef test_boundary():\n    assert f(10, False) == 'in'\n\ndef test_in():\n    assert f(5, False) == 'in'\n";
-    let finding = classify(&source, passing, 7, "    if n < 10:", "    if n <= 10:")?;
+    let finding = classify(&source, passing, 6, "    if n < 10:", "    if n <= 10:")?;
     assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
@@ -119,7 +117,7 @@ fn non_exiting_guard_does_not_skip_a_later_exiting_guard() -> Result<(), String>
         "{HASHLIB_THREE_ARG}    if flag:\n        _ = 0\n    if enabled:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
     );
     let tests = "from demo import f\n\ndef test_sent_away():\n    assert f(10, True, True) == 0\n";
-    let finding = classify(&source, tests, 9, "    if n < 10:", "    if n <= 10:")?;
+    let finding = classify(&source, tests, 8, "    if n < 10:", "    if n <= 10:")?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
@@ -130,7 +128,7 @@ fn call_that_passes_another_parameters_guard_stays_exposed() -> Result<(), Strin
         "{HASHLIB_PREFIX}    if enabled:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
     );
     let tests = "from demo import f\n\ndef test_boundary():\n    assert f(10, False) == 'in'\n\ndef test_in():\n    assert f(5, False) == 'in'\n";
-    let finding = classify(&source, tests, 7, "    if n < 10:", "    if n <= 10:")?;
+    let finding = classify(&source, tests, 6, "    if n < 10:", "    if n <= 10:")?;
     assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
@@ -141,7 +139,7 @@ fn non_exiting_guard_still_lets_boundary_call_through() -> Result<(), String> {
         "{HASHLIB_PREFIX}    if enabled:\n        _ = 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
     );
     let tests = "from demo import f\n\ndef test_boundary():\n    assert f(10, True) == 'in'\n";
-    let finding = classify(&source, tests, 7, "    if n < 10:", "    if n <= 10:")?;
+    let finding = classify(&source, tests, 6, "    if n < 10:", "    if n <= 10:")?;
     assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
@@ -245,7 +243,7 @@ fn unreadable_guard_on_another_parameter_keeps_exposed() -> Result<(), String> {
         let source = format!(
             "{HASHLIB_PREFIX}    if {guard}:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
         );
-        let finding = classify(&source, tests, 7, "    if n < 10:", "    if n <= 10:")?;
+        let finding = classify(&source, tests, 6, "    if n < 10:", "    if n <= 10:")?;
         assert_eq!(
             finding.class,
             ExposureClass::Exposed,
