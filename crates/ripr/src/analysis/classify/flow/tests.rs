@@ -1652,14 +1652,10 @@ fn tail_if_sink_fails_closed_when_the_if_is_not_the_tail_or_branches_are_not_val
 }
 
 #[test]
-fn return_value_probe_identity_strips_a_trailing_line_comment() {
-    let probe = probe(
-        ProbeFamily::ReturnValue,
-        "\"--depth=2\".to_string(), // shallow",
-        3,
-    );
+fn strip_trailing_line_comment_from_a_probe_expression() {
+    let text = "\"--depth=2\".to_string(), // shallow";
     assert_eq!(
-        super::return_value_probe_identity(&probe),
+        super::strip_trailing_line_comments(text).trim(),
         "\"--depth=2\".to_string(),"
     );
 }

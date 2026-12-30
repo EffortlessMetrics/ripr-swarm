@@ -3333,12 +3333,6 @@ pub(in crate::analysis) fn return_sink_text(text: &str) -> String {
         .to_string()
 }
 
-/// The flow identity of a changed `return_value` probe expression: trailing
-/// line comments are not part of the returned value (#20419, #21935).
-pub(in crate::analysis) fn return_value_probe_identity(probe: &Probe) -> String {
-    return_sink_text(&probe.expression)
-}
-
 /// `text` without a comment that ends it (`Some(0) // note`,
 /// `Some(0) /* note */`). Return facts keep the whole source line, so a
 /// trailing comment would otherwise become part of the sink's identity and
