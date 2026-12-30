@@ -653,6 +653,34 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Whether the value is, or holds, the array `items`.
+    pub(super) fn reaches(&self, items: &Rc<Vec<Value<'a>>>) -> Option<bool> {
+        budget::spend(1)?;
+        let any = |values: &mut dyn Iterator<Item = &Value<'a>>| {
+            for value in values {
+                if value.reaches(items)? {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        };
+        match self {
+            Value::Arr(own) => Some(Rc::ptr_eq(own, items) || any(&mut own.iter())?),
+            Value::Args(given) => any(&mut given.iter()),
+            Value::Iterated(passing) => any(&mut passing.items.iter()),
+            Value::Obj(members) => any(&mut members.iter().map(|(_, member)| member)),
+            Value::Instance(instance) => {
+                any(&mut instance.members.borrow().iter().map(|(_, member)| member))
+            }
+            Value::Keyed(collection) => {
+                let entries = collection.entries()?;
+                any(&mut entries.iter().flat_map(|(key, value)| [key, value]))
+            }
+            Value::Promise(value) => value.reaches(items),
+            _ => Some(false),
+        }
+    }
+
     /// Whether the value is, or holds, more than primitives, arrays and plain
     /// objects. Two functions or patterns that [`Value::same`] calls different
     /// prove no difference.

@@ -1126,6 +1126,7 @@ impl<'a> Run<'a> {
             let args = self.arguments(&call.arguments, frame)?;
             return order::change_array(&holder, &field, name, args).map(Some);
         }
+        let before = self.frames.len();
         let Some(object) = self.link(member.object(), frame)? else {
             return Some(None);
         };
@@ -1161,10 +1162,13 @@ impl<'a> Run<'a> {
             Value::Arr(items) => match name {
                 // These write to their receiver, so it must be a new array.
                 "fill" | "splice" if !makes_new_array(member.object()) => None,
-                "sort" if makes_new_array(member.object()) => builtins::sorted(self, items, &args),
-                "reverse" if makes_new_array(member.object()) => {
-                    Value::array(items.iter().rev().cloned().collect())
+                "sort" | "reverse"
+                    if !makes_new_array(member.object()) && self.is_held(items, before)? =>
+                {
+                    None
                 }
+                "sort" => builtins::sorted(self, items, &args),
+                "reverse" => Value::array(items.iter().rev().cloned().collect()),
                 _ => builtins::array_method(self, items, name, &args),
             },
             Value::Obj(_) | Value::Builtin(_) => {
@@ -1346,6 +1350,23 @@ impl<'a> Run<'a> {
                 Some(value)
             }
         }
+    }
+
+    /// Whether the first `frames` scopes hold the array `items`. An array that
+    /// an expression made and none of the scopes around it holds is gone after
+    /// it, so nothing sees that `f(x).sort()` writes to it.
+    fn is_held(&self, items: &Rc<Vec<Value<'a>>>, frames: usize) -> Option<bool> {
+        for scope in self.frames.iter().take(frames) {
+            budget::spend(1)?;
+            for (_, name) in &scope.names {
+                if let Binding::Value(value) = name
+                    && value.reaches(items)?
+                {
+                    return Some(true);
+                }
+            }
+        }
+        Some(false)
     }
 
     /// The value a local of a running call holds, for a write to it.
