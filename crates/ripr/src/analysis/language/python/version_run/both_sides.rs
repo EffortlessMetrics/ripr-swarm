@@ -57,7 +57,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Words with which a module can change its own functions and classes without
 /// an assignment the interpreter sees.
-const NAMESPACE_WRITERS: [&str; 16] = [
+const NAMESPACE_WRITERS: [&str; 17] = [
     "setattr",
     "delattr",
     "globals",
@@ -74,6 +74,7 @@ const NAMESPACE_WRITERS: [&str; 16] = [
     "__dict__",
     "__code__",
     "__defaults__",
+    "__builtins__",
 ];
 
 /// Attributes whose assignment changes what a function or an object does

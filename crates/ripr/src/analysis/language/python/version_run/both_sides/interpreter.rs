@@ -345,6 +345,13 @@ fn plain_exception(
         return None;
     };
     let base = base.id.as_str();
+    // The run knows an exception by its name alone, so `class ValueError` of
+    // the module would answer for the built-in one, or for the two that end a
+    // failed check.
+    let name = class.name.as_str();
+    if plain_builtin_exception(name) || matches!(name, "AssertionError" | "Failed") {
+        return None;
+    }
     let inert = class.body.iter().all(|statement| match statement {
         Stmt::Pass(_) => true,
         Stmt::Expr(docstring) => is_string(&docstring.value),

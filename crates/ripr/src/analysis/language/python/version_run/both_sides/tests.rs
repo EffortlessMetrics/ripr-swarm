@@ -100,8 +100,12 @@ fn state_a_method_leaves_in_the_object_is_followed() -> Check {
         ),
         // A step the interpreter does not read.
         (
-            "c = Counter()\n    c.add(1)\n    print(c.count)\n    assert c.count == 1",
+            "c = Counter()\n    c.add(1)\n    seen = lambda: c.count\n    assert c.count == 1",
             false,
+        ),
+        (
+            "c = Counter()\n    c.add(1)\n    print(c.count)\n    assert c.count == 1",
+            true,
         ),
     ] {
         let test = format!("def test_counter():\n    {body}\n");

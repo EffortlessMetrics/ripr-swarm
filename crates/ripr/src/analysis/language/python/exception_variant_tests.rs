@@ -556,7 +556,7 @@ fn specific_exception_variant_requires_verified_module_import() -> Check {
                 sole_line_replacement: true,
                 module_import_unshadowed,
                 pytest_import_unshadowed: true,
-                imports_answered: true,
+                imports_answered: module_import_unshadowed,
                 ..PythonNoBehaviorContext::default()
             },
             Some(SOURCE),
