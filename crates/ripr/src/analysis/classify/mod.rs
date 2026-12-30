@@ -17,6 +17,9 @@ pub(in crate::analysis) use constant_tail_change::{
     is_equal_constant_respelling, whole_body_unit_variant_tail,
 };
 #[cfg(feature = "lang-rust")]
+mod removed_call;
+#[cfg(feature = "lang-rust")]
+pub(in crate::analysis) use removed_call::name_test_calling_removed_function;
 mod tier_flow;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use tier_flow::{TierFlow, evaluate_tier_flow};
@@ -368,6 +371,8 @@ pub(in crate::analysis) use related_tests::{
 pub(in crate::analysis) use removed_owner_lines::{
     one_line_tail_change, whole_body_tail_lost_its_old_return,
 };
+pub(crate) use reveal::HELPER_VALUE_REACH_ONLY;
+pub(in crate::analysis) use reveal::HELPER_VALUE_REACH_ONLY_NEXT_STEP;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;

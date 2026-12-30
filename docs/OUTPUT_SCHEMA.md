@@ -1306,7 +1306,7 @@ stages=reach:S,infect:S,propagate:S,observe:S,discriminate:S
 owner=OWNER_NAME
 place=TEST|run=COMMAND|confidence=C
 tK=FILE:LINE TEST_NAME ORACLE_KIND `ORACLE TEXT` miss=MISS
-+M more gaps not shown; `--format json` lists all
++M more gaps not shown: FILE:LINE,LINE-LINE; FILE:LINE
 limits=CLASS:COUNT,...
 next=COMMAND
 verify=complete|outcome=O|findings=N|exposed=N
@@ -1478,7 +1478,13 @@ verify=complete|outcome=O|findings=N|exposed=N
 - 5 gap lines are printed, plus one more per 8 gaps, up to 10 (#13081): top
   triage gap first, then the remaining gaps in finding order; `+M more gaps not
   shown` states the exact remainder. The `open=` form (unconfirmed findings)
-  stays at 5 lines with `+M more open findings not shown`.
+  stays at 5 lines with `+M more open findings not shown`, and limited records
+  with `+M more unconfirmed gaps not shown` (the ones `unconfirmed_gaps=`
+  counts) and `+M more limited findings not shown`. Each of these lines names where the
+  hidden records are (#21275): one `FILE:LINE` group per file, consecutive lines
+  joined as `LINE-LINE`, which `ripr explain FILE:LINE` reads. The list holds
+  about 400 characters; `; K further lines` counts the rest, which
+  `--format human-full` lists.
   Fields are whitespace-collapsed, the changed expression and oracle text are
   clipped to 80 characters, and a literal `|` inside a field is written `\|`.
   `missing=` is the first missing discriminator value, or `-`.
@@ -15711,6 +15717,16 @@ Field contract:
 - `schema_version` - currently `"0.1"`.
 - `status` - `advisory` for complete reports and `incomplete` when PR identity
   or all evidence sources are missing.
+- `inputs.*` - the input paths as supplied, whether or not they could be read.
+- `unavailable_inputs` - present only when a named input could not be read or
+  parsed; lists its `inputs` keys. Nothing in the record comes from those files,
+  and each has a `warnings` entry. In Markdown, the gate decision, baseline debt
+  delta, RIPR Zero status, gap decision ledger and agent receipt have a
+  `Receipts:` row, marked `(unavailable, not used; see Warnings)`. Coverage is
+  reported on the Coverage/grip frontier lines, history omits the History
+  section, and PR guidance and recommendation calibration appear only under
+  `Warnings:`. A history file whose non-blank lines all fail to parse is
+  unavailable; an empty one is a history with no records.
 - `movement.*` - copied or derived from existing gate, baseline delta, and RIPR
   Zero status artifacts. The ledger must not recompute analyzer semantics.
 - `movement.count_source` - `baseline_delta`, `ripr_zero_status`, or
@@ -15740,7 +15756,9 @@ Field contract:
   gap decision ledger maps that seam to, when exactly one id is mapped;
   otherwise it stays null.
 - `coverage_grip_frontier.status` - `available`, `not_available`, or
-  `unsupported`.
+  `unsupported`. `not_available` means no coverage input was named;
+  `unsupported` means the named one has no supported fields or could not be
+  read or parsed.
 - `coverage_grip_frontier.*` - keeps coverage movement separate from RIPR
   evidence movement. Coverage movement is execution evidence, not test
   adequacy.
