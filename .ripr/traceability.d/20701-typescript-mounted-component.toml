@@ -5,6 +5,7 @@ tests = [
   "crates/ripr/tests/typescript_mounted_component.rs::a_mounted_component_gets_advice_that_can_be_followed",
   "crates/ripr/tests/typescript_mounted_component.rs::a_component_imported_through_a_barrel_relates_like_a_direct_import",
   "crates/ripr/tests/typescript_mounted_component.rs::a_component_no_test_uses_keeps_no_static_path",
+  "crates/ripr/tests/typescript_mounted_component.rs::a_constant_used_through_a_barrel_is_never_told_to_be_called",
 ]
 fixtures = [
   "fixtures/typescript_mounted_component_barrel",

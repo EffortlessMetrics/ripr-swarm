@@ -2436,7 +2436,9 @@ Candidates come from the first non-empty tier:
    Amended 2026-12-25 (#20701): the import may also reach the owner module
    through the re-export index, unless the test mocks a module on the chain.
    A `defineComponent({...})` owner is never advised to add an owner call or
-   an assertion on the constant; the advice is to mount the component.
+   an assertion on the constant; the advice is to mount the component. A plain
+   constant is never advised to be called either: the advice is an assertion
+   on it in a test that imports it from the declaring file.
 
    A named exported class can also be the terminal importer (#18519). Calling
    its public static method reaches a named value import that the implementation

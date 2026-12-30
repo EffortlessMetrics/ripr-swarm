@@ -343,3 +343,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_module_value_use (29)
+
+Reason:
+RIPR-SPEC-0243: a constant is told to be asserted, never to be called (#20701)
+
+Command:
+`cargo xtask goldens bless typescript_module_value_use --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

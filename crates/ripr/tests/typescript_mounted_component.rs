@@ -176,3 +176,29 @@ fn a_component_no_test_uses_keeps_no_static_path() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A plain constant is neither mounted nor called: its advice names an
+/// assertion on it, imported from the file that declares it.
+#[test]
+fn a_constant_used_through_a_barrel_is_never_told_to_be_called() -> Result<(), String> {
+    let test = "import { expect, it } from 'vitest'\nimport { LIMIT } from '../src'\n\nit('keeps the limit', () => {\n  expect(LIMIT).toBe(20)\n})\n";
+    let report = report(
+        &[
+            ("src/index.ts", "export { LIMIT } from './Badge'\n"),
+            ("test/limit.test.ts", test),
+        ],
+        "export const LIMIT = 10\n",
+        "10",
+        "20",
+    )?;
+    let finding = &report["findings"][0];
+    assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+    let step = finding["recommended_next_step"].as_str().unwrap_or("");
+    assert!(step.contains("`expect(LIMIT).toBe(...)`"), "{step}");
+    assert!(step.contains("the file that declares it"), "{step}");
+    let advice = format!("{}{step}", finding["missing"][0]);
+    for wrong in ["owner call", "mount", "build"] {
+        assert!(!advice.contains(wrong), "{wrong}: {advice}");
+    }
+    Ok(())
+}

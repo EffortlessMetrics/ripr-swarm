@@ -14539,6 +14539,12 @@ fn classify_resolved_owner_once(
                     "Only heuristic TypeScript test links were found for `{}`: a related test uses the value, but ripr does not follow what the test builds from it. The changed code may run only then (a component when it is mounted, a schema when it parses), so check by hand whether an assertion there observes it.",
                     owner.name
                 )
+            } else if owner.owner_kind == OwnerKind::ModuleFunction {
+                // A constant cannot be called.
+                format!(
+                    "Only heuristic TypeScript test links were found for `{}`. ripr credits an assertion on the constant itself only when the test imports it from the file that declares it, not through a re-export; check by hand whether a test already pins the changed value.",
+                    owner.name
+                )
             } else {
                 format!(
                     "Only heuristic TypeScript test links were found for `{}`; verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion.",
@@ -16343,6 +16349,12 @@ fn classify_resolved_owner_once(
             format!(
                 "TypeScript preview advisory: related-test proximity is heuristic only; check that a test builds a value from `{}` and exercises it (mount a component, parse a value with a schema) with an input that reaches the changed line, and asserts the exact result.",
                 owner.name
+            )
+        }
+        _ if !has_oracle_eligible_relation && owner.owner_kind == OwnerKind::ModuleFunction => {
+            format!(
+                "TypeScript preview advisory: related-test proximity is heuristic only; add a direct `expect({}).toBe(...)` or `expect({}).toEqual(...)` in a test that imports it from the file that declares it, before treating this as an actionable repair target.",
+                owner.name, owner.name
             )
         }
         _ if !has_oracle_eligible_relation => {
