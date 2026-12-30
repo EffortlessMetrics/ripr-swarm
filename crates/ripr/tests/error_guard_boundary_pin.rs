@@ -232,6 +232,18 @@ const REFUSED: &[Row] = &[
 }",
         test: "assert_eq!(check(30), Err(404));",
     },
+    // The constant holds the number the guard returns.
+    Row {
+        name: "numeric_constant_fallback",
+        owner: "const NOT_FOUND: u16 = 404;
+pub fn check(n: u32) -> Result<u32, u16> {
+    if n >= 30 {
+        return Err(404);
+    }
+    Err(NOT_FOUND)
+}",
+        test: "assert_eq!(check(30), Err(404));",
+    },
     // The old code reaches the second guard and returns the same error.
     Row {
         name: "second_guard",

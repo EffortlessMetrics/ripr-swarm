@@ -97,14 +97,15 @@ pub(in crate::analysis) fn numeric_err_literals_equal(left: &str, right: &str) -
     }
 }
 
-/// Whether two numeric payloads are provably different values.
-///
-/// Returns `false` when either literal fails to parse or when values match, so
-/// inequality checks cannot credit an unparsed or equal fallback exit.
+/// Whether ripr can read the value of a numeric payload.
 pub(in crate::analysis) fn numeric_err_literal_parseable(text: &str) -> bool {
     parsed_numeric_err_literal(text).is_some()
 }
 
+/// Whether two numeric payloads are provably different values.
+///
+/// Returns `false` when either literal fails to parse or when values match, so
+/// inequality checks cannot credit an unparsed or equal fallback exit.
 pub(in crate::analysis) fn numeric_err_literals_differ(left: &str, right: &str) -> bool {
     match (
         parsed_numeric_err_literal(left),
@@ -130,7 +131,11 @@ fn parsed_numeric_err_literal(text: &str) -> Option<ParsedNumericErrLiteral> {
     let compact: String = compact.chars().filter(|ch| !ch.is_whitespace()).collect();
     let (body, _suffix) = split_numeric_type_suffix(&compact)?;
     let value = parsed_numeric_err_literal_body(body)?;
-    Some(ParsedNumericErrLiteral { negative, value })
+    Some(ParsedNumericErrLiteral {
+        // `-0` is `0`.
+        negative: negative && value != 0,
+        value,
+    })
 }
 
 const NUMERIC_ERR_SUFFIXES: &[&str] = &[
@@ -142,7 +147,12 @@ fn split_numeric_type_suffix(compact: &str) -> Option<(&str, Option<&str>)> {
     if compact.is_empty() || compact.contains("::") {
         return None;
     }
+    // `0x1f32` is one hexadecimal number, not `0x1` with the suffix `f32`.
+    let hexadecimal = compact.starts_with("0x") || compact.starts_with("0X");
     for suffix in NUMERIC_ERR_SUFFIXES {
+        if hexadecimal && suffix.starts_with('f') {
+            continue;
+        }
         if let Some(body) = compact.strip_suffix(suffix) {
             if body.is_empty() {
                 return None;

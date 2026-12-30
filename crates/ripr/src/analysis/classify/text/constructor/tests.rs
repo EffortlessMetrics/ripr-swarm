@@ -196,5 +196,11 @@ fn result_error_payload_numeric_literals_read_assertion_text() -> Result<(), Str
     if numeric_err_literals_differ("404", "b'A'") {
         return Err("unparsed byte literals must fail closed on inequality".to_string());
     }
+    if numeric_err_literals_equal("0x1f32", "0x1") {
+        return Err("a hexadecimal number has no float suffix".to_string());
+    }
+    if numeric_err_literals_differ("-0", "0") {
+        return Err("minus zero is zero".to_string());
+    }
     Ok(())
 }

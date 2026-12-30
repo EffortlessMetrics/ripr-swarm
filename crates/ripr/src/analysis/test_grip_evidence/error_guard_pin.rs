@@ -253,9 +253,8 @@ fn differs(other: &ReturnedError, guard: &ReturnedError) -> bool {
             use crate::analysis::classify::numeric_err_literals_differ;
             numeric_err_literals_differ(other, literal)
         }
-        (ReturnedError::Numeric(_), other) | (other, ReturnedError::Numeric(_)) => {
-            !matches!(other, ReturnedError::Numeric(_))
-        }
+        // Beside a number, a path such as `Err(NOT_FOUND)` is a constant that
+        // may hold the same number.
         _ => false,
     }
 }
@@ -408,8 +407,6 @@ fn returned_error(expression: &ast::Expr) -> Option<ReturnedError> {
     })
 }
 
-/// `"text"`, `"text".to_string()`, `.to_owned()`, `.into()` and
-/// `String::from("text")`.
 /// A decimal or suffixed integer literal as written (`404`, `9u16`, `-1i32`).
 fn numeric_literal_text(expression: &ast::Expr) -> Option<String> {
     use crate::analysis::classify::numeric_err_literal_parseable;
@@ -427,11 +424,15 @@ fn numeric_literal_text(expression: &ast::Expr) -> Option<String> {
 /// The numeric payload an assertion such as `assert_eq!(next(7), Err(404))` pins.
 pub(super) fn oracle_err_numeric_literal(oracle_text: &str) -> Option<String> {
     use crate::analysis::classify::error_result_payload_numeric_literals;
-    error_result_payload_numeric_literals(oracle_text)
-        .into_iter()
-        .next()
+    match error_result_payload_numeric_literals(oracle_text).as_slice() {
+        [only] => Some(only.clone()),
+        // Two numbers in one assertion: ripr can't say which one this call pins.
+        _ => None,
+    }
 }
 
+/// `"text"`, `"text".to_string()`, `.to_owned()`, `.into()` and
+/// `String::from("text")`.
 fn plain_message(payload: &ast::Expr) -> Option<String> {
     let literal = match payload {
         ast::Expr::Literal(_) => payload.clone(),
