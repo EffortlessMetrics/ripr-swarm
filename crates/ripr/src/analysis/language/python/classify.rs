@@ -1333,6 +1333,16 @@ fn classify_change_for_owner_inner<'a>(
     let module_globals = owner_source
         .map(|source| owner_global_names(source, owner))
         .unwrap_or_default();
+    let unread_locals = owner_source
+        .map(|source| {
+            super::sink_alignment::unread_local::unread_locals(
+                source,
+                owner,
+                line_text,
+                &module_globals,
+            )
+        })
+        .unwrap_or_default();
     // Only the owner-result branch reads this, for a method owner's changed
     // predicate; skip the parse for every other line.
     let feeds_return = matches!(
@@ -1452,6 +1462,7 @@ fn classify_change_for_owner_inner<'a>(
             result_selectors: result_selectors.as_deref(),
             none_pins: none_pins.as_ref(),
             module_globals: &module_globals,
+            unread_locals: &unread_locals,
             feeds_return,
             unreturned_field_store,
             self_returned_fields,
@@ -3967,6 +3978,7 @@ fn classify_change_for_owner_inner<'a>(
                 result_selectors: result_selectors.as_deref(),
                 none_pins: None,
                 module_globals: &module_globals,
+                unread_locals: &unread_locals,
                 feeds_return,
                 unreturned_field_store,
                 self_returned_fields,
@@ -5080,6 +5092,7 @@ fn classify_change_for_owner_inner<'a>(
             feeds_return,
             literal_pair: literal_pair.as_ref(),
             module_globals: &module_globals,
+            unread_locals: &unread_locals,
             result_selectors: result_selectors.as_deref(),
             unreturned_field_store,
             self_returned_fields,

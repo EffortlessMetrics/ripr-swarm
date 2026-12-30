@@ -1777,6 +1777,19 @@ This reverses the legacy no-token observing exception (#7526), which could
 credit an unrelated strong assertion. Ordinary module-import links retain their
 heuristic relation and do not gain oracle eligibility from this change.
 
+For a method owner the changed-sink-token branch also needs a test tied to the
+method's class: the test calls the method on a receiver bound to the class,
+stands in the class's file, was collected from a mixin, or names the class,
+its module or a package above it. A bare `.rows(` call
+relates a test of any class with a `rows` method, so `Graph().rows([{"idx": 1}])
+== [{"idx": 1}]` with `Graph` from another module does not observe a changed
+`if idx >= 5:` in `Seq.rows` (#23131).
+The fallback to the line's tokens also leaves out a local of the changed
+function (`size` of `if size >= 5:` after `size = len(step)`), unless the
+function writes that name as a string, a field or a keyword argument: `size`
+in an assertion is the test's own name or another object's. As for a
+parameter, an exact error-variant assertion still reads it (#23131).
+
 The changed-sink-token branch credits a word only where the changed line and
 the assertion use it alike (#21274). A name in the changed code is read by the
 same name in the assertion's code, by a string that is that name

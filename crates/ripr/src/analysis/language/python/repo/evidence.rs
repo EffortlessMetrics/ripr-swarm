@@ -1076,6 +1076,9 @@ fn build_behavior_item(
             // discriminate an edit; fail closed (#18100 J2).
             none_pins: None,
             module_globals: module_globals.as_slice(),
+            // Repo mode has no old line, so it never falls back to the words
+            // of an unchanged condition.
+            unread_locals: &[],
             feeds_return,
             unreturned_field_store: false,
             self_returned_fields: &[],

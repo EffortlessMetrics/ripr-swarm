@@ -88,6 +88,8 @@ mod python_repair_attempt;
 mod python_repair_route_format_parity;
 #[path = "python_runpy_module_entry.rs"]
 mod python_runpy_module_entry;
+#[path = "python_shared_word_other_class.rs"]
+mod python_shared_word_other_class;
 #[path = "python_src_layout_verify_confidence.rs"]
 mod python_src_layout_verify_confidence;
 #[path = "python_stale_raised_type_closure.rs"]

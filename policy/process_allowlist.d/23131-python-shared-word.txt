@@ -1,0 +1,1 @@
+crates/ripr/tests/python_shared_word_other_class.rs|Command::new|1|python-preview|#23131: integration test runs the worktree-built ripr binary against isolated temp Python workspaces to prove that a test of another class does not credit a changed method through a shared word; no shell, network, or user-repository mutation.

@@ -463,6 +463,7 @@ test = [
   { name = "python_repair_attempt", path = "tests/python_repair_attempt.rs", test = false },
   { name = "python_repair_route_format_parity", path = "tests/python_repair_route_format_parity.rs", test = false },
   { name = "python_runpy_module_entry", path = "tests/python_runpy_module_entry.rs", test = false },
+  { name = "python_shared_word_other_class", path = "tests/python_shared_word_other_class.rs", test = false },
   { name = "python_src_layout_verify_confidence", path = "tests/python_src_layout_verify_confidence.rs", test = false },
   { name = "python_stale_raised_type_closure", path = "tests/python_stale_raised_type_closure.rs", test = false },
   { name = "python_unread_boundary_input", path = "tests/python_unread_boundary_input.rs", test = false },

@@ -332,6 +332,8 @@ fn is_python_builtin_name(token: &str) -> bool {
     PYTHON_BUILTIN_NAMES.contains(&token)
 }
 
+pub(super) mod unread_local;
+
 pub(super) mod field_apart;
 use field_apart::FieldsApart;
 
@@ -1160,6 +1162,8 @@ pub(super) struct AlignmentSite<'a> {
     /// Names the owner declares `global`: an assignment to one writes module
     /// state a test reads as `<module>.<name>`, not a local (#17644).
     pub(super) module_globals: &'a [String],
+    /// Words of the changed line that only name a local no test reads (#23131).
+    pub(super) unread_locals: &'a [String],
     pub(super) feeds_return: bool,
     /// The changed line is a `self.<field>` store that no `return`/`yield`
     /// able to follow it reads, so the returned value cannot carry it (#19409).
@@ -1624,6 +1628,7 @@ pub(super) fn sink_alignment_and_rows(
         result_selectors,
         none_pins,
         module_globals,
+        unread_locals,
         feeds_return,
         unreturned_field_store,
         self_returned_fields,
@@ -1835,7 +1840,7 @@ pub(super) fn sink_alignment_and_rows(
             // owner stores straight from it (`self.doc = doc`, read as `e.doc`)
             // matches the token without observing which branch ran (#17434), so
             // parameter names are left out of the fallback. They are kept apart
-            // in `fallback_parameter_tokens` for the one reader that does observe
+            // (with the locals no test reads, #23131) in `fallback_parameter_tokens` for the one reader that does observe
             // the branch outcome: an exception assertion whose body passes the
             // parameter sees whether the guarded raise fired (#18850's argument
             // gate then checks the message it expects).
@@ -1868,6 +1873,7 @@ pub(super) fn sink_alignment_and_rows(
                                 .parameters
                                 .iter()
                                 .any(|parameter| parameter.name == *token)
+                                || unread_locals.contains(token)
                         });
                     fallback_parameter_tokens = parameters;
                     others
@@ -2046,6 +2052,12 @@ pub(super) fn sink_alignment_and_rows(
     let method_owner_identity = per_related_test(|unit: &AlignmentUnit<'_>| {
         is_method_owner
             && !strong_tests_import_only_rival_modules(owner, &[unit.related], test_lookup)
+    });
+    let tied_to_owner_class = per_related_test(|unit: &AlignmentUnit<'_>| {
+        binds_method_receiver(unit)
+            || unit
+                .test
+                .is_none_or(|test| super::related_tests::test_is_tied_to_owner_class(test, owner))
     });
     // A coroutine owner's result is what `await` hands back.
     let owner_is_coroutine = owner.decorators.iter().any(|name| name == "async_def");
@@ -2556,7 +2568,9 @@ pub(super) fn sink_alignment_and_rows(
         // Gate the changed-sink-token path with the same free-function module
         // identity as the direct/alias paths: a same-named free function from a
         // different module must not credit `exposed` via this sibling branch
-        // either (the #1249 every-branch lesson). Method owners are unaffected.
+        // either (the #1249 every-branch lesson). A method owner needs a test
+        // tied to its class: the relation is a bare `.name(` call, which runs
+        // any class with such a method (#23131).
         (
             "changed_sink_token",
             "strong_oracle_observes_changed_sink_token",
@@ -2572,7 +2586,8 @@ pub(super) fn sink_alignment_and_rows(
                     // through the effect branch below (#17962).
                     && !unread_by_test(unit)
                     && gates_ok(unit)
-                    && (method_owner_identity(unit) || free_fn_module_identity(unit))
+                    && ((method_owner_identity(unit) && tied_to_owner_class(unit))
+                        || free_fn_module_identity(unit))
             },
         ),
         (

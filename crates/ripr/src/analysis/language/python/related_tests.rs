@@ -3874,6 +3874,25 @@ pub(super) fn test_may_reach_owner_class(
         })
 }
 
+/// Whether something ties the test to the class of a method owner: it stands
+/// beside the class, was collected from a mixin, or names the class or its
+/// module (#23131). A `.rows(` call alone relates
+/// a test of any class with a `rows` method, so a word such a test shares with
+/// the changed line says nothing about this class.
+pub(super) fn test_is_tied_to_owner_class(test: &PythonTest, owner: &PythonOwner) -> bool {
+    let Some((class, _)) = owner.qualified_name.rsplit_once('.') else {
+        return true;
+    };
+    test.file == owner.file
+        // A member of a mixin runs on the class its subclass names.
+        || test.collected_from.is_some()
+        || test_may_reach_owner_class(test, owner, class)
+        || test
+            .imports
+            .iter()
+            .any(|import| import_source_module_matches_owner(import, owner, &test.file))
+}
+
 /// RIPR-SPEC-0238 rule 13: an exception assertion passed the owner as its
 /// callable (`assertRaisesRegex(KeyError, 'empty', parse, '')`) calls it.
 fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {

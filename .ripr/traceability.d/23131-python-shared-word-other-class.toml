@@ -1,0 +1,11 @@
+# A shared word credits no local, and a changed method only from a test tied to its class (#23131), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = ["crates/ripr/src/analysis/language/python/sink_alignment/unread_local.rs"]
+tests = [
+  "crates/ripr/tests/python_shared_word_other_class.rs::a_test_of_another_class_is_not_credited_by_a_shared_word",
+  "crates/ripr/tests/python_shared_word_other_class.rs::a_test_tied_to_the_class_keeps_its_credit",
+  "crates/ripr/tests/python_shared_word_other_class.rs::the_name_of_a_local_of_the_changed_method_is_not_observed",
+  "crates/ripr/src/analysis/language/python/sink_alignment/unread_local/tests.rs::a_local_that_never_leaves_the_function_is_not_read_by_a_test",
+  "crates/ripr/src/analysis/language/python/sink_alignment/unread_local/tests.rs::a_name_the_function_hands_out_can_be_read",
+]
