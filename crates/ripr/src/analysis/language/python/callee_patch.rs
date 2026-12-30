@@ -856,6 +856,7 @@ pub(super) fn drop_limited_siblings(
     candidates: &mut Vec<PythonRelatedCandidate<'_>>,
     owner: &PythonOwner,
     owner_source: &str,
+    old_source: Option<&str>,
     old_line: Option<&str>,
     new_line: &str,
     focus: &PythonAssertionFocus,
@@ -864,7 +865,12 @@ pub(super) fn drop_limited_siblings(
         // A patch of a name the owner cannot reach substitutes nothing
         // for this owner (#9098), so such a test is not set aside.
         (test_has_mocked_module(test)
-            && !super::unrelated_patch::unrelated_literal_patch(test, owner, owner_source))
+            && !super::unrelated_patch::unrelated_literal_patch(
+                test,
+                owner,
+                owner_source,
+                old_source,
+            ))
             || test.constant_rebinding.fixture_substitution
     };
     let independent = candidates.iter().any(|candidate| {
