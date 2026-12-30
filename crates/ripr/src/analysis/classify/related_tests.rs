@@ -9018,6 +9018,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             &factory,
             (&owner_unrebound, &callback_typed, literal_self),
             method_return,
+            index,
         ) || (ast::MethodCallExpr::cast(node.clone())
             .and_then(|call| call.name_ref())
             .is_some_and(|name| name.text() == method)
@@ -9551,6 +9552,7 @@ fn inherent_call_node_resolves(
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
     method_return: Option<MethodReturnReceiver<'_>>,
+    receiver_index: Option<&RustIndex>,
 ) -> bool {
     if !ast::MethodCallExpr::can_cast(node.kind()) && !ast::CallExpr::can_cast(node.kind()) {
         return false;
@@ -9579,6 +9581,7 @@ fn inherent_call_node_resolves(
                     factory,
                     param_typing,
                     method_return,
+                    receiver_index,
                 )
             });
     }
@@ -9605,6 +9608,7 @@ fn inherent_call_node_resolves(
                     factory,
                     param_typing,
                     method_return,
+                    receiver_index,
                 )
             })
 }
@@ -9649,6 +9653,7 @@ fn deref_wrapper_call_resolves(
             &constructor,
             (&|| false, &|_, _| false, false),
             None,
+            Some(index),
         )
 }
 
@@ -9876,6 +9881,7 @@ fn scoped_receiver_names_type(
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
     method_return: Option<MethodReturnReceiver<'_>>,
+    receiver_index: Option<&RustIndex>,
 ) -> bool {
     // Parentheses and borrows preserve this bounded receiver identity.
     for _ in 0..32 {
@@ -9910,6 +9916,7 @@ fn scoped_receiver_names_type(
                     factory,
                     param_typing,
                     method_return,
+                    receiver_index,
                 );
             }
             // #20378: `super::NAME.method(..)`.
@@ -9951,7 +9958,7 @@ fn scoped_receiver_names_type(
                 && (ty.is_empty() || !enclosing_fn_rebinds_type_name(call, impl_type))
                 && (!ty.is_empty()
                     || (!enclosing_fn_binds(call, name, factory)
-                        && !enclosing_module_binds(call, name)))
+                        && !enclosing_module_binds(call, name, receiver_index)))
         })
 }
 
@@ -10472,6 +10479,7 @@ fn method_return_initializer_names_type(
                 factory,
                 candidate_param_typing,
                 nested,
+                Some(context.index),
             ) {
                 matched_types.insert(ty.clone());
             }
@@ -11661,8 +11669,13 @@ const BODY_PLAIN_MACROS: [&str; 20] = [
 
 /// Like [`use_item_binds`], but ignores `use self::*` / `use super::*` that
 /// only reach the immediate parent module (#8917 free-fixture rebind), and a
-/// `use super::Name;` that names the file root's tuple struct (#18914).
-fn use_item_rebinds_free_function_head(item: &ast::Use, name: &str) -> bool {
+/// `use super::Name;` that names the file root's tuple struct (#18914), and a
+/// `use` that binds the workspace's only tuple-struct constructor (#21219).
+fn use_item_rebinds_free_function_head(
+    item: &ast::Use,
+    name: &str,
+    index: Option<&RustIndex>,
+) -> bool {
     if !use_item_binds(item, name) {
         return false;
     }
@@ -11673,7 +11686,7 @@ fn use_item_rebinds_free_function_head(item: &ast::Use, name: &str) -> bool {
         .split_whitespace()
         .collect();
     !matches!(compact.as_str(), "useself::*;" | "usesuper::*;")
-        && !parent_tuple_import::imports_parent_tuple_struct(item, name)
+        && !parent_tuple_import::import_may_bind_unique_tuple_constructor(item, name, index)
 }
 
 /// Whether the function enclosing `call` binds `name` by pattern or `use`, so
@@ -11721,13 +11734,15 @@ fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name
     match parent_tuple_import::test_function_node(index, test) {
         Err(()) => true,
         Ok(None) => false,
-        Ok(Some(function)) => enclosing_module_binds(function.syntax(), name),
+        Ok(Some(function)) => enclosing_module_binds(function.syntax(), name, Some(index)),
     }
 }
 
 /// Whether a parent module item list imports or globs `name` before the call
 /// is resolved, so a crate-root free function of the same name may not run.
-fn enclosing_module_binds(call: &SyntaxNode, name: &str) -> bool {
+/// [`use_item_rebinds_free_function_head`] fails closed on a missing index only
+/// when a `use` item actually binds `name`.
+fn enclosing_module_binds(call: &SyntaxNode, name: &str, index: Option<&RustIndex>) -> bool {
     let Some(function) = call.ancestors().find_map(ast::Fn::cast) else {
         return false;
     };
@@ -11736,7 +11751,7 @@ fn enclosing_module_binds(call: &SyntaxNode, name: &str) -> bool {
             module.item_list().is_some_and(|list| {
                 list.syntax().children().any(|node| {
                     ast::Use::cast(node)
-                        .is_some_and(|item| use_item_rebinds_free_function_head(&item, name))
+                        .is_some_and(|item| use_item_rebinds_free_function_head(&item, name, index))
                 })
             })
         })
@@ -11756,6 +11771,7 @@ fn visible_receiver_binding_names_type(
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
     method_return: Option<MethodReturnReceiver<'_>>,
+    receiver_index: Option<&RustIndex>,
 ) -> bool {
     let (owner_unrebound, callback_typed, _) = param_typing;
     for ancestor in call.ancestors().skip(1) {
@@ -11903,7 +11919,13 @@ fn visible_receiver_binding_names_type(
                 // #17397: one element of a flat tuple pattern.
                 if let Some(ast::Pat::TuplePat(pattern)) = binding.pat() {
                     return tuple_binding_names_type(
-                        &binding, &pattern, name, call, impl_type, factory,
+                        &binding,
+                        &pattern,
+                        name,
+                        call,
+                        impl_type,
+                        factory,
+                        receiver_index,
                     );
                 }
                 let Some(ast::Pat::IdentPat(pattern)) = binding.pat() else {
@@ -11949,7 +11971,7 @@ fn visible_receiver_binding_names_type(
                                     || !enclosing_fn_rebinds_type_name(call, impl_type))
                                 && (!ty.is_empty()
                                     || (!enclosing_fn_binds(call, name, factory)
-                                        && !enclosing_module_binds(call, name)))
+                                        && !enclosing_module_binds(call, name, receiver_index)))
                         })
                             // A bare type name is a value only for a verified
                             // unit struct, not a same-spelled constant/import.
@@ -11986,6 +12008,7 @@ fn tuple_binding_names_type(
     call: &SyntaxNode,
     impl_type: &str,
     factory: &dyn Fn(&str, &str) -> bool,
+    receiver_index: Option<&RustIndex>,
 ) -> bool {
     if binding.let_else().is_some() {
         return false;
@@ -12009,7 +12032,7 @@ fn tuple_binding_names_type(
         return false;
     };
     !enclosing_fn_binds(call, &head, factory)
-        && !enclosing_module_binds(call, &head)
+        && !enclosing_module_binds(call, &head, receiver_index)
         && factory(
             &tuple_receiver::tuple_element_request(position, arity),
             &head,

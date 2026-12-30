@@ -174,6 +174,37 @@ pub(crate) struct SeamInventory {
     pub(crate) consumed_sources: crate::analysis::consumed_source::ConsumedRustSources,
 }
 
+/// Seam inventory refusal when a corpus file changed between hashing and the
+/// inventory read (#21862). Classified on the unbounded authority message
+/// before `AttemptFailure` bounds `detail`.
+pub(crate) const SEAM_INVENTORY_CHANGED_DURING_ANALYSIS: &str = "changed during analysis";
+
+const INVENTORY_SOURCE_MOVED_DATA_KEY: &str = "inventory_source_moved";
+
+/// Typed `analysis_failed` for the seam inventory authority. The source-move
+/// flag is derived from the full error text, not the bounded `detail`.
+pub(crate) fn inventory_authority_attempt_failure(error: &str) -> AttemptFailure {
+    let source_moved = error.contains(SEAM_INVENTORY_CHANGED_DURING_ANALYSIS);
+    let mut failure = AttemptFailure::new(
+        CODE_ANALYSIS_FAILED,
+        format!("the seam inventory authority failed during refresh: {error}"),
+        "retry with ripr_refresh; if the failure persists, run `ripr agent packet` in the repository",
+    );
+    if source_moved {
+        failure = failure.with_data(json!({ INVENTORY_SOURCE_MOVED_DATA_KEY: true }));
+    }
+    failure
+}
+
+/// Whether a gathered inventory failure means the saved source moved mid-refresh.
+pub(crate) fn inventory_gather_failure_source_moved(failure: &AttemptFailure) -> bool {
+    failure.code == CODE_ANALYSIS_FAILED
+        && (failure.data.get(INVENTORY_SOURCE_MOVED_DATA_KEY) == Some(&json!(true))
+            || failure
+                .detail
+                .contains(SEAM_INVENTORY_CHANGED_DURING_ANALYSIS))
+}
+
 /// Gather the refresh's seam inventory. This runs inside the refresh attempt
 /// (the adapter's single allowed analysis), after the shared check authority
 /// completed: the diff-scoped seam inventory over the findings' own files
@@ -220,13 +251,7 @@ pub(crate) fn gather_seam_inventory(
             &changed_files,
             &changed_owner_names,
         )
-        .map_err(|error| {
-            AttemptFailure::new(
-                CODE_ANALYSIS_FAILED,
-                format!("the seam inventory authority failed during refresh: {error}"),
-                "retry with ripr_refresh; if the failure persists, run `ripr agent packet` in the repository",
-            )
-        })?;
+        .map_err(|error| inventory_authority_attempt_failure(&error))?;
         completeness = match scoped.repo_seam_limit {
             Some(limit) => {
                 // The scoped walk already lifts a default-cap cut within the

@@ -1,0 +1,9 @@
+# A limit imported inside the owner's body is not visible to the generated test (#20721).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/analysis/test_stub/tests.rs::a_limit_the_owner_imports_in_its_own_body_stays_a_fill_in",
+]
+code = [
+  "crates/ripr/src/analysis/test_stub/match_inputs.rs",
+]

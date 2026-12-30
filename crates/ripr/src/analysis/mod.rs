@@ -53,7 +53,7 @@ pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
 pub(crate) use ripr_contract::analysis::path_glob;
 mod pipeline;
-pub(crate) use name_letter::{is_name_byte_at, is_name_letter, starts_value_name};
+pub(crate) use name_letter::{folds_to_itself, is_name_byte_at, is_name_letter, starts_value_name};
 pub(crate) mod python_env;
 pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
 // Source-role recognition stays with the cfg-predicate authority (#3530/#3534);
@@ -435,7 +435,7 @@ pub(crate) fn targeted_typescript_findings_for_scope(
         ));
     }
     let absolute = root.join(file);
-    let source = std::fs::read_to_string(&absolute).map_err(|err| {
+    let source = crate::bounded_input::read_repository_artifact(&absolute).map_err(|err| {
         format!(
             "read TypeScript rerun scope {} failed: {err}",
             absolute.display()
