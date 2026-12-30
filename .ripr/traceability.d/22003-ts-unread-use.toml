@@ -1,0 +1,12 @@
+# Registers the reading of unjudged owner uses (#22003, #21797, #21799) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_unseen_change.rs::a_test_that_reaches_the_function_another_way_keeps_its_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_long_chain_of_callers_is_followed_to_its_test",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_caller_no_test_runs_is_no_reason_to_keep_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_method_is_run_where_its_instance_is_used",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/callers.rs",
+]

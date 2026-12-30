@@ -1,0 +1,6 @@
+# An exception policy status other than active or final is a load error (#21197).
+[[extend]]
+id = "RIPR-SPEC-0014"
+tests = [
+  "crates/ripr/tests/cli_smoke.rs::gate_evaluate_exception_policy_unsupported_status_is_config_error",
+]

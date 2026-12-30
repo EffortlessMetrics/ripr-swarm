@@ -3,6 +3,7 @@
 use crate::agent::loop_commands::{display_path, shell_arg};
 use crate::app::Mode;
 use crate::output::markdown::{code_span, inline_prose};
+use crate::output::review_comments::config_scope::config_scope_markdown;
 use serde_json::Value;
 use std::path::Path;
 
@@ -262,6 +263,7 @@ pub(super) fn push_analysis_scope_summary(
              for related-test or same-file seams)"
         ));
     }
+    lines.extend(value.map(config_scope_markdown).unwrap_or_default());
     if let Some(absent) = scope
         .get("absent_changed_files")
         .and_then(Value::as_array)

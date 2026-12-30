@@ -4728,12 +4728,17 @@ fn since_previous_names_each_kind_of_movement_and_caps_lists() -> Result<(), Str
         class: class.to_string(),
         related_tests_total: related,
         static_limitation: limit.map(str::to_string),
+        line: 1,
+        finding_id: String::new(),
     };
     let digest = |id: &str, base: Option<&str>, items: Vec<(String, ItemDigest)>| SnapshotDigest {
         snapshot_id: id.to_string(),
         base: base.map(str::to_string),
         source: RefreshSource::Committed,
-        items: items.into_iter().collect(),
+        items: items
+            .into_iter()
+            .map(|(id, item)| (id, vec![item]))
+            .collect(),
     };
     let before = vec![
         ("gone".to_string(), item("weakly_exposed", Some(1), None)),
@@ -4792,4 +4797,118 @@ fn since_previous_names_each_kind_of_movement_and_caps_lists() -> Result<(), Str
         "{cross}"
     );
     Ok(())
+}
+
+fn shared_member(finding: &str, line: u64, class: &str) -> ItemDigest {
+    ItemDigest {
+        class: class.to_string(),
+        related_tests_total: Some(1),
+        static_limitation: None,
+        line,
+        finding_id: finding.to_string(),
+    }
+}
+
+fn shared_digest(snapshot: &str, members: Vec<ItemDigest>) -> SnapshotDigest {
+    SnapshotDigest {
+        snapshot_id: snapshot.to_string(),
+        base: None,
+        source: RefreshSource::Committed,
+        items: [("shared".to_string(), members)].into_iter().collect(),
+    }
+}
+
+/// #20431: members of one shared canonical id are counted one by one. Alike
+/// members can be paired whatever their count; a moved line is not a change.
+#[test]
+fn since_previous_counts_each_member_of_a_shared_id() {
+    let two = shared_digest(
+        "a",
+        vec![
+            shared_member("f", 3, "weakly_exposed"),
+            shared_member("f.2", 6, "weakly_exposed"),
+        ],
+    );
+
+    let same = since_previous_digests(&two, &two);
+    assert_eq!(same["unchanged"], 2, "{same}");
+    assert_eq!(same["added_total"], 0, "{same}");
+    assert_eq!(same["removed_total"], 0, "{same}");
+
+    // The first goes away and the survivor takes its finding id.
+    let one = shared_digest("b", vec![shared_member("f", 6, "weakly_exposed")]);
+    let removed = since_previous_digests(&two, &one);
+    assert_eq!(removed["removed"], json!(["shared"]), "{removed}");
+    assert_eq!(removed["class_changed_total"], 0, "{removed}");
+    assert_eq!(removed["unchanged"], 1, "{removed}");
+    // The member on the surviving line is the kept one.
+    let added = since_previous_digests(&one, &two);
+    assert_eq!(added["added"], json!(["f"]), "{added}");
+    assert_eq!(added["unchanged"], 1, "{added}");
+
+    let moved = shared_digest(
+        "c",
+        vec![
+            shared_member("f", 6, "weakly_exposed"),
+            shared_member("f.2", 9, "weakly_exposed"),
+        ],
+    );
+    let shifted = since_previous_digests(&two, &moved);
+    assert_eq!(shifted["class_changed_total"], 0, "{shifted}");
+    assert_eq!(shifted["unchanged"], 2, "{shifted}");
+}
+
+/// #20431: two members that swap classes are two class changes, never two
+/// unchanged items.
+#[test]
+fn since_previous_reports_a_class_swap_between_shared_members() {
+    let before = shared_digest(
+        "a",
+        vec![
+            shared_member("f", 3, "weakly_exposed"),
+            shared_member("f.2", 6, "exposed"),
+        ],
+    );
+    let swapped = shared_digest(
+        "b",
+        vec![
+            shared_member("f", 3, "exposed"),
+            shared_member("f.2", 6, "weakly_exposed"),
+        ],
+    );
+    let since = since_previous_digests(&before, &swapped);
+    assert_eq!(
+        since["class_changed"],
+        json!([
+            { "canonical_id": "shared", "finding_id": "f", "before": "weakly_exposed", "after": "exposed" },
+            { "canonical_id": "shared", "finding_id": "f.2", "before": "exposed", "after": "weakly_exposed" },
+        ]),
+        "{since}"
+    );
+    assert_eq!(since["unchanged"], 0, "{since}");
+}
+
+/// #20431: when the count changes and the members differ, which one remains
+/// is not known, so a regressed survivor is never counted as unchanged, on
+/// either line.
+#[test]
+fn since_previous_never_hides_a_regression_when_a_shared_group_shrinks() {
+    let two = shared_digest(
+        "a",
+        vec![
+            shared_member("f", 3, "weakly_exposed"),
+            shared_member("f.2", 6, "exposed"),
+        ],
+    );
+    for line in [3, 6] {
+        let one = shared_digest("b", vec![shared_member("f", line, "weakly_exposed")]);
+        let since = since_previous_digests(&two, &one);
+        assert_eq!(since["unchanged"], 0, "{since}");
+        assert_eq!(since["removed"], json!(["shared", "shared"]), "{since}");
+        assert_eq!(since["added"], json!(["shared"]), "{since}");
+        let grown = since_previous_digests(&one, &two);
+        assert_eq!(grown["unchanged"], 0, "{grown}");
+        assert_eq!(grown["removed"], json!(["shared"]), "{grown}");
+        assert_eq!(grown["added"], json!(["f", "f.2"]), "{grown}");
+    }
 }

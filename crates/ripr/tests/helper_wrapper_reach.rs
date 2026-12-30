@@ -3201,7 +3201,7 @@ fn forwarder_method_receiver_of_an_unestablished_type_is_not_related() -> Result
     for tests in [
         // A parameter-typed or rebound receiver is not built as a `Pool` here.
         "        let mut pool = std::collections::HashSet::<usize>::new();\n        assert!(pool.grow(4).is_ok());",
-        "        let mut pool = make_pool();\n        assert_eq!(pool.grow(4), Ok(true));",
+        "        let mut pool = std::convert::identity(make_pool());\n        assert_eq!(pool.grow(4), Ok(true));",
         "        let mut pool = Pool { spilled: false };\n        let mut pool = vec![1];\n        assert_eq!(pool.grow(4), Ok(true));",
     ] {
         let finding = forwarder_finding(
@@ -3211,6 +3211,23 @@ fn forwarder_method_receiver_of_an_unestablished_type_is_not_related() -> Result
         )?;
         assert_forwarder_not_related(&finding, tests);
     }
+    Ok(())
+}
+
+// #20447: the return type `make_pool` declares types the receiver.
+#[test]
+fn forwarder_method_receiver_built_by_a_declared_function_is_related() -> Result<(), String> {
+    let finding = forwarder_finding(
+        "fn make_pool() -> Pool { Pool { spilled: false } }",
+        FORWARDING_METHOD,
+        "        let mut pool = make_pool();\n        assert_eq!(pool.grow(4), Ok(true));",
+    )?;
+    assert_eq!(
+        relation_of(&finding, "grow_pins_the_boundary"),
+        Some("helper_owner_call"),
+        "{finding}"
+    );
+    assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
 

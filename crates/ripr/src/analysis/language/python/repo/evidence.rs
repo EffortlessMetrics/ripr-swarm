@@ -397,6 +397,14 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
     super::super::fixtures::record_bare_sibling_imports(&mut all_tests, |path| {
         crate::analysis::disk_spelling::exists_exactly(&root.join(path))
     });
+    // #20397 review: a module-level route client is kept only after the
+    // fixture pass rules out a fixture that patches it. This pipeline attaches
+    // no fixture definitions, so it reads no module-level client.
+    for test in &mut all_tests {
+        if !test.constant_rebinding.module_route_clients.is_empty() {
+            test.constant_rebinding.module_route_clients = Default::default();
+        }
+    }
     super::super::module_constants::apply_foreign_module_attribute_writes(
         &mut all_tests,
         &module_attribute_writes,
@@ -1060,10 +1068,14 @@ fn build_behavior_item(
         super::super::sink_alignment::AlignmentSite {
             literal_pair: None,
             result_selectors: result_selectors.as_deref(),
+            // Repo mode has no old line, so no `is None` pin can be shown to
+            // discriminate an edit; fail closed (#18100 J2).
+            none_pins: None,
             module_globals: module_globals.as_slice(),
             feeds_return,
             unreturned_field_store: false,
             self_returned_fields: &[],
+            fields_apart: None,
             unread_store: false,
         },
     );
