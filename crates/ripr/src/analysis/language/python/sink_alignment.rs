@@ -172,6 +172,9 @@ impl SinkAlignment {
         if !matches!(evidence.activation, BoundaryActivation::Observed) {
             return alignment;
         }
+        if alignment.alignment_reason != "strong_oracle_observes_different_sink" {
+            return alignment;
+        }
         let strong_rows = related
             .iter()
             .filter(|row| row.oracle_strength.rank() >= OracleStrength::Strong.rank())
@@ -208,8 +211,7 @@ impl SinkAlignment {
             .find(|test| {
                 test.line == row.line
                     && super::test_activation::activation_control(test).is_none()
-                    && (strong_test_imports_owner_from_module(&[row], &prep.lookup, owner)
-                        || strong_test_calls_free_function_owner(test, owner, oracle))
+                    && strong_test_calls_free_function_owner(test, owner, oracle)
             })
             .is_none()
         {
