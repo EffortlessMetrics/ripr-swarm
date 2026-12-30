@@ -12655,7 +12655,7 @@ pub(crate) fn classify_resolved_owner(
     // class cannot be checked yet, so its answer stands.
     let entered = finding
         .as_ref()
-        .is_none_or(|finding| finding.ripr.infection.state != StageState::No);
+        .is_none_or(|finding| finding.ripr.infect.state != StageState::No);
     if guard_unchanged
         && entered
         && ErrorChangeFacts::read(Some(&view.old_statement), &view.statement)
