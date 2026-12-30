@@ -7369,8 +7369,7 @@ all of these:
 
 The body may also end in a `match` whose patterns are literals, `|` and `_`.
 
-The tests are `crates/ripr/tests/text_exit_other_input_20831.rs` and
-`crates/ripr/tests/caller_tested_elsewhere_20956.rs`.
+The tests are `crates/ripr/tests/text_exit_other_input_20831.rs`.
 
 ### Other forms of a returned value both versions agree on (#20956)
 
