@@ -363,6 +363,7 @@ mod type_check_files;
 mod typeof_kind;
 #[cfg(test)]
 mod typeof_kind_tests;
+mod unread_components;
 mod unused_default_guard;
 mod version_run;
 mod whole_owner_value;
@@ -565,9 +566,11 @@ fn source_type_for_extension(path: &Path) -> SourceType {
 type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 
 /// Per-run reach facts a changed owner's line context reads: the fan-in
-/// limit (#13592) and the modules a computed load may reach (#18359).
+/// limit (#13592), the modules a computed load may reach (#18359) and the
+/// modules below a component file ripr does not read (#20700).
 #[derive(Clone, Copy)]
 struct OwnerReachLimits<'r> {
+    unread_components: &'r unread_components::UnreadComponents<'r>,
     fan_in_limited: &'r FanInLimitedOwners,
     computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
     caller_reach: &'r caller_reach::CallerReachIndex<'r>,
@@ -587,6 +590,7 @@ fn changed_owner_line_context<'a>(
     module_graph: &offpath_mocks::ModuleGraphInputs<'_>,
 ) -> OwnerLineContext<'a> {
     let OwnerReachLimits {
+        unread_components,
         fan_in_limited,
         computed_load_reach,
         caller_reach,
@@ -607,7 +611,7 @@ fn changed_owner_line_context<'a>(
     // The classifier reads it only when no test relates the owner: the
     // disclosure replaces a `no_static_path` and nothing else.
     if !computed_load_reach.is_empty() {
-        context.computed_module_load = computed_load_reach
+        context.untraced_reach = computed_load_reach
             .importer_of(
                 owner,
                 reexport_index,
@@ -615,8 +619,18 @@ fn changed_owner_line_context<'a>(
                 Some(workspace_root),
             )
             .map(|(load, module)| {
-                classifier::computed_module_load_missing(owner, &load.test_file, load.line, module)
+                classifier::UntracedReach::ComputedLoad(classifier::computed_module_load_missing(
+                    owner,
+                    &load.test_file,
+                    load.line,
+                    module,
+                ))
             });
+    }
+    if context.untraced_reach.is_none() && context.related_candidates.is_empty() {
+        context.untraced_reach = unread_components
+            .reach(owner, reexport_index)
+            .map(|reach| classifier::UntracedReach::Component(reach.missing));
     }
     // #21293: read only for an owner that would say "no test found".
     if context.related_candidates.is_empty() {
@@ -1753,6 +1767,13 @@ impl TypeScriptAdapter {
             }
         }
 
+        // #20700: a test that loads a `.vue` or `.svelte` file may reach any
+        // module that component imports.
+        let unread_components = unread_components::UnreadComponents::new(
+            &module_graph,
+            all_tests.iter().map(|test| test.file.as_path()),
+        );
+
         // #15924: a changed ordinary method or getter is also reached on an
         // instance of a class that inherits it unchanged. Resolved only for
         // changed files, through the re-export index's import identity.
@@ -2313,6 +2334,7 @@ impl TypeScriptAdapter {
                                 &reexport_index,
                                 &relation_index,
                                 OwnerReachLimits {
+                                    unread_components: &unread_components,
                                     fan_in_limited: &cross_module_fan_in_limited,
                                     computed_load_reach: &computed_load_reach,
                                     caller_reach: &caller_reach,
@@ -2709,6 +2731,7 @@ impl TypeScriptAdapter {
                             &reexport_index,
                             &relation_index,
                             OwnerReachLimits {
+                                unread_components: &unread_components,
                                 fan_in_limited: &cross_module_fan_in_limited,
                                 computed_load_reach: &computed_load_reach,
                                 caller_reach: &caller_reach,
@@ -2991,6 +3014,15 @@ impl TypeScriptAdapter {
                     "typescript_name_only_test_classification: the file was read as a test by its name alone and its source shows no test call; no readable runner config excludes it, so its changed lines were not probed",
                 )?,
             );
+        }
+
+        // #20700: the findings read unknown because the only route a test may
+        // take to them runs through a component file ripr does not read.
+        if let Some(limitation) = unread_component_limitation(
+            &unread_components
+                .components_of(findings.iter().map(|finding| finding.missing.as_slice())),
+        )? {
+            limitations.push(limitation);
         }
 
         // Capped-read bounds are named limitations, never silent skips. The
@@ -3301,6 +3333,56 @@ fn test_extraction_partial_summary(
             ))
         }
     }
+}
+
+/// Components named in a multi-component summary.
+const UNREAD_COMPONENT_SAMPLES: usize = 3;
+
+/// One typed limitation for the component files that stand between a test and
+/// a changed owner (#20700), each with the number of findings it covers.
+fn unread_component_limitation(
+    components: &std::collections::BTreeMap<PathBuf, u64>,
+) -> Result<Option<AnalysisLimitation>, String> {
+    if components.is_empty() {
+        return Ok(None);
+    }
+    let findings: u64 = components.values().sum();
+    let limitation = AnalysisLimitation::new(
+        AnalysisLimitationKind::LanguageScopeUnsupported,
+        AnalysisStage::LanguageAdapter,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::VerifySeparately,
+            "ripr does not read component files. Check by hand whether the tests that load the named component assert what this change affects.",
+        )?,
+    )
+    .with_affected_items(findings)?;
+    let names: Vec<String> = components
+        .keys()
+        .map(|file| normalized_path(file))
+        .collect();
+    let [only] = names.as_slice() else {
+        let shown = names.len().min(UNREAD_COMPONENT_SAMPLES);
+        let more = match names.len() - shown {
+            0 => String::new(),
+            more => format!(" (+{more} more)"),
+        };
+        let head = format!(
+            "typescript_unread_component_route: tests load {} component files that reach the changed code, and ripr does not read them",
+            names.len()
+        );
+        let detail = format!("{head}: {}{more}", names[..shown].join(", "));
+        let fits =
+            detail.chars().count() <= crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS;
+        return limitation
+            .with_detail(if fits { detail } else { head })
+            .map(Some);
+    };
+    limitation
+        .with_path(only)?
+        .with_detail(
+            "typescript_unread_component_route: a test loads this component, which reaches the changed code, and ripr does not read it",
+        )
+        .map(Some)
 }
 
 /// Recovery for conditional assertion credit. Static analysis cannot decide
