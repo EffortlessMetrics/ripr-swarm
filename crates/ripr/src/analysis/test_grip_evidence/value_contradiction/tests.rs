@@ -895,9 +895,12 @@ fn integer_methods_fold_on_integer_receivers() {
 
 #[test]
 fn unsupported_methods_floats_and_overflow_stay_not_evaluable() {
-    // Only pow/min/max fold; any other method, a float literal and a
-    // `pow` that overflows the declared width fail the whole fold.
-    assert_eq!(fold_text("fn f(a: u32) -> u32 { a.abs() }", &[1]), None);
+    // A method that the fold does not know, a float literal and a `pow` that
+    // overflows the declared width fail the whole fold.
+    assert_eq!(
+        fold_text("fn f(a: u32) -> u32 { a.count_ones() }", &[1]),
+        None
+    );
     assert_eq!(fold_text("fn f(a: u32) -> u32 { a.pow(-1) }", &[1]), None);
     assert_eq!(fold_text("fn f(a: u32) -> u32 { a * 0.85 }", &[1]), None);
     assert_eq!(fold_text("fn f(a: u32) -> u8 { 3u8.pow(a) }", &[9]), None);
@@ -927,6 +930,37 @@ fn bitwise_shift_clamp_and_saturating_forms_fold_with_rust_precedence() {
     assert_eq!(fold("a.clamp(2, 5)", 0), Some(2));
     assert_eq!(fold("a.saturating_sub(10)", 4), Some(0));
     assert_eq!(fold("a.saturating_add(10)", 4), Some(14));
+}
+
+#[test]
+fn sign_and_remainder_methods_fold_where_they_cannot_overflow() {
+    let fold = |expression: &str, argument: i128| {
+        fold_text(
+            &format!("fn f(a: i8) -> i8 {{ {expression} }}"),
+            &[argument],
+        )
+    };
+    assert_eq!(fold("(a - 5).abs()", 3), Some(2));
+    assert_eq!(fold("(a - 5).abs()", 7), Some(2));
+    assert_eq!(fold("(a - 5).signum()", 3), Some(-1));
+    assert_eq!(fold("a.rem_euclid(4)", -3), Some(1));
+    assert_eq!(
+        fold_text("fn f(a: i8, b: i8) -> u8 { a.abs_diff(b) }", &[-128, 127]),
+        Some(255)
+    );
+    // `i8::MIN.abs()` and `i8::MIN.rem_euclid(-1)` panic, as a zero divisor
+    // does.
+    assert_eq!(fold("a.abs()", -128), None);
+    assert_eq!(fold("a.rem_euclid(-1)", -128), None);
+    assert_eq!(fold("a.rem_euclid(0)", 4), None);
+    // The receiver's own width is not known here.
+    assert_eq!(
+        fold_text(
+            "fn f(a: i8) -> i32 { if a.abs() > 0 { 1 } else { 0 } }",
+            &[-128]
+        ),
+        None
+    );
 }
 
 #[test]
@@ -1493,6 +1527,32 @@ fn a_byte_literal_input_or_operand_is_read_as_its_integer() -> Result<(), String
     // A `char` argument is not a byte and stays unread.
     let as_char = "#[test]\nfn t() {\n    assert_eq!(owner('3' as u8), 3);\n}";
     assert!(!invisible(owner, before, after, as_char)?);
+    Ok(())
+}
+
+/// #21280: `'a'` is read as `97u32`. Where the owner spells that number too, the
+/// changed place is not known in the read text, and nothing is compared.
+#[test]
+fn a_changed_char_beside_its_own_number_is_not_compared() -> Result<(), String> {
+    for (number, compared) in [("96u32", true), ("97u32", false)] {
+        let source = format!(
+            "pub fn owner(c: char, n: u32) -> u32 {{\n    if n > {number} {{ 1 }} else if c > 'a' {{ 2 }} else {{ 3 }}\n}}\n"
+        );
+        let facts = RaRustSyntaxAdapter
+            .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+            .map_err(|error| format!("source summarizes: {error}"))?;
+        let function = facts
+            .functions
+            .iter()
+            .find(|function| function.name == "owner")
+            .ok_or("owner function is indexed")?;
+        let change = PointerReturnChange::new(function, Some("'b'"), "'a'", true);
+        assert_eq!(change.is_some(), compared, "{number}");
+        if let Some(change) = change {
+            assert!(change.refuses_call("owner('c', 0)"));
+            assert!(!change.refuses_call("owner('b', 0)"));
+        }
+    }
     Ok(())
 }
 

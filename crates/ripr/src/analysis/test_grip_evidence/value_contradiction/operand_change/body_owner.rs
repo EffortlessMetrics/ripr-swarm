@@ -16,13 +16,15 @@ use super::{
 };
 use ra_ap_syntax::{AstNode, ast, ast::HasGenericArgs, ast::HasName};
 
-/// The owner's body on each version.
-pub(super) struct BodyOwner {
-    current: Body,
-    baseline: Body,
+/// The owner on each version.
+pub(super) enum BodyOwner {
+    /// Its body, which is run.
+    Run { current: Body, baseline: Body },
+    /// What it returns, which the caller worked out.
+    Known { current: Operand, baseline: Operand },
 }
 
-struct Body {
+pub(super) struct Body {
     parameters: Vec<(String, Declared)>,
     returned: Declared,
     block: ast::BlockExpr,
@@ -50,10 +52,23 @@ enum Exit {
 
 impl BodyOwner {
     pub(super) fn read(current: &str, baseline: &str) -> Option<Self> {
-        Some(Self {
+        Some(Self::Run {
             current: Body::read(current)?,
             baseline: Body::read(baseline)?,
         })
+    }
+
+    pub(super) fn known(current: Operand, baseline: Operand) -> Self {
+        Self::Known { current, baseline }
+    }
+
+    /// What `version` returns, when that is known without running it.
+    pub(super) fn known_at(&self, version: Version) -> Option<Operand> {
+        match (self, version) {
+            (Self::Known { current, .. }, Version::Current) => Some(current.clone()),
+            (Self::Known { baseline, .. }, Version::Baseline) => Some(baseline.clone()),
+            (Self::Run { .. }, _) => None,
+        }
     }
 
     /// The value `version` returns for `arguments`.
@@ -63,9 +78,10 @@ impl BodyOwner {
         version: Version,
         arguments: Vec<Operand>,
     ) -> Option<Operand> {
-        let body = match version {
-            Version::Current => &self.current,
-            Version::Baseline => &self.baseline,
+        let body = match (self, version) {
+            (Self::Run { current, .. }, Version::Current) => current,
+            (Self::Run { baseline, .. }, Version::Baseline) => baseline,
+            (Self::Known { .. }, _) => return self.known_at(version),
         };
         if arguments.len() != body.parameters.len() {
             return None;

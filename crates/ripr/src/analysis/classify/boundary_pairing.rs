@@ -367,19 +367,25 @@ pub(in crate::analysis) fn has_same_test_boundary_oracle_pairing(
     // not read (a `collect` into a rebound `Vec`) pairs nothing. Computed
     // once for every related test.
     if owner_adaptor_tail(owner).is_some_and(|tail| tail.closure_body_is(&probe.expression)) {
-        let Some(element) = admitted_owner_adaptor_tail(owner, index)
-            .and_then(|tail| adaptor_element_boundary(probe, tail))
-        else {
-            return false;
-        };
+        let element = admitted_owner_adaptor_tail(owner, index)
+            .and_then(|tail| adaptor_element_boundary(probe, tail));
         return related_tests.iter().any(|test| {
-            test_pairs_boundary_element(
+            element.as_ref().is_some_and(|element| {
+                test_pairs_boundary_element(
+                    owner,
+                    test,
+                    element,
+                    assertion_admitted,
+                    owner_pinned,
+                    helper_loan,
+                    index,
+                )
+            }) || test_pins_a_separating_list(
+                probe,
                 owner,
                 test,
-                &element,
                 assertion_admitted,
                 owner_pinned,
-                helper_loan,
                 index,
             )
         });
@@ -888,11 +894,40 @@ fn test_pairs_boundary_element(
         ) {
             return false;
         }
-        whole_owner_call_operands(test, &operands, owner)
+        whole_owner_call_operands(test, &operands, owner, true)
             .iter()
             .any(|arguments| {
                 arguments_feed_boundary_element(test, None, arguments, &assertion.text, element)
             })
+    })
+}
+
+/// #21446: whether an admitted assertion of `test` compares one whole owner
+/// call at whose elements the two versions of the closure body differ.
+fn test_pins_a_separating_list(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion_admitted: &dyn Fn(&TestSummary, &OracleFact) -> bool,
+    owner_pinned: &dyn Fn(&TestSummary, &OracleFact) -> bool,
+    index: &RustIndex,
+) -> bool {
+    let scope = super::argument_fold::FoldScope::of_test(test, index);
+    test.assertions.iter().any(|assertion| {
+        if !(test.start_line..=test.end_line).contains(&assertion.line)
+            || !assertion_admitted(test, assertion)
+            || !(assertion_is_discriminating(assertion) || owner_pinned(test, assertion))
+        {
+            return false;
+        }
+        let operands = pairing_assertion_subject_text(assertion, &owner.name, test);
+        let site_line = owner_call_line_in_assertion(assertion, test, &owner.name);
+        super::call_identity::boundary_owner_calls_resolve(index, owner, test, &operands, site_line)
+            && whole_owner_call_operands(test, &operands, owner, true)
+                .iter()
+                .any(|arguments| {
+                    call_separates_the_edit(probe, owner, test, arguments, scope) == Some(true)
+                })
     })
 }
 
@@ -928,7 +963,7 @@ fn loan_pairs_boundary_element(
     if loan.parameters.is_empty() || owner_call_count(&loan.helper, &owner.name) != 1 {
         return false;
     }
-    whole_owner_call_operands(test, assertion_text, owner)
+    whole_owner_call_operands(test, assertion_text, owner, false)
         .iter()
         .any(|arguments| {
             arguments_feed_boundary_element(test, Some(loan), arguments, assertion_text, element)
@@ -942,10 +977,14 @@ fn loan_pairs_boundary_element(
 /// a projection of the owner's result, which may not tell the changed
 /// closure value apart, so it never pairs with an element boundary
 /// (RIPR-SPEC-0265 rule 1).
+///
+/// `paths_resolve` says that the shared call identity settled every call of
+/// the text on the owner, so `app::f(..)` counts too.
 fn whole_owner_call_operands(
     test: &TestSummary,
     assertion_text: &str,
     owner: &FunctionSummary,
+    paths_resolve: bool,
 ) -> Vec<Vec<String>> {
     asserted_result_operands(test, assertion_text, owner)
         .iter()
@@ -954,6 +993,20 @@ fn whole_owner_call_operands(
             let lists = owner_call_argument_lists(operand, &owner.name);
             let [(_, arguments)] = lists.as_slice() else {
                 return None;
+            };
+            // The call identity admits every path to a method, so only a free
+            // function is read through one.
+            let operand = match operand.split_once(&format!("::{}(", owner.name)) {
+                Some((path, _))
+                    if paths_resolve
+                        && owner.item.container == FunctionContainer::Free
+                        && path
+                            .chars()
+                            .all(|ch| ch.is_alphanumeric() || "_:".contains(ch)) =>
+                {
+                    operand.get(path.len() + 2..)?
+                }
+                _ => operand,
             };
             (operand.starts_with(&format!("{}(", owner.name))
                 && delimited_contents_at(operand, owner.name.len())
@@ -1405,6 +1458,18 @@ fn assertion_observes_boundary_owner_call(
     } else {
         owner_call_sites(&subject, owner)
     };
+    let separated = lists
+        .iter()
+        .map(|arguments| call_separates_the_edit(probe, owner, test, arguments, scope))
+        .collect::<Vec<_>>();
+    if separated.contains(&Some(true)) {
+        return true;
+    }
+    // No call passes a value at which the versions differ, so the value at the
+    // boundary that the readings below look for shows nothing.
+    if !separated.is_empty() && separated.iter().all(|answer| *answer == Some(false)) {
+        return false;
+    }
     // #13037: a comparison guarded by `&& flag` pairs only with a call that
     // sits on the boundary and holds every guard. A guarded shape the rule
     // declines pairs with nothing: the readings below see the comparison
@@ -2630,6 +2695,46 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
     ))
 }
 
+/// Whether `condition` of `owner` is evaluated at a call's arguments. A
+/// comparison of two plain operands is read by its boundary instead. One with
+/// several parts, on a field or method, that computes, or on the element of a
+/// loop is not:
+/// the operands of its first comparison may belong to an unchanged part, or
+/// be no parameter.
+pub(super) fn is_read_as_a_whole(owner: &FunctionSummary, condition: &str) -> bool {
+    ["&&", "||", ".", "*", "%", "/", "+", "-"]
+        .iter()
+        .any(|part| condition.contains(part))
+        || owner.body.contains("for ")
+}
+
+/// Whether the old and the new condition of `probe` answer differently for
+/// `arguments`. A condition with several parts, or on a field or method of a
+/// parameter, is read this way whichever part the edit touched. The operands
+/// of its first comparison alone may belong to an unchanged part. `None` when
+/// it is not read this way or not read at all.
+fn call_separates_the_edit(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    arguments: &[String],
+    scope: super::argument_fold::FoldScope<'_>,
+) -> Option<bool> {
+    let before = probe.before.as_deref()?;
+    is_read_as_a_whole(owner, &probe.expression)
+        .then(|| {
+            crate::analysis::test_grip_evidence::condition_edit_separates_at(
+                owner,
+                (before.trim(), probe.expression.trim()),
+                test,
+                arguments,
+                scope.index,
+                &|name| scope.owner_constant(owner, name),
+            )
+        })
+        .flatten()
+}
+
 fn argument_list_activates_boundary(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -2637,6 +2742,9 @@ fn argument_list_activates_boundary(
     arguments: &[String],
     scope: super::argument_fold::FoldScope<'_>,
 ) -> bool {
+    if let Some(separated) = call_separates_the_edit(probe, owner, test, arguments, scope) {
+        return separated;
+    }
     let arg_values: Vec<Vec<String>> = arguments
         .iter()
         .map(|argument| pairing_argument_values(test, argument, scope))

@@ -27,7 +27,7 @@ pub(in crate::analysis) use arm_value_flow::{ArmValueFlow, evaluate_arm_value_fl
 mod compile_time_guard;
 mod const_readers;
 mod context;
-mod custom_eq;
+pub(in crate::analysis) mod custom_eq;
 mod decision;
 mod derived_value;
 mod diff_touched;
@@ -35,14 +35,15 @@ mod discarded_owner_value;
 mod display_text_flow;
 mod from_str_flow;
 pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_display_text_flow};
-pub(in crate::analysis) use from_str_flow::{FromStrFlow, evaluate_from_str_flow};
-mod disjunction_boundary;
+pub(in crate::analysis) mod disjunction_boundary;
 pub(in crate::analysis) use disjunction_boundary::{
     refine_changed_guard, seam_boundary_no_call_decides,
 };
+pub(in crate::analysis) use from_str_flow::{FromStrFlow, evaluate_from_str_flow};
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
 mod element_field_pin;
+pub(in crate::analysis) mod equality_twin;
 mod field_reach;
 mod field_read_tail;
 mod flow;
@@ -156,6 +157,8 @@ pub(in crate::analysis) use activation::{
     UnreadItems, missing_guard_entry_discriminator, mounts_path_module,
     owner_named_outside_related_tests, tests_may_reach_owner_unread, unread_expansion_looked_past,
 };
+pub(in crate::analysis) use activation::{are_one_literal, are_two_literals};
+pub(in crate::analysis) use argument_fold::constant_of_owner;
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,

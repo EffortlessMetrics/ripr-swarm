@@ -115,6 +115,12 @@ fn element_type_names(literal: &str) -> Option<ElementType> {
     })
 }
 
+/// Whether the workspace writes `PartialEq` by hand for `ty`, borrowed or not.
+pub(in crate::analysis) fn compares_by_hand(ty: &str, index: &RustIndex) -> bool {
+    let name = ty.trim_start_matches(['&', ' ']);
+    handwritten_partial_eq_types(index).contains(name)
+}
+
 /// Self-type names of every hand-written `impl PartialEq .. for T` in the
 /// workspace, whatever the trait's generic argument.
 fn handwritten_partial_eq_types(index: &RustIndex) -> BTreeSet<String> {

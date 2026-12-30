@@ -2603,6 +2603,21 @@ impl ExpectedOperand {
     }
 }
 
+/// Whether two texts are literals of one value, however each is spelled.
+pub(in crate::analysis) fn are_one_literal(left: &str, right: &str) -> bool {
+    ExpectedOperand::read(left).shown_equal_to(&ExpectedOperand::read(right))
+}
+
+/// Whether two texts are literals of one kind and of different values.
+pub(in crate::analysis) fn are_two_literals(left: &str, right: &str) -> bool {
+    match (ExpectedLiteral::parse(left), ExpectedLiteral::parse(right)) {
+        (Some(left), Some(right)) => {
+            std::mem::discriminant(&left) == std::mem::discriminant(&right) && left != right
+        }
+        _ => false,
+    }
+}
+
 /// A literal with one certain value, however it is spelled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ExpectedLiteral {
@@ -14029,6 +14044,35 @@ fn boundary_constant(
         lookup,
         offset,
     })
+}
+
+/// The integers that the constants compared in `condition` hold (#21321):
+/// `50` for `n > LIMIT` with `const LIMIT: i32 = 50;`.
+pub(super) fn constant_boundary_literals(
+    condition: &str,
+    owner: &FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Vec<String> {
+    let Some((left, right)) = comparison_operands(condition) else {
+        return Vec::new();
+    };
+    [left, right]
+        .iter()
+        .filter_map(|operand| {
+            let constant = boundary_constant(owner, operand, index);
+            let own = constant.as_ref().is_none_or(|constant| {
+                index.files().get(&owner.file).is_some_and(|file| {
+                    super::argument_fold::declared_beside(
+                        &file.data().source,
+                        owner,
+                        &constant.name,
+                    )
+                })
+            });
+            visible_operand(operand, constant.as_ref()).filter(|_| own)
+        })
+        .map(|operand| operand.value.replace('_', ""))
+        .collect()
 }
 
 /// The statically visible value of the right-hand boundary operand: its
