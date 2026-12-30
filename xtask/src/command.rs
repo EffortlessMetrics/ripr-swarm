@@ -31,6 +31,7 @@ pub(crate) enum XtaskCommand {
     SuggestedFixes,
     Precommit,
     CiPolicy,
+    CiPolicyBesideTestShards,
     CiPolicyNative(Vec<String>),
     CheckFast,
     CheckPr,
@@ -290,6 +291,9 @@ impl XtaskCommand {
             "suggested-fixes" => Self::SuggestedFixes,
             "precommit" => Self::Precommit,
             "ci-policy" if rest.is_empty() => Self::CiPolicy,
+            "ci-policy" if rest == ["--covered-by-in-test-shards"] => {
+                Self::CiPolicyBesideTestShards
+            }
             "ci-policy" => Self::Unknown(format!("ci-policy {}", rest.join(" "))),
             "ci-policy-native" => Self::CiPolicyNative(rest),
             "check-fast" => Self::CheckFast,
@@ -1454,7 +1458,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/ci-policy.{json,md}",
             false,
             true,
-            "Runs the existing repository policy and complete change-set/whitespace checks with nine-scan collect-all, without formatting or local selected Clippy. CI retains its explicit cargo fmt --check and full workspace/all-target Clippy obligations. Does not produce a local precommit receipt.",
+            "Runs the existing repository policy and complete change-set/whitespace checks with nine-scan collect-all, without formatting or local selected Clippy. CI retains its explicit cargo fmt --check and full workspace/all-target Clippy obligations. Does not produce a local precommit receipt. `--covered-by-in-test-shards` leaves the test-valued covered_by selectors to `verify-test-shards --check-covered-by` of the same run.",
         ),
         command_entry(
             "ci-policy-native gate",

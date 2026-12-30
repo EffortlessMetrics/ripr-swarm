@@ -24,8 +24,7 @@ const SHARDED_RECEIPT_COMMAND: &str = "printf 'profile=ci\\nshard=%s/2\\ncommand
 const COMBINED_PR_EVIDENCE_PRINTF: &str = "printf '| pr_evidence | %s |\\n| pr_evidence scope | %s |\\n' \"${PR_EVIDENCE_RESULT:-not_reported}\" \"${PR_EVIDENCE_SCOPE:-not_reported}\"";
 const AGENT_SKILLS_COMMAND: &str =
     "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight";
-const CI_POLICY_COMMAND: &str =
-    "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
+const CI_POLICY_COMMAND: &str = "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}";
 const REQUIRED_GATES: &[(&str, &str)] = &[
     ("formatting", "cargo fmt --check"),
     ("agent_skills", AGENT_SKILLS_COMMAND),
@@ -2039,7 +2038,7 @@ fn discovery_hook_is_closed(shards: &str) -> bool {
         return false;
     };
     if !verify_run.contains(
-        "-- verify-test-shards \\\n  --require-native-list-supervision \\\n  --by-target-kind \\\n",
+        "-- verify-test-shards \\\n  --require-native-list-supervision \\\n  --by-target-kind \\\n  --check-covered-by \\\n",
     ) {
         return false;
     }
@@ -2138,6 +2137,7 @@ fn native_discovery_hook_preserves_calls_and_scope() {
         ),
         ("            --require-native-list-supervision \\\n", ""),
         ("            --by-target-kind \\\n", ""),
+        ("            --check-covered-by \\\n", ""),
         ("rm -rf -- target/nextest/ci/discovery", ":"),
     ] {
         let changed = SHARDS.replacen(before, after, 1);
@@ -2281,6 +2281,29 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
         }
     }
     findings
+}
+
+/// The gates job may leave the `covered_by` test selectors to the shards only
+/// when shards run, and the shard verifier must then check them (#20418).
+#[test]
+fn covered_by_selectors_are_left_only_to_a_verifier_that_checks_them() {
+    let left = "${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}";
+    assert!(CI_POLICY_COMMAND.ends_with(left));
+    assert_eq!(WORKFLOW.matches("covered-by-in-test-shards").count(), 1);
+    assert!(measured_gate_exits_are_native(WORKFLOW));
+    for changed in [
+        "--covered-by-in-test-shards",
+        "${{ inputs.test-shards == 1 && '--covered-by-in-test-shards' || '' }}",
+        "",
+    ] {
+        let changed = WORKFLOW.replace(left, changed);
+        assert!(!measured_gate_exits_are_native(&changed));
+    }
+    assert!(discovery_hook_is_closed(SHARDS));
+    assert!(SHARDS.contains("\n            /policy/non-rust-allowlist.toml\n"));
+    let unchecked = SHARDS.replace("            --check-covered-by \\\n", "");
+    assert_ne!(unchecked, SHARDS);
+    assert!(!discovery_hook_is_closed(&unchecked));
 }
 
 #[test]
@@ -2541,6 +2564,7 @@ fn sharded_hosted_tests_reject_a_dropped_or_softened_shard_check() {
         ("-- verify-test-shards", "-- other-command"),
         ("            --require-native-list-supervision \\\n", ""),
         ("            --by-target-kind \\\n", ""),
+        ("            --check-covered-by \\\n", ""),
         (
             "python3 tools/ci/shard-verifier-artifact.py launch",
             "target/xtask-binary/xtask verify-test-shards",

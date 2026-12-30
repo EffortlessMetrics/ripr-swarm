@@ -31915,7 +31915,7 @@ jobs:
       - run: cargo xtask check-static-language
       - run: cargo policy preflight
       - run: cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight
-      - run: cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy
+      - run: cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}
       - name: Required Rust gates
         run: |
           cargo fmt --check
@@ -31958,7 +31958,7 @@ jobs:
             "check-agent-skills",
         ),
         (
-            "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy",
+            "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}",
             "ci-policy",
         ),
     ] {
@@ -55291,7 +55291,7 @@ fn required_ci_policy_invocation_count(workflow: &str) -> usize {
             matches!(
                 *line,
                 "cargo xtask ci-policy"
-                    | "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy"
+                    | "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}"
             )
         })
         .count()
@@ -55300,7 +55300,7 @@ fn required_ci_policy_invocation_count(workflow: &str) -> usize {
 #[test]
 fn ci_policy_invocation_count_requires_one_exact_workflow_command() {
     let workflow = include_str!("../../.github/workflows/rust-gates.yml");
-    let measured = "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
+    let measured = "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}";
     assert_eq!(workflow.matches(measured).count(), 1);
     assert_eq!(required_ci_policy_invocation_count(workflow), 1);
     let canonical = workflow.replace(measured, "cargo xtask ci-policy");
@@ -56365,6 +56365,10 @@ fn ci_policy_dispatch_and_catalog_expand_the_existing_policy_owner() -> Result<(
     assert_eq!(
         XtaskCommand::parse(["ci-policy".to_string()]),
         XtaskCommand::CiPolicy
+    );
+    assert_eq!(
+        XtaskCommand::parse(["ci-policy", "--covered-by-in-test-shards"].map(str::to_string)),
+        XtaskCommand::CiPolicyBesideTestShards
     );
     assert!(matches!(
         XtaskCommand::parse(["ci-policy".to_string(), "--skip".to_string()]),

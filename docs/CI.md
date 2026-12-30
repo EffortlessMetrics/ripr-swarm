@@ -1702,6 +1702,11 @@ and reports `full_proof_pending`. The packed job runs
 `target/debug/xtask ci-policy-native ripr` against its prepared workspace.
 Result requires both receipts for the same plan, tree and attempt before
 accepting coverage (#13705).
+Beside the hosted test shards, `ci-policy --covered-by-in-test-shards` leaves the
+test-valued `covered_by` selectors to the shard verifier, which checks them
+against the tests that ran (`--check-covered-by`,
+[RIPR-SPEC-0280](specs/RIPR-SPEC-0280-covered-by-instrument-failure-contract.md)
+Rule 12). A selector that names no test then fails that job instead of the gates.
 Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
 defines these obligations. Docs-only qualification uses `precommit` with the

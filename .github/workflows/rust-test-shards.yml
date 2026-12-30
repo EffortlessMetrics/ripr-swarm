@@ -587,9 +587,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-          # Only the launcher needs a working file. The verifier reads the four
-          # protected input blob IDs from the checked-out commit with git ls-tree.
-          sparse-checkout: /tools/ci/shard-verifier-artifact.py
+          # Only the launcher and the covered_by ledger need a working file. The
+          # verifier reads the four protected input blob IDs from the checked-out
+          # commit with git ls-tree.
+          sparse-checkout: |
+            /tools/ci/shard-verifier-artifact.py
+            /policy/non-rust-allowlist.toml
           sparse-checkout-cone-mode: false
 
       - name: Classify shards never started after queue supersession
@@ -678,6 +681,7 @@ jobs:
             -- verify-test-shards \
             --require-native-list-supervision \
             --by-target-kind \
+            --check-covered-by \
             --dir shards \
             --artifact "$ARTIFACT_PREFIX" \
             --attempt "$GITHUB_RUN_ATTEMPT" \

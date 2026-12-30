@@ -3294,7 +3294,9 @@ fn workflow_run_xtask_invocation(line: &str) -> Option<WorkflowXtaskInvocation> 
     }
     // The measured gate expands only this alias to capture Cargo's real unit
     // records; its workflow contract still pins the native failure exit.
-    if line == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy" {
+    if line
+        == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}"
+    {
         return Some(("ci-policy".to_string(), String::new()));
     }
     if line
