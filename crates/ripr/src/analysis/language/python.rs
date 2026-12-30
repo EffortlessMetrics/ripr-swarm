@@ -3226,6 +3226,10 @@ impl PythonAdapter {
                         && changed.removed_lines.is_empty(),
                     added_if_arm_all_new: old_line.is_none()
                         && added.text.trim_start().starts_with("if ")
+                        && !changed
+                            .removed_lines
+                            .iter()
+                            .any(|removed| added_condition::chooses(&removed.text))
                         && workspace_read
                             .sources
                             .get(&changed.path)

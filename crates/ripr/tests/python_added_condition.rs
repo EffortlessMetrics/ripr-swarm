@@ -205,6 +205,9 @@ const DIRECT: &str = "from size import f\n\n\ndef test_f():\n    assert f([1, 2,
 /// An input can arrive by a way no call row holds: the reading stands down.
 #[test]
 fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> {
+    // An ordering comparison has a reader of its own (`inserted_guard.rs`).
+    let new = NEW.replace("limit > 2", "limit == 3");
+    let new = new.as_str();
     let cases = [
         // A helper and a fixture in the test file.
         "\n\ndef helper(n):\n    return f([1], n)\n\n\ndef test_helper():\n    assert helper(3) == -1\n",
@@ -219,7 +222,7 @@ fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> 
         "\n\ndef test_local():\n    r = f([1], 3)\n    assert r < 0\n",
     ];
     for case in cases {
-        let class = header_class(OLD, NEW, &format!("{DIRECT}{case}"))?;
+        let class = header_class(OLD, new, &format!("{DIRECT}{case}"))?;
         if class != "exposed" {
             return Err(format!("expected the old verdict with {case:?}: {class}"));
         }
@@ -227,7 +230,7 @@ fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> 
     // A renamed import hides the use from a search for the owner's name.
     let class = header_class(
         OLD,
-        NEW,
+        new,
         "from size import f\nfrom size import f as g\n\n\ndef go():\n    return g([1], 3)\n\n\ndef test_f():\n    assert f([1, 2, 3], 2) == 6\n\n\ndef test_go():\n    assert go() == -1\n",
     )?;
     if class != "exposed" {
@@ -241,7 +244,7 @@ fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> 
     ] {
         let class = header_class(
             OLD,
-            NEW,
+            new,
             &format!(
                 "from size import f\n{import}\n\n\ndef go():\n    return g([1], 3)\n\n\ndef test_f():\n    assert f([1, 2, 3], 2) == 6\n\n\ndef test_go():\n    assert go() == -1\n"
             ),
@@ -289,7 +292,7 @@ fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> 
     // Prose in a docstring is no import statement.
     let class = header_class(
         OLD,
-        NEW,
+        new,
         "import size\nfrom size import f\n\n\ndef call(n):\n    \"\"\"Call it.\n\n    import it lazily (see\n    \"\"\"\n    return size.f([1], n)\n\n\ndef test_f():\n    assert f([1, 2, 3], 2) == 6\n\n\ndef test_call():\n    assert call(3) == -1\n",
     )?;
     if class != "exposed" {
@@ -339,13 +342,14 @@ fn an_added_condition_with_an_unread_operand_keeps_the_verdict() -> Result<(), S
     if header_class(OLD, NEW, wrapped)? != "weakly_exposed" {
         return Err("a wrapped import is no other use of the owner".to_string());
     }
+    // An ordering comparison has a reader of its own (`inserted_guard.rs`).
     for condition in [
-        "values[0] and limit > 2",
+        "values[0] and limit == 3",
         "1 / limit and values is None",
-        "len(limit) > 0 and values is None",
+        "len(limit) == 1 and values is None",
         // A group is answered as a whole, which hides the operand that raises.
-        "(values[5] and limit > 2)",
-        "limit > 9 or (values[5] and limit > 2)",
+        "(values[5] and limit == 3)",
+        "limit == 9 or (values[5] and limit == 3)",
     ] {
         let new = NEW.replace("limit > 2", condition);
         credited(OLD, &new, &["assert f([1, 2, 3]) == 6"])?;
@@ -370,4 +374,14 @@ fn the_header_message_does_not_say_the_line_is_unexecuted() -> Result<(), String
         return Err(format!("the header line runs: {finding}"));
     }
     Ok(())
+}
+
+/// Old code that chose by a conditional expression answered some of the inputs
+/// the added condition turns away.
+#[test]
+fn an_added_condition_that_spells_out_an_old_choice_keeps_the_verdict() -> Result<(), String> {
+    let old = "def f(values, limit=0):\n    return -1 if limit == 2 else sum(values)\n";
+    let new =
+        "def f(values, limit=0):\n    if limit == 3:\n        return -1\n    return sum(values)\n";
+    credited(old, new, &["assert f([1, 2, 3], 2) == 6"])
 }

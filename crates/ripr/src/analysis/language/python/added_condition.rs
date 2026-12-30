@@ -22,6 +22,8 @@
 //!   no `elif` or `else` arm, and every line of its body was added by the same
 //!   diff with a text no removed line carries. A body of moved old code stops
 //!   running for the observed inputs, which a test can notice;
+//! - the diff removes no `if`: old code that chose by a value answered some of
+//!   the inputs the new condition turns away;
 //! - every strong related call binds readable inputs and `X` is provably false
 //!   for each of them, with every operand Python evaluates read (an `and`
 //!   chain up to its first false operand, every operand once an `or` is
@@ -52,6 +54,13 @@ fn header_condition(trimmed: &str) -> Option<&str> {
     let condition = trimmed.strip_prefix("if ")?.trim_end().strip_suffix(':')?;
     let condition = condition.trim();
     (!condition.is_empty() && !condition.contains('#')).then_some(condition)
+}
+
+/// Whether a removed line chose between two answers, by an `if` header or a
+/// conditional expression. The observed inputs may then have run its other one.
+pub(super) fn chooses(removed: &str) -> bool {
+    let code = removed.trim();
+    !code.starts_with('#') && (code.starts_with("if ") || code.contains(" if "))
 }
 
 /// Whether the 1-based `header_line` of `source` is a one-line `if X:` header
