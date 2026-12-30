@@ -112,7 +112,7 @@ fn an_attached_function_is_credited_only_while_nothing_can_replace_it() -> Resul
     let rows: Value = serde_json::from_str(include_str!("data/typescript_attached_functions.json"))
         .map_err(|error| format!("rows are not JSON: {error}"))?;
     let rows = rows.as_array().ok_or("rows are not a list")?;
-    if rows.len() < 60 {
+    if rows.len() < 140 {
         return Err(format!("only {} rows", rows.len()));
     }
     let mut misses = Vec::new();
