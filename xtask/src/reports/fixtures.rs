@@ -22,6 +22,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod hidden_block;
+mod human_compaction;
+mod next_step_lift;
 mod observation_tail_return;
 mod preparation;
 mod shared_lines;
@@ -320,14 +323,11 @@ fn is_fixture_expectation_path(path: &str) -> bool {
 /// Production analysis source: the classifiers whose verdicts every golden
 /// records. Test modules under `analysis/` cannot change a fixture's output.
 fn is_golden_analysis_source_path(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix("crates/ripr/src/analysis/") else {
-        return false;
-    };
-    let file = rest.rsplit('/').next().unwrap_or(rest);
-    rest.ends_with(".rs")
-        && !rest.split('/').any(|component| component == "tests")
-        && file != "tests.rs"
-        && !file.ends_with("_tests.rs")
+    crate::is_analysis_path(path)
+        && path.ends_with(".rs")
+        && !path.contains("/tests/")
+        && !path.ends_with("/tests.rs")
+        && !path.ends_with("_tests.rs")
 }
 
 /// The first changed path that can make a golden stale: output-surface code
@@ -397,7 +397,10 @@ pub(crate) fn goldens_check_failure_message(
         let actual_text = read_text_lossy(Path::new(&entry.actual));
         if let (Ok(expected_text), Ok(actual_text)) = (expected_text, actual_text)
             && let Some(hint) = first_line_difference(
-                &normalize_golden_text(&expected_text),
+                &wording_migrations::in_current_wording(
+                    &entry.surface,
+                    &normalize_golden_text(&expected_text),
+                ),
                 &normalize_golden_text(&actual_text),
             )
         {
@@ -1015,6 +1018,7 @@ pub(crate) fn is_manifest_only_fixture_dir(path: &Path) -> bool {
                     | "evidence-promotion-honesty-corpus"
                     | "executed-control-contract"
                     | "evidence-quality-benchmark"
+                    | "effect-corpus"
                     | "first_successful_pr"
                     | "finding-alignment-dogfood"
                     | "gap-decision-ledger"
@@ -2109,7 +2113,14 @@ fn compare_golden_with(
                     &normalized_expected,
                     &normalized_actual,
                 )),
-        first_difference: first_line_difference(&normalized_expected, &normalized_actual),
+        first_difference: if allow_wording_migrations {
+            first_line_difference(
+                &wording_migrations::in_current_wording(surface, &normalized_expected),
+                &normalized_actual,
+            )
+        } else {
+            first_line_difference(&normalized_expected, &normalized_actual)
+        },
     })
 }
 
@@ -4223,6 +4234,7 @@ mod tests {
             "crates/ripr/src/lsp.rs",
             // #19956: analysis-only diffs flipped fixtures already on main.
             "crates/ripr/src/analysis/probe.rs",
+            "crates/ripr-contract/src/analysis/input_boundary.rs",
             "crates/ripr/src/analysis/classify/flow.rs",
             "crates/ripr/src/analysis/language/python/oracles.rs",
             "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message.rs",
@@ -4236,6 +4248,11 @@ mod tests {
             "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs",
             "crates/ripr/src/analysis/language/typescript/tests/direct_comparison_tests.rs",
             "crates/ripr/src/analysis/classifier/tests.rs",
+            "crates/ripr-contract/src/analysis/input_boundary/tests.rs",
+            "crates/ripr-contract/src/analysis/language_outcome/boundary_tests.rs",
+            "crates/ripr-contract/src/analysis/tests/control.rs",
+            "crates/ripr-contract/src/analysis_outcome.rs",
+            "crates/ripr-contract/README.md",
             "crates/ripr/src/analysis/README.md",
             "crates/ripr/tests/analysis/flow.rs",
             "docs/ROADMAP.md",

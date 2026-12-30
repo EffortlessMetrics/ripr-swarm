@@ -2,7 +2,7 @@ pub(crate) fn extract_identifier_tokens(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     for ch in text.chars() {
-        if ch.is_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             current.push(ch);
         } else {
             if is_interesting_token(&current) {

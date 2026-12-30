@@ -1,0 +1,16 @@
+# The commit-step check asks Git about all files at once (#22092).
+[[extend]]
+id = "RIPR-SPEC-0206"
+tests = [
+  "crates/ripr/tests/cli_smoke/repo_growth_work.rs::a_commit_step_does_not_start_more_git_for_more_uncommitted_files",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0318"
+tests = [
+  "crates/ripr/src/edit_cage/all_path_copies/tests.rs::many_paths_read_together_match_each_path_read_alone",
+  "crates/ripr/src/edit_cage/all_path_copies/tests.rs::a_file_over_a_committed_directory_is_not_read_as_a_new_file",
+]
+code = [
+  "crates/ripr/src/edit_cage/all_path_copies.rs",
+]
