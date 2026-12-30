@@ -2,7 +2,9 @@
 //! names the boundary, although the label stands on an earlier line and no
 //! test reaches either.
 
-use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use ripr::config::RiprConfig;
+use ripr::domain::LanguageId;
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace_with_config, render_check};
 use std::path::PathBuf;
 
 struct Scratch(PathBuf);
@@ -40,15 +42,20 @@ fn first_line(
             .and_then(|()| std::fs::write(&path, text))
             .map_err(|error| error.to_string())?;
     }
-    let output = check_workspace(CheckInput {
-        root: root.0.clone(),
-        base: None,
-        diff_file: Some(root.0.join("diff.patch")),
-        mode: Mode::Draft,
-        format: OutputFormat::Human,
-        include_unchanged_tests: true,
-        ..CheckInput::default()
-    })?;
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript];
+    let output = check_workspace_with_config(
+        CheckInput {
+            root: root.0.clone(),
+            base: None,
+            diff_file: Some(root.0.join("diff.patch")),
+            mode: Mode::Draft,
+            format: OutputFormat::Human,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
     if output.findings.len() < 2 {
         return Err(format!("{name}: {} findings", output.findings.len()));
     }
