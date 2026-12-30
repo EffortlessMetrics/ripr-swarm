@@ -604,7 +604,7 @@ fn an_undetected_preview_language_says_what_detection_looked_for() -> Result<(),
     let screen = repo.check_change()?;
     require(
         &screen,
-        "ripr turns Python on by itself when the root has `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `noxfile.py`, or Python source at the root or under `src/`, `tests/` or `test/`. It found none of these.",
+        "ripr turns Python on by itself when the root has `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `noxfile.py`, Python source at the root or under `src/`, `tests/` or `test/`, or a Python package (`pyproject.toml`, `setup.py`, `setup.cfg` or `pytest.ini`) up to three folders down, outside test, example and docs folders. It found none of these.",
         true,
     )?;
     // Beside a Cargo.toml, detection reads package source only at the root

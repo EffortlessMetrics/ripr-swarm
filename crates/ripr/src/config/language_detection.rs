@@ -144,6 +144,16 @@ pub(crate) fn nested_python_packages_unclaimed(root: &Path) -> Vec<std::path::Pa
     )
 }
 
+/// Whether Python packages below `root` turn the Python adapter on when no
+/// `enabled` list is set. At a root no other language claims, any package
+/// does (#20828). Below a Rust or web root, a package outside test, sample
+/// and documentation directories does (#22769).
+pub(crate) fn nested_python_turns_adapter_on(root: &Path) -> bool {
+    let mut budget = WalkBudget::new(DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES);
+    super::python::has_nested_python_product_package(root, &mut || budget.step())
+        || !nested_python_packages_unclaimed(root).is_empty()
+}
+
 fn nested_python_packages_if_unclaimed(
     root: &Path,
     rust_or_web: impl FnOnce(&mut WalkBudget) -> bool,
@@ -156,8 +166,9 @@ fn nested_python_packages_if_unclaimed(
     super::python::nested_python_package_roots_bounded(root, &mut || budget.step())
 }
 
-/// Doctor can report Python packages under a Rust or web root without changing
-/// that root's default configuration or requesting Python runtime probes.
+/// Doctor reports Python packages under a Rust or web root, also those that do
+/// not turn Python on ([`nested_python_turns_adapter_on`]), without requesting
+/// Python runtime probes.
 /// Spend only the entries remaining after root detection. Keep its original
 /// scope separate so that a listing cutoff cannot alter a core check.
 pub(crate) fn doctor_language_inventory(
