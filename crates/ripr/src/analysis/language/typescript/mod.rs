@@ -173,6 +173,7 @@ mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
 mod strictness_edit;
 mod tap;
+mod then_handler_rejected;
 mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod bodiless_signatures;
