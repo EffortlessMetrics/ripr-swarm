@@ -154,8 +154,17 @@ fn check_carry(
 #[test]
 fn clean_base_merge_carries_and_needs_the_facts() -> Result<(), String> {
     let (facts, h1) = chain(1);
-    let reviews = json!([marker_at(H0)]);
-    check_carry(&reviews, &facts, &h1, ADMIT, "clean merge with moved hunk")?;
+    let mut marker = marker_at(H0);
+    marker["id"] = json!(5_892_219_264_u64);
+    let reviews = json!([marker]);
+    let carried = run(&reviews, Some(&facts), &h1, "clean-merge-with-moved-hunk")?;
+    expect_outcome(&carried, true, "clean merge with moved hunk")?;
+    let log = String::from_utf8_lossy(&carried.stderr);
+    assert!(
+        log.contains(&format!("attestation for {H0} carried to {h1}"))
+            && log.contains("COMMENTED review ID 5892219264"),
+        "{log}"
+    );
     // Control: the same reviews without commit facts still refuse the new head.
     expect_outcome(
         &run(&reviews, None, &h1, "no-facts")?,

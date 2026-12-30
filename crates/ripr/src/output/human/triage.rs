@@ -2,7 +2,7 @@ use crate::agent::loop_commands::shell_arg;
 use crate::analysis::test_stub::{SAME_BOUNDARY_OUTPUT_GUIDANCE, TestStubRefusal};
 use crate::analysis::{SourceRoleContext, classify_with, seeds_diff_probes};
 use crate::app::RepairRouteRefusal;
-use crate::app::test_stub::StubRouteDecision;
+use crate::app::test_stub::{StubChoice, StubPreview, StubRouteDecision};
 use crate::app::{
     CheckDiffProvenance, CheckOutput, FindingDrillIn, FindingNavigation, GapRepairRoute,
     RepairRoute,
@@ -1070,11 +1070,18 @@ pub(crate) fn render_human_triage(
                 );
             }
             let stub_eligible = offers_test_stub(finding);
+            let stub_route = navigation
+                .stub_route_for(&finding.id)
+                .filter(|_| stub_eligible);
+            let changed_choice = matches!(stub_route,
+                Some(StubRouteDecision::Ambiguous { choices, .. })
+                if StubChoice::only_changed(choices).is_some()
+            );
             // The test route is mentioned beside a held repair start only
             // when a runnable stub is actually rendered below.
-            let stub_rendered = stub_eligible
-                && matches!(
-                    navigation.stub_route_for(&finding.id),
+            let stub_rendered = changed_choice
+                || matches!(
+                    stub_route,
                     Some(StubRouteDecision::Stub { .. } | StubRouteDecision::SeamStub { .. })
                 );
             // #10710: whether this finding printed a runnable repair start; a
@@ -1173,8 +1180,17 @@ pub(crate) fn render_human_triage(
                         && navigation.repair_route_for(&finding.id).is_none()
                         && let Some(refusal) = navigation.repair_route_refusal()
                     {
-                        let advisory = refusal.advisory(&navigation.repair_command(&finding.id));
-                        let line = repeats::refusal_line(out, advisory);
+                        let line = if changed_choice
+                            && matches!(
+                                refusal,
+                                RepairRouteRefusal::SeveralSpotsOnChangedLine { .. }
+                            ) {
+                            "no repair start offered: several spots share this line. The test below targets the changed comparison.".to_string()
+                        } else {
+                            let advisory =
+                                refusal.advisory(&navigation.repair_command(&finding.id));
+                            repeats::refusal_line(out, advisory)
+                        };
                         out.push_str(&format!("  {line}\n"));
                     }
                     // #21212: this line leads ahead of a gap ripr can repair.
@@ -1223,25 +1239,15 @@ pub(crate) fn render_human_triage(
             // no test-writing route either, and neither does a weak finding
             // whose reach witness ripr could not trace (#7071).
             if stub_eligible {
-                // When ripr cannot tell, or could not confirm that a test
-                // reaches the code, the text above says to look at the
-                // existing tests first; the heading must not contradict it.
-                let look_first = first_test_owner.is_none()
-                    && (triage.state == HumanTriageState::StaticLimited
-                        || selected_no_path_gap(triage)
-                        || super::sections::reach_claim_is_unsupported(
-                            &finding.class,
-                            &finding.ripr,
-                        ));
-                let test_heading = if look_first {
-                    "If no existing test covers it, start one:\n"
-                } else {
-                    "Write a test for it:\n"
-                };
+                let test_heading = test_stub_heading(
+                    finding,
+                    triage.state == HumanTriageState::StaticLimited || selected_no_path_gap(triage),
+                    first_test_owner.is_some(),
+                );
                 // #5471: only when the check pipeline ran the stub's own
                 // resolver for this finding and it produced a stub; a refusal
                 // prints its reason, and no decision prints nothing.
-                match navigation.stub_route_for(&finding.id) {
+                match stub_route {
                     Some(StubRouteDecision::Stub {
                         file,
                         line,
@@ -1250,30 +1256,21 @@ pub(crate) fn render_human_triage(
                         was,
                     }) => {
                         let command = navigation.stub_command(file, *line, kind, was.as_deref());
-                        out.push_str(test_heading);
-                        push_stub_preview(out, preview);
-                        out.push_str(&format!("  {command}\n"));
-                        super::push_powershell_variant(out, "  ", &command);
+                        push_test_stub(out, "", test_heading, &command, Some(preview));
                     }
                     Some(StubRouteDecision::SeamStub { seam_id, was }) => {
                         let command = navigation.stub_seam_command(seam_id, was.as_deref());
-                        out.push_str(test_heading);
-                        out.push_str(&format!("  {command}\n"));
-                        super::push_powershell_variant(out, "  ", &command);
+                        push_test_stub(out, "", test_heading, &command, None);
                     }
-                    Some(StubRouteDecision::Ambiguous {
-                        reason,
-                        seam_ids,
-                        was,
-                    }) => {
+                    Some(StubRouteDecision::Ambiguous { reason, choices }) => {
                         push_ambiguous_stub_choices(
                             out,
                             navigation,
                             &finding.id,
                             reason,
-                            seam_ids,
-                            was,
+                            choices,
                             "",
+                            test_heading,
                         );
                     }
                     Some(StubRouteDecision::WeakOracle { guidance }) => {
@@ -1433,19 +1430,19 @@ pub(crate) fn render_human_triage(
                 && let Some(FindingDrillIn::Commands(navigation)) = drill_in
             {
                 match navigation.stub_route_for(&finding.id) {
-                    Some(StubRouteDecision::Ambiguous {
-                        reason,
-                        seam_ids,
-                        was,
-                    }) => {
+                    Some(StubRouteDecision::Ambiguous { reason, choices }) => {
                         push_ambiguous_stub_choices(
                             &mut row,
                             navigation,
                             &finding.id,
                             reason,
-                            seam_ids,
-                            was,
+                            choices,
                             "      ",
+                            test_stub_heading(
+                                finding,
+                                is_static_limited(finding),
+                                super::no_path_note::first_test(finding).is_some(),
+                            ),
                         );
                     }
                     Some(StubRouteDecision::SeamStub { seam_id, was }) => {
@@ -1757,19 +1754,38 @@ fn unlisted_class_mix(omitted: &[&Finding]) -> String {
         .join(", ")
 }
 
-/// The inputs the stub under "Write a test for it" already holds, read from
-/// the stub the printed command produces and labelled as that command labels
-/// them (#20283). It restates the stub and adds no claim about the test's
-/// result; the text is repository-derived, so it is spelled single-line and
-/// terminal-safe. Nothing is printed when the stub derived no input.
-fn push_stub_preview(out: &mut String, preview: &crate::app::test_stub::StubPreview) {
-    if preview.derived_inputs.is_empty() {
-        return;
+/// When reach or coverage is uncertain, ask the reader to look first.
+/// A hidden finding's evidence can differ from the leading finding's.
+fn test_stub_heading(finding: &Finding, uncertain: bool, first_test: bool) -> &'static str {
+    if !first_test
+        && (uncertain || super::sections::reach_claim_is_unsupported(&finding.class, &finding.ripr))
+    {
+        "If no existing test covers it, start one:\n"
+    } else {
+        "Write a test for it:\n"
     }
-    out.push_str(&format!(
-        "  Inputs from the changed code: {}\n",
-        crate::terminal_text::single_line(&preview.derived_inputs.join(", "))
-    ));
+}
+
+/// Show only the inputs the printed command's stub already holds (#20283).
+/// Repository text stays single-line and terminal-safe.
+fn push_test_stub(
+    out: &mut String,
+    indent: &str,
+    heading: &str,
+    command: &str,
+    preview: Option<&StubPreview>,
+) {
+    out.push_str(indent);
+    out.push_str(heading);
+    let child = format!("{indent}  ");
+    if let Some(preview) = preview.filter(|p| !p.derived_inputs.is_empty()) {
+        out.push_str(&format!(
+            "{child}Inputs from the changed code: {}\n",
+            crate::terminal_text::single_line(&preview.derived_inputs.join(", "))
+        ));
+    }
+    out.push_str(&format!("{child}{command}\n"));
+    super::push_powershell_variant(out, &child, command);
 }
 
 /// Share display eligibility across the selected row and hidden routing.
@@ -2111,10 +2127,18 @@ fn push_ambiguous_stub_choices(
     navigation: &crate::app::FindingNavigation,
     finding_id: &str,
     reason: &str,
-    seam_ids: &[String],
-    was: &std::collections::BTreeMap<String, String>,
+    choices: &[(String, StubChoice)],
     indent: &str,
+    heading: &str,
 ) {
+    if let Some((id, was, preview)) = StubChoice::only_changed(choices) {
+        if !indent.is_empty() {
+            out.push_str(&format!("{indent}Finding id: {finding_id}\n"));
+        }
+        let command = navigation.stub_seam_command(id, Some(was));
+        push_test_stub(out, indent, heading, &command, Some(preview));
+        return;
+    }
     out.push_str(&format!(
         "{indent}Choose a test-stub spot for {finding_id}: {}\n",
         plain_stub_reason(reason)
@@ -2124,8 +2148,8 @@ fn push_ambiguous_stub_choices(
     out.push_str(&format!(
         "{child}They do not establish a repair binding or close a static limitation.\n"
     ));
-    for seam_id in seam_ids {
-        let command = navigation.stub_seam_command(seam_id, was.get(seam_id).map(String::as_str));
+    for (seam_id, choice) in choices {
+        let command = navigation.stub_seam_command(seam_id, choice.was.as_deref());
         out.push_str(&format!("{child}{command}\n"));
         super::push_powershell_variant(out, &child, &command);
     }
@@ -3568,12 +3592,11 @@ fn printed_repair_route<'a>(
 /// `check --format json` (#11976), built from the navigation's own commands
 /// and the same gates the human screen applies. `explain_command` is always
 /// present. `stub_command` appears for any carried finding whose resolved
-/// decision is a stub start (wider than the screen, which lists a stub only
-/// for the top finding and `SeamStub` among hidden ones); it is the same
-/// legitimate `ripr agent stub` command. `repair` appears only where the
-/// screen would print a repair route;
-/// a route held by uncommitted files names its blocker and carries no
-/// runnable `command`. An absent key means no route was offered. The whole
+/// decision is a stub start. An ambiguous decision stays unresolved even
+/// when its human advice names one changed comparison (#22054).
+/// `repair` appears only where the screen would print a repair route.
+/// A route held by uncommitted files names its blocker and carries no
+/// runnable `command`. An absent key means no route was selected. The whole
 /// member is withheld for a candidate-tree subject (see
 /// `FindingNavigation::finding_routes_withheld`).
 pub(crate) fn finding_routes_json(

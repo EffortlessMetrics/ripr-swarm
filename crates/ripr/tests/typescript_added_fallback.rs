@@ -244,7 +244,7 @@ fn an_arrow_body_on_its_own_line_keeps_its_boundary() -> Result<(), String> {
             3,
             "  a >= 60;",
             "58, 2",
-            "weakly_exposed",
+            "exposed",
         ),
     ] {
         let found = finding(

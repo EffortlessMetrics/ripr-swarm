@@ -802,6 +802,60 @@ or observation tier cannot win on a diff stamp. The Python adapter writes no
 changed-file marks when the ranked anchor is already in a changed file; a
 changed first row that ranks below the anchor does not suppress them (#14083).
 
+### First test of a new Python function
+
+A function the change adds and no test calls has no related test, so its
+finding is `no_static_path`. One such finding starts a repair (#21206): a new
+test put beside a test of another function of the same module, which shows how
+the module is imported and stays as it is. The finding keeps its class and its
+empty related tests. The adapter adds `new_function_without_test: <function>`,
+the placement lines of a new test (`suggested_new_test_beside`), and the
+`(unreferenced in workspace)` marker of RIPR-SPEC-0219. It does so only when
+all of these hold:
+
+- the changed line is the `return` of a value that ends the function, and no
+  statement before it plainly stops every call (`sys.exit()`, `assert False`,
+  an `if` whose branches all leave). A `try` that may leave, or a `match` with
+  a case that plainly leaves, directly in the function's body, gets no start
+  either: a correct test of a call that gets past it may not close the finding. An exact check of a call that gets there
+  is what the classifier credits for that line. A function has at most one such
+  line, so it gets at most one start;
+- the change adds every line of the function, and removes no line anywhere that
+  names it. A moved function may keep tests under its old place;
+- the function is a plain function of a production module: undecorated, not a
+  generator or coroutine, bound once, with an argument a caller must give and
+  no code example of its own;
+- nothing uses it. Production code names it only in its own definition, in
+  comments and where a module exports it (an import under the same name,
+  `__all__`), not in the docstring of a module or class; no test file names it
+  at all, also not in a comment; no code looks functions up with a
+  tool ripr knows (`globals()`, `locals()`, `getattr` with a computed name,
+  `getmembers`, `sys.modules` and the like), hands the module over, or holds
+  the start of the name as a text (`"cmd_"`); and no other file names it that a
+  program or a test runner reads (settings, templates, notebooks, tables,
+  scripts, text files whose path holds `test`, `fixtures`, `data` or `cases`,
+  other prose that holds code: `>>>`, a fence
+  or an rst directive). ripr's own reports do not count;
+- the analysis root is the top of the repository, so no test beside it is
+  missed;
+- a pytest function, the only one of its name in its file, calls another
+  function of the module. That function's name is defined once in production,
+  and the test file imports the module or a package around it.
+
+No start is given while two findings of the run share a gap, as two early
+returns of the same value do: the after phase refuses such a report.
+
+Files that are neither read nor small enough to search (16 MiB together) refuse
+the start. A last line that has a family of its own instead of a returned value
+(a comparison, for example) gets no start either. Limits: a test in another
+repository, a lookup through a tool that is not in the list, and a tool that
+spells the name in another way than `pct_of` or `pct-of` (Robot Framework's
+`Pct Of`) are not seen. The check asks for a result other than
+None, because the classifier does not credit `is None` as exact. As for every
+Python finding, it cannot always tell which `return` a call takes: a test whose
+arguments it cannot read, or a guard it cannot evaluate, can close the line
+without reaching it.
+
 ### Family-relevant assertion selection (TypeScript)
 
 TypeScript classification already judges assertions one at a time through
