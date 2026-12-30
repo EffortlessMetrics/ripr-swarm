@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "common/mod.rs"]
 mod common;
 
-use common::fixture_git::fixture_git_ok;
+use common::fixture_git::{fixture_git_ok, fixture_git_output};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -138,25 +138,12 @@ fn run_ripr(root: &Path, args: &[&str]) -> Result<Output, String> {
     run_ripr_env(root, args, &[])
 }
 
-fn git_stdout(root: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .current_dir(root)
-        .args(args)
-        .output()
-        .map_err(|error| format!("spawn git {args:?} in {}: {error}", root.display()))?;
-    if !output.status.success() {
-        return Err(diagnose(&format!("git {args:?}"), &output));
-    }
-    Ok(String::from_utf8(output.stdout)
-        .map_err(|error| format!("git output not UTF-8: {error}"))?
-        .trim()
-        .to_string())
-}
-
 const CI_PACKET_SETTINGS: &str = "target/ripr/reports/ci-packet-settings.json";
 
 fn write_pull_request_event(root: &Path) -> Result<(), String> {
-    let head_sha = git_stdout(root, &["rev-parse", "HEAD"])?;
+    let head_sha = fixture_git_output(root, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_string();
     std::fs::write(
         root.join("event.json"),
         serde_json::json!({
@@ -175,39 +162,52 @@ fn write_pull_request_event(root: &Path) -> Result<(), String> {
 }
 
 fn install_origin_main_at_base(root: &Path) -> Result<(), String> {
-    let base_sha = git_stdout(root, &["rev-parse", "HEAD~1"])?;
+    let base_sha = fixture_git_output(root, &["rev-parse", "HEAD~1"])?
+        .trim()
+        .to_string();
     fixture_git_ok(root, &["update-ref", "refs/remotes/origin/main", &base_sha])
         .map_err(|error| format!("install origin/main: {error}"))
+}
+
+/// Single spawn site for the live `ripr` binary under test (#1923, #3742).
+fn spawn_ripr(
+    root: &Path,
+    args: &[&str],
+    configure: impl FnOnce(&mut Command),
+) -> Result<Output, String> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
+    command.current_dir(root).args(args);
+    configure(&mut command);
+    command
+        .output()
+        .map_err(|error| format!("spawn ripr {args:?} in {}: {error}", root.display()))
 }
 
 /// `run_ripr` with explicit environment overrides. The GitHub Actions run
 /// variables `reports ci-packet` reads are removed first, so a hosted test
 /// run cannot leak its own event into the packet under test.
 fn run_ripr_env(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Output, String> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
-    command.current_dir(root).args(args);
-    if !env.is_empty() {
-        for name in [
-            "GITHUB_EVENT_NAME",
-            "GITHUB_EVENT_PATH",
-            "GITHUB_BASE_REF",
-            "GITHUB_REPOSITORY",
-            "GITHUB_ACTOR",
-            "RIPR_GATE_BASELINE",
-            "RIPR_COMMENT_MODE",
-            "RIPR_UPLOAD_SARIF",
-            "RIPR_PILOT_TIMEOUT_MS",
-            "RIPR_SUPPRESSION_POLICY",
-        ] {
-            command.env_remove(name);
+    spawn_ripr(root, args, |command| {
+        if !env.is_empty() {
+            for name in [
+                "GITHUB_EVENT_NAME",
+                "GITHUB_EVENT_PATH",
+                "GITHUB_BASE_REF",
+                "GITHUB_REPOSITORY",
+                "GITHUB_ACTOR",
+                "RIPR_GATE_BASELINE",
+                "RIPR_COMMENT_MODE",
+                "RIPR_UPLOAD_SARIF",
+                "RIPR_PILOT_TIMEOUT_MS",
+                "RIPR_SUPPRESSION_POLICY",
+            ] {
+                command.env_remove(name);
+            }
+            for (name, value) in env {
+                command.env(name, value);
+            }
         }
-        for (name, value) in env {
-            command.env(name, value);
-        }
-    }
-    command
-        .output()
-        .map_err(|error| format!("spawn ripr {args:?} in {}: {error}", root.display()))
+    })
 }
 
 /// Capture stdout into `dest`, matching `reports ci-packet`'s `ripr_to`.
@@ -217,13 +217,9 @@ fn run_ripr_to(root: &Path, args: &[&str], dest: &Path) -> Result<Output, String
             .map_err(|error| format!("create {}: {error}", parent.display()))?;
     }
     let file = File::create(dest).map_err(|error| format!("create {}: {error}", dest.display()))?;
-    Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(root)
-        .args(args)
-        .stdout(Stdio::from(file))
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|error| format!("spawn ripr {args:?} in {}: {error}", root.display()))
+    spawn_ripr(root, args, |command| {
+        command.stdout(Stdio::from(file)).stderr(Stdio::piped());
+    })
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
@@ -2327,12 +2323,9 @@ fn reports_ci_packet_refuses_non_utf8_suppression_env() -> Result<(), String> {
     let root = unique_root("ci-packet-bad-suppression-env")?;
     std::fs::create_dir_all(&root)
         .map_err(|error| format!("create {}: {error}", root.display()))?;
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(&root)
-        .args(["reports", "ci-packet", "--root", "."])
-        .env("RIPR_SUPPRESSION_POLICY", OsString::from_vec(vec![0xff]))
-        .output()
-        .map_err(|error| format!("spawn ci-packet with bad env: {error}"))?;
+    let output = spawn_ripr(&root, &["reports", "ci-packet", "--root", "."], |command| {
+        command.env("RIPR_SUPPRESSION_POLICY", OsString::from_vec(vec![0xff]));
+    })?;
     if output.status.code() == Some(0) {
         return Err(diagnose("non-UTF-8 suppression env must fail", &output));
     }
