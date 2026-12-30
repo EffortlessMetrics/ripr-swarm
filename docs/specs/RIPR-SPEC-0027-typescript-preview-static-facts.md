@@ -1260,7 +1260,7 @@ boundary without changing the guards (#4104 E):
     `SyntaxError`, `ReferenceError`, `EvalError`, `URIError`, the built-ins
     whose first argument is the message. Neither the owner's module nor the
     test file declares, imports or assigns that name anywhere, and the owner's
-    module does not use `module` or `exports`.
+    module does not use `module`, `exports` or `eval`.
   - Exactly one of the decoded message and the class differs. A quote,
     semicolon, spacing, parenthesis, escape or `new`-only respelling, a
     `cause` or other argument edit, and an edit of both message and class give
@@ -1283,6 +1283,20 @@ boundary without changing the guards (#4104 E):
     literal arguments that provably make the changed condition hold and take
     no earlier exit. The call is wrapped in `() => ...`, or in an `async`
     arrow for a rejection matcher.
+  - That assertion is one the runner reaches and reads with its own matcher
+    (#23033). It is a direct statement (bare, awaited or returned) of the
+    callback of a plain `test` or `it`, registered at the top level or in a
+    plain `describe`; the callback takes no parameter (an AVA assertion may
+    take its context). Before it there are only inert `const` / `let`
+    declarations, owner calls with literal arguments that provably stay out of
+    the guard, and value checks of such calls against literals (`toBe`,
+    `toEqual`, `toStrictEqual`, `assert.equal`, `strictEqual`, `deepEqual`,
+    `deepStrictEqual`). Anywhere in the test file, `expect` is only called or
+    used to build a matcher argument (`expect.any` and its kin), so there is
+    no `expect.extend` or `expect.assertions`; no import renames `expect` or
+    a hook; and every `beforeEach`, `beforeAll`, `afterEach`, `afterAll`,
+    `aroundEach` or `aroundAll` callback is written there and takes no
+    parameter. A runner setup file is not read.
   - That same assertion passes on exactly one of the old and new errors:
     - a string payload is a substring of the message;
     - a class payload names one of the built-ins above and is read as
@@ -1291,10 +1305,18 @@ boundary without changing the guards (#4104 E):
     - a chai class and string payload needs both;
     - a `toThrow` regex is anchored plain text equal to the message;
     - a `node:assert` regex is plain text tested against `Name: message`;
-    - a `toThrow` object holds `message` alone;
+    - a `toThrow` object holds `message` alone, and only in a test file that
+      imports `expect` from `@jest/globals`: Jest compares `message`, while
+      Vitest deep-compares the thrown `Error` with the object, which never
+      matches (#23033);
     - a `node:assert`, AVA or `toMatchObject` expectation is a built-in
       `new X("...")` or an object with only literal `name`, `message` and
       `instanceOf` keys.
+
+  In both spellings, a `toThrow` object earns no credit for a change that
+  constructs a built-in error on both sides when the test file imports from
+  `vitest` (#23033). A project that takes Vitest's globals without an import
+  keeps the braced reading.
 
   The one-line form starts no guided repair (RIPR-SPEC-0087). A finding read as
   the braced spelling and short of `exposed` carries
