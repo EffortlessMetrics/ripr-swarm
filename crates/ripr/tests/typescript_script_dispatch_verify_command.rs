@@ -282,6 +282,59 @@ fn only_a_direct_runner_with_a_quoted_pattern_accepts_the_file() -> Result<(), S
     Ok(())
 }
 
+const VITEST_TEST_JS: &str = "import { test, expect } from 'vitest';\nimport { pad } from '../src/size.js';\ntest('pads', () => {\n  expect(pad(30)).toBe(true);\n});\n";
+
+fn with_scripts(scripts: serde_json::Value) -> Result<Subject, Box<dyn std::error::Error>> {
+    let subject = Subject::create("", VITEST_TEST_JS)?;
+    let manifest = serde_json::json!({ "name": "s", "type": "module", "scripts": scripts });
+    std::fs::write(subject.0.join("package.json"), manifest.to_string())?;
+    Ok(subject)
+}
+
+/// TanStack Query runs Vitest from `test:lib`, vercel/ai from a `test` that
+/// calls `test:node` (#22857).
+#[test]
+fn a_test_script_by_another_name_gives_the_vitest_command() -> Result<(), Box<dyn std::error::Error>>
+{
+    for (scripts, command) in [
+        (
+            serde_json::json!({ "test:types": "tsc", "test:lib": "vitest" }),
+            "pnpm exec vitest run test/size.test.js",
+        ),
+        (
+            serde_json::json!({
+                "test": "pnpm test:node && pnpm test:edge",
+                "test:edge": "vitest --config vitest.edge.config.js --run",
+                "test:node": "vitest --config vitest.node.config.js --run",
+            }),
+            "pnpm exec vitest run --config vitest.node.config.js test/size.test.js",
+        ),
+    ] {
+        let subject = with_scripts(scripts)?;
+        let output = subject.check_json()?;
+        assert!(output.contains(command), "{command}: {output}");
+        assert_eq!(subject.readiness()?["verify_command_count"], 1, "{command}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_script_that_may_not_run_the_file_gives_no_vitest_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    for scripts in [
+        serde_json::json!({ "test:e2e": "vitest" }),
+        serde_json::json!({ "test:unit": "vitest src/other" }),
+        serde_json::json!({ "test:unit": "vitest --config other.config.js" }),
+        serde_json::json!({ "test": "pnpm test:unit", "test:unit": "vitest src/other" }),
+        serde_json::json!({ "test": "pnpm run /^test:/", "test:unit": "vitest" }),
+    ] {
+        let subject = with_scripts(scripts.clone())?;
+        let output = subject.check_json()?;
+        assert!(!output.contains("vitest run"), "{scripts}: {output}");
+    }
+    Ok(())
+}
+
 const MEMBER_TEST: &str = "import { test, expect } from 'vitest';\nimport { pad } from '../src/size.js';\ntest('pads', () => {\n  expect(pad(30)).toBe(true);\n});\n";
 
 /// Keep the test file and the changed owner in the same tool-free member.

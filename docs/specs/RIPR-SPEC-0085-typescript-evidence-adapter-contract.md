@@ -258,6 +258,20 @@ package and hold only ASCII letters, digits, spaces and `.` `_` `/` `-` `@`
 command without the flag would load a different config. The command validators
 apply the same path test and accept the flag once, in that place only.
 
+A package may run its tests from a script with another name (#22857). ripr
+reads that script in place of `scripts.test`, for the framework and for the
+config above, in two cases:
+
+- every command of `scripts.test` only calls another script of the same
+  manifest (`pnpm test:node && pnpm test:edge`): the first called script that is
+  one plain `vitest` or `jest` command, with or without a config;
+- there is no `scripts.test`: a script named `unit`, or `test:` followed by
+  `unit`, `lib`, `node`, `run`, `vitest` or `jest`, that is one plain `vitest`
+  or `jest` command without a config.
+
+"Plain" allows only `run`, `--run` and a config. A filter, a watch flag or any
+other argument leaves `scripts.test` as written.
+
 `npm test -- <file>`, `pnpm test -- <file>` and `yarn test <file>` run the
 manifest's `scripts.test`, so they are never emitted when that script is the
 `npm init` placeholder (`echo "Error: no test specified" && exit 1`).

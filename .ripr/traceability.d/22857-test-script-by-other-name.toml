@@ -1,0 +1,13 @@
+# Registers the test script read under another name (#22857) under RIPR-SPEC-0085.
+[[extend]]
+id = "RIPR-SPEC-0085"
+tests = [
+  "crates/ripr/tests/typescript_script_dispatch_verify_command.rs::a_test_script_by_another_name_gives_the_vitest_command",
+  "crates/ripr/tests/typescript_script_dispatch_verify_command.rs::a_script_that_may_not_run_the_file_gives_no_vitest_command",
+  "crates/ripr/src/analysis/language/typescript/package/test_script/tests.rs::a_chain_of_scripts_reads_the_first_that_runs_the_framework",
+  "crates/ripr/src/analysis/language/typescript/package/test_script/tests.rs::a_test_script_that_does_more_stays_as_written",
+  "crates/ripr/src/analysis/language/typescript/package/test_script/tests.rs::a_manifest_without_test_reads_a_plain_unit_script",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/package/test_script.rs",
+]

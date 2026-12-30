@@ -1286,7 +1286,8 @@ pub(crate) fn unrecognized_runner_for_owner(
 struct ManifestFacts {
     /// Lowercased dependency names from `dependencies` + `devDependencies`.
     dep_names: Vec<String>,
-    /// Lowercased `scripts.test` command, when present and a string.
+    /// Lowercased `scripts.test` command, or the script that stands for it
+    /// ([`test_script::test_script`]).
     test_script: Option<String>,
     /// Whether a top-level `workspaces` field is an array or object marker.
     declares_workspace: bool,
@@ -1301,12 +1302,7 @@ fn parse_manifest_facts(pkg_json: &str) -> Option<ManifestFacts> {
             dep_names.extend(deps.keys().map(|key| key.to_lowercase()));
         }
     }
-    let test_script = object
-        .get("scripts")
-        .and_then(serde_json::Value::as_object)
-        .and_then(|scripts| scripts.get("test"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_lowercase);
+    let test_script = test_script::test_script(&value).map(str::to_lowercase);
     let declares_workspace = crate::config::package_json_declares_workspace(&value);
     Some(ManifestFacts {
         dep_names,
@@ -1978,6 +1974,7 @@ fn to_relative(path: &Path, base: &Path) -> PathBuf {
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 mod script_config;
+mod test_script;
 
 #[cfg(test)]
 mod tests;
