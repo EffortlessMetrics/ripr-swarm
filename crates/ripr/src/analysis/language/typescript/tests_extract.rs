@@ -493,10 +493,7 @@ fn extract_tests_expanding_suite_factories(
             } else {
                 TableUses::default()
             },
-            file_has_focus: super::focused_registration::file_has_focused_registration(
-                &ret.program,
-                &imports,
-            ),
+            file_focus: super::focused_registration::file_focus(&ret.program, &imports),
             ..TestScope::default()
         };
         scope.fixtures = super::fixture_receivers::PlaywrightFixtures::of_program(
@@ -2051,10 +2048,12 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                 scope.runner_hook_levels.iter().flatten().cloned().collect();
             // #17986: a focused registration elsewhere in the file keeps the
             // runner from running this test.
-            let unfocused = scope.file_has_focus
-                && scope.focused_suites == 0
-                && !statement_call(stmt).is_some_and(super::focused_registration::call_is_focused);
-            if !scope.guards.is_empty() || alias_guard.is_some() || unfocused {
+            let focused_elsewhere = scope.file_focus.filter(|_| {
+                scope.focused_suites == 0
+                    && !statement_call(stmt)
+                        .is_some_and(super::focused_registration::call_is_focused)
+            });
+            if !scope.guards.is_empty() || alias_guard.is_some() || focused_elsewhere.is_some() {
                 // Fail-closed cap: the test still reaches its owner, but a
                 // registration that may not happen cannot credit an oracle.
                 // A conditional runner alias (`cond ? test.skip : test`) is
@@ -2064,7 +2063,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                     .iter()
                     .map(String::as_str)
                     .chain(alias_guard.as_deref())
-                    .chain(unfocused.then_some(super::focused_registration::FOCUSED_ELSEWHERE))
+                    .chain(focused_elsewhere)
                     .collect();
                 test.conditional_registration = Some(conditions.join(" && "));
                 test.assertions.clear();
@@ -2491,9 +2490,9 @@ pub(crate) struct TestScope {
     /// table's rows. Inside one, only the rows that took the branch remain,
     /// so a binding with more than one value is no longer read.
     row_branches: usize,
-    /// #17986: the file holds a focused (`.only`) registration its runner
-    /// honours, so its unfocused tests do not run.
-    file_has_focus: bool,
+    /// #17986: the condition text of a focused registration in the file that
+    /// its runner honours, so its unfocused tests do not run.
+    file_focus: Option<&'static str>,
     /// How many enclosing suites of the statements being walked are focused.
     focused_suites: usize,
     /// Per statement list being walked: the names it declares, and whether
