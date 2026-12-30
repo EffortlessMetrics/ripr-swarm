@@ -621,6 +621,39 @@ fn open_on_change_closes_on_the_reasons_not_the_repository_tour() -> Result<(), 
     Ok(())
 }
 
+/// #20589: `continue` leaves the reasons out, so the lead itself must not claim
+/// more than the change it was decided on, and nothing may point below it.
+#[test]
+fn no_eligible_seam_message_without_reasons_stays_on_the_change() {
+    use crate::app::task_first::NoEligibleChange;
+    let bare =
+        |change| no_eligible_seam_message(std::path::Path::new("."), None, change, 2, None, &[], 0);
+    for change in [
+        NoEligibleChange::AlreadyChecked,
+        NoEligibleChange::NoRepairableCode,
+        NoEligibleChange::OpenOnChange,
+    ] {
+        let text = bare(change);
+        assert!(
+            text.contains("none is ready for an automatic repair on your changed lines. "),
+            "{text}"
+        );
+        assert!(!text.contains("below") && !text.contains("Why:"), "{text}");
+        // Only the listing knows which changed spots are open and whether one
+        // starts by its ID, so an open change does not say "by hand" for all.
+        assert_eq!(
+            change == NoEligibleChange::OpenOnChange,
+            text.contains("Next: run `ripr repair --root ") && !text.contains("by hand"),
+            "{text}"
+        );
+    }
+    let whole_repository = bare(NoEligibleChange::Other);
+    assert!(
+        whole_repository.contains("none is ready for an automatic repair. "),
+        "{whole_repository}"
+    );
+}
+
 #[test]
 fn no_eligible_seam_message_separates_setup_from_limitation() -> Result<(), String> {
     let root = Path::new("/ripr-task-first-root");

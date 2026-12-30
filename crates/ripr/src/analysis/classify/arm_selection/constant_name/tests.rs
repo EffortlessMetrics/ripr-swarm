@@ -159,23 +159,45 @@ fn none_is_demoted_only_by_an_explicit_constant() {
         (format!("use consts::None;\n{body}"), true),
     ] {
         assert_eq!(
-            bare_name_may_be_constant(Some(&source), "None", false),
+            bare_name_may_be_constant(Some(&source), "None", false, &Default::default()),
             constant,
             "{source}"
         );
     }
-    assert!(!bare_name_may_be_constant(Some(body), "None", true));
-    assert!(!bare_name_may_be_constant(None, "None", false));
-    assert!(bare_name_may_be_constant(None, "Zero", false));
-    assert!(bare_name_may_be_constant(Some(body), "Zero", true));
+    assert!(!bare_name_may_be_constant(
+        Some(body),
+        "None",
+        true,
+        &Default::default()
+    ));
+    assert!(!bare_name_may_be_constant(
+        None,
+        "None",
+        false,
+        &Default::default()
+    ));
+    assert!(bare_name_may_be_constant(
+        None,
+        "Zero",
+        false,
+        &Default::default()
+    ));
+    assert!(bare_name_may_be_constant(
+        Some(body),
+        "Zero",
+        true,
+        &Default::default()
+    ));
     assert!(bare_name_may_be_constant(
         Some(&format!("use super::*;\n{body}")),
         "Zero",
-        false
+        false,
+        &Default::default()
     ));
     assert!(!bare_name_may_be_constant(
         Some(&format!("mod tests {{ use super::*; }}\n{body}")),
         "Zero",
-        false
+        false,
+        &Default::default()
     ));
 }
