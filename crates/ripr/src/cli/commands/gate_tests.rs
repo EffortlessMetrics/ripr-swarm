@@ -1323,3 +1323,75 @@ fn gate_check_blocks_a_weak_boundary_test_and_passes_waived_or_fixed() -> Result
     assert_eq!(fixed, Ok(()), "a boundary-discriminating test must pass");
     remove_fixture_tree(&root)
 }
+
+/// #21941: `gate check` must not block on a weak boundary in a file `ripr check`
+/// already leaves out through `.gitattributes` `linguist-generated`.
+#[test]
+fn gate_check_leaves_out_linguist_generated_changed_files() -> Result<(), String> {
+    use crate::testing::fixture_git::{fixture_git_ok, remove_fixture_tree};
+    let root = unique_command_test_dir("gate-check-linguist-generated");
+    std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
+    fixture_git_ok(&root, &["init", "-q", "--initial-branch=main"])?;
+    for (key, value) in [
+        ("user.name", "Gate Check"),
+        ("user.email", "gate-check@example.com"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        fixture_git_ok(&root, &["config", "--local", key, value])?;
+    }
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|err| format!("write {path}: {err}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"gatecheck_linguist\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        "src/lib.rs",
+        "pub fn is_large(n: u32) -> bool {\n    n > 10\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn large() {\n        assert!(is_large(50));\n    }\n}\n",
+    )?;
+    write(".gitattributes", "src/lib.rs linguist-generated\n")?;
+    fixture_git_ok(&root, &["add", "."])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    write(
+        "src/lib.rs",
+        "pub fn is_large(n: u32) -> bool {\n    n >= 10\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn large() {\n        assert!(is_large(50));\n    }\n}\n",
+    )?;
+    fixture_git_ok(&root, &["commit", "-q", "-am", "weak"])?;
+
+    let root_arg = root.display().to_string();
+    let guidance_arg = root.join("out/comments.json").display().to_string();
+    let out_arg = root.join("out/gate-decision.json").display().to_string();
+    std::fs::create_dir_all(root.join("out")).map_err(|err| format!("create out: {err}"))?;
+    let result = gate(&args(&[
+        "check",
+        "--root",
+        &root_arg,
+        "--base",
+        "HEAD~1",
+        "--guidance-out",
+        &guidance_arg,
+        "--out",
+        &out_arg,
+    ]));
+    assert_eq!(
+        result,
+        Ok(()),
+        "linguist-generated weak boundary must not block"
+    );
+    let text = std::fs::read_to_string(root.join("out/gate-decision.json"))
+        .map_err(|err| format!("read gate decision: {err}"))?;
+    let document: serde_json::Value =
+        serde_json::from_str(&text).map_err(|err| format!("parse gate decision: {err}"))?;
+    assert!(
+        document["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .any(|warning| warning.contains("gitattributes_excluded_files")),
+        "{document}"
+    );
+    remove_fixture_tree(&root)
+}
