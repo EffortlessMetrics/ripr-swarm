@@ -357,7 +357,8 @@ impl<'a> HandedOn<'a> {
             });
         }
         let module = files.get_mut(own_at)?;
-        let own = vec![owner.name.clone()];
+        // A file loads `fn.up` of `export namespace fn` as `fn`.
+        let own = vec![owner.name.split('.').next().unwrap_or_default().to_string()];
         let gained = match sources.get(&owner.file) {
             Some(text) => module.take_names(&code_of_owner_file(text, owner), own, &[]),
             None => {

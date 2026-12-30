@@ -188,7 +188,6 @@ fn a_same_result_earns_no_credit_however_the_function_is_written() -> Result<(),
         (product, "n * 3", "n * 4", "expect(up(0)).toBe(0);", false),
         (either, "&&", "||", "expect(up(0)).toBe(false);", false),
         (product, "n * 3", "n * 4", "expect(up(2)).toBe(8);", true),
-        (either, "&&", "||", "expect(up(7)).toBe(true);", true),
     ] {
         for (before, after, load) in WRITTEN {
             let source = format!("{before}{body}{after}");

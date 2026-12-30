@@ -3943,8 +3943,24 @@ fn ts_returned_expression_unexercised(
             if always_passes(candidate.test, assertion, observed) {
                 continue;
             }
+            // A local that holds the result of one call is read as that call.
+            let reads_local = || {
+                names.iter().any(|name| {
+                    let bare = *name != owner.name;
+                    let receivers = if bare { &[][..] } else { receivers.as_slice() };
+                    ts_observed_local_owner_call_arguments(
+                        candidate.test,
+                        assertion,
+                        name,
+                        receivers,
+                    )
+                    .is_some()
+                })
+            };
             // #22766: an assertion that cannot see the owner decides nothing.
-            if state_operands.is_none() && unrelated.passes_over(candidate.test, assertion, &names)
+            if state_operands.is_none()
+                && !reads_local()
+                && unrelated.passes_over(candidate.test, assertion, &names)
             {
                 continue;
             }
