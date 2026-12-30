@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a changed `@property` no longer reads `exposed` when every test reads it on an object built with values for which both versions give the same result (`assert Box(40).room == 36` after `max(self.width - 4, 8)` became `max(self.width - 4, 10)`). The finding reads `weakly_exposed` and names an object that would notice, such as `Box(4).room`. A test that uses the object or the class in any other way keeps its credit (#22970).

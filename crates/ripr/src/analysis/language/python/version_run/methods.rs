@@ -26,6 +26,8 @@ const HOOKS: [&str; 6] = [
 /// A module-level class without bases, decorators or attribute hooks.
 pub(super) struct Class<'a> {
     pub(super) methods: BTreeMap<&'a str, Function<'a>>,
+    /// The getters of `@property` (#22970).
+    properties: BTreeMap<&'a str, Function<'a>>,
     /// Values every object starts with.
     fields: BTreeMap<&'a str, &'a Expr>,
     /// Every name the class body binds to something else than a plain value:
@@ -57,6 +59,7 @@ impl<'a> Class<'a> {
         }
         let mut read = Self {
             methods: BTreeMap::new(),
+            properties: BTreeMap::new(),
             fields: BTreeMap::new(),
             defined: BTreeSet::new(),
             reached: BTreeSet::new(),
@@ -72,8 +75,13 @@ impl<'a> Class<'a> {
                 Stmt::FunctionDef(function) => {
                     let name = function.name.as_str();
                     twice |= !read.defined.insert(name);
+                    let property = matches!(function.decorator_list.as_slice(),
+                        [Expr::Name(decorator)] if decorator.id.as_str() == "property")
+                        && names.unbound("property");
                     if function.decorator_list.is_empty() && !names.may_assign_attribute(name) {
                         read.methods.insert(name, Function::of(function));
+                    } else if property && !names.may_assign_attribute(name) {
+                        read.properties.insert(name, Function::of(function));
                     }
                 }
                 Stmt::AsyncFunctionDef(function) => {
@@ -138,6 +146,10 @@ impl Given {
             let given = given.collect::<Option<Vec<_>>>()?.join(", ");
             Some(format!("{name}({given})"))
         };
+        if is_property(owner) {
+            let object = call(&owner.class_path, self.object.as_ref()?)?;
+            return Some(format!("{object}.{}", owner.name));
+        }
         let called = call(&owner.name, &self.call)?;
         match &self.object {
             None => Some(called),
@@ -157,7 +169,12 @@ impl<'a> Module<'a> {
         let class = self.classes.get(owner.class_path.as_str())?;
         // Python calls these without spelling them.
         let implicit = name.starts_with("__");
-        let function = class.methods.get(name).filter(|_| !implicit)?;
+        let functions = if is_property(owner) {
+            &class.properties
+        } else {
+            &class.methods
+        };
+        let function = functions.get(name).filter(|_| !implicit)?;
         // Nothing else in the module may call it, on whatever object.
         (!class.reached.contains(name)).then_some(*function)
     }
@@ -179,6 +196,9 @@ impl<'a> Module<'a> {
             None => {
                 let function = self.changed(owner)?;
                 run.run_function(&function, None, &mut Names::new(), &given.call)
+            }
+            Some(object) if is_property(owner) => {
+                run.property(&owner.class_path, object, &owner.name)
             }
             Some(object) => run.method(&owner.class_path, object, &owner.name, &given.call),
         };
@@ -257,8 +277,30 @@ impl Run<'_, '_> {
         method: &str,
         given: &Arguments,
     ) -> Option<Value> {
+        let function = *self.module.classes.get(class)?.methods.get(method)?;
+        self.on_object(class, object, &function, given)
+    }
+
+    /// The value `class(*object).name` reads, where `name` is a `@property`.
+    pub(super) fn property(
+        &mut self,
+        class: &str,
+        object: &Arguments,
+        name: &str,
+    ) -> Option<Value> {
+        let function = *self.module.classes.get(class)?.properties.get(name)?;
+        self.on_object(class, object, &function, &(Vec::new(), Vec::new()))
+    }
+
+    /// Builds `class(*object)` and runs `function` on it with `given`.
+    fn on_object(
+        &mut self,
+        class: &str,
+        object: &Arguments,
+        function: &Function<'_>,
+        given: &Arguments,
+    ) -> Option<Value> {
         let read = self.module.classes.get(class)?;
-        let function = *read.methods.get(method)?;
         let mut held = Names::new();
         for (name, value) in &read.fields {
             let value = self.value(value, &Names::new())?;
@@ -292,9 +334,17 @@ impl Run<'_, '_> {
         if held.values().any(nests_container) {
             return None;
         }
-        let this = first_parameter(&function)?;
-        self.run_function(&function, Some(this), &mut under(this, &held), given)
+        let this = first_parameter(function)?;
+        self.run_function(function, Some(this), &mut under(this, &held), given)
     }
+}
+
+/// Whether the owner is a `@property` of a class at the module's top level.
+pub(super) fn is_property(owner: &PythonOwner) -> bool {
+    matches!(owner.owner_kind, Some(crate::domain::OwnerKind::Method))
+        && matches!(owner.decorators.as_slice(), [decorator] if decorator == "property")
+        && !owner.class_path.is_empty()
+        && !owner.class_path.contains('.')
 }
 
 /// Whether `value` holds a list or dict inside another value.
