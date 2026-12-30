@@ -1,0 +1,20 @@
+# Registers the fixture pairs of three edits the two-version reading decides (#20427, #20428, #20429).
+[[extend]]
+id = "RIPR-SPEC-0243"
+fixtures = [
+  "fixtures/typescript_added_alternative_inactive_input",
+  "fixtures/typescript_added_alternative_active_control",
+  "fixtures/typescript_omitted_default_branches_agree",
+  "fixtures/typescript_omitted_default_branches_differ_control",
+  "fixtures/typescript_one_line_boundary_decides_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_added_alternative_inactive_input",
+  "fixtures/typescript_added_alternative_active_control",
+  "fixtures/typescript_omitted_default_branches_agree",
+  "fixtures/typescript_omitted_default_branches_differ_control",
+  "fixtures/typescript_one_line_boundary_decides_control",
+]
