@@ -89,8 +89,6 @@ fn versions_that_leave_through_different_exits_are_not_a_pair() {
     let mixed = ClosedChange {
         before: one.before,
         after: other.after,
-        changed_line: None,
-        definition: None,
     };
     assert_eq!(mixed.guard_float_returns("r", call), None);
 }

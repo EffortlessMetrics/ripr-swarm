@@ -933,7 +933,14 @@ impl Snapshot {
             .findings
             .iter()
             .filter(|finding| !withheld_ids.contains(finding.id.as_str()))
-            .map(|finding| GapItem::from_finding_admitted(finding, &output.root, admission))
+            .map(|finding| {
+                GapItem::from_finding_admitted(
+                    finding,
+                    &output.root,
+                    admission,
+                    outcome.changed_lines.as_ref(),
+                )
+            })
             .collect::<Result<Vec<_>, String>>()
             .map_err(|error| {
                 AttemptFailure::new(
@@ -3351,18 +3358,18 @@ fn run_worktree_check(
             if crate::analysis::cancellation::current_abort_kind().is_some() {
                 Err(failure)
             } else {
-                Ok(format!(
-                    "the seam inventory could not be gathered ({}): {}",
-                    failure.code, failure.detail
-                ))
+                Ok(failure)
             }
         });
     // A cancelled attempt still fails; any other inventory failure degrades.
     let custody = match custody {
         Err(Err(failure)) => return Err(failure),
-        Err(Ok(reason)) => Err(CustodyMiss {
-            reason,
-            source_moved: false,
+        Err(Ok(failure)) => Err(CustodyMiss {
+            reason: format!(
+                "the seam inventory could not be gathered ({}): {}",
+                failure.code, failure.detail
+            ),
+            source_moved: super::repair_card::inventory_gather_failure_source_moved(&failure),
         }),
         Ok(inventory) => worktree_custody(&output, &findings_sources, &inventory)
             .map(|commitment| (commitment, inventory)),

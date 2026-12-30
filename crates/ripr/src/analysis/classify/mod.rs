@@ -136,7 +136,9 @@ mod variant_field_pattern;
 mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
+pub(in crate::analysis) use activation::assertion_call_leaves_before_line;
 pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
+pub(in crate::analysis) use activation::prime_rebound_scans;
 #[cfg(feature = "lang-python")]
 pub(in crate::analysis) use activation::sort_value_facts;
 pub(in crate::analysis) use activation::{
@@ -291,15 +293,14 @@ pub(in crate::analysis) use owner_pin::SCAN_LOG;
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{
-    AssertionRefusal, EditedFiles, OwnerPinSyntax, OwnerReturnPin, SameVariantExactErrPinSite,
-    WithheldMacroBindings, claims_payload_eq_candidates, direct_call_name,
-    early_err_may_share_its_value, equality_condition_operands, expected_operand_value,
-    function_declaration_is_async, helper_pins_owner_call, literal_matches_assertion_operands,
-    matches_owner_ok, offset_core_is_primitive_integer, owner_builds_declared_error_variant,
+    AssertionRefusal, EditedFiles, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
+    claims_payload_eq_candidates, direct_call_name, early_err_may_share_its_value,
+    equality_condition_operands, expected_operand_value, function_declaration_is_async,
+    helper_pins_owner_call, literal_matches_assertion_operands, matches_owner_ok,
+    offset_core_is_primitive_integer, owner_builds_declared_error_variant,
     owner_file_keeps_integer_names, owner_uses_rebound_integer_name, pin_scope_needs,
     returned_closure_pin_required, targeted_free_call_reaches_owner, targeted_name_is_alias,
     targeted_type_name_is_unresolved, trait_impl_self_type_names, whole_word_offsets,
-    withhold_same_variant_exact_err_pin,
 };
 pub(in crate::analysis) use owner_pin::{
     FallibleCheckReceipt, derived_fields_compare_by_value, fallible_check_receipt,
@@ -391,7 +392,7 @@ pub(in crate::analysis) use reveal::{
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, FileUseStatements,
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
 };
-pub(in crate::analysis) use reveal::{LineReach, line_reach};
+pub(in crate::analysis) use reveal::{LineReach, callee_for_function, line_reach};
 pub(in crate::analysis) use reveal::{
     MovedExpectations, RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word,
     owner_returns_record, predicate_initialized_field,
