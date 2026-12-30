@@ -4121,17 +4121,22 @@ pub(super) fn source_may_splice_items(source: &str, item_position_macros: bool) 
     source_may_splice_items_in(source, item_position_macros, false)
 }
 
-/// [`source_may_splice_items`] for a test target file. With
-/// `native_host_build` (a plain `cargo test` builds the target for the host,
-/// #17399), a macro definition or call that a native host build does not
-/// compile (`#[cfg(target_family = "wasm")]
-/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
-pub(super) fn source_may_splice_items_in(
+fn source_may_splice_flags_discriminator(
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> usize {
+    (usize::from(item_position_macros)) | (usize::from(native_host_build) << 1)
+}
+
+/// The syntax-tree scan behind [`source_may_splice_items_in`].
+fn source_may_splice_items_compute(
     source: &str,
     item_position_macros: bool,
     native_host_build: bool,
 ) -> bool {
     use ra_ap_syntax::{AstNode, ast};
+    #[cfg(test)]
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.set(walks.get() + 1));
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
         return true;
     };
@@ -4163,6 +4168,43 @@ pub(super) fn source_may_splice_items_in(
                         || ast::MacroItems::can_cast(parent.kind())
                 })
     })
+}
+
+/// [`source_may_splice_items`] for a test target file. With
+/// `native_host_build` (a plain `cargo test` builds the target for the host,
+/// #17399), a macro definition or call that a native host build does not
+/// compile (`#[cfg(target_family = "wasm")]
+/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
+pub(super) fn source_may_splice_items_in(
+    source: &str,
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> bool {
+    let discriminator =
+        source_may_splice_flags_discriminator(item_position_macros, native_host_build);
+    crate::analysis::syntax::run_memo::memoize(
+        crate::analysis::syntax::run_memo::Product::SourceMaySpliceItems,
+        discriminator,
+        source,
+        || source_may_splice_items_compute(source, item_position_macros, native_host_build),
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whole-file walks [`source_may_splice_items_compute`] ran on this thread.
+    static SOURCE_MAY_SPLICE_ITEM_WALKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::analysis) fn source_may_splice_item_walks_for_test() -> usize {
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.get())
+}
+
+#[cfg(test)]
+pub(in crate::analysis) fn reset_source_may_splice_item_walks_for_test() {
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.set(0));
 }
 
 /// Whether every segment of the entry's definition module path is bound by
@@ -9324,6 +9366,9 @@ fn qualifier_before(head: &str) -> Option<Vec<String>> {
     segments.reverse();
     Some(segments)
 }
+
+#[cfg(test)]
+mod source_may_splice_tests;
 
 #[cfg(test)]
 mod tests;
