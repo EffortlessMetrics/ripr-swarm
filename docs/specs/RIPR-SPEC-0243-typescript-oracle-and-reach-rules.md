@@ -1341,7 +1341,7 @@ one in `app.setLimit`, also when it calls `app.setLimit(1)` before. The checked
 expression names the function itself or through locals of the test
 (`const run = () => app.setLimit(-1)`, `const { setLimit: run } = app`). A
 check that runs a helper declared outside the test (`low(app)`) or a member
-with a computed name (`app[key](-1)`) keeps the reading above, because it can
+with a computed name (`app[key]`) keeps the reading above, because it can
 run any function. A method of the same name that the test
 defines on its own object (`const other = { setLimit() { .. } }`) is another
 function, unless that object takes the name from elsewhere. One that calls nothing (`error.message`)
