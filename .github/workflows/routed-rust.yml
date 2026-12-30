@@ -736,6 +736,29 @@ jobs:
           esac
           echo "proof_phase=$proof_phase" >> "$GITHUB_OUTPUT"
 
+      # A new Rust loader can invalidate the list without editing it (#19956).
+      # Run the verified first-parent scanner on the preview before H's policy build.
+      - name: Check preview relocation owners
+        if: steps.phase.outputs.proof_phase == 'admission'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] && git diff --quiet HEAD -- && git diff --cached --quiet HEAD -- \
+            || { echo "::error::relocation check preview mismatch"; exit 1; }
+          changed=0
+          git diff --quiet --no-renames HEAD^1 HEAD -- '*.rs' ':(glob)**/Cargo.toml' ':(glob)**/.gitattributes' \
+            policy/relocation-indirect-owners.txt .github/actions/pr-candidate-admission/mechanical_relocation.py || changed=$?
+          case "$changed" in
+            0) echo "Relocation inputs unchanged" ;;
+            1)
+              scanner=.github/actions/pr-candidate-admission/mechanical_relocation.py
+              report="$(python3 -I ".admission-trusted/$scanner" indirect-owners --check --repo .)" \
+                && [[ "$report" == "policy/relocation-indirect-owners.txt: current" ]] \
+                || { echo "::error::Check relocation owners with python3 $scanner indirect-owners --check. Use --write for a stale list and commit the result."; exit 1; }
+              echo "$report" ;;
+            *) echo "::error::Cannot determine changed relocation inputs"; exit 1 ;;
+          esac
+
       - name: Check native queue group before qualification
         if: github.event_name == 'merge_group'
         uses: ./.admission-trusted/.github/actions/queue-group-current
@@ -1281,6 +1304,10 @@ jobs:
     # makes precommit run cargo with CARGO_BUILD_JOBS=1), which ejected a
     # docs-only entry with no source failure.
     timeout-minutes: 90
+    # Let Cargo reuse compatible dependencies across Markdown tests and precommit.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: "symbols"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

@@ -1,0 +1,7 @@
+# Registers the one-line method reading (#21726) under RIPR-SPEC-0027.
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests.rs::a_one_line_method_is_read_by_its_statement",
+  "crates/ripr/tests/typescript_one_line_method.rs::a_one_line_method_reads_like_the_same_method_over_several_lines",
+]

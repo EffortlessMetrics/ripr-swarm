@@ -677,7 +677,12 @@ fn run_staged_ripr_clippy(
 ) -> Result<(), String> {
     use crate::staged_clippy::{Pass, compiled_since, failing_findings, pass_findings};
 
-    for args in crate::staged_clippy::other_target_args(root) {
+    eprintln!(
+        "precommit: host memory is below 24 GiB; linting the ripr lib tests in {} passes that together cover every test (set {}=1 to lint them as one unit)",
+        plan.groups.len(),
+        crate::staged_clippy::WHOLE_UNIT_VARIABLE
+    );
+    for args in crate::staged_clippy::other_target_args(root, plan) {
         run_clippy(root, report, status, args, remaining_packages)?;
     }
     let mut passes = Vec::new();
@@ -1530,8 +1535,13 @@ pub(crate) fn plan_lints_rust_only_ripr(plan: &ImpactPlan) -> bool {
 const RUST_ONLY_RIPR_CLIPPY_SKIPPED: &str =
     "Rust-only ripr library Clippy (--no-default-features --features lang-rust) was not run";
 
+// The staged command also names integration targets. A name may contain
+// "--no-default-features", but it cannot start with a dash or contain spaces.
 fn is_rust_only_ripr_clippy(command: &str) -> bool {
-    command.contains("clippy") && command.contains("--no-default-features")
+    command.starts_with("cargo clippy ")
+        && command
+            .split_ascii_whitespace()
+            .any(|arg| arg == "--no-default-features")
 }
 
 /// The queue shard's exact Rust-only library Clippy command.
@@ -1628,7 +1638,10 @@ fn ripr_contract_tests_write_switch(
 }
 
 fn is_ripr_contract_tests(command: &str) -> bool {
-    command.contains("--test refusal_next_step")
+    command.starts_with("cargo test ")
+        && command
+            .split_ascii_whitespace()
+            .any(|arg| arg == "refusal_next_step")
 }
 
 /// One Cargo invocation for both tests, so the `ripr` build is shared.
@@ -2135,6 +2148,176 @@ mod tests {
         )
     }
 
+    fn staged_clippy_fixture() -> Result<TestRepo, String> {
+        let fixture = TestRepo::new()?;
+        fixture.write(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/ripr\"]\nresolver = \"2\"\n",
+        )?;
+        fixture.write(
+            "crates/ripr/Cargo.toml",
+            r#"
+[package]
+name = "ripr"
+version = "0.1.0"
+edition = "2021"
+[[test]]
+name = "member"
+path = "tests/member.rs"
+test = false
+"#,
+        )?;
+        fixture.write("crates/ripr/src/lib.rs", "mod a; mod b;\n")?;
+        for area in ["a", "b"] {
+            fixture.write(
+                &format!("crates/ripr/src/{area}.rs"),
+                &format!("#![cfg(not(ripr_lib_test_skip = \"{area}\"))]\n"),
+            )?;
+        }
+        fixture.write("crates/ripr/src/main.rs", "fn main() {}\n")?;
+        fixture.write("crates/ripr/examples/show.rs", "fn main() {}\n")?;
+        fixture.write("crates/ripr/tests/member.rs", "#[test] fn included() {}\n")?;
+        fixture.write("crates/ripr/tests/suite_one.rs", "mod member;\n")?;
+        fixture.write(
+            "crates/ripr/tests/ordinary.rs",
+            "#[test] fn ordinary() {}\n",
+        )?;
+        fixture.git(&["add", "."])?;
+        fixture.git(&["commit", "-q", "-m", "base"])?;
+        Ok(fixture)
+    }
+
+    /// RIPR-SPEC-0280 Rule 11. Cargo metadata drives both staged selection and its
+    /// whole-unit fallback. Capture the actual composition's Clippy arguments.
+    #[test]
+    fn staged_clippy_selects_suite_roots_and_falls_back_for_a_bench() -> Result<(), String> {
+        let fixture = staged_clippy_fixture()?;
+        fixture.write("crates/ripr/tests/ordinary.rs", "#[test] fn changed() {}\n")?;
+        let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+        for bench in [false, true] {
+            if bench {
+                fixture.write("crates/ripr/benches/extra.rs", "#[test] fn extra() {}\n")?;
+            }
+            let plan = match crate::staged_clippy::tree_plan(&root) {
+                Ok(mut plan) if !bench => {
+                    // Keep pass marks out of the enclosing test run's target.
+                    plan.target_dir = root.join("target");
+                    Some(plan)
+                }
+                Err(reason) if bench && reason.contains("target staging does not cover") => None,
+                other => return Err(format!("unexpected plan with bench={bench}: {other:?}")),
+            };
+            let mut calls = Vec::new();
+            run_composition_with(
+                root.clone(),
+                false,
+                None,
+                plan.as_ref(),
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if program == "cargo" {
+                        calls.push(args.to_vec());
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            )?;
+            let rust_only = rust_only_ripr_lib_clippy_args(&root);
+            if bench {
+                assert_eq!(calls, [package_clippy_args(&root, "ripr"), rust_only]);
+            } else {
+                assert_eq!(calls.len(), 5, "{calls:?}");
+                // Joined text cannot tell two tokens from a single "--test NAME".
+                let manifest = root.join("Cargo.toml").display().to_string();
+                assert_eq!(
+                    calls[0],
+                    [
+                        "clippy",
+                        "--manifest-path",
+                        manifest.as_str(),
+                        "-p",
+                        "ripr",
+                        "--lib",
+                        "--bins",
+                        "--examples",
+                        "--test",
+                        "ordinary",
+                        "--test",
+                        "suite_one",
+                        "--",
+                        "-D",
+                        "warnings"
+                    ]
+                );
+                assert!(
+                    calls[1]
+                        .join(" ")
+                        .ends_with("-p ripr --bins --profile test -- -D warnings")
+                );
+                for (call, excluded) in calls[2..4].iter().zip(["b", "a"]) {
+                    assert!(call.join(" ").ends_with(&format!(
+                        r#"-p ripr --lib --profile test --message-format=json -- -D warnings --cfg ripr_lib_test_skip="{excluded}""#
+                    )), "{call:?}");
+                }
+                assert_eq!(calls[4], rust_only);
+            }
+        }
+        Ok(())
+    }
+
+    /// A literal test name on the first staged call can resemble a later
+    /// step. Its failure still leaves both #19956 obligations unrun.
+    #[test]
+    fn staged_test_names_cannot_hide_skipped_checks() -> Result<(), String> {
+        let mut missing = Vec::new();
+        for name in ["refusal_next_step_regression", "case--no-default-features"] {
+            let fixture = staged_clippy_fixture()?;
+            fixture.write(
+                "crates/ripr/src/lib.rs",
+                "mod a; mod b;\npub fn changed() {}\n",
+            )?;
+            fixture.write(
+                &format!("crates/ripr/tests/{name}.rs"),
+                "#[test] fn extra() {}\n",
+            )?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let mut plan = crate::staged_clippy::tree_plan(&root)?;
+            plan.target_dir = root.join("target");
+            let mut calls = Vec::new();
+            let result = run_composition_with(
+                root.clone(),
+                false,
+                None,
+                Some(&plan),
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if program == "cargo" {
+                        calls.push(args.to_vec());
+                        return run_status("git", &["no-such-subcommand".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0][0], "clippy");
+            assert!(calls[0].windows(2).any(|args| args == ["--test", name]));
+            let report: serde_json::Value = serde_json::from_slice(
+                &fs::read(root.join(REPORT_JSON)).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+            assert_eq!(report["status"], "source_or_policy_failure");
+            let skipped = report["skipped"].as_array().ok_or("missing skipped rows")?;
+            for check in [RUST_ONLY_RIPR_CLIPPY_SKIPPED, RIPR_CONTRACT_TESTS_NOT_RUN] {
+                if !skipped.iter().any(|row| row == check) {
+                    missing.push((name, check));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "missing skipped checks: {missing:?}");
+        Ok(())
+    }
+
     /// RIPR-SPEC-0280 Rule 11 (#14201): with a staged plan the `ripr` lint is
     /// the two other-target calls plus one lib-test pass per group. A usage
     /// finding only one pass reports is dropped, one every compiling pass
@@ -2254,6 +2437,7 @@ mod tests {
             let deps = target_dir.join("debug").join("deps");
             fs::create_dir_all(&deps).map_err(|error| error.to_string())?;
             let plan = crate::staged_clippy::Plan {
+                integration_tests: vec!["suite_one".to_string()],
                 groups: vec![vec!["lsp".to_string()], vec!["output".to_string()]],
                 gates: std::collections::BTreeMap::new(),
                 target_dir: target_dir.clone(),
@@ -2310,7 +2494,7 @@ mod tests {
                 result.is_ok() == expect_ok,
                 format!("{case}: result {result:?}"),
             )?;
-            let [built, bin_tests] = crate::staged_clippy::other_target_args(&root);
+            let [built, bin_tests] = crate::staged_clippy::other_target_args(&root, &plan);
             let mut expected = vec![built, bin_tests];
             expected.extend(pass_args.iter().cloned());
             if expect_ok {

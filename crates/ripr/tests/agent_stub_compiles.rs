@@ -12,6 +12,11 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
+
 const FIXTURE: &str = r#"pub const LIMIT: u32 = 10;
 
 pub fn price(amount: u32, threshold: u32) -> u32 {
@@ -855,7 +860,7 @@ fn check_human(root: &Path, diff: &Path) -> Result<String, String> {
 /// after `ripr`. One line naming the stub's inputs may precede it (#20283).
 fn printed_stub_args(stdout: &str) -> Option<Vec<String>> {
     let mut lines = stdout.lines();
-    lines.find(|line| *line == "Write a test for it:")?;
+    lines.find(|line| STUB_HEADINGS.contains(line))?;
     let mut command = lines.next()?;
     if command.starts_with("  Inputs from the changed code: ") {
         command = lines.next()?;
@@ -883,7 +888,7 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
         "the selected finding is the gated.rs change: {stdout}"
     );
     assert!(
-        !stdout.contains("Write a test for it:"),
+        !offers_stub(&stdout),
         "a refused stub must not be offered: {stdout}"
     );
     assert!(
@@ -905,7 +910,7 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
         "the selected finding is the pair.rs change: {stdout}"
     );
     assert!(
-        !stdout.contains("Write a test for it:"),
+        !offers_stub(&stdout),
         "an ambiguous location must not be offered: {stdout}"
     );
 
@@ -923,7 +928,7 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
         "the selected finding is the parse.rs change: {stdout}"
     );
     assert!(
-        !stdout.contains("Write a test for it:") && !stdout.contains("No test stub here"),
+        !offers_stub(&stdout) && !stdout.contains("No test stub here"),
         "another kind's seam must not answer for the finding: {stdout}"
     );
 
@@ -938,7 +943,7 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
     let stdout = check_human(&root, &stale)?;
     assert!(stdout.contains("src/zz.rs:2"), "{stdout}");
     assert!(
-        !stdout.contains("Write a test for it:") && !stdout.contains("No test stub here"),
+        !offers_stub(&stdout) && !stdout.contains("No test stub here"),
         "a patch that disagrees with the disk must not route: {stdout}"
     );
 
@@ -1049,7 +1054,7 @@ fn stale_diff_guard_matches_the_seam_text_not_a_function_substring() -> Result<(
             "the finding is the patch's line 2: {stdout}"
         );
         assert!(
-            !stdout.contains("Write a test for it:") && !stdout.contains("No test stub here"),
+            !offers_stub(&stdout) && !stdout.contains("No test stub here"),
             "{new}: text that is only a substring of the disk's seam must not route: {stdout}"
         );
     }
@@ -1113,7 +1118,7 @@ fn check_prints_the_stub_refusal_for_a_field_construction_finding() -> Result<()
         stdout.contains("No test stub here: a parameter or the return type uses `impl Trait`"),
         "a refused field_construction stub prints its reason: {stdout}"
     );
-    assert!(!stdout.contains("Write a test for it:"), "{stdout}");
+    assert!(!offers_stub(&stdout), "{stdout}");
     scratch.cleanup()
 }
 
@@ -1503,7 +1508,7 @@ fn check_prints_no_stub_command_for_a_weak_oracle_boundary_finding() -> Result<(
         "the finding is on line 2: {stdout}"
     );
     assert!(
-        printed_stub_args(&stdout).is_none() && !stdout.contains("Write a test for it:"),
+        printed_stub_args(&stdout).is_none() && !offers_stub(&stdout),
         "a weak-oracle boundary must not print a stub command: {stdout}"
     );
     assert!(
@@ -1546,7 +1551,7 @@ fn check_routes_a_changed_constant_to_its_consumer() -> Result<(), String> {
     const LIB: &str = "//! caps\nconst CAP: u64 = 5_000;\n\npub fn billed(units: u64) -> u64 {\n    units.min(CAP) * 2\n}\n";
     let stdout =
         check_for_changed_line_two(LIB, "const CAP: u64 = 10_000;", "const CAP: u64 = 5_000;")?;
-    assert!(stdout.contains("Write a test for it:"), "{stdout}");
+    assert!(offers_stub(&stdout), "{stdout}");
     assert!(
         stdout.contains("--at src/lib.rs:5 --kind return_value"),
         "the route names the consuming function's return value: {stdout}"
@@ -1589,7 +1594,7 @@ fn check_routes_a_changed_constant_past_attributes_and_char_literals() -> Result
 fn check_prints_no_route_when_the_constant_name_is_declared_twice() -> Result<(), String> {
     const LIB: &str = "//! caps\nconst N: usize = 4;\n\npub fn width<const N: usize>(a: [u8; N]) -> usize {\n    N * 2\n}\n";
     let stdout = check_for_changed_line_two(LIB, "const N: usize = 8;", "const N: usize = 4;")?;
-    assert!(!stdout.contains("Write a test for it:"), "{stdout}");
+    assert!(!offers_stub(&stdout), "{stdout}");
     assert!(!stdout.contains("No test stub here"), "{stdout}");
     Ok(())
 }
@@ -1602,7 +1607,7 @@ fn check_prints_no_route_for_an_unconsumed_constant() -> Result<(), String> {
     let stdout =
         check_for_changed_line_two(LIB, "const CAP: u64 = 10_000;", "const CAP: u64 = 5_000;")?;
     assert!(stdout.contains("src/lib.rs:2"), "{stdout}");
-    assert!(!stdout.contains("Write a test for it:"), "{stdout}");
+    assert!(!offers_stub(&stdout), "{stdout}");
     assert!(!stdout.contains("No test stub here"), "{stdout}");
     Ok(())
 }
@@ -2224,6 +2229,99 @@ fn ambiguous_at_files_refuse_with_disambiguation_and_no_write() -> Result<(), St
     scratch.cleanup()
 }
 
+/// RIPR-SPEC-0122 (#22054): the new line is identical for both edits. The old line alone
+/// determines which seam to suggest, including when it is the second one.
+#[test]
+fn check_offers_only_the_comparison_with_an_old_condition() -> Result<(), String> {
+    let line = "    if age >= 21 && total > 50 { 1 } else { 0 }";
+    let scratch = kind_refusal_crate(&format!(
+        "pub fn eligible(age: u32, total: u32) -> u32 {{\n{line}\n}}\n"
+    ))?;
+    let root = &scratch.directory;
+    let mut ids = Vec::new();
+    for (old, was, input) in [
+        (line.replace("21", "18"), "age >= 18", "age = 18"),
+        (line.replace("50", "55"), "total > 55", "total = 55"),
+    ] {
+        let diff = one_line_diff(&scratch, "src/lib.rs", &old, line)?;
+        let check = check_human(root, &diff)?;
+        let block = check
+            .split_once("Write a test for it:\n")
+            .ok_or_else(|| format!("no unique advice: {check}"))?
+            .1;
+        assert!(!check.contains("Choose a test-stub spot"), "{check}");
+        assert!(
+            check.contains("no repair start offered") && !check.contains("will not pick one"),
+            "{check}"
+        );
+        assert_eq!(
+            check
+                .lines()
+                .filter(|line| line.trim_start().starts_with("ripr agent stub "))
+                .count(),
+            1,
+            "{check}"
+        );
+        let mut lines = block.lines();
+        let preview = format!("Inputs from the changed code: {input}");
+        assert_eq!(
+            lines.next().map(str::trim),
+            Some(preview.as_str()),
+            "{check}"
+        );
+        let command = lines.next().ok_or("missing stub command")?;
+        assert!(!command.contains("--at "), "{command}");
+        let (id, quoted) = command
+            .split_once("--seam-id ")
+            .and_then(|(_, arg)| arg.split_once(" --was "))
+            .ok_or_else(|| format!("missing explicit selector: {command}"))?;
+        assert_eq!(
+            quoted,
+            if cfg!(windows) {
+                format!("\"{was}\"")
+            } else {
+                format!("'{was}'")
+            }
+        );
+        let mut stub = ripr_command();
+        stub.args(["agent", "stub", "--root"])
+            .arg(root)
+            .args(["--seam-id", id, "--was", was]);
+        let actual = run_bounded(stub, root, "changed-stub", Duration::from_mins(2))?;
+        assert!(
+            actual.status.success(),
+            "{}",
+            String::from_utf8_lossy(&actual.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&actual.stdout)
+                .lines()
+                .any(|l| l == preview)
+        );
+        ids.push(id.to_string());
+    }
+    assert_ne!(ids[0], ids[1]);
+    // Adding the whole guard gives both comparisons an old side. Only
+    // the second needs --was because the first's own limit already works.
+    let guard = "    if age >= 21 && total > 50 { return 1; } 0";
+    std::fs::write(
+        root.join("src/lib.rs"),
+        format!("pub fn eligible(age: u32, total: u32) -> u32 {{\n{guard}\n}}\n"),
+    )
+    .map_err(|error| error.to_string())?;
+    let diff = one_line_diff(&scratch, "src/lib.rs", "    0", guard)?;
+    let check = check_human(root, &diff)?;
+    assert!(
+        check.contains("Choose a test-stub spot") && !offers_stub(&check),
+        "{check}"
+    );
+    for id in ids {
+        assert!(check.contains(&format!("--seam-id {id}")), "{check}");
+    }
+    assert_eq!(check.matches("--was false").count(), 1, "{check}");
+    scratch.cleanup()
+}
+
 #[test]
 fn limited_journey_check_names_ambiguous_stub_seams() -> Result<(), String> {
     let scratch = kind_refusal_crate(
@@ -2238,7 +2336,7 @@ fn limited_journey_check_names_ambiguous_stub_seams() -> Result<(), String> {
     )?;
     let stdout = check_human(&root, &diff)?;
     assert!(stdout.contains("src/lib.rs:2"), "{stdout}");
-    assert!(!stdout.contains("Write a test for it:"), "{stdout}");
+    assert!(!offers_stub(&stdout), "{stdout}");
     // #10192: preserve the ambiguity and offer explicit, runnable selectors.
     let seam_ids = stdout
         .lines()
@@ -2420,7 +2518,7 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
         text.contains("restricted-visibility helper `inner` behind public entry point `outer`"),
         "{text}"
     );
-    assert!(!text.contains("Write a test for it:"), "{text}");
+    assert!(!offers_stub(&text), "{text}");
     let mut check_json = ripr_command();
     check_json
         .args(["check", "--root"])
@@ -2619,7 +2717,7 @@ fn limited_journey_hidden_predicate_ambiguity_keeps_identity_and_refuses_stale_b
     std::fs::write(&diff, format!("{previous}diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -2 +2 @@\n-    n + 1\n+    n + 2\n")).map_err(|error| error.to_string())?;
     let stale = check_human(root, &diff)?;
     assert!(
-        stale.contains("kind: predicate"),
+        stale.contains("- ./src/lib.rs:2 ("),
         "the stale control must retain its hidden subject: {stale}"
     );
     assert!(
@@ -2868,10 +2966,14 @@ fn at_kind_stub_discloses_strongly_gripped_classification() -> Result<(), String
     let warnings = document["warnings"]
         .as_array()
         .ok_or_else(|| format!("warnings must be an array: {document}"))?;
-    assert_eq!(warnings.len(), 1, "{document}");
-    let warning = warnings[0]
-        .as_str()
-        .ok_or_else(|| format!("warning must be a string: {document}"))?;
+    // The command names no old condition, which has its own warning (#21814).
+    let (boundary, others): (Vec<_>, Vec<_>) = warnings
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .partition(|warning| warning.contains("--was"));
+    assert_eq!(boundary.len(), 1, "{document}");
+    assert_eq!(others.len(), 1, "{document}");
+    let warning = others[0];
     assert!(
         warning.contains("is strongly_gripped")
             && warning.contains("existing tests already discriminate it"),
@@ -3669,7 +3771,7 @@ fn check_prints_no_stub_route_when_it_analyzed_other_bytes_than_the_disk() -> Re
     // Clean tree: HEAD is the disk, so the route is offered.
     let clean = check(&root, &[])?;
     assert!(clean.contains("src/lib.rs:2"), "{clean}");
-    assert!(clean.contains("Write a test for it:"), "{clean}");
+    assert!(offers_stub(&clean), "{clean}");
 
     // An uncommitted edit with a forced committed-history read: HEAD was
     // analyzed, the disk differs. `--committed` is load-bearing: the
@@ -3678,7 +3780,7 @@ fn check_prints_no_stub_route_when_it_analyzed_other_bytes_than_the_disk() -> Re
     let dirty = check(&root, &["--committed"])?;
     assert!(dirty.contains("src/lib.rs:2"), "{dirty}");
     assert!(
-        !dirty.contains("Write a test for it:") && !dirty.contains("No test stub here"),
+        !offers_stub(&dirty) && !dirty.contains("No test stub here"),
         "a route over other bytes must not be offered: {dirty}"
     );
     scratch.cleanup()
@@ -4360,7 +4462,7 @@ impl Scratch {
     fn new() -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self::create(
-            std::env::temp_dir(),
+            fixture_temp_dir(),
             &format!(
                 "ripr-agent-stub-compiles-{}-{}",
                 std::process::id(),
@@ -4408,7 +4510,7 @@ impl Drop for Scratch {
 
 fn unused_scratch_probe(label: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    std::env::temp_dir().join(format!(
+    fixture_temp_dir().join(format!(
         "ripr-agent-stub-temp-root-{label}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
@@ -4580,4 +4682,14 @@ fn run_bounded(
         stdout: read_bounded_stream(&stdout)?,
         stderr: read_bounded_stream(&stderr)?,
     })
+}
+
+/// The two headings `check` prints above a stub command.
+const STUB_HEADINGS: [&str; 2] = [
+    "Write a test for it:",
+    "If no existing test covers it, start one:",
+];
+
+fn offers_stub(screen: &str) -> bool {
+    STUB_HEADINGS.iter().any(|heading| screen.contains(heading))
 }

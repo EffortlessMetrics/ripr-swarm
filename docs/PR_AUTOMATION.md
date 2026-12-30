@@ -569,8 +569,9 @@ Local `precommit` also runs `goldens check` when the diff against
 `origin/main` touches output-surface code (`crates/ripr/src/output/`,
 `crates/ripr-contract/src/domain/`, `lsp.rs`, `docs/OUTPUT_SCHEMA.md`,
 `policy/output_contracts.txt`), production analysis source under
-`crates/ripr/src/analysis/` (test modules excluded) or a fixture `expected/`
-file. Renderer wording changes make stale goldens the usual way main goes red
+`crates/ripr/src/analysis/` or `crates/ripr-contract/src/analysis/` (test
+modules excluded), or a fixture `expected/` file. Renderer wording changes
+make stale goldens the usual way main goes red
 (#8421), and analysis-only diffs that flip a fixture already on main were the
 most common golden failure in the merge queue on 2026-12-20 (#19956). Other
 diffs print a skip line and do not pay for the fixture run. Real drift fails
