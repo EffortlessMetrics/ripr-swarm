@@ -316,3 +316,73 @@ fn another_use_that_can_notice_the_edit_keeps_the_credit() -> Result<(), String>
         |_, _| false,
     )
 }
+
+/// #22766: an assertion that cannot see the function decides nothing, and
+/// one that can keeps the credit.
+#[test]
+fn an_unrelated_assertion_in_the_test_brings_no_credit() -> Result<(), String> {
+    let form = Form {
+        name: "two functions",
+        export: (
+            "export const low = (s: string) => s;\nexport const len = (s: string) => up(s).length;\nexport ",
+            "",
+        ),
+        load: "import { len, low, up } from \"./m\";",
+        call: "up",
+    };
+    let same = "expect(up(\"12\")).toBe(\"12\");";
+    let mut misses = Vec::new();
+    for (outside, inside, expected) in [
+        ("", "expect(low(\"x\")).toBe(\"x\");", "weakly_exposed"),
+        ("", "expect(1 + 1).toBe(2);", "weakly_exposed"),
+        ("", "expect(Math.max(1, 2)).toBe(2);", "weakly_exposed"),
+        (
+            "",
+            "const o = [1, 2];\n  expect(o).toEqual([1, 2]);",
+            "weakly_exposed",
+        ),
+        (
+            "const next = (n: number) => n + 1;\n",
+            "expect(next(1)).toBe(2);",
+            "weakly_exposed",
+        ),
+        // Each of these fails on the old version.
+        (
+            "",
+            "const o = { r: up(\"aB\") };\n  expect(o.r).toBe(\"AB\");",
+            "exposed",
+        ),
+        (
+            "",
+            "const r = up(\"aB\");\n  const t = r;\n  expect(t).toBe(\"AB\");",
+            "exposed",
+        ),
+        (
+            "const wrap = (s: string) => up(s);\n",
+            "expect(wrap(\"aB\")).toBe(\"AB\");",
+            "exposed",
+        ),
+        ("", "expect([\"aB\"].map(up)).toEqual([\"AB\"]);", "exposed"),
+        (
+            "import * as m from \"./m\";\nconst key = \"u\" + \"p\";\n",
+            "expect((m as any)[key](\"aB\")).toBe(\"AB\");",
+            "exposed",
+        ),
+        // A caller of the function: what it checks was not read.
+        ("", "expect(len(\"aB\")).toBe(2);", "exposed"),
+    ] {
+        for body in [format!("{inside}\n  {same}"), format!("{same}\n  {inside}")] {
+            let tests = format!("{outside}it(\"t\", () => {{\n  {body}\n}});\n");
+            match class_of(&LINE, &form, &tests) {
+                Ok(class) if class == expected => {}
+                Ok(class) => misses.push(format!("{body}: expected {expected}, got {class}")),
+                Err(error) => misses.push(format!("{body}: {error}")),
+            }
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("\n"))
+    }
+}

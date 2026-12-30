@@ -7,11 +7,12 @@
 //! [`ts_call_tells_versions_apart`] asks the same of one written call.
 
 use super::{
-    OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
-    TypeScriptRelatedCandidate, TypeScriptTest,
+    OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptAssertion,
+    TypeScriptOwner, TypeScriptRelatedCandidate, TypeScriptTest,
     owner_mentions::{
-        Read, another_test_may_run_owner, calls_only_the_owner, expected_moves_with_owner,
-        identifier_offsets, other_names_of_owner, owner_call_left_unread,
+        Given, HandedOn, Read, another_test_may_run_owner, calls_only_the_owner,
+        expected_moves_with_owner, identifier_offsets, other_names_of_owner,
+        owner_call_left_unread,
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
@@ -21,7 +22,11 @@ use crate::analysis::language::typescript::version_run::{
     Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen, results_differ,
     versions_that_return,
 };
-use std::{collections::HashMap, ops::Range};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    ops::Range,
+};
 
 /// Matchers that compare arrays and objects by content, so equal content on
 /// both versions is the same outcome.
@@ -305,18 +310,118 @@ fn skips_itself(test: &TypeScriptTest, source: &str) -> bool {
     guard.is_some_and(|guard| guard.contains(SKIPPED_IN_BODY)) && read().unwrap_or(false)
 }
 
+/// Finds the assertions that cannot see the owner (#22766): neither side
+/// names the owner, a caller of it or another name the test file has for it.
+/// One can still read a local that holds a result, so a reading that passes
+/// some over must ask [`ts_another_use_may_notice`] afterwards.
+pub(super) struct Unrelated<'a> {
+    owner: &'a TypeScriptOwner,
+    sources: Option<&'a HashMap<PathBuf, String>>,
+    alias_map: Option<&'a TsAliasMap>,
+    handed: OnceCell<Option<HandedOn<'a>>>,
+    /// The names each test file has for the owner and its callers; `None`
+    /// when they are not known.
+    given: RefCell<HashMap<PathBuf, Option<Vec<String>>>>,
+    passed_over: RefCell<Vec<*const TypeScriptAssertion>>,
+}
+
+impl<'a> Unrelated<'a> {
+    pub(super) fn new(
+        owner: &'a TypeScriptOwner,
+        sources: Option<&'a HashMap<PathBuf, String>>,
+        alias_map: Option<&'a TsAliasMap>,
+    ) -> Self {
+        Self {
+            owner,
+            sources,
+            alias_map,
+            handed: OnceCell::new(),
+            given: RefCell::default(),
+            passed_over: RefCell::default(),
+        }
+    }
+
+    /// Whether `assertion` can be passed over; it is then remembered.
+    pub(super) fn passes_over(
+        &self,
+        test: &TypeScriptTest,
+        assertion: &TypeScriptAssertion,
+        names: &[&str],
+    ) -> bool {
+        let Some(sources) = self.sources else {
+            return false;
+        };
+        let (Some(observed), Some(source)) = (
+            assertion.observed_expression.as_deref(),
+            sources.get(&test.file),
+        ) else {
+            return false;
+        };
+        let mut files = self.given.borrow_mut();
+        let given = files.entry(test.file.clone()).or_insert_with(|| {
+            let handed = self
+                .handed
+                .get_or_init(|| HandedOn::read(self.owner, sources, self.alias_map));
+            match handed.as_ref()?.given_to(&test.file, source) {
+                Given::Names(names) => Some(names.into_iter().collect()),
+                Given::Unread => None,
+            }
+        });
+        let Some(given) = given else {
+            return false;
+        };
+        let sides = [
+            Some(observed),
+            assertion.expected_value_or_variant.as_deref(),
+            assertion.dynamic_expected_text.as_deref(),
+        ];
+        // The raw text, so that `m["f"](1)` counts as well.
+        let sees = |text: &str| {
+            names
+                .iter()
+                .copied()
+                .chain(given.iter().map(String::as_str))
+                .any(|name| !identifier_offsets(text, name).is_empty())
+                // `m[key](1)` and `Object.values(m)` can reach any export.
+                || test.imports_in_file.iter().filter(|it| it.namespace).any(|it| {
+                    identifier_offsets(text, &it.local).into_iter().any(|at| {
+                        !text
+                            .get(at + it.local.len()..)
+                            .is_some_and(|after| after.trim_start().starts_with('.'))
+                    })
+                })
+        };
+        if sides.into_iter().flatten().any(sees) {
+            return false;
+        }
+        self.passed_over.borrow_mut().push(assertion);
+        true
+    }
+
+    pub(super) fn passed_over_any(&self) -> bool {
+        !self.passed_over.borrow().is_empty()
+    }
+}
+
 /// Whether a test may run the owner outside the assertions of `candidates`.
-/// A reading that judged those assertions alone then has no answer.
+/// A reading that judged those assertions alone, the `unrelated` ones aside,
+/// then has no answer.
 pub(super) fn ts_another_use_may_notice(
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
+    unrelated: &Unrelated<'_>,
     sources: &HashMap<PathBuf, String>,
     alias_map: Option<&TsAliasMap>,
 ) -> bool {
     let mut judged: Vec<(&Path, Vec<Read<'_>>)> = Vec::new();
     for candidate in candidates {
         let test = candidate.test;
-        let reads = test.assertions.iter().filter_map(|assertion| {
+        let passed_over = unrelated.passed_over.borrow();
+        let judged_here = test
+            .assertions
+            .iter()
+            .filter(|assertion| !passed_over.contains(&std::ptr::from_ref(*assertion)));
+        let reads = judged_here.filter_map(|assertion| {
             Some(Read {
                 text: assertion.observed_expression.as_deref()?,
                 start: assertion.observed_start.map(|start| start as usize),

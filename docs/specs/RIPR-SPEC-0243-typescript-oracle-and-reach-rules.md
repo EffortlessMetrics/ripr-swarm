@@ -4018,6 +4018,10 @@ A call counts as a call of the function under every name the test file gives
 it: an import, a renamed or default import, `const up = require("./up")`, a
 renamed pick from a `require`, a member of an imported or required module, a
 function in a TypeScript namespace (#22743).
+An assertion that names neither the function nor a caller of it decides nothing:
+beside `expect(up("12")).toBe("12")`, `expect(low("x")).toBe("x")` keeps no
+credit (#22766). A local that holds a result of the function keeps the reading
+open.
 A negated, loose (`equal`), relational, partial or asymmetric matcher, a
 non-literal expected value or argument, a wrapped or partial read of the
 result, a promise modifier anywhere in the test (whitespace after the dot

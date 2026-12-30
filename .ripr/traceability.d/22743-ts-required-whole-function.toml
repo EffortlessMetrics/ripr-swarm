@@ -2,6 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
+  "crates/ripr/tests/typescript_required_whole_function.rs::an_unrelated_assertion_in_the_test_brings_no_credit",
   "crates/ripr/tests/typescript_required_whole_function.rs::an_input_that_gives_the_same_result_on_both_versions_is_no_credit",
   "crates/ripr/tests/typescript_required_whole_function.rs::an_input_that_separates_the_versions_keeps_its_credit",
   "crates/ripr/tests/typescript_required_whole_function.rs::another_use_that_can_notice_the_edit_keeps_the_credit",
