@@ -1,5 +1,6 @@
 //! Whether every way a test can reach a function is one that shows no test
-//! checks what the function raises (#22006).
+//! checks what the function raises (#22006), and whether nothing uses a new
+//! function at all (#21206).
 //!
 //! The answer is "no check" only for code this module reads completely.
 //! Starting from the function, each definition that names it must do so in a
@@ -28,11 +29,11 @@ const MAX_LEADING_NAMES: usize = 200;
 const MAX_ENTRIES: usize = 50_000;
 
 /// The function whose raise changed.
-pub(super) struct Target<'a> {
-    pub(super) file: &'a Path,
-    pub(super) name: &'a str,
+pub(in super::super) struct Target<'a> {
+    pub(in super::super) file: &'a Path,
+    pub(in super::super) name: &'a str,
     /// The first line of its `def`.
-    pub(super) line: usize,
+    pub(in super::super) line: usize,
 }
 
 /// Whether some test may already check that a call of `owner` raises.
@@ -128,6 +129,117 @@ pub(super) fn exception_check_may_exist(
     })
 }
 
+/// Whether nothing in the workspace uses `owner`, a function that no test calls
+/// (#21206): the Python code names it only where it is defined and where a
+/// module exports it, no test file names it, and no other file that a program
+/// or a test runner reads does. The function ends on line `end`.
+pub(in super::super) fn nothing_uses(
+    owner: &Target<'_>,
+    end: usize,
+    root: &Path,
+    sources: &HashMap<PathBuf, String>,
+    unnamed: &UnnamedUses,
+) -> bool {
+    // Tests outside `--root` could use the function, so it is the top of the
+    // repository.
+    root.join(".git").exists()
+        // mypy calls a function of this name.
+        && owner.name != "plugin"
+        && !builds_a_name_like(owner.name, sources)
+        && !sources.values().any(|source| looks_functions_up(source))
+        && !unnamed.text_names(owner, end, sources)
+        && !sources.iter().any(|(file, source)| {
+            is_test_source(file)
+                && (names(source, owner.name)
+                    || source.contains(owner.name)
+                        && unescaped(source).is_some_and(|text| names(&text, owner.name)))
+        })
+        && sources
+            .iter()
+            .filter(|(_, source)| mentions_identifier(source, owner.name))
+            .all(|(file, source)| {
+                !is_test_source(file)
+                    && Module::parse(file, source)
+                        .and_then(|module| module.leads_from(owner.name, owner, sources))
+                        .is_some_and(|leads| leads.is_empty())
+            })
+        && !exception_check_may_exist(owner, root, sources, unnamed)
+        && unnamed.other_files(root).is_some_and(|texts| {
+            // `python_functions` makes pytest collect functions of any name.
+            !texts.iter().any(|text| {
+                names(text, owner.name) || text.contains("python_functions")
+            })
+        })
+}
+
+/// The marks of code that a test tool can run from documentation: a doctest, a
+/// Markdown fence or a reStructuredText directive.
+pub(in super::super) fn holds_code(text: &str) -> bool {
+    [">>>", "```", "~~~", "::"]
+        .iter()
+        .any(|mark| text.contains(mark))
+}
+
+/// Whether a text names the function, also as a command line spells it
+/// (`python -m fire shop.core pct-of`).
+fn names(text: &str, name: &str) -> bool {
+    mentions_identifier(text, name)
+        || name.contains('_') && mentions_identifier(text, &name.replace('_', "-"))
+}
+
+/// The text without the escapes that glue their letter to a name
+/// (`"\npct_of(1, 4)"`), or `None` when it has none.
+fn unescaped(text: &str) -> Option<String> {
+    text.contains('\\').then(|| {
+        ["\\n", "\\t", "\\r"]
+            .iter()
+            .fold(text.to_string(), |text, escape| text.replace(escape, " "))
+    })
+}
+
+/// Whether the code finds functions in a way that need not name them, besides
+/// those [`changes_how_tests_run`] knows.
+fn looks_functions_up(source: &str) -> bool {
+    [
+        "locals",
+        "getmembers_static",
+        "_getframe",
+        "locate",
+        "run_path",
+        "run_module",
+        "import_string",
+        "load_object",
+    ]
+    .iter()
+    .any(|word| arguments_of(source, word).next().is_some())
+        // `patch.dict(sys.modules, ..)` replaces a module and finds nothing.
+        || source
+            .replace("patch.dict(sys.modules", "")
+            .contains("sys.modules")
+}
+
+/// Whether some code holds the start of the name as a text of its own, as a
+/// table of commands does (`f"do_{command}"`, `name.startswith("cmd_")`).
+fn builds_a_name_like(name: &str, sources: &HashMap<PathBuf, String>) -> bool {
+    let starts: Vec<&str> = name
+        .match_indices('_')
+        .filter_map(|(at, _)| name.get(..=at))
+        .filter(|start| start.len() > 1)
+        .collect();
+    sources.values().any(|source| {
+        starts.iter().any(|start| {
+            source.match_indices(start).any(|(at, _)| {
+                let before = source.get(..at).and_then(|text| text.chars().next_back());
+                let after = source
+                    .get(at + start.len()..)
+                    .and_then(|text| text.chars().next());
+                matches!(before, Some('"' | '\'' | '.' | ':'))
+                    && matches!(after, Some('"' | '\'' | '{' | '%' | '*'))
+            })
+        })
+    })
+}
+
 /// A name that a tool calls by convention, without a mention in the workspace.
 fn is_hook(name: &str) -> bool {
     name.starts_with("pytest_") || matches!(name, "includeme" | "setup" | "load_ipython_extension")
@@ -139,6 +251,7 @@ fn is_hook(name: &str) -> bool {
 pub(in super::super) struct UnnamedUses {
     unread: OnceCell<Option<Vec<PathBuf>>>,
     texts: OnceCell<Texts>,
+    others: OnceCell<Option<Vec<String>>>,
 }
 
 /// The texts the Python code holds, each with its file and first line, and
@@ -174,6 +287,29 @@ impl UnnamedUses {
                     .get(file)
                     .is_none_or(|source| source.contains(longest_word))
             })
+    }
+
+    /// Whether a text of the Python code names `owner`: the documentation of a
+    /// module may hold an example that a test runs. The function's own texts,
+    /// up to line `end`, and an entry of `__all__` do not count.
+    fn text_names(
+        &self,
+        owner: &Target<'_>,
+        end: usize,
+        sources: &HashMap<PathBuf, String>,
+    ) -> bool {
+        let read = self.texts.get_or_init(|| Texts::read(sources));
+        read.texts.iter().any(|(file, line, text)| {
+            !(file == owner.file && (owner.line..=end).contains(line))
+                && (text != owner.name || is_test_source(file))
+                && names(text, owner.name)
+        })
+    }
+
+    /// What the files that are not Python say, or `None` when they are too
+    /// large to read or one cannot be read.
+    fn other_files(&self, root: &Path) -> Option<&[String]> {
+        self.others.get_or_init(|| other_texts(root)).as_deref()
     }
 
     /// The Python files that were not analyzed, or `None` when a use may exist
@@ -355,6 +491,116 @@ fn unread_python(root: &Path, sources: &HashMap<PathBuf, String>) -> Option<Vec<
         }
     }
     Some(unread)
+}
+
+/// The most bytes read of files that are not Python.
+const MAX_OTHER_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The files in which something other than Python code can name a function to
+/// call: settings (a console script), templates, notebooks, test tables and
+/// scripts. Prose outside the tests counts only when it holds code. A
+/// report that ripr wrote does not count, wherever it was saved.
+fn other_texts(root: &Path) -> Option<Vec<String>> {
+    let mut texts = Vec::new();
+    let mut left = MAX_OTHER_BYTES;
+    let mut directories = vec![root.to_path_buf()];
+    let mut seen = 0;
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(&directory).ok()? {
+            seen += 1;
+            let entry = entry.ok()?;
+            let kind = entry.file_type().ok()?;
+            if seen > MAX_ENTRIES {
+                return None;
+            }
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if kind.is_dir() {
+                if !holds_no_source(&directory, &path, &name) {
+                    directories.push(path);
+                }
+                continue;
+            }
+            let extension = path
+                .extension()
+                .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
+            // A test may read its cases from a text file beside it.
+            let prose = matches!(extension.as_deref(), Some("md" | "rst" | "txt"))
+                && !path.strip_prefix(root).unwrap_or(&path).iter().any(|part| {
+                    let part = part.to_string_lossy();
+                    part.contains("test") || matches!(part.as_ref(), "fixtures" | "data" | "cases")
+                });
+            if extension.as_deref().is_some_and(names_no_call) {
+                continue;
+            }
+            // As for Python: a link may lead out of the checkout.
+            if !kind.is_file() && !(kind.is_symlink() && links_to_a_file_in(root, &path)) {
+                return None;
+            }
+            left = left.checked_sub(std::fs::metadata(&path).ok()?.len())?;
+            let bytes = std::fs::read(&path).ok()?;
+            let text = String::from_utf8_lossy(&bytes);
+            if (!prose || holds_code(&text)) && !text.contains("\"canonical_gap_id\"") {
+                if let Some(unescaped) = unescaped(&text) {
+                    texts.push(unescaped);
+                }
+                texts.push(text.into_owned());
+            }
+        }
+    }
+    Some(texts)
+}
+
+/// Whether a directory holds installed packages, caches, or what ripr wrote
+/// itself: its reports name every changed function.
+fn holds_no_source(parent: &Path, directory: &Path, name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | ".ripr"
+            | "htmlcov"
+            | ".tox"
+            | ".nox"
+            | "node_modules"
+            | "site-packages"
+            | "__pycache__"
+    ) || name.ends_with("_cache")
+        || name.ends_with(".egg-info")
+        || name == "ripr" && parent.file_name().is_some_and(|parent| parent == "target")
+        || directory.join("pyvenv.cfg").exists()
+}
+
+/// Whether files with this extension hold no name of a function to call:
+/// Python is read elsewhere, and a stub, translation or image calls nothing.
+fn names_no_call(extension: &str) -> bool {
+    matches!(
+        extension,
+        "py" | "pyi"
+            | "pyc"
+            | "so"
+            | "pyd"
+            | "po"
+            | "pot"
+            | "mo"
+            | "lock"
+            | "log"
+            | "css"
+            | "map"
+            | "whl"
+            | "gz"
+            | "zip"
+            | "svg"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "ico"
+            | "pdf"
+            | "woff"
+            | "woff2"
+            | "ttf"
+    )
 }
 
 fn links_to_a_file_in(root: &Path, link: &Path) -> bool {
