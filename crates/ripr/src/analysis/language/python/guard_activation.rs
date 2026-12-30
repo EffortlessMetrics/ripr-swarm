@@ -539,13 +539,15 @@ fn guarded_arm_gap(
     };
     // A row that satisfies an earlier `if X: return ...` leaves the owner
     // before the changed line, so the line never runs for it.
+    let leaves =
+        |exit: &EarlierExit, row: &CallRow| exit.leaves(owner, row, &constants, owner_source);
     let exits_early = |row: &CallRow| {
         for exit in &exits {
-            match exit.leaves(owner, row, &constants, owner_source) {
+            match leaves(exit, row) {
                 Some(true) => return true,
                 Some(false) => continue,
                 None if exit_raises(exit, row) => return true,
-                None => return false,
+                None => continue,
             }
         }
         false
@@ -561,15 +563,11 @@ fn guarded_arm_gap(
     let excluded = |row: &CallRow| fails_a_guard(row) || exits_early(row) || takes_chain_arm(row);
     // Not shown to get past a loop or `match` exit (#20142).
     let unproven = |row: &CallRow| {
-        for exit in &exits {
-            match exit.leaves(owner, row, &constants, owner_source) {
-                Some(true) => return false,
-                Some(false) => continue,
-                None if exit_raises(exit, row) => return false,
-                None => return exit.needs_proof_of_passage(),
-            }
-        }
-        false
+        exits.iter().any(|exit| match leaves(exit, row) {
+            Some(_) => false,
+            None if exit_raises(exit, row) => false,
+            None => exit.needs_proof_of_passage(),
+        })
     };
     let mut raising_sites: Vec<(std::path::PathBuf, usize)> = Vec::new();
     let expected_raises = (!super::raising_calls::is_wrapped(owner))
@@ -741,21 +739,10 @@ fn guarded_arm_gap(
     let taken_exits: Vec<(usize, String)> = early_exits
         .iter()
         .filter(|(line, _)| {
-            rows.iter().any(|row| {
-                for exit in &exits {
-                    if exit.line != *line {
-                        match exit.leaves(owner, row, &constants, owner_source) {
-                            Some(true) => return false,
-                            Some(false) => continue,
-                            None if exit_raises(exit, row) => return false,
-                            None => return false,
-                        }
-                    } else {
-                        return exit.leaves(owner, row, &constants, owner_source) == Some(true);
-                    }
-                }
-                false
-            })
+            exits
+                .iter()
+                .filter(|exit| exit.line == *line)
+                .any(|exit| rows.iter().any(|row| leaves(exit, row) == Some(true)))
         })
         .cloned()
         .collect();
