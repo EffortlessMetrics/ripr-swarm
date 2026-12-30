@@ -46,12 +46,14 @@ Evidence
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches returned value: return top (line 3)
   - related test tests/test_lib.py:6 test_clamp uses strong exact value oracle: assert clamp(4, 5) == 4
+  - source function argument value n = "a" at line 8
+  - source function argument value top = 5 at line 8
   - source function argument value n = 4 at line 9
   - source function argument value top = 5 at line 9
 
 Weakness
   - A strong Python oracle reaches `clamp`, but static evidence does not place a related test input inside the guarding arm `n > top`; every observed input leaves the changed line unexecuted. Add a test input that satisfies the guarding condition
-  - missing discriminator n > top: no other strong related test input satisfies `n > top`; observed n values: 4; the related call on test line 8 raises before the changed line runs; the changed line never executes under an observed input
+  - missing discriminator n > top: each other strong related test input leaves an enclosing guard (`n > top`) untaken; observed n = "a", n = 4; the related call on test line 8 raises before the changed line runs; the changed line never executes under an observed input
 
 Next step
   Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `n > top`
