@@ -308,7 +308,7 @@ fn immutable_literal_arguments_follow_the_binding_at_the_call() -> Result<(), St
 #[test]
 fn an_argument_the_reader_cannot_fold_keeps_todays_credit() -> Result<(), String> {
     // The value reader folds this one: both versions build the same literal
-    // (#20934).
+    // (#20831).
     assert_eq!(
         classes(
             OWNER,
