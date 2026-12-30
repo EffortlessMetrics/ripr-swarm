@@ -48,6 +48,10 @@ The checked golden version is:
 fixtures/first_successful_pr/boundary-gap/expected/start-here.md
 ```
 
+The checked golden was generated with the case directory as root, so its paths
+differ from yours. Your page also has a `## Preflight` section, which reads
+`needs_attention` on a branch with no changes.
+
 The case-local demo script is:
 
 ```text
@@ -61,7 +65,7 @@ fixtures/first_successful_pr/boundary-gap/README.md
 | `boundary-gap` | Changed Rust behavior is reached by a related test, but the equality boundary is not checked. | Top gap: missing boundary assertion for `amount >= threshold`. | `AddBoundaryAssertion` in `tests/pricing.rs`. | `cargo xtask fixtures boundary_gap` |
 | `output-contract-gap` | User-facing output text changed without checked output or golden evidence. | Top gap: missing output contract for `APPLE_M3_AIR_DEVICE_LABELS_TEXT`. | `AddOutputGolden` in the expected output fixture. | `cargo xtask goldens check` |
 | `python-preview-gap` | Changed Python behavior is reached by a related pytest context, but the equality boundary is not checked. | Top gap: preview-limited missing boundary assertion for `amount >= threshold`. | `StrengthenExistingTest` in `tests/test_pricing.py`. | `pytest tests/test_pricing.py::test_calculate_discount_smoke` |
-| `typescript-preview-gap` | Changed TypeScript behavior is reached by a related Jest context, but the equality boundary is not checked. | Top gap: preview-limited missing boundary assertion for `amount == threshold`. | `AddBoundaryAssertion` in `tests/discount.test.ts`. | `npx --no-install jest tests/discount.test.ts` |
+| `typescript-preview-gap` | Changed TypeScript behavior is reached by a related Jest context, but the equality boundary is not checked. | Expected packet: preview-limited missing boundary assertion for `amount == threshold`. Run as shipped: blocked (see below). | `AddBoundaryAssertion` in `tests/discount.test.ts`. | `npx --no-install jest tests/discount.test.ts` |
 | `empty-diff` | The PR has no changed behavior to inspect. | Successful no-action state. | No repair selected. | No-action is advisory, not adequacy proof. |
 | `blocked-ledger` | The gap ledger cannot be trusted yet. | Blocked state with a regeneration command. | Refresh the ledger before assigning repair work. | `ripr reports gap-ledger ...` |
 
@@ -133,8 +137,12 @@ and keeps the static/advisory boundary visible before repair guidance.
 
 ## TypeScript Preview Gap Story
 
-The TypeScript preview case proves the same first-run packet can route an
-explicit preview `typescript_repair_packet` from saved `ripr check` JSON:
+The TypeScript preview case covers an explicit preview
+`typescript_repair_packet` from saved `ripr check` JSON. The saved ledger
+carries no producer-root identity, so running it as shipped gives a
+`blocked artifact` page. The expected packet shows the preview-limited
+projection that tests get after binding a synthetic root; it is not producer
+evidence:
 
 ```text
 Changed behavior:

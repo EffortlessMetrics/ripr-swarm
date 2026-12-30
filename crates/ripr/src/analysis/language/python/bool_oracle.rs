@@ -52,6 +52,8 @@ mod patch_scope;
 #[cfg(test)]
 mod replaced_owner_tests;
 
+#[cfg(test)]
+pub(super) use method::closure_fact_reads;
 pub(super) use method::{
     mark_repair_blocked_by_runtime_rewrite, mark_replaced_method_owners, settle_method_receivers,
 };

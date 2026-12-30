@@ -17,12 +17,14 @@ findings visible, so the identifier is also the durable reference for later
 review.
 
 ```text
-ripr check --root . --json --suppression-policy .ripr/suppressions.toml
+ripr check --root . --json
 ```
 
-The explicit policy flag is required for suppression-aware findings JSON.
-Badge-specific formats load the repository manifest and apply the same
-`finding_id` or path-glob (optionally `static_class`-narrowed) matching as
+Once `.ripr/suppressions.toml` exists (step 4), add
+`--suppression-policy .ripr/suppressions.toml` for suppression-aware findings
+JSON; without that file the flag exits `2`.
+Diff-scoped badge formats (`badge-*`) load the repository manifest and apply the
+same `finding_id` or path-glob (optionally `static_class`-narrowed) matching as
 `--suppression-policy`; prefer an exact finding id when the exception applies
 to one finding.
 
@@ -52,14 +54,16 @@ test did not count as noticing the change being wrong, or what ripr could not co
 related test tests/it.rs:3 discount_runs uses no oracle; misses: has no assertion
 ```
 
-`ripr explain` repeats the list under "Why this verdict". In JSON the same
+`ripr explain` prints the same list, counts those tests by verdict under "Why
+this verdict", and names there any further tests ripr kept. In JSON the same
 facts are `related_tests[].miss` (a controlled value) and `related_tests[].why`
 (the sentence). Both are omitted when ripr recorded no reason, for example for
 the test that catches an `exposed` change. A populated `observation_unconfirmed`
 is an unknown, not an established miss. The reason does not change the
-finding's class. Use it to choose a follow-up from the table below. Rust findings carry it today. Python and TypeScript findings do not yet, and
-Perl findings carry only `observation_unconfirmed`, on a narrow set of
-weakly exposed rows. `no_call_path`,
+finding's class. Use it to choose a follow-up from the table below. Rust, Python
+and TypeScript findings carry it (the preview adapters emit a subset of the
+values), and Perl findings carry only `observation_unconfirmed`, on a narrow set
+of weakly exposed rows. `no_call_path`,
 `no_assertion`, `assertion_not_observing`, `assertion_inert`,
 `assertion_admission_unproven` and the legacy `assertion_not_credited` can
 appear under any class, because they describe a single test. The other values
@@ -77,9 +81,10 @@ already supplies the discriminator.
 | assertion inert: this test's assertion has a shape that can keep it from running as a standard check here | `assertion_inert` | The assertion's shape (a shadowed or opaque macro, a conditional path) can keep it from running as a standard check. When every refused assertion in the test sits in the same construct, the row names it instead, for example "this test's assertion is inside a `for` loop, which may run zero times". This does not prove it never runs. Read the note's cause; if the assertion is meant to run, replace it with the language's standard assertion or move it out of the conditional path. |
 | assertion admission unproven: ripr could not establish that this assertion counts here | `assertion_admission_unproven` | ripr could not confirm the assertion counts here, which is an analyzer limit rather than a defect in the test. If it expands to a real check, file an analyzer follow-up; otherwise use the language's standard assertion. |
 | assertion too weak to tell the old behavior from the new | `weak_assertion` | Replace `is_ok`, `unwrap` or a broad comparison with the exact expected value. |
-| ripr could not confirm that this assertion observes the changed behavior | `observation_unconfirmed` | This is an unknown, not a found miss: an assertion may already exist. Check by hand whether it observes the changed value before changing the test; if it does, treat it as an analyzer gap and file a follow-up. |
-| the preview adapter could not confirm that this assertion observes the changed behavior | `observation_unconfirmed` | The TypeScript and JavaScript form of the row above: the same unknown, not a found miss, with the reason named. Check by hand whether the assertion observes the changed behavior. |
+| ripr could not confirm that this assertion observes the changed behavior | `observation_unconfirmed` | This is an unknown, not a found miss: an assertion may already exist. To settle it, run that test, undo only this change and run it again: if only the second run fails its assertion, the test already covers the change; treat it as an analyzer gap and file a follow-up. |
+| the preview adapter could not confirm that this assertion observes the changed behavior | `observation_unconfirmed` | The TypeScript and JavaScript form of the row above: the same unknown, not a found miss, with the reason named. Settle it the same way: run that test with and without this change. |
 | no test input reaches `<boundary>` | `missing_input` | Add a case whose input is the boundary value named. |
+| no input this test passes was seen reaching (or entering) `<value>`, or selecting arm `<value> =>` | `missing_input` | The TypeScript and JavaScript form of the row above, read from one test file's text. Check for an input ripr could not see, then add the case. |
 | no assertion pins `<value>` | `missing_exact_assertion` | Assert the exact value named, such as the error variant or field. |
 
 ## 3. Choose fix, follow-up, or suppression
@@ -92,13 +97,17 @@ already supplies the discriminator.
   can name its owner and reason, and has a bounded review or expiry date.
 
 Do not suppress a finding merely to improve a badge. Suppressed findings remain
-in detailed reports and move only into the suppressed badge bucket.
+in detailed reports. The badges, `repo-exposure-summary-json`, and `ripr check`
+with `--suppression-policy` count them as suppressed rather than as gaps.
 
 ## 4. Add a durable suppression
 
 The current contract is a hand-authored `.ripr/suppressions.toml` file. Start
 from the [suppression example](../suppressions.example.toml), then copy only
 the entries that apply into the repository's `.ripr/suppressions.toml`.
+
+The file must start with `schema_version = 1`; keep that line when you copy
+entries from the example.
 
 Every entry needs:
 
@@ -118,8 +127,8 @@ manifest parser rejects them. Preview-language entries also need
 language.
 
 The path-glob example in the example file applies to both explicit
-`--suppression-policy` findings runs and implicit badge suppression. For badge
-counts, a path-only entry may optionally use `static_class` to narrow the
+`--suppression-policy` findings runs and implicit `badge-*` suppression. For
+those badge counts, a path-only entry may optionally use `static_class` to narrow the
 matching exposure class. Exact `finding_id` entries remain supported and
 continue to identify one finding precisely.
 
@@ -145,10 +154,15 @@ suppressions.
 
 ## 6. Re-run the normal check
 
-Run the same check mode used by the workflow or local review. Confirm that the
-finding remains visible in detailed output and that only the badge counts move
-to the suppressed bucket. Revisit the exception before its `review_by` or
-`expires` date; an expired entry no longer applies and is reported as a
+Run the same check mode used by the workflow or local review. For a findings
+format (such as the default, `--format json`, `github` or `sarif`), add
+`--suppression-policy .ripr/suppressions.toml`; badge formats refuse the flag.
+In the default output, confirm that the finding is still listed under
+`Suppressed by policy` and has moved from the gap counts to the suppressed
+count; in JSON it carries `suppressed: true`. In `badge-json`, which loads the
+file itself, confirm `suppressed_exposure_gaps`. Do not expect the
+`repo-badge-*` gap counts to change. Revisit the exception before its
+`review_by` or `expires` date; an expired entry no longer applies and is reported as a
 warning.
 
 For the full schema and policy-health field definitions, see the

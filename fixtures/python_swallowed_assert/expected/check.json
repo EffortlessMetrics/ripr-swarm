@@ -191,7 +191,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `raises_fee`", "infection yes: Changed Python return expression can alter the owner return value: `return x * 4`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: No related Python assertion observes the changed return value; the strongest related assertion observes another behavior (`broad_error`).", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`.", "local flow reaches returned value: return x * 4 (line 6)", "related test tests/test_fees.py:13 test_raises_fee uses no oracle", "missing discriminator return value == <expected value>: changed Python returned-value at line 6 lacks a concrete repair discriminator"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `raises_fee`", "infection yes: Changed Python return expression can alter the owner return value: `return x * 4`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: No related Python assertion observes the changed return value; the strongest related assertion observes another behavior (`broad_error`).", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`.", "local flow reaches returned value: return x * 4 (line 6)", "related test tests/test_fees.py:13 test_raises_fee uses broad error oracle, not graded against this probe: pytest.raises(AssertionError)", "missing discriminator return value == <expected value>: changed Python returned-value at line 6 lacks a concrete repair discriminator"],
       "flow_sinks": [
         {"kind":"return_value","text":"return x * 4","line":6}
       ],
@@ -226,8 +226,10 @@
           "file": "tests/test_fees.py",
           "line": 13,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "broad_error",
+          "oracle": "pytest.raises(AssertionError)",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "repair_placement": {
@@ -247,9 +249,9 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "raises_fee",
         "changed_behavior": "return_value changed at swallow/fees.py:6: `return x * 4`",
-        "current_test_evidence": "tests/test_fees.py:13 test_raises_fee currently has oracle_strength=unknown, oracle_kind=unknown",
+        "current_test_evidence": "tests/test_fees.py:13 test_raises_fee currently has oracle_strength=unknown, oracle_kind=broad_error: pytest.raises(AssertionError)",
         "missing_discriminator": "return value == <expected value>",
-        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.",
+        "recommended_test_shape": "Add a pytest exact return-value assertion for `return value == <expected value>`.",
         "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
         "suggested_location": {
           "test_file": "tests/test_fees.py",
@@ -269,7 +271,7 @@
         "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
        },
       "stop_reasons": [],
-      "oracle_kind": "unknown",
+      "oracle_kind": "broad_error",
       "oracle_strength": "unknown",
       "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
       "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
@@ -326,7 +328,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `dead_fee`", "infection yes: Changed Python return expression can alter the owner return value: `return x * 4`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: No related Python assertion observes the changed return value; the strongest related assertion observes another behavior (`broad_error`).", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`.", "local flow reaches returned value: return x * 4 (line 10)", "related test tests/test_fees.py:18 test_dead_fee uses no oracle", "missing discriminator return value == <expected value>: changed Python returned-value at line 10 lacks a concrete repair discriminator"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `dead_fee`", "infection yes: Changed Python return expression can alter the owner return value: `return x * 4`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: No related Python assertion observes the changed return value; the strongest related assertion observes another behavior (`broad_error`).", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`.", "local flow reaches returned value: return x * 4 (line 10)", "related test tests/test_fees.py:18 test_dead_fee uses broad error oracle, not graded against this probe: pytest.raises(ZeroDivisionError)", "missing discriminator return value == <expected value>: changed Python returned-value at line 10 lacks a concrete repair discriminator"],
       "flow_sinks": [
         {"kind":"return_value","text":"return x * 4","line":10}
       ],
@@ -361,8 +363,10 @@
           "file": "tests/test_fees.py",
           "line": 18,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "broad_error",
+          "oracle": "pytest.raises(ZeroDivisionError)",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "repair_placement": {
@@ -382,9 +386,9 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "dead_fee",
         "changed_behavior": "return_value changed at swallow/fees.py:10: `return x * 4`",
-        "current_test_evidence": "tests/test_fees.py:18 test_dead_fee currently has oracle_strength=unknown, oracle_kind=unknown",
+        "current_test_evidence": "tests/test_fees.py:18 test_dead_fee currently has oracle_strength=unknown, oracle_kind=broad_error: pytest.raises(ZeroDivisionError)",
         "missing_discriminator": "return value == <expected value>",
-        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.",
+        "recommended_test_shape": "Add a pytest exact return-value assertion for `return value == <expected value>`.",
         "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
         "suggested_location": {
           "test_file": "tests/test_fees.py",
@@ -404,7 +408,7 @@
         "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
        },
       "stop_reasons": [],
-      "oracle_kind": "unknown",
+      "oracle_kind": "broad_error",
       "oracle_strength": "unknown",
       "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
       "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",

@@ -204,7 +204,11 @@ SHA, builds the existing five-target server matrix, verifies the archive
 checksum, extracts the flat package, and checks both the archive label and the
 candidate-built binary's `--version` command, including that the requested
 qualification version matches the candidate package version and that the
-binary names the candidate commit. The manifest job verifies
+binary names the candidate commit. The Windows archive build links the C
+runtime statically, and its job also starts the extracted `ripr.exe` in a
+Windows Server Core container that has no Visual C++ runtime, where it must
+print its version and report findings for a fixture (#20837). The manifest job
+verifies
 `SHA256SUMS` and emits a
 machine-readable and Markdown qualification receipt.
 
@@ -282,7 +286,7 @@ tag when it is cut.
 `cargo xtask release-server-manifest` also regenerates
 `editors/vscode/src/serverDescriptor.ts` with that digest, which is useful for
 local rehearsals. The descriptor's authoritative source at release is the
-publish workflow: `publish-extension.yml` runs
+VSIX build workflow: `release-vsix.yml` runs
 `cargo xtask release-bind-server-descriptor --version <V> --manifest <file>
 --manifest-sha256 <receipted digest>` before compiling, so the packaged
 extension embeds the digest of the manifest actually published (the command
