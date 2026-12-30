@@ -10,8 +10,9 @@
 //! `routes` passes over (`extern crate`, `macro_rules!`, types) need no look: the
 //! lookup follows none of them to a reader today.
 
-use super::admission::{enclosing, is_inert, test_replay_calls_the_readers, tokens};
+use super::admission::{enclosing, is_inert, reader_call_prefixes_in_test, tokens};
 use crate::analysis::classify::call_identity::{integration_test_root, prime_call_identity_shapes};
+use crate::analysis::classify::owner_pin::targeted_free_call_reaches_owner;
 use crate::analysis::classify::related_tests::normalize_path;
 use crate::analysis::classify::{EditedFiles, OwnerPinSyntax};
 use crate::analysis::committed_source;
@@ -113,9 +114,9 @@ impl OldBuild {
         });
     }
 
-    /// Whether each call of `test` that reaches one of `readers` reached it in
-    /// the old project too.
-    pub(super) fn leads_to(
+    /// Whether reach credit for `readers` should be withheld because the old
+    /// project routed the test through another implementation (#22119).
+    pub(super) fn withhold_redirect_reach(
         &self,
         test: &TestSummary,
         readers: &[&FunctionSummary],
@@ -129,7 +130,7 @@ impl OldBuild {
             return false;
         };
         if changed.names.is_empty() {
-            return true;
+            return false;
         }
         let Some(mut names) = names_in(test, index) else {
             return false;
@@ -139,17 +140,19 @@ impl OldBuild {
             names.extend(names_to(reader));
         }
         if names.is_disjoint(&changed.names) {
-            return true;
+            return false;
         }
         if changed.imports_beside(test, &names, index) {
-            return false;
+            return true;
         }
         let Some((old, syntax)) = old else {
-            return false;
+            return changed.cargo_root_moved
+                && readers
+                    .iter()
+                    .any(|reader| bare_reader_calls_in_test(test, &reader.name));
         };
         let tests = old.tests();
         let test = if index.doctest_source(test).is_some() {
-            // `old_index` brings its text along: it is a crate of its own.
             test
         } else {
             let mut same = tests.iter().filter(|old| {
@@ -171,7 +174,33 @@ impl OldBuild {
             };
             before.push(reader);
         }
-        test_replay_calls_the_readers(test, &before, old, syntax)
+        for reader in &before {
+            let Some(prefixes) = reader_call_prefixes_in_test(test, &reader.name) else {
+                return false;
+            };
+            let bare: Vec<_> = prefixes.iter().filter(|prefix| prefix.is_none()).collect();
+            if bare.is_empty() {
+                continue;
+            }
+            let reaches_reader = bare.iter().all(|prefix| {
+                targeted_free_call_reaches_owner(test, reader, prefix.as_deref(), old, syntax)
+            });
+            if !reaches_reader {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether each call of `test` that reaches one of `readers` reached it in
+    /// the old project too.
+    pub(super) fn leads_to(
+        &self,
+        test: &TestSummary,
+        readers: &[&FunctionSummary],
+        index: &RustIndex,
+    ) -> bool {
+        !self.withhold_redirect_reach(test, readers, index)
     }
 }
 
@@ -464,6 +493,11 @@ fn resolved_lib_target_path(manifest: &str) -> Option<String> {
         .filter(|path| !path.is_empty())
         .unwrap_or("src/lib.rs");
     Some(path.replace('\\', "/"))
+}
+
+fn bare_reader_calls_in_test(test: &TestSummary, reader_name: &str) -> bool {
+    reader_call_prefixes_in_test(test, reader_name)
+        .is_some_and(|prefixes| prefixes.iter().any(Option::is_none))
 }
 
 fn manifest_after_text(root: &Path, path: &Path, index: &RustIndex) -> Option<String> {

@@ -45,16 +45,7 @@ fn findings(root: &Path, diff_text: &str) -> Result<Vec<Finding>, String> {
 }
 
 fn scale_return_finding(findings: &[Finding]) -> Option<&Finding> {
-    findings.iter().find(|finding| {
-        finding
-            .probe
-            .location
-            .file
-            .to_string_lossy()
-            .replace('\\', "/")
-            .ends_with("src/rates.rs")
-            && finding.probe.location.line == 2
-    })
+    rates_scale_return_finding(findings, 2)
 }
 
 #[test]
@@ -234,10 +225,11 @@ fn changed_constant_with_unrelated_re_export_turn_still_classifies_scale() -> Re
         "Cargo.toml",
         "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     )?;
+    write(&root, "src/limits.rs", "pub const LIMIT: u32 = 10;\n")?;
     write(
         &root,
         "src/rates.rs",
-        "pub const LIMIT: u32 = 10;\npub fn scale(n: u32) -> u32 {\n    n * 5\n}\n",
+        "pub fn scale(n: u32) -> u32 {\n    n * 5\n}\n",
     )?;
     write(
         &root,
@@ -247,27 +239,16 @@ fn changed_constant_with_unrelated_re_export_turn_still_classifies_scale() -> Re
     write(
         &root,
         "src/lib.rs",
-        "pub mod rates;\npub mod tw;\npub use self::rates::scale;\n",
+        "pub mod limits;\npub mod rates;\npub mod tw;\npub use self::rates::scale;\n",
     )?;
     write(
         &root,
         "tests/t.rs",
         "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n",
     )?;
-    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub mod rates;\n pub mod tw;\n-pub use self::tw::scale;\n+pub use self::rates::scale;\n\ndiff --git a/src/rates.rs b/src/rates.rs\n--- a/src/rates.rs\n+++ b/src/rates.rs\n@@ -1,5 +1,5 @@\n-pub const LIMIT: u32 = 8;\n+pub const LIMIT: u32 = 10;\n pub fn scale(n: u32) -> u32 {\n-    n * 3\n+    n * 5\n }\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,4 +1,4 @@\n pub mod limits;\n pub mod rates;\n pub mod tw;\n-pub use self::tw::scale;\n+pub use self::rates::scale;\n\ndiff --git a/src/limits.rs b/src/limits.rs\n--- a/src/limits.rs\n+++ b/src/limits.rs\n@@ -1 +1 @@\n-pub const LIMIT: u32 = 8;\n+pub const LIMIT: u32 = 10;\n\ndiff --git a/src/rates.rs b/src/rates.rs\n--- a/src/rates.rs\n+++ b/src/rates.rs\n@@ -1,3 +1,3 @@\n pub fn scale(n: u32) -> u32 {\n-    n * 3\n+    n * 5\n }\n";
     let output = findings(&root, diff)?;
-    let finding = output
-        .iter()
-        .find(|finding| {
-            finding
-                .probe
-                .location
-                .file
-                .to_string_lossy()
-                .replace('\\', "/")
-                .ends_with("src/rates.rs")
-                && finding.probe.location.line == 3
-        })
+    let finding = scale_return_finding(&output)
         .ok_or_else(|| "expected a finding on src/rates.rs scale return".to_string())?;
     assert_ne!(
         finding.class,
@@ -275,6 +256,19 @@ fn changed_constant_with_unrelated_re_export_turn_still_classifies_scale() -> Re
         "unrelated const change must not break redirect handling for scale"
     );
     Ok(())
+}
+
+fn rates_scale_return_finding<'a>(findings: &'a [Finding], line: usize) -> Option<&'a Finding> {
+    findings.iter().find(|finding| {
+        finding
+            .probe
+            .location
+            .file
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("src/rates.rs")
+            && finding.probe.location.line == line
+    })
 }
 
 fn write_scale_fixture(root: &Path, test_body: &str) -> Result<(), String> {
@@ -322,5 +316,110 @@ fn local_call_without_import_turn_stays_exposed() -> Result<(), String> {
     let finding = scale_return_finding(&output)
         .ok_or_else(|| "expected a finding on src/rates.rs line 2".to_string())?;
     assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+fn write_indirect_scale_fixture(root: &Path, include_gone_module: bool) -> Result<(), String> {
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(root, "src/rates.rs", &rates_body(5))?;
+    let lib = if include_gone_module {
+        "pub mod gone;\npub mod rates;\n\npub fn total(n: u32) -> u32 {\n    rates::scale(n)\n}\n"
+    } else {
+        "pub mod rates;\n\npub fn total(n: u32) -> u32 {\n    rates::scale(n)\n}\n"
+    };
+    write(root, "src/lib.rs", lib)?;
+    if include_gone_module {
+        write(root, "src/gone.rs", "pub fn stub() -> u32 { 1 }\n")?;
+    }
+    write(
+        root,
+        "tests/t.rs",
+        "#[test]\nfn via_total() {\n    assert_eq!(fx::total(2), 10);\n}\n",
+    )
+}
+
+#[test]
+fn deleted_module_with_indirect_test_does_not_drop_reach_to_no_static_path() -> Result<(), String> {
+    let root = temp_root("gone-indirect")?;
+    write_indirect_scale_fixture(&root, false)?;
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-pub mod gone;\n pub mod rates;\n\ndiff --git a/src/gone.rs b/src/gone.rs\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/src/gone.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-pub fn stub() -> u32 { 1 }\n\ndiff --git a/src/rates.rs b/src/rates.rs\n--- a/src/rates.rs\n+++ b/src/rates.rs\n@@ -1,3 +1,3 @@\n pub fn scale(n: u32) -> u32 {\n-    n * 3\n+    n * 5\n }\n";
+    let output = findings(&root, diff)?;
+    let finding = scale_return_finding(&output)
+        .ok_or_else(|| "expected a finding on src/rates.rs line 2".to_string())?;
+    assert_ne!(
+        finding.class,
+        ExposureClass::NoStaticPath,
+        "indirect tests must not lose all reach when a module file is deleted"
+    );
+    Ok(())
+}
+
+#[test]
+fn scale_change_without_deleted_module_stays_exposed_for_indirect_test() -> Result<(), String> {
+    let root = temp_root("gone-control")?;
+    write_indirect_scale_fixture(&root, true)?;
+    let diff = "diff --git a/src/rates.rs b/src/rates.rs\n--- a/src/rates.rs\n+++ b/src/rates.rs\n@@ -1,3 +1,3 @@\n pub fn scale(n: u32) -> u32 {\n-    n * 3\n+    n * 5\n }\n";
+    let output = findings(&root, diff)?;
+    let finding = scale_return_finding(&output)
+        .ok_or_else(|| "expected a finding on src/rates.rs line 2".to_string())?;
+    assert_ne!(finding.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
+fn write_qualified_scale_fixture(root: &Path, re_export_from_rates: bool) -> Result<(), String> {
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(root, "src/rates.rs", &rates_body(5))?;
+    write(
+        root,
+        "src/tw.rs",
+        "pub fn scale(n: u32) -> u32 {\n    n * 5\n}\n",
+    )?;
+    let lib = if re_export_from_rates {
+        "pub mod rates;\npub mod tw;\npub use self::rates::scale;\n"
+    } else {
+        "pub mod rates;\npub mod tw;\npub use self::tw::scale;\n"
+    };
+    write(root, "src/lib.rs", lib)?;
+    write(
+        root,
+        "tests/t.rs",
+        "#[test]\nfn qualified() {\n    assert_eq!(fx::rates::scale(2), 10);\n}\n",
+    )
+}
+
+#[test]
+fn added_rates_reexport_with_qualified_call_is_not_no_static_path() -> Result<(), String> {
+    let root = temp_root("added-reexport")?;
+    write_qualified_scale_fixture(&root, true)?;
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,4 @@\n pub mod rates;\n pub mod tw;\n+pub use self::rates::scale;\n\ndiff --git a/src/rates.rs b/src/rates.rs\n--- a/src/rates.rs\n+++ b/src/rates.rs\n@@ -1,3 +1,3 @@\n pub fn scale(n: u32) -> u32 {\n-    n * 3\n+    n * 5\n }\n";
+    let output = findings(&root, diff)?;
+    let finding = scale_return_finding(&output)
+        .ok_or_else(|| "expected a finding on src/rates.rs line 2".to_string())?;
+    assert_ne!(finding.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
+#[test]
+fn reexport_turn_with_qualified_call_is_not_exposed() -> Result<(), String> {
+    let root = temp_root("qualified-turn")?;
+    write_qualified_scale_fixture(&root, true)?;
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub mod rates;\n pub mod tw;\n-pub use self::tw::scale;\n+pub use self::rates::scale;\n\ndiff --git a/src/rates.rs b/src/rates.rs\n--- a/src/rates.rs\n+++ b/src/rates.rs\n@@ -1,3 +1,3 @@\n pub fn scale(n: u32) -> u32 {\n-    n * 3\n+    n * 5\n }\n";
+    let output = findings(&root, diff)?;
+    let finding = scale_return_finding(&output)
+        .ok_or_else(|| "expected a finding on src/rates.rs line 2".to_string())?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    assert_ne!(
+        finding.class,
+        ExposureClass::NoStaticPath,
+        "qualified paths keep reach credit even when a crate-root re-export turns"
+    );
     Ok(())
 }
