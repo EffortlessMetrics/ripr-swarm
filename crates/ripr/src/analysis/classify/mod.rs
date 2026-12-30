@@ -292,9 +292,10 @@ pub(in crate::analysis) use owner_pin::{
     equality_condition_operands, expected_operand_value, function_declaration_is_async,
     helper_pins_owner_call, literal_matches_assertion_operands, matches_owner_ok,
     offset_core_is_primitive_integer, owner_builds_declared_error_variant,
-    owner_file_keeps_integer_names, owner_uses_rebound_integer_name, pin_scope_needs,
-    returned_closure_pin_required, targeted_free_call_reaches_owner, targeted_name_is_alias,
-    targeted_type_name_is_unresolved, trait_impl_self_type_names, whole_word_offsets,
+    owner_file_keeps_integer_names, owner_type_is_declared_outside,
+    owner_uses_rebound_integer_name, pin_scope_needs, returned_closure_pin_required,
+    targeted_free_call_reaches_owner, targeted_name_is_alias, targeted_type_name_is_unresolved,
+    trait_impl_self_type_names, whole_word_offsets,
 };
 pub(in crate::analysis) use owner_pin::{
     FallibleCheckReceipt, derived_fields_compare_by_value, fallible_check_receipt,
