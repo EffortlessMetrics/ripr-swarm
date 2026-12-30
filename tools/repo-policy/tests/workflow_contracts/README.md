@@ -41,6 +41,13 @@ cache cases, six current cache cases, six conservation controls and this one
 compiler control. The frozen baseline source and all 29 mapping rows remain
 unchanged; the repaired comparison still requires native execution.
 
+## Post-baseline incremental-compilation controls
+
+#13964 adds two active `hosted_cache_continuity` cases to `CURRENT_CACHE`:
+`reusable_gate_disables_incremental_compilation_for_every_route` and
+`incremental_setting_must_apply_to_the_reusable_job`. They read the reusable
+gate's job environment, so the frozen baseline mapping is unchanged.
+
 This only reduces repeated linking within one integration family. It changes no
 required check, selected features, shard-union verification or production crate.
 The 7-GB whole-workspace archive rejected by #11594 is not restored.
@@ -49,7 +56,7 @@ The 7-GB whole-workspace archive rejected by #11594 is not restored.
 
 `workflow_action_pins::compiler_setups_use_the_build_pin_or_a_named_exception`
 checks every `dtolnay/rust-toolchain@` step per file against the reviewed pins,
-and also asserts one repo-wide totals literal `[69, 1, 2]` (owned-build setups,
+and also asserts one repo-wide totals literal `[71, 1, 2]` (owned-build setups,
 one source MSRV setup, two intentional stable controls). That literal is the
 registration point: when a workflow adds or removes a correctly pinned
 owned-build setup, bump the first number in the same commit as the workflow

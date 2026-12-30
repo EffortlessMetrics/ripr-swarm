@@ -11,6 +11,10 @@
 
 use std::path::Path;
 
+mod earlier_source_commit;
+
+pub(crate) use earlier_source_commit::earlier_source_commit;
+
 /// How the caller asked a live-repository diff to be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiffSourceRequest {

@@ -280,11 +280,44 @@ fn an_untyped_function_value_binding_is_a_limit_not_a_gap() -> Result<(), String
         "    #[test]
     fn through_value() {
         let f = inc;
-        assert!(f(2) > 0);
+        assert!([2].map(f)[0] > 0);
     }
 ",
     );
     withheld(&lib, BEFORE, AFTER, "untyped value binding")
+}
+
+/// #21498: a local that only stands for a function is that function.
+#[test]
+fn a_function_bound_to_a_local_and_only_called_reads_as_the_direct_call() -> Result<(), String> {
+    let test = |body: &str| {
+        values(&format!(
+            "    fn other(x: u32) -> u32 {{ x + 9 }}
+    #[test]
+    fn through_local() {{
+{body}
+    }}
+"
+        ))
+    };
+    for exact in [
+        "        let f = inc;\n        assert_eq!(f(2), 3);",
+        "        let f = super::inc;\n        let got = f(2);\n        assert_eq!(got, 3);",
+        "        let f = inc;\n        assert_eq!(f(0), 1);\n        assert_eq!(f(2), 3);",
+    ] {
+        credited(&test(exact), BEFORE, AFTER, exact)?;
+    }
+    // The assertion is what it would be on a direct call: too loose here.
+    let loose = "        let f = inc;\n        assert!(f(2) > 0);";
+    keeps_gap(&test(loose), BEFORE, AFTER, loose)?;
+    for another in [
+        "        let f = other;\n        assert_eq!(f(2), 11);\n        let _ = inc(1);",
+        "        let f = inc;\n        let f = other;\n        assert_eq!(f(2), 11);",
+        "        let inc = other;\n        let f = inc;\n        assert_eq!(f(2), 11);",
+    ] {
+        not_credited(&test(another), BEFORE, AFTER, another)?;
+    }
+    Ok(())
 }
 
 #[test]
