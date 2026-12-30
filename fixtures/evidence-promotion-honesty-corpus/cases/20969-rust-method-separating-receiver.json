@@ -1,0 +1,19 @@
+{
+  "id": "20969-rust-method-separating-receiver",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/method_separating_receiver",
+  "vector": "asserted_value_differs_between_the_versions_of_a_changed_method",
+  "control": "must_stay_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

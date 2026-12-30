@@ -58,6 +58,8 @@ mod helper_name_clash_test_target;
 mod helper_oracle_confirmation;
 #[path = "helper_wrapper_reach.rs"]
 mod helper_wrapper_reach;
+#[path = "hidden_result_same_value_21262.rs"]
+mod hidden_result_same_value_21262;
 #[path = "hostile_repos.rs"]
 mod hostile_repos;
 #[path = "human_output_no_route_names.rs"]
