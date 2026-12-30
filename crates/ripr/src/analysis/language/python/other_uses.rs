@@ -53,7 +53,7 @@ pub(super) fn mark_other_uses<'c>(
     }
     // One worker reads a file for every function it names, so a file is parsed
     // once. Each answer is "some file does", whatever order they are read in.
-    let answers: Vec<Uses> = functions.iter().map(|_| Uses::default()).collect();
+    let answers: Vec<Answer> = functions.iter().map(|_| Answer::default()).collect();
     let token = crate::analysis::cancellation::current_token();
     mentions
         .files
@@ -97,7 +97,7 @@ pub(super) fn mark_other_uses<'c>(
 
 /// What the files read so far say about one function.
 #[derive(Default)]
-struct Uses {
+struct Answer {
     otherwise: AtomicBool,
     beyond_raises: AtomicBool,
 }
