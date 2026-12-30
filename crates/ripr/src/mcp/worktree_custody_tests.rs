@@ -286,9 +286,10 @@ fn source_movement_between_findings_and_inventory_withholds_the_card() -> Result
     Ok(())
 }
 
-/// #21582: a root deleted while the refresh runs fails the attempt with the
-/// restart route from whichever step is running, including a refresh whose
-/// remaining steps would all have finished.
+/// A root deleted between the findings and the inventory fails the attempt
+/// with the restart route (#20434): the inventory's first Git read meets the
+/// missing root. The case where every remaining step finishes (#21582) is
+/// pinned on `settle_against_root` in `workspace/tests.rs`.
 #[test]
 fn a_root_deleted_during_the_refresh_fails_with_the_restart_route() -> Result<(), String> {
     let fixture = install_fixture("deleted-root")?;
