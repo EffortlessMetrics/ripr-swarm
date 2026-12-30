@@ -6271,12 +6271,6 @@ keys); do not take the next number.
 
 ## Test Mapping
 
-- #20723 (differential evaluation through a same-module caller):
-  `crates/ripr/tests/typescript_entry_differential.rs` pins the credited edit
-  shapes through `check` with a withheld twin for each, and
-  `classifier/entry_differential/tests.rs` pins evaluator results printed by
-  Node, the unmodeled constructs and module shapes, and the edit shapes.
-
 - #17571 (rule 7a): `rtl_screen_query_tests.rs` and the fixtures
   `typescript_rtl_screen_query_changed_text` (`exposed`) and
   `typescript_rtl_screen_query_other_arm`,
@@ -7679,6 +7673,11 @@ keys); do not take the next number.
   form of the owner and both barrel forms read `static_unknown`, a direct
   `require` of the owner keeps its own verdict, and each binding that may not
   hold the owner, or a fourth edge, reads `no_static_path`.
+- #20723 (differential evaluation through a same-module caller):
+  `crates/ripr/tests/typescript_entry_differential.rs` pins the credited edit
+  shapes through `check` with a withheld twin for each, and
+  `classifier/entry_differential/tests.rs` pins evaluator results printed by
+  Node, the unmodeled constructs and module shapes, and the edit shapes.
 - #13592 (rule 2, cross-module continuation): `crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests.rs`
   pins the credited chains (a direct, barrel-imported, renamed, default and
   private-helper-via-export import; a three-module chain; the exact three-edge
@@ -7694,12 +7693,12 @@ keys); do not take the next number.
 
 ## Implementation Mapping
 
-- #20723: `classifier/entry_differential.rs` owns the edit, test-file and
-  alteration reading, `entry_differential/machine.rs` the evaluator, and
-  `classifier.rs` admits the credit only for the same-module-caller unknown.
 - #17571 (rule 7a): `rtl_screen_query.rs` (`ts_rtl_screen_query_facts`,
   joined to the shared `PinFacts`, and `ts_component_text_recommendation`).
 
+- #20723: `classifier/entry_differential.rs` owns the edit, test-file and
+  alteration reading, `entry_differential/machine.rs` the evaluator, and
+  `classifier.rs` admits the credit only for the same-module-caller unknown.
 - #10157: `call_removal_guard.rs` owns parsed receiver/order witnesses;
   `classifier.rs` admits only its additional call-deletion credit.
 
