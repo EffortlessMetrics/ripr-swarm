@@ -44,6 +44,45 @@ export function configurationChangeRequiresRestart(
   );
 }
 
+/**
+ * The one response to a settings change: restart the server, or apply the
+ * change to the running session. Never both, so nothing is sent to a client
+ * the restart is stopping.
+ */
+export async function applyConfigurationChange(
+  affectsConfiguration: (section: string) => boolean,
+  currentController:
+    | Pick<RiprClientController,
+      'start' | 'stop' | 'initializedSettingWasUnset' | 'setTraceFromConfig' | 'notifyConfigurationChanged'>
+    | undefined,
+  output: Pick<vscode.OutputChannel, 'appendLine'>
+): Promise<void> {
+  if (
+    configurationChangeRequiresRestart(
+      affectsConfiguration,
+      () => currentController?.initializedSettingWasUnset() === true
+    )
+  ) {
+    try {
+      await restartServerOnce(currentController);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      output.appendLine(`ripr server restart after configuration change failed: ${message}`);
+    }
+    return;
+  }
+  if (affectsConfiguration('ripr.trace')) {
+    // Trace applies live (#2082): a full restart would drop every
+    // published diagnostic and force a full re-analysis. When a
+    // restart-triggering key changed in the same event, the restart
+    // above already applied the new trace level at start().
+    currentController?.setTraceFromConfig();
+  }
+  if (affectsConfiguration('ripr')) {
+    await currentController?.notifyConfigurationChanged();
+  }
+}
+
 let lifecycleCoordinator = new ExtensionLifecycleCoordinator();
 
 /** Test-only reset for suites that exercise activation-scoped helpers with
@@ -161,11 +200,12 @@ export async function handleWorkspaceFoldersChanged(
 }
 
 const NO_ANALYZABLE_PROJECT_LOG =
-  'ripr: no analyzable project marker in the workspace (Cargo.toml, ripr.toml, a Python project file, tsconfig.json, jsconfig.json, deno.json, or deno.jsonc); staying idle.';
+  'ripr: no analyzable project marker in the workspace (Cargo.toml, ripr.toml, a Python project file, tsconfig.json, jsconfig.json, deno.json, or deno.jsonc); staying idle. Run ripr: Restart Server to start anyway.';
 
 /** Activation-only gate (#5315): skip server download/start when nothing is analyzable. */
 export async function startServerOnActivationIfAnalyzable(
-  currentController: Pick<RiprClientController, 'start'> | undefined,
+  currentController: (Pick<RiprClientController, 'start'>
+    & Partial<Pick<RiprClientController, 'showNoAnalyzableProject'>>) | undefined,
   output: vscode.LogOutputChannel,
   folders: readonly vscode.WorkspaceFolder[] = vscode.workspace.workspaceFolders ?? []
 ): Promise<void> {
@@ -177,6 +217,7 @@ export async function startServerOnActivationIfAnalyzable(
   });
   if (!hasProject) {
     output.appendLine(NO_ANALYZABLE_PROJECT_LOG);
+    await currentController?.showNoAnalyzableProject?.();
     return;
   }
   await startServerOnce(currentController);
@@ -287,27 +328,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentRepairCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentRepairCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentPacketCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentPacketCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentBriefCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentBriefCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAfterSnapshotCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAfterSnapshotCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentVerifyCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentVerifyCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentReceiptCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentReceiptCommand')
     ),
     vscode.commands.registerCommand('ripr.openRelatedTest', async (target?: RiprRelatedTestTarget) =>
       controller?.openRelatedTest(target)
@@ -347,6 +388,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidChangeTextDocument((event) => {
       if (event.document.isDirty) {
         controller?.markWorkspaceStale(event.document);
+      } else {
+        controller?.markWorkspaceClean(event.document);
       }
     }),
     vscode.workspace.onDidSaveTextDocument((document) => {
@@ -416,27 +459,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       { providedCodeActionKinds: WithheldFindingsCodeActionProvider.providedCodeActionKinds }
     ),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
-      if (
-        configurationChangeRequiresRestart(
-          (section) => event.affectsConfiguration(section),
-          () => controller?.initializedSettingWasUnset() === true
-        )
-      ) {
-        try {
-          await restartServerOnce(controller);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          output.appendLine(`ripr server restart after configuration change failed: ${message}`);
-        }
-        return;
-      }
-      if (event.affectsConfiguration('ripr.trace')) {
-        // Trace applies live (#2082): a full restart would drop every
-        // published diagnostic and force a full re-analysis. When a
-        // restart-triggering key changed in the same event, the restart
-        // above already applied the new trace level at start().
-        controller?.setTraceFromConfig();
-      }
+      await applyConfigurationChange(
+        (section) => event.affectsConfiguration(section),
+        controller,
+        output
+      );
     })
   );
 

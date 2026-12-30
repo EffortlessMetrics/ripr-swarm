@@ -1,0 +1,11 @@
+# Registers the tests for files only a type checker reads (#21412) under RIPR-SPEC-0027.
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/type_check_files_tests.rs::a_file_no_other_file_imports_gives_no_finding",
+  "crates/ripr/src/analysis/language/typescript/tests/type_check_files_tests.rs::an_imported_file_keeps_its_finding",
+  "crates/ripr/src/analysis/language/typescript/tests/type_check_files_tests.rs::an_aliased_import_keeps_the_finding",
+  "crates/ripr/src/analysis/language/typescript/tests/type_check_files_tests.rs::a_call_in_a_type_check_file_earns_no_credit",
+  "crates/ripr/tests/typescript_type_test_stems.rs::test_d_directory_edit_is_a_changed_test_file_with_no_finding",
+  "crates/ripr/tests/typescript_type_test_stems.rs::check_dts_errors_edit_has_no_finding_and_plain_errors_edit_does",
+]

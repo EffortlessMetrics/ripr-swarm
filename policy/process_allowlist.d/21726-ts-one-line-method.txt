@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_one_line_method.rs|Command::new|1|typescript-preview|#21726: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to read the class of an edited one-line method; no shell, network, or user-repository mutation.

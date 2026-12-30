@@ -850,7 +850,7 @@ surface = "repo"
 classification = "tooling"
 reason = "#4627/#4632: command entry for the npm install-to-use journey; consumer runners execute it with Node and npm only, no Rust toolchain."
 covered_by = ["cargo xtask check-file-policy"]
-covered_by_unix = ["cargo test -p ripr --test npm_consumer"]
+covered_by_unix = ["cargo test -p ripr --test suite_n_p npm_consumer::"]
 
 [[allow]]
 glob = "packaging/npm/qualification/lib/*.cjs"
@@ -860,7 +860,7 @@ surface = "repo"
 classification = "tooling"
 reason = "#4627/#4632: dependency-free isolated loopback registry (no upstream, no write route) and the scripts-disabled npm journey that emits a typed package_qualification_receipt."
 covered_by = ["cargo xtask check-file-policy"]
-covered_by_unix = ["cargo test -p ripr --test npm_consumer"]
+covered_by_unix = ["cargo test -p ripr --test suite_n_p npm_consumer::"]
 
 [[allow]]
 glob = "packaging/npm/qualification/test/*.test.cjs"
@@ -870,7 +870,7 @@ surface = "repo"
 classification = "test"
 reason = "#4627: Node built-in controls for registry isolation, fail-closed receipts and the live journey; the Rust-owned npm_consumer test runs them with the candidate binary."
 covered_by = ["cargo xtask check-file-policy"]
-covered_by_unix = ["cargo test -p ripr --test npm_consumer"]
+covered_by_unix = ["cargo test -p ripr --test suite_n_p npm_consumer::"]
 
 [[allow]]
 glob = "packaging/npm/qualification/*.md"
@@ -930,7 +930,7 @@ owner = "docs"
 surface = "docs"
 classification = "fixture"
 reason = "Starter example projects (Rust, Python, TypeScript) a new user runs ripr on; each carries analyzed source, a diff and a strengthened test file (#14151)."
-covered_by = ["cargo test -p ripr --test starter_examples"]
+covered_by = ["cargo test -p ripr --test suite_s_z starter_examples::"]
 
 [[allow]]
 glob = "fixtures/**"
@@ -1083,7 +1083,7 @@ owner = "verification/kani-import"
 surface = "fixtures"
 classification = "fixture"
 reason = "Pinned upstream Kani contract examples and an authored no-promotion report projection; no native-run capture claim."
-covered_by = ["cargo test -p ripr --test kani_report_cli"]
+covered_by = ["cargo test -p ripr --test suite_j_l kani_report_cli::"]
 
 [[allow]]
 glob = "xtask/tests/fixtures/sarif-2.1.0/sarif-schema-2.1.0.json"
@@ -1110,7 +1110,7 @@ owner = "verification/kani-import"
 surface = "fixtures"
 classification = "fixture"
 reason = "Untouched native Kani exports, exact source data and an authored portable provenance projection; offline replay does not execute or authenticate the verifier."
-covered_by = ["cargo test -p ripr --test kani_report_cli"]
+covered_by = ["cargo test -p ripr --test suite_j_l kani_report_cli::"]
 
 [[allow]]
 glob = "crates/ripr/tests/fixtures/vitest_for_boundary/package.json"
@@ -1119,7 +1119,7 @@ owner = "analysis-fixtures"
 surface = "fixtures"
 classification = "fixture"
 reason = "Pins Vitest 4.1.11 and the module type for the inline table boundary fixture (#10760)."
-covered_by = ["cargo test -p ripr --test mcp_stdio vitest_for_projects_the_boundary_through_check_and_mcp", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p ripr --test suite_m mcp_stdio::vitest_for_projects_the_boundary_through_check_and_mcp", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/tests/fixtures/vitest_for_boundary/ripr.toml"
@@ -1128,7 +1128,7 @@ owner = "analysis-fixtures"
 surface = "fixtures"
 classification = "fixture"
 reason = "Selects the TypeScript adapter when the boundary fixture runs in its isolated workspace (#10760)."
-covered_by = ["cargo test -p ripr --test mcp_stdio vitest_for_projects_the_boundary_through_check_and_mcp", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p ripr --test suite_m mcp_stdio::vitest_for_projects_the_boundary_through_check_and_mcp", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/tests/fixtures/vitest_for_boundary/src/tier.ts"
@@ -1137,7 +1137,7 @@ owner = "analysis-fixtures"
 surface = "fixtures"
 classification = "fixture"
 reason = "The fixture changes the tier boundary so the analyzer can check which Vitest row distinguishes it (#10760)."
-covered_by = ["cargo test -p ripr --test mcp_stdio vitest_for_projects_the_boundary_through_check_and_mcp", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p ripr --test suite_m mcp_stdio::vitest_for_projects_the_boundary_through_check_and_mcp", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/tests/fixtures/vitest_for_boundary/tests/tier.test.ts"
@@ -1146,7 +1146,7 @@ owner = "analysis-fixtures"
 surface = "fixtures"
 classification = "fixture"
 reason = "Provides the Vitest table rows whose input, expected value and source location are checked through the CLI and MCP (#10760)."
-covered_by = ["cargo test -p ripr --test mcp_stdio vitest_for_projects_the_boundary_through_check_and_mcp", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p ripr --test suite_m mcp_stdio::vitest_for_projects_the_boundary_through_check_and_mcp", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/tests/fixtures/dependent-test-host.check.json"
@@ -1155,7 +1155,7 @@ owner = "analysis-fixtures"
 surface = "fixtures"
 classification = "fixture"
 reason = "Pins the public check JSON evidence for direct dependent tests, a specific facade witness and an independent Cargo package."
-covered_by = ["cargo test -p ripr --test cross_crate_reach dependent_test_host_hint_yields_to_the_facade_witness", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p ripr --test suite_c cross_crate_reach::dependent_test_host_hint_yields_to_the_facade_witness", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/tests/fixtures/owner_call_ranking.json"
@@ -1164,7 +1164,7 @@ owner = "analysis/related-tests"
 surface = "fixtures"
 classification = "fixture"
 reason = "Pins public repo-exposure related-test ordering for connected and redirected named callers."
-covered_by = ["cargo test -p ripr --test related_window_near_owner named_caller_orders_tied_repo_rows_ahead_of_unindexed_calls", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p ripr --test suite_q_r related_window_near_owner::named_caller_orders_tied_repo_rows_ahead_of_unindexed_calls", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/tests/fixtures/causal-attribution/*.json"
@@ -1173,7 +1173,7 @@ owner = "analysis/causal-attribution"
 surface = "fixtures"
 classification = "fixture"
 reason = "Fixture-backed base/head attribution rules for canonical evidence comparison."
-covered_by = ["cargo test -p ripr --test causal_delta_fixture", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p ripr --test suite_c causal_delta_fixture::", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/tests/data/review_comments_in_progress_receipt.json"
@@ -1185,13 +1185,22 @@ reason = "#1604 in-progress review-comments receipt checkpoint (open phase and m
 covered_by = ["cargo test -p ripr --lib app::review_comments_receipt::tests", "cargo test -p xtask --bin xtask reports::review_comments", "cargo xtask check-file-policy"]
 
 [[allow]]
+glob = "crates/ripr/tests/data/typescript_new_default_mock.json"
+kind = "typescript_new_default_mock_rows"
+owner = "analysis/typescript"
+surface = "fixtures"
+classification = "fixture"
+reason = "RIPR-SPEC-0247 rule 7 source, test and expected-credit rows read by the integration test."
+covered_by = ["cargo test -p ripr --test typescript_new_default_mock", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "crates/ripr/tests/data/uncertain-delivery/receipt.json"
 kind = "assertion_helper_fixture"
 owner = "analysis/test-helpers"
 surface = "fixtures"
 classification = "fixture"
 reason = "Version-pinned #4478/#7818 comparison receipt and exact diff consumed by the public API helper witness."
-covered_by = ["cargo test -p ripr --test uncertain_delivery_helper", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p ripr --test suite_s_z uncertain_delivery_helper::", "cargo xtask check-file-policy"]
 
 # ---------------------------------------------------------------------------
 # Portable consumer (Python stdlib packet transport)
@@ -1204,7 +1213,7 @@ owner = "mcp"
 surface = "fixtures"
 classification = "fixture"
 reason = "Frozen pre-filter gap-list v1 schema for strict-reader transport compatibility control."
-covered_by = ["cargo test -p ripr --test mcp_stdio", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p ripr --test suite_m mcp_stdio::", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/tests/fixtures/mcp_stdio_investigation_disposition.v1.json"
@@ -1214,8 +1223,8 @@ surface = "fixtures"
 classification = "fixture"
 reason = "Committed #4914 NOT_ESTABLISHED owner disposition and stage contract for the historical native Windows MCP stdio first-reply investigation."
 covered_by = [
-    "cargo test -p ripr --test mcp_stdio mcp_stdio_investigation_disposition_records_not_established_and_stage_witness",
-    "cargo test -p ripr --test mcp_stdio unsupported_inline_version_is_rejected_and_next_request_recovers",
+    "cargo test -p ripr --test suite_m mcp_stdio::mcp_stdio_investigation_disposition_records_not_established_and_stage_witness",
+    "cargo test -p ripr --test suite_m mcp_stdio::unsupported_inline_version_is_rejected_and_next_request_recovers",
     "cargo xtask check-file-policy",
 ]
 
@@ -1241,7 +1250,7 @@ covered_by = [
 # Native check/pilot journey is cfg(unix). Common packet digest/source controls
 # remain required on Windows; the Python runtime/classifier tests are Unix-only.
 covered_by_unix = [
-    "cargo test -p ripr --locked --offline --test portable_consumer_packet",
+    "cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::",
 ]
 
 [[allow]]
@@ -1556,6 +1565,24 @@ reason = "Stdlib unittest controls for the Python calibration harness helpers (#
 covered_by = ["cargo xtask check-file-policy"]
 
 [[allow]]
+glob = "benchmarks/mutation_spot_check/replay_stryker.py"
+kind = "benchmark_harness"
+owner = "mutation-spot-check"
+surface = "repo"
+classification = "tooling"
+reason = "Stdlib-only bounded replay (#17470): applies up to three reported survivor edits to a copy of a pinned package and runs that package's own Vitest, inside the dispatch-only mutation-spot-check-typescript workflow."
+covered_by = ["cargo test -p xtask --bin xtask mutation_spot_check", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "benchmarks/mutation_spot_check/test_replay_stryker.py"
+kind = "benchmark_harness_test"
+owner = "mutation-spot-check"
+surface = "repo"
+classification = "test"
+reason = "Stdlib unittest controls for the Stryker survivor replay (#17470): edit offsets, sample order, baseline and inventory checks, and exit codes."
+covered_by = ["cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "benchmarks/mutation_spot_check/typescript-calibration.json"
 kind = "benchmark_metadata"
 owner = "mutation-spot-check"
@@ -1590,6 +1617,24 @@ surface = "repo"
 classification = "tooling"
 reason = "Unit tests for the bounded TypeScript calibration runner helpers (#12901): timeout and UTF-8 handling, verdict parsing, executable and scratch path resolution, and subject copying; stdlib only."
 covered_by = ["python benchmarks/mutation_spot_check/test_run_typescript_calibration.py", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "tools/ci/packed-nextest.py"
+kind = "packed_test_runner"
+owner = "ci/rust-test-shards"
+surface = "ci"
+classification = "tooling"
+reason = "#8194: capture the exact Nextest producer graph and executable inputs, verify them before each same-run partition reader, and emit its actual command for the Rust aggregate verifier."
+covered_by = ["python3 tools/ci/test_shard_verifier_artifact.py", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "tools/ci/run-packed-partitions.sh"
+kind = "packed_test_runner"
+owner = "ci/rust-test-shards"
+surface = "ci"
+classification = "tooling"
+reason = "#8194: run both native Nextest partitions in the prepared hosted Bash environment and retain per-partition receipts and exit statuses."
+covered_by = ["python3 tools/ci/test_shard_verifier_artifact.py", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "tools/ci/shard-verifier-artifact.py"

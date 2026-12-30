@@ -23,13 +23,21 @@ fn analyze_length(
     source: &str,
     added: String,
 ) -> Result<Finding, String> {
+    let body = format!("expect(parse({arguments})).toBe(1);");
+    analyze_test_body(label, &body, source, added)
+}
+
+fn analyze_test_body(
+    label: &str,
+    body: &str,
+    source: &str,
+    added: String,
+) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/parse.ts"), source)?;
     ts_write_file(
         &root.join("tests/parse.test.ts"),
-        &format!(
-            "import {{ parse }} from '../src/parse';\nit('parses', () => {{ expect(parse({arguments})).toBe(1); }});\n"
-        ),
+        &format!("import {{ parse }} from '../src/parse';\nit('parses', () => {{ {body} }});\n"),
     )?;
     let line = |text| crate::analysis::diff::ChangedLine {
         line: 3,
@@ -90,7 +98,17 @@ fn only_the_stable_receiver_can_supply_a_literal_length() -> Result<(), String> 
         ("past", "'abc', ''", ""),
         ("wrong-position", "'a', 'ab'", ""),
         ("escaped", "'\\n', ''", ""),
-        ("joined", "'a' + 'b', ''", ""),
+        ("joined-short", "'a' + '', ''", ""),
+        ("joined-name", "'a' + tail, ''", ""),
+        ("repeat-short", "'a'.repeat(1), ''", ""),
+        ("repeat-long", "'ab'.repeat(2), ''", ""),
+        ("repeat-name", "'a'.repeat(count), ''", ""),
+        ("repeat-negative", "'a'.repeat(-2), ''", ""),
+        ("other-method", "'ab'.padEnd(2), ''", ""),
+        ("optional-call", "'a'?.repeat(2), ''", ""),
+        ("template-name", "`a${tail}`, ''", ""),
+        ("tagged", "String.raw`ab`, ''", ""),
+        ("wrong-position-repeat", "'a', 'a'.repeat(2)", ""),
         ("reassigned", "'ab', ''", "  str = 'a';"),
         ("escaped-name", "'ab', ''", r"  \u0073tr = 'a';"),
         ("arguments", "'ab', ''", "  arguments[0] = 'a';"),
@@ -140,6 +158,70 @@ fn a_bare_arrow_parameter_does_not_borrow_parentheses_from_the_body() -> Result<
             "export const parse = {header} {{\n{prefix}\n{added}\n    return 0;\n  }}\n  return 1;\n}};\n"
         );
         let finding = analyze_length(label, args, &source, added.to_string())?;
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_string_built_from_literals_reaches_the_length_it_spells() -> Result<(), String> {
+    // #20342 (vercel/ms `parse`): the forms a person writes for 100 characters.
+    for (label, args, length) in [
+        ("repeat", "'1'.repeat(100), ''", 100),
+        ("repeat-pair", "\"ab\".repeat(50), ''", 100),
+        ("template", "`${'0'.repeat(99)}1`, ''", 100),
+        ("joined", "'0'.repeat(99) + '1', ''", 100),
+        ("grouped", "('0'.repeat(99) + '1'), ''", 100),
+        ("plain-template", "`ab`, ''", 2),
+        // The escape is one character.
+        ("escape", "'a\\n', ''", 2),
+    ] {
+        let finding = length_finding(label, args, length, "pad: string", "")?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_bound_once_to_such_a_string_is_read_through() -> Result<(), String> {
+    let added = "  if (typeof str !== 'string' || str.length === 0 || str.length >= 100) {";
+    let source = format!(
+        "export function parse(str: string): number {{\n\n{added}\n    throw new Error('invalid');\n  }}\n  return 1;\n}}\n"
+    );
+    for (label, setup, expected) in [
+        (
+            "const",
+            "const longest = '1'.repeat(100);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "short",
+            "const longest = '1'.repeat(98);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "let",
+            "let longest = '1'.repeat(100); longest = 'a';",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "computed",
+            "const longest = '1'.repeat(size());",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "shadowed",
+            "const longest = '1'.repeat(100); { const longest = 'a'; use(longest); }",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let test = format!("{setup} expect(parse(longest)).toBe(1);");
+        let finding = analyze_test_body(label, &test, &source, added.to_string())?;
         assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
     }
     Ok(())

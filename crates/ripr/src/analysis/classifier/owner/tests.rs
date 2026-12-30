@@ -116,6 +116,33 @@ fn symbol_identity_preserves_full_paths_suffixes_and_unicode() {
 }
 
 #[test]
+fn same_source_file_compares_normalized_paths_without_parent_file_collisions() {
+    use std::path::Path;
+    for (left, right, expected) in [
+        ("crates/a/src/lib.rs", "crates/b/src/lib.rs", false),
+        ("lib.rs", "main.rs", false),
+        ("./src/lib.rs", "src/lib.rs", true),
+        ("/tmp/repo/src/lib.rs", "src/lib.rs", true),
+        (
+            "workspace/src/parser_fragment.rs",
+            "src/parser_fragment.rs",
+            true,
+        ),
+    ] {
+        assert_eq!(
+            same_source_file(Path::new(left), Path::new(right)),
+            expected,
+            "{left:?} vs {right:?}"
+        );
+        assert_eq!(
+            same_source_file(Path::new(right), Path::new(left)),
+            expected,
+            "reverse: {right:?} vs {left:?}"
+        );
+    }
+}
+
+#[test]
 fn normalized_lookup_preserves_first_match_before_later_exact_match() {
     let (mut index, probe) = include_owner_fixture();
     let mut later = index.functions().iter().cloned().collect::<Vec<_>>();
@@ -134,9 +161,55 @@ fn normalized_lookup_preserves_first_match_before_later_exact_match() {
 }
 
 #[test]
+fn resolves_owner_by_line_when_probe_path_is_absolute() {
+    let owner = FunctionFact {
+        id: SymbolId("src/lib.rs::plus".to_string()),
+        name: "plus".to_string(),
+        file: PathBuf::from("src/lib.rs"),
+        start_line: 5,
+        end_line: 7,
+        body: "pub fn plus() -> i32 {\n    1\n}".into(),
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        returns: Vec::new(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        source_role: FunctionSourceRole::Production,
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        impl_attrs: Vec::new(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
+        item: Default::default(),
+        impl_context: Default::default(),
+    };
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![owner],
+        ..Default::default()
+    });
+    let probe = Probe {
+        before_condition: None,
+        id: ProbeId("probe:plus".to_string()),
+        location: SourceLocation::new("/tmp/work/src/lib.rs", 6, 1),
+        owner: None,
+        family: ProbeFamily::ReturnValue,
+        delta: DeltaKind::Value,
+        before: Some("1".to_string()),
+        after: Some("2".to_string()),
+        expression: "2".to_string(),
+        expected_sinks: Vec::new(),
+        required_oracles: Vec::new(),
+    };
+    assert_eq!(
+        resolve_owner_function_by_enclosing_line(&probe, &index)
+            .map(|function| function.name.as_str()),
+        Some("plus")
+    );
+    assert!(resolve_owner_function(&probe, &index).is_none());
+}
+
+#[test]
 fn absent_and_missing_owner_remain_unresolved() {
     let (index, mut probe) = include_owner_fixture();
     probe.owner = None;
+    probe.location = SourceLocation::new("workspace/src/parser_fragment.rs", 99, 1);
     assert!(resolve_owner_function(&probe, &index).is_none());
     probe.owner = Some(SymbolId("src/lib.rs::impl Parser::missing".to_string()));
     assert!(resolve_owner_function(&probe, &index).is_none());
