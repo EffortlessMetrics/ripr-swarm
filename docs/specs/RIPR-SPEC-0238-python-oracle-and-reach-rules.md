@@ -288,7 +288,9 @@ one changed raise only (#12952); the general class-only table row stays weak.
    stays weak. A warning while importing either module or a containing
    package can stop collection, even in a function the test never calls.
    This includes filters following an INI section comment or a Python
-   line separator. A source package initializer must also have a known
+   line separator. Python whitespace, including U+001F, can indent a
+   continuation or surround the option name or value.
+   A source package initializer must also have a known
    UTF-8 interpretation before its contents can count as inert.
    Possible setup effects also withhold this credit. The test directory
    and its ancestors may omit `__init__.py` and `conftest.py`. Either file,

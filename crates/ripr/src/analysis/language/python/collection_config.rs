@@ -990,10 +990,11 @@ fn hidden_wildcard_filter(format: ConfigFormat, text: &str) -> bool {
     {
         return true;
     }
-    if !text
-        .lines()
-        .any(|line| line.contains(EXTRA) || (line.starts_with('[') && line.contains(['#', ';'])))
-    {
+    if !text.lines().any(|line| {
+        line.contains(EXTRA)
+            || line.contains('\x1f')
+            || (line.starts_with('[') && line.contains(['#', ';']))
+    }) {
         return false;
     }
     let mut normalized = String::with_capacity(text.len());
@@ -1003,10 +1004,17 @@ fn hidden_wildcard_filter(format: ConfigFormat, text: &str) -> bool {
         if line.starts_with(char::is_whitespace) {
             normalized.push(' ');
         }
-        normalized.push_str(match line.split_once(['#', ';']) {
+        let content = match line.split_once(['#', ';']) {
             Some((section, _)) if line.starts_with('[') => section,
             _ => line,
-        });
+        };
+        // Python treats U+001F as whitespace in indentation and around
+        // keys and values. U+001C through U+001E already split lines above.
+        normalized.extend(
+            content
+                .chars()
+                .map(|ch| if ch == '\x1f' { ' ' } else { ch }),
+        );
         normalized.push('\n');
     }
     format
