@@ -26,7 +26,7 @@ import {
   windowsBatchShimCommandLine
 } from './serverResolver';
 import { PROBE_STDERR_LIMIT, windowsShellArguments } from './lspCompatibility';
-import { setupFilePath, hasUnsafeShellMetacharacter, redirectTargetMatches, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
+import { setupFilePath, hasUnsafeShellMetacharacter, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
 import { riprDocumentSelectorsForWorkspace, integerSetting, extensionVersion, traceFromConfig, currentWorkspaceRootState, workspaceRootStateNoWorkspace, workspaceRootStateLabel, workspaceRootStateDetail, workspaceRootPickItems, ANALYZABLE_PROJECT_MARKERS, NESTED_PROJECT_MARKER_MAX_DEPTH } from './workspaceHelpers';
 import type { WorkspaceRootPickItem } from './workspaceHelpers';
 import { statusText, statusSummary, canProjectFirstUsefulAction, workspaceStatusDeliveryBudgetLines } from './statusRender';
@@ -665,6 +665,8 @@ export class RiprClientController {
    * review feedback.)
    */
   private startingPromise: Promise<void> | undefined;
+  /** Activation found no project here and nothing has started a server since. */
+  private noProjectIdle = false;
   /** In-flight start-failure toast; coalesced while `start()` awaits `startOnce`. (#5315) */
   private startFailureNotification: Promise<void> | undefined;
   /** Stale-server warnings already shown this session, so restarts do not repeat them (#13638). */
@@ -817,6 +819,7 @@ export class RiprClientController {
     if (state.roots.length === 0) {
       return;
     }
+    this.noProjectIdle = true;
     if (!this.runtime.getConfig(state.root ? vscode.Uri.file(state.root) : undefined).enabled) {
       this.updateStatus(disabledStatus());
       return;
@@ -829,6 +832,11 @@ export class RiprClientController {
       nextStep: 'Open the project root folder, or run ripr: Restart Server to start analysis here anyway (clicking the ripr status bar item does the same).'
     });
     await this.refreshSetupStatusFiles();
+  }
+
+  /** Whether the window is idle because it holds no recognized project. */
+  idleWithoutProject(): boolean {
+    return this.noProjectIdle;
   }
 
   /**
@@ -855,6 +863,7 @@ export class RiprClientController {
       return;
     }
 
+    this.noProjectIdle = false;
     this.workspaceRootState = this.resolveWorkspaceRootState();
     this.workspaceRoot = this.workspaceRootState.root;
     const config = this.runtime.getConfig(

@@ -307,7 +307,8 @@ RIPR-SPEC-0151) names that old-file line as `./path (old line N)`, the same
 wording as the `Removed code` rows, instead of `./path:N` with the head
 anchor, and it is never folded into a grouped multi-line row; rows for
 different old lines therefore stay separate (#17421). A finding without
-`base_line` keeps `./path:N`.
+`base_line` keeps `./path:N`. When the diff renamed the file, the row reads
+``(old line N of `old/path`)`` from `base_file` (#18014).
 
 From a directory below the analysis root, human `File:`, arm-head, condition-only,
 owner opt-out, suppression and triage rows give the path from the invocation

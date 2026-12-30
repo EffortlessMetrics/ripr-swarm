@@ -812,7 +812,11 @@ fn gap_brief_text(document: &Value, item: &Value) -> String {
     let old_line = item
         .get("base_line")
         .and_then(Value::as_u64)
-        .map(|line| format!(" (old line {line})"))
+        .map(|line| match item.get("base_file") {
+            // A path is escaped but never clipped, like the location above.
+            Some(file) => format!(" (old line {line} of {})", identity(Some(file))),
+            None => format!(" (old line {line})"),
+        })
         .unwrap_or_default();
     lines.push(format!(
         "readiness: repair_ready={ready} ({}); static_limitation: {static_limitation}; source: {}{old_line}",

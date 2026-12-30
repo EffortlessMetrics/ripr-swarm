@@ -16,7 +16,7 @@ cargo xtask fixtures python_getattr_name_dispatch_reach
 
 ## Then
 
-- the change in `_token_led_dot` reads `weakly_exposed`, related to
+- the change in `_token_led_dot` reads `static_unknown` (#21313), related to
   `test_parse_dot` as `helper_owner_call` through `Parser.parse`;
 - the change in `_check_dot` stays `no_static_path`: its lookup never calls it.
 
