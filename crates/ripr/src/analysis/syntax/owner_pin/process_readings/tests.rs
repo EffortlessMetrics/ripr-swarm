@@ -195,26 +195,43 @@ fn an_entry_answers_only_for_its_own_text_and_arguments() {
         trusted: vec!["assert".to_string(), "assert_eq".to_string()],
         matches_context: true,
         default_features: features.clone(),
+        settled_crates: vec!["tokio"],
         reading: Arc::default(),
         charged: 0,
     };
     let own: &[&str] = &["assert", "assert_eq"];
-    assert!(entry.answers(PLAIN, own, true, features.as_ref()));
+    let settled: &[&str] = &["tokio"];
+    assert!(entry.answers(PLAIN, own, true, features.as_ref(), settled));
     let edited = PLAIN.replace("3", "4");
     assert_eq!(edited.len(), PLAIN.len());
-    assert!(!entry.answers(&edited, own, true, features.as_ref()));
-    assert!(!entry.answers(&PLAIN[..PLAIN.len() - 1], own, true, features.as_ref()));
-    assert!(!entry.answers(PLAIN, own, false, features.as_ref()));
-    assert!(!entry.answers(PLAIN, own, true, None));
-    assert!(!entry.answers(PLAIN, own, true, Some(&BTreeSet::new())));
-    assert!(!entry.answers(PLAIN, &["assert"], true, features.as_ref()));
-    assert!(!entry.answers(PLAIN, &["assert_eq", "assert"], true, features.as_ref()));
+    assert!(!entry.answers(&edited, own, true, features.as_ref(), settled));
+    assert!(!entry.answers(
+        &PLAIN[..PLAIN.len() - 1],
+        own,
+        true,
+        features.as_ref(),
+        settled
+    ));
+    assert!(!entry.answers(PLAIN, own, false, features.as_ref(), settled));
+    assert!(!entry.answers(PLAIN, own, true, None, settled));
+    assert!(!entry.answers(PLAIN, own, true, Some(&BTreeSet::new()), settled));
+    assert!(!entry.answers(PLAIN, &["assert"], true, features.as_ref(), settled));
+    assert!(!entry.answers(
+        PLAIN,
+        &["assert_eq", "assert"],
+        true,
+        features.as_ref(),
+        settled
+    ));
     assert!(!entry.answers(
         PLAIN,
         &["assert", "assert_eq", "x"],
         true,
-        features.as_ref()
+        features.as_ref(),
+        settled
     ));
+    assert!(!entry.answers(PLAIN, own, true, features.as_ref(), &[]));
+    assert!(!entry.answers(PLAIN, own, true, features.as_ref(), &["rstest"]));
 }
 
 /// The public reading's route: with a memo the second reading of one text
