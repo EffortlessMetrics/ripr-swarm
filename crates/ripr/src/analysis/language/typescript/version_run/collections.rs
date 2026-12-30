@@ -108,6 +108,10 @@ impl<'a> Collection<'a> {
     fn put(&self, key: Value<'a>, value: Value<'a>) -> Option<()> {
         let place = self.place(&key)?;
         let put = value.clone();
+        // An object that changes could come to hold this collection.
+        if key.may_change()? || value.may_change()? {
+            return None;
+        }
         key.fits(1)?;
         // `-0` is kept as `0`.
         let plain = |part: Value<'a>| match part {

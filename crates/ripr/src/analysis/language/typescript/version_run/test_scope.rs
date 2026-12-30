@@ -17,7 +17,9 @@ type Scopes<'a> = Vec<Scope<'a>>;
 /// One scope around the assertion: the names it holds, a table that runs the
 /// code below it once for each row, or a condition.
 enum Scope<'a> {
-    Names(Vec<(&'a str, Binding<'a>)>),
+    Names(Vec<(&'a str, Binding<'a>)>, &'a [Statement<'a>]),
+    /// The body of the test that holds the assertion at this place.
+    Test(&'a FunctionBody<'a>, u32),
     Rows(Rows<'a>),
     /// The code below runs when the value is truthy, or when it is not.
     When(&'a Expression<'a>, bool),
@@ -129,13 +131,13 @@ impl<'a> TestFile<'a> {
                 if !names.referenced().all(known) {
                     return None;
                 }
-                scopes.push(Scope::Names(Vec::new()));
+                scopes.push(Scope::Names(Vec::new(), &[]));
             }
         }
         let [Statement::ExpressionStatement(expression)] = expression.body.as_slice() else {
             return None;
         };
-        if let Some(Scope::Names(names)) = scopes.first_mut() {
+        if let Some(Scope::Names(names, _)) = scopes.first_mut() {
             names.splice(0..0, self.facts.own_builtins());
             if observed.start.is_some() {
                 names.extend(version.test_imports.iter().cloned());
@@ -158,7 +160,12 @@ impl<'a> TestFile<'a> {
                 if !matches!(value, Value::Func(callback) if callback.params.items.is_empty()) {
                     return None;
                 }
-                *value = match version.run.outcome(value, Vec::new())? {
+                let outcome = if version.run.order.stateful {
+                    version.run.in_order(|run| run.outcome(value, Vec::new()))
+                } else {
+                    version.run.outcome(value, Vec::new())
+                };
+                *value = match outcome? {
                     thrown @ Value::Thrown(_) => thrown,
                     _ => Value::Undefined,
                 };
@@ -217,7 +224,7 @@ impl<'a> TestFile<'a> {
         at: u32,
         scopes: &mut Scopes<'a>,
     ) -> Option<()> {
-        scopes.push(Scope::Names(self.names(statements, at)));
+        scopes.push(Scope::Names(self.names(statements, at), statements));
         for statement in statements {
             if holds(statement.span(), at) {
                 return self.enter_statement(statement, at, scopes);
@@ -297,10 +304,12 @@ impl<'a> TestFile<'a> {
         &self,
         params: &'a FormalParameters<'a>,
         body: &'a FunctionBody<'a>,
-        table: Option<(&'a Expression<'a>, RowKind)>,
+        callee: Option<&'a Expression<'a>>,
         at: u32,
         scopes: &mut Scopes<'a>,
     ) -> Option<()> {
+        let table = callee.and_then(table_of);
+        let test = callee.is_some_and(is_test).then_some(Scope::Test(body, at));
         if let Some((table, kind)) = table
             && params.rest.is_none()
             && !params.items.is_empty()
@@ -308,6 +317,7 @@ impl<'a> TestFile<'a> {
         {
             let names = params.items.iter().map(|item| &item.pattern).collect();
             scopes.push(self.rows(table, names, kind));
+            scopes.extend(test);
             return self.enter_statements(&body.statements, at, scopes);
         }
         let mut names: Vec<(&'a str, Binding<'a>)> = params
@@ -318,7 +328,8 @@ impl<'a> TestFile<'a> {
         if let Some(rest) = &params.rest {
             names.extend(unread(&rest.rest.argument));
         }
-        scopes.push(Scope::Names(names));
+        scopes.push(Scope::Names(names, &[]));
+        scopes.extend(test);
         self.enter_statements(&body.statements, at, scopes)
     }
 
@@ -356,13 +367,13 @@ impl<'a> TestFile<'a> {
                 match argument {
                     Some(argument) if argument.span().start == at => Some(()),
                     Some(Expression::ArrowFunctionExpression(arrow)) => {
-                        let table = table_of(&call.callee);
-                        self.enter_function(&arrow.params, &arrow.body, table, at, scopes)
+                        let callee = Some(&call.callee);
+                        self.enter_function(&arrow.params, &arrow.body, callee, at, scopes)
                     }
                     Some(Expression::FunctionExpression(function)) => {
-                        let table = table_of(&call.callee);
+                        let callee = Some(&call.callee);
                         let body = function.body.as_ref()?;
-                        self.enter_function(&function.params, body, table, at, scopes)
+                        self.enter_function(&function.params, body, callee, at, scopes)
                     }
                     Some(argument) => self.enter_expression(argument, at, scopes),
                     None => self.enter_expression(&call.callee, at, scopes),
@@ -386,13 +397,37 @@ fn run_scopes<'a>(
     values: &mut Vec<Value<'a>>,
 ) -> Option<()> {
     let Some((scope, inner)) = scopes.split_first() else {
+        // An object that changes is read in a test that runs in order.
+        if version.run.order.stateful {
+            return None;
+        }
         values.push(version.run.value(observed, frame?)?);
         return (values.len() <= MAX_ROWS).then_some(());
     };
     let rows = match scope {
-        Scope::Names(names) => {
+        Scope::Names(names, statements) => {
             let frame = version.run.frame(frame, true, names.clone());
-            return run_scopes(inner, Some(frame), observed, version, values);
+            let around = version.run.order.hooks.len();
+            if version.run.order.stateful {
+                let (hooks, names) = setup(statements)?;
+                version.run.reset(frame, names)?;
+                let hooks = hooks.into_iter().map(|hook| (frame, hook));
+                version.run.order.hooks.extend(hooks);
+            }
+            let read = run_scopes(inner, Some(frame), observed, version, values);
+            version.run.order.hooks.truncate(around);
+            return read;
+        }
+        Scope::Test(body, at) => {
+            if !version.run.order.stateful {
+                return run_scopes(inner, frame, observed, version, values);
+            }
+            let around = frame?;
+            values.push(version.run.in_order(|run| {
+                let frame = run.test_up_to(body, *at, around)?;
+                run.value(observed, frame)
+            })?);
+            return (values.len() <= MAX_ROWS).then_some(());
         }
         Scope::When(test, wanted) => {
             // A condition that cannot be read leaves the assertion running.
@@ -446,6 +481,71 @@ fn run_scopes<'a>(
         run_scopes(inner, Some(frame), observed, version, values)?;
     }
     Some(())
+}
+
+/// What `statements` run before each test, and the names that gives a value.
+/// `None` for a setup that runs once for all tests, or is not read.
+fn setup<'a>(statements: &'a [Statement<'a>]) -> Option<(Vec<&'a FunctionBody<'a>>, Vec<&'a str>)> {
+    let mut hooks = Vec::new();
+    let mut names = Vec::new();
+    for statement in statements {
+        let Statement::ExpressionStatement(only) = statement else {
+            continue;
+        };
+        let Expression::CallExpression(call) = unwrapped(&only.expression) else {
+            continue;
+        };
+        let name = match &call.callee {
+            Expression::Identifier(name) => name.name.as_str(),
+            callee => callee
+                .as_member_expression()
+                .and_then(MemberExpression::static_property_name)
+                .unwrap_or_default(),
+        };
+        if name != "beforeEach" {
+            if name.starts_with("before") || name.to_ascii_lowercase().contains("setup") {
+                return None;
+            }
+            continue;
+        }
+        let body = match call.arguments.first()? {
+            Argument::ArrowFunctionExpression(hook) if hook.params.items.is_empty() => &hook.body,
+            Argument::FunctionExpression(hook) if hook.params.items.is_empty() => {
+                hook.body.as_ref()?
+            }
+            _ => return None,
+        };
+        hooks.push(&**body);
+        names.extend(body.statements.iter().filter_map(assigned_name));
+    }
+    Some((hooks, names))
+}
+
+/// `name` of the statement `name = value;`.
+fn assigned_name<'a>(statement: &'a Statement<'a>) -> Option<&'a str> {
+    let Statement::ExpressionStatement(only) = statement else {
+        return None;
+    };
+    match unwrapped(&only.expression) {
+        Expression::AssignmentExpression(given) if given.operator == AssignmentOperator::Assign => {
+            match &given.left {
+                AssignmentTarget::AssignmentTargetIdentifier(name) => Some(name.name.as_str()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether `callee` runs a test: `it`, `test.only`, `it.each(table)`.
+fn is_test(callee: &Expression<'_>) -> bool {
+    match callee {
+        Expression::Identifier(name) => matches!(name.name.as_str(), "it" | "test" | "specify"),
+        Expression::CallExpression(call) => is_test(&call.callee),
+        other => other
+            .as_member_expression()
+            .is_some_and(|member| is_test(member.object())),
+    }
 }
 
 /// The condition under which `if (..) return;` ends the code after it.

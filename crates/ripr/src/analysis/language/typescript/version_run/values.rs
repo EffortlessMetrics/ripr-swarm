@@ -5,6 +5,7 @@
 use super::budget;
 use super::collections::{Collection, Passing};
 use super::pattern::Pattern;
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -40,12 +41,21 @@ pub(super) struct Instance<'a> {
     pub(super) class: &'a oxc_ast::ast::Class<'a>,
     /// The frame the class was written in.
     pub(super) frame: usize,
-    pub(super) members: Vec<(String, Value<'a>)>,
+    pub(super) members: RefCell<Vec<(String, Value<'a>)>>,
     /// The arguments of the constructor.
     pub(super) given: Vec<Value<'a>>,
+    /// Whether the code of the class may change the object after it is made.
+    pub(super) changes: bool,
 }
 
-impl Instance<'_> {
+impl<'a> Instance<'a> {
+    /// The object's own member `name`.
+    pub(super) fn own(&self, name: &str) -> Option<Value<'a>> {
+        let members = self.members.borrow();
+        let found = members.iter().find(|(known, _)| known == name);
+        found.map(|(_, value)| value.clone())
+    }
+
     /// Two versions of a file hold one class twice.
     fn same_class(&self, other: &Self) -> bool {
         let name =
@@ -314,6 +324,7 @@ impl<'a> Value<'a> {
                 .try_for_each(|(_, member)| member.fits(depth + 1)),
             Value::Instance(instance) => instance
                 .members
+                .borrow()
                 .iter()
                 .try_for_each(|(_, member)| member.fits(depth + 1)),
             Value::Promise(value) => value.fits(depth + 1),
@@ -529,11 +540,12 @@ impl<'a> Value<'a> {
                         .all(|((name, a), (other, b))| name == other && a.same(b))
             }
             (Value::Instance(a), Value::Instance(b)) => {
+                let (left, right) = (a.members.borrow(), b.members.borrow());
                 a.same_class(b)
-                    && a.members.len() == b.members.len()
-                    && a.members
+                    && left.len() == right.len()
+                    && left
                         .iter()
-                        .zip(&b.members)
+                        .zip(right.iter())
                         .all(|((name, a), (other, b))| name == other && a.same(b))
             }
             (Value::Thrown(a), Value::Thrown(b)) => {
@@ -601,6 +613,46 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Whether the value is, or holds, an object that may still change. No such
+    /// object holds another one, so none can hold itself.
+    pub(super) fn may_change(&self) -> Option<bool> {
+        budget::spend(1)?;
+        let any = |items: &[Value<'a>]| {
+            for item in items {
+                if item.may_change()? {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        };
+        let named = |members: &[(String, Value<'a>)]| {
+            for (_, member) in members {
+                if member.may_change()? {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        };
+        match self {
+            Value::Arr(items) | Value::Args(items) => any(items),
+            Value::Iterated(passing) => any(&passing.items),
+            Value::Obj(members) => named(members),
+            Value::Instance(instance) => {
+                Some(instance.changes || named(&instance.members.borrow())?)
+            }
+            Value::Keyed(collection) => {
+                for (key, value) in collection.entries()? {
+                    if key.may_change()? || value.may_change()? {
+                        return Some(true);
+                    }
+                }
+                Some(false)
+            }
+            Value::Promise(value) => value.may_change(),
+            _ => Some(false),
+        }
+    }
+
     /// Whether the value is, or holds, more than primitives, arrays and plain
     /// objects. Two functions or patterns that [`Value::same`] calls different
     /// prove no difference.
@@ -643,16 +695,44 @@ impl<'a> Value<'a> {
                     })
             }
             (Value::Instance(a), Value::Instance(b)) => {
+                let (left, right) = (a.members.borrow(), b.members.borrow());
                 a.same_class(b)
-                    && a.members.len() == b.members.len()
-                    && a.members.iter().all(|(name, a)| {
-                        b.members
+                    && left.len() == right.len()
+                    && left.iter().all(|(name, a)| {
+                        right
                             .iter()
                             .any(|(other, b)| name == other && a.same_content(b))
                     })
             }
             (Value::Promise(a), Value::Promise(b)) => a.same_content(b),
             _ => self.same(other),
+        }
+    }
+
+    /// Whether two objects a run left behind may be alike. Two functions or
+    /// patterns are not compared, so they show no difference.
+    pub(super) fn may_be_alike(&self, other: &Self) -> bool {
+        let named = |a: &[(String, Self)], b: &[(String, Self)]| {
+            a.len() == b.len()
+                && a.iter().all(|(name, a)| {
+                    b.iter()
+                        .any(|(other, b)| name == other && a.may_be_alike(b))
+                })
+        };
+        match (self, other) {
+            (Value::Func(_), Value::Func(_))
+            | (Value::Regex(_), Value::Regex(_))
+            | (Value::Class(..), Value::Class(..))
+            | (Value::Host(_), Value::Host(_)) => true,
+            (Value::Arr(a), Value::Arr(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.may_be_alike(b))
+            }
+            (Value::Obj(a), Value::Obj(b)) => named(a, b),
+            (Value::Instance(a), Value::Instance(b)) => {
+                named(&a.members.borrow(), &b.members.borrow())
+            }
+            (Value::Promise(a), Value::Promise(b)) => a.may_be_alike(b),
+            _ => self.same_content(other),
         }
     }
 

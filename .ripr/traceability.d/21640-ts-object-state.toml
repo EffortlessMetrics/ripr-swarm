@@ -1,0 +1,25 @@
+# Registers the reading of objects that change (#21640) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::the_calls_before_an_assertion_run_in_order",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::an_earlier_assertion_changes_the_object_too",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::each_test_gets_the_object_its_setup_makes",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::a_table_runs_the_test_once_for_each_row",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::a_statement_that_is_not_read_ends_the_reading",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::two_names_for_one_array_are_not_followed_through_a_write",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/version_run/interpreter/order.rs",
+]
+fixtures = [
+  "fixtures/typescript_object_state_block_not_entered",
+  "fixtures/typescript_object_state_block_entered_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_object_state_block_not_entered",
+  "fixtures/typescript_object_state_block_entered_control",
+]

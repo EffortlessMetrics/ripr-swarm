@@ -290,11 +290,15 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     for (file, named) in files.iter().zip(&mut mentions) {
         named.names.extend(other_names.iter().map(String::as_str));
         let expected: Vec<&str> = named.expected.iter().map(String::as_str).collect();
-        if owner_call_left_unread(
-            &file.source,
-            &named.names,
-            &reads(&file.observed, &named.lines),
-        ) || expected_moves_with_owner(&file.source, &named.names, &expected)
+        // A test of an object may call its members on lines of their own; the
+        // reading tells which of them it ran.
+        if owner.class_name.is_none()
+            && owner_call_left_unread(
+                &file.source,
+                &named.names,
+                &reads(&file.observed, &named.lines),
+            )
+            || expected_moves_with_owner(&file.source, &named.names, &expected)
         {
             return None;
         }
@@ -309,11 +313,28 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     let judged: Vec<(&Path, Vec<Read<'_>>)> = judged
         .iter()
         .zip(&mentions)
-        .map(|((path, observed), named)| {
+        .zip(test_sources.iter().zip(&unseen.ran))
+        .map(|(((path, observed), named), (source, ran))| {
             let observed = observed.iter().map(|(text, start)| (text.as_str(), *start));
-            (path.as_path(), places(observed, &named.lines))
+            let mut reads = places(observed, &named.lines);
+            reads.extend(ran.iter().filter_map(|part| {
+                let start = part.start as usize;
+                Some(Read {
+                    text: source.get(start..part.end as usize)?,
+                    start: Some(start),
+                    line: 1,
+                })
+            }));
+            (path.as_path(), reads)
         })
         .collect();
+    if owner.class_name.is_some()
+        && (judged.iter().zip(&mentions).zip(&test_sources)).any(|(((_, reads), named), source)| {
+            owner_call_left_unread(source, &named.names, reads)
+        })
+    {
+        return None;
+    }
     if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources, alias_map))
     {
         return None;
@@ -324,6 +345,18 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             .any(|source| !source_only_reads_global(source, global))
     }) {
         return None;
+    }
+    // The assertions of an object that changes read what the calls before them
+    // left there.
+    if let Some(moved) = unseen.moved {
+        let advice = if moved {
+            "The change does leave another object behind: check the part that differs."
+        } else {
+            "Add calls on which the change leaves another result or another object."
+        };
+        return Some(format!(
+            "The tests run `{run_name}`, but every value their assertions read is the same before and after the change, so they pass on both versions. {advice}"
+        ));
     }
     let without;
     let (same, before, after) = if let Some((call, argument)) = line.left_out {
@@ -559,15 +592,86 @@ fn places<'a>(
         .collect()
 }
 
-/// Whether code outside the test files names the member a second time.
+/// Whether code outside the test files names the member a second time. The
+/// `push` of `this.items.push(n)` is the array's own when the file declares
+/// `items` as one.
 fn member_named_elsewhere(owner: &TypeScriptOwner, sources: &HashMap<PathBuf, String>) -> bool {
     let name = run_name(owner);
     let named: usize = sources
         .iter()
         .filter(|(path, text)| !is_test_file(path) && text.contains(name))
-        .map(|(_, text)| identifier_offsets(&ts_mask_literals_and_comments(text), name).len())
+        .map(|(path, text)| {
+            let code = ts_mask_literals_and_comments(text);
+            let is_typed = path
+                .extension()
+                .is_some_and(|kind| kind.to_string_lossy().contains("ts"));
+            identifier_offsets(&code, name)
+                .into_iter()
+                .filter(|at| !(is_typed && belongs_to_a_built_in(&code, *at)))
+                .count()
+        })
         .sum();
     named != 1
+}
+
+/// Whether the name at `at` is a member of `this.<field>`, and every
+/// declaration of `field` in `code` makes it an array, a `Map` or a `Set`.
+fn belongs_to_a_built_in(code: &str, at: usize) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let Some(object) = code.get(..at).and_then(|before| before.strip_suffix('.')) else {
+        return false;
+    };
+    let object = object.strip_suffix('?').unwrap_or(object);
+    let field = object
+        .rfind(|c: char| !is_word(c))
+        .map_or(object, |end| object.get(end + 1..).unwrap_or_default());
+    let holder = object.strip_suffix(field).unwrap_or_default();
+    if field.is_empty()
+        || !(holder.ends_with("this.") || holder.ends_with("this.#"))
+        || ["class Map", "class Set", "class Array"]
+            .iter()
+            .any(|own| code.contains(own))
+    {
+        return false;
+    }
+    let mut declared = false;
+    for start in identifier_offsets(code, field) {
+        if code
+            .get(..start)
+            .is_some_and(|before| before.ends_with('.') || before.ends_with(".#"))
+        {
+            continue;
+        }
+        let after = code.get(start + field.len()..).unwrap_or_default();
+        let after = after.trim_start_matches(['?', '!']).trim_start();
+        let is_built_in = if let Some(kind) = after.strip_prefix(':') {
+            let end = kind.find(['=', ';', '\n', ')']).unwrap_or(kind.len());
+            let kind = kind.get(..end).unwrap_or_default().trim();
+            kind.ends_with("[]") && !kind.contains('|')
+                || ["Map<", "Set<", "Array<", "WeakMap<", "WeakSet<"]
+                    .iter()
+                    .any(|name| kind.starts_with(name) && kind.ends_with('>'))
+        } else if let Some(value) = after.strip_prefix('=') {
+            let value = value.trim_start();
+            [
+                "[",
+                "new Map",
+                "new Set",
+                "new Array",
+                "new WeakMap",
+                "new WeakSet",
+            ]
+            .iter()
+            .any(|made| value.starts_with(made))
+        } else {
+            false
+        };
+        if !is_built_in {
+            return false;
+        }
+        declared = true;
+    }
+    declared
 }
 
 /// The argument of `expect(..).not.toBe(..)`, or of `expect(..).toBe(want)`
@@ -754,3 +858,35 @@ fn imported_file(root: PathBuf, owner: &Path, changed_paths: &[PathBuf]) -> Load
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn a_member_of_a_built_in_field_is_not_the_owners() {
+    let read = |field: &str, call: &str| {
+        let code = format!("class Box {{\n  {field}\n  add(n) {{ {call} }}\n}}\n");
+        let at = code.rfind("add(").unwrap_or_default();
+        belongs_to_a_built_in(&code, at)
+    };
+    for field in [
+        "private seen = new Set<number>();",
+        "private seen: Set<number> = make();",
+        "readonly seen = [];",
+        "seen: number[] = [];",
+        "constructor(private seen: Map<string, number>) {}",
+    ] {
+        assert!(read(field, "this.seen.add(n);"), "{field}");
+    }
+    assert!(read("#seen = new Set();", "this.#seen.add(n);"));
+    for (field, call) in [
+        ("private seen: Box = make();", "this.seen.add(n);"),
+        ("private seen: Box | number[] = [];", "this.seen.add(n);"),
+        ("private seen;", "this.seen.add(n);"),
+        ("private seen = make();", "this.seen.add(n);"),
+        ("seen = new Set();", "seen.add(n);"),
+        ("seen = new Set();", "other.seen.add(n);"),
+        ("seen = new Set();", "this.add(n);"),
+        ("seen = new Set(); f(seen: Box) {}", "this.seen.add(n);"),
+    ] {
+        assert!(!read(field, call), "{field} {call}");
+    }
+}

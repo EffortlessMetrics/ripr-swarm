@@ -192,18 +192,27 @@ fn an_object_something_may_change_is_not_read() {
     let method = "  fee() {\n    return @@;\n  }\n}\n";
     let edit = |head: &str| format!("export class C {{\n  {head}\n{method}");
     let test = inline("new C(0).fee()");
+    // The object may change, but this test does nothing that changes it.
     for head in [
-        // The object changes after the constructor.
         "constructor(public n: number) {}\n  add(by: number) { this.n += by; }",
         "constructor(public n: number) {}\n  add() { this.n++; }",
-        "constructor(public n: number) {}\n  set size(n: number) { this.n = n; }",
         "xs: number[] = [];\n  constructor(public n: number) {}\n  add(x: number) { this.xs.push(x); }",
         "xs: number[] = [];\n  constructor(public n: number) {}\n  add(x: number) { const all = this.xs; all.push(x); }",
         "add = () => { this.n = 4; };\n  constructor(public n: number) {}",
+        "constructor(public n: number) {}\n  same() { return this; }",
+    ] {
+        let source = edit(head);
+        let edit = (source.as_str(), "this.n * 2", "this.n * 3");
+        assert!(
+            unseen(edit, "fee", &test, "new C(0).fee()").is_some(),
+            "{head}"
+        );
+    }
+    for head in [
+        "constructor(public n: number) {}\n  set size(n: number) { this.n = n; }",
         "constructor(public n: number) { later(() => { this.n = 4; }); }",
         // Other code holds the object.
         "constructor(public n: number) { all.push(this); }",
-        "constructor(public n: number) {}\n  same() { return this; }",
         "constructor(public n: number) {}\n  @cached() other() { return 1; }",
         "static { register(C); }\n  constructor(public n: number) {}",
     ] {
