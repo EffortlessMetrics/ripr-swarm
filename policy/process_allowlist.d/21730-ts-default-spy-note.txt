@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_default_spy_note.rs|Command::new|1|typescript-preview|#21730: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to read the spy note of an edited default export; no shell, network, or user-repository mutation.

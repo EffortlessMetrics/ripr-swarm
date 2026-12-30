@@ -192,7 +192,23 @@ official SDK transport:
   successful refresh clears all four, #17007),
   the committed
   snapshot's typed `AnalysisOutcome`, and profile/support facts. No
-  evidence detail is returned.
+  evidence detail is returned. The profile is resolved at startup and, once a
+  refresh completes, is the one that refresh analyzed under (#20436); the
+  `workspace.configuration` state and identity follow it, so the two blocks
+  never name different configurations.
+- A snapshot over changed files that are not Rust-grade says so (#20436,
+  #20438). The refresh `snapshot` carries `preview_languages`, the analyzed
+  preview rows `ripr check --format json` reports (`language`, `file_count`,
+  `enabled`, `analyzed`, `why`), zero findings included. Changed languages no
+  adapter analyzed are rows of the same shape in `languages_not_analyzed`, on
+  that `snapshot` and on the gap list `outcome`; for a language the loaded
+  config leaves out, `why` names `[languages] enabled`. A preview finding's
+  `ripr_get_gap` item carries `language_status`, `confidence` and
+  `confidence_why_capped` with the check JSON's values. All are absent for Rust
+  evidence, whose documents keep their bytes.
+- A request that reuses the id of an admitted or held request is refused with
+  `-32600` under a null id, naming the duplicate, and is not dispatched; the
+  original is still answered. Once a reply is flushed its id is free (#20442).
 - The session block additively carries `language_completeness`
   (`[{language, status}]`, #6475): one row per language the committed
   snapshot's analysis recorded, in canonical label order, with the closed
@@ -265,26 +281,34 @@ official SDK transport:
     the requested source when an attempt starts
     (`session.current_desired_input.source: "worktree"`, emitted only for a
     worktree request); each snapshot records the source it was captured
-    under. The refresh result adds `requested_source` and `captured_source`
-    (`null` before any snapshot) once a worktree source is requested or
-    captured, and snapshot summaries (`snapshot`, `last_completed_snapshot`,
+    under. Every refresh result carries `requested_source` and `captured_source`
+    (`null` before any snapshot), a clean-tree default included (#20515), and
+    snapshot summaries (`snapshot`, `last_completed_snapshot`,
     `last_known_good`) add `source: "worktree"` for a worktree capture.
     For an omitted `source`, `requested_source` is `"default"` (never the
     selected value), so `requested_source: "default"` with
     `captured_source: "worktree"` says the default selection read the
     working tree; `session.current_desired_input.source` names the selected
-    `worktree`. A default request that selected committed input on a session
-    with no worktree snapshot keeps the v1 shape.
+    `worktree`. A default request that selected committed input reports
+    `captured_source: "committed"`.
     A failed attempt keeps the last-known-good snapshot with its own tag: a
     failed worktree request never relabels a retained committed snapshot,
     and a failed committed request never relabels a retained worktree one.
-    Callers that pass no `source` on a clean tree see the unchanged v1
-    shapes.
+    `snapshot.source` and `session.current_desired_input.source` stay
+    worktree-only.
   - `since_previous` (#18063) is added to a successful refresh result that
     replaces an earlier snapshot in the same session; the first refresh and
     a failed one omit it. The server keeps only a per-item digest of the
     replaced snapshot (canonical id, class, related-test count, static
-    limitation), never its evidence. The block names the previous snapshot
+    limitation, and the line and finding id that pair and address the members
+    of a shared canonical id, #20431), never its evidence. Items sharing a
+    canonical id are compared one by one in source order: an unchanged count
+    pairs them in order; a changed count pairs them only when the larger side's
+    members hold the same compared facts, and otherwise lists every earlier
+    member as `removed` and every current one as added, so no class change is
+    reported as unchanged. An added member of a shared id is listed by finding
+    id, and the other
+    lists' entries for a shared id also carry `finding_id`. The block names the previous snapshot
     id, base and source, `comparable` (false when the previous snapshot
     analyzed another base; a committed-then-worktree pair over one base is
     comparable, since the worktree capture adds saved edits to the same base
@@ -450,6 +474,19 @@ official SDK transport:
     files are re-verified; a `HEAD` move that changes no bound file is not
     detected per read, and the card's `currentness.basis` remains the
     refresh-time statement.
+  - Gap, limitation and prepare currentness for Python, TypeScript and
+    JavaScript items (#20432). `ripr_get_gap`, `ripr_get_top_limitation` and
+    `ripr_prepare_repair` compare the item's own file, its fix-site file and
+    its related test files with the raw bytes the language adapter read during
+    the refresh, and refuse with `stale_snapshot` on a difference. Where a file
+    has no recorded bytes to compare with, the item is served with
+    `source_currentness: "not_checked"` in place of `candidate_current`
+    (RIPR-SPEC-0151); the same holds for every Rust item of a snapshot that
+    bound no Rust custody. `not_checked` is projected at read time only, on
+    the gap document; the limitation and prepare documents name the file in
+    `limitations` instead, because their schemas are closed. A related test
+    in another language than Rust is looked at for an item in a Rust file too
+    (a cross-language item).
   - Residuals under #7357 / #1765 / #1602, worktree mode: a Rust file
     that only the inventory read and the findings producer did not (a new file
     or one the findings scope did not select) is bound into the commitment but
@@ -627,6 +664,10 @@ official SDK transport:
   which additionally tolerates producer spelling drift (canonicalized
   `\\?\` prefixes, mixed separators, Windows case drift). A file the
   root does not contain keeps its full stable spelling.
+- `ripr_get_gap` `evidence` spells a nested package's
+  `typescript_verify_command` and `suggested_verify_command` as they run from
+  the server root, `(cd -- <dir> && ...)` (#20433); every other evidence line
+  is kept as produced.
 - `ripr_get_gap` and `ripr://gap/{canonical_id}` return one canonical
   item's complete bounded evidence bound to its snapshot identity:
   identity/location, changed behavior (expression, before/after, delta

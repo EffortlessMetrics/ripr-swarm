@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_tested_caller.rs|Command::new|1|typescript-preview|#21048: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to compare a function whose own test misses an edit with and without a tested caller; no shell, network, or user-repository mutation.
