@@ -944,9 +944,6 @@ it("skip reason", { skip: "flaky" }, (t) => {
 test("fails", { fails: true }, () => {
     expect(isAdult(18)).toBe(true);
 });
-test("dynamic skip", { skip: process.env.CI }, () => {
-    expect(isAdult(18)).toBe(true);
-});
 test("spread options", { ...options }, () => {
     expect(isAdult(18)).toBe(true);
 });
@@ -984,6 +981,22 @@ describe("skipped suite", { skip: "flaky" }, () => {
     assert!(
         detect_partial_test_extraction(file, top_level_only, &[]).is_none(),
         "options-skipped registrations are not dropped registrations"
+    );
+    let dynamic = r#"
+test("dynamic skip", { skip: process.env.CI }, () => {
+    expect(isAdult(18)).toBe(true);
+});
+"#;
+    let dynamic_tests = extract_tests(file, dynamic);
+    assert_eq!(dynamic_tests.len(), 1, "{dynamic_tests:?}");
+    assert!(dynamic_tests[0].assertions.is_empty(), "{dynamic_tests:?}");
+    assert!(
+        dynamic_tests[0].conditional_registration.is_some(),
+        "{dynamic_tests:?}"
+    );
+    assert!(
+        detect_partial_test_extraction(file, dynamic, &dynamic_tests).is_none(),
+        "a conditional options skip stays indexed"
     );
     // A describe skipped through its options object discloses exactly what
     // `describe.skip` discloses for the same body.
@@ -1343,15 +1356,25 @@ fn skipped_describe_registrations_are_not_a_partial_extraction() {
     }
 }
 
+/// The tests that keep an assertion, by name.
+fn credited_names(tests: &[TypeScriptTest]) -> Vec<&str> {
+    tests
+        .iter()
+        .filter(|test| !test.assertions.is_empty())
+        .map(|test| test.local_name.as_str())
+        .collect()
+}
+
 /// RIPR-SPEC-0243 rule 17 (#9497): a `node:test` callback that calls
 /// `t.skip()` / `t.todo()` ends skipped or todo however its assertions would
 /// have gone, so it registers no discriminator. Negative: the same body
 /// without the call, a `skip` on another receiver, and a callback with no
-/// context parameter stay extracted.
+/// context parameter keep their assertion.
 #[test]
-fn context_skip_and_todo_withdraw_the_test_but_other_receivers_do_not() {
+fn context_skip_and_todo_take_the_credit_but_other_receivers_do_not() {
     let source = r#"
 import test from "node:test";
+import assert from "node:assert/strict";
 test("skips", (t) => {
     t.skip("not ready");
     assert.equal(price(150), 130);
@@ -1377,7 +1400,7 @@ test("no context", () => {
 });
 "#;
     let tests = extract_tests(Path::new("test/price.test.js"), source);
-    let names: Vec<&str> = tests.iter().map(|test| test.local_name.as_str()).collect();
+    let names = credited_names(&tests);
     assert_eq!(
         names,
         ["plain", "other receiver", "longer name", "no context"],
@@ -1386,9 +1409,10 @@ test("no context", () => {
 }
 
 #[test]
-fn context_skip_in_a_comment_string_or_nested_subtest_does_not_withdraw_the_test() {
+fn context_skip_in_a_comment_string_or_nested_subtest_keeps_the_credit() {
     let source = r#"
 import test from "node:test";
+import assert from "node:assert/strict";
 test("comment", (t) => {
     // t.skip() when CI
     assert.equal(price(150), 130);
@@ -1411,17 +1435,18 @@ test("real skip", (t) => {
 });
 "#;
     let tests = extract_tests(Path::new("test/price.test.js"), source);
-    let names: Vec<&str> = tests.iter().map(|test| test.local_name.as_str()).collect();
+    let names = credited_names(&tests);
     assert_eq!(names, ["comment", "string", "parent"], "{tests:?}");
 }
 
-/// Rule 17 is textual by contract: only the `t.skip(` / `t.todo(` spelling
-/// withdraws a test. Computed (`t["skip"]`) and optional-chained (`t?.skip()`)
-/// calls are not matched; changing that must be a deliberate, AST-precise edit.
+/// Rule 17 reads the call from the syntax tree (#21749): a literal member name
+/// (`t["skip"]`) and an optional chain (`t?.skip()`) end the test like
+/// `t.skip()`. A name known only at run time is not read.
 #[test]
-fn context_skip_through_computed_or_optional_access_is_not_matched() {
+fn context_skip_through_literal_or_optional_access_takes_the_credit() {
     let source = r#"
 import test from "node:test";
+import assert from "node:assert/strict";
 test("computed", (t) => {
     t["skip"]("x");
     assert.equal(price(150), 130);
@@ -1430,16 +1455,21 @@ test("optional", (t) => {
     t?.skip();
     assert.equal(price(150), 130);
 });
+test("dynamic", (t) => {
+    t[method]("x");
+    assert.equal(price(150), 130);
+});
 "#;
     let tests = extract_tests(Path::new("test/price.test.js"), source);
-    let names: Vec<&str> = tests.iter().map(|test| test.local_name.as_str()).collect();
-    assert_eq!(names, ["computed", "optional"], "{tests:?}");
+    let names = credited_names(&tests);
+    assert_eq!(names, ["dynamic"], "{tests:?}");
 }
 
 #[test]
 fn bare_parameter_callbacks_attribute_a_nested_subtest_skip_to_the_subtest() {
     let source = r#"
 import test from "node:test";
+import assert from "node:assert/strict";
 test("async parent", async t => {
     await t.test("sub", t => {
         t.skip();
@@ -1458,7 +1488,7 @@ test("own skip", async t => {
 });
 "#;
     let tests = extract_tests(Path::new("test/price.test.js"), source);
-    let names: Vec<&str> = tests.iter().map(|test| test.local_name.as_str()).collect();
+    let names = credited_names(&tests);
     assert_eq!(names, ["async parent", "plain parent"], "{tests:?}");
 }
 
@@ -2185,9 +2215,50 @@ fn tap_member_registrations_withhold_a_runner_reachable_through_another_test() {
         );
         let tests = extract_tests(Path::new("test.mjs"), &source);
         assert_eq!(tests.len(), 2, "{source}");
-        assert!(tests[0].assertions.is_empty());
+        assert_eq!(tests[0].assertions.len(), 1);
+        assert_eq!(tests[0].assertions[0].oracle_strength, OracleStrength::Weak);
         assert_eq!(tests[1].assertions.len(), 1);
+        assert_eq!(
+            tests[1].assertions[0].oracle_strength,
+            OracleStrength::Strong
+        );
     }
+}
+
+#[test]
+fn tap_same_and_bare_throws_keep_weak_runner_scoped_evidence() {
+    for (header, register) in [
+        ("const { test } = require('tap');", "test"),
+        ("const test = require('tap').test;", "test"),
+        ("import { test } from 'tap';", "test"),
+        ("import runner from 'tap';", "runner.test"),
+        ("import * as runner from 'tap';", "runner.test"),
+    ] {
+        let source = format!(
+            "{header} {register}('x', ctx => {{ ctx.same(value(), {{ count: 1 }}); ctx.throws(() => fail()); ctx.throws(function () {{ fail(); }}); ctx.end(); }});"
+        );
+        let tests = extract_tests(Path::new("test.js"), &source);
+        assert_eq!(tests.len(), 1, "{source}: {tests:?}");
+        let assertions = &tests[0].assertions;
+        assert_eq!(assertions.len(), 3, "{source}: {assertions:?}");
+        assert_eq!(assertions[0].oracle_kind, OracleKind::RelationalCheck);
+        assert_eq!(
+            assertions[0].observed_expression.as_deref(),
+            Some("value()")
+        );
+        assert_eq!(assertions[1].oracle_kind, OracleKind::BroadError);
+        assert_eq!(assertions[2].oracle_kind, OracleKind::BroadError);
+        assert!(
+            assertions
+                .iter()
+                .all(|a| a.oracle_strength == OracleStrength::Weak)
+        );
+    }
+
+    let source = "import test from 'ava'; test('other', t => { t.same(value(), 1); });";
+    let tests = extract_tests(Path::new("test.mjs"), source);
+    assert_eq!(tests.len(), 1);
+    assert!(tests[0].assertions.is_empty());
 }
 
 #[test]
@@ -2222,7 +2293,14 @@ fn tap_callback_assertion_profile_keeps_completion_and_receiver_fences() {
         "setTimeout(() => t.equal(value(), 1), 0); t.end();",
         "t.end(); t.equal(value(), 1);",
         "t.equal(value(), 1);",
-        "t.same(value(), 1); t.end();",
+        "t.same(value(), 1, {skip: true}); t.end();",
+        "t.same(...values); t.end();",
+        "t.end(); t.same(value(), 1);",
+        "t.same = () => {}; t.same(value(), 1); t.end();",
+        "t.throws(Error); t.end();",
+        "t.throws(async () => value()); t.end();",
+        "t.throws(function* () { value(); }); t.end();",
+        "t.throws(() => value(), {message: 'x'}); t.end();",
         "t.equal(value(), 1, {skip: true}); t.end();",
         "t.plan(0); t.equal(value(), 1); t.end();",
         "eval('t.equal = () => {}'); t.equal(value(), 1); t.end();",
@@ -2230,6 +2308,7 @@ fn tap_callback_assertion_profile_keeps_completion_and_receiver_fences() {
         "`${eval('t.equal = () => true')}`; t.equal(value(), 1); t.end();",
         "with ({ t: { equal() {} } }) { t.equal(value(), 1); } t.end();",
         "expect(value()).toBe(1); t.end();",
+        "t.skip(); t.equal(value(), 1); t.end();",
     ] {
         let source = format!("const {{ test }} = require('tap'); test('x', t => {{ {body} }});");
         let tests = extract_tests(Path::new("test.cjs"), &source);
@@ -2241,7 +2320,6 @@ fn tap_callback_assertion_profile_keeps_completion_and_receiver_fences() {
         "test.each([1])('x', t => { t.equal(value(), 1); t.end(); });",
         "test('x', { skip: true }, t => { t.equal(value(), 1); t.end(); });",
         "test('x', { todo: true }, t => { t.equal(value(), 1); t.end(); });",
-        "test('x', t => { t.skip(); t.equal(value(), 1); t.end(); });",
     ] {
         let source = format!("const {{ test }} = require('tap'); {registration}");
         assert!(
@@ -2306,7 +2384,6 @@ fn tap_options_aliases_do_not_credit_skipped_callbacks() {
     let prefix = "const { test } = require('tap'); ";
     for registration in [
         "test('x', async t => { t.equal(value(), 1); }, async t => {});",
-        "test('x', {__proto__: {skip: true}}, async t => { t.equal(value(), 1); });",
         "let name = 'x'; test(name, async t => { t.equal(value(), 1); });",
         "test(name, async t => { t.equal(value(), 1); }); const name = 'x';",
         "const name = {name: 'x', skip: true}; test(name, async t => { t.equal(value(), 1); });",
@@ -2321,6 +2398,11 @@ fn tap_options_aliases_do_not_credit_skipped_callbacks() {
             "{source}: {tests:?}"
         );
     }
+    // An inherited `skip: true` switches the registration off like its own.
+    let inherited = format!(
+        "{prefix}test('x', {{__proto__: {{skip: true}}}}, async t => {{ t.equal(value(), 1); }});"
+    );
+    assert!(extract_tests(Path::new("test.js"), &inherited).is_empty());
     // Lexical blocks are outside the extraction walk: this is an empty
     // registration preservation control, not proof that the tap guard ran.
     let shadow = format!(

@@ -66,7 +66,9 @@ link is established from syntax:
    `Debug`), or `.to_string()` is called for `Display` when no indexed
    `to_string` belongs to an impl of the type.
 4. The placeholders account for every positional argument and every named
-   argument exactly; width/precision arguments (`$`, `*`) refuse.
+   argument exactly; width/precision arguments (`$`, `*`) refuse. On the
+   helper-value route below, a character followed by an alignment marker is
+   read as the fill, not an argument (`{:*^20}`).
 5. The argument is built as the type by a struct literal, tuple struct, enum
    variant, the bare type name, or a `let` initialized that way or annotated
    with the type. Associated consts and factory functions are not typed,
@@ -89,6 +91,76 @@ link is established from syntax:
 
 Existing shadow checks for the owner's type and trait still apply. Derived
 `Debug` has no indexed `fmt` owner and is out of scope.
+
+### A value built by a test-side helper (#5334)
+
+`let version = version("1.2"); format!("{}", version)` types its value through
+a helper of the test crate (`tests/util/mod.rs`, `fn version(text: &str) ->
+Version`). An expression, or an unannotated `let` initializer, that is exactly
+one bare call `helper(..)` is the owner's self type only when all of these hold:
+
+- The call means that `fn` by the module-helper reading: a top-level, visible,
+  `cfg`-free free function of the one module file the integration-test root
+  mounts with `mod m;` and imports with its only glob `use crate::m::*;`,
+  called directly by the test, with no other function of the name in the
+  workspace. No pattern, closure, nested item or import of the test binds the
+  name anywhere a call of it is in scope; `let version = version(..)` binds
+  after its own call.
+- The helper takes no generic parameters or `where` clause, is not `async`,
+  `const`, `unsafe` or `extern`, and declares exactly `T` or `krate::T` as its
+  return type.
+- A bare `T` is bound by the one import of the name in the helper's file, a
+  top-level, attribute-free, unrenamed `use krate::T;`. The helper's file holds
+  no glob, no item named `T`, nothing that rebinds `krate`, no macro definition
+  or item-position macro call and no `extern crate`.
+- `krate` is the name the test imports the library of the owner's package by,
+  that manifest leaves it unambiguous (no `[lib] name` apart from the package
+  name, no dependency key equal to it), the test is in the owner's package, and
+  that package's `src/lib.rs` declares `T` at top level without `cfg`, or
+  re-exports it by one unrenamed `pub use` of the module that declares it.
+
+A `let` initialized by such a call keeps the binding typed when the only extra
+occurrence of its name is that callee (`let version = version("1.2");`). The
+other guards of this spec are unchanged.
+
+This route applies only **below** `fmt`: the changed owner is a function
+`fmt` calls, directly or through further direct calls, and is not itself a
+`Display`/`Debug` `fmt`. It adds reach only. The pinned-output route below
+never reads a helper-built receiver, and the production-caller hop does not
+either.
+
+**The closed rule.** A helper-built value only turns a reading with no related
+test into at most a weak reading; any finding the other rules already relate
+reads exactly as before. ripr decides it where the finding is assembled, not
+route by route: when the helper typing related any test for a probe, the probe
+is first classified with the helper typing off. If that reading relates any
+test (a `weak_token_substring` one included), it is the finding, unchanged, and
+the helper value adds no row, reach, oracle or confirmation to it. Only when it
+relates no test does the finding with the helper value apply, and that finding
+is never `exposed`.
+
+In that case the test is related as `helper_owner_call` and is reach evidence
+only. `fmt` may take a branch that never calls the changed function, and ripr
+does not read which, so none of its assertions confirms observation (no shared
+token or literal, effect observer, field or argument read, or pin) and none
+counts above a weak oracle for the change. The observe stage reads `unknown`,
+and a row whose assertions matched nothing reads `observation_unconfirmed`.
+
+A change inside `fmt` itself is **not** related through a helper value and
+reads as if the helper were unknown. The typing shows that `fmt` runs, not
+which of its branches do (a `width()` branch a test never takes), so it is no
+evidence for a changed line of that body.
+
+Named limits (each leaves the test unrelated): a change inside `fmt` itself;
+a helper declared in the test file itself; a helper returning a wrapper the
+test unwraps, or a call followed by anything (`?`, `.unwrap()`, a field or
+method); a path-qualified or turbofish call; a `use krate::module::T;` or
+renamed import; a type declared in an inline module, a custom `[lib] path`
+root, or a root with a glob `pub use` beside a module declaration; a test in
+another package than the owner; the production-caller hop (#18342). In a
+virtual workspace with more than one member, a private function under `fmt`
+is related to no formatting test, whether the value is helper-built or a
+struct literal.
 
 ### Pinned Display output (#9608)
 
@@ -139,7 +211,7 @@ fallible receipt) confirms such an edit without an admitted output pin. Existing
 is observation of the changed output, not execution or macro binding. Debug
 owners retain their prior handling. No actionability widens.
 
-### Pinned text of a returned error (#5334)
+### Pinned text of an error or a built value (#5334)
 
 `assert_eq!(parse("").unwrap_err().to_string(), "input was empty")` names
 neither `fmt` nor the error's type, so no typing rule above relates it, and a
@@ -147,11 +219,13 @@ changed message read "No reachable tests were found". The pin is credited, as
 `helper_owner_call` and `exposed`, when all of these hold:
 
 - Writers. The changed `Display::fmt`, in its old and its new version, holds
-  only `match` and `if`/`else` selections that each end in one
-  `write!(f, "literal", ..)` or `f.write_str("literal")` into its own formatter.
+  `match` and `if`/`else` selections that end in one
+  `write!(f, "literal", ..)`, `f.write_str("literal")` or `f.pad("literal")` into
+  its own formatter.
   A body that only selects a literal with `let text = match ..;` and then writes
   `text` once is read as those literals. Selectors do not name the formatter.
-  Any other branch, and a workspace `macro_rules! write`, refuses the whole `fmt`.
+  Any other branch, such as `inner.fmt(f)`, may write anything. A workspace
+  `macro_rules! write` refuses the whole `fmt`.
 - Text. A placeholder may write anything. With that reading, the pinned text can
   be written by the changed line and no other writer of the new `fmt`, and by no
   writer of the old one. A test that still expects the old text is credited the
@@ -167,26 +241,93 @@ changed message read "No reachable tests were found". The pin is credited, as
   widened pattern, a guard without a comparison or a changed format argument on a
   reworded line has no finding of its own, so that line's credit says nothing
   about it.
-- Producer. The value is the `Err` of a direct call: `f(..).unwrap_err()`,
+- Built value. The test formats a value of the `impl`'s self type `T`:
+  `T::Variant`, `T(..)`, `T { .. }`, or a call of a free function or an inherent
+  `Type::name(..)` declared to return `T` or `&T`, itself, by reference, or through
+  the test's only binding of a name to it. `T`, the function and its return type
+  are followed by the Names rule below. When the test spells a variant and the
+  value cannot be replaced before it is formatted, a `match self` arm whose pattern
+  names only other variants (`Self::Other(..)` or `T::Other(..)`) cannot run, so
+  what it may write does not matter. Neither can an arm below an unguarded one that
+  takes every value of the variant with `_`, `..`, `ref name` or `mut name`, as long
+  as the diff leaves every pattern and condition of `fmt` as it was. A bare name may
+  be a constant, and a variant behind a `cfg` counts as any value. When the diff
+  changes a pattern or condition and an old one spans lines, every arm may run.
+  No other part of the value is read. A binding
+  declared as any type but `T` (`let text: &str = &T(..)`), which may convert the value,
+  a value behind `&mut` as a spelled variant, and a `T` with parameters are not read.
+- Producer. Or the value is the `Err` of a direct call: `f(..).unwrap_err()`,
   `f(..).expect_err(..)`, `f(..).err().unwrap()`, or the test's only binding of a
-  name to one of those. `f` is a free function declared in the same item list as
-  the `impl`, returns `Result<_, T>` (or a plain alias of it declared there) with
-  the `impl`'s bare self type, and is the function the test's call reaches (the
-  RIPR-SPEC-0197 call identity). No workspace type but an alias is named `Result`,
-  and no alias of that name is in the declaring file.
+  name to one of those. The call runs a workspace function that returns
+  `Result<_, T>` for the `impl`'s bare self type `T`, itself or through an alias. The function is one of:
+  - a free function declared in the item list of the `impl` that the test's call
+    reaches (the RIPR-SPEC-0197 call identity);
+  - any other free function;
+  - an inherent `Type::name(..)` that the test may call, which wins over any
+    trait's function;
+  - the `from_str` of the standard `FromStr` impl of `Type`, for
+    `"..".parse::<Type>()` on a string literal.
+- Names. Outside the first form, every name (the function, `Type`, `Result`, the
+  error in the signature and the self type of the `impl`) is followed from a
+  crate root down its `mod` items and through its `use` items and aliases to
+  one declaration. An explicit, ungated binding that the asking module may see
+  settles a name in its namespace: a second one in the same module does not
+  compile, and it wins over globs and the prelude. A name without one is read
+  through the module's globs, each re-export of which must be visible to every
+  module on the way, only when none of the modules read holds a gated binding of
+  the name, a gated glob, an item macro call, an `extern` block, or an attribute
+  or derive macro whose name is not a well-known one. A name that ends in a gated item,
+  a macro's item, a block's item or a crate outside the workspace is unknown, and
+  so is a `Type` with parameters.
+- Build. In the first form a `cfg` on the way to the `impl` refuses the credit.
+  In the others the walk from the crate root has shown that every module on the
+  way, the `impl` and its `fmt` are built as written. `cfg_attr` counts as written
+  when all it adds is inert (`no_std`, `doc(..)`, `derive(..)`, `serde(..)`).
 - Formatting. One side is `v.to_string()`, or the test's only, immutable binding
   of a name to that, to `format!("{}", v)` or to `format!("{v}")`. The other side
   is a string literal, or `.to_string()` or `.to_owned()` of one. No `to_string`
-  of the type or of a workspace trait competes, and no macro can declare one.
+  of the type or of a workspace trait competes, and no macro can declare one, and the diff
+  removes none from the file.
 - Execution. The assertion is a statement of the test's own body, in a test with
   no `return`, and passes the RIPR-SPEC-0197 assertion admission. A `?` or a
   process exit before it is not read.
 
 Recorded limits, which keep the reading they had:
 
-- the function is in another file or module than the `impl`, is an associated
-  function or `str::parse`, is called through a `pub use`, or shares its name with
-  another workspace function;
+- a value taken from a constant, a field, a collection, a table loop or
+  `Ok(..)`, `v.clone()`, an `assert!(v.to_string() == "..")`, and
+  `format!("{}", v)` in a test file with a glob import;
+- words added around a placeholder (`"{}: {}"` to `"invalid {}: {}"`): the old
+  placeholder may have written them;
+- an attribute in the body of `fmt`;
+- a body with a statement before its last expression other than the one `let`
+  above, such as an early `return` or `f.write_str("a")?;` before the `match`;
+- `Type::from_str(..)` of the trait's function, an `async` function, a function or
+  type with parameters that the error depends on, and a name that ends where the
+  Names rule stops: under a `cfg` other than `cfg(test)`, in a macro, in an
+  edition-2015 crate, in a module file of a test target (`tests/suite/main.rs`
+  too), or in a file that both `lib.rs` and `main.rs` declare;
+- the test is in another file of a binary crate without a library, in `src/bin/`, or in a
+  `#[cfg(test)] #[path]` module, or a library's own unit test calls a
+  dev-dependency;
+- a sibling module calls a `pub(super)` function, or the function's module names the
+  error's variants through `use Error::*;`;
+- the same diff also changes what the pin reached before in another way: the
+  type that the function returns, an alias, an import, a manifest, the function
+  that the path names, a constant or function that becomes a variant, or a
+  `to_string` removed from another file. The pin then
+  held before the change too, though it does notice the text alone;
+- a dependency on a workspace member and one on a crate outside it take the same
+  name on different platforms: the member is read;
+- a derive or attribute in the module of the function that is not a well-known one,
+  or an item macro call there, since either could make a `Result`;
+- the root brings a `write!` of its own in with `#[macro_use] extern crate`, or the
+  library sets `harness = false`: neither is read;
+- a name that needs more than 20,000 item lists;
+- a derive macro adds a `to_string` to the error type itself: it wins over the
+  `Display` one and is not seen;
+- a trait of a crate outside the workspace has a by-value `to_string(self)` and is
+  imported by the test: it wins over the `Display` one and is not seen;
 - a `match` or `map_err` takes the error out, or the match is partial, such as
   `contains`;
 - only the tail's text around a selected literal changed, the tail's literal has
@@ -194,7 +335,8 @@ Recorded limits, which keep the reading they had:
   without a quote;
 - a branch writes only a placeholder, as `write!(f, "{inner}")` does for a wrapped
   error, since it may write any text;
-- the declaring file has a `type Result<T> = ..` alias or a standard-library glob,
+- for a function in the item list of the `impl` that the Names rule does not
+  settle either, the declaring file has a `type Result<T> = ..` alias or a standard-library glob,
   or the `impl` is beside a macro call or a workspace glob while some workspace
   macro may declare a `Result`;
 - a free `to_string` function is anywhere in the workspace.
@@ -372,6 +514,8 @@ removes reach; it never raises a class.
 
 - `crates/ripr/tests/display_error_text.rs`: the pinned error text (#5334) and
   the texts, functions and branches that do not count.
+- `crates/ripr/tests/display_error_text_producers.rs`: the functions that may
+  return the error, and values of other types that print the same text (#5334).
 - `crates/ripr/tests/fmt_dispatch_live_reach.rs`: public-API controls for
   dropped, conditional and provably dead formatting calls.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_live/tests.rs`: the `tests`
@@ -399,11 +543,21 @@ removes reach; it never raises a class.
   inside its acceptable set).
 - `fixtures/rust-verdict-corpus` case `idiom-display-string-pin` (runtime
   truth `discriminated`, verdict `credited`).
+- `crates/ripr/tests/fmt_helper_binding_reach.rs`: public-API controls for the
+  helper-built value (let binding, `to_string()`, format argument), its
+  refusals, the change inside `fmt` that stays unrelated, the absent
+  display-string pin, the reach-only rule below `fmt` (effect observer,
+  shared literal on a deleted or modified write, false `contains`, names the
+  test only spells, two changed owners), and the closed rule (a finding with a
+  struct-literal test, a direct call or a same-file unit test reads as without
+  the helper test).
 
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/classify/display_text_flow.rs`:
-  `evaluate_display_text_flow` (#5334).
+  `evaluate_display_text_flow` (#5334); `display_text_flow/raised.rs` reads the
+  call and its error type, `display_text_flow/names.rs` follows names to their
+  declarations.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_live.rs`: `live_body`,
   `line_is_dead`, `calls_only_in_dead_code`.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs`:
@@ -431,6 +585,11 @@ removes reach; it never raises a class.
   witness.
 - `crates/ripr/src/analysis/classify/reveal.rs`: a `fmt` owner skips the
   same-name import defeat.
+- `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch/helper_value.rs`:
+  the declared return type and import identity of a test-side helper, over
+  `related_tests/module_helper.rs` for which `fn` a bare call means.
+- `crates/ripr/src/analysis/classifier.rs`: the closed rule, comparing the
+  reading with the helper typing off before any finding takes it.
 
 ## Metrics
 

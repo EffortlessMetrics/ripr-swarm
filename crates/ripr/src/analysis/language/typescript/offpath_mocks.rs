@@ -21,6 +21,9 @@
 //! (RIPR-SPEC-0243 rule 8), and a walk past [`MAX_CLOSURE_MODULES`] all keep
 //! the mock.
 //!
+//! A mock of a [`MARKER_PACKAGES`] package is dropped too: the package exports
+//! nothing, so the mock replaces no value (#21410).
+//!
 //! Import edges are read from the source text, not the parsed import list:
 //! every single-line string literal starting with `.` or `/`, plus every one
 //! after `from`, `import`, `import(`, `require(` or `require.resolve(`. That
@@ -42,12 +45,21 @@ use super::types::{TypeScriptOwner, TypeScriptRelatedCandidate};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+mod module_loads;
+pub(crate) use module_loads::{
+    imported_modules, loads_modules_dynamically, module_loaded_by_other_tests,
+};
+
 /// Most modules one import-closure walk reads before it stops and keeps the
 /// mock.
 const MAX_CLOSURE_MODULES: usize = 512;
 
 /// Longest string literal read as a module specifier.
 const MAX_SPECIFIER_LEN: usize = 512;
+
+/// Packages that export nothing. They only throw when a bundler loads them on
+/// the wrong side, so server tests mock them to be able to import the owner.
+const MARKER_PACKAGES: [&str; 2] = ["server-only", "client-only"];
 
 /// The workspace facts the closure walks read.
 pub(crate) struct ModuleGraphInputs<'a> {
@@ -143,7 +155,10 @@ pub(crate) fn add_inherited_owner_mocks(
         let inherited = candidate.test.mocks_in_file.iter();
         for mock in inherited.skip(candidate.local_mock_count) {
             let path = mock.specifier();
-            if !read.insert((test_file, path)) || mock_paths.iter().any(|kept| kept == path) {
+            if !read.insert((test_file, path))
+                || mock_paths.iter().any(|kept| kept == path)
+                || graph.is_marker_package(test_file, path)
+            {
                 continue;
             }
             let bears = specifier_mocks_module(
@@ -176,7 +191,7 @@ pub(crate) fn add_inherited_owner_mocks(
 }
 
 /// `true` only when `mock`, declared in `test_file`, is shown to name a
-/// workspace module off the owner's path.
+/// workspace module off the owner's path or a marker package.
 fn mock_is_off_owner_path(
     owner: &TypeScriptOwner,
     owner_module: &str,
@@ -186,6 +201,9 @@ fn mock_is_off_owner_path(
 ) -> bool {
     if mock == UNRESOLVED_MOCK_SPECIFIER {
         return false;
+    }
+    if graph.is_marker_package(test_file, mock) {
+        return true;
     }
     let Edge::Module(mocked) = graph.resolve(test_file, mock) else {
         return false;
@@ -213,7 +231,7 @@ fn mock_is_off_owner_path(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Edge {
+pub(super) enum Edge {
     /// A workspace module with a module path.
     Module(String),
     /// Not a workspace TypeScript/JavaScript module: a package, a Node
@@ -231,16 +249,16 @@ enum Reach {
     Unknown,
 }
 
-struct ModuleGraph<'a> {
-    inputs: &'a ModuleGraphInputs<'a>,
+pub(super) struct ModuleGraph<'a> {
+    pub(super) inputs: &'a ModuleGraphInputs<'a>,
     /// module path -> workspace file.
-    files: HashMap<String, &'a PathBuf>,
+    pub(super) files: HashMap<String, &'a PathBuf>,
     /// workspace file (normalized) -> source.
-    sources: HashMap<String, &'a String>,
+    pub(super) sources: HashMap<String, &'a String>,
 }
 
 impl<'a> ModuleGraph<'a> {
-    fn new(inputs: &'a ModuleGraphInputs<'a>) -> Self {
+    pub(super) fn new(inputs: &'a ModuleGraphInputs<'a>) -> Self {
         let files = inputs
             .workspace_files
             .iter()
@@ -258,7 +276,7 @@ impl<'a> ModuleGraph<'a> {
         }
     }
 
-    fn resolve(&self, importer: &Path, specifier: &str) -> Edge {
+    pub(super) fn resolve(&self, importer: &Path, specifier: &str) -> Edge {
         if specifier.contains('*') {
             // A glob (`import.meta.glob("./h/*.ts")`) names many modules.
             return Edge::Opaque(specifier.to_string());
@@ -291,6 +309,20 @@ impl<'a> ModuleGraph<'a> {
             // its text is kept for the tail match in [`ModuleGraph::reaches`].
             None => Edge::Opaque(specifier.to_string()),
         }
+    }
+
+    /// The file and text of a module path, when the run read it.
+    pub(super) fn module(&self, module: &str) -> Option<(&'a Path, &'a str)> {
+        let file = *self.files.get(module)?;
+        let source = *self.sources.get(&normalized_path(file))?;
+        Some((file.as_path(), source.as_str()))
+    }
+
+    /// Whether `specifier` names a [`MARKER_PACKAGES`] package. A project that
+    /// maps the name to a file of its own can export values from it.
+    fn is_marker_package(&self, importer: &Path, specifier: &str) -> bool {
+        MARKER_PACKAGES.contains(&specifier)
+            && !matches!(self.resolve(importer, specifier), Edge::Module(_))
     }
 
     /// Whether `from`'s import closure reaches `target`.
@@ -342,11 +374,16 @@ impl<'a> ModuleGraph<'a> {
 /// first argument that is not one plain string literal, so the module it
 /// loads cannot be read from the text. Over-matching (a comment, a local
 /// function named `require`) only keeps more mocks.
-fn has_computed_module_load(source: &str) -> bool {
+pub(super) fn has_computed_module_load(source: &str) -> bool {
     // Bundler loaders that take a directory or glob, not one module.
     if source.contains("import.meta.glob") || source.contains("require.context") {
         return true;
     }
+    has_computed_import(source)
+}
+
+/// Whether an `import(..)` or `require(..)` takes something other than a literal.
+fn has_computed_import(source: &str) -> bool {
     ["require", "require.resolve", "import"]
         .iter()
         .any(|keyword| {
@@ -362,6 +399,10 @@ fn has_computed_module_load(source: &str) -> bool {
                     return false;
                 };
                 let rest = rest.trim_start();
+                if rest.starts_with('\\') {
+                    // `"import(\"a\")"` is code inside a string.
+                    return false;
+                }
                 let Some(quote) = rest
                     .chars()
                     .next()
@@ -392,6 +433,23 @@ fn alias_like(specifier: &str) -> bool {
         || specifier.starts_with('#')
         || specifier.starts_with('$')
         || specifier.starts_with('/')
+}
+
+/// Whether the literal that opens at `start` follows `from`, `import` or
+/// `require`.
+fn is_loaded_at(source: &str, start: usize) -> bool {
+    let before = source[..start].trim_end();
+    let before = before.strip_suffix('(').map_or(before, str::trim_end);
+    ["from", "import", "require", "require.resolve"]
+        .iter()
+        .any(|keyword| {
+            before.strip_suffix(keyword).is_some_and(|head| {
+                !head
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+            })
+        })
 }
 
 /// Every candidate module specifier in `source` (see the module docs).
@@ -425,21 +483,7 @@ pub(super) fn import_specifiers(source: &str) -> Vec<String> {
         {
             continue;
         }
-        let keyword_led = || {
-            let before = source[..start].trim_end();
-            let before = before.strip_suffix('(').map_or(before, str::trim_end);
-            ["from", "import", "require", "require.resolve"]
-                .iter()
-                .any(|keyword| {
-                    before.strip_suffix(keyword).is_some_and(|head| {
-                        !head
-                            .chars()
-                            .next_back()
-                            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
-                    })
-                })
-        };
-        if (literal.starts_with('.') || literal.starts_with('/') || keyword_led())
+        if (literal.starts_with('.') || literal.starts_with('/') || is_loaded_at(source, start))
             && !out.iter().any(|seen| seen == literal)
         {
             out.push(literal.to_string());
