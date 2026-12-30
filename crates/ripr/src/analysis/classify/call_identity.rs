@@ -7895,10 +7895,14 @@ fn local_rival_module_reading(
     if !defines_rival {
         return false;
     }
-    if modules.body_uses.iter().filter(|item| item.glob).count() > 1 {
+    // #22064 fail-closed rules apply only when the rival is a file-root `fn`,
+    // not a `mod local { fn .. }` rival reached by a module import (#14744).
+    let file_root_rival_fn = modules.defining.contains(&Vec::new());
+    if file_root_rival_fn && modules.body_uses.iter().filter(|item| item.glob).count() > 1 {
         return true;
     }
-    if !test_body_glob_overrides_file_root_fn_rival(index, owner, test)
+    if file_root_rival_fn
+        && !test_body_glob_overrides_file_root_fn_rival(index, owner, test)
         && modules.body_uses.iter().any(|item| item.glob)
     {
         return true;
