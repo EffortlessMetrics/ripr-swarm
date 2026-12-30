@@ -131,6 +131,7 @@ fn an_attribute_store_the_owner_cannot_reach_keeps_its_credit() -> Result<(), St
     for conftest in [
         "import sqlite3\n\n\ndef pytest_configure(config):\n    real = sqlite3.connect\n\n    def logging(*args, **kwargs):\n        return real(*args, **kwargs)\n\n    sqlite3.connect = logging\n",
         "import sqlite3\n\nsqlite3.connect = None\n",
+        "import sqlite3\n\nsqlite3.connect = None\n\n\ndef close(conn: sqlite3.Connection) -> None:\n    conn.close()\n",
         "def pytest_configure(config):\n    import sqlite3\n\n    real = sqlite3.connect = None\n",
         "import db\n\ndb.LIMIT, x = 1, 2\n",
         "import pytest\nimport smtplib\n\n\n@pytest.fixture(autouse=True)\ndef _no_mail():\n    real = smtplib.SMTP\n    smtplib.SMTP = None\n    yield\n    smtplib.SMTP = real\n",
@@ -272,6 +273,23 @@ fn a_store_that_other_code_can_read_keeps_the_limit() -> Result<(), String> {
         (
             plain,
             "import pytest\nimport sqlite3\n\nsqlite3.connect = None\nconnect = sqlite3.connect\n\n\n@pytest.fixture(autouse=True)\ndef _need():\n    connect(\"x\")\n".to_string(),
+        ),
+        // A lambda default and an `except` type run while the file loads.
+        (
+            plain,
+            format!("{store}def close(conn: sqlite3.connect(\"x\")):\n    pass\n"),
+        ),
+        (
+            plain,
+            format!("{store}def run(code: exec):\n    pass\n"),
+        ),
+        (
+            plain,
+            format!("{store}cached = lambda conn=sqlite3.connect(\"x\"): conn\n"),
+        ),
+        (
+            plain,
+            format!("{store}try:\n    pass\nexcept sqlite3.connect(\"x\"):\n    pass\n"),
         ),
         // Another module may read the store in any way; a helper does.
         (plain, "import db\n\ndb.LIMIT = 1\n".to_string()),

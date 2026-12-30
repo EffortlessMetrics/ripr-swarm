@@ -1,0 +1,18 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/response_body_guard.rs",
+]
+tests = [
+  "crates/ripr/tests/typescript_response_body.rs::a_status_check_does_not_cover_a_changed_body",
+  "crates/ripr/tests/typescript_response_body.rs::a_check_the_body_reaches_keeps_its_credit",
+  "crates/ripr/tests/typescript_response_body.rs::a_body_read_in_any_form_keeps_the_reading",
+  "crates/ripr/tests/typescript_response_body.rs::a_body_read_through_an_index_file_keeps_the_reading",
+  "crates/ripr/tests/typescript_response_body.rs::another_replaced_line_in_the_file_does_not_restore_the_credit",
+  "crates/ripr/tests/typescript_response_body.rs::a_replaced_json_keeps_the_reading",
+  "crates/ripr/tests/typescript_response_body.rs::a_changed_choice_of_one_type_earns_no_credit",
+  "crates/ripr/tests/typescript_response_body.rs::a_body_built_another_way_keeps_the_reading",
+  "crates/ripr/tests/typescript_response_body.rs::other_spellings_of_the_owner_and_the_test_read_the_same",
+  "crates/ripr/tests/typescript_response_body.rs::a_status_check_in_a_table_row_reads_the_same",
+  "fixtures/typescript_vitest_response_status_only",
+]
