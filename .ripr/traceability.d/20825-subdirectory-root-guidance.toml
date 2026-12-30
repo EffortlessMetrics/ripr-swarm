@@ -19,5 +19,6 @@ tests = [
 [[extend]]
 id = "RIPR-SPEC-0007"
 tests = [
+  "crates/ripr/tests/subdirectory_root_guidance.rs::status_from_a_subdirectory_names_the_root_pilot_analyzes",
   "crates/ripr/tests/subdirectory_root_guidance.rs::single_crate_subdirectory_is_sent_to_the_package_root",
 ]

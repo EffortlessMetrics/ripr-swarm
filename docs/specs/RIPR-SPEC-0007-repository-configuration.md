@@ -644,9 +644,11 @@ the `--root` route, and `doctor` and `init` recommend the root plain
 `ripr check` resolves from there (by the same resolver). `init` still writes
 `ripr.toml` where it was asked to and says that directory is not the analysis
 root; `doctor` says when the recommended command does not load that file.
-Without a verified Git top-level nothing is adopted. `status`, when no repair
-gap is known for such a root, prints `ripr pilot` for that same root and names
-the `ripr status --root` that reads what the pilot writes. Its other routes and
+Without a verified Git top-level nothing is adopted. `status` given such a
+directory, when no repair gap is known or the last pilot analyzed nothing,
+prints `ripr pilot` for the root plain `ripr check` resolves; in the first case
+it also names the `ripr status --root` that reads what that pilot writes. The
+commands under `missing_commands` in `ripr status --json`, its other routes and
 other commands are not covered yet.
 
 ### Doctor enable tip produces a loadable configuration
