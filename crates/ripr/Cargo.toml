@@ -136,6 +136,7 @@ test = [
   { name = "cross_file_assertion_macro_limit", path = "tests/cross_file_assertion_macro_limit.rs", test = false },
   { name = "cross_package_wrapper_reach", path = "tests/cross_package_wrapper_reach.rs", test = false },
   { name = "custom_lib_path_module_identity", path = "tests/custom_lib_path_module_identity.rs", test = false },
+  { name = "damaged_git_head_22108", path = "tests/damaged_git_head_22108.rs", test = false },
   { name = "dead_context_assertion_admission", path = "tests/dead_context_assertion_admission.rs", test = false },
   { name = "debug_assertion_limit", path = "tests/debug_assertion_limit.rs", test = false },
   { name = "declared_target_owner_pin", path = "tests/declared_target_owner_pin.rs", test = false },
