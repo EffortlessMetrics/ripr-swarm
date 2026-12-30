@@ -102,15 +102,17 @@ const AUDITED_VALUE_MACRO_VERSIONS: &[(&str, &str, &[&str])] = &[
 
 /// #21534 `#[macro_use] extern crate` audit table: `(source crate name,
 /// Cargo.lock package name, audited versions)` for registry crates whose
-/// published source was read and found to `#[macro_export]` no macro named
-/// like a trusted one (`assert_eq!`, `vec!`, `format!`, ..). `#[macro_use]`
-/// imports only `#[macro_export]` macros, so `#[macro_use] extern crate
-/// anyhow;` at one of these versions cannot rebind a trusted assertion name.
-/// The re-exports `anyhow` and `log` keep in private modules (`core::concat`,
-/// `std::format_args`, ..) are the standard macros and are not imported by
-/// `#[macro_use]`. The trust is these exact versions, kept apart from the
-/// other tables because they audit a different property: to audit a new
-/// release, list its `macro_rules!` items under `#[macro_export]` and append
+/// published source was read and found to import no macro named like a
+/// trusted one (`assert_eq!`, `vec!`, `format!`, ..). `#[macro_use]` imports
+/// the crate's `#[macro_export]` macros and the macros its crate root
+/// re-exports with `pub use` (globs included), so an audit lists both. At
+/// these versions neither list holds a trusted name (`anyhow` re-exports
+/// `format_err`, `serde` its two derives), so `#[macro_use] extern crate
+/// anyhow;` cannot rebind a trusted assertion name. Re-exports kept in private
+/// modules (`core::concat`, `std::format_args`, ..) are not imported. The
+/// trust is these exact versions, kept apart from the other tables because
+/// they audit a different property: to audit a new release, list its
+/// `#[macro_export]` macros and its crate-root macro re-exports, and append
 /// its version here only when none is a trusted name.
 const AUDITED_MACRO_USE_VERSIONS: &[(&str, &str, &[&str])] = &[
     (
