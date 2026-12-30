@@ -8,7 +8,7 @@ use crate::output::agent_seam_packets::{
     AGENT_SEAM_PACKET_SCHEMA_VERSION, allowed_edit_surface_for_gap_route,
     gap_record_packet_do_not_do,
 };
-use crate::output::next_step::reconcile_next_step;
+use crate::output::next_step::structured_next_step;
 use crate::output::perl_gap_record_projection::perl_preview_projection_json;
 use crate::output::preview_actionability::{
     preview_actionability_for, preview_actionability_json_value,
@@ -1243,7 +1243,7 @@ fn finding_json_with_config_and_counts(
     );
     // RIPR-SPEC-0088 §PR8: use the shared reconciliation fn so the JSON
     // surface agrees with the human surface — no raw-field serialization.
-    let reconciled_step = reconcile_next_step(finding);
+    let reconciled_step = structured_next_step(finding);
     field(
         out,
         indent + 1,

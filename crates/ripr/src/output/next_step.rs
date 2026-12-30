@@ -10,9 +10,11 @@
 ///
 /// RIPR-SPEC-0088 §PR8: the correction happens at render time in the output
 /// layer. The analysis layer stays clean.
-use crate::domain::{ExposureClass, Finding};
+use crate::domain::{ExposureClass, Finding, LanguageId};
 use crate::output::gap_vocabulary::unresolved_expected_value_site;
+use crate::output::human::plain_static_limit;
 use crate::output::preview_actionability::preview_actionability_for;
+use crate::output::python_repair_card::python_repair_card;
 
 /// Opening of the TypeScript producer's generic "add an assertion" step.
 const ADD_ASSERTION_STEP: &str =
@@ -83,6 +85,38 @@ pub(crate) fn reconcile_next_step(finding: &Finding) -> String {
     format!(
         "{head}; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)."
     )
+}
+
+/// What JSON, SARIF, GitHub annotations and MCP name as the next step:
+/// [`reconcile_next_step`], or, where the producer gave none, the by-hand step
+/// of a Python finding that an analysis limit stops ([`python_limit_step`]).
+/// The human view words that step in its `Safe next action` line and asks
+/// [`reconcile_next_step`], so it never prints the step twice.
+pub(crate) fn structured_next_step(finding: &Finding) -> String {
+    let step = reconcile_next_step(finding);
+    if !step.is_empty() || finding.source_currentness.is_base_side() {
+        return step;
+    }
+    python_limit_step(finding)
+        .map(|step| format!("Python preview: {step}."))
+        .unwrap_or_default()
+}
+
+/// #18721, #22810: why ripr cannot judge a Python finding that a named analysis
+/// limit stops, and the one step left, a check by hand. `None` for an `exposed`
+/// finding, one with a repair card, and every other language. The agent `stop=`
+/// line carries the same words.
+pub(crate) fn python_limit_step(finding: &Finding) -> Option<String> {
+    if finding.language != Some(LanguageId::Python)
+        || finding.class == ExposureClass::Exposed
+        || python_repair_card(finding).is_some()
+    {
+        return None;
+    }
+    let limit = plain_static_limit(finding.static_limit_kind.as_ref()?.as_str());
+    Some(format!(
+        "an analysis limit ({limit}) keeps ripr from judging whether a test notices this preview-language change, so no guided repair is offered; check by hand whether a test observes it"
+    ))
 }
 
 /// Evidence-specific guidance for a named unresolved edge. This changes only

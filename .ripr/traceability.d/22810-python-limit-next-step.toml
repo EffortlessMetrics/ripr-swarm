@@ -1,0 +1,11 @@
+# Structured surfaces name the by-hand step of a Python finding that a named
+# analysis limit stops (#22810).
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/src/output/next_step/tests.rs::a_python_limit_finding_names_the_by_hand_step_on_every_structured_surface",
+  "crates/ripr/tests/cli_smoke.rs::python_preview_static_limit_agent_stop_names_the_limit",
+]
+code = [
+  "crates/ripr/src/output/next_step.rs",
+]

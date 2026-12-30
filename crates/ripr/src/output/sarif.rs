@@ -14,7 +14,7 @@ use crate::domain::{
     ExposureClass, Finding, LanguageId, LanguageStatus, MissingDiscriminatorFact, RelatedTest,
     StageEvidence, StageState,
 };
-use crate::output::next_step::reconcile_next_step;
+use crate::output::next_step::{reconcile_next_step, structured_next_step};
 use crate::output::observed_values::{bounded_observed_values, elided_observed_values_total};
 use crate::output::path::{CheckoutAnchor, display_path_text, path_display_lossy};
 use crate::output::perl_gap_record_projection::perl_preview_projection_json;
@@ -1452,7 +1452,7 @@ fn finding_properties(finding: &Finding, severity: ConfigSeverity) -> Value {
     // suggested_next_action agrees with the human and JSON surfaces.
     properties.insert(
         "suggested_next_action".to_string(),
-        json!(reconcile_next_step(finding)),
+        json!(structured_next_step(finding)),
     );
     Value::Object(properties)
 }

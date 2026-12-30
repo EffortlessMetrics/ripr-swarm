@@ -269,6 +269,17 @@ A matching finding becomes:
 The stage evidence is unchanged, so `evidence_path` still shows what ripr
 read. The rule never upgrades a class.
 
+### The by-hand step of a Python finding behind a named limit
+
+A Python finding with a `static_limit_kind`, no producer step and no repair card
+has one step left: check by hand whether a test observes the change. JSON
+(`recommended_next_step` and its alias `suggested_next_action`), SARIF, GitHub
+annotations, `ripr context` and MCP name that step in the words of the agent
+`stop=` line, from one owner, `output/next_step.rs::python_limit_step` (#22810).
+The human view words it in `Safe next action` and does not repeat it. An
+`exposed` finding, a line that the change removed and a finding without a named
+limit keep an empty step.
+
 ### Panic outcome of a `#[should_panic]` test
 
 A `#[should_panic]` test with no assertion still has an oracle: it fails

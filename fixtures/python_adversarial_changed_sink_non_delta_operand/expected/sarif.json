@@ -137,7 +137,7 @@
             "stop_reasons": [
               "static_probe_unknown"
             ],
-            "suggested_next_action": "",
+            "suggested_next_action": "Python preview: an analysis limit (a decorator or framework wrapper in between) keeps ripr from judging whether a test notices this preview-language change, so no guided repair is offered; check by hand whether a test observes it.",
             "tool": "ripr"
           },
           "ruleId": "ripr.finding.static_unknown"

@@ -1177,7 +1177,11 @@ fn gap_evidence_core(
         "static_limitation": static_limitation,
         "source_currentness": source_currentness,
         "recommended_next_step": crate::output::next_step::unresolved_edge_guidance(finding)
-            .or_else(|| finding.recommended_next_step.clone()),
+            .or_else(|| finding.recommended_next_step.clone())
+            .or_else(|| {
+                Some(crate::output::next_step::structured_next_step(finding))
+                    .filter(|step| !step.is_empty())
+            }),
         "readiness": {
             "repair_packet_ready": readiness.ready,
             "reason": readiness.detail(),

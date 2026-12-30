@@ -1509,17 +1509,9 @@ fn terminal_line(
                 }
                 None => match triage
                     .selected
-                    .filter(|finding| {
-                        finding.language == Some(crate::domain::LanguageId::Python)
-                            && crate::output::python_repair_card::python_repair_card(finding)
-                                .is_none()
-                    })
-                    .and_then(|finding| finding.static_limit_kind.as_ref())
+                    .and_then(crate::output::next_step::python_limit_step)
                 {
-                    Some(kind) => format!(
-                        "stop=an analysis limit ({}) keeps ripr from judging whether a test notices this preview-language change, so no guided repair is offered; check by hand whether a test observes it; static advisory, not runtime proof\n",
-                        super::evidence_lines::plain_static_limit(kind.as_str())
-                    ),
+                    Some(step) => format!("stop={step}; static advisory, not runtime proof\n"),
                     None => "stop=preview-language evidence is advisory only and offers no guided repair route for this finding; an independent test-side improvement may still be possible; static advisory, not runtime proof\n"
                         .to_string(),
                 },

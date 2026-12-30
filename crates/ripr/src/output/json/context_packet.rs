@@ -5,7 +5,7 @@ use std::path::Path;
 use super::{array_field, escape, field, float_field, number_field};
 use crate::config::RiprConfig;
 use crate::output::json::report::{flow_sink_json, related_test_json, stop_reason_values};
-use crate::output::next_step::reconcile_next_step;
+use crate::output::next_step::structured_next_step;
 use crate::output::preview_actionability::projected_preview_actionability_missing;
 
 // Keep the registered packet version literal in this renderer path so the
@@ -92,12 +92,12 @@ pub(crate) fn render_selected_context_packet(
     }
     // Reconcile the next step so the context packet does not diverge from the
     // human/JSON/SARIF surfaces. See #2597: every renderer MUST call
-    // reconcile_next_step.
+    // structured_next_step.
     // A withheld finding has no repair route on any surface (#14133).
     let reconciled = if owner_opt_out.is_some() {
         String::new()
     } else {
-        reconcile_next_step(finding)
+        structured_next_step(finding)
     };
     packet.recommended_next_step = if reconciled.is_empty() {
         None
