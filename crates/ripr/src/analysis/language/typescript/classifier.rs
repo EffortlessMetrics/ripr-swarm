@@ -18527,13 +18527,7 @@ fn ts_render_reading<'a>(
             tests.push(candidate.test);
         }
     }
-    let outcomes = render_run::outcomes(
-        workspace_root?,
-        &owner.file,
-        old_side,
-        &tests,
-        aliases,
-    )?;
+    let outcomes = render_run::outcomes(workspace_root?, &owner.file, old_side, &tests, aliases)?;
     let seen = tests.iter().zip(&outcomes).find_map(|(test, outcome)| {
         let outcome = outcome.as_ref()?;
         let ((TestAnswer::Passes, TestAnswer::FailsAt(first, last))
