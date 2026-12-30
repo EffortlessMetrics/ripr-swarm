@@ -114,6 +114,7 @@ pub(super) type ItemBindingsKey = (String, std::path::PathBuf, usize, String, u6
 /// module that holds the other type (#19948).
 type SiblingForwardKey = (String, Vec<String>);
 
+mod free_fn_files;
 mod loaded_test_file;
 mod local_macro_items;
 mod rename_spellings;
@@ -367,6 +368,9 @@ pub(crate) struct CallIdentityMemos {
     /// index, owner and test alone, so the per-(seam, related test) check
     /// pays it once.
     local_rival_modules: Mutex<BTreeMap<LocalRivalKey, bool>>,
+    /// #8629: which files define a free function of a name, so a pair whose
+    /// test file defines no rival never builds a [`LocalRivalKey`].
+    free_fn_files: free_fn_files::FreeFnFiles,
     /// Per (trait name, receiver head), whether some indexed source may
     /// implement the trait for a std-headed type. The answer reads every
     /// indexed file's syntax and depends on the index alone, so the
@@ -8080,6 +8084,17 @@ pub(in crate::analysis) fn test_calls_only_through_local_rival_module(
     if test.file == owner.file {
         return false;
     }
+    // The reading withholds nothing unless the test's file defines a rival,
+    // which is the case for few pairs: answer that before the key is built.
+    if !index.call_identity_memos.free_fn_files.defines(
+        index,
+        &test.file,
+        unraw_identifier(&owner.name),
+    ) {
+        return false;
+    }
+    #[cfg(test)]
+    LOCAL_RIVAL_KEYED_ASKS.with(|asks| asks.set(asks.get() + 1));
     // Two inline sibling modules can put a same-named test on one physical
     // line, so the body is part of the test's identity here.
     let body_hash = {
@@ -8098,6 +8113,18 @@ pub(in crate::analysis) fn test_calls_only_through_local_rival_module(
     index
         .call_identity_memos
         .local_rival_module(key, || local_rival_module_reading(index, owner, test))
+}
+
+#[cfg(test)]
+thread_local! {
+    static LOCAL_RIVAL_KEYED_ASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many local-rival questions on this thread got as far as building a
+/// memo key (test-only work count).
+#[cfg(test)]
+fn local_rival_keyed_asks() -> usize {
+    LOCAL_RIVAL_KEYED_ASKS.with(std::cell::Cell::get)
 }
 
 fn local_rival_module_reading(
