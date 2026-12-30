@@ -514,7 +514,7 @@ fn baseline_create_refuses_fallback_only_identity_as_primary_authority() -> Resu
     assert!(rendered.contains("\"entries\": 0"));
     assert!(rendered.contains("\"fallback_only\": 1"));
     assert!(rendered.contains(
-        "refused baseline entry from fallback path/line/static_class identity `src/pricing.rs:88:weakly_gripped` alone"
+        "refused 1 baseline entry from fallback path/line/static_class identity `src/pricing.rs:88:weakly_gripped` alone"
     ));
     assert!(!rendered.contains("\"fallback\": \"src/pricing.rs:88:weakly_gripped\""));
     Ok(())

@@ -1,3 +1,4 @@
+use super::baseline_delta::stale_baseline_entry_bucket_title;
 use super::first_pr::{ProofPathLabels, REPAIR_AFTER_PHASE_LABEL, REPAIR_AFTER_PHASE_STEP};
 use super::gap_decision_ledger::{self, GapRecord};
 use super::gate::{
@@ -458,8 +459,13 @@ pub(crate) fn render_ripr_zero_status_markdown(report: &RiprZeroStatusReport) ->
         report.debt_delta.suppressed
     ));
     out.push_str(&format!(
-        "| Stale baseline entries | {} |\n",
+        "| Past-due review entries | {} |\n",
         report.baseline.metadata.stale
+    ));
+    out.push_str(&format!(
+        "| {} | {} |\n",
+        stale_baseline_entry_bucket_title(),
+        report.debt_delta.stale
     ));
     out.push_str(&format!(
         "| Missing metadata entries | {} |\n",
@@ -1092,21 +1098,36 @@ fn parse_baseline(
         ));
         return parse;
     };
+    let unique_entries = super::baseline_delta::unique_baseline_entries(entries);
     let mut metadata = MetadataCounts::default();
-    for entry in entries {
-        count_metadata(
-            &mut metadata,
-            classify_review(
-                review_metadata_from_value(entry.get("review")),
-                generated_at,
-            ),
-        );
+    let mut unknown_review_after = Vec::new();
+    for entry in &unique_entries {
+        let review = review_metadata_from_value(entry.get("review"));
+        let state = classify_review(review.clone(), generated_at);
+        count_metadata(&mut metadata, state);
+        if state == MetadataState::Unknown
+            && let Some(review_after) = review
+                .as_ref()
+                .and_then(|review| review.review_after.as_deref())
+        {
+            unknown_review_after.push((
+                baseline_entry_identity_label(entry),
+                review_after.to_string(),
+            ));
+        }
     }
     warn_for_metadata(metadata.clone(), &mut Vec::new());
     let mut warnings = warnings_from_value(&value);
-    warnings.extend(metadata_warnings(&metadata));
+    warnings.extend(metadata_warnings_excluding_unknown(&metadata));
+    warnings.extend(unknown_review_after_warnings(&unknown_review_after));
+    let unnamed_unknown = metadata.unknown.saturating_sub(unknown_review_after.len());
+    if unnamed_unknown > 0 {
+        warnings.push(format!(
+            "{unnamed_unknown} baseline entries have unparseable or incomparable review metadata"
+        ));
+    }
     BaselineParse {
-        entries: entries.len(),
+        entries: unique_entries.len(),
         metadata,
         created_at: string_field(value.get("created_at")),
         warnings,
@@ -1333,6 +1354,14 @@ fn metadata_warnings(metadata: &MetadataCounts) -> Vec<String> {
     warnings
 }
 
+fn metadata_warnings_excluding_unknown(metadata: &MetadataCounts) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut partial = metadata.clone();
+    partial.unknown = 0;
+    warn_for_metadata(partial, &mut warnings);
+    warnings
+}
+
 fn warn_for_metadata(metadata: MetadataCounts, warnings: &mut Vec<String>) {
     if metadata.missing_metadata > 0 {
         warnings.push(format!(
@@ -1342,7 +1371,7 @@ fn warn_for_metadata(metadata: MetadataCounts, warnings: &mut Vec<String>) {
     }
     if metadata.stale > 0 {
         warnings.push(format!(
-            "{} baseline entries have stale review metadata",
+            "{} baseline entries have past-due review metadata (review_after before this report)",
             metadata.stale
         ));
     }
@@ -1352,6 +1381,49 @@ fn warn_for_metadata(metadata: MetadataCounts, warnings: &mut Vec<String>) {
             metadata.unknown
         ));
     }
+}
+
+fn unknown_review_after_warnings(entries: &[(String, String)]) -> Vec<String> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let format_hint = "set review.review_after to YYYY-MM-DD or unix_ms:<milliseconds> under each entry's `review` object";
+    if entries.len() == 1 {
+        let (identity, value) = &entries[0];
+        return vec![format!(
+            "baseline entry {identity} has review.review_after `{value}` that is not a comparable \
+             deadline; {format_hint}"
+        )];
+    }
+    let examples = entries
+        .iter()
+        .take(3)
+        .map(|(identity, value)| format!("{identity} (`{value}`)"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    vec![format!(
+        "{} baseline entries have review.review_after values that are not comparable deadlines \
+         ({}); {format_hint}",
+        entries.len(),
+        examples
+    )]
+}
+
+fn baseline_entry_identity_label(entry: &Value) -> String {
+    let identity = entry.get("identity").or(Some(entry));
+    identity
+        .and_then(|value| {
+            value
+                .get("canonical_gap_id")
+                .or_else(|| value.get("seam_id"))
+                .or_else(|| value.get("source_id"))
+                .or_else(|| value.get("id"))
+                .or_else(|| value.get("dedupe_key"))
+                .or_else(|| value.get("fallback"))
+                .and_then(Value::as_str)
+        })
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 fn top_debt_areas(items: &[DeltaItem]) -> Vec<TopDebtArea> {
