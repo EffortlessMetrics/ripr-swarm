@@ -964,6 +964,9 @@ struct Literal {
     in_field: bool,
     /// Open braces of that field (a dict or set literal nests).
     field_depth: usize,
+    /// Byte offset of this literal's opening quote in the prefix, so a later
+    /// same-quote in a field can reuse the opening pairing rule (#20753).
+    open_at: usize,
 }
 
 /// What one step of the prefix scanner did.
@@ -1046,6 +1049,15 @@ fn prefix_step(
     let bytes = prefix.as_bytes();
     let at = *index;
     let byte = bytes[at];
+    // A later quote can make an already-entered single-line f-string's
+    // pairing rule hide: the 3.12 same-quote nest (#9230), a closer that a
+    // fresh opening-quote query would refuse (`f"{'{'}{x}"`, #14195), or the
+    // f-string's own quote nested inside another string. `{x}` fields are
+    // not quotes, so the issue's long f-string still pays this once, at its
+    // closer (#20753).
+    if (byte == b'\'' || byte == b'"') && stack_single_line_fstring_is_ambiguous(prefix, stack) {
+        return PrefixStep::HidesRest;
+    }
     let in_code = stack.last().is_none_or(|literal| literal.in_field);
     if in_code {
         if byte == b'#' {
@@ -1060,19 +1072,16 @@ fn prefix_step(
             // A single-line f-string whose quote pairing cannot be followed
             // (3.12 same-quote nesting in a field, a newline in a field)
             // hides what follows: a miss, never an invented call (#9230).
+            // An incomplete prefix that is not yet ambiguous still enters
+            // the literal: later `{x}` fields of `f"{x}{x}..."` are settled
+            // one character at a time instead of re-scanning the opening
+            // quote on every growing prefix (#20753).
             if !triple && formatted {
                 let mut chars = prefix[at..].chars();
-                let mut ran_out = false;
-                let ambiguous = single_line_fstring_is_ambiguous(std::iter::from_fn(|| {
-                    let next = chars.next();
-                    ran_out |= next.is_none();
-                    next
-                }));
+                let ambiguous =
+                    single_line_fstring_is_ambiguous(std::iter::from_fn(|| chars.next()));
                 if ambiguous {
                     return PrefixStep::HidesRest;
-                }
-                if settled_only && ran_out {
-                    return PrefixStep::LeansOnEnd;
                 }
             }
             stack.push(Literal {
@@ -1081,6 +1090,7 @@ fn prefix_step(
                 formatted,
                 in_field: false,
                 field_depth: 0,
+                open_at: at,
             });
             *index += if triple { 3 } else { 1 };
             return PrefixStep::Advanced;
@@ -1178,6 +1188,26 @@ fn ends_with_f_prefix(before: &str) -> bool {
             ),
             (None, Some('f')) | (Some('r'), Some('f')) | (Some('f'), Some('r'))
         )
+}
+
+/// The opening pairing rule for any single-line f-string still on `stack`.
+/// A later quote is hidden when a fresh query of this prefix would have
+/// refused that f-string at its opening quote.
+fn stack_single_line_fstring_is_ambiguous(prefix: &str, stack: &[Literal]) -> bool {
+    stack.iter().any(|literal| {
+        literal.formatted && !literal.triple && prefix_fstring_is_ambiguous(prefix, literal.open_at)
+    })
+}
+
+/// The opening pairing rule for the single-line f-string that starts at
+/// `open_at` in `prefix`. Used when a later step would hide the rest so a
+/// resumed scan matches a fresh query of the same prefix.
+fn prefix_fstring_is_ambiguous(prefix: &str, open_at: usize) -> bool {
+    let Some(rest) = prefix.get(open_at..) else {
+        return true;
+    };
+    let mut chars = rest.chars();
+    single_line_fstring_is_ambiguous(std::iter::from_fn(|| chars.next()))
 }
 
 /// Whether the single-line f-string literal that starts at the first character
