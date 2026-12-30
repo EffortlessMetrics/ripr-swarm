@@ -439,15 +439,19 @@ fn an_owner_module_that_reaches_the_builtins_keeps_the_weak_reading() -> Result<
         let source = format!(
             "def stable(value):\n    return 'before'\n\ndef install():\n{install}\n{INDEXED}"
         );
-        assert_ne!(
-            classify(label, &source, test, "('before')", "('change')")?,
-            "exposed",
-            "{label}"
-        );
+        // Called in the test itself, or by another test that ran first.
+        for (caller, test) in [("same", test), ("other", PINNED)] {
+            let label = format!("{label}-{caller}");
+            assert_ne!(
+                classify(&label, &source, test, "('before')", "('change')")?,
+                "exposed",
+                "{label}"
+            );
+        }
     }
     let harmless = format!("def install():\n    return None\n\n{INDEXED}");
     assert_eq!(
-        classify("harmless", &harmless, test, "('before')", "('change')")?,
+        classify("harmless", &harmless, PINNED, "('before')", "('change')")?,
         "exposed"
     );
     Ok(())
