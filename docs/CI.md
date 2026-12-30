@@ -2893,11 +2893,23 @@ is reported as a changed-line finding to review by hand, never as a clean
 result. If either command fails, the base/head report is written again. A pull
 request that changed Rust as well keeps the base/head report and its warning.
 
-To honor a repository suppression policy in the gate, add
-`--suppression-policy .ripr/suppressions.toml` here and to the `ripr check`
-step. The default `.ripr/suppressions.toml` is never applied implicitly;
-matching seams move to the `suppressed` array and `ripr gate evaluate` reads
-them as non-blocking. See [coming from cargo-mutants](FROM_CARGO_MUTANTS.md#suppressing-in-ci).
+`ripr reports ci-packet` applies a suppression policy to its `check`, the
+base/head `review-comments` route, and diff SARIF (`check --diff … --format
+sarif`) before `gate evaluate` runs. The preview-language `--gap-ledger` route
+inherits suppression state from the policy-aware `check` output; repo SARIF and
+`review-comments --gap-ledger` do not take `--suppression-policy`. Precedence is
+`--suppression-policy`, then non-empty `RIPR_SUPPRESSION_POLICY`, then
+`[suppressions] path` only when that key is authored in `ripr.toml` (the default
+`.ripr/suppressions.toml` spelling alone does not opt in). An explicit path is
+validated fail-closed and forwarded to child commands without rewriting; a
+non-UTF-8 `RIPR_SUPPRESSION_POLICY` is refused before any step. With no
+override, a missing configured file means no policy is applied. Matching seams
+move to the `suppressed` array and `ripr gate evaluate` reads them as
+non-blocking. The packet writes
+`target/ripr/reports/ci-packet-settings.json` with `selected` and `applied`:
+`applied` is true only after a producer child actually starts with
+`--suppression-policy` on its argv (destination validation and other pre-spawn
+refusals keep `applied` false while `selected` stays true). See [coming from cargo-mutants](FROM_CARGO_MUTANTS.md#suppressing-in-ci).
 
 That renderer writes JSON and Markdown under `target/ripr/review/` and does
 not post to GitHub by itself. Teams replacing a cargo-mutants exit-`2` CI gate
@@ -3080,6 +3092,10 @@ configure the workflow, so changing a mode never means editing the file:
   nothing and leaves findings in artifacts; `plan` computes and uploads a
   comment plan without posting; `inline` publishes inline review comments on
   changed lines.
+- `RIPR_SUPPRESSION_POLICY` optionally overrides the suppression file that
+  `ripr reports ci-packet` applies to its check and review-comments producers.
+  When empty, `ci-packet` applies `[suppressions] path` from `ripr.toml` when
+  that file exists under the checkout.
 - `RIPR_SUMMARY_COMMENT` controls the one summary comment on the pull request
   conversation. `true` (the default) posts a short digest of the changed-behavior
   findings and updates that same comment on every push, so a reviewer sees the
