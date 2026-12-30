@@ -311,13 +311,22 @@ impl<'a> CallerReachIndex<'a> {
                 .entry(normalized_path(&test.file))
                 .or_insert_with(|| mocks(test));
         }
+        // The text ripr read as the tests of each file without an assertion.
+        let mut bodies: HashMap<String, BTreeSet<&str>> = HashMap::new();
+        for test in tests {
+            let file = normalized_path(&test.file);
+            if !asserting.contains_key(&file) {
+                bodies.entry(file).or_default().insert(&test.body_text);
+            }
+        }
         let mut silent = BTreeSet::new();
         for test in tests {
             let file = normalized_path(&test.file);
             if asserting.contains_key(&file) || silent.contains(&file) {
                 continue;
             }
-            if may_check_through_a_helper(&graph, &test.file) {
+            let read = bodies.remove(&file).unwrap_or_default();
+            if may_check_through_a_helper(&graph, &test.file, &read) {
                 asserting.insert(file, mocks(test));
             } else {
                 silent.insert(file);
@@ -888,13 +897,17 @@ impl<'a> CallerReachIndex<'a> {
 /// Whether a test file whose tests hold no assertion ripr reads has one all
 /// the same (#23070): in a function of its own, `function check(..) {
 /// expect(..) }`, or in a project module it imports. Which test runs it is
-/// decided for each use ([`ModuleNames::tests_use`]).
-fn may_check_through_a_helper(graph: &ModuleGraph<'_>, file: &Path) -> bool {
+/// decided for each use ([`ModuleNames::tests_use`]). An `expect(` in `read`,
+/// the bodies of those tests, is no such function: ripr read it and found that
+/// it does not run.
+fn may_check_through_a_helper(graph: &ModuleGraph<'_>, file: &Path, read: &BTreeSet<&str>) -> bool {
     let Some(source) = graph.sources.get(&normalized_path(file)) else {
         return false;
     };
-    let asserts = |source: &str| source.contains("expect(") || source.contains("assert");
-    asserts(source)
+    let checks = |text: &str| text.matches("expect(").count();
+    let outside_tests = checks(source) > read.iter().map(|body| checks(body)).sum::<usize>();
+    outside_tests
+        || source.contains("assert")
         || import_specifiers(source).iter().any(|specifier| {
             let Edge::Module(module) = graph.resolve(file, specifier) else {
                 return false;

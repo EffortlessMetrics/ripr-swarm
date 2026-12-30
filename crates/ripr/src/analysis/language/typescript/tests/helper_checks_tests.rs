@@ -102,6 +102,13 @@ fn a_file_whose_tests_check_nothing_of_the_function_keeps_the_gap() -> Result<()
             format!("{CHECK}it.skip(\"a\", () => {{\n  check(1, 2);\n}});\n"),
         ),
         (
+            "helper-is-the-test",
+            format!(
+                "function run() {{\n  const unused = () => {{ expect(width(1)).toBe(2); }};\n}}\n{}",
+                "it(\"a\", run);\n"
+            ),
+        ),
+        (
             "helper-asserts-nothing",
             format!(
                 "const run = (n: number) => {{\n  width(n);\n}};\n// expect(\n{}",
