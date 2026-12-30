@@ -1744,6 +1744,7 @@ fn run_pipeline_for_diff_text_with_language_config(
         options.git_timeout,
     )?;
     let changed_files = linguist.kept;
+    let marked_files_left_out = !linguist.exclusions.is_empty();
     // #10796: the scoped intake completed — publish the adapter-facing scoped
     // file count and the out-of-scope count. These are intake quantities, not
     // raw Git path counts and not adapter result counts.
@@ -2594,6 +2595,8 @@ fn run_pipeline_for_diff_text_with_language_config(
         && !parser_refused_named_files
         // #17383: the LFS pointer limitation already names the unread files.
         && lfs_pointer_sources.is_empty()
+        // #20768: so does the scope note for files .gitattributes marks.
+        && !marked_files_left_out
     {
         disclose!(
             "{}",
