@@ -320,11 +320,17 @@ fn a_variant_swap_beside_an_equal_leaf_stays_exposed() -> Result<(), String> {
     Ok(())
 }
 
-/// A tail of up to 32 leaves is read; a wider one keeps the previous reading.
+/// A tail of up to 32 leaves is read leaf by leaf. A wider one is read by the
+/// asserted part alone (#20831), which is 11 on both versions here and 12 and
+/// 10 at `f(11, 1)`.
 #[test]
-fn a_literal_past_the_leaf_cap_keeps_the_previous_reading() -> Result<(), String> {
+fn a_literal_past_the_leaf_cap_is_read_by_its_asserted_part() -> Result<(), String> {
     // Each `Row` holds two leaves.
-    for (rows, read) in [(16, true), (17, false)] {
+    for (rows, test, kept) in [
+        (16, "let v = f(11, 0); assert_eq!(v[0].total, 11);", false),
+        (17, "let v = f(11, 0); assert_eq!(v[0].total, 11);", false),
+        (17, "let v = f(11, 1); assert_eq!(v[0].total, 12);", true),
+    ] {
         let returns = format!("[Row; {rows}]");
         let tail = format!(
             "[Row {{ total: a + b, id: 0 }}{}]",
@@ -334,21 +340,12 @@ fn a_literal_past_the_leaf_cap_keeps_the_previous_reading() -> Result<(), String
             returns: &returns,
             tail: &tail,
         };
-        let found = classes(owner, "let v = f(11, 0); assert_eq!(v[0].total, 11);")?;
-        let exposed = |only: Option<&str>| {
-            found.iter().any(|(family, class)| {
-                only.is_none_or(|wanted| family == wanted) && *class == ExposureClass::Exposed
-            })
-        };
-        // Read: no family stays exposed. Past the cap: the returned value
-        // itself keeps its class, whatever the other family reads.
-        let kept = if read {
-            !exposed(None)
-        } else {
-            exposed(Some("return_value"))
-        };
-        if !kept {
-            return Err(format!("{rows} rows: found {found:?}"));
+        let found = classes(owner, test)?;
+        let exposed = found
+            .iter()
+            .any(|(_, class)| *class == ExposureClass::Exposed);
+        if exposed != kept {
+            return Err(format!("{rows} rows, {test}: found {found:?}"));
         }
     }
     Ok(())

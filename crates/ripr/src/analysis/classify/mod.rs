@@ -41,7 +41,8 @@ pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_displa
 pub(in crate::analysis) use from_str_flow::{FromStrFlow, evaluate_from_str_flow};
 mod disjunction_boundary;
 pub(in crate::analysis) use disjunction_boundary::{
-    refine_changed_guard, seam_boundary_no_call_decides,
+    holds_other_names, reads_code_outside_the_index, refine_changed_guard,
+    seam_boundary_no_call_decides,
 };
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
@@ -387,7 +388,8 @@ pub(in crate::analysis) use reveal::wrapper_error_seam_expression;
 pub(in crate::analysis) use reveal::{
     ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, FileUseStatements,
-    NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
+    NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, OWNER_VALUE_MASKED,
+    oracle_crediting_relations,
 };
 pub(in crate::analysis) use reveal::{LineReach, line_reach};
 pub(in crate::analysis) use reveal::{

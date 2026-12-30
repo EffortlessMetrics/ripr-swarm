@@ -44,6 +44,9 @@ fn hides(forwarders: &[&str], test_body: &str) -> Result<bool, String> {
         OperandFiles {
             helper_ignores_argument: &|name| name == "konst",
             rebind_a_read_name: &|returned| rebinds_a_read_name(&source, returned),
+            returned_value_change: false,
+            old_owner: None,
+            owner_source: None,
         },
     ))
 }

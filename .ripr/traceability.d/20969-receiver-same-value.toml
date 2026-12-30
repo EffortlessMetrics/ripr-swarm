@@ -1,0 +1,17 @@
+# A method on a receiver for which both versions agree (#20969).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/receiver_same_value_20969.rs::a_receiver_both_versions_agree_on_is_not_credited",
+]
+fixtures = [
+  "fixtures/method_agreeing_receiver",
+  "fixtures/method_separating_receiver",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/method_agreeing_receiver",
+  "fixtures/method_separating_receiver",
+]
