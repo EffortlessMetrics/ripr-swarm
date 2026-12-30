@@ -5501,9 +5501,8 @@ the masker.
     arguments allowed, exactly one argument) is a receiver of `X`, like
     `name = new X()`, when the file imports from `@nestjs/testing`, the same
     hook declares `const <module> = await Test.createTestingModule({...}).compile()`
-    with nothing chained between the two calls, and `X` is a bare entry of
-    that module's own `providers` or `controllers` array. A chained call
-    (`overrideProvider`, `overrideGuard`, `useMocker`) or a spread entry
+    (for other calls between the two see the wider forms below), and `X` is a bare entry of
+    that module's own `providers` or `controllers` array. A spread entry
     refuses the module, and a `{ provide: X, ... }` entry refuses `X`, because
     `useValue`, `useClass` and `useFactory` hand back another object. The
     receiver then passes the ordinary scope-receiver rebinding and replacement
@@ -5515,6 +5514,43 @@ the masker.
     it. Extraction records those names on the test (file-fact schema 21), so
     the relation readers do not reparse the body. A callback passed by
     reference is not read.
+    Wider forms (#22401): the module may sit in a `let` or an outer name when
+    the hook writes that name exactly once, before the read. Between the two
+    calls `useMocker` and `setLogger` are read through, since they never touch
+    a listed class, and `override<Kind>(T).useValue/useClass/useFactory(..)`
+    refuses only `T`. A `provide` token may be a name, a string, a member or a
+    `get<Name>Token(..)` call. Any other chained call or token refuses the
+    module. A test body may declare the receiver with `let`.
+    Angular: in a file that imports from `@angular/core/testing`,
+    `TestBed.inject(X)` (or `TestBed.get(X)`) and the `componentInstance` of
+    `TestBed.createComponent(X)`, read directly or through a fixture name
+    written once in the same callback, are receivers of `X` in the same hook
+    and body positions. Because the `TestBed` setup may stand in any hook, the
+    whole file is read once and `inject(X)` is refused when `X` is a `provide`
+    token, is handed to a call that may make it one (`overrideProvider(X, ..)`,
+    `MockProviders(Repo, X)`), or has another name (`const TOKEN = X`, which
+    refuses `<module>.get(X)` too). It is also refused when the file does not
+    show what it provides: a `configureTestingModule` argument or provider
+    list that is not written out; an entry that is neither a class, an object
+    with its `provide` key, nor a call of a function imported from an Angular,
+    NgRx, ngneat, ngx-translate or ng-mocks package; an `overrideProvider`
+    token that is not an imported name; or a `provide` token whose name
+    the file binds without showing its value (a loop variable, a parameter, a
+    name taken out of a pattern, `declare const`, an enum, `list[0]`) or that
+    is neither a name, a string, a member, a choice of these,
+    `forwardRef(() => X)` nor a `get<Name>Token(..)` call. A bare name counts as a class unless
+    it has no small letter, starts or ends with `Mock`, `Stub`, `Fake` or
+    `Spy`, ends with `Mocks`, `Stubs`, `Spies`, `Provider`, `Providers` or
+    `Testing`, or is a name
+    the file itself binds to anything but a class. A file that calls ng-mocks'
+    `MockBuilder`, under any name, or hands `TestBed` to a call
+    (`jest.spyOn(TestBed, 'createComponent')`) relates nothing through
+    `TestBed`. Not seen: a class that
+    reaches a helper inside an object (`mockAll({ services: [X] })`); a
+    replacement made by an imported module, by a function of another file that
+    the setup calls, or by a global setup file; and a hook-built fixture or
+    injector that the test body reads (`fixture.componentInstance.save()`),
+    which stays unrelated.
 
 ### Loop-count witness among module siblings (#18313)
 
@@ -7563,6 +7599,9 @@ keys); do not take the next number.
   on both versions. A rule whose remedy is a stronger assertion on the same
   call sets `observed_call_suffices` and keeps its shape, and a changed
   predicate comparison keeps its boundary input (`n == 100`).
+- #18085, #22401: `crates/ripr/src/analysis/language/typescript/nest_testing_module.rs`
+  (`testing_modules`, `resolved_class`) and `angular_test_bed.rs` beside it
+  (`injected_class`, `created_component`), asked by `tests_extract.rs`.
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
 

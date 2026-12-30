@@ -193,7 +193,7 @@ runs:
         RIPR_EVENT_BEFORE: ${{ github.event.before }}
         RIPR_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
       run: |
-        base="$RIPR_INPUT_BASE"; refspec=""; what="base '$base'"
+        base="$RIPR_INPUT_BASE"; refspec=""; what="base '$base'"; note="ripr will report the missing base"
         safe='^[A-Za-z0-9_][A-Za-z0-9._/-]*$'
         case "$base" in
           -* | *$'\n'* | *$'\r'*)
@@ -220,11 +220,11 @@ runs:
           base="$RIPR_MERGE_GROUP_BASE"; refspec="$base"; what="commit this merge queue group was built on"
         elif [ -n "${GITHUB_REF:-}" ] && [[ "${RIPR_DEFAULT_BRANCH:-}" =~ $safe ]]; then
           # No base branch. A push to the default branch compares with the commit
-          # before the push. Every other run compares with the default branch by
+          # before the push, or with the branch itself when the remote says that commit is gone, as after a force push (#20404; any other failed fetch still fails the check). Every other run compares with the default branch by
           # name (an empty diff on it): ripr detects only main/master (#20395).
           if [ "$GITHUB_REF" = "refs/heads/$RIPR_DEFAULT_BRANCH" ]; then
             if [ "${GITHUB_EVENT_NAME:-}" = push ] && [[ "${RIPR_EVENT_BEFORE:-}" =~ ^[0-9a-f]{40}$ && ! "$RIPR_EVENT_BEFORE" =~ ^0+$ ]]; then
-              base="$RIPR_EVENT_BEFORE"; refspec="$base"; what="commit before this push"
+              base="$RIPR_EVENT_BEFORE"; refspec="$base"; what="commit before this push"; gone="origin/$RIPR_DEFAULT_BRANCH"
             elif [ "${RIPR_FETCH_BASE:-}" = true ] || ! grep -Eqs '^[^#]*base_ref.?[[:space:]]*=' ripr.toml; then
               # ripr resolves a configured `analysis.base_ref`; `fetch-base` callers need the default branch fetched.
               base="origin/$RIPR_DEFAULT_BRANCH"; what="default branch '$RIPR_DEFAULT_BRANCH'"; refspec="+refs/heads/$RIPR_DEFAULT_BRANCH:refs/remotes/$base"
@@ -242,8 +242,9 @@ runs:
           shallow="$(git rev-parse --is-shallow-repository 2>/dev/null || echo false)"
           if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
             depth=(); [ "$shallow" != true ] || depth=(--depth=50)
-            git fetch --no-tags --quiet "${depth[@]}" origin "$refspec" \
-              || { echo "::warning::could not fetch the $what; ripr will report the missing base"; base="${bare:-$base}"; }
+            err="$(LC_ALL=C git fetch --no-tags --quiet "${depth[@]}" origin "$refspec" 2>&1)" || { printf '%s\n' "$err" >&2
+              [[ -z "${gone:-}" || "$err" != *"not our ref"* ]] || { bare="$gone"; note="the remote no longer has it (a force push removes it), so this run compares with $gone and has nothing to check"; }
+              echo "::warning::could not fetch the $what; $note"; base="${bare:-$base}"; }
           fi
           step=50
           while [ "$shallow" = true ] && git rev-parse --verify --quiet "$base^{commit}" >/dev/null \
