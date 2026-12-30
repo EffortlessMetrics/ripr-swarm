@@ -1647,13 +1647,13 @@ the module's name, and a `from app.status import code` copy do not observe
 it, and `nonlocal` state, which no test can name, is not credited. The fallback also leaves out the
 owner's parameter names: a test local or a pass-through field such as `e.doc`
 for `self.doc = doc` matches a parameter name without observing which branch
-ran (#17434). For a changed method the fallback also needs a tie to its class: the
+ran (#17434). An exact error-variant assertion still reads the parameter
+names, because it observes whether the guarded raise fired; the argument-raise
+gate (#18850) then checks the message it expects. For a changed method the fallback also needs a tie to its class: the
 test calls the method on an object bound to the class, names the class, or
 imports from its module. `Graph().stream({"mode": 0})` reads nothing of a
 changed `if self.mode == 0:` in `Seq.stream` (#22966). An error assertion needs
-no such tie. An exact error-variant assertion still reads the parameter
-names, because it observes whether the guarded raise fired; the argument-raise
-gate (#18850) then checks the message it expects. A changed plain local store
+no such tie. A changed plain local store
 that the owner rebinds before any read (`code = 20` to `code = 21`, then
 `code = 7` and `return {"stable": code}`) reaches no result, so no branch
 that reads the call's result credits it (#18742). The proof is narrow and

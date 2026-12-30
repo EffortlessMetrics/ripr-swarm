@@ -32,6 +32,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
+#[cfg(test)]
+mod kept_word_tests;
 mod list_subscript;
 mod owner_name_reference;
 mod raise_arguments;
@@ -3121,8 +3123,6 @@ pub(super) mod equality_blind;
 
 #[cfg(test)]
 mod builtin_token_tests;
-#[cfg(test)]
-mod kept_word_tests;
 
 #[cfg(test)]
 thread_local! {
