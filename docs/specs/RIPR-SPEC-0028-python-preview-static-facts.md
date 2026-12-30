@@ -852,6 +852,15 @@ a test in the owner's own file keep the name-based relation.
 Only top-level free functions are gated, and only top-level imports are read: a
 same-named wrapper that delegates to the owner, or an import under `try`/`if`,
 is not modeled, so such a test can read as unrelated.
+The same evidence gates a method owner in a diff check (#22526): a test that
+writes `.name` only on imported modules, each naming a workspace file that
+defines a top-level function `name` (`core_schema.bytes_schema(..)` beside a
+method `Generator.bytes_schema`), is not related to the method. Any other
+receiver in the test, a module that does not define the function, a module whose
+code reads an attribute of that name (`def encode(x): return
+Encoder().encode(x)`, which runs the method), a receiver
+the test binds again, and the owner's own module keep the relation. Repository
+scans do not apply this gate.
 
 A package whose `__init__.py` re-exports a top-level function or class under
 its own name is also an import path of that owner: `from .time import
@@ -2634,8 +2643,14 @@ Guards above such a condition are followed call by call (#20517). The changed
 line is then the whole one-line header of an `if` in the owner body or of an
 `elif` (or an `if` that is all of an `else` arm) in its chain, the edit changes one comparison of it, and any other
 operand joined to that comparison by `and` is unchanged. Above it the owner may
-hold a docstring, plain imports that bind no parameter name, and `if`
-statements without `else` or `elif`. A call gets to the comparison when each
+hold a docstring, plain imports that bind no parameter name, `if`
+statements without `else` or `elif`, and statements that change nothing the
+conditions read (#22392): an expression, or an assignment to one local that is
+no parameter and that no condition up to the changed one names. Its value may
+call only `print`, builtins that refuse a value only for its type (`len`,
+`str`, `list`, not `int`), and the methods of a logger (`logger.info`,
+`self.log.debug`), and may add, subtract and multiply, but not divide, look up a
+key, `await` or bind a name. A call gets to the comparison when each
 condition above and each unchanged operand has a known result from the call's
 literal arguments that lets it through: a comparison with one operator, `is None`, `is not None`, the truth
 of a number, a boolean or `None`, `not`, `and`, `or`, or `math.isfinite`,
