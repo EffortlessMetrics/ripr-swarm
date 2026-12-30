@@ -36,6 +36,7 @@ mod key_overridden;
 mod list_subscript;
 mod owner_name_reference;
 mod raise_arguments;
+mod returned_inputs;
 mod tuple_return;
 pub(super) use raise_arguments::same_class_raise_argument_edit;
 mod route_json;
@@ -1970,13 +1971,21 @@ pub(super) fn sink_alignment_and_rows(
     // changed condition reads which branch ran, in the words of the raise.
     let guards_a_raise =
         changed_line_is_control_flow && !line_text.trim_start().starts_with("raise");
+    // A field the changed `return` only reads is an input of the method: the
+    // test that reads it on the same object learns nothing of the result.
+    let returned_inputs = returned_inputs::returned_inputs(line_text);
     let delta_read_alike = |unit: &AlignmentUnit<'_>| -> bool {
         observes_body_scoped(unit, &delta_tokens)
-            && (guards_a_raise && unit.kind == OracleKind::ExactErrorVariant
-                || observes_body_scoped(
-                    unit,
-                    &like_words::read_alike(line_text, &delta_tokens, &unit.text),
-                ))
+            && (guards_a_raise && unit.kind == OracleKind::ExactErrorVariant || {
+                let mut words = like_words::read_alike(line_text, &delta_tokens, &unit.text);
+                words.retain(|word| {
+                    !returned_inputs.contains(word)
+                        || !unit.test.is_some_and(|test| {
+                            returned_inputs::reads_only_the_input(&unit.text, word, test, owner)
+                        })
+                });
+                observes_body_scoped(unit, &words)
+            })
     };
     let observes_imported_owner_body_scoped =
         |unit: &AlignmentUnit<'_>, group: &[String]| -> bool {
