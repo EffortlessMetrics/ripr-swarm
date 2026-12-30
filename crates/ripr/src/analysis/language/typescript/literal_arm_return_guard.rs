@@ -414,8 +414,19 @@ fn discards_owner_result(assertion: &TypeScriptAssertion, names: &[&str]) -> boo
 /// names the file calls the owner by.
 #[derive(Default)]
 struct ReadCalls {
-    calls: BTreeMap<PathBuf, BTreeSet<(usize, String)>>,
+    calls: BTreeMap<PathBuf, BTreeSet<ReadCall>>,
     names: BTreeMap<PathBuf, BTreeSet<String>>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ReadCall {
+    /// A call written in the assertion, by its byte offset.
+    At(usize),
+    /// A call read out of table rows, by its line: every row reads the one
+    /// call the callback holds.
+    Line(usize),
+    /// A local that holds the call's result, by the line of its test.
+    Local(usize, String),
 }
 
 impl ReadCalls {
@@ -431,17 +442,17 @@ impl ReadCalls {
             .trim();
         // Several assertions on one local read one call, so a local counts
         // once for its test; a call in the assertion counts where it sits.
-        let at = if observed.contains('(') {
-            assertion
-                .observed_start
-                .map_or(assertion.line, |start| start as usize)
+        let call = if !observed.contains('(') {
+            ReadCall::Local(test.line, observed.to_string())
+        } else if let Some(start) = assertion.observed_start {
+            ReadCall::At(start as usize)
         } else {
-            test.line
+            ReadCall::Line(assertion.line)
         };
         self.calls
             .entry(test.file.clone())
             .or_default()
-            .insert((at, observed.to_string()));
+            .insert(call);
         self.names
             .entry(test.file.clone())
             .or_default()
@@ -454,11 +465,10 @@ impl ReadCalls {
     fn calls_in(&self, file: &Path, masked: &str) -> usize {
         let mut locals: BTreeMap<&str, usize> = BTreeMap::new();
         let mut calls = 0;
-        for (_, observed) in self.calls.get(file).into_iter().flatten() {
-            if observed.contains('(') {
-                calls += 1;
-            } else {
-                *locals.entry(observed.as_str()).or_default() += 1;
+        for call in self.calls.get(file).into_iter().flatten() {
+            match call {
+                ReadCall::At(_) | ReadCall::Line(_) => calls += 1,
+                ReadCall::Local(_, local) => *locals.entry(local.as_str()).or_default() += 1,
             }
         }
         calls
@@ -508,7 +518,7 @@ fn tests_only_make_read_calls(
         .chain(related.iter().copied())
         .collect();
     let counted = files.into_iter().all(|file| {
-        let Some(source) = module_text(file, root) else {
+        let Some(source) = module_text(file, root).and_then(|text| as_extracted(file, text)) else {
             return false;
         };
         let mut names: BTreeSet<&str> = BTreeSet::from([owner.name.as_str()]);
@@ -536,6 +546,26 @@ fn tests_only_make_read_calls(
         })
         .collect();
     counted && super::owner_load_paths::owner_is_loaded_only_by(owner, &read_names, root)
+}
+
+/// The test file as its assertions were read: calls of same-file assertion
+/// helpers replaced by what the helpers run (#9636). `None` when a call of
+/// such a helper stays as written, in a hook or with an argument that is not a
+/// literal: it runs the owner with inputs nothing here has read.
+fn as_extracted(file: &Path, text: String) -> Option<String> {
+    use super::helper_inline::{inline_test_helpers, inlined_source_without_helpers};
+    let inlined = parse_on_worker(file, &text, |file, text, allocator| {
+        let parsed = Parser::new(allocator, text, source_type_for(file)).parse();
+        if !parsed.errors.is_empty() {
+            return None;
+        }
+        Some(
+            inline_test_helpers(&parsed.program.body, text)
+                .map(|_| inlined_source_without_helpers(&parsed.program.body, text)),
+        )
+    })
+    .ok()??;
+    inlined.unwrap_or(Some(text))
 }
 
 fn module_text(file: &Path, root: &Path) -> Option<String> {
