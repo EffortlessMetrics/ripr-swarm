@@ -658,12 +658,13 @@ fn writes_a_pattern(code: &str) -> bool {
         .iter()
         .flat_map(|keyword| [format!("{keyword}{{"), format!("{keyword}[")])
         .any(|text| compact.contains(&text))
-        || code.char_indices().any(|(at, ch)| {
-            let after = code[at + ch.len_utf8()..].trim_start();
-            matches!(ch, ']' | '}')
-                && (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
-                    || after.starts_with("of ")
-                    || after.starts_with("in "))
+        // Only a closing bracket looks ahead: a long run of spaces is not
+        // skipped again from each of its characters.
+        || code.match_indices([']', '}']).any(|(at, _)| {
+            let after = code[at + 1..].trim_start();
+            after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
+                || after.starts_with("of ")
+                || after.starts_with("in ")
         })
 }
 
@@ -1567,3 +1568,6 @@ impl<'a> Visit<'a> for LiteralCalls<'_, '_, '_, 'a> {
         walk::walk_call_expression(self, call);
     }
 }
+
+#[cfg(test)]
+mod tests;
