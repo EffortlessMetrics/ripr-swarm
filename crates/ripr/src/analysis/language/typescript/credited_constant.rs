@@ -413,9 +413,7 @@ impl Reads {
         if self.names.contains(&root) {
             return Some(path);
         }
-        let named = path
-            .first()
-            .is_some_and(|it| self.names.contains(it));
+        let named = path.first().is_some_and(|it| self.names.contains(it));
         (named && self.receivers.contains(&root)).then(|| path.split_off(1))
     }
 }

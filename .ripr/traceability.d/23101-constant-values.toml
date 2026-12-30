@@ -2,10 +2,10 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
-  "crates/ripr/src/analysis/language/typescript/tests/constant_observation_tests.rs::an_assertion_that_passes_on_both_values_earns_no_credit",
-  "crates/ripr/src/analysis/language/typescript/tests/constant_observation_tests.rs::an_assertion_that_tells_the_values_apart_keeps_its_credit",
-  "crates/ripr/src/analysis/language/typescript/tests/constant_observation_tests.rs::a_nested_value_and_a_plain_constant_are_put_into_the_assertion",
+  "crates/ripr/src/analysis/language/typescript/tests/credited_constant_tests.rs::an_assertion_that_passes_on_both_values_earns_no_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/credited_constant_tests.rs::an_assertion_that_tells_the_values_apart_keeps_its_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/credited_constant_tests.rs::a_nested_value_and_a_plain_constant_are_put_into_the_assertion",
 ]
 code = [
-  "crates/ripr/src/analysis/language/typescript/constant_observation.rs::constant_values",
+  "crates/ripr/src/analysis/language/typescript/credited_constant.rs::constant_values",
 ]

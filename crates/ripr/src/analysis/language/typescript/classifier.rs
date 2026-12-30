@@ -172,7 +172,7 @@ pub(crate) struct CreditFacts<'a> {
     /// (#21734) of the changed fields of a returned object literal.
     pub(crate) changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
     /// #23101: the old and new values of a changed module constant.
-    pub(crate) constant_values: Option<&'a super::constant_observation::ConstantValues>,
+    pub(crate) constant_values: Option<&'a super::credited_constant::ConstantValues>,
     /// #18007: a key-level edit of a one-line returned literal (a key added,
     /// removed or renamed, or a spread member changed) and the fields it
     /// provably leaves alone.
@@ -13584,7 +13584,7 @@ fn classify_resolved_owner_once(
     let constant_values = context
         .single_line_replacement
         .then(|| {
-            super::constant_observation::constant_values(
+            super::credited_constant::constant_values(
                 owner,
                 line.checked_sub(owner.source_start_line()),
                 old_line_text,
@@ -21838,7 +21838,7 @@ struct Rule8LadderFacts<'a> {
     changed_fields: &'a [TypeScriptChangedField],
     unchanged_shorthand: Option<&'a str>,
     changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
-    constant_values: Option<&'a super::constant_observation::ConstantValues>,
+    constant_values: Option<&'a super::credited_constant::ConstantValues>,
     key_change: Option<&'a TypeScriptObjectKeyChange>,
 }
 
