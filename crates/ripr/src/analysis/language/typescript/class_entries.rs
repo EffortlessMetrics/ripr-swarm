@@ -128,6 +128,10 @@ fn class_entries_for(
         .iter()
         .filter_map(|member| member.source_text.as_deref())
         .collect();
+    let rebound: BTreeSet<String> = class_sources
+        .iter()
+        .flat_map(|source| super::class_heritage::this_rebound_names(source))
+        .collect();
     let callable: BTreeSet<&str> = nodes
         .iter()
         .map(|(_, node)| *node)
@@ -136,11 +140,12 @@ fn class_entries_for(
         .filter(|name| is_safe_javascript_identifier(name))
         // An unknown field key could replace any callee.
         .filter(|_| instance_fields.is_none_or(|fields| !fields.contains("*")))
-        .filter(|name| {
+        .filter(|_| {
             !class_sources
                 .iter()
-                .any(|source| rebinds_this_member(source, name))
+                .any(|source| defines_members_on_this(source))
         })
+        .filter(|name| !rebound.contains(*name))
         .collect();
 
     // Reverse edges: callee name -> names of the nodes that call it.
@@ -152,7 +157,15 @@ fn class_entries_for(
         let Some(executed) = executed_this_source(source) else {
             continue;
         };
+        // Each form of call below writes the callee after `this`, so only the
+        // names written there are asked, not every method of the class.
+        let written = names_written_on_this(&executed);
         for &callee in &callable {
+            if !written.contains::<str>(callee) {
+                continue;
+            }
+            #[cfg(test)]
+            CALLEE_QUESTIONS.with(|asked| asked.set(asked.get() + 1));
             if callee != node.name
                 && (contains_member_call_name(&executed, "this", callee)
                     || runs_this_method_reference(&executed, callee))
@@ -213,6 +226,29 @@ fn class_entries_for(
         }
     }
     out
+}
+
+/// The names written straight after `this.`, `this?.` or `this!.`.
+fn names_written_on_this(text: &str) -> BTreeSet<&str> {
+    text.match_indices("this")
+        .filter_map(|(idx, this)| {
+            let rest = &text[idx + this.len()..];
+            let rest = [".", "?.", "!."]
+                .iter()
+                .find_map(|access| rest.strip_prefix(access))?;
+            let len = rest
+                .find(|ch| !is_javascript_identifier_char(ch))
+                .unwrap_or(rest.len());
+            (len > 0).then(|| &rest[..len])
+        })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Caller and callee pairs whose text was searched on this thread.
+    pub(super) static CALLEE_QUESTIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// The method source with comments, strings and templates masked, the body of
@@ -899,32 +935,54 @@ fn contains_word(text: &str, word: &str) -> bool {
 /// `true` when `source` assigns, deletes or defines `this.name`, so the
 /// instance may carry its own `name` in place of the prototype method.
 pub(crate) fn rebinds_this_member(source: &str, name: &str) -> bool {
+    let needle = format!("this.{name}");
+    source
+        .match_indices(&needle)
+        .any(|(idx, _)| rebinds_this_member_at(source, idx, idx + needle.len()))
+        || defines_members_on_this(source)
+}
+
+/// `true` when `source` hands `this` to a call that may define any member.
+pub(super) fn defines_members_on_this(source: &str) -> bool {
+    source.contains("defineProperty(this")
+        || source.contains("defineProperties(this")
+        || source.contains("setPrototypeOf(this")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Uses of `this.name` judged on this thread, for the work guard of
+    /// `class_heritage::this_rebound_names`.
+    pub(super) static THIS_MEMBER_USES_JUDGED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// `true` when the `this.name` written in `source[start..end]` is assigned or
+/// deleted there. False when the span is part of a longer name or path.
+pub(super) fn rebinds_this_member_at(source: &str, start: usize, end: usize) -> bool {
     const COMPOUND: [&str; 14] = [
         "+=", "-=", "*=", "/=", "%=", "**=", "||=", "&&=", "??=", "<<=", ">>=", "&=", "|=", "^=",
     ];
-    let needle = format!("this.{name}");
-    source.match_indices(&needle).any(|(idx, _)| {
-        let before_ok = source[..idx]
+    #[cfg(test)]
+    THIS_MEMBER_USES_JUDGED.with(|judged| judged.set(judged.get() + 1));
+    let before_ok = source[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.');
+    let after = &source[end..];
+    if !before_ok
+        || after
             .chars()
-            .next_back()
-            .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.');
-        let after = &source[idx + needle.len()..];
-        if !before_ok
-            || after
-                .chars()
-                .next()
-                .is_some_and(is_javascript_identifier_char)
-        {
-            return false;
-        }
-        let rest = after.trim_start();
-        let assigned = rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>");
-        let compound = COMPOUND.iter().any(|op| rest.starts_with(op));
-        let deleted = source[..idx].trim_end().ends_with("delete");
-        assigned || compound || deleted
-    }) || source.contains("defineProperty(this")
-        || source.contains("defineProperties(this")
-        || source.contains("setPrototypeOf(this")
+            .next()
+            .is_some_and(is_javascript_identifier_char)
+    {
+        return false;
+    }
+    let rest = after.trim_start();
+    let assigned = rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>");
+    let compound = COMPOUND.iter().any(|op| rest.starts_with(op));
+    let deleted = source[..start].trim_end().ends_with("delete");
+    assigned || compound || deleted
 }
 
 /// `true` when `text` assigns, deletes from a prototype, or defines a member
@@ -977,3 +1035,7 @@ fn deletes_prototype_member_at(text: &str, dot: usize) -> bool {
     text[..dot - chain].trim_end().ends_with("delete")
         && text[dot - chain..dot].ends_with(".prototype")
 }
+
+#[cfg(test)]
+#[path = "class_entries/callee_question_tests.rs"]
+mod callee_question_tests;

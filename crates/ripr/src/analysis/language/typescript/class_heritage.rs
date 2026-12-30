@@ -30,7 +30,7 @@
 //! heritage (`extends mixin(Base)`, `extends ns.Base`) are not recorded.
 
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One top-level class declaration that extends a plain identifier.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -280,20 +280,32 @@ fn returns_a_value(constructor: &str) -> bool {
     })
 }
 
-/// Names the class text assigns, deletes or defines on `this`.
-fn this_rebound_names(class_text: &str) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for (idx, _) in class_text.match_indices("this.") {
-        let name: String = class_text[idx + "this.".len()..]
-            .chars()
-            .take_while(|ch| is_javascript_identifier_char(*ch))
-            .collect();
+/// Names the class text assigns, deletes or defines on `this`: every name for
+/// which `rebinds_this_member` holds. Each use is judged where it stands, so
+/// the cost is one pass over the text. Asking that function per use searched
+/// the whole class again each time (VS Code has classes of 0.8 MB with
+/// thousands of uses).
+pub(super) fn this_rebound_names(class_text: &str) -> BTreeSet<String> {
+    let every_name = super::class_entries::defines_members_on_this(class_text);
+    let mut names = BTreeSet::new();
+    for (idx, prefix) in class_text.match_indices("this.") {
+        let start = idx + prefix.len();
+        let rest = &class_text[start..];
+        let len = rest
+            .find(|ch| !is_javascript_identifier_char(ch))
+            .unwrap_or(rest.len());
+        let name = &rest[..len];
         if !name.is_empty()
-            && !names.contains(&name)
-            && super::class_entries::rebinds_this_member(class_text, &name)
+            && !names.contains(name)
+            && (every_name
+                || super::class_entries::rebinds_this_member_at(class_text, idx, start + len))
         {
-            names.push(name);
+            names.insert(name.to_string());
         }
     }
     names
 }
+
+#[cfg(test)]
+#[path = "class_heritage/rebound_names_tests.rs"]
+mod rebound_names_tests;
