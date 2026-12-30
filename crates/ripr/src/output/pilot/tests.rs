@@ -1,4 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
+
+#[path = "diff_only_coverage_tests.rs"]
+mod diff_only_coverage_tests;
 use super::*;
 use crate::agent::loop_commands::check_repo_exposure_command;
 use crate::analysis::seams::SeamGripClass;
@@ -112,6 +115,7 @@ fn pilot_context(artifacts: &PilotArtifacts) -> PilotSummaryContext<'_> {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     }
 }
 
@@ -198,6 +202,7 @@ fn pilot_context_with_python<'a>(
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     }
 }
 
@@ -1263,6 +1268,7 @@ fn pilot_summary_json_contains_config_state_artifacts_and_next_commands() {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     };
 
     let json = crate::testing::cwd_placeholder::project_cwd_text(&render_pilot_summary_json(
@@ -1855,6 +1861,7 @@ fn timeout_summary_json_is_partial_and_points_to_retry() {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     };
 
     let json = render_pilot_timeout_summary_json(context);
@@ -1920,6 +1927,7 @@ fn pilot_context_without_config<'a>(artifacts: &'a PilotArtifacts) -> PilotSumma
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     }
 }
 
@@ -2906,6 +2914,20 @@ fn repair_ineligibility_reason_tokens_are_pinned() {
             "named_static_limitation",
         ]
     );
+    let own = [
+        commands::PilotRepairIneligibilityReason::ConfiguredOff,
+        commands::PilotRepairIneligibilityReason::CheckFindsNoTestPath,
+        commands::PilotRepairIneligibilityReason::NoEditableTestTarget,
+    ]
+    .map(commands::PilotRepairIneligibilityReason::as_str);
+    assert_eq!(
+        own,
+        [
+            "configured_off",
+            "check_finds_no_test_path",
+            "no_editable_test_target",
+        ]
+    );
     assert_eq!(
         super::commands::PilotRepairIneligibilityReason::NoEditableTestTarget.as_str(),
         "no_editable_test_target"
@@ -3273,6 +3295,7 @@ fn pilot_next_steps_name_the_dirty_target_precondition_only_when_it_applies() ->
     let no_change = PilotCurrentChange::NoChange {
         base: None,
         working_tree: false,
+        untracked_diff_only: Box::new([]),
     };
 
     let render = |render_root: &Path,
@@ -4587,6 +4610,7 @@ fn pilot_renderers_disclose_language_routes_with_or_without_rust_seams() -> Resu
     let no_change = PilotCurrentChange::NoChange {
         base: None,
         working_tree: false,
+        untracked_diff_only: Box::new([]),
     };
     let with_routes = PilotSummaryContext {
         config: None,
@@ -6863,6 +6887,7 @@ fn pilot_renderers_say_whether_the_top_recommendation_is_in_the_current_change()
     let based_context = PilotSummaryContext {
         current_change: Some(&uncommitted),
         requested_base: Some("origin/release-1"),
+        refused_starts: None,
         ..pilot_context(&artifacts)
     };
     let based_terminal = render_pilot_terminal(&entries, based_context);
@@ -7741,20 +7766,24 @@ fn pilot_summary_md_keeps_placement_text_when_route_lacks_only_a_test_location()
 /// #20253: the inventory analyzed nothing only with Rust on, no production
 /// file and no seam.
 #[test]
-fn rust_not_analyzed_needs_rust_on_no_production_file_and_no_seam() {
+fn rust_not_analyzed_needs_rust_on_no_production_file_and_no_seam() -> Result<(), String> {
     for (enabled, files, seams, expected) in [
         (true, 0, 0, true),
         (false, 0, 0, false),
         (true, 1, 0, false),
         (true, 0, 1, false),
     ] {
+        let language = if enabled { "rust" } else { "python" };
+        let config =
+            crate::config::tests_only_parse(&format!("[languages]\nenabled = [\"{language}\"]\n"))?;
         assert_eq!(
-            RustNotAnalyzed::from_inventory(Path::new("."), enabled, files, seams, 2, &[], &[])
+            RustNotAnalyzed::from_inventory(Path::new("."), &config, files, seams, 2, &[], &[])
                 .is_some(),
             expected,
             "enabled={enabled} files={files} seams={seams}"
         );
     }
+    Ok(())
 }
 
 /// #20253: a skipped test file is not the reason, only name-only skips get the
@@ -7765,7 +7794,7 @@ fn rust_not_analyzed_names_only_skipped_source() -> Result<(), String> {
     let build = |skipped: &[&str], by_name: &[&str]| {
         RustNotAnalyzed::from_inventory(
             Path::new("."),
-            true,
+            &crate::config::RiprConfig::default(),
             0,
             0,
             1,
@@ -7836,7 +7865,15 @@ fn rust_not_analyzed_verdict_yields_to_other_explanations() -> Result<(), String
     use crate::domain::LanguageId;
 
     let artifacts = pilot_artifacts();
-    let not_analyzed = RustNotAnalyzed::from_inventory(Path::new("."), true, 0, 0, 1, &[], &[]);
+    let not_analyzed = RustNotAnalyzed::from_inventory(
+        Path::new("."),
+        &crate::config::RiprConfig::default(),
+        0,
+        0,
+        1,
+        &[],
+        &[],
+    );
     let routes = |files: &[(LanguageId, &str)],
                   unanalyzed: Vec<(&'static str, usize)>,
                   rust_present: bool| {

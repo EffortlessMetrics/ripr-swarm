@@ -1099,6 +1099,9 @@ fn imported_anyhow_wrapper_forwards_unless_anyhow_is_rebound() -> Result<(), Str
         "use {anyhow::anyhow, std::path::Path};",
         "use {anyhow::{anyhow, Result}};",
         "use {anyhow, anyhow::anyhow};",
+        // #21534: `#[macro_use]` of an audited release imports its own
+        // `anyhow!` and no trusted name.
+        "#[macro_use]\nextern crate anyhow;",
     ] {
         let (source, diff, line) = with_prelude(prelude)?;
         for family in ["predicate", "return_value"] {
@@ -1132,7 +1135,16 @@ fn imported_anyhow_wrapper_forwards_unless_anyhow_is_rebound() -> Result<(), Str
             "use {anyhow::anyhow, std::path::Path};",
         ),
         ("glob import", AUDITED, "use anyhow::*;"),
-        ("macro_use", AUDITED, "#[macro_use]\nextern crate anyhow;"),
+        (
+            "macro_use of an unaudited release",
+            &[("anyhow", "1.0.99")][..],
+            "#[macro_use]\nextern crate anyhow;",
+        ),
+        (
+            "macro_use beside a module that rebinds it",
+            AUDITED,
+            "#[macro_use]\nextern crate anyhow;\n#[macro_use]\nmod m { macro_rules! anyhow { ($($t:tt)*) => { return 5 }; } }",
+        ),
         (
             "grouped self import",
             AUDITED,
@@ -2846,15 +2858,22 @@ fn return_value_behind_a_row_transferring_chain_keeps_its_reading() -> Result<()
         Some("helper_owner_call"),
         "{finding}"
     );
+    // #20862: `input.len() > 3` -> `3 < input.len()` respells one
+    // comparison, and #19481 now reads the mirrored side as `input.len() > 3`,
+    // so the boundary reader judges it. No row lands on the boundary, so
+    // `infection_unknown` is the honest reading; main's `infect: yes` came from
+    // reading the literal `3` as the operand. The row transfer still binds
+    // the literal inputs, which the reason names (the abstaining siblings
+    // cannot map them).
+    let summary = finding["ripr"]["infect"]["summary"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(!summary.contains("computed argument"), "{finding}");
     assert!(
-        !finding["ripr"]["infect"]["summary"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("computed argument"),
+        summary.contains("computed from literal inputs"),
         "{finding}"
     );
-    assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
-    assert_eq!(finding["ripr"]["infect"]["state"], "yes", "{finding}");
+    assert_eq!(finding["classification"], "infection_unknown", "{finding}");
     Ok(())
 }
 
@@ -2894,8 +2913,21 @@ fn return_value_behind_a_literal_chain_argument_keeps_its_reading() -> Result<()
         Some("helper_owner_call"),
         "{finding}"
     );
-    assert_eq!(finding["ripr"]["infect"]["state"], "yes", "{finding}");
-    assert_ne!(finding["classification"], "infection_unknown", "{finding}");
+    // #20862: `input.len() > 3` -> `3 < input.len()` respells one
+    // comparison, and #19481 now reads the mirrored side as `input.len() > 3`,
+    // so the boundary reader judges it. No row lands on the boundary, so
+    // `infection_unknown` is the honest reading; main's `infect: yes` came from
+    // reading the literal `3` as the operand. The row transfer still binds
+    // the literal inputs, which the reason names (the abstaining siblings
+    // cannot map them).
+    let summary = finding["ripr"]["infect"]["summary"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        summary.contains("computed from literal inputs"),
+        "{finding}"
+    );
+    assert_eq!(finding["classification"], "infection_unknown", "{finding}");
     Ok(())
 }
 
@@ -2934,7 +2966,11 @@ fn return_value_behind_a_receiver_field_chain_argument_abstains() -> Result<(), 
 fn return_value_behind_a_receiver_tuple_index_keeps_its_reading() -> Result<(), String> {
     let source = receiver_wide_source("self.0", "(&'static str);", "W(\"\")");
     let finding = family_finding(&source, WIDE_DIFF, "return_value")?;
-    assert_ne!(finding["classification"], "infection_unknown", "{finding}");
+    // #20862: the respelled comparison is judged by the boundary reader
+    // (see `return_value_behind_a_literal_chain_argument_keeps_its_reading`),
+    // which does not map the `self.0` row, so this reads `infection_unknown`
+    // too. It must never read `exposed` for an edit no test can notice.
+    assert_eq!(finding["classification"], "infection_unknown", "{finding}");
     Ok(())
 }
 
@@ -3177,7 +3213,7 @@ fn forwarder_method_receiver_of_an_unestablished_type_is_not_related() -> Result
     for tests in [
         // A parameter-typed or rebound receiver is not built as a `Pool` here.
         "        let mut pool = std::collections::HashSet::<usize>::new();\n        assert!(pool.grow(4).is_ok());",
-        "        let mut pool = make_pool();\n        assert_eq!(pool.grow(4), Ok(true));",
+        "        let mut pool = std::convert::identity(make_pool());\n        assert_eq!(pool.grow(4), Ok(true));",
         "        let mut pool = Pool { spilled: false };\n        let mut pool = vec![1];\n        assert_eq!(pool.grow(4), Ok(true));",
     ] {
         let finding = forwarder_finding(
@@ -3187,6 +3223,23 @@ fn forwarder_method_receiver_of_an_unestablished_type_is_not_related() -> Result
         )?;
         assert_forwarder_not_related(&finding, tests);
     }
+    Ok(())
+}
+
+// #20447: the return type `make_pool` declares types the receiver.
+#[test]
+fn forwarder_method_receiver_built_by_a_declared_function_is_related() -> Result<(), String> {
+    let finding = forwarder_finding(
+        "fn make_pool() -> Pool { Pool { spilled: false } }",
+        FORWARDING_METHOD,
+        "        let mut pool = make_pool();\n        assert_eq!(pool.grow(4), Ok(true));",
+    )?;
+    assert_eq!(
+        relation_of(&finding, "grow_pins_the_boundary"),
+        Some("helper_owner_call"),
+        "{finding}"
+    );
+    assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
 

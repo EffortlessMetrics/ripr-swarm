@@ -831,7 +831,7 @@ fn fixture_statements_text(body_text: &str) -> Option<&str> {
 /// request method call (`client.get(`) or as a whole `return`/`yield` value,
 /// which hands the test the client it already gets.
 fn client_uses_other_than_requests(body: &str, client: &str) -> bool {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     body.match_indices(client).any(|(start, _)| {
         let end = start + client.len();
         let whole_word = !body[..start].chars().next_back().is_some_and(is_word)
@@ -1666,7 +1666,8 @@ pub(super) fn conftest_chain(test_file: &Path) -> impl Iterator<Item = PathBuf> 
 /// it: an autouse fixture, a `pytest_runtest_*` hook, `pytest_plugins`, or a
 /// conftest RIPR could not read (#6657). A recognized assertion stays
 /// recognized; only a clean no-assertion state is downgraded, so a conftest
-/// can never grant `NoAssertionLike`.
+/// can never grant `NoAssertionLike`. The same conftest also ends the reading
+/// that a test's calls run a module-level stand-in.
 ///
 /// `implicit_conftests` are the workspace-relative conftest paths known to
 /// install implicit setup. `is_unreadable_conftest` answers for a chain
@@ -1678,13 +1679,20 @@ pub(super) fn taint_admission_by_conftest(
     mut is_unreadable_conftest: impl FnMut(&Path) -> bool,
 ) {
     for test in tests {
-        if test.assertion_admission != PythonAssertionAdmission::NoAssertionLike {
+        if test.assertion_admission != PythonAssertionAdmission::NoAssertionLike
+            && test.constant_rebinding.module_stand_ins.is_empty()
+        {
             continue;
         }
         if conftest_chain(&test.file).any(|conftest| {
             implicit_conftests.contains(&conftest) || is_unreadable_conftest(&conftest)
         }) {
-            test.assertion_admission = PythonAssertionAdmission::Unresolved;
+            if test.assertion_admission == PythonAssertionAdmission::NoAssertionLike {
+                test.assertion_admission = PythonAssertionAdmission::Unresolved;
+            }
+            // Such a conftest may put the imported function back
+            // (`request.module.fee = core.fee`, #21626).
+            test.constant_rebinding.module_stand_ins.clear();
         }
     }
 }

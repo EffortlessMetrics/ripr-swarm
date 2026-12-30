@@ -17,8 +17,9 @@ Most surprises are explained by three parts of the `ripr check` screen.
    or an unexpected `head: HEAD` (committed history only) explains most empty
    results.
 2. **`Analysis outcome:`** says whether the analysis was complete and why the
-   result is what it is. Its `Counts:` line lists changed files, changed
-   lines, candidate lines (changed lines ripr considers) and findings.
+   result is what it is. Its `Counts:` line gives the size of the diff ripr
+   read. It adds candidate lines (changed lines ripr considers) when the
+   `Summary:` line above does not already account for them.
 3. **The exit code.** `0` means the command completed, with or without
    findings. `2` means it could not complete. `3` means ripr declined or a
    gate blocked. See [Exit codes](EXIT_CODES.md).

@@ -43,7 +43,7 @@ fn given_module_level_calls_of_a_registration_helper_then_an_importing_test_is_w
 
     let finding = finding_for(&source, TEST_PY)?;
 
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
     assert_ne!(finding.class, ExposureClass::Exposed);
     assert_eq!(finding.related_tests.len(), 1);
     let row = &finding.related_tests[0];
@@ -185,7 +185,7 @@ fn given_a_test_that_calls_a_same_named_function_of_another_module_then_no_relat
     assert!(finding.related_tests.is_empty());
     // The same workspace with the test importing the helper's own module
     // keeps the relation, so the rival definition alone withholds it.
-    assert_eq!(classify(TEST_PY)?.class, ExposureClass::WeaklyExposed);
+    assert_eq!(classify(TEST_PY)?.class, ExposureClass::StaticUnknown);
     Ok(())
 }
 

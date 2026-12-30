@@ -48,9 +48,13 @@ use super::related_tests::PythonHiddenCode;
 use super::source_facts::parse_module_result;
 use super::test_activation::binding_count;
 use super::{PythonFramework, PythonTest};
+use crate::analysis::committed_source::read_text_at;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+
+mod unrun_bodies;
+pub(super) use unrun_bodies::mark_unrun_case_bodies;
 
 /// Bound on base chains; a deeper chain keeps its reading.
 const MAX_BASE_DEPTH: usize = 16;
@@ -289,7 +293,7 @@ fn named_elsewhere(file: &Path, name: &str, sources: &HashMap<PathBuf, String>) 
         let mut hidden = PythonHiddenCode::new(text);
         text.match_indices(name).any(|(at, _)| {
             let end = at + name.len();
-            let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+            let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
             if text[..at].chars().next_back().is_some_and(is_word)
                 || text[end..].chars().next().is_some_and(is_word)
             {
@@ -321,7 +325,7 @@ fn collection_option_above(file: &Path, sources: &HashMap<PathBuf, String>, root
             };
             let found = match sources.get(&relative) {
                 Some(text) => mentions(text),
-                None => match std::fs::read_to_string(root.join(&relative)) {
+                None => match read_text_at(&root.join(&relative)) {
                     Ok(text) => mentions(&text),
                     // A file that exists but cannot be read may set the option.
                     Err(error) => error.kind() != std::io::ErrorKind::NotFound,

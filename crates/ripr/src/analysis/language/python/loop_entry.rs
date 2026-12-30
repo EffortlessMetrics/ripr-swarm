@@ -173,6 +173,7 @@ pub(super) fn python_unentered_loop_fallthrough_gap(
         reason,
         chained_receiver: false,
         no_input_runs: false,
+        some_call_raises: false,
     })
 }
 
@@ -499,6 +500,7 @@ pub(super) fn python_unentered_in_loop_if_gap(
         ),
         chained_receiver: false,
         no_input_runs: false,
+        some_call_raises: false,
     })
 }
 
@@ -756,7 +758,7 @@ fn is_code(raw: &str) -> bool {
 }
 
 fn is_identifier_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 fn is_identifier(text: &str) -> bool {
@@ -764,5 +766,5 @@ fn is_identifier(text: &str) -> bool {
     chars
         .next()
         .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
-        && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }

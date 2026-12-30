@@ -2172,7 +2172,7 @@ fn test_may_use_local_name(
     if !text.is_ascii() {
         return true;
     }
-    let is_word = |c: char| c == '_' || c.is_alphanumeric();
+    let is_word = |c: char| c == '_' || crate::analysis::is_name_letter(c);
     text.split(|c: char| !is_word(c))
         .filter(|word| !word.is_empty() && *word != test.name)
         .any(|word| {
@@ -2256,6 +2256,20 @@ fn function_spans(source: &str, statements: &[Stmt]) -> Vec<FunctionSpan> {
 /// and `sitecustomize` stay invisible.
 fn module_helper_heuristics(statements: &[Stmt]) -> bool {
     defines_assertion_like_helper(statements) || has_non_test_class_method(statements)
+}
+
+/// The same, without the functions and methods named in `read`: helpers whose
+/// calls the tests now hold as statements.
+pub(super) fn module_helpers_but(statements: &[Stmt], read: &BTreeSet<String>) -> bool {
+    let stays = |statement: &Stmt| !matches!(statement, Stmt::FunctionDef(function) if read.contains(function.name.as_str()));
+    let mut left = statements.to_vec();
+    left.retain(stays);
+    for statement in &mut left {
+        if let Stmt::ClassDef(class) = statement {
+            class.body.retain(stays);
+        }
+    }
+    module_helper_heuristics(&left)
 }
 
 /// The narrower half of the broad `implicit_reach` fact (#19567): code in this
@@ -2346,7 +2360,7 @@ pub(super) fn bound_import_names(imports: &[PythonImport]) -> Vec<String> {
 
 /// Whether `text` mentions `word` as a whole identifier.
 pub(super) fn mentions_word(text: &str, word: &str) -> bool {
-    let is_word = |c: char| c == '_' || c.is_alphanumeric();
+    let is_word = |c: char| c == '_' || crate::analysis::is_name_letter(c);
     let mut from = 0usize;
     while let Some(rel) = text[from..].find(word) {
         let start = from + rel;
@@ -2371,10 +2385,10 @@ fn is_flat_decorator(spelled: &str) -> bool {
     let name_ok = head
         .chars()
         .next()
-        .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+        .is_some_and(|c| c == '_' || c.is_alphabetic())
         && head
             .chars()
-            .all(|c| c == '_' || c == '.' || c.is_ascii_alphanumeric());
+            .all(|c| c == '_' || c == '.' || crate::analysis::is_name_letter(c));
     name_ok
         && rest.is_none_or(|group| {
             group.ends_with(')') && !group[1..group.len() - 1].contains(['(', ')'])

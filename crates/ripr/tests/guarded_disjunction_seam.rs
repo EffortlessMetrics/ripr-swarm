@@ -99,6 +99,69 @@ fn expect_grip(cases: &[Case], expected: &str) -> Result<(), String> {
 }
 
 #[test]
+fn a_boundary_row_whose_value_is_let_bound_does_not_grip_the_seam() -> Result<(), String> {
+    expect_grip(
+        &[
+            (
+                "flag || price >= 100",
+                "price >= 100",
+                "let p = 100;\n    assert_eq!(app::cut(p, true), 1);",
+            ),
+            (
+                "flag || price >= 100",
+                "price >= 100",
+                "let f = true;\n    let p = 100;\n    assert_eq!(app::cut(p, f), 1);",
+            ),
+            (
+                "flag || price > 100",
+                "price > 100",
+                "let p = 100;\n    assert_eq!(app::cut(p, true), 1);",
+            ),
+        ],
+        "activation_unknown",
+    )
+}
+
+#[test]
+fn a_let_bound_boundary_row_the_comparison_decides_keeps_its_grip() -> Result<(), String> {
+    expect_grip(
+        &[
+            (
+                "flag || price >= 100",
+                "price >= 100",
+                "let p = 100;\n    assert_eq!(app::cut(p, false), 1);",
+            ),
+            (
+                "flag || price >= 100",
+                "price >= 100",
+                "let p = 100;\n    assert_eq!(app::cut(p, true), 1);\n    assert_eq!(app::cut(p, false), 1);",
+            ),
+        ],
+        "strongly_gripped",
+    )
+}
+
+#[test]
+fn a_mutated_or_non_boundary_let_bound_row_keeps_its_seam_reading() -> Result<(), String> {
+    expect_grip(
+        &[(
+            "flag || price >= 100",
+            "price >= 100",
+            "let mut p = 100;\n    p = 50;\n    assert_eq!(app::cut(p, true), 1);",
+        )],
+        "weakly_gripped",
+    )?;
+    expect_grip(
+        &[(
+            "flag || price >= 100",
+            "price >= 100",
+            "let p = 101;\n    assert_eq!(app::cut(p, true), 1);",
+        )],
+        "weakly_gripped",
+    )
+}
+
+#[test]
 fn a_boundary_row_another_operand_decides_does_not_grip_the_seam() -> Result<(), String> {
     expect_grip(
         &[
@@ -124,6 +187,12 @@ fn a_boundary_row_another_operand_decides_does_not_grip_the_seam() -> Result<(),
                 "!flag || price >= 100",
                 "price >= 100",
                 "assert_eq!(app::cut(100, false), 1);",
+            ),
+            // A guard bound to its literal reads as the literal (#20206).
+            (
+                "flag || price >= 100",
+                "price >= 100",
+                "let f = true;\n    assert_eq!(app::cut(100, f), 1);",
             ),
         ],
         "activation_unknown",
@@ -175,11 +244,11 @@ fn a_condition_the_rule_cannot_read_keeps_its_seam_reading() -> Result<(), Strin
                 "price >= 100",
                 "assert_eq!(app::cut(100, true), 1);",
             ),
-            // A guard the call does not spell as a literal.
+            // A guard that is neither a literal nor bound to one.
             (
                 "flag || price >= 100",
                 "price >= 100",
-                "let f = true;\n    assert_eq!(app::cut(100, f), 1);",
+                "let f = 2 > 1;\n    assert_eq!(app::cut(100, f), 1);",
             ),
         ],
         "strongly_gripped",

@@ -24,6 +24,7 @@ pub(crate) use doctests::cfg_gate_is_off_on_native_host;
 pub(crate) use doctests::owner_gate_atoms;
 pub(crate) use doctests::test_gate_is_default_enabled;
 pub(crate) use execution_context::ExecutionContext;
+pub(in crate::analysis) use role_composition::discovered_test_root_directory;
 pub(in crate::analysis) use role_composition::resolve_relative as resolve_relative_module_path;
 pub(crate) use role_composition::unindexed_files_in_skipped_targets;
 pub(crate) mod cfg_predicates;
@@ -56,6 +57,9 @@ mod bolero;
 mod bolero_tests;
 pub(crate) mod member_crates;
 mod model;
+mod package_scope;
+pub(crate) use package_scope::PackageScope;
+pub(in crate::analysis) use package_scope::is_standard_macro;
 mod parameterized_tests;
 mod process_memo;
 pub(crate) use process_memo::enable_process_fact_memo;
@@ -63,6 +67,7 @@ mod proptest;
 #[cfg(test)]
 mod proptest_tests;
 mod role_composition;
+pub(crate) mod skipped_sources;
 mod stray_files;
 
 #[cfg(test)]
@@ -379,6 +384,8 @@ fn reuse_cached_index(
         // without changing the indexed Rust files. Do not retain a cached
         // absent/present export or the assertion sites derived from it.
         cached.index.member_crates = member_crates::MemberCrates::new(root);
+        // #20863: a file that discovery skips is in no reuse comparison.
+        cached.index.skipped_rust_sources = std::sync::OnceLock::new();
         cached.index.call_identity_memos.clear();
         // #5171: embedded resource bytes are not part of the Rust-file reuse
         // comparison; refresh producer-owned edges from the current workspace.
@@ -683,18 +690,20 @@ pub(crate) use test_styles::attributes_define_test;
 // Keep compilation-unit rebasing available at the facts facade for index consumers.
 pub(crate) use includes::compilation_unit_path_from_parents;
 pub(crate) use includes::literal_include_fragments;
+pub(crate) use includes::repository_relative_target;
 pub use index::{FactSlice, FileData, FileFactsView};
 pub(crate) use local_test_alias::imported_test_alias_crate;
 #[cfg(test)]
 pub(crate) use model::OwnedRustIndex;
 pub use model::{
-    CallFact, CallText, FileFacts, FunctionContainer, FunctionFact, FunctionImplContext,
-    FunctionItemFact, FunctionSourceRole, FunctionSummary, HarnessLimitationFact,
-    HarnessSelectorCapability, HarnessSubjectClaim, HarnessSubjectFact, LetBindingFact,
-    LiteralFact, MacroGeneratedOrigin, ModuleDeclarationFact, ModulePathTarget, OracleFact,
-    ProbeShapeFact, ProbeShapeKind, ResolvedIncludeParent, ReturnFact, RustIncludeLimitation,
-    RustIndex, SharedFactSlice, SourceRoleProvenance, SourceRoleProvenanceEdge,
-    SourceRoleProvenanceEdgeKind, SourceText, TestFact, TestSummary, UnresolvedPropertyMacroFact,
+    BindingScopeEnd, CallFact, CallText, FileFacts, FunctionContainer, FunctionFact,
+    FunctionImplContext, FunctionItemFact, FunctionSourceRole, FunctionSummary,
+    HarnessLimitationFact, HarnessSelectorCapability, HarnessSubjectClaim, HarnessSubjectFact,
+    LetBindingFact, LiteralFact, MacroGeneratedOrigin, ModuleDeclarationFact, ModulePathTarget,
+    OracleFact, ProbeShapeFact, ProbeShapeKind, ResolvedIncludeParent, ReturnFact,
+    RustIncludeLimitation, RustIndex, SharedFactSlice, SourceRoleProvenance,
+    SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind, SourceText, TestFact, TestSummary,
+    UnresolvedPropertyMacroFact,
 };
 // Hot evidence loops hash each indexed file once and validate by digest.
 pub(crate) use model::EvidencePassFilesystemCurrentness;

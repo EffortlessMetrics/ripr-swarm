@@ -698,9 +698,7 @@ impl RepairRouteRefusal {
             Self::SeamGrippedFindingNot => "no repair start offered: `ripr check` reads a gap \
                  or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds \
                  its tests already notice changes there (exposed), so it has no gap to start \
-                 from. The two read different evidence (your changed lines versus the surrounding \
-                 code as a whole) and ripr does not start a repair on conflicting evidence; follow the \
-                 Next step above"
+                 from; follow the Next step above"
                 .to_string(),
             Self::SeveralBindingSeams => "no repair start offered: several gaps bind this finding \
                  and the check screen never picks one; `ripr repair` needs the ID of the gap \
@@ -797,6 +795,10 @@ pub(crate) struct FindingNavigation {
     /// The repair route the check pipeline computed for its selected
     /// finding (#8166 Slice C). Absent means no route is printed.
     repair_route: Option<RepairRoute>,
+    /// The start of the gap the selected finding leads ahead of, when the
+    /// selected finding has none (#21212). Its own field, so the selected
+    /// finding keeps its refusal.
+    displaced_repair_route: Option<RepairRoute>,
     /// The gap-bound repair start for a TypeScript finding (#9103). Absent
     /// unless the check pipeline validated the finding's repair packet.
     gap_repair_route: Option<GapRepairRoute>,
@@ -811,6 +813,18 @@ pub(crate) struct FindingNavigation {
     finding_routes_withheld: bool,
 }
 
+/// The ` --was CONDITION` a stub command ends with, or nothing.
+pub(crate) fn stub_was_args(was: Option<&str>) -> String {
+    was.map_or_else(String::new, |was| format!(" --was {}", shell_arg(was)))
+}
+
+/// True when `token` can be pasted into a shell command unquoted.
+fn shell_safe_token(token: &str) -> bool {
+    !token
+        .chars()
+        .any(|c| c.is_whitespace() || "'\"`$\\;&|<>()*?[]{}!#~".contains(c))
+}
+
 impl FindingNavigation {
     pub(crate) fn legacy() -> Self {
         Self {
@@ -823,6 +837,7 @@ impl FindingNavigation {
             root_display: ".".to_string(),
             stub_routes: Vec::new(),
             repair_route: None,
+            displaced_repair_route: None,
             gap_repair_route: None,
             repair_route_refusal: None,
             finding_routes_withheld: false,
@@ -870,8 +885,19 @@ impl FindingNavigation {
     /// finding.
     pub(crate) fn repair_route_for(&self, finding_id: &str) -> Option<&RepairRoute> {
         self.repair_route
-            .as_ref()
-            .filter(|route| route.finding_id == finding_id)
+            .iter()
+            .chain(self.displaced_repair_route.iter())
+            .find(|route| route.finding_id == finding_id)
+    }
+
+    /// Carry the start of the gap the selected finding leads ahead of (#21212).
+    pub(crate) fn with_displaced_repair_route(mut self, route: Option<RepairRoute>) -> Self {
+        self.displaced_repair_route = route;
+        self
+    }
+
+    pub(crate) fn displaced_repair_route(&self) -> Option<&RepairRoute> {
+        self.displaced_repair_route.as_ref()
     }
 
     /// The gap-bound repair route for `finding_id`, when one was computed.
@@ -947,17 +973,47 @@ impl FindingNavigation {
     /// runnable test (#5355). It reads the working tree at the same root.
     /// `kind` is the finding's probe family, so the stub targets the seam
     /// the finding reported when its line holds several (#5471).
-    pub(crate) fn stub_seam_command(&self, seam_id: &str) -> String {
-        format!("{} --seam-id {}", self.stub_prefix, shell_arg(seam_id))
-    }
-
-    pub(crate) fn stub_command(&self, file: &str, line: usize, kind: &str) -> String {
+    /// `was` is the old condition the stub's inputs depend on (#21814).
+    pub(crate) fn stub_command(
+        &self,
+        file: &str,
+        line: usize,
+        kind: &str,
+        was: Option<&str>,
+    ) -> String {
         format!(
-            "{} --at {} --kind {}",
+            "{} --at {} --kind {}{}",
             self.stub_prefix,
             shell_arg(&format!("{file}:{line}")),
-            shell_arg(kind)
+            shell_arg(kind),
+            stub_was_args(was)
         )
+    }
+
+    /// [`Self::stub_command`] for a seam `--at` cannot pick out of its line.
+    pub(crate) fn stub_seam_command(&self, seam_id: &str, was: Option<&str>) -> String {
+        format!(
+            "{} --seam-id {}{}",
+            self.stub_prefix,
+            shell_arg(seam_id),
+            stub_was_args(was)
+        )
+    }
+
+    /// The manual stub route MCP refusal guidance prints (#11622).
+    pub(crate) fn agent_stub_refusal_command(
+        &self,
+        stub_route: Option<&(String, usize, &str)>,
+        stub_seam_id: Option<&str>,
+        was: Option<&str>,
+    ) -> Option<String> {
+        match (stub_route, stub_seam_id) {
+            (Some(_), Some(id)) if shell_safe_token(id) => Some(self.stub_seam_command(id, was)),
+            (Some((file, line, family)), None) if shell_safe_token(file) => {
+                Some(self.stub_command(file, *line, family, was))
+            }
+            _ => None,
+        }
     }
 
     /// The `ripr check --json` command that lists finding ids for the same
@@ -1043,6 +1099,7 @@ pub(crate) fn finding_navigation_with_worktree(
         root_display: bound_root(&input.root.display().to_string()),
         stub_routes: Vec::new(),
         repair_route: None,
+        displaced_repair_route: None,
         gap_repair_route: None,
         repair_route_refusal: None,
         finding_routes_withheld: false,

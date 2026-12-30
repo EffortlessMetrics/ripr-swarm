@@ -269,7 +269,11 @@ serves those five plus `ripr.gitTimeoutMs` and `ripr.refreshDeadlineMs` through
 user, workspace or folder setting sets them to a value other than `inherit`,
 so `ripr.toml` `[analysis]` and `[lsp]` values apply otherwise. Changing
 `ripr.enabled`, `ripr.server.*`, `ripr.check.mode`, or `ripr.baseRef` restarts
-the client so the next diagnostic refresh uses the new configuration.
+the client so the next diagnostic refresh uses the new configuration. A change
+made while such a restart is still starting the server is followed by one more
+restart, so the last value saved is the one in use. A window that is idle
+because it holds no project stays idle when one of these settings changes, or
+when a folder without a project is added to it.
 `ripr.trace.server` applies live. The server re-reads the other keys without a
 restart.
 
@@ -286,6 +290,7 @@ place to check when no diagnostics appear.
 - disabled by `ripr.enabled = false` (main status-bar item hidden; `ripr: Show Status` still names it)
 - workspace unresolved (main status-bar item stays visible as `ripr: open workspace`)
 - server unavailable (main status-bar item stays visible as `ripr: server missing`; clicking it runs `ripr: Show Status`)
+- server found but unable to serve (`ripr: server failed`; the tooltip says why)
 - analysis queued
 - analysis running
 - analysis complete (ripr-flagged changes present)
@@ -446,7 +451,7 @@ the Command Palette, each takes what the cursor line's Quick Fix offers (Open
 Best Related Test also accepts the line's CodeLens), asks which one when there
 are several, and says so when there is none.
 
-The code action `Inspect finding: copy context packet` includes `finding_id` and
+The code action `Inspect finding: copy details as JSON` includes `finding_id` and
 `probe_id` from the diagnostic data so the server can resolve the finding
 without re-running workspace analysis.
 
@@ -705,6 +710,13 @@ manifest failures: `cargo install ripr` does not repair those. A resolved
 binary that fails to start is a separate `ripr: server failed` status and
 uses Show Output (#8587).
 
+The same status covers a server file that was found but failed its checks
+before launch: it is not executable, could not start, exited, did not respond,
+is not a ripr language server, or is not LSP compatible. When it passed
+`--version` with a different release than the extension expects, the message
+names both versions. `ripr: Show Output` includes the first 2,000 characters
+the server wrote to stderr. `ripr: server missing` means no server was found.
+
 The extension does not auto-install Rust or Cargo. It only downloads verified
 release archives when `ripr.server.autoDownload` is enabled.
 
@@ -881,7 +893,7 @@ Recommended next move: Add an exact-value assertion for the equality boundary.
 - name: `discounted_total_boundary_test`
 - candidate value: `DISCOUNT_THRESHOLD (equality boundary)`
 - assertion shape: assert_eq!(discounted_total(/* boundary input where subtotal >= DISCOUNT_THRESHOLD */), /* expected */)
-  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the changed code produces now)
+  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the change is meant to produce; if the code produces something else, report it instead of asserting it)
 
 ## First useful action
 - status: `actionable`
@@ -892,10 +904,10 @@ Recommended next move: Add an exact-value assertion for the equality boundary.
 - receipt: `ripr agent receipt --root <root> --json`
 
 ## Handoff, verify, and receipt commands
-- packet: `ripr agent packet --root <root> --seam-id <seam-id> --json > <root>/target/ripr/agent/agent-packet.json`
-- brief: `ripr agent brief --root <root> --seam-id <seam-id> --json > <root>/target/ripr/agent/agent-brief.json`
-- after snapshot: `ripr check --root <root> --base <base-ref> --mode <mode> --format repo-exposure-json > <root>/target/ripr/pilot/after.repo-exposure.json`
-- verify: `ripr agent verify --root <root> --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > <root>/target/ripr/agent/agent-verify.json`
+- packet: `ripr agent packet --root <root> --seam-id <seam-id> --json --out target/ripr/agent/agent-packet.json`
+- brief: `ripr agent brief --root <root> --seam-id <seam-id> --json --out target/ripr/agent/agent-brief.json`
+- after snapshot: `ripr check --root <root> --mode <mode> --format repo-exposure-json > <root>/target/ripr/pilot/after.repo-exposure.json`
+- verify: `ripr agent verify --root <root> --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json`
 - receipt: `ripr agent receipt --root <root> --verify-json target/ripr/agent/agent-verify.json --seam-id <seam-id> --json --out target/ripr/agent/agent-receipt.json`
 
 ## Limits

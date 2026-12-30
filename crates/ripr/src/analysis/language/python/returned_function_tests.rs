@@ -19,7 +19,13 @@ fn handed_back(marks: &str, calc: &str, may_rebind: bool) -> bool {
     ]
     .into();
     let mut owners = extract_owners(file, calc);
-    mark_returned_functions(&mut owners, file, &sources, &|_, _| may_rebind);
+    mark_returned_functions(
+        &mut owners,
+        file,
+        &sources,
+        &|_, _| may_rebind,
+        &Default::default(),
+    );
     owners
         .iter()
         .any(|owner| owner.name == "price" && !owner.returned_by_decorators.is_empty())
@@ -40,14 +46,12 @@ fn a_decorator_that_returns_the_function_is_read() {
     for calc in [
         CALC.replace("pkg.marks", ".marks"),
         CALC.replace("import mark", "import mark as m").replace("@mark", "@m"),
-        format!(
-            "{}\n\n@mark\ndef price(x):\n    return x * 2\n",
-            MARKS
-        ),
         "from pkg.marks import mark\n\n\nclass Shop:\n    @mark\n    def price(self, x):\n        return x * 2\n".to_string(),
     ] {
         assert!(handed_back(MARKS, &calc, false), "{calc}");
     }
+    let own = format!("{MARKS}\n\n@mark\ndef price(x):\n    return x * 2\n");
+    assert!(handed_back("", &own, false), "{own}");
 }
 
 #[test]
@@ -120,4 +124,49 @@ fn a_decorator_that_may_replace_the_function_keeps_the_limit() {
         !handed_back(MARKS, CALC, true),
         "a file rebinds the decorator"
     );
+}
+
+#[test]
+fn a_mark_that_other_code_acts_on_keeps_the_limit() {
+    let file = Path::new("src/pkg/calc.py");
+    let decorators = |marks: &str, other: &str| -> Vec<bool> {
+        let sources: HashMap<PathBuf, String> = [
+            (file.to_path_buf(), CALC.to_string()),
+            (PathBuf::from("src/pkg/marks.py"), marks.to_string()),
+            (PathBuf::from("src/pkg/base.py"), other.to_string()),
+        ]
+        .into();
+        let mut owners = extract_owners(file, CALC);
+        mark_returned_functions(
+            &mut owners,
+            file,
+            &sources,
+            &|_, _| false,
+            &Default::default(),
+        );
+        owners
+            .iter()
+            .flat_map(|owner| &owner.returned_by_decorators)
+            .map(|returning| returning.stores)
+            .collect()
+    };
+    let wraps = "for name, fn in vars(cls).items():\n    if getattr(fn, \"kind\", 0):\n        setattr(cls, name, wrap(fn))\n";
+    assert_eq!(decorators(MARKS, "OTHER = 1\n"), [false]);
+    assert!(decorators(MARKS, wraps).is_empty(), "a file reads the mark");
+    let beside = format!(
+        "{MARKS}\n\ndef close(cls):\n    {}",
+        wraps.replace('\n', "\n    ")
+    );
+    assert!(decorators(&beside, "").is_empty(), "its own file does");
+    // A metaclass puts the wrapped function into the class namespace.
+    let meta = format!(
+        "{MARKS}\n\nclass Meta(type):\n    def __new__(cls, name, bases, space):\n        for key, fn in list(space.items()):\n            if getattr(fn, \"kind\", 0):\n                space[key] = wrap(fn)\n        return super().__new__(cls, name, bases, space)\n"
+    );
+    assert!(decorators(&meta, "").is_empty(), "a metaclass beside it");
+    let reads = format!("{MARKS}\n\ndef kind_of(f):\n    return getattr(f, \"kind\", 0)\n");
+    assert_eq!(decorators(&reads, ""), [false], "a plain read");
+    for store in ["ALL.append(f)", "TABLE[f.__name__] = f"] {
+        let marks = MARKS.replace("f.kind = KIND", store);
+        assert_eq!(decorators(&marks, wraps), [true], "{store}");
+    }
 }

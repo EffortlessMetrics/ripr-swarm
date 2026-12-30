@@ -31,7 +31,8 @@
 //!
 //! Not read: a same-file helper that performs the substitution for the test,
 //! and a module-level rebinding of an imported class. Those keep the earlier
-//! reading.
+//! reading here; `bound_receiver_guard.rs` withholds a method's credit for both
+//! (#19495, #22176).
 
 use super::related_tests::{PythonHiddenCode, PythonRelatedCandidate, strongest_rank};
 use super::sink_alignment::CreditedAssertion;
@@ -95,7 +96,7 @@ fn replaced_owner_limit(owner: &PythonOwner) -> PythonStaticLimit {
 }
 
 /// Whether `test`'s body replaces `owner` by one of the forms above.
-fn body_replaces_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
+pub(super) fn body_replaces_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
     let body = test.body_text.as_str();
     let name = owner.name.as_str();
     if name.is_empty() {
@@ -114,7 +115,7 @@ fn body_replaces_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
 }
 
 fn is_identifier_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 /// `<receiver>.<name> = value` (not `==`) outside comments and strings.

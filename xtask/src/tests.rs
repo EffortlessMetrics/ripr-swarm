@@ -6737,6 +6737,9 @@ fn non_rust_programming_policy_requires_retention_rule() {
     assert!(non_rust_programming_retention_reason(".ci/contabo-product.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/contabo-result.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/arbitrary.sh").is_none());
+    assert!(non_rust_programming_retention_reason("tools/ci/packed-nextest.py").is_some());
+    assert!(non_rust_programming_retention_reason("tools/ci/run-packed-partitions.sh").is_some());
+    assert!(non_rust_programming_retention_reason("tools/ci/other-partitions.sh").is_none());
     assert!(non_rust_programming_retention_reason("tools/activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/test-activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/arbitrary.sh").is_none());
@@ -6745,6 +6748,28 @@ fn non_rust_programming_policy_requires_retention_rule() {
             "fixtures/go-judged-corpus/input/direct-exact/subject.go"
         )
         .is_some_and(|reason| reason.contains("#6545"))
+    );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/masterminds-semver-less-equal/input/version.go"
+        )
+        .is_some_and(|reason| reason.contains("#6547"))
+    );
+    assert!(
+        non_rust_programming_retention_reason("fixtures/go-judged-corpus/upstream/x/version.go")
+            .is_none()
+    );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/x/input/nested/version.go"
+        )
+        .is_none()
+    );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/x/nested/input/version.go"
+        )
+        .is_none()
     );
     assert!(non_rust_programming_retention_reason("fixtures/other/subject.go").is_none());
     assert!(non_rust_programming_retention_reason("tools/go-judged-corpus/input/x.go").is_none());
@@ -8369,6 +8394,43 @@ fn windows_absolute_path_tokens_preserve_separator_boundaries_and_unicode() {
 }
 
 #[test]
+fn windows_absolute_path_tokens_skip_rust_escapes_after_one_letter_names() {
+    // #22521: Python source held in Rust strings, as in the four reported
+    // test files. None of these is a drive root.
+    for line in [
+        r#"    "if m:\n        return 1","#,
+        r#"let source = "def f(x):\n    if x:\n        pass\n";"#,
+        r#""    if a:\n","#,
+        r#""class P:\n\\n""#,
+        r#"    if a:\t pass"#,
+        r#"end r:\r"#,
+        r#"nul z:\0"#,
+    ] {
+        assert!(windows_absolute_path_tokens(line).is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn windows_absolute_path_tokens_keep_paths_that_start_like_escapes() {
+    let users = concat!("C:", "\\Users\\steven\\x");
+    let new_folder = concat!("P:", "\\new-folder");
+    let temp = concat!("F:", "/Temp");
+    let escaped = concat!("C:", "\\\\Users\\\\me");
+    let tab_dir = concat!("D:", "\\tmp\\out");
+    let line = format!("{users} {new_folder} {temp} \"{escaped}\" {tab_dir};");
+    assert_eq!(
+        windows_absolute_path_tokens(&line),
+        vec![
+            users.to_string(),
+            new_folder.to_string(),
+            temp.to_string(),
+            escaped.to_string(),
+            tab_dir.to_string(),
+        ]
+    );
+}
+
+#[test]
 fn windows_absolute_path_tokens_keep_empty_roots_and_distinct_paths() {
     let first = concat!("C:", "/");
     let second = concat!("Z:", "\\");
@@ -8872,7 +8934,7 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
             return Err("qualification steps must not continue on error".to_owned());
         }
         if candidate
-            .matches("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a")
+            .matches("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9")
             .count()
             != 6
             || candidate
@@ -8939,6 +9001,10 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
             "needs a non-numeric glibc version that the ${GLIBC_FLOOR} floor cannot bound\"\n            exit 1\n          fi",
             "if grep -v -x -E '[0-9][0-9.]*' glibc-need-names.txt; then",
             "      - name: Verify Linux glibc floor\n        if: runner.os == 'Linux'\n",
+            "      - name: Start the extracted Linux binary at the glibc floor\n        if: runner.os == 'Linux'\n",
+            "test \"${floor_glibc}\" = \"glibc 2.34\"",
+            "test \"${findings}\" -gt 0",
+            "target/ripr/distribution/v*/${{ matrix.target }}/native-closure.json\n",
             "      - name: Start the extracted Windows binary without the Visual C++ runtime\n        if: runner.os == 'Windows'\n",
             "CLEAN_IMAGE: mcr.microsoft.com/windows/servercore:",
             "if exist %SystemRoot%\\System32\\vcruntime140.dll exit 3",
@@ -8979,7 +9045,7 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
         (
             "publication",
             workflow.replacen(
-                "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+                "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
                 "actions/upload-release-asset@deadbeef",
                 1,
             ),
@@ -9030,6 +9096,18 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
                 "cargo xtask release-server-archive",
                 "cargo build --release -p ripr",
             ),
+        ),
+        (
+            "dropped native closure receipt",
+            workflow.replacen(
+                "            target/ripr/distribution/v*/${{ matrix.target }}/native-closure.json\n",
+                "",
+                1,
+            ),
+        ),
+        (
+            "Linux floor start on a newer system",
+            workflow.replacen("\"glibc 2.34\"", "\"glibc 2.41\"", 1),
         ),
         (
             "newer glibc runner",
@@ -9568,6 +9646,7 @@ jobs:
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
       )
@@ -9584,6 +9663,7 @@ jobs:
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
       )
@@ -10373,7 +10453,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job of this run",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select, admission]\n",
             "  vscode-e2e:\n    name: vscode extension e2e\n    needs: []\n",
             "run the extension e2e as a job of this run",
         ),
@@ -10385,7 +10465,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job call and its selection condition",
-            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
             "    if: ${{ !cancelled() }}\n    uses: ./.github/workflows/noop.yml\n",
             "run the extension e2e only when selected",
         ),
@@ -11628,6 +11708,62 @@ fn pr_actionable_front_panel_fails_closed_without_artifacts() {
     assert!(body.contains("- new actionable gaps: `unavailable`"));
     assert!(body.contains("Static RIPR evidence only."));
     assert!(!body.contains("Gate passed"));
+}
+
+#[test]
+fn contract_source_selects_production_and_analysis_evidence() {
+    for (path, production, analysis) in [
+        (
+            "crates/ripr-contract/src/analysis/input_boundary.rs",
+            true,
+            true,
+        ),
+        ("crates/ripr-contract/src/bounded_input.rs", true, false),
+        ("crates/ripr-contract/src/analysis_outcome.rs", true, false),
+        ("crates/ripr-contract/README.md", false, false),
+        (
+            "crates/ripr-contract-extra/src/analysis/input.rs",
+            false,
+            false,
+        ),
+    ] {
+        let changes = [ChangedPath {
+            path: path.to_string(),
+            statuses: BTreeSet::from(["M".to_string()]),
+        }];
+        let warnings = pr_shape_warnings(&changes);
+        let warned = |prefix: &str| warnings.iter().any(|warning| warning.starts_with(prefix));
+        assert_eq!(warned("Production code changed"), production, "{path}");
+        assert_eq!(warned("Analysis code changed"), analysis, "{path}");
+        let surfaces = super::detected_surface_rows(&changes);
+        assert_eq!(
+            surfaces
+                .iter()
+                .any(|(name, paths)| *name == "Rust product code" && !paths.is_empty()),
+            production,
+            "{path}"
+        );
+        let missing = report_index_missing_expected(&[], &changes);
+        for report in ["pr-shape", "fixtures", "goldens", "capabilities"] {
+            assert_eq!(
+                missing.contains(&format!("target/ripr/reports/{report}.md")),
+                analysis,
+                "{path}: {report}"
+            );
+        }
+        let findings = critic_findings(&changes, &[], &[]);
+        for id in [
+            "analysis_without_behavior_evidence",
+            "analysis_missing_fixture_report",
+            "analysis_missing_golden_report",
+        ] {
+            assert_eq!(
+                findings.iter().any(|finding| finding.id == id),
+                analysis,
+                "{path}: {id}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -30680,8 +30816,8 @@ fn packet_coverage_report_fixture() -> String {
     } else {
         concat!(
             "applicable; selected=2; tests=[",
-            "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback, ",
-            "native_packet_pilot_consumes_the_summary_artifact]",
+            "portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback, ",
+            "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact]",
         )
         .to_string()
     };
@@ -30692,7 +30828,7 @@ fn packet_coverage_report_fixture() -> String {
             "portable_consumer::tests::packet_digest_matches_the_producer_formula]; ",
             "`cargo test -p xtask --bin xtask --locked --offline portable_consumer`\n",
             "- line 1; host={host}; declared=unix; {native}; ",
-            "`cargo test -p ripr --locked --offline --test portable_consumer_packet`\n",
+            "`cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::`\n",
         ),
         host = host,
         native = native,
@@ -30743,8 +30879,8 @@ fn packet_coverage_report_rejects_neighboring_selected_names() -> Result<(), Str
         for subject in [
             "portable_consumer::tests::consumer_source_does_not_search_path_or_open_a_network_client",
             "portable_consumer::tests::packet_digest_matches_the_producer_formula",
-            "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
-            "native_packet_pilot_consumes_the_summary_artifact",
+            "portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
+            "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact",
         ] {
             // The native target is deliberately not enumerated on Windows.
             if !report.contains(subject) {
@@ -50904,7 +51040,7 @@ fn preview_editor_workflow_fixtures_pin_preview_boundaries() -> Result<(), Strin
     assert!(
         python
             .action_titles
-            .contains(&"Inspect finding: copy context packet".to_string())
+            .contains(&"Inspect finding: copy details as JSON".to_string())
     );
     assert!(python.context.refresh_available);
     assert!(!python.context.agent_packet_command_available);
@@ -50921,7 +51057,7 @@ fn preview_editor_workflow_fixtures_pin_preview_boundaries() -> Result<(), Strin
     assert!(
         typescript
             .action_titles
-            .contains(&"Inspect finding: copy context packet".to_string())
+            .contains(&"Inspect finding: copy details as JSON".to_string())
     );
     assert!(typescript.context.refresh_available);
     assert!(!typescript.context.agent_packet_command_available);
@@ -53667,6 +53803,51 @@ fn ci_fixture_violations(
 #[test]
 fn check_ci_lane_whitelist_accepts_current_policy_ledgers() -> Result<(), String> {
     with_repo_cwd(super::check_ci_lane_whitelist_impl)
+}
+
+#[test]
+fn contract_source_and_manifest_share_the_rust_product_risk_pack() -> Result<(), String> {
+    let file = "policy/ci-risk-packs.toml";
+    let text = fs::read_to_string(repo_root()?.join(file)).map_err(|err| err.to_string())?;
+    let ledger = ci_document(file, &text)?;
+    let packs = super::ci_tables(&ledger, "risk_pack.rust_product");
+    let [pack] = packs.as_slice() else {
+        return Err("expected one rust_product risk pack".to_string());
+    };
+    let mut violations = Vec::new();
+    let paths = super::ci_required_table_array(file, pack, "paths", &mut violations)
+        .ok_or_else(|| format!("{violations:?}"))?;
+    let required = super::ci_required_table_array(file, pack, "required", &mut violations)
+        .ok_or_else(|| format!("{violations:?}"))?;
+    assert!(violations.is_empty(), "{violations:?}");
+    assert_eq!(
+        required,
+        [
+            "rust",
+            "msrv",
+            "static-language",
+            "policy",
+            "output-contracts",
+            "traceability"
+        ]
+    );
+    for (path, expected) in [
+        ("crates/ripr/src/bounded_input.rs", true),
+        ("crates/ripr/Cargo.toml", true),
+        ("crates/ripr-contract/src/bounded_input.rs", true),
+        ("crates/ripr-contract/src/analysis/input_boundary.rs", true),
+        ("crates/ripr-contract/Cargo.toml", true),
+        ("crates/ripr-contract/README.md", false),
+        ("crates/ripr-contract/tests/control.rs", false),
+        ("crates/ripr-contract-extra/src/lib.rs", false),
+    ] {
+        assert_eq!(
+            paths.iter().any(|glob| glob_matches(glob, path)),
+            expected,
+            "{path}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

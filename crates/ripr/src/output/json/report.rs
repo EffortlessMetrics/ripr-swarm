@@ -70,6 +70,30 @@ pub(crate) enum FindingsBudgetSource {
     Configured,
 }
 
+/// The build that wrote a `--candidate-tree` artifact, in the same place a gate
+/// decision records its own (#21852). `ripr baseline create --from-check` copies
+/// it, so a later `baseline update` can tell a fixed gap from one whose id
+/// another build spells differently. Only that route reads the build back, so
+/// other runs omit it.
+fn producing_build_json(out: &mut String, output: &CheckOutput) {
+    let candidate_tree_run = output
+        .analysis_outcome
+        .as_ref()
+        .is_some_and(|outcome| outcome.identity.git_candidate_subject.is_some());
+    if !candidate_tree_run {
+        return;
+    }
+    out.push_str("  \"subject\": {\n");
+    field(
+        out,
+        2,
+        "analyzer_version",
+        crate::build_identity::cache_identity(),
+        false,
+    );
+    out.push_str("  },\n");
+}
+
 /// Additive base/head identity for a live-repository diff (RIPR-SPEC-0116
 /// amendment): `base_commit` (and `merge_base_commit` when the diff started
 /// from a different commit) beside the existing `base` ref, and `head` naming
@@ -126,8 +150,8 @@ impl FindingsBoundInfo {
         format!(
             "rendered {} of {} findings within the findings-array byte budget ({setting}); \
              kept the highest-priority findings (candidate-current first, then \
-             reachable_unrevealed, weakly_exposed, no_static_path, the unknown classes, \
-             exposed last, then a recommended next step) in sort order; {}",
+             no_static_path without a named limit, reachable_unrevealed, weakly_exposed, \
+             other no_static_path, the unknown classes, exposed last, then a recommended next step) in sort order; {}",
             self.rendered, self.total, self.omitted
         )
     }
@@ -207,6 +231,7 @@ pub(crate) fn render_with_config(
         &crate::output::path::display_path(&output.root),
         true,
     );
+    producing_build_json(&mut out, output);
     // RIPR-SPEC-0255 (#7536): name the ripr.toml that governed the run so
     // JSON consumers and stderr-discarding CI logs can tell which file
     // applied. Absent exactly when built-in defaults governed.
@@ -630,7 +655,8 @@ pub(crate) fn render_with_config(
     }
     // Additive advisory field: emitted when routed source or test files are
     // untracked in the live repository, on both committed-history and
-    // working-tree reads, since neither read analyzes them (RIPR-SPEC-0112
+    // working-tree reads, since neither read analyzes them as changed code
+    // (a working-tree read still relates their tests, #20437; RIPR-SPEC-0112
     // #5258, RIPR-SPEC-0116 amendment). Absent when the list is empty. This
     // is the machine-readable form of the human/GitHub untracked-files notes;
     // without it a zero-finding JSON report reads as complete while routed
@@ -1282,6 +1308,16 @@ fn finding_json_with_config_and_counts(
     // when the producer named exactly one removed line.
     if let Some(base_line) = finding.base_line {
         number_field(out, indent + 1, "base_line", base_line, true);
+    }
+    // #18014: the old path of a renamed file, beside the line it locates.
+    if let Some(base_file) = &finding.base_file {
+        field(
+            out,
+            indent + 1,
+            "base_file",
+            &crate::analysis::stable_source_path_text(base_file),
+            true,
+        );
     }
     // Producer-owned source-currentness disposition (#3280): always
     // emitted, with `unresolved_subject` as the explicit unknown for

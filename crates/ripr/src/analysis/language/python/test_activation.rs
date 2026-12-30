@@ -28,6 +28,8 @@ pub(super) enum DeclarationSite {
 pub(super) struct PythonActivationControl {
     name: String,
     site: DeclarationSite,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
 }
 
 pub(super) fn activation_control(test: &PythonTest) -> Option<&str> {
@@ -36,6 +38,16 @@ pub(super) fn activation_control(test: &PythonTest) -> Option<&str> {
         .map(|control| control.name.as_str())
         // The body form of a conditional skip (#17881).
         .or_else(|| super::body_guard::body_guard_control(test))
+}
+
+pub(super) fn activation_control_verify_detail<'a>(
+    test: &'a PythonTest,
+    name: &str,
+) -> Option<&'a str> {
+    test.activation_controls
+        .iter()
+        .find(|control| control.name == name)
+        .and_then(|control| control.detail.as_deref())
 }
 
 /// Whether the test carries any control its runner honours.
@@ -65,7 +77,8 @@ fn effective_controls(test: &PythonTest) -> impl Iterator<Item = &PythonActivati
 /// `pytest.skip(..., allow_module_level=True)` (importing the module raises),
 /// an empty parametrize table, a parametrize mark pytest refuses at
 /// collection, or a later non-loop, unaliased binding that replaces an
-/// undecorated (or marks-only) definition. Such a test cannot fail on any
+/// undecorated (or marks-only) definition, or a coroutine or generator method
+/// a plain `TestCase` calls without running. Such a test cannot fail on any
 /// edit, so it is no evidence either way and a finding reached only through
 /// it is a gap, the way an `#[ignore]`d Rust test is.
 ///
@@ -89,15 +102,20 @@ pub(super) fn never_runs(test: &PythonTest) -> Option<&str> {
     {
         return None;
     }
-    let wrapped = test
-        .activation_controls
-        .iter()
-        .any(|control| control.name == WRAPPING_DECORATOR);
+    let wrapped = has_wrapping_decorator(test);
     effective_controls(test)
         .find(|control| match (control.name.as_str(), control.site) {
             ("pytest.skip", _) => true,
             (_, DeclarationSite::Module) => false,
-            ("unittest.skip" | CASE_SKIP | LATER_BINDING, _) => true,
+            (
+                "unittest.skip"
+                | CASE_SKIP
+                | LATER_BINDING
+                | UNRUN_ASYNC
+                | UNRUN_ASYNC_GENERATOR
+                | UNRUN_GENERATOR,
+                _,
+            ) => true,
             // A class `__test__ = False` is not counted: the abstract-suite
             // idiom re-enables it in a subclass (`__test__ = True`), in this
             // file or another, which collects the inherited tests.
@@ -112,6 +130,20 @@ pub(super) fn never_runs(test: &PythonTest) -> Option<&str> {
             _ => false,
         })
         .map(|control| control.name.as_str())
+}
+
+/// What makes a test that [`never_runs`] run, for the finding's advice.
+pub(super) fn how_to_run(control: &str) -> &'static str {
+    match control {
+        UNRUN_ASYNC => {
+            "derive the class from `unittest.IsolatedAsyncioTestCase` so the body is awaited, or add"
+        }
+        UNRUN_ASYNC_GENERATOR => {
+            "remove the `yield` and derive the class from `unittest.IsolatedAsyncioTestCase` so the body is awaited, or add"
+        }
+        UNRUN_GENERATOR => "remove the `yield` so the body runs, or add",
+        _ => "remove the control or add",
+    }
 }
 
 /// A test class with a base this file does not define (other than
@@ -131,6 +163,7 @@ pub(super) fn mark_unresolved_class_base(test: &mut PythonTest) {
         test.activation_controls.push(PythonActivationControl {
             name: UNRESOLVED_CLASS_BASE.to_string(),
             site: DeclarationSite::Class,
+            detail: None,
         });
     }
 }
@@ -307,7 +340,7 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
 /// earlier definition alive under another collected name, so a later
 /// rebinding does not prove it never runs.
 pub(super) fn only_bindings_mention(source: &str, statements: &[Stmt], name: &str) -> bool {
-    let is_ident = |c: char| c == '_' || c.is_alphanumeric();
+    let is_ident = |c: char| c == '_' || crate::analysis::is_name_letter(c);
     let mentions = source
         .match_indices(name)
         .filter(|(start, _)| {
@@ -476,6 +509,12 @@ pub(super) fn binding_count(statements: &[Stmt], name: &str) -> usize {
 
 const EMPTY_TABLE: &str = "pytest.mark.parametrize(empty table)";
 const COLLECTION_ERROR: &str = "pytest.mark.parametrize(collection error)";
+/// A test method whose class never awaits or iterates what it returns
+/// (`plain_case_bases/unrun_bodies.rs`, #21844).
+pub(super) const UNRUN_ASYNC: &str = "async test method in unittest.TestCase";
+pub(super) const UNRUN_ASYNC_GENERATOR: &str =
+    "async test method with a yield in unittest.TestCase";
+pub(super) const UNRUN_GENERATOR: &str = "yield in a test method of unittest.TestCase";
 const LATER_BINDING: &str = "later binding of the test name";
 /// A later `for` target rebinding: the loop may bind nothing, so the earlier
 /// definition may survive and run.
@@ -495,6 +534,34 @@ const REPLACED_CHECK: &str = "test class that replaces the check or run method";
 /// mark nor a unittest decorator; see [`with_wrapping_decorator_marker`].
 const WRAPPING_DECORATOR: &str = "test decorator that may replace the marked function";
 
+/// A wrapper may run a different body even when the runner collects the test.
+pub(super) fn has_wrapping_decorator(test: &PythonTest) -> bool {
+    test.activation_controls
+        .iter()
+        .any(|control| control.name == WRAPPING_DECORATOR)
+}
+
+/// An unknown decorator may return a different function or class.
+/// Resolve aliases at the declaration, before test-body imports.
+pub(super) fn decorators_may_wrap(decorators: &[Expr], imports: &[PythonImport]) -> bool {
+    decorators.iter().any(|decorator| {
+        !expr_full_name(decorator).is_some_and(|name| {
+            let (root, tail) = name.split_once('.').unwrap_or((name.as_str(), ""));
+            let resolved = match imports.iter().rev().find(|import| import.alias == root) {
+                Some(import) if import.source_module.is_empty() => {
+                    join_tail(&import.imported, tail)
+                }
+                Some(import) => join_tail(
+                    &format!("{}.{}", import.source_module, import.imported),
+                    tail,
+                ),
+                None => name.clone(),
+            };
+            resolved.starts_with("pytest.mark.") || resolved.starts_with("unittest.")
+        })
+    })
+}
+
 /// Add [`WRAPPING_DECORATOR`] beside a test's own controls when one of its
 /// decorators is not a pytest mark or unittest decorator (or cannot be read).
 /// Pytest keeps a mark on the decorated function object, so such a decorator
@@ -510,26 +577,11 @@ pub(super) fn with_wrapping_decorator_marker(
     imports: &[PythonImport],
     mut controls: Vec<PythonActivationControl>,
 ) -> Vec<PythonActivationControl> {
-    let custom = decorators.iter().any(|decorator| {
-        !expr_full_name(decorator).is_some_and(|name| {
-            let (root, tail) = name.split_once('.').unwrap_or((name.as_str(), ""));
-            let resolved = match imports.iter().rev().find(|import| import.alias == root) {
-                Some(import) if import.source_module.is_empty() => {
-                    join_tail(&import.imported, tail)
-                }
-                Some(import) => join_tail(
-                    &format!("{}.{}", import.source_module, import.imported),
-                    tail,
-                ),
-                None => name.clone(),
-            };
-            resolved.starts_with("pytest.mark.") || resolved.starts_with("unittest.")
-        })
-    });
-    if custom {
+    if decorators_may_wrap(decorators, imports) {
         controls.push(PythonActivationControl {
             name: WRAPPING_DECORATOR.to_string(),
             site: DeclarationSite::Function,
+            detail: None,
         });
     }
     controls
@@ -567,6 +619,7 @@ pub(super) fn apply_local_stub_decorators(
             test.activation_controls.push(PythonActivationControl {
                 name: "local decorator returning a no-op function".to_string(),
                 site: DeclarationSite::Function,
+                detail: None,
             });
         }
     }
@@ -621,7 +674,11 @@ pub(super) fn activation_controls(
             let name = resolve_control(&expr_full_name(decorator)?, definition_imports)?;
             (!condition_is_inert(&name, decorator)).then_some(name)
         })
-        .map(|name| PythonActivationControl { name, site })
+        .map(|name| PythonActivationControl {
+            name,
+            site,
+            detail: None,
+        })
         .collect()
 }
 
@@ -923,6 +980,19 @@ pub(super) fn collection_control(name: &str, site: DeclarationSite) -> PythonAct
     PythonActivationControl {
         name: name.to_string(),
         site,
+        detail: None,
+    }
+}
+
+pub(super) fn collection_control_with_detail(
+    name: &str,
+    site: DeclarationSite,
+    detail: String,
+) -> PythonActivationControl {
+    PythonActivationControl {
+        name: name.to_string(),
+        site,
+        detail: Some(detail),
     }
 }
 
@@ -960,6 +1030,7 @@ pub(super) fn empty_parametrize_control(decorators: &[Expr]) -> Option<PythonAct
         empty.then(|| PythonActivationControl {
             name: EMPTY_TABLE.to_string(),
             site: DeclarationSite::Function,
+            detail: None,
         })
     })
 }
@@ -971,6 +1042,7 @@ pub(super) fn every_row_skipped_control() -> PythonActivationControl {
     PythonActivationControl {
         name: "pytest.mark.skip".to_string(),
         site: DeclarationSite::Function,
+        detail: None,
     }
 }
 
@@ -983,6 +1055,7 @@ pub(super) fn parametrize_collection_error_control(
     PythonActivationControl {
         name: COLLECTION_ERROR.to_string(),
         site,
+        detail: None,
     }
 }
 
@@ -1003,6 +1076,7 @@ pub(super) fn shadowed_by_later_binding_control(
         }
         .to_string(),
         site,
+        detail: None,
     }
 }
 
@@ -1200,7 +1274,7 @@ fn binds_name(target: &Expr, name: &str) -> bool {
 /// Whether `name` occurs in `text` as a whole identifier, so `test_p_helper`
 /// or `xtest_p` does not count as a read of `test_p`.
 fn mentions_identifier(text: &str, name: &str) -> bool {
-    let is_ident = |c: char| c == '_' || c.is_alphanumeric();
+    let is_ident = |c: char| c == '_' || crate::analysis::is_name_letter(c);
     text.match_indices(name).any(|(start, _)| {
         let before = text[..start].chars().next_back();
         let after = text[start + name.len()..].chars().next();
@@ -1256,6 +1330,7 @@ pub(super) fn module_controls(
         controls.push(PythonActivationControl {
             name: UNRESOLVED_CASE_ID.to_string(),
             site: DeclarationSite::Module,
+            detail: None,
         });
     }
     controls.extend(test_switch_control(
@@ -1272,6 +1347,7 @@ pub(super) fn module_controls(
             .map(|name| PythonActivationControl {
                 name,
                 site: DeclarationSite::Module,
+                detail: None,
             }),
     );
     controls
@@ -1350,6 +1426,7 @@ fn apply_body_importorskip(
             test.activation_controls.push(PythonActivationControl {
                 name: "pytest.importorskip".into(),
                 site: DeclarationSite::Function,
+                detail: None,
             });
         }
     }
@@ -1433,6 +1510,7 @@ pub(super) fn inherited_run_control() -> PythonActivationControl {
     PythonActivationControl {
         name: INHERITED_RUN_UNREAD.to_string(),
         site: DeclarationSite::Class,
+        detail: None,
     }
 }
 
@@ -1442,6 +1520,7 @@ pub(super) fn replaced_check_control() -> PythonActivationControl {
     PythonActivationControl {
         name: REPLACED_CHECK.to_string(),
         site: DeclarationSite::Class,
+        detail: None,
     }
 }
 
@@ -1470,6 +1549,7 @@ pub(super) fn class_mark_controls(
         .map(|name| PythonActivationControl {
             name,
             site: DeclarationSite::Class,
+            detail: None,
         })
         .collect()
 }
@@ -1526,7 +1606,11 @@ fn apply_named_mark_controls(
         decorators
             .iter()
             .filter_map(|decorator| aliased_mark_control(decorator, &aliases))
-            .map(|name| PythonActivationControl { name, site })
+            .map(|name| PythonActivationControl {
+                name,
+                site,
+                detail: None,
+            })
             .collect()
     };
     let mut extend = |matches: &dyn Fn(&str) -> bool, controls: Vec<PythonActivationControl>| {
@@ -1616,6 +1700,7 @@ fn module_call_controls(value: &Expr, imports: &[PythonImport]) -> Vec<PythonAct
         vec![PythonActivationControl {
             name: resolved,
             site: DeclarationSite::Module,
+            detail: None,
         }]
     } else {
         Vec::new()
@@ -1695,6 +1780,7 @@ fn module_statement_controls(
             vec![PythonActivationControl {
                 name: "pytest.skip on optional import failure".into(),
                 site: DeclarationSite::Module,
+                detail: None,
             }]
         }
         Stmt::Expr(expr) => module_call_controls(expr.value.as_ref(), imports),

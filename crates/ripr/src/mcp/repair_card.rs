@@ -174,6 +174,37 @@ pub(crate) struct SeamInventory {
     pub(crate) consumed_sources: crate::analysis::consumed_source::ConsumedRustSources,
 }
 
+/// Seam inventory refusal when a corpus file changed between hashing and the
+/// inventory read (#21862). Classified on the unbounded authority message
+/// before `AttemptFailure` bounds `detail`.
+pub(crate) const SEAM_INVENTORY_CHANGED_DURING_ANALYSIS: &str = "changed during analysis";
+
+const INVENTORY_SOURCE_MOVED_DATA_KEY: &str = "inventory_source_moved";
+
+/// Typed `analysis_failed` for the seam inventory authority. The source-move
+/// flag is derived from the full error text, not the bounded `detail`.
+pub(crate) fn inventory_authority_attempt_failure(error: &str) -> AttemptFailure {
+    let source_moved = error.contains(SEAM_INVENTORY_CHANGED_DURING_ANALYSIS);
+    let mut failure = AttemptFailure::new(
+        CODE_ANALYSIS_FAILED,
+        format!("the seam inventory authority failed during refresh: {error}"),
+        "retry with ripr_refresh; if the failure persists, run `ripr agent packet` in the repository",
+    );
+    if source_moved {
+        failure = failure.with_data(json!({ INVENTORY_SOURCE_MOVED_DATA_KEY: true }));
+    }
+    failure
+}
+
+/// Whether a gathered inventory failure means the saved source moved mid-refresh.
+pub(crate) fn inventory_gather_failure_source_moved(failure: &AttemptFailure) -> bool {
+    failure.code == CODE_ANALYSIS_FAILED
+        && (failure.data.get(INVENTORY_SOURCE_MOVED_DATA_KEY) == Some(&json!(true))
+            || failure
+                .detail
+                .contains(SEAM_INVENTORY_CHANGED_DURING_ANALYSIS))
+}
+
 /// Gather the refresh's seam inventory. This runs inside the refresh attempt
 /// (the adapter's single allowed analysis), after the shared check authority
 /// completed: the diff-scoped seam inventory over the findings' own files
@@ -220,13 +251,7 @@ pub(crate) fn gather_seam_inventory(
             &changed_files,
             &changed_owner_names,
         )
-        .map_err(|error| {
-            AttemptFailure::new(
-                CODE_ANALYSIS_FAILED,
-                format!("the seam inventory authority failed during refresh: {error}"),
-                "retry with ripr_refresh; if the failure persists, run `ripr agent packet` in the repository",
-            )
-        })?;
+        .map_err(|error| inventory_authority_attempt_failure(&error))?;
         completeness = match scoped.repo_seam_limit {
             Some(limit) => {
                 // The scoped walk already lifts a default-cap cut within the
@@ -287,7 +312,14 @@ pub(super) fn verify_consumed_source_custody(
     surface: &str,
 ) -> Result<(), AttemptFailure> {
     let evidence_paths = crate::app::repair_card_handoff::evidence_probe_paths(entry);
-    verify_consumed_paths(root, snapshot, item, producers, &evidence_paths, surface)
+    verify_consumed_paths(
+        root,
+        snapshot,
+        item,
+        &producers.consumed_sources,
+        &evidence_paths,
+        surface,
+    )
 }
 
 /// A worktree snapshot whose saved source or `HEAD` changed while the refresh
@@ -346,21 +378,17 @@ pub(super) fn verify_consumed_paths(
     root: &Path,
     snapshot: &Snapshot,
     item: &GapItem,
-    producers: &SnapshotCardProducers,
+    consumed: &crate::analysis::consumed_source::ConsumedRustSources,
     paths: &[PathBuf],
     surface: &str,
 ) -> Result<(), AttemptFailure> {
-    if let Some(drift) =
-        producers
-            .consumed_sources
-            .first_drift(paths.iter().map(PathBuf::as_path), |relative| {
-                // A checkout can hold a FIFO or a device at a source path, so the
-                // custody re-read takes the repository-file reader: it reads a
-                // regular file only and refuses anything else instead of
-                // blocking the adapter on `open` forever (#19222).
-                crate::bounded_input::read_repository_file_bytes(root.join(relative)).ok()
-            })
-    {
+    if let Some(drift) = consumed.first_drift(paths.iter().map(PathBuf::as_path), |relative| {
+        // A checkout can hold a FIFO or a device at a source path, so the
+        // custody re-read takes the repository-file reader: it reads a
+        // regular file only and refuses anything else instead of blocking the
+        // adapter on `open` forever (#19222).
+        crate::bounded_input::read_repository_file_bytes(root.join(relative)).ok()
+    }) {
         return Err(AttemptFailure::new(
             CODE_STALE_SNAPSHOT,
             format!(
@@ -694,6 +722,11 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
 /// gives the item (`write_test_by_hand`).
 const GATE_REFUSED_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; the shared repair gate refuses this seam, so calling ripr_get_repair_card or ripr_prepare_repair again changes nothing";
 
+/// The recovery for an item whose repair start waits only on an uncommitted
+/// inline test target (#21275). An agent usually has uncommitted edits, so the
+/// manual route comes first: it needs no commit.
+const HELD_TARGET_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; for the guided repair instead, commit or stash the file named above, run ripr_refresh, and read the card then";
+
 /// The recovery for a card read of an item several seams name (#18039).
 const AMBIGUOUS_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; for one candidate's card, the CLI's agent card command takes --seam-id with a seam named above. Calling ripr_get_repair_card again with this id changes nothing";
 
@@ -871,17 +904,18 @@ impl WorkspaceSession {
         // after the drift check, so it never claims `repair_ready` where the
         // item is refused and list, prepare and card never disagree.
         if let Some(file) = item.repair_readiness.held_file.as_deref() {
-            return Err(agent_card_failure(AgentCardError::refusal(
-                AgentCardRefusalKind::IncompleteInventory,
+            return Err(AttemptFailure::new(
+                AgentCardRefusalKind::IncompleteInventory.as_str(),
                 format!(
-                    "repair card for canonical item {} was refused: {}. Commit or stash `{file}`, then run ripr_refresh again",
+                    "repair card for canonical item {} was refused: {}. A card needs `{file}` committed or stashed first; a test written by hand does not",
                     item.canonical_id,
                     item.repair_readiness
                         .seam_detail
                         .as_deref()
                         .unwrap_or("the shared repair gate refuses this seam")
                 ),
-            )));
+                HELD_TARGET_CARD_RECOVERY,
+            ));
         }
         let readiness = repair_packet_eligibility(entry).readiness;
         let seam_id = entry.seam.id().as_str().to_string();

@@ -124,6 +124,7 @@ pub(crate) fn complete_finding() -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -2293,6 +2294,100 @@ fn malformed_parameter_pair_facts_do_not_parse() {
     assert!(typescript_boundary_parameters_fact(&finding).is_none());
 }
 
+/// #21888: after `value === 'z'` becomes `value === null`, only `'z'` and
+/// `null` tell the versions apart, so the packet must not ask for one more
+/// check of `login('a')`. Without the analysis fact, or where the argument may
+/// be one of the two, the shape is unchanged.
+#[test]
+fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Result<(), String> {
+    let fact = |index: usize, keyword: &str| {
+        Some(format!(
+            "typescript_boundary_keyword: parameter=value;index={index};operand={keyword};replaced='z'"
+        ))
+    };
+    for (observed, keyword, fact, misses) in [
+        ("login('a')", "null", fact(0, "null"), true),
+        ("login(3)", "undefined", fact(0, "undefined"), true),
+        ("login(false)", "true", fact(0, "true"), true),
+        ("login({})", "null", fact(0, "null"), true),
+        ("login(1.5)", "null", fact(0, "null"), true),
+        ("await login('a')", "null", fact(0, "null"), true),
+        ("login(/* c */ 'a')", "null", fact(0, "null"), true),
+        ("!login('a')", "null", fact(0, "null"), true),
+        ("login('a') === false", "null", fact(0, "null"), true),
+        ("login('a') !== true", "null", fact(0, "null"), true),
+        ("login('a')!", "null", fact(0, "null"), true),
+        ("login('a') as boolean", "null", fact(0, "null"), true),
+        (
+            "login('a') satisfies boolean",
+            "null",
+            fact(0, "null"),
+            true,
+        ),
+        ("login('z') as boolean", "null", fact(0, "null"), false),
+        // The call behind a result local is not in the finding.
+        ("result", "null", fact(0, "null"), false),
+        ("login('z')", "null", fact(0, "null"), false),
+        ("!login('z')", "null", fact(0, "null"), false),
+        ("login(null) === false", "null", fact(0, "null"), false),
+        ("login(nan)", "null", fact(0, "null"), false),
+        ("login(inf)", "null", fact(0, "null"), false),
+        ("login([null][0])", "null", fact(0, "null"), false),
+        ("login('a', null)", "null", fact(1, "null"), false),
+        ("login(undefined)", "null", fact(0, "null"), false),
+        ("login()", "null", fact(0, "null"), false),
+        ("login(...['a'])", "null", fact(0, "null"), false),
+        ("login(...names, 'a')", "null", fact(1, "null"), false),
+        // A comma inside an earlier argument moves the positions.
+        ("login(/a,b/, 'tag', 'z')", "null", fact(2, "null"), false),
+        (
+            "login(m as Map<A, B>, 'a', 'z')",
+            "null",
+            fact(2, "null"),
+            false,
+        ),
+        (
+            "login(`${a ? `p,q` : ''}`, 'y', 'z')",
+            "null",
+            fact(2, "null"),
+            false,
+        ),
+        ("login('a/b', 'c')", "null", fact(1, "null"), true),
+        ("login('a')", "null", None, false),
+    ] {
+        let mut finding = boundary_finding(observed, "'x'", &format!("value == {keyword}"));
+        // `boundary_finding` writes the producer's witness for a bare call only.
+        if observed.contains("login") && parse_static_call_expression(observed).is_none() {
+            finding
+                .evidence
+                .push(format!("typescript_repair_witness: login = {observed}"));
+        }
+        finding.evidence.extend(fact);
+        let record = typescript_gap_record_for(&finding)
+            .ok_or_else(|| format!("no record for {observed}"))?;
+        let shape = record
+            .repair_route
+            .as_ref()
+            .and_then(|route| route.assertion_shape.clone())
+            .ok_or_else(|| format!("no shape for {observed}"))?;
+        let wanted = if misses {
+            format!("expect(login(/* boundary input for value == {keyword} */)).toBe(expected)")
+        } else {
+            let call = observed
+                .trim_start_matches('!')
+                .trim_end_matches(" === false");
+            format!("expect({call}).toBe(expected)")
+        };
+        assert_eq!(shape, wanted);
+        assert_eq!(
+            validate_agent_gap_record_packet(&record).is_err(),
+            misses,
+            "{observed} {keyword}"
+        );
+    }
+    Ok(())
+}
+
 /// #20482: `login('abc')` has the boundary's length, but the changed
 /// comparison reads a local `login` computes itself, so the packet that
 /// [`observed_input_hitting_boundary_keeps_observed_shape_and_validator_pass`]
@@ -2318,4 +2413,161 @@ fn a_boundary_on_a_computed_local_is_not_hit_by_an_equal_argument() -> Result<()
         Err(error) if error.contains("boundary operand `user`") => Ok(()),
         Err(error) => Err(format!("the reason must name the local: {error}")),
     }
+}
+
+/// #22023: the exact check ripr can read is named before one it cannot.
+#[test]
+fn a_readable_check_on_a_computed_local_is_the_blocker_that_is_named() {
+    let blocker = |checks: Option<&str>| {
+        let mut finding =
+            boundary_finding("login('abc')", "'session-for-alice'", "user.length == 3");
+        finding.evidence.extend([
+            "actionability_category: incomplete_repair_packet".to_string(),
+            "typescript_boundary_local: user".to_string(),
+            "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at test/a.test.ts:4".to_string(),
+        ]);
+        finding
+            .evidence
+            .extend(checks.map(|checks| format!("typescript_boundary_local_checks: {checks}")));
+        typescript_advisory_blocker(&finding)
+    };
+    for (checks, expected) in [
+        (
+            Some("1 at a.ts:9"),
+            "; the exact check it can read is at `a.ts:9`",
+        ),
+        (
+            Some("2 at a.ts:9, a.ts:4"),
+            "; the exact checks it can read are at `a.ts:9` and `a.ts:4`",
+        ),
+        (
+            Some("5 at a.ts:9, a.ts:4, a.ts:2"),
+            "; the exact checks it can read are at `a.ts:9`, `a.ts:4`, `a.ts:2` and 2 more",
+        ),
+        (
+            Some("2 at a, b/c.ts:9, a, b/c.ts:4"),
+            "; the exact checks it can read are at `a, b/c.ts:9` and `a, b/c.ts:4`",
+        ),
+        (None, "the test at `test/a.test.ts:4` covers"),
+        (Some("0 at a.ts:9"), "the test at `test/a.test.ts:4` covers"),
+        (Some("unread"), "the test at `test/a.test.ts:4` covers"),
+    ] {
+        let text = blocker(checks).unwrap_or_default();
+        assert!(text.contains(expected), "{checks:?}: {text}");
+    }
+}
+
+/// #22023: the surfaces that send the reader to the existing tests first do so
+/// for a readable check on a computed local, and only because of it.
+#[test]
+fn a_readable_check_on_a_computed_local_counts_as_an_existing_check() {
+    use crate::output::gap_vocabulary::existing_check_unread;
+    let mut finding = boundary_finding("login('abc')", "'session-for-alice'", "user.length == 3");
+    assert!(!existing_check_unread(&finding));
+    finding
+        .evidence
+        .push("typescript_boundary_local_checks: 1 at a.ts:9".to_string());
+    assert!(existing_check_unread(&finding));
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// #22328: structural evidence from a sibling related test, not only the
+// target row's own oracle.
+// ──────────────────────────────────────────────────────────────────────
+
+fn projection_shape(finding: &Finding) -> Option<String> {
+    typescript_gap_record_for(finding)
+        .and_then(|record| record.repair_route)
+        .and_then(|route| route.assertion_shape)
+}
+
+fn sibling_related_test(line: usize, name: &str, oracle: &str) -> RelatedTest {
+    RelatedTest {
+        name: name.to_string(),
+        file: PathBuf::from("tests/discount.test.ts"),
+        line,
+        oracle_strength: OracleStrength::Weak,
+        oracle_kind: OracleKind::ExactValue,
+        oracle: Some(oracle.to_string()),
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    }
+}
+
+#[test]
+fn sibling_to_contain_promotes_to_equal_when_target_compares_a_wrapped_primitive() {
+    let mut finding = complete_finding();
+    let baseline = projection_shape(&finding);
+    finding
+        .related_tests
+        .push(sibling_related_test(10, "h", "expect(...).toContain(...)"));
+    assert_eq!(
+        baseline.as_deref(),
+        Some("expect(applyDiscount(100, 100)).toBe(expected)"),
+        "baseline shape"
+    );
+    assert_eq!(
+        projection_shape(&finding).as_deref(),
+        Some("expect(applyDiscount(100, 100)).toEqual(expected)")
+    );
+}
+
+#[test]
+fn sibling_object_matchers_promote_to_equal_for_the_boundary_call() {
+    for oracle in [
+        "expect(...).toMatchObject(...)",
+        "expect(...).toHaveProperty(...)",
+        "expect(...).toEqual(...)",
+    ] {
+        let mut finding = complete_finding();
+        finding
+            .related_tests
+            .push(sibling_related_test(10, "struct", oracle));
+        assert_eq!(
+            projection_shape(&finding).as_deref(),
+            Some("expect(applyDiscount(100, 100)).toEqual(expected)"),
+            "{oracle}"
+        );
+    }
+}
+
+#[test]
+fn sibling_local_to_contain_promotes_to_equal_on_the_local() {
+    let mut finding = complete_finding();
+    finding.evidence.retain(|line| {
+        !line.starts_with("typescript_oracle_observed: ")
+            && !line.starts_with("typescript_repair_witness: ")
+    });
+    finding
+        .evidence
+        .push("typescript_oracle_observed: made".to_string());
+    finding
+        .evidence
+        .push("typescript_repair_witness: applyDiscount = made".to_string());
+    finding.related_tests.push(sibling_related_test(
+        10,
+        "local",
+        "expect(...).toContain(...)",
+    ));
+    assert_eq!(
+        projection_shape(&finding).as_deref(),
+        Some("expect(made).toEqual(expected)")
+    );
+}
+
+#[test]
+fn primitive_return_without_structural_siblings_keeps_to_be() {
+    let mut finding = complete_finding();
+    finding.related_tests.push(sibling_related_test(
+        10,
+        "other",
+        "expect(...).toBeGreaterThan(...)",
+    ));
+    assert_eq!(
+        projection_shape(&finding).as_deref(),
+        Some("expect(applyDiscount(100, 100)).toBe(expected)")
+    );
 }

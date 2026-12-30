@@ -1,4 +1,4 @@
-use super::super::rust_index::{FunctionSummary, TestSummary, extract_literals};
+use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary, extract_literals};
 use super::activation::{
     OperatorEditRows, boundary_constant_operand_name, comparison_operands,
     definite_unread_argument_reason, has_observed_boundary_equality, is_computed_value_expression,
@@ -782,11 +782,16 @@ const UNREAD_BOUNDARY_LITERAL: &str = "A related test passes the changed boundar
 
 /// Whether `infect` is an [`opaque_boundary_input`] reading (#15343,
 /// #15344): its summary already names why the input is unknown, so a
-/// generic "no detected boundary input" line would contradict it.
+/// generic "no detected boundary input" line would contradict it. The same
+/// holds when a related test passes the boundary character inside a text
+/// (#5305).
 pub(super) fn is_opaque_boundary_input(infect: &StageEvidence) -> bool {
     infect.state == StageState::Unknown
         && (infect.summary.starts_with(RSTEST_FIXTURE_INPUT)
-            || infect.summary.starts_with(UNREAD_BOUNDARY_LITERAL))
+            || infect.summary.starts_with(UNREAD_BOUNDARY_LITERAL)
+            || infect
+                .summary
+                .contains(super::text_boundary::TEXT_HOLDS_BOUNDARY))
 }
 
 /// Why a related test's input to `owner` is unreadable when no boundary
@@ -1117,6 +1122,11 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 |new, old| {
                     super::activation::moved_limit_inputs(new, old, probe, owner?, related_tests)
                 },
+                |condition| {
+                    owner.map_or_else(Vec::new, |owner| {
+                        super::activation::constant_boundary_literals(condition, owner, index)
+                    })
+                },
             );
             // #11519: a predicate that spells no literal can still compare
             // against a local whose live initializer does
@@ -1190,6 +1200,20 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     owner_has_other_callers,
                     assertion_rebinding.possible,
                     index,
+                )
+            } else if !assertion_rebinding.possible
+                && let Some(call) = owner.and_then(|owner| {
+                    call_that_reaches_the_edit(probe, owner, related_tests, index)
+                })
+            {
+                StageEvidence::new(
+                    StageState::Yes,
+                    Confidence::Medium,
+                    format!(
+                        "`{}` and `{}` give different answers at `{call}`, which a related test calls",
+                        probe.before.as_deref().unwrap_or_default().trim(),
+                        probe.expression.trim()
+                    ),
                 )
             } else if activation
                 .missing_discriminators
@@ -1638,6 +1662,28 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             }
         }
     }
+}
+
+/// A related test's call at which the old and the new text of a condition with
+/// several parts answer differently, whatever its operands compute.
+fn call_that_reaches_the_edit(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &RustIndex,
+) -> Option<String> {
+    let after = probe.expression.trim();
+    ["&&", "||"]
+        .iter()
+        .any(|part| after.contains(part))
+        .then_some(())?;
+    crate::analysis::test_grip_evidence::call_that_separates_the_edit(
+        owner,
+        (probe.before.as_deref()?.trim(), after),
+        related_tests,
+        Some(index),
+        &|name| super::argument_fold::constant_of_owner(index, owner, name),
+    )
 }
 
 /// #14815: infection for a prefix `-`/`!` added to or removed from the
@@ -2754,11 +2800,14 @@ fn conditional_literal_results(initializer: &str) -> Vec<String> {
 ///
 /// Where the limit of a condition moved (`n > 5` to `n > 7`), `moved_limit`
 /// gives the inputs that tell the versions apart, and they stand for its
-/// boundary: `6` separates them, although neither version spells it.
+/// boundary: `6` separates them, although neither version spells it. Where a
+/// changed condition compares with a named constant, `constants` gives its
+/// value (#21321).
 fn changed_boundary_literals(
     expression: &str,
     before: Option<&str>,
     moved_limit: impl Fn(&str, &str) -> Option<Vec<String>>,
+    constants: impl Fn(&str) -> Vec<String>,
 ) -> Vec<String> {
     let new = boolean_conditions(expression);
     let old = before.map(boolean_conditions).unwrap_or_default();
@@ -2773,9 +2822,17 @@ fn changed_boundary_literals(
                 literals.extend(inputs);
                 continue;
             }
-            literals.extend(boundary_literals(new));
+            let limits = |condition: &str| {
+                let spelled = boundary_literals(condition);
+                if spelled.is_empty() {
+                    constants(condition)
+                } else {
+                    spelled
+                }
+            };
+            literals.extend(limits(new));
             if [new, old].into_iter().all(is_equality_condition) {
-                literals.extend(boundary_literals(old));
+                literals.extend(limits(old));
             }
         }
     }
@@ -2890,7 +2947,7 @@ fn boolean_conditions(expression: &str) -> Vec<&str> {
 
 /// [`boolean_conditions`] with whether the peeled `!`s around each condition,
 /// on top of `negated`, leave it negated.
-fn signed_conditions(expression: &str, mut negated: bool) -> Vec<(bool, &str)> {
+pub(super) fn signed_conditions(expression: &str, mut negated: bool) -> Vec<(bool, &str)> {
     let mut condition = expression.trim();
     loop {
         let bare = condition.trim_start_matches('!');
@@ -2960,13 +3017,15 @@ fn balanced(text: &str) -> bool {
 fn unresolved_boundary_summary(reason: &str) -> String {
     // An operand that is a local or computed value comes from somewhere ripr
     // cannot trace (a test input it cannot fold, the runtime, a random draw).
-    // Name what it can read, so the unknown ends in a next step.
+    // Name what it can read, so the unknown ends in a next step. ripr follows
+    // some computed values from a literal input (`let half = n / 2`) and not
+    // others, so the step for a computed operand is not a promise (#20570).
     let next = if reason.contains(super::activation::loop_operand::LOOP_BOUND_MARK) {
         // #20297: the tests may already pass literal inputs; what ripr
         // lacks is the loop's passes, and only a test run shows those.
         "; reading the code cannot settle this, so run the related tests on the old and the new code to see whether they notice"
     } else if reason.starts_with("boundary operand") {
-        "; a related test that passes literal inputs on each side of the boundary would let ripr decide"
+        "; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs"
     } else {
         ""
     };

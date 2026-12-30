@@ -11,9 +11,9 @@
 //! The admission is narrow and fails closed:
 //!
 //! - the file composes, through resolved `mod` edges only, under its
-//!   package's default `src/lib.rs` library root, and the manifest leaves
-//!   `autolib` on, moves no target, keeps `[lib] doctest` on and builds a
-//!   Rust library (`lib`, `rlib`, or no `crate-type`; not `proc-macro`);
+//!   package's `src/lib.rs` library root, and the manifest keeps that root
+//!   (`autolib` on or a `[lib]` table, no `[lib] path` elsewhere; the paths of other targets do
+//!   not matter), keeps `[lib] doctest` on and builds a Rust library (`lib`, `rlib`, or no `crate-type`; not `proc-macro`);
 //! - the example documents a public production function of that file,
 //!   declared on the line that follows the comment (a doc comment on a
 //!   statement, or on a private function whose example cannot compile,
@@ -100,62 +100,104 @@ impl DocExample {
     }
 }
 
+/// What one file contributes to [`register_doctests`]: the gate atoms of
+/// the examples refused for a gate, under the file's library root, and the
+/// admitted examples in source order.
+#[derive(Default)]
+struct FileDoctests {
+    refused_gate_atoms: Option<(PathBuf, BTreeSet<String>)>,
+    generated: Vec<(TestFact, Arc<str>)>,
+}
+
+/// [`register_doctests`]'s reading of one file. It reads the index and
+/// writes nothing, so files can be read on separate threads.
+fn file_doctests(index: &RustIndex, path: &Path, source: &str) -> FileDoctests {
+    let mut found = FileDoctests::default();
+    // Most files hold no fenced example; check that before the manifest.
+    if !source.contains("```") {
+        return found;
+    }
+    let Some(root) = doctested_library_root(index, path) else {
+        return found;
+    };
+    let defaults = index.member_crates.default_library_features(&root);
+    let defaults = defaults.as_ref();
+    // As for the admission below, only a document on a public production
+    // function counts: rustdoc compiles no example in a `#[cfg(test)]` module.
+    let mut refused = BTreeSet::new();
+    let mut any_refused = false;
+    for (item_line, atoms) in gated::refused_example_gate_atoms(source, defaults) {
+        if documents_production_function(index, path, item_line) {
+            any_refused = true;
+            refused.extend(atoms);
+        }
+    }
+    if any_refused {
+        found.refused_gate_atoms = Some((root, refused));
+    }
+    if file_has_inner_cfg_gate(source, defaults) {
+        return found;
+    }
+    for example in doc_examples(source, defaults) {
+        if !documents_production_function(index, path, example.item_line) {
+            continue;
+        }
+        // A gate on an enclosing mod, impl or `mod name;` declaration
+        // gates the example as a gate on the item does (#12453).
+        if enclosing_gate_refuses(index, path, example.item_line, defaults) {
+            continue;
+        }
+        let synthetic = example.synthetic_source();
+        let Ok(facts) = summarize_file_with_parser(path, &synthetic) else {
+            continue;
+        };
+        let Some(mut test) = facts
+            .tests
+            .into_iter()
+            .find(|test| test.name == SYNTHETIC_NAME)
+        else {
+            continue;
+        };
+        test.name = display_name(path, source, &example);
+        test.file = path.to_path_buf();
+        found.generated.push((test, Arc::from(synthetic)));
+    }
+    found
+}
+
 pub(super) fn register_doctests(index: &mut RustIndex) {
+    use rayon::prelude::*;
+    // Every file's examples are read from the index alone and each example
+    // is parsed on its own, so the files are read on the rayon pool. The
+    // indexed collect keeps file order, so the merge below sees what the
+    // serial walk produced. Only files that hold a fence are dispatched.
+    let token = crate::analysis::cancellation::current_token();
+    let per_file: Vec<FileDoctests> = {
+        let shared: &RustIndex = index;
+        let fenced: Vec<(&PathBuf, &Arc<str>)> = shared
+            .files
+            .iter()
+            .filter(|(_, file)| file.data.source.contains("```"))
+            .map(|(path, file)| (path, &file.data.source))
+            .collect();
+        fenced
+            .par_iter()
+            .map(|(path, source)| {
+                crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
+                    file_doctests(shared, path, source)
+                })
+            })
+            .collect()
+    };
     let mut generated: Vec<(TestFact, Arc<str>)> = Vec::new();
     // Rebuilt whole on every pass, so a reused index never keeps the atoms
     // of a file whose examples changed or went away (#14935).
     let mut refused_gate_atoms: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
-    for (path, file) in &index.files {
-        // Most files hold no fenced example; check that before the manifest.
-        if !file.data.source.contains("```") {
-            continue;
+    for file in per_file {
+        if let Some((root, atoms)) = file.refused_gate_atoms {
+            refused_gate_atoms.entry(root).or_default().extend(atoms);
         }
-        let Some(root) = doctested_library_root(index, path) else {
-            continue;
-        };
-        let defaults = index.member_crates.default_library_features(&root);
-        let defaults = defaults.as_ref();
-        // As for the admission below, only a document on a public production
-        // function counts: rustdoc compiles no example in a `#[cfg(test)]` module.
-        for (item_line, atoms) in gated::refused_example_gate_atoms(&file.data.source, defaults) {
-            if documents_production_function(index, path, item_line) {
-                refused_gate_atoms
-                    .entry(root.clone())
-                    .or_default()
-                    .extend(atoms);
-            }
-        }
-        if file_has_inner_cfg_gate(&file.data.source, defaults) {
-            continue;
-        }
-        let examples = doc_examples(&file.data.source, defaults);
-        if examples.is_empty() {
-            continue;
-        }
-        for example in examples {
-            if !documents_production_function(index, path, example.item_line) {
-                continue;
-            }
-            // A gate on an enclosing mod, impl or `mod name;` declaration
-            // gates the example as a gate on the item does (#12453).
-            if enclosing_gate_refuses(index, path, example.item_line, defaults) {
-                continue;
-            }
-            let source = example.synthetic_source();
-            let Ok(facts) = summarize_file_with_parser(path, &source) else {
-                continue;
-            };
-            let Some(mut test) = facts
-                .tests
-                .into_iter()
-                .find(|test| test.name == SYNTHETIC_NAME)
-            else {
-                continue;
-            };
-            test.name = display_name(path, &file.data.source, &example);
-            test.file = path.clone();
-            generated.push((test, Arc::from(source)));
-        }
+        generated.extend(file.generated);
     }
     index.refused_doctest_gate_atoms = refused_gate_atoms;
     let mut touched = std::collections::BTreeSet::new();
@@ -456,7 +498,8 @@ fn gate_is_provably_true(predicate: &str, defaults: &BTreeSet<String>) -> bool {
 /// of `doctest` as the build's own flag (#8780). `None` defaults (no readable
 /// manifest), a `cfg_attr`, a negation, a target or custom atom and
 /// unparsable text all answer false, except the negation of a WebAssembly
-/// target on a native host build (#17399, [`NATIVE_HOST_TEST_BUILD`]).
+/// target (#17399) and an `any(..)` naming both `unix` and `windows` (#22552)
+/// on a native host build ([`NATIVE_HOST_TEST_BUILD`]).
 pub(crate) fn test_gate_is_default_enabled(
     attribute: &str,
     defaults: Option<&BTreeSet<String>>,
@@ -525,6 +568,25 @@ fn gate_is_false_on_native_host(predicate: &str) -> bool {
     }
 }
 
+/// Whether an `any(..)` of `operands` is true on every native host because it
+/// names both target families one can have (#22552): `unix` or
+/// `target_family = "unix"`, and `windows` or `target_family = "windows"`.
+fn operands_name_both_native_families(operands: &[&str]) -> bool {
+    ["unix", "windows"].iter().all(|family| {
+        operands.iter().any(|operand| {
+            operand == family
+                || operand.split_once('=').is_some_and(|(key, value)| {
+                    key.trim() == "target_family"
+                        && value
+                            .trim()
+                            .strip_prefix('"')
+                            .and_then(|value| value.strip_suffix('"'))
+                            == Some(*family)
+                })
+        })
+    })
+}
+
 /// Whether the plain `#[cfg(..)]` attribute `attribute` is false on every
 /// native host (#17829): its predicate is one [`gate_is_false_on_native_host`]
 /// accepts, such as `target_family = "wasm"` or
@@ -543,8 +605,9 @@ pub(crate) fn cfg_gate_is_off_on_native_host(attribute: &str) -> bool {
 
 /// [`gate_is_provably_true`] for a build whose own flag is `ambient`
 /// (`doctest` for a doc example, `test` for a test target). A test target's
-/// `not(..)` of a predicate false on every native host is true when the
-/// defaults carry [`NATIVE_HOST_TEST_BUILD`]; no other negation resolves.
+/// `not(..)` of a predicate false on every native host, and its `any(..)`
+/// naming both `unix` and `windows`, are true when the defaults carry
+/// [`NATIVE_HOST_TEST_BUILD`]; no other negation or target atom resolves.
 fn gate_is_provably_true_in(predicate: &str, defaults: &BTreeSet<String>, ambient: &str) -> bool {
     let predicate = predicate.trim();
     if predicate == ambient {
@@ -587,9 +650,14 @@ fn gate_is_provably_true_in(predicate: &str, defaults: &BTreeSet<String>, ambien
                     .iter()
                     .all(|operand| gate_is_provably_true_in(operand, defaults, ambient))
         }
-        "any" => operands
-            .iter()
-            .any(|operand| gate_is_provably_true_in(operand, defaults, ambient)),
+        "any" => {
+            (ambient == "test"
+                && defaults.contains(NATIVE_HOST_TEST_BUILD)
+                && operands_name_both_native_families(&operands))
+                || operands
+                    .iter()
+                    .any(|operand| gate_is_provably_true_in(operand, defaults, ambient))
+        }
         _ => false,
     }
 }

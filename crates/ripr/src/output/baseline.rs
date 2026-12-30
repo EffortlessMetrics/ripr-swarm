@@ -1,8 +1,9 @@
 use crate::output::gate::GATE_STATUS_CONFIG_ERROR;
 use serde_json::{Value, json};
 
-const SCHEMA_VERSION: &str = "0.1";
-const BASELINE_KIND: &str = "gate_baseline";
+pub(super) const SCHEMA_VERSION: &str = "0.1";
+pub(crate) const BASELINE_LEDGER_KIND: &str = "gate_baseline";
+const BASELINE_KIND: &str = BASELINE_LEDGER_KIND;
 const DEFAULT_REVIEW_REASON: &str = "initial adoption baseline";
 const LIMITS_NOTE: &str = "Reviewed baseline debt ledger over static RIPR gate evidence; baselines are not suppressions and do not change gate policy by themselves.";
 pub(crate) const DEFAULT_BASELINE_OUT: &str = ".ripr/gate-baseline.json";
@@ -132,7 +133,12 @@ pub(crate) fn baseline_create_report_from_check_json(
         "schema_version": SCHEMA_VERSION,
         "mode": WHOLE_REPO_CHECK_MODE,
         "root": value.get("root").cloned().unwrap_or(Value::Null),
-        "subject": {},
+        "subject": {
+            "analyzer_version": value
+                .pointer("/subject/analyzer_version")
+                .cloned()
+                .unwrap_or(Value::Null),
+        },
         "decisions": decisions,
     });
     let mut report =
@@ -148,15 +154,17 @@ pub(crate) fn baseline_create_report_from_check_json(
 /// Gap classes a whole-repository baseline records. Unknown and exposed
 /// classes are not debt a gate would block on, so they are skipped (counted),
 /// never baselined.
-const WHOLE_REPO_GAP_CLASSES: [&str; 3] =
+pub(super) const WHOLE_REPO_GAP_CLASSES: [&str; 3] =
     ["weakly_exposed", "reachable_unrevealed", "no_static_path"];
 const WHOLE_REPO_CHECK_MODE: &str = "whole_repo_check";
+/// `source` of every entry recorded from a whole-repository check.
+pub(super) const WHOLE_REPO_CHECK_SOURCE: &str = "whole_repo_check";
 const EMPTY_TREE_IDS: [&str; 2] = [
     "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
     "6ef19b41225c5369f1c104d45d8d85efa9d058d53bc6434cd0f5d23e5dc71d12",
 ];
 
-fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, String> {
+pub(super) fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, String> {
     let schema = check
         .get("schema_version")
         .and_then(Value::as_str)
@@ -215,6 +223,21 @@ fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, String> {
     Ok(findings.iter().map(check_finding_as_decision).collect())
 }
 
+/// The gap id and normalized file of one check finding.
+///
+/// A `json-terse` document omits the finding-level `canonical_gap_id` and
+/// `missing_discriminators` aliases when they equal their owners
+/// (`canonical_gap.id`, `activation.missing_discriminators`), so each is
+/// read from its alias first and its owner second (#14083 B1). Without the
+/// owner read every terse gap fell to fallback identity and was refused.
+pub(super) fn check_finding_identity(finding: &Value) -> (Option<String>, Option<String>) {
+    (
+        string_field(finding.get("canonical_gap_id"))
+            .or_else(|| string_field(finding.pointer("/canonical_gap/id"))),
+        string_field(finding.pointer("/probe/file")).map(|path| normalize_fallback_path(&path)),
+    )
+}
+
 /// Limitations the partial-run refusal spells out before it counts the rest.
 const MAX_NAMED_LIMITATIONS: usize = 5;
 
@@ -264,17 +287,8 @@ fn check_finding_as_decision(finding: &Value) -> Value {
         // Not baselined: the existing builder counts it under `other`.
         return json!({"decision": "not_a_gap_class"});
     }
-    let path =
-        string_field(finding.pointer("/probe/file")).map(|path| normalize_fallback_path(&path));
-    // A `json-terse` document omits the finding-level `canonical_gap_id` and
-    // `missing_discriminators` aliases when they equal their owners
-    // (`canonical_gap.id`, `activation.missing_discriminators`), so each is
-    // read from its alias first and its owner second (#14083 B1). Without the
-    // owner read every terse gap fell to fallback identity and was refused.
+    let (canonical_gap_id, path) = check_finding_identity(finding);
     let present = |value: Option<&Value>| value.filter(|value| !value.is_null()).cloned();
-    let canonical_gap_id = present(finding.get("canonical_gap_id"))
-        .or_else(|| present(finding.pointer("/canonical_gap/id")))
-        .unwrap_or(Value::Null);
     let missing_discriminator = present(finding.pointer("/missing_discriminators/0/value"))
         .or_else(|| present(finding.pointer("/activation/missing_discriminators/0/value")))
         .unwrap_or(Value::Null);
@@ -283,7 +297,7 @@ fn check_finding_as_decision(finding: &Value) -> Value {
         "canonical_gap_id": canonical_gap_id,
         "static_class": class,
         "severity": finding.get("severity").cloned().unwrap_or(Value::Null),
-        "source": "whole_repo_check",
+        "source": WHOLE_REPO_CHECK_SOURCE,
         "placement": {
             "path": path,
             "line": finding.pointer("/probe/line").cloned().unwrap_or(Value::Null),
@@ -329,6 +343,7 @@ fn baseline_create_report_from_gate_decision_value(
     let mut entries = Vec::new();
     let mut skipped = BaselineCreateSkipped::default();
     let mut warnings = Vec::new();
+    let mut fallback_refusals = Vec::new();
     // #20346: a decision whose guidance left preview-language files out yields
     // a baseline that does not cover them either; say so at creation time, or
     // `Entries: 0` reads as nothing to record.
@@ -380,9 +395,7 @@ fn baseline_create_report_from_gate_decision_value(
                     // is counted and loud, never silent.
                     BaselineEntryOutcome::FallbackOnly(fallback) => {
                         skipped.fallback_only += 1;
-                        warnings.push(format!(
-                            "refused baseline entry from fallback path/line/static_class identity `{fallback}` alone; supply a canonical or governed identity"
-                        ));
+                        fallback_refusals.push(fallback);
                     }
                     BaselineEntryOutcome::Malformed => {
                         skipped.malformed += 1;
@@ -405,6 +418,9 @@ fn baseline_create_report_from_gate_decision_value(
             .then_with(|| left.path.cmp(&right.path))
             .then_with(|| left.line.cmp(&right.line))
     });
+    if !fallback_refusals.is_empty() {
+        warnings.push(summarize_fallback_refusals(&fallback_refusals));
+    }
 
     Ok(BaselineCreateReport {
         created_at: created_at.to_string(),
@@ -626,6 +642,30 @@ fn skipped_json(skipped: &BaselineCreateSkipped) -> Value {
         "fallback_only": skipped.fallback_only,
         "other": skipped.other,
     })
+}
+
+fn summarize_fallback_refusals(fallbacks: &[String]) -> String {
+    let action = "supply a canonical_gap_id, seam_id, source_id, id, or dedupe_key instead of \
+                  path:line:static_class alone";
+    if fallbacks.len() == 1 {
+        return format!(
+            "refused 1 baseline entry from fallback path/line/static_class identity `{}` alone; \
+             {action}",
+            fallbacks[0]
+        );
+    }
+    let examples = fallbacks
+        .iter()
+        .take(3)
+        .map(|fallback| format!("`{fallback}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "refused {} baseline entries from fallback path/line/static_class identity alone ({}); \
+         {action}",
+        fallbacks.len(),
+        examples
+    )
 }
 
 fn string_field(value: Option<&Value>) -> Option<String> {

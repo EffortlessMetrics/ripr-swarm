@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::baseline_whole_check::{CheckAbsence, WholeCheckFacts, check_absence};
 use crate::app::causal_projection::{CausalDeltaArtifact, insert_canonical_delta_fields};
 use crate::output::gate::{GATE_DECISION_KNOWN_STATUSES, GATE_STATUS_CONFIG_ERROR};
 
@@ -186,7 +187,7 @@ impl Bucket {
             Self::NewPolicyEligible => "New policy-eligible",
             Self::Acknowledged => "Acknowledged",
             Self::Suppressed => "Suppressed",
-            Self::StaleBaselineEntry => "Stale baseline entry",
+            Self::StaleBaselineEntry => "Baseline entries not confirmed",
             Self::InvalidBaselineEntry => "Invalid baseline entry",
             Self::MissingCurrentInput => "Missing current input",
         }
@@ -260,6 +261,8 @@ struct BaselineRecord {
     /// decision's `repair_route.changed_owner`. `None` on entries written
     /// before it was recorded.
     changed_owner: Option<String>,
+    /// Which evidence the entry was recorded from (#21852).
+    source: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -336,6 +339,8 @@ struct CurrentParse {
     /// baseline's recorded build so identity loss across an analyzer
     /// upgrade is disclosed, never read as resolved (issue #7421).
     subject_analyzer_version: Option<String>,
+    /// Set when the current side is a whole-repository check (#21852).
+    whole_check: Option<WholeCheckFacts>,
 }
 
 #[derive(Clone, Debug)]
@@ -576,6 +581,34 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                     });
                 }
                 MatchResult::None => {
+                    // #21852: an entry recorded from a whole-repository check
+                    // is judged by one, and by nothing else.
+                    match check_absence(
+                        current.whole_check.as_ref(),
+                        baseline_record.source.as_deref(),
+                        baseline_record.identity.canonical_gap_id.as_deref(),
+                        baseline_record.path.as_deref(),
+                        (
+                            baseline.subject_analyzer_version.as_deref(),
+                            current.subject_analyzer_version.as_deref(),
+                        ),
+                    ) {
+                        Some(CheckAbsence::Resolved(reason)) => {
+                            let mut item = resolved_item(baseline_record);
+                            item.reason = reason;
+                            items.push(item);
+                            continue;
+                        }
+                        Some(CheckAbsence::NotEvaluated(reason)) => {
+                            warnings.push(format!(
+                                "baseline entry {} is absent from current evidence but not evaluated: {reason}",
+                                baseline_record.identity.sort_key()
+                            ));
+                            items.push(not_evaluated_item(baseline_record, reason));
+                            continue;
+                        }
+                        None => {}
+                    }
                     // #14898: an entry whose owner the current side withheld
                     // by an owner opt-out is absent because it was opted
                     // out, not because a test now catches it.
@@ -615,6 +648,7 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                     let unevaluated = absence_not_evaluated_reason(
                         &absence_scope,
                         baseline_record.path.as_deref(),
+                        baseline_record.changed_owner.as_deref(),
                     );
                     let discontinuity = analyzer_version_discontinuity(
                         baseline.subject_analyzer_version.as_deref(),
@@ -673,6 +707,7 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
     });
 
     drop(absence_scope);
+    collapse_baseline_entry_warnings(&mut warnings);
     let delta = count_items(&items);
     BaselineDeltaReport {
         root: input.root,
@@ -971,7 +1006,7 @@ pub(crate) fn render_baseline_delta_markdown(report: &BaselineDeltaReport) -> St
                 out.push_str(&format!("  Reason: {reason}\n"));
             }
             out.push_str(
-                "  Action: run an analysis that covers this file before treating the entry as fixed; it is neither resolved nor removable.\n",
+                "  Action: check the entry by hand, or run an analysis that covers it, before treating it as fixed; it is neither resolved nor removable.\n",
             );
         }
     }
@@ -1013,12 +1048,11 @@ fn parse_baseline_records(path: &str, json_text: Result<String, String>) -> Base
     };
     let schema_version = string_field(value.get("schema_version"));
     if schema_version.as_deref() != Some(SCHEMA_VERSION) {
+        let warning = unsupported_baseline_schema_version_warning(path, schema_version.as_deref());
         return BaselineParse {
             schema_version,
             unavailable: true,
-            warnings: vec![format!(
-                "required baseline input {path} has unsupported schema_version; expected {SCHEMA_VERSION}"
-            )],
+            warnings: vec![warning],
             ..BaselineParse::default()
         };
     }
@@ -1038,6 +1072,32 @@ fn parse_baseline_records(path: &str, json_text: Result<String, String>) -> Base
         };
     };
 
+    let mut parse_warnings = Vec::new();
+    if let Some(kind_value) = value.get("kind") {
+        match kind_value.as_str() {
+            Some(kind) if kind == crate::output::baseline::BASELINE_LEDGER_KIND => {}
+            Some(kind) => {
+                return BaselineParse {
+                    schema_version,
+                    unavailable: true,
+                    warnings: vec![unsupported_baseline_kind_warning(path, kind)],
+                    ..BaselineParse::default()
+                };
+            }
+            None => {
+                return BaselineParse {
+                    schema_version,
+                    unavailable: true,
+                    warnings: vec![unsupported_baseline_kind_warning(
+                        path,
+                        &kind_display(kind_value),
+                    )],
+                    ..BaselineParse::default()
+                };
+            }
+        }
+    }
+
     let mut entries = Vec::new();
     let mut invalid_items = Vec::new();
     for record in records {
@@ -1046,13 +1106,14 @@ fn parse_baseline_records(path: &str, json_text: Result<String, String>) -> Base
             None => invalid_items.push(invalid_baseline_item(record)),
         }
     }
+    entries = dedupe_baseline_records(path, entries, &mut parse_warnings);
 
     BaselineParse {
         schema_version,
         subject_analyzer_version: string_field(value.pointer("/subject/analyzer_version")),
         entries,
         invalid_items,
-        warnings: Vec::new(),
+        warnings: parse_warnings,
         unavailable: false,
         raw_entries: records.len(),
     }
@@ -1154,6 +1215,7 @@ fn parse_current_decisions(path: &str, json_text: Result<String, String>) -> Cur
             }
         },
         subject_analyzer_version: string_field(value.pointer("/subject/analyzer_version")),
+        whole_check: WholeCheckFacts::of_current(&value),
     }
 }
 
@@ -1226,6 +1288,7 @@ fn baseline_record_from_value(value: &Value) -> Option<BaselineRecord> {
         review: review_metadata_from_value(value.get("review")),
         root: string_field(value.get("root")),
         changed_owner: string_field(value.get("changed_owner")),
+        source: string_field(value.get("source")),
     })
 }
 
@@ -1239,7 +1302,8 @@ fn current_decision_from_value(value: &Value) -> Option<CurrentDecision> {
         source_id: string_field(value.get("source_id")),
         id: string_field(value.get("id")),
         dedupe_key: string_field(value.get("dedupe_key")),
-        fallback: crate::output::baseline::fallback_identity(
+        fallback: super::baseline_whole_check::current_fallback_identity(
+            value,
             path.as_deref(),
             line,
             static_class.as_deref(),
@@ -1928,16 +1992,22 @@ fn comparable_path(path: &str) -> String {
 pub(super) fn absence_not_evaluated_reason(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry_path: Option<&str>,
+    entry_owner: Option<&str>,
 ) -> Option<String> {
-    absence_reason(analysis_scope, entry_path, PolicyOmissions::Refuse, None)
+    absence_reason(
+        analysis_scope,
+        entry_path,
+        PolicyOmissions::RefuseIn(entry_owner),
+        None,
+    )
 }
 
 /// [`absence_not_evaluated_reason`] for a posted inline comment whose gap the
 /// review guidance no longer lists (#17596). Returns `Some(reason)` when the
 /// comment may not be called no longer reported.
 ///
-/// It differs in one place. A baseline entry can be any seam, so any policy
-/// omission leaves its absence unexplained. A posted comment was an
+/// It differs in one place. A baseline entry can be any seam, so a policy
+/// omission in its own function leaves its absence unexplained. A posted comment was an
 /// actionable gap on a changed line, and the moment its test is added the
 /// seam is judged, found not actionable, and counted in `omitted_by_policy`;
 /// refusing on that count would refuse every fixed gap. So the count must be
@@ -1986,19 +2056,98 @@ fn in_fully_judged_function(scope: &Value, path: Option<&str>, line: Option<u64>
 
 /// How [`absence_reason`] reads `analysis_scope.omitted_by_policy`.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PolicyOmissions {
-    /// Any policy omission leaves absence unexplained.
-    Refuse,
+enum PolicyOmissions<'a> {
+    /// A policy omission leaves absence unexplained, unless the scope says
+    /// which functions hold the omitted seams and this owner is none of them
+    /// (#21190).
+    RefuseIn(Option<&'a str>),
     /// Omissions ripr judged (configured off, not a gap) are allowed; ones it
     /// could not judge are allowed only when they sit outside the comment's
     /// own function.
     AllowJudged,
 }
 
+/// Why `omitted` policy-omitted seams leave this entry's absence unexplained
+/// (#21190); `None` when all of them are in other functions.
+///
+/// `unresolved_omitted_seams_by_owner` counts them per owner function. A seam
+/// id moves with its byte offset, so the function is compared, not the id. A
+/// `#<n>` suffix tells same-named functions apart and is renumbered when one
+/// is added, so it is ignored. An entry that records no function is compared
+/// by file. A disclosure that is missing, malformed, or does not add up to
+/// `omitted` establishes nothing.
+///
+/// The code of an entry may also have moved, with nothing fixed. So an entry
+/// stays when one of the functions has its function's name in another place,
+/// or is one of `unresolved_omitted_new_owners`, which the base may not have.
+fn policy_omission_reason(
+    scope: &Value,
+    omitted: u64,
+    entry_path: Option<&str>,
+    entry_owner: Option<&str>,
+) -> Option<String> {
+    let Some(disclosure) = scope.get("unresolved_omitted_seams_by_owner") else {
+        return Some(
+            "the current analysis dropped seams (`omitted_by_policy` > 0) and does not say which functions they are in, so absence is not evidence of resolution"
+                .to_string(),
+        );
+    };
+    let owners = disclosure.as_object().and_then(|owners| {
+        let mut total = 0u64;
+        for (owner, seams) in owners {
+            let seams = seams.as_u64().filter(|seams| *seams > 0)?;
+            owner.split_once("::")?;
+            total = total.checked_add(seams)?;
+        }
+        (total == omitted).then_some(owners)
+    });
+    let new_owners = scope
+        .get("unresolved_omitted_new_owners")
+        .and_then(Value::as_array)
+        .and_then(|new| new.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+        .filter(|new| {
+            owners.is_some_and(|owners| new.iter().all(|name| owners.contains_key(*name)))
+        });
+    let (Some(owners), Some(new_owners)) = (owners, new_owners) else {
+        return Some(
+            "the current gate decision's analysis scope has a malformed `unresolved_omitted_seams_by_owner` or `unresolved_omitted_new_owners`, or one that does not add up to `omitted_by_policy`, so coverage is not established"
+                .to_string(),
+        );
+    };
+    let base = |owner: &str| {
+        comparable_owner(crate::output::outcome::duplicate_owner_base(owner).unwrap_or(owner))
+    };
+    let path = entry_path.map(comparable_path);
+    let entry_owner = entry_owner.filter(|owner| owner.contains("::")).map(base);
+    let own = owners.iter().find(|(owner, _)| match &entry_owner {
+        Some(entry_owner) => base(owner) == *entry_owner,
+        None => path.as_deref().is_none_or(|path| {
+            base(owner)
+                .split_once("::")
+                .is_some_and(|(file, _)| file == path)
+        }),
+    });
+    if let Some((owner, seams)) = own {
+        return Some(format!(
+            "the current analysis left out {seams} seam(s) in `{owner}` that it could not judge or that are configured off, and this entry may be one of them, so absence is not evidence of resolution"
+        ));
+    }
+    let name = |owner: &str| base(owner).rsplit("::").next().map(str::to_string);
+    let (owner, seams) = owners.iter().find(|(owner, _)| {
+        new_owners.contains(&owner.as_str())
+            || entry_owner
+                .as_deref()
+                .is_some_and(|entry_owner| name(entry_owner) == name(owner))
+    })?;
+    Some(format!(
+        "the change adds or moves `{owner}`, where the current analysis left out {seams} seam(s) that it could not judge or that are configured off, and this entry's code may have moved there, so absence is not evidence of resolution"
+    ))
+}
+
 fn absence_reason(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry_path: Option<&str>,
-    policy_omissions: PolicyOmissions,
+    policy_omissions: PolicyOmissions<'_>,
     comment_line: Option<u64>,
 ) -> Option<String> {
     let Some(scope) = analysis_scope.scope.filter(|scope| scope.is_object()) else {
@@ -2093,9 +2242,16 @@ fn absence_reason(
                     "the current gate decision's analysis scope reports more `strongly_gripped_omitted_seams` than `{key}`, so coverage is not established"
                 ));
             }
-            Some(Some(_))
-                if key == "omitted_by_policy"
-                    && policy_omissions == PolicyOmissions::AllowJudged => {}
+            Some(Some(count)) if key == "omitted_by_policy" => {
+                let PolicyOmissions::RefuseIn(owner) = policy_omissions else {
+                    continue;
+                };
+                if let Some(reason) =
+                    policy_omission_reason(scope, count - not_dropped, entry_path, owner)
+                {
+                    return Some(reason);
+                }
+            }
             Some(Some(_)) => {
                 return Some(format!(
                     "the current analysis dropped seams (`{key}` > 0), so absence is not evidence of resolution"
@@ -2206,7 +2362,9 @@ fn absence_reason(
         // #20367: a PR that only adds tests changes no production file, so
         // its own decision can never cover the entry. Repo-wide evidence can,
         // for Rust.
-        let route = if policy_omissions == PolicyOmissions::Refuse && path.ends_with(".rs") {
+        let route = if matches!(policy_omissions, PolicyOmissions::RefuseIn(_))
+            && path.ends_with(".rs")
+        {
             "; to evaluate it, follow \"After a test-only change\" in docs/BASELINE_LEDGER_WORKFLOW.md"
         } else {
             ""
@@ -2697,6 +2855,219 @@ fn string_field(value: Option<&Value>) -> Option<String> {
 }
 
 pub(crate) use crate::output::path::display_path;
+
+pub(crate) fn stale_baseline_entry_bucket_title() -> &'static str {
+    Bucket::StaleBaselineEntry.title()
+}
+
+/// Recovery text appended to gate baseline refusals when the defect names a
+/// fixable ledger-shape problem (#20370).
+pub(crate) fn gate_baseline_document_recover_hint(defect: &str) -> Option<&'static str> {
+    if defect.contains("unsupported schema_version") {
+        Some(
+            "upgrade ripr to a release that supports this schema, or re-create the baseline with \
+             `ripr baseline create --from <gate-decision.json>` on the current ripr",
+        )
+    } else if defect.contains("field `kind`") || defect.contains("`kind:") {
+        Some(
+            "pass a gate baseline ledger (`kind: gate_baseline` with an `entries` array) from \
+             `ripr baseline create`, or edit `kind` to `gate_baseline`",
+        )
+    } else {
+        None
+    }
+}
+
+fn unsupported_baseline_schema_version_warning(path: &str, found: Option<&str>) -> String {
+    let found = found.unwrap_or("<missing>");
+    format!(
+        "required baseline input {path} has unsupported schema_version `{found}`; expected \
+         `{SCHEMA_VERSION}`; upgrade ripr to a release that supports this schema, or re-create the \
+         baseline with `ripr baseline create --from <gate-decision.json>` on the current ripr"
+    )
+}
+
+fn unsupported_baseline_kind_warning(path: &str, kind: &str) -> String {
+    let expected = crate::output::baseline::BASELINE_LEDGER_KIND;
+    format!(
+        "required baseline input {path} has unsupported kind `{kind}`; expected \
+         `{expected}`; pass a gate baseline ledger from `ripr baseline create`, or edit `kind` to \
+         `{expected}`"
+    )
+}
+
+/// The ledger entries without those that repeat an earlier one in full, by the
+/// rule of [`dedupe_baseline_records`], so that a report which counts entries
+/// counts the ones the delta compares.
+pub(super) fn unique_baseline_entries(entries: &[Value]) -> Vec<&Value> {
+    let mut kept_by_key = BTreeMap::<String, Vec<BaselineRecord>>::new();
+    entries
+        .iter()
+        .filter(|value| {
+            let Some(record) = baseline_record_from_value(value) else {
+                return true;
+            };
+            let kept = kept_by_key.entry(record.identity.sort_key()).or_default();
+            let repeats = kept.contains(&record);
+            if !repeats {
+                kept.push(record);
+            }
+            !repeats
+        })
+        .collect()
+}
+
+/// Drop an entry that repeats an earlier one in full, and say so. Entries that
+/// share only an identity stay: each covers a gap of its own (#20365).
+fn dedupe_baseline_records(
+    path: &str,
+    entries: Vec<BaselineRecord>,
+    warnings: &mut Vec<String>,
+) -> Vec<BaselineRecord> {
+    let mut deduped: Vec<BaselineRecord> = Vec::new();
+    let mut kept_by_key = BTreeMap::<String, Vec<usize>>::new();
+    let mut duplicate_keys = BTreeMap::<String, usize>::new();
+    for entry in entries {
+        let key = entry.identity.sort_key();
+        let kept = kept_by_key.entry(key.clone()).or_default();
+        if kept.iter().any(|at| deduped.get(*at) == Some(&entry)) {
+            *duplicate_keys.entry(key).or_insert(0) += 1;
+            continue;
+        }
+        kept.push(deduped.len());
+        deduped.push(entry);
+    }
+    if duplicate_keys.is_empty() {
+        return deduped;
+    }
+    let duplicate_rows: usize = duplicate_keys.values().sum();
+    let examples = duplicate_keys
+        .keys()
+        .take(3)
+        .map(|key| format!("`{key}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    warnings.push(format!(
+        "required baseline input {path} carries {duplicate_rows} duplicate entr{} for {} {}; only the first of each is used for matching",
+        if duplicate_rows == 1 { "y" } else { "ies" },
+        if duplicate_keys.len() == 1 { "identity" } else { "identities" },
+        examples,
+    ));
+    deduped
+}
+
+fn collapse_baseline_entry_warnings(warnings: &mut Vec<String>) {
+    collapse_analyzer_discontinuity_warnings(warnings);
+    collapse_warnings_matching(
+        warnings,
+        "is absent from current evidence but not evaluated:",
+        "are absent from current evidence but not evaluated in the current analysis scope",
+    );
+    collapse_warnings_matching(
+        warnings,
+        "matched current evidence by fallback path/line/static_class but canonical identity diverged",
+        "matched current evidence by fallback path/line/static_class but canonical identity diverged (treated as stale, not historical)",
+    );
+    collapse_warnings_matching(
+        warnings,
+        "current decisions by fallback path/line/static_class; treated as stale",
+        "matched multiple current decisions by fallback path/line/static_class and are treated as stale, not historical",
+    );
+    collapse_fallback_notice_warnings(warnings);
+}
+
+fn collapse_analyzer_discontinuity_warnings(warnings: &mut Vec<String>) {
+    let needle = "treated as stale identity discontinuity, not resolved debt";
+    let (matched, rest): (Vec<_>, Vec<_>) = warnings
+        .drain(..)
+        .partition(|warning| warning.contains(needle));
+    warnings.extend(rest);
+    if matched.is_empty() {
+        return;
+    }
+    if matched.len() == 1 {
+        warnings.push(matched.into_iter().next().unwrap_or_default());
+        return;
+    }
+    let first = matched.first().map(String::as_str).unwrap_or_default();
+    let example = baseline_entry_identity_from_warning(first)
+        .unwrap_or_else(|| "see the delta items for identities".to_string());
+    let build_clause = analyzer_discontinuity_clause(first).unwrap_or_else(|| {
+        "the producing analyzer build changed (see the delta items for baseline and current builds)"
+            .to_string()
+    });
+    warnings.push(format!(
+        "{} baseline entries are absent from current evidence but {build_clause}; treated as stale identity discontinuity, not resolved debt; first: {example}",
+        matched.len()
+    ));
+}
+
+fn analyzer_discontinuity_clause(warning: &str) -> Option<String> {
+    let after_but = warning.split("but ").nth(1)?;
+    let clause = after_but
+        .split("; treated as stale identity discontinuity")
+        .next()?;
+    let clause = clause.trim();
+    if clause.is_empty() {
+        None
+    } else {
+        Some(clause.to_string())
+    }
+}
+
+fn collapse_fallback_notice_warnings(warnings: &mut Vec<String>) {
+    let (matched, rest): (Vec<_>, Vec<_>) = warnings.drain(..).partition(|warning| {
+        warning.contains("matched current evidence by fallback path/line/static_class")
+            && !warning.contains(" but ")
+            && !warning.contains("current decisions by")
+    });
+    warnings.extend(rest);
+    if matched.is_empty() {
+        return;
+    }
+    if matched.len() == 1 {
+        warnings.push(matched.into_iter().next().unwrap_or_default());
+        return;
+    }
+    let first = matched.first().map(String::as_str).unwrap_or_default();
+    let example = baseline_entry_identity_from_warning(first)
+        .unwrap_or_else(|| "see the delta items for identities".to_string());
+    warnings.push(format!(
+        "{} baseline entries matched current evidence by fallback path/line/static_class; first: {example}",
+        matched.len()
+    ));
+}
+
+fn kind_display(value: &Value) -> String {
+    value.to_string()
+}
+
+fn collapse_warnings_matching(warnings: &mut Vec<String>, needle: &str, summary: &str) {
+    let (matched, rest): (Vec<_>, Vec<_>) = warnings
+        .drain(..)
+        .partition(|warning| warning.contains(needle));
+    warnings.extend(rest);
+    if matched.is_empty() {
+        return;
+    }
+    if matched.len() == 1 {
+        warnings.push(matched.into_iter().next().unwrap_or_default());
+        return;
+    }
+    let first = matched.first().map(String::as_str).unwrap_or_default();
+    let example = baseline_entry_identity_from_warning(first)
+        .unwrap_or_else(|| "see the delta items for identities".to_string());
+    warnings.push(format!(
+        "{} baseline entries {summary}; first: {example}",
+        matched.len()
+    ));
+}
+
+fn baseline_entry_identity_from_warning(warning: &str) -> Option<String> {
+    let rest = warning.strip_prefix("baseline entry ")?;
+    let identity = rest.split_whitespace().next()?;
+    Some(identity.to_string())
+}
 
 #[cfg(test)]
 mod tests;

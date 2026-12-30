@@ -18,7 +18,8 @@
 //! or shorthand, an assignment, a statement of its own), a parameter
 //! re-declared or shadowed in the body, a nested `function`, template
 //! substitutions, regular-expression literals, a non-ASCII parameter or
-//! body, and a substituted body that does not re-parse.
+//! body, or a substituted body that does not re-parse. An assertion that a
+//! guard on a row parameter governs is left out (`table_row_guards`, #22013).
 
 use super::*;
 
@@ -390,7 +391,13 @@ pub(crate) fn table_row_assertions(
     if !row_text_is_inert(call_text) {
         return None;
     }
-    let Some(rows) = literal_table_rows(each_call, source) else {
+    let rows = literal_table_rows(each_call, source).or_else(|| {
+        let [Argument::ArrayExpression(table)] = each_call.arguments.as_slice() else {
+            return None;
+        };
+        literal_scalar_rows(table, source)
+    });
+    let Some(rows) = rows else {
         // RIPR-SPEC-0250 rule 4: a positional array cell is normally
         // unresolved. Admit it only for a confirmed Vitest string comparison.
         if bindings.vitest_string_equality()
@@ -413,7 +420,20 @@ pub(crate) fn table_row_assertions(
         // Object rows (`{ input, out }`) read through `row.key` (#11196).
         return object_each_assertions(each_call, callback, source, bindings);
     };
-    callback_case_assertions(callback, &rows, source, bindings, true)
+    if let Some(assertions) = callback_case_assertions(callback, &rows, source, bindings, true) {
+        return Some(assertions);
+    }
+    // #22013: when a row parameter guard governs an assertion, do not fall back
+    // to unsubstituted callback assertions that would credit every table row.
+    if let Some((params, _, body_span)) = plain_callback_parameters(callback)
+        && rows.iter().all(|row| row.len() == params.len())
+        && !callback_writes_row(callback, |name| params.iter().any(|p| p == name))
+        && let Some(body) = text.get(body_span)
+        && super::table_row_guards::row_guard_governs_an_assertion(body, &params)
+    {
+        return Some(Vec::new());
+    }
+    None
 }
 
 /// Vitest supplies no value for an omitted trailing parameter. In a callback
@@ -591,6 +611,18 @@ fn substituted_case_assertions(
     if has_unicode_space(body) {
         return None;
     }
+    // #22013: an assertion that a guard on a row parameter governs does not
+    // run for every row, so it is not read. The others keep their reading.
+    let unguarded = super::table_row_guards::without_row_guarded_assertions(
+        body,
+        params,
+        &bindings.assertion_names(),
+    );
+    let body = match &unguarded {
+        Some(found) if found.keeps_an_assertion => found.text.as_str(),
+        Some(_) => return None,
+        None => body,
+    };
     if params
         .iter()
         .any(|param| local_identifier_declared_in_test_body(body, param))
@@ -1330,7 +1362,12 @@ pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
             return None;
         }
         let source = SourceText::new(registration);
-        let rows = literal_table_rows(each_call, &source)?;
+        let rows = literal_table_rows(each_call, &source).or_else(|| {
+            let [Argument::ArrayExpression(table)] = each_call.arguments.as_slice() else {
+                return None;
+            };
+            literal_scalar_rows(table, &source)
+        })?;
         let (params, _, body_span) = plain_callback_parameters(callback)?;
         if rows.iter().any(|row| row.len() != params.len())
             || callback_writes_row(callback, |name| params.iter().any(|p| p == name))
@@ -1339,6 +1376,7 @@ pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
         }
         let body = registration.get(body_span)?;
         if has_unicode_space(body)
+            || super::table_row_guards::row_guard_governs_an_assertion(body, &params)
             || params
                 .iter()
                 .any(|param| local_identifier_declared_in_test_body(body, param))

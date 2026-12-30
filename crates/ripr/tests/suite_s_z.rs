@@ -20,6 +20,8 @@ mod scanner_path_states;
 mod scoped_drill_in;
 #[path = "self_type_respelling.rs"]
 mod self_type_respelling;
+#[path = "setter_field_read_21911.rs"]
+mod setter_field_read_21911;
 #[path = "shared_cfg_gate_owner_pin.rs"]
 mod shared_cfg_gate_owner_pin;
 #[path = "short_circuit_operand.rs"]
@@ -78,6 +80,8 @@ mod test_file_type_call_identity;
 mod tested_private_helper_reach_21668;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
+#[path = "tokio_select_versions_20595.rs"]
+mod tokio_select_versions_20595;
 #[path = "trait_owner_rival_receiver.rs"]
 mod trait_owner_rival_receiver;
 #[path = "troubleshooting_guide.rs"]

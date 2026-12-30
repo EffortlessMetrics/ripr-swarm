@@ -89,7 +89,9 @@ use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
 
 pub(super) mod argument_raise;
+pub(super) mod local_read;
 pub(super) mod membership;
+pub(super) mod other_raise;
 mod owner_run;
 
 /// Why a message-only change to a `raise` is not discriminated.
@@ -257,16 +259,9 @@ pub(super) fn python_message_pin_gap(
                 })
             {
                 let reaches = *candidate_reaches_raise.get_or_insert_with(|| {
-                    !owner_bound_to_local(owner, &candidate.test.body_text)
-                        && owner_source.is_some_and(|source| {
-                            super::guard_activation::python_line_entered_by_every_call(
-                                owner,
-                                source,
-                                raise_line,
-                                std::slice::from_ref(candidate),
-                                focus,
-                            )
-                        })
+                    owner_source.is_some_and(|source| {
+                        every_call_reaches(owner, source, raise_line, candidate, focus)
+                    })
                 });
                 if reaches {
                     return None;
@@ -605,6 +600,25 @@ fn owner_body<'a>(
     None
 }
 
+/// Whether every owner call of the candidate's strong assertions is established
+/// to reach the `raise` that starts at `raise_line` (#17016).
+fn every_call_reaches(
+    owner: &PythonOwner,
+    source: &str,
+    raise_line: usize,
+    candidate: &PythonRelatedCandidate<'_>,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    !owner_bound_to_local(owner, &candidate.test.body_text)
+        && super::guard_activation::python_line_entered_by_every_call(
+            owner,
+            source,
+            raise_line,
+            std::slice::from_ref(candidate),
+            focus,
+        )
+}
+
 /// Whether the test text binds the owner function object to a local name.
 /// Call rows do not resolve calls through that alias, so an earlier aliased
 /// call can raise before the direct call this reach proof reads; withhold
@@ -624,7 +638,7 @@ fn owner_bound_to_local(owner: &PythonOwner, body_text: &str) -> bool {
             && !target.is_empty()
             && target
                 .chars()
-                .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+                .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
     })
 }
 
@@ -914,7 +928,7 @@ fn test_side_may_translate(
 /// (`run(x)`, `run (x)`). Strings and comments are not skipped, so a stray
 /// match only fails open.
 fn calls_bare_name(text: &str, name: &str) -> bool {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     text.match_indices(name).any(|(index, _)| {
         let before = text.get(..index).unwrap_or("");
         let boundary = before
@@ -932,7 +946,7 @@ fn calls_bare_name(text: &str, name: &str) -> bool {
 /// `assert*` / `fail*` methods, whitespace allowed around the dot and before
 /// the parenthesis (`self . run (x)`).
 fn self_method_call(text: &str) -> bool {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     text.match_indices("self").any(|(index, _)| {
         let before_ok = text
             .get(..index)
@@ -1189,6 +1203,35 @@ impl Message {
             holes: Vec::new(),
         })
     }
+}
+
+/// The literal text of the message `expr` builds, split where a value is
+/// formatted in or a character has a meaning of its own in a regular
+/// expression, so `pytest.raises(match=...)` finds each run as it is written.
+/// `.` stays: it matches itself.
+///
+/// The values are only gaps between runs, so an f-string whose values
+/// [`message_expr`] cannot name (`{type(value)}`) is read as well.
+pub(super) fn plain_message_runs(expr: &Expr) -> Option<Vec<String>> {
+    let text = match (message_expr(expr), expr) {
+        (Some(message), _) => message.text,
+        (None, Expr::JoinedStr(joined)) => {
+            let mut text = String::new();
+            for part in &joined.values {
+                match part {
+                    Expr::Constant(_) => text.push_str(&message_expr(part)?.text),
+                    _ => text.push(HOLE),
+                }
+            }
+            text
+        }
+        _ => return None,
+    };
+    Some(
+        text.split(|ch: char| ch == HOLE || ch.is_control() || r#"\^$*+?{}[]|()""#.contains(ch))
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 /// The message an expression builds: a `str` literal, an f-string whose
@@ -1569,7 +1612,7 @@ fn multiline_raise_opening(line: &str) -> Option<String> {
 
 /// How many times `text` mentions `name` as a whole identifier.
 fn mentions(text: &str, name: &str) -> usize {
-    let is_identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_identifier = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name)
         .filter(|(index, _)| {
             let before = text[..*index].chars().next_back();
