@@ -320,6 +320,7 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
+        parametrized_constructions: Vec::new(),
         parametrize: None,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Unittest,
@@ -332,5 +333,6 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         django_requests: Default::default(),
         collected_from: None,
         doctest_example: false,
+        may_be_skipped: false,
     }
 }

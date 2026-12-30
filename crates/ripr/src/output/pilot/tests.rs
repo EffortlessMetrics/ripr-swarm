@@ -1,4 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
+
+#[path = "diff_only_coverage_tests.rs"]
+mod diff_only_coverage_tests;
 use super::*;
 use crate::agent::loop_commands::check_repo_exposure_command;
 use crate::analysis::seams::SeamGripClass;
@@ -3292,6 +3295,7 @@ fn pilot_next_steps_name_the_dirty_target_precondition_only_when_it_applies() ->
     let no_change = PilotCurrentChange::NoChange {
         base: None,
         working_tree: false,
+        untracked_diff_only: Box::new([]),
     };
 
     let render = |render_root: &Path,
@@ -4606,6 +4610,7 @@ fn pilot_renderers_disclose_language_routes_with_or_without_rust_seams() -> Resu
     let no_change = PilotCurrentChange::NoChange {
         base: None,
         working_tree: false,
+        untracked_diff_only: Box::new([]),
     };
     let with_routes = PilotSummaryContext {
         config: None,
@@ -7761,20 +7766,24 @@ fn pilot_summary_md_keeps_placement_text_when_route_lacks_only_a_test_location()
 /// #20253: the inventory analyzed nothing only with Rust on, no production
 /// file and no seam.
 #[test]
-fn rust_not_analyzed_needs_rust_on_no_production_file_and_no_seam() {
+fn rust_not_analyzed_needs_rust_on_no_production_file_and_no_seam() -> Result<(), String> {
     for (enabled, files, seams, expected) in [
         (true, 0, 0, true),
         (false, 0, 0, false),
         (true, 1, 0, false),
         (true, 0, 1, false),
     ] {
+        let language = if enabled { "rust" } else { "python" };
+        let config =
+            crate::config::tests_only_parse(&format!("[languages]\nenabled = [\"{language}\"]\n"))?;
         assert_eq!(
-            RustNotAnalyzed::from_inventory(Path::new("."), enabled, files, seams, 2, &[], &[])
+            RustNotAnalyzed::from_inventory(Path::new("."), &config, files, seams, 2, &[], &[])
                 .is_some(),
             expected,
             "enabled={enabled} files={files} seams={seams}"
         );
     }
+    Ok(())
 }
 
 /// #20253: a skipped test file is not the reason, only name-only skips get the
@@ -7785,7 +7794,7 @@ fn rust_not_analyzed_names_only_skipped_source() -> Result<(), String> {
     let build = |skipped: &[&str], by_name: &[&str]| {
         RustNotAnalyzed::from_inventory(
             Path::new("."),
-            true,
+            &crate::config::RiprConfig::default(),
             0,
             0,
             1,
@@ -7856,7 +7865,15 @@ fn rust_not_analyzed_verdict_yields_to_other_explanations() -> Result<(), String
     use crate::domain::LanguageId;
 
     let artifacts = pilot_artifacts();
-    let not_analyzed = RustNotAnalyzed::from_inventory(Path::new("."), true, 0, 0, 1, &[], &[]);
+    let not_analyzed = RustNotAnalyzed::from_inventory(
+        Path::new("."),
+        &crate::config::RiprConfig::default(),
+        0,
+        0,
+        1,
+        &[],
+        &[],
+    );
     let routes = |files: &[(LanguageId, &str)],
                   unanalyzed: Vec<(&'static str, usize)>,
                   rust_present: bool| {
