@@ -2166,6 +2166,7 @@ impl ClassifiedProbeEvidence {
             crate::analysis::classify::early_err_may_share_its_value(
                 context.probe,
                 owner,
+                &context.related_tests,
                 context.index,
                 context.owner_file_changed_lines.as_deref(),
             )
