@@ -870,6 +870,18 @@ fn tests_that_a_helper_of_the_project_declares_are_named() -> Result<(), String>
             ),
         ),
         (
+            "helper-own-describe",
+            format!(
+                "import {{ test, expect }} from \"vitest\";\n{owner}const describe = (_name: string, _run: () => void) => {{}};\nfunction register() {{\n  describe(\"w\", () => {{ test(\"adds\", () => {{ expect(width(1)).toBe(2); }}); }});\n}}\nregister();\n"
+            ),
+        ),
+        (
+            "helper-suite-parameter",
+            format!(
+                "import {{ describe, expect }} from \"vitest\";\n{owner}describe(\"w\", (it: any) => {{\n  it(\"adds\", () => {{ expect(width(1)).toBe(2); }});\n}});\n"
+            ),
+        ),
+        (
             "helper-unknown-runner",
             format!(
                 "import {{ it }} from \"some-runner\";\nimport {{ expect }} from \"some-assert\";\n{owner}it(\"adds\", () => {{ expect(width(1)).toBe(2); }});\n"

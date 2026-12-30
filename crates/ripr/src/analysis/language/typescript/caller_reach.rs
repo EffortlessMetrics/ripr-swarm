@@ -235,8 +235,8 @@ struct Use {
 #[derive(Clone, Debug)]
 struct TestUses {
     uses: Uses,
-    /// The name at the root of its call: `it`, or [`UNKNOWN`] for one that a
-    /// parameter holds.
+    /// The name at the root of its call: `it`. For an `it` that a parameter
+    /// holds, the function that was handed the callback, else [`UNKNOWN`].
     runner: String,
     /// It asserts something, or may.
     asserts: bool,
@@ -879,21 +879,21 @@ impl<'a> CallerReachIndex<'a> {
         if self.read.contains(&normalized_path(file)) {
             return false;
         }
-        // `it` of a package or a global is a runner ripr does not know, and one
-        // that the file declares may run nothing.
-        let handed_out = |runner: &str| {
-            let mut imports = module.imports.iter().filter(|it| it.local == runner);
-            runner == UNKNOWN
-                || imports.any(|import| {
-                    matches!(self.graph.resolve(file, &import.source), Edge::Module(_))
-                })
+        // `it` of a package or a global is a runner ripr does not know, and a
+        // helper that the file declares itself may run nothing.
+        let handed_out = |name: &str| {
+            let mut imports = module.imports.iter().filter(|it| it.local == name);
+            imports
+                .any(|import| matches!(self.graph.resolve(file, &import.source), Edge::Module(_)))
         };
         let mut tests = module.loose.tests.iter();
         if tests.any(|test| test.asserts && handed_out(&test.runner)) {
             return true;
         }
         let mut called = module.loose.started.iter().filter(|(_, of)| of.is_none());
-        called.any(|(name, _)| self.any_declared(file, module, name, |it| it.has_tests))
+        called.any(|(name, _)| {
+            handed_out(name) && self.any_declared(file, module, name, |it| it.has_tests)
+        })
     }
 
     /// Everything that uses `place` directly.
@@ -2608,70 +2608,8 @@ fn never_runs(names: &[&str], call: &CallExpression<'_>) -> bool {
 }
 
 /// Types are no use of a value.
-impl<'a> Visit<'a> for Uses {
-    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
-        self.use_name(name.name.as_str(), true, true);
-    }
-
-    fn visit_arguments(&mut self, arguments: &oxc_allocator::Vec<'a, Argument<'a>>) {
-        for argument in arguments {
-            self.visit_argument(argument);
-        }
-    }
-
-    /// `attempt(() => run(n))`, `fromThrowable(run)`, `app.get("/", (c) => ..)`.
-    fn visit_argument(&mut self, argument: &Argument<'a>) {
-        let hands = !self.in_throw
-            && matches!(
-                argument,
-                Argument::Identifier(_)
-                    | Argument::ArrowFunctionExpression(_)
-                    | Argument::FunctionExpression(_)
-            );
-        let around = self.handed;
-        self.handed |= hands;
-        walk::walk_argument(self, argument);
-        self.handed = around;
-    }
-
-    /// `seen = persist(1)`: a later test may read it.
-    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
-        walk::walk_assignment_expression(self, assignment);
-        let set = uses_of(|uses| uses.visit_assignment_target(&assignment.left));
-        let mut names: Vec<String> = set.names.into_keys().collect();
-        if !set.this.is_empty() {
-            names.push("this".to_string());
-        }
-        self.makes(names, &assignment.right);
-        // `service.save = vi.fn()`
-        let stands_in = match assignment.right.get_inner_expression() {
-            Expression::CallExpression(call) => {
-                callee_chain(&call.callee).is_some_and(|(names, _)| {
-                    matches!(names.last(), Some(&"jest" | &"mock" | &"sinon" | &"vi"))
-                })
-            }
-            value => is_function(value),
-        };
-        if stands_in
-            && let Some(target) = assignment.left.as_member_expression()
-            && let Some(name) = target.static_property_name()
-        {
-            self.spied.insert(name.to_string());
-        }
-        if let AssignmentTarget::AssignmentTargetIdentifier(name) = &assignment.left {
-            self.called(name.name.as_str());
-        }
-    }
-
-    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
-        self.use_member(CONSTRUCTOR, root_of(&new.callee), true);
-        if let Expression::Identifier(class) = &new.callee {
-            self.start(class.name.as_str(), Some(CONSTRUCTOR));
-        }
-        walk::walk_new_expression(self, new);
-    }
-
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+impl Uses {
+    fn read_call<'a>(&mut self, call: &CallExpression<'a>) {
         if matches!(call.callee, Expression::Super(_)) {
             self.property(&format!("super.{CONSTRUCTOR}"), true);
         }
@@ -2745,6 +2683,83 @@ impl<'a> Visit<'a> for Uses {
             return;
         }
         walk::walk_call_expression(self, call);
+    }
+}
+
+impl<'a> Visit<'a> for Uses {
+    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+        self.use_name(name.name.as_str(), true, true);
+    }
+
+    fn visit_arguments(&mut self, arguments: &oxc_allocator::Vec<'a, Argument<'a>>) {
+        for argument in arguments {
+            self.visit_argument(argument);
+        }
+    }
+
+    /// `attempt(() => run(n))`, `fromThrowable(run)`, `app.get("/", (c) => ..)`.
+    fn visit_argument(&mut self, argument: &Argument<'a>) {
+        let hands = !self.in_throw
+            && matches!(
+                argument,
+                Argument::Identifier(_)
+                    | Argument::ArrowFunctionExpression(_)
+                    | Argument::FunctionExpression(_)
+            );
+        let around = self.handed;
+        self.handed |= hands;
+        walk::walk_argument(self, argument);
+        self.handed = around;
+    }
+
+    /// `seen = persist(1)`: a later test may read it.
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        walk::walk_assignment_expression(self, assignment);
+        let set = uses_of(|uses| uses.visit_assignment_target(&assignment.left));
+        let mut names: Vec<String> = set.names.into_keys().collect();
+        if !set.this.is_empty() {
+            names.push("this".to_string());
+        }
+        self.makes(names, &assignment.right);
+        // `service.save = vi.fn()`
+        let stands_in = match assignment.right.get_inner_expression() {
+            Expression::CallExpression(call) => {
+                callee_chain(&call.callee).is_some_and(|(names, _)| {
+                    matches!(names.last(), Some(&"jest" | &"mock" | &"sinon" | &"vi"))
+                })
+            }
+            value => is_function(value),
+        };
+        if stands_in
+            && let Some(target) = assignment.left.as_member_expression()
+            && let Some(name) = target.static_property_name()
+        {
+            self.spied.insert(name.to_string());
+        }
+        if let AssignmentTarget::AssignmentTargetIdentifier(name) = &assignment.left {
+            self.called(name.name.as_str());
+        }
+    }
+
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        self.use_member(CONSTRUCTOR, root_of(&new.callee), true);
+        if let Expression::Identifier(class) = &new.callee {
+            self.start(class.name.as_str(), Some(CONSTRUCTOR));
+        }
+        walk::walk_new_expression(self, new);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let before = self.tests.len();
+        self.read_call(call);
+        // `describeMatrix("utils", (t, { it }) => ..)` hands out the runner.
+        let names = callee_chain(&call.callee).map(|(names, _)| names);
+        if let Some(helper) = names.as_ref().and_then(|names| names.last()) {
+            let tests = self.tests.iter_mut().skip(before);
+            for test in tests.filter(|test| test.runner == UNKNOWN) {
+                test.runner = helper.to_string();
+            }
+        }
     }
 
     fn visit_throw_statement(&mut self, throw: &ThrowStatement<'a>) {
