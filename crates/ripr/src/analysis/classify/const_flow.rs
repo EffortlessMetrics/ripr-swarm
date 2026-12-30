@@ -178,6 +178,37 @@ impl ChangedConsts {
     }
 }
 
+/// The evaluated integer of one `const`/`static` declaration line (#22282).
+pub(crate) fn evaluated_const_declaration_line(text: &str) -> Option<i128> {
+    let decl = parse_const_decl(text.trim())?;
+    let Value::Int(v) = expr::evaluate_initializer(&decl.init, decl.ty)? else {
+        return None;
+    };
+    Some(i128::from(v))
+}
+
+/// The evaluated integer of `name` when exactly one `const`/`static` line in
+/// `source` has a readable initializer (#22282).
+pub(crate) fn named_const_integer_from_source(source: &str, name: &str) -> Option<i128> {
+    let mut value = None;
+    for line in source.lines() {
+        let Some(decl) = parse_const_decl(line.trim()) else {
+            continue;
+        };
+        if decl.name != name {
+            continue;
+        }
+        let Value::Int(v) = expr::evaluate_initializer(&decl.init, decl.ty)? else {
+            continue;
+        };
+        let v = i128::from(v);
+        if value.replace(v).is_some() {
+            return None;
+        }
+    }
+    value
+}
+
 /// The old integer value of `name` from removed const-declaration lines in
 /// `changed`, when exactly one removed line declares it (#22282).
 pub(crate) fn old_named_const_integer_from_removed_lines(

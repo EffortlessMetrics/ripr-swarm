@@ -12,7 +12,8 @@
 //! typed reason.
 
 use super::classify::{
-    old_named_const_integer_from_removed_lines, threshold_move_separating_input,
+    named_const_integer_from_source, old_named_const_integer_from_removed_lines,
+    threshold_move_separating_input,
 };
 pub(crate) use super::new_test_target::NewTestTargetAdmission;
 use super::seam_classification::ClassifiedSeam;
@@ -732,17 +733,19 @@ fn comparison_limit_const_name(expression: &str) -> Option<String> {
 }
 
 pub(crate) fn file_const_plain_integer(source: &str, name: &str) -> Option<i128> {
-    let parse = parse_clean_source_file(source)?;
-    parse
-        .tree()
-        .syntax()
-        .descendants()
-        .filter_map(ast::Const::cast)
-        .find(|item| item.name().is_some_and(|id| id.text() == name))
-        .and_then(|item| {
-            let body = item.body()?.syntax().text().to_string();
-            body.trim().replace('_', "").parse().ok()
-        })
+    named_const_integer_from_source(source, name).or_else(|| {
+        let parse = parse_clean_source_file(source)?;
+        parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Const::cast)
+            .find(|item| item.name().is_some_and(|id| id.text() == name))
+            .and_then(|item| {
+                let body = item.body()?.syntax().text().to_string();
+                body.trim().replace('_', "").parse().ok()
+            })
+    })
 }
 
 /// Separating owner input for weak-oracle routes on a changed file const

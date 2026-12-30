@@ -459,6 +459,141 @@ fn max_gt_paren_operand_routes_to_predicate_with_was() -> Result<(), String> {
     expect_predicate_with_was(&decision, "10>(v)")
 }
 
+fn predicate_stub_for_diff(
+    label: &str,
+    source: &str,
+    diff: &str,
+    expected_was: &str,
+) -> Result<super::RustTestStub, String> {
+    let root = scratch_stub_crate(label, source)?;
+    let decision = selected_route(&root, diff)?;
+    expect_predicate_with_was(&decision, expected_was)?;
+    let was = match &decision {
+        StubRouteDecision::Stub { was: Some(was), .. } => was.as_str(),
+        other => return Err(format!("expected stub route, got {other:?}")),
+    };
+    let config = RiprConfig::default();
+    let resolution = resolve_at_location(
+        &root,
+        &config,
+        "src/lib.rs",
+        3,
+        Some("predicate"),
+        &mut None,
+        OldCondition::Stated(was),
+    )
+    .map_err(|error| format!("{error:?}"))?;
+    let stub = resolution
+        .outcome
+        .map_err(|refusal| refusal.reason().to_string())?;
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(stub)
+}
+
+#[test]
+fn len_lt_max_uses_old_threshold_string_length_not_new() -> Result<(), String> {
+    let source = "const MAX: usize = 11;\npub fn f(v: &str) -> bool {\n    v.len() < MAX\n}\n";
+    let diff = const_diff("const MAX: usize = 10;", "const MAX: usize = 11;");
+    let stub = predicate_stub_for_diff("len-lt-max", source, &diff, "v.len() < 10")?;
+    let suggested = stub
+        .derived_inputs
+        .iter()
+        .find(|hint| hint.starts_with("v = "))
+        .map(|hint| hint.trim_start_matches("v = ").trim_matches('"').len())
+        .ok_or_else(|| format!("expected v = \"…\" hint, got {:?}", stub.derived_inputs))?;
+    assert_eq!(suggested, 10, "10 letters separate 10→11 on v.len() < MAX");
+    assert_ne!(
+        len_lt("xxxxxxxxxx", 10),
+        len_lt("xxxxxxxxxx", 11),
+        "10 letters must separate the revisions"
+    );
+    assert_eq!(
+        len_lt("xxxxxxxxxxx", 10),
+        len_lt("xxxxxxxxxxx", 11),
+        "11 letters must not separate"
+    );
+    Ok(())
+}
+
+fn len_lt(v: &str, max: usize) -> bool {
+    v.len() < max
+}
+
+#[test]
+fn computed_const_evaluates_old_limit_for_was_and_input() -> Result<(), String> {
+    let source = "const MAX: i64 = 2 * 6;\npub fn f(v: i64) -> i64 {\n    if v >= MAX { 1 } else { 2 }\n}\n";
+    let diff = const_diff("const MAX: i64 = 2 * 5;", "const MAX: i64 = 2 * 6;");
+    let root = scratch_stub_crate("computed-max", source)?;
+    let config = RiprConfig::default();
+    let resolution = resolve_at_location(
+        &root,
+        &config,
+        "src/lib.rs",
+        3,
+        Some("predicate"),
+        &mut None,
+        OldCondition::Stated("v >= 10"),
+    )
+    .map_err(|error| format!("{error:?}"))?;
+    let stub = resolution
+        .outcome
+        .map_err(|refusal| refusal.reason().to_string())?;
+    let _ = std::fs::remove_dir_all(&root);
+    let root = scratch_stub_crate("computed-route", source)?;
+    let decision = selected_route(&root, &diff)?;
+    let _ = std::fs::remove_dir_all(&root);
+    expect_predicate_with_was(&decision, "v >= 10")?;
+    assert!(
+        stub.derived_inputs.iter().any(|hint| hint == "v = 10"),
+        "computed 2*5→2*6 must name v = 10, not MAX: {:?}",
+        stub.derived_inputs
+    );
+    assert!(
+        stub.text.contains("v: i64 = 10"),
+        "stub body must assign the separating literal: {}",
+        stub.text
+    );
+    assert_ne!(ge_i64(10, 10), ge_i64(10, 12));
+    assert_eq!(ge_i64(9, 10), ge_i64(9, 12));
+    Ok(())
+}
+
+fn ge_i64(v: i64, max: i64) -> i64 {
+    if v >= max {
+        1
+    } else {
+        2
+    }
+}
+
+#[test]
+fn affine_v_plus_one_uses_solved_parameter_not_symbolic_max() -> Result<(), String> {
+    let source = "const MAX: i64 = 11;\npub fn f(v: i64) -> i64 {\n    if v + 1 >= MAX { 1 } else { 2 }\n}\n";
+    let diff = const_diff("const MAX: i64 = 10;", "const MAX: i64 = 11;");
+    let stub = predicate_stub_for_diff("v-plus-one", source, &diff, "v + 1 >= 10")?;
+    assert_eq!(
+        stub.derived_inputs,
+        vec!["v = 9".to_string()],
+        "v + 1 == 10 separates 10→11; must not suggest v + 1 == MAX"
+    );
+    assert!(
+        stub.text.contains("v: i64 = 9"),
+        "stub must assign v so v + 1 reaches the old threshold: {}",
+        stub.text
+    );
+    assert_ne!(ge_v_plus_one(9, 10), ge_v_plus_one(9, 11));
+    assert_eq!(ge_v_plus_one(10, 10), ge_v_plus_one(10, 11));
+    Ok(())
+}
+
+fn ge_v_plus_one(v: i64, max: i64) -> i64 {
+    if v + 1 >= max {
+        1
+    } else {
+        2
+    }
+}
+
 #[test]
 fn non_comparison_constant_uses_still_route_to_return_value() -> Result<(), String> {
     let diff = const_diff("const MAX: i64 = 10;", "const MAX: i64 = 11;");

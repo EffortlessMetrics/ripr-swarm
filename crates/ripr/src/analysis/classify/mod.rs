@@ -189,7 +189,10 @@ pub(in crate::analysis) use call_identity::{
 };
 pub(in crate::analysis) use caller_loop_selector::withhold_caller_loop_selector_gap;
 pub(in crate::analysis) use compile_time_guard::constrained_by_compile_time_assertion;
-pub(crate) use const_flow::old_named_const_integer_from_removed_lines;
+pub(crate) use const_flow::{
+    evaluated_const_declaration_line, named_const_integer_from_source,
+    old_named_const_integer_from_removed_lines,
+};
 pub(in crate::analysis) use const_flow::{
     ChangedConsts, ConstFlow, TestRules, associated_const_binding, const_items_are_plain,
     const_value_changes, evaluate_const_flow, mentions_call, module_scopes, readers_are_unedited,

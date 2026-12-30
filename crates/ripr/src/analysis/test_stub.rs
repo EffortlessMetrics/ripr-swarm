@@ -1813,15 +1813,26 @@ fn separating_boundary_literals(
     let new = seam.expression().trim();
     let new = new.strip_prefix("if ").unwrap_or(new).trim();
     if let Some(literal) = comparison_with_file_const_limits(new, source) {
-        if let Some((binding, value)) =
-            super::classify::threshold_move_separating_input(was, &literal)
+        if let Some((left, value)) = super::classify::threshold_move_separating_input(was, &literal)
         {
-            return vec![(binding, value.to_string())];
+            if let Some(inputs) =
+                separating::writable_inputs_for_compared_quantity(&left, value)
+            {
+                return inputs;
+            }
+            if left
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                && !left.contains('.')
+            {
+                return vec![(left, value.to_string())];
+            }
         }
     }
     choices
         .iter()
-        .find_map(|choice| choice.as_ref())
+        .filter_map(|choice| choice.as_ref())
+        .find(|separation| !separation.inputs.is_empty())
         .map(|separation| separation.inputs.clone())
         .unwrap_or_default()
 }
@@ -2129,7 +2140,10 @@ fn boundary_value(operand: &str, ty: &str) -> Option<String> {
         && digits
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-    is_const.then(|| digits.to_string())
+    if is_const {
+        return None;
+    }
+    None
 }
 
 fn strip_integer_suffix(literal: &str) -> Option<String> {
