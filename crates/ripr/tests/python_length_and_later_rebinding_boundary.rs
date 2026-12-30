@@ -556,15 +556,11 @@ fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), Str
             "a later cut",
             &["if xs is None:", "    xs = []", "xs = xs[1:]"][..],
         ),
-        (
-            "an unread value",
-            &["if xs is None:", "    xs = defaults()"][..],
-        ),
     ] {
         let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
         assert_eq!(class(&found), "weakly_exposed", "{name}");
     }
-    // Neither of these touches the five items, and running the function on them
+    // None of these touches the five items, and running the function on them
     // shows it: the edit changes this call's result (#21980).
     for (name, setup) in [
         (
@@ -574,6 +570,10 @@ fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), Str
         (
             "a missing list is filled in two steps",
             &["if xs is None:", "    xs = []", "    xs.append(1)"][..],
+        ),
+        (
+            "a missing list is filled by a call",
+            &["if xs is None:", "    xs = defaults()"][..],
         ),
     ] {
         let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
