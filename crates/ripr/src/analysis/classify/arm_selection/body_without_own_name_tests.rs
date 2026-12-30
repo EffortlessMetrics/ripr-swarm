@@ -67,11 +67,11 @@ fn signature_scan_finds_raw_and_plain_fn_names_after_fn() {
     let signature = "#[test]\n    fn r#pick() ";
     assert_eq!(
         test_fn_name_spelling_in_signature(signature, "pick"),
-        Some((signature.find("r#pick").unwrap(), 6))
+        Some((15, 6))
     );
     let signature = "fn pick() ";
     assert_eq!(
         test_fn_name_spelling_in_signature(signature, "pick"),
-        Some((signature.find("pick").unwrap(), 4))
+        Some((3, 4))
     );
 }
