@@ -32,8 +32,7 @@ pub(super) fn no_raise_can_follow(source: &str, line: usize) -> bool {
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<later-raise>"), source) else {
         return false;
     };
-    let Some((start, end)) = scan_span(&module.body, source, &LineBytes::of(source, line), None)
-    else {
+    let Some((start, end)) = scan_span(&module.body, source, line, None) else {
         return false;
     };
     source
@@ -43,56 +42,22 @@ pub(super) fn no_raise_can_follow(source: &str, line: usize) -> bool {
         .all(|(_, text)| !line_can_raise(text))
 }
 
-/// The byte range of one line. Statements are compared with it by offset:
-/// counting the lines above each statement read a long module once per
-/// statement.
-struct LineBytes {
-    start: usize,
-    /// Start of the line below, or the end of the source.
-    below: usize,
-}
-
-impl LineBytes {
-    /// The 1-based `line` of `source`; an empty range past its end.
-    fn of(source: &str, line: usize) -> Self {
-        let mut start = 0;
-        for (index, text) in source.split_inclusive('\n').enumerate() {
-            if index + 1 == line {
-                return Self {
-                    start,
-                    below: start + text.len(),
-                };
-            }
-            start += text.len();
-        }
-        Self {
-            start: source.len(),
-            below: source.len(),
-        }
-    }
-
-    /// Whether the line is one of those from the start of `head` to the end
-    /// of `tail`.
-    fn within(&self, head: &Stmt, tail: &Stmt) -> bool {
-        head.start().to_usize() < self.below
-            && tail.end().to_usize().saturating_sub(1) >= self.start
-    }
-}
-
 /// The first line of the simple statement or compound header holding `line`
 /// and the last line of the innermost function around it.
 fn scan_span(
     body: &[Stmt],
     source: &str,
-    line: &LineBytes,
+    line: usize,
     function_end: Option<usize>,
 ) -> Option<(usize, usize)> {
-    let stmt = body.iter().find(|stmt| line.within(stmt, stmt))?;
+    let stmt = body.iter().find(|stmt| {
+        (line_of(source, stmt.start().to_usize())..=end_line(source, stmt)).contains(&line)
+    })?;
     let first = line_of(source, stmt.start().to_usize());
     let inner = |body: &[Stmt]| -> bool {
-        body.first()
-            .zip(body.last())
-            .is_some_and(|(head, tail)| line.within(head, tail))
+        body.first().zip(body.last()).is_some_and(|(head, tail)| {
+            (line_of(source, head.start().to_usize())..=end_line(source, tail)).contains(&line)
+        })
     };
     match stmt {
         Stmt::FunctionDef(def) if inner(&def.body) => {

@@ -158,33 +158,3 @@ fn a_call_is_read_after_a_wide_character() {
     }
     assert!(!super::line_can_raise("→return (x)"));
 }
-
-#[test]
-fn a_line_is_inside_the_statements_that_cover_it() -> Result<(), String> {
-    let source = "a = 1\nb = (\n    2\n)\n\n# \u{e9}\nc = \"\u{e9}\"";
-    let module = super::parse_module_result(Path::new("lib.py"), source)
-        .map_err(|error| format!("{source:?} parses: {error}"))?;
-    let rustpython_parser::ast::Mod::Module(module) = module else {
-        return Err("a module".to_string());
-    };
-    let covering = |line: usize| {
-        let bytes = super::LineBytes::of(source, line);
-        module.body.iter().position(|stmt| bytes.within(stmt, stmt))
-    };
-    let read = (0..=8).map(covering).collect::<Vec<_>>();
-    assert_eq!(
-        read,
-        [
-            None,
-            Some(0),
-            Some(1),
-            Some(1),
-            Some(1),
-            None,
-            None,
-            Some(2),
-            None
-        ]
-    );
-    Ok(())
-}

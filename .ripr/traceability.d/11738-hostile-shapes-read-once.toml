@@ -58,8 +58,3 @@ code = [
   "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs",
   "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites.rs",
 ]
-
-[[extend]]
-id = "RIPR-SPEC-0224"
-tests = ["crates/ripr/src/analysis/language/python/later_raise/tests.rs::a_line_is_inside_the_statements_that_cover_it"]
-code = ["crates/ripr/src/analysis/language/python/later_raise.rs"]
