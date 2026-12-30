@@ -1,0 +1,15 @@
+# #20703: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures that render React class components.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_react_class_component.rs::a_rendered_class_component_relates_its_methods",
+  "crates/ripr/tests/typescript_react_class_component.rs::a_default_export_and_a_react_member_base_are_components",
+  "crates/ripr/tests/typescript_react_class_component.rs::a_snapshot_of_the_rendered_class_is_not_credited",
+  "crates/ripr/tests/typescript_react_class_component.rs::a_free_render_call_is_not_the_class_method",
+  "crates/ripr/tests/typescript_react_class_component.rs::a_component_built_from_the_class_relates_its_methods",
+  "crates/ripr/tests/typescript_react_class_component.rs::a_component_another_module_builds_from_the_class_relates_its_methods",
+  "crates/ripr/tests/typescript_react_class_component.rs::an_export_that_does_not_use_the_class_is_not_the_component",
+]
+fixtures = [
+  "fixtures/typescript_react_class_component",
+]
