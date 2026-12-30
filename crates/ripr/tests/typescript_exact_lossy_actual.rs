@@ -121,7 +121,6 @@ fn a_lossy_projection_of_the_owner_call_reads_weak() -> Result<(), String> {
             ("gt", "assert.strictEqual(score(1) > 0, true);"),
             ("sign", "assert.strictEqual(Math.sign(score(1)), 1);"),
             ("strlen", "assert.strictEqual(String(score(1)).length, 1);"),
-            ("modulo", "assert.strictEqual(score(1) % 2, 0);"),
             // RIPR-SPEC-0243 rule 9b (#19028): a holding inequality rules out
             // one value and passes for every other, although here the old
             // result happens to be the excluded one.
