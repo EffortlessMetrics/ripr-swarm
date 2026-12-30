@@ -173,6 +173,7 @@ mod signed_literal_boundary_input_tests;
 mod skipped_calls;
 mod spy_test_file_names;
 mod strictness_edit;
+mod strictness_pair;
 mod tap;
 mod then_handler_rejected;
 mod unseen_write;
