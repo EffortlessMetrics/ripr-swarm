@@ -2928,6 +2928,19 @@ fn classify_change_for_owner_inner<'a>(
                     &focus,
                 )
             })
+            .or_else(|| {
+                // #21907: an argument that only sets an attribute of the
+                // error, which no assertion reads.
+                message_pin::silent_argument::python_silent_argument_gap(
+                    (line_text, old_line_text),
+                    owner,
+                    owner_source,
+                    line,
+                    &related_candidates,
+                    &focus,
+                    (owners, all_tests),
+                )
+            })
         })
         .flatten();
     // An undecided loop or `match` exit names no input, so it gives way to a
