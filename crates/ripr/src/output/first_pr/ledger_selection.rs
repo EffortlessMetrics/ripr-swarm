@@ -6,7 +6,7 @@ use super::ledger_commands::{
     regenerate_repo_exposure_command, relative_root_recovery,
     rerun_check_output_gap_ledger_command, uses_check_output_gap_ledger,
 };
-use super::options::FirstPrOptions;
+use super::options::{FirstPrOptions, PreviewChange};
 use super::{
     CardFallback, CommandOutput, DEFAULT_REPO_EXPOSURE, DEFAULT_REPO_EXPOSURE_LATENCY_JSON,
     DEFAULT_REPO_EXPOSURE_LATENCY_REPORT, DEFAULT_ROOT, REPO_EXPOSURE_LATENCY_REPORT_COMMAND,
@@ -219,6 +219,11 @@ pub(super) fn select_from_gap_ledger(
                 shell_arg(&options.command_root()),
                 shell_arg(&options.base)
             ));
+            if options.preview_change == PreviewChange::BesideRust {
+                reason.push_str(
+                    " This report read only the Rust files: the changed Python, TypeScript or JavaScript code is listed by that `ripr check` command alone.",
+                );
+            }
             // #7374: the printed regeneration chain mixes a repo-scoped
             // repo-exposure/gap-ledger artifact with a diff-scoped
             // review-cards artifact. On a local checkout where the work is
@@ -480,7 +485,7 @@ fn review_comments_report_empty_diff(root: &Path, options: &FirstPrOptions) -> b
 }
 
 pub(super) fn missing_gap_ledger_selection(root: &Path, options: &FirstPrOptions) -> Selection {
-    if uses_check_output_gap_ledger(root) {
+    if uses_check_output_gap_ledger(root, options) {
         return missing_gap_ledger_artifact(
             "gap_ledger",
             "Gap decision ledger",
@@ -660,7 +665,7 @@ fn check_output_evidence_predates_edit(
     options: &FirstPrOptions,
     top_gap: &TopGapSelection,
 ) -> Option<String> {
-    if !uses_check_output_gap_ledger(root) {
+    if !uses_check_output_gap_ledger(root, options) {
         return None;
     }
     let evidence = options

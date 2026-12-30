@@ -21,7 +21,7 @@ mod default_build_view;
 mod dependent_scope;
 pub(crate) mod oracles;
 mod partial_scope_narrow;
-mod partial_test_tier;
+pub(in crate::analysis) mod partial_test_tier;
 mod probe_shape;
 pub(crate) mod probes;
 mod program_tests;
