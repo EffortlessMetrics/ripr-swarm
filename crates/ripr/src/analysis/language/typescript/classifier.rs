@@ -21,8 +21,9 @@ use changed_constant::{
 };
 pub(super) use owner_mentions::CallerText;
 
-mod class_field;
 mod mocked_call_argument;
+
+mod class_field;
 mod nullish_param_guard;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
