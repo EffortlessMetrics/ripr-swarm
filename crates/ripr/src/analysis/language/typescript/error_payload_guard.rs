@@ -592,6 +592,9 @@ pub(crate) struct ErrorChangeFacts {
     /// The properties of the thrown error the edit can move; `None` when
     /// ripr does not follow them (#20319).
     moved_error_keys: Option<match_object_keys::MovedErrorKeys>,
+    /// The owner was read and catches nothing, so an error it throws keeps
+    /// its message (#22811).
+    catches_nothing: bool,
 }
 
 impl ErrorChangeFacts {
@@ -717,6 +720,7 @@ impl ErrorChangeFacts {
             }),
             other_throw_sites: None,
             moved_error_keys: None,
+            catches_nothing: false,
         }
     }
 
@@ -930,6 +934,11 @@ impl ErrorChangeFacts {
             one_throw && !calls_unknown_function(&masked, owner_params)
         });
         self.sole_throw_site_allowing_pure_math = pure_math_sole;
+        self.catches_nothing = owner_source.is_some_and(|source| {
+            !ts_mask_literals_and_comments(source)
+                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+                .any(|word| matches!(word, "catch" | "finally"))
+        });
         self.other_throw_sites = owner_source.and_then(|source| {
             other_throw_sites::other_throw_sites(
                 source,
@@ -984,6 +993,20 @@ impl ErrorChangeFacts {
             (Some(old), Some(new)) => matches(old) != matches(new),
             _ => false,
         }
+    }
+
+    /// Whether the change only adds a throw of a known text that `matches`
+    /// refuses (#22811). A check that passes with the new line then saw an
+    /// error of another site. A user class can change the text it is given, so
+    /// only a built-in error or a thrown literal is read.
+    fn adds_throw_of_other_message(&self, matches: impl Fn(&str) -> bool) -> bool {
+        !self.old_line_read
+            && self.catches_nothing
+            && self.new_string_form.is_some()
+            && self
+                .new_message
+                .as_deref()
+                .is_some_and(|text| !matches(text))
     }
 
     /// [`Self::separates`] for a message with interpolation holes: `text`
@@ -1380,11 +1403,14 @@ pub(crate) fn error_payload_credits(
             if facts.builtin_class_only {
                 return false;
             }
-            if !facts.message_only {
-                return true;
-            }
             // Jest, Vitest and chai match a string payload as a substring.
-            let Some(expected) = string_literal_value(&payload.expected) else {
+            let expected = string_literal_value(&payload.expected);
+            if !facts.message_only {
+                return !expected.is_some_and(|expected| {
+                    facts.adds_throw_of_other_message(|message| message.contains(&expected))
+                });
+            }
+            let Some(expected) = expected else {
                 return false;
             };
             facts.separates(|message| message.contains(&expected))
@@ -1452,7 +1478,16 @@ pub(crate) fn error_payload_credits(
                 return false;
             }
             if !facts.message_only {
-                return true;
+                let other =
+                    |matches: &dyn Fn(&str) -> bool| facts.adds_throw_of_other_message(matches);
+                return !match (
+                    plain_anchored_regex_text(&payload.expected),
+                    plain_unanchored_regex_text(&payload.expected),
+                ) {
+                    (Some(whole), _) => other(&|message| message == whole),
+                    (_, Some(part)) => other(&|message| message.contains(&part)),
+                    _ => false,
+                };
             }
             let Some(literal) = plain_anchored_regex_text(&payload.expected) else {
                 return false;
