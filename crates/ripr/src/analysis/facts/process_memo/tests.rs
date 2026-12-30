@@ -1,5 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::*;
+use std::path::PathBuf;
 
 fn facts(path: &str, source: &str) -> FileFacts {
     FileFacts {
@@ -64,6 +65,44 @@ fn bom_and_crlf_bytes_are_served_by_their_reading() {
         memo.lookup(crlf, b"pub fn b() {\r\n    1\r\n}\r\n"),
         Some(crlf_facts)
     );
+}
+
+/// The raw bytes of an edit can equal the previous *reading* but have a
+/// different reading themselves. Normalization is not idempotent.
+#[test]
+fn an_edit_equal_to_the_previous_reading_is_normalized_again() {
+    let path = Path::new("src/lib.rs");
+    for (original, edited) in [
+        ("\u{feff}\u{feff}fn f() {}\n", "\u{feff}fn f() {}\n"),
+        ("fn f() {}\r\r\n", "fn f() {}\r\n"),
+    ] {
+        let memo = ProcessFactMemo::new();
+        memo.remember(path, original.as_bytes(), &facts("src/lib.rs", edited));
+        assert!(memo.lookup(path, original.as_bytes()).is_some());
+        assert!(memo.lookup(path, edited.as_bytes()).is_none(), "{edited:?}");
+    }
+}
+
+#[test]
+fn facts_keep_the_requested_path_spelling() {
+    let memo = ProcessFactMemo::new();
+    let path = Path::new("src/lib.rs");
+    let alias = Path::new("src/./lib.rs");
+    let remembered = facts("src/lib.rs", "fn f() {}");
+    memo.remember(alias, b"fn f() {}", &remembered);
+    assert_eq!(memo.len(), 0);
+    memo.remember(path, b"fn f() {}", &remembered);
+    assert!(memo.lookup(alias, b"fn f() {}").is_none());
+}
+
+#[test]
+fn replacing_crlf_sources_only_charges_the_retained_text() {
+    let memo = ProcessFactMemo::new();
+    let path = Path::new("src/lib.rs");
+    for _ in 0..3 {
+        memo.remember(path, b"x\r\n", &facts("src/lib.rs", "x\n"));
+    }
+    assert_eq!(memo.state.lock().ok().map(|s| s.source_bytes), Some(2));
 }
 
 #[test]
