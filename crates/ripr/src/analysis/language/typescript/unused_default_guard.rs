@@ -84,13 +84,22 @@ pub(crate) fn changed_default_binding(
         return None;
     }
     // The recorded owner source starts at its declaration, so its first line
-    // can be a suffix of the file line (`export ` dropped): cut the same
-    // prefix from the old line.
+    // can be a suffix of the file line (`export ` dropped). For an arrow
+    // function bound to a name it is the arrow alone, so a one-line
+    // `export const wait = (s, ms = 500) => s + ms;` records
+    // `(s, ms = 500) => s + ms` and the `;` goes too (#22131): cut the same
+    // prefix and suffix from the old line.
     let old_line = if new_lines[changed] == new_line {
         old_line
     } else {
-        let prefix = new_line.strip_suffix(new_lines[changed])?;
-        old_line.strip_prefix(prefix)?
+        let owner_line = new_lines[changed];
+        let at = new_line.find(owner_line)?;
+        if new_line[at + 1..].contains(owner_line) {
+            return None;
+        }
+        let prefix = &new_line[..at];
+        let suffix = &new_line[at + owner_line.len()..];
+        old_line.strip_prefix(prefix)?.strip_suffix(suffix)?
     };
     let mut old_lines = new_lines.clone();
     old_lines[changed] = old_line;
