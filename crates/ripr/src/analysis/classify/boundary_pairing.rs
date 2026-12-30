@@ -60,6 +60,10 @@ pub(in crate::analysis) fn unpaired_return_gate(
     {
         return None;
     }
+    if super::owner_pin::short_circuit::unpaired_return_table_style_credit_preserved(&chain_text)
+    {
+        return None;
+    }
     if !grouped
         && !super::owner_pin::short_circuit::unpaired_return_mask_refusal_applies(&chain_text)
     {

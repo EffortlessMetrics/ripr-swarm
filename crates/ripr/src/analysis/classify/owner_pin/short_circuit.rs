@@ -935,9 +935,10 @@ pub(in crate::analysis::classify) fn unpaired_operator(masked: &str) -> Option<&
 }
 
 /// Whether #22257's early refusal (`unpaired_return_gate` with `grouped = false`)
-/// may run. #21403's two-operand chains whose first operand is a parenthesized
-/// comparison (`(x > 100) && flag`, `!(x > 100) && flag`) keep their gap unless
-/// a finding would read `exposed`, when `grouped = true` runs last.
+/// may run. Two-operand `&&`/`||` chains already read by #7969 / #21403 — a bare
+/// bool parameter beside one comparison (`open && level >= 3`, `(x > 100) &&
+/// flag`) — keep their credited table and gap readings; the grouped take-back runs
+/// only when a finding would read `exposed`.
 pub(in crate::analysis::classify) fn unpaired_return_mask_refusal_applies(
     chain_text: &str,
 ) -> bool {
@@ -956,7 +957,59 @@ pub(in crate::analysis::classify) fn unpaired_return_mask_refusal_applies(
     if slices.len() != 2 {
         return true;
     }
-    !(is_parenthesized_grouped_comparison_operand(slices[0]) && is_bare_bool_parameter(slices[1]))
+    let first = slices[0].trim();
+    let second = slices[1].trim();
+    !is_two_operand_controlled_comparison(first, second)
+}
+
+/// A bool gate that short-circuits before the comparison (`open && level >= 3`,
+/// RIPR-SPEC-0197 table rows), not `comparison && bool_mask` chains (#22257).
+fn is_table_style_bool_comparison_operand_pair(first: &str, second: &str) -> bool {
+    is_bare_bool_parameter(first) && is_plain_comparison_operand(second)
+}
+
+fn is_two_operand_controlled_comparison(first: &str, second: &str) -> bool {
+    is_table_style_bool_comparison_operand_pair(first, second)
+        || (is_parenthesized_grouped_comparison_operand(first) && is_bare_bool_parameter(second))
+}
+
+/// #7969 table rows such as `open && level >= 3` already credit via the
+/// short-circuit witness; #22257's unpaired gate must not run for them at all.
+pub(in crate::analysis::classify) fn unpaired_return_table_style_credit_preserved(
+    chain_text: &str,
+) -> bool {
+    let plain = super::super::arm_selection::without_comments(chain_text)
+        .unwrap_or_else(|| chain_text.to_string());
+    let masked = mask_comments_and_strings(&plain);
+    let Some(operator) = detect_unpaired_operator(&masked) else {
+        return false;
+    };
+    if matches!(operator, "&" | "|") {
+        return false;
+    }
+    let Some(slices) = split_unpaired_operands(&plain, &masked, operator) else {
+        return false;
+    };
+    if slices.len() != 2 {
+        return false;
+    }
+    is_table_style_bool_comparison_operand_pair(slices[0].trim(), slices[1].trim())
+}
+
+fn is_plain_comparison_operand(text: &str) -> bool {
+    let mut text = text.trim();
+    while let Some(rest) = text.strip_prefix('!') {
+        if rest.starts_with('=') {
+            return false;
+        }
+        text = rest.trim_start();
+    }
+    if text.starts_with('(') {
+        return false;
+    }
+    let masked = mask_comments_and_strings(text);
+    !(masked.contains("&&") || masked.contains("||"))
+        && COMPARISONS.iter().any(|op| masked.contains(op))
 }
 
 fn is_parenthesized_grouped_comparison_operand(text: &str) -> bool {
