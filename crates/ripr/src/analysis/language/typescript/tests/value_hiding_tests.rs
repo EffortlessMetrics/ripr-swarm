@@ -428,10 +428,6 @@ fn two_held_results_compared_with_each_other_are_a_relation() -> Result<(), Stri
         ("held-pinned", format!("{both}\n  expect(a).toBe(\"x\");")),
         ("held-length", format!("{both}\n  expect(a.length).toBe(1);")),
         (
-            "held-written",
-            "  let a = normalize(\" x \");\n  const b = normalize(\" x \");\n  a = \"x\";\n  expect(a).toBe(b);".to_string(),
-        ),
-        (
             "held-independent",
             "  const a = normalize(\" x \");\n  const b = reference(\" x \");\n  expect(a).toBe(b);".to_string(),
         ),
@@ -439,6 +435,14 @@ fn two_held_results_compared_with_each_other_are_a_relation() -> Result<(), Stri
         let finding = normalize_finding(label, &body)?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{label}: {finding:?}");
     }
+    // The changed local holds "x" by then, so this is no relation.
+    let written = "  let a = normalize(\" x \");\n  const b = normalize(\" x \");\n  a = \"x\";\n  expect(a).toBe(b);";
+    let finding = normalize_finding("held-written", written)?;
+    let named = finding
+        .missing
+        .iter()
+        .any(|line| line.contains("compares one `normalize(...)` call with another"));
+    assert!(!named, "held-written: {:?}", finding.missing);
     Ok(())
 }
 
