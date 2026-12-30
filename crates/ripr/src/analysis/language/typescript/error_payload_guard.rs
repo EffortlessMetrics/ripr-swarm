@@ -475,6 +475,32 @@ fn split_at_throw(tokens: &[LineToken]) -> Option<(&[LineToken], &[LineToken])> 
     Some(tokens.split_at(index))
 }
 
+/// A direct throw's runtime constructor and whether it takes just a string
+/// literal. Parentheses and TypeScript type arguments do not name a new
+/// class. A call without `new` can be a factory, so it gives no message.
+fn thrown_constructor<'s>(file: &Path, line: &'s str) -> Option<(&'s str, bool)> {
+    let arena = Allocator::default();
+    let parsed = Parser::new(&arena, line, source_type_for(file)).parse();
+    if parsed.panicked || !parsed.errors.is_empty() {
+        return None;
+    }
+    let [Statement::ThrowStatement(raised)] = parsed.program.body.as_slice() else {
+        return None;
+    };
+    let (callee, literal) = match raised.argument.get_inner_expression() {
+        Expression::NewExpression(new) => (
+            &new.callee,
+            matches!(new.arguments.as_slice(), [Argument::StringLiteral(_)]),
+        ),
+        Expression::CallExpression(call) => (&call.callee, false),
+        _ => return None,
+    };
+    Some((
+        callee.get_inner_expression().span().source_text(line),
+        literal,
+    ))
+}
+
 /// The text of a literal operand, `None` for anything else.
 fn literal_value(token: &LineToken) -> Option<&str> {
     match token {
@@ -736,11 +762,7 @@ impl ErrorChangeFacts {
         if class == "Error" || !class.starts_with(|c: char| c.is_ascii_uppercase()) {
             return None;
         }
-        let previous = typescript_missing_discriminator_value(&ProbeFamily::ErrorPath, lines.0)?;
-        let old = previous
-            .strip_prefix("throws ")?
-            .split_whitespace()
-            .next()?;
+        let (old, old_literal) = thrown_constructor(&owner.file, lines.0)?;
         // A class matcher uses instanceof. Walk only named, same-file bases.
         // Any member or opaque declaration rules out assuming the constructor
         // passes a literal through, even when the class itself would match.
@@ -766,15 +788,9 @@ impl ErrorChangeFacts {
             }
             let before = self.old_message.as_deref()?;
             let after = self.new_message.as_deref()?;
-            let literal = |line: &str, name: &str, value: &str| {
-                let statement = line.trim().trim_end_matches(';').trim_end();
-                ['\'', '"']
-                    .into_iter()
-                    .any(|q| statement == format!("throw new {name}({q}{value}{q})"))
-            };
-            if before.contains(after)
-                || !literal(lines.0, old, before)
-                || !literal(lines.1, class, after)
+            if !old_literal
+                || before.contains(after)
+                || thrown_constructor(&owner.file, lines.1)? != (class, true)
             {
                 return None;
             }

@@ -381,6 +381,7 @@ fn bare_throw_packets_distinguish_the_previous_error() -> Result<(), String> {
     let classes = r#"export class P extends Error {}
 export class Q extends P {}
 export class R extends Q {}
+export class Generic<T> extends P {}
 export class Wrapped extends Error { constructor(text: string) { super("bad " + text); } }
 "#;
     for (asynchronous, matcher) in [
@@ -388,18 +389,33 @@ export class Wrapped extends Error { constructor(text: string) { super("bad " + 
         (true, "await expect(check(-1)).rejects.toThrow"),
     ] {
         for (old, new, pin) in [
-            ("Q('bad')", "P('bad')", None),
-            ("R('bad')", "P('bad')", None),
-            ("Q('worse')", "Q('bad')", Some("'bad'")),
-            ("Q('worse')", "P('bad')", Some("'bad'")),
-            ("Q('bad input here')", "Q('bad input')", None),
-            ("Wrapped('worse')", "Wrapped('bad')", None),
-            ("TypeError('worse')", "TypeError('bad')", Some("'bad'")),
-            ("RangeError('bad')", "TypeError('bad')", Some("TypeError")),
+            ("new Q('bad')", "new P('bad')", None),
+            ("(new Q('bad'))", "new P('bad')", None),
+            ("new Generic<number>('bad')", "new P('bad')", None),
+            (
+                "new TypeError( 'worse' )",
+                "new TypeError('bad')",
+                Some("'bad'"),
+            ),
+            ("new R('bad')", "new P('bad')", None),
+            ("new Q('worse')", "new Q('bad')", Some("'bad'")),
+            ("new Q('worse')", "new P('bad')", Some("'bad'")),
+            ("new Q('bad input here')", "new Q('bad input')", None),
+            ("new Wrapped('worse')", "new Wrapped('bad')", None),
+            (
+                "new TypeError('worse')",
+                "new TypeError('bad')",
+                Some("'bad'"),
+            ),
+            (
+                "new RangeError('bad')",
+                "new TypeError('bad')",
+                Some("TypeError"),
+            ),
         ] {
             let case = Case {
-                old_throw: &format!("    throw new {old};"),
-                new_throw: &format!("    throw new {new};"),
+                old_throw: &format!("    throw {old};"),
+                new_throw: &format!("    throw {new};"),
                 asynchronous,
                 body: &format!("{matcher}();"),
             };
