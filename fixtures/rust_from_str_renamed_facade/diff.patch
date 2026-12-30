@@ -1,0 +1,20 @@
+diff --git a/src/spare.rs b/src/facade.rs
+similarity index 100%
+rename from src/spare.rs
+rename to src/facade.rs
+diff --git a/src/unit.rs b/src/unit.rs
+index 70c645a..4c84b94 100644
+--- a/src/unit.rs
++++ b/src/unit.rs
+@@ -6,6 +6,7 @@ impl FromStr for Unit {
+     fn from_str(s: &str) -> Result<Self, Self::Err> {
+         match s.trim() {
+             "b" => Ok(Self::Byte),
++            "m" => Ok(Self::Mega),
+             _ => Err(format!("unknown unit {}", s)),
+         }
+     }
+diff --git a/src/facade/mod.rs b/src/zz_old.rs
+similarity index 100%
+rename from src/facade/mod.rs
+rename to src/zz_old.rs

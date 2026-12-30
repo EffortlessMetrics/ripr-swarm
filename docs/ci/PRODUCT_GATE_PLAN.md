@@ -133,7 +133,8 @@ cannot be read as evidence for the new inputs.
 Hosted sharded form (#10507, hash layout #12777). On the GitHub-hosted route the same row runs as
 two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs in
 `rust-test-shards.yml`, started by `routed-rust.yml` in parallel with the hosted
-`rust-gates.yml` job (every other gate, doctests and PR evidence). The gates
+`rust-gates.yml` jobs: `Rust gates` (every other gate and doctests) and
+`PR evidence` (#20606). The gates
 job is called with `test-shards: 2`, so its own `rust-tests` step is skipped, the
 single `if: inputs.test-shards == 1` condition `xtask/src/product_gate_plan.rs` allows on
 that row. The self-hosted routes keep the unpartitioned step in their gates job.
@@ -214,7 +215,8 @@ schedule another test suite.
 Each named step exposes its own timing and outcome in the Actions job view and
 workflow-jobs API. `Write gate summary` runs with `always()` and records the
 workflow commit, subject head, run/attempt, route, and the actual outcomes for
-the executed producers plus PR evidence. Dependency, process and network share
+the executed producers. `Write PR evidence summary` does the same in the PR
+evidence job for the evidence and its schema rows. Dependency, process and network share
 `precommit`'s outcome; leaf reports retain diagnostics. Non-PR evidence skips.
 Skipped, cancelled and missing outcomes never count as success. A lost runner
 can prevent a summary; the summary is not independent execution proof.
@@ -276,8 +278,9 @@ does not promise to override nested Cargo package selection.
 
 ## Hosted policy composition (#7826)
 
-The stable `product.repository.precommit` identity now runs `cargo xtask ci-policy`
-through the existing dispatcher and precommit report owner. All 41 predicates in
+`product.repository.precommit` retains `cargo xtask ci-policy` as its canonical
+policy command. The packed route maps `ci-policy-native gate` to that identity
+and requires the complementary `ci-policy-native ripr` inventory. All 41 predicates in
 `PRECOMMIT_GATE_COMMANDS` are retained. The existing nine-check collect-all
 producer runs once, before compilation-bearing file-policy enumeration; its
 individual reports and errors remain authoritative. Remaining predicates run in
@@ -289,9 +292,11 @@ NUL change records and rename pairs, untracked inputs, completeness and applicab
 Cargo metadata. Both run committed, staged and worktree `git diff --check`.
 Rust CI consumes its source/toolchain/input-bound workflow/agent-skill receipt;
 wrong, missing, stale or partial proof returns failure before file-policy work.
-The CI report explicitly identifies `ci_policy`, records that selected Clippy is
-outside its scope, and writes `ci-policy.{json,md}` without replacing the local
-`precommit-v2` receipt or legacy `precommit.md` report. Neither report grants authority to skip the later CI lint.
+Standalone `ci_policy` writes `ci-policy.{json,md}`. The packed gate writes
+`ci-policy-native-gate.{json,md}` with status `full_proof_pending`. Only Result
+can join the gate and prepared RIPR inventories for the exact transaction.
+Both routes preserve local `precommit-v2` and `precommit.md` reports. CI still
+runs its required Clippy checks.
 
 | Predicate/result | Producer | Consumer |
 | --- | --- | --- |

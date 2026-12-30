@@ -366,8 +366,9 @@ public-projection fields:
 ```
 
 `kind` is `ripr` or `ripr_plus`. Diff-scoped badges use the same native schema,
-carry their typed analysis outcome and completeness state, and omit the
-repo-only public projection.
+omit the repo-only public projection and, when measured, carry their typed
+analysis outcome and completeness state. The neutral `needs test-efficiency`
+`ripr_plus` badge has both set to `null`.
 
 The closed public-projection states are:
 
@@ -410,6 +411,10 @@ was detected but its adapter was not enabled. Repo-scoped native JSON carries
 it for diff-first preview languages (Python, TypeScript, JavaScript) at the
 root, and a root with no analyzed seam and no Rust source resolves to the
 `limited` public state instead of `0 actionable` (#18309).
+
+The same holds for a root with nothing to analyze, and for a root with no
+analyzed seam where ripr could not parse a Rust file: both render `limited`,
+with the reason and the next step in `limited_reason` (#20380).
 
 A non-empty value is not a clean Rust-grade result. When the count would
 otherwise be zero, the badge is downgraded to a warning state such as:

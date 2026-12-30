@@ -70,15 +70,23 @@ fn subject_json(subject: &super::model::GateSubject) -> Value {
             if let Some(producer) = &input.producer_subject
                 && let Some(object) = entry.as_object_mut()
             {
-                object.insert(
-                    "producer_subject".to_string(),
-                    json!({
-                        "root_identity": producer.root_identity,
-                        "base_sha": producer.base_sha,
-                        "head_sha": producer.head_sha,
-                        "reusable_cache_identity": producer.reusable_cache_identity,
-                    }),
-                );
+                let mut subject = json!({
+                    "root_identity": producer.root_identity,
+                    "base_sha": producer.base_sha,
+                    "head_sha": producer.head_sha,
+                    "reusable_cache_identity": producer.reusable_cache_identity,
+                });
+                // #19107: present only when the receipt is not bound to its
+                // head commit, so a bound receipt renders as it always has.
+                if let Some(limitation) = producer.worktree_limitation
+                    && let Some(fields) = subject.as_object_mut()
+                {
+                    fields.insert(
+                        "worktree_limitation".to_string(),
+                        Value::String(limitation.category().to_string()),
+                    );
+                }
+                object.insert("producer_subject".to_string(), subject);
             }
             (name.clone(), entry)
         })
@@ -285,17 +293,29 @@ pub(crate) fn gate_decision_unjudged_files(report: &GateDecisionReport) -> Vec<&
 /// Optional inputs the caller named that could not be read, so the CLI can say
 /// so on stderr rather than only inside the decision JSON. Each warning is
 /// listed once even when two readers recorded it (`--mutation-calibration`).
+/// A `--labels-json` file that parsed but was not read as labels is listed
+/// too (#21198): a block for a "missing" label is otherwise all a CI log
+/// shows when the file holds the label in a shape the gate does not read.
 pub(crate) fn gate_decision_unavailable_inputs(report: &GateDecisionReport) -> Vec<&str> {
     let mut inputs: Vec<&str> = Vec::new();
     for warning in &report.warnings {
-        if warning.starts_with("optional ")
-            && warning.contains(" is unavailable: ")
+        if (warning.starts_with("optional labels_json ")
+            || (warning.starts_with("optional ") && warning.contains(" is unavailable: ")))
             && !inputs.contains(&warning.as_str())
         {
             inputs.push(warning.as_str());
         }
     }
     inputs
+}
+
+/// The warning that the guidance describes another commit, for stderr (#20359).
+pub(crate) fn gate_decision_other_commit_warning(report: &GateDecisionReport) -> Option<&str> {
+    report
+        .warnings
+        .iter()
+        .find(|warning| warning.starts_with(super::OTHER_COMMIT_GUIDANCE))
+        .map(String::as_str)
 }
 
 /// Extract the first actionable detail from a failing gate report so the
@@ -419,6 +439,18 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
                 .unwrap_or("");
             return format!(
                 ": a changed file is absent from the working tree, so nothing was judged for it; {files}"
+            );
+        }
+        // #21204: the same block for seams in the changed code that the
+        // review cap left out of the gate input.
+        if report
+            .warnings
+            .iter()
+            .any(|warning| warning == super::CAP_BLOCK_WARNING)
+        {
+            let omitted = super::gate_decision_cap_omission_notice(report).unwrap_or_default();
+            return format!(
+                ": the review cap may have left seams in the changed code out of the gate input, and nothing was judged for the omitted seams; {omitted}"
             );
         }
     }
@@ -552,6 +584,14 @@ fn decision_json(decision: &GateDecision) -> Value {
         object.insert(
             "canonical_gap_id".to_string(),
             Value::String(canonical_gap_id.clone()),
+        );
+    }
+    if let Some(check_gap_id) = &decision.check_gap_id
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert(
+            "check_gap_id".to_string(),
+            Value::String(check_gap_id.clone()),
         );
     }
     if let Some(delta) = &decision.causal_delta
