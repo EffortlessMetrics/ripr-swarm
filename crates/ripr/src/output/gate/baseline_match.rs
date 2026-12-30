@@ -299,6 +299,7 @@ fn owner_left_recorded_file(
     };
     let source = match std::fs::read_to_string(relocation.root.join(recorded_file)) {
         Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
         Err(_) => return false,
     };
     matches!(

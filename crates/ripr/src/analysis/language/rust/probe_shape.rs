@@ -28,6 +28,7 @@
 use crate::analysis::classify::{changed_comparison_conjunct, comparison_operands};
 use crate::analysis::seams::SeamKind;
 use crate::domain::{FindingCanonicalGap, ProbeFamily, SymbolId};
+use ra_ap_syntax::ast;
 use std::path::Path;
 
 /// Build the canonical gap identity for one Rust finding's probe, or `None`
@@ -128,6 +129,23 @@ const RUST_CHECK_GAP_BEHAVIOR_KINDS: &[&str] = &[
 ];
 
 /// Workspace-relative file and qualified owner from a `gap:rust:` check id.
+/// Qualified owner segment minted into a `gap:rust:` id for `function`.
+pub(crate) fn rust_gap_qualified_owner_for_function(
+    file: &Path,
+    function: &ast::Fn,
+) -> Option<String> {
+    let symbol = crate::analysis::syntax::ra::rust_symbol_id_for_function(file, function)?;
+    let file_text = crate::analysis::stable_path_text(file);
+    let prefix = format!("{file_text}::");
+    Some(
+        symbol
+            .0
+            .strip_prefix(&prefix)
+            .unwrap_or(symbol.0.as_str())
+            .to_string(),
+    )
+}
+
 pub(crate) fn rust_check_gap_location(gap_id: &str) -> Option<(&str, &str)> {
     let tail = gap_id.strip_prefix("gap:rust:")?;
     let (file, after_file) = tail.split_once(':')?;

@@ -393,3 +393,121 @@ fn a_second_rust_gap_with_the_same_short_owner_blocks_while_the_first_remains() 
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn an_impl_function_that_stays_blocks_a_new_gap_in_another_file() {
+    use crate::analysis::language::rust_gap_id_for_seam_shape;
+    use crate::analysis::seams::SeamKind;
+    use std::fs;
+
+    const EXPRESSION: &str = "amount == threshold";
+    let check_a = rust_gap_id_for_seam_shape(
+        "src/a.rs",
+        "src/a.rs::impl A::fee",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .expect("rust gap id");
+    let check_c = rust_gap_id_for_seam_shape(
+        "src/c.rs",
+        "src/c.rs::impl A::fee",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .expect("rust gap id");
+    assert_ne!(check_a, check_c);
+
+    let root = std::env::temp_dir().join(format!(
+        "ripr-20369-impl-dup-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/a.rs"),
+        "struct A;\nimpl A { pub fn fee(amount: u32, threshold: u32) -> u32 { if amount >= threshold { amount - 5 } else { amount } } }\n",
+    )
+    .expect("write a");
+    fs::write(
+        root.join("src/c.rs"),
+        "struct A;\nimpl A { pub fn fee(amount: u32, threshold: u32) -> u32 { amount } }\n",
+    )
+    .expect("write c");
+
+    let baseline = [entry_at(
+        Some(check_a.as_str()),
+        None,
+        Some("src/a.rs:3:weakly_exposed"),
+        Some("src/a.rs"),
+    )];
+    let at_c = candidate_from_guidance_item(
+        "comments",
+        &rust_card(
+            "src/c.rs",
+            "src/c.rs::impl A::fee",
+            Some("gap:c"),
+            "seam-c",
+            EXPRESSION,
+            2,
+        ),
+        false,
+    );
+    assert_eq!(
+        matches_at(&root, &[at_c], &baseline),
+        [BaselineMatch::New(NewGap::Unlisted)]
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_missing_recorded_file_allows_relocating_the_gap() {
+    use crate::analysis::language::rust_gap_id_for_seam_shape;
+    use crate::analysis::seams::SeamKind;
+    use std::fs;
+
+    const EXPRESSION: &str = "amount == threshold";
+    let old_check = rust_gap_id_for_seam_shape(
+        "src/a.rs",
+        "src/a.rs::fee",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .expect("rust gap id");
+    let new_check = rust_gap_id_for_seam_shape(
+        "src/b.rs",
+        "src/b.rs::fee",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .expect("rust gap id");
+
+    let root = std::env::temp_dir().join(format!(
+        "ripr-20369-missing-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/b.rs"),
+        "pub fn fee(amount: u32, threshold: u32) -> u32 { if amount >= threshold { amount - 5 } else { amount } }\n",
+    )
+    .expect("write b");
+
+    let baseline = [entry_at(
+        Some(old_check.as_str()),
+        None,
+        Some("src/a.rs:1:weakly_exposed"),
+        Some("src/a.rs"),
+    )];
+    let moved = candidate_from_guidance_item(
+        "comments",
+        &rust_card("src/b.rs", "src/b.rs::fee", Some("gap:b"), "seam-b", EXPRESSION, 1),
+        false,
+    );
+    assert_eq!(moved.check_gap_id.as_deref(), Some(new_check.as_str()));
+    assert_eq!(
+        matches_at(&root, &[moved], &baseline),
+        [BaselineMatch::Identity]
+    );
+    let _ = fs::remove_dir_all(&root);
+}

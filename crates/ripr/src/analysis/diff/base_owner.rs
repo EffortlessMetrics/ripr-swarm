@@ -628,36 +628,10 @@ pub(crate) fn rust_gap_qualified_owner_still_in_file_source(
     let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
     let root = parse.tree().syntax().clone();
     Some(named_functions(&root, name).any(|function| {
-        gap_qualified_owner_for_function(owner_file, &function).as_deref() == Some(qualified_owner)
+        crate::analysis::language::rust_gap_qualified_owner_for_function(owner_file, &function)
+            .as_deref()
+            == Some(qualified_owner)
     }))
-}
-
-/// The owner segment `ripr check` mints into a `gap:rust:` id for `function`.
-fn gap_qualified_owner_for_function(owner_file: &Path, function: &ast::Fn) -> Option<String> {
-    let file = crate::analysis::stable_path_text(owner_file);
-    let binding = function.name()?;
-    let name = unraw(binding.text());
-    let mut modules = function
-        .syntax()
-        .ancestors()
-        .filter_map(ast::Module::cast)
-        .filter_map(|module| {
-            module
-                .name()
-                .map(|found| unraw(found.text()).to_string())
-        })
-        .collect::<Vec<_>>();
-    modules.reverse();
-    let tail = if modules.is_empty() {
-        name.to_string()
-    } else {
-        modules.push(name.to_string());
-        modules.join("::")
-    };
-    let full_owner = format!("{file}::{tail}");
-    full_owner
-        .strip_prefix(&format!("{file}::"))
-        .map(str::to_string)
 }
 
 /// Every component of `file`'s path, extension removed: a superset of the

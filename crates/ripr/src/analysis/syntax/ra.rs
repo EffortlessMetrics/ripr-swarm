@@ -2269,6 +2269,17 @@ fn attribute_string_literal(attribute: &str) -> Option<String> {
     parse_rust_string_literal(value.trim())
 }
 
+/// Symbol id the Rust parser assigns `function` in `path`, matching `ripr check`
+/// owner minting (#20369).
+pub(crate) fn rust_symbol_id_for_function(path: &Path, function: &ast::Fn) -> Option<SymbolId> {
+    let name = function.name()?;
+    Some(parser_symbol_id(
+        path,
+        function,
+        unraw_identifier(name.text()),
+    ))
+}
+
 fn parser_symbol_id(path: &Path, function: &ast::Fn, name: &str) -> SymbolId {
     // The stable text projection keeps distinct raw-byte paths distinct
     // in owner identity; lossy rendering would merge same-named
