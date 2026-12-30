@@ -302,6 +302,6 @@ fn a_guard_both_versions_panic_on_is_no_evidence() {
 fn ok_err_flips_when_guard_relaxes_at_boundary() {
     let old = "pub fn chk(n: i32) -> Result<i32, &'static str> {\n    if n > 10 {\n        return Err(\"x\");\n    }\n    Ok(n)\n}\n";
     let new = "pub fn chk(n: i32) -> Result<i32, &'static str> {\n    if n >= 10 {\n        return Err(\"x\");\n    }\n    Ok(n)\n}\n";
-    let change = ClosedChange::from_owner_versions(old, new, "chk").expect("closed owner reading");
-    assert!(change.ok_err_discriminant_flips("chk", "chk(10)"));
+    let change = ClosedChange::from_owner_versions(old, new, "chk");
+    assert!(change.is_some_and(|change| change.ok_err_discriminant_flips("chk", "chk(10)")));
 }
