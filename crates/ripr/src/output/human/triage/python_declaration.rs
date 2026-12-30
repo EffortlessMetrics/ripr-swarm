@@ -5,11 +5,9 @@
 //! can write a test for. `Start here` uses this only between findings that tie
 //! on every other key; no finding is hidden or reclassified by it.
 
-use crate::domain::{Finding, LanguageId};
+mod def_line;
 
-/// Starts of a header, which names something and runs no changed behavior
-/// unless its body stands on the same line.
-const HEADER_STARTS: [&str; 3] = ["class ", "def ", "async def "];
+use crate::domain::{Finding, LanguageId};
 
 pub(super) fn is_python_declaration(finding: &Finding) -> bool {
     if finding.language != Some(LanguageId::Python) {
@@ -31,8 +29,9 @@ pub(super) fn is_python_declaration(finding: &Finding) -> bool {
         || line.starts_with("import ")
         // `from e` closes a wrapped `raise`, and SQL text has a `from` too.
         || line.starts_with("from ") && line.contains(" import ")
-        || HEADER_STARTS.iter().any(|start| line.starts_with(start))
-            && after_header_colon(line).is_none_or(is_blank)
+        || line.starts_with("class ") && after_header_colon(line).is_none_or(is_blank)
+        || (line.starts_with("def ") || line.starts_with("async def "))
+            && def_line::is_plain_python_def_header(line)
 }
 
 /// `cert: Certs | None = None,`: a parameter of a header that spans lines. The

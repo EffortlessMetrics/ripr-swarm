@@ -282,6 +282,7 @@ pub(crate) use workspace::changed_source_files_absent_from_worktree;
 pub(crate) use workspace::classify_with;
 pub(crate) use workspace::context_for_files;
 pub(crate) use workspace::declared_crate_root_paths_from_manifest;
+pub(crate) use workspace::enclosing_workspace;
 pub(crate) use workspace::is_declared_cargo_test_surface;
 pub(crate) use workspace::is_regular_source_below_root;
 pub(crate) use workspace::is_test_surface;
@@ -293,6 +294,7 @@ pub(crate) use workspace::seeds_diff_probes;
 pub(crate) use workspace::seeds_repo_seams;
 pub(crate) use workspace::{ImplicitRootReason, resolve_project_root};
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
+pub(crate) use workspace::{enclosing_cargo_package_above, owning_manifest_dir};
 pub(crate) use workspace::{normalize_path, package_root, reverse_dependent_scope_expansion};
 
 /// Re-export workspace discovery helpers for the output layer so it can
@@ -433,7 +435,7 @@ pub(crate) fn targeted_typescript_findings_for_scope(
         ));
     }
     let absolute = root.join(file);
-    let source = std::fs::read_to_string(&absolute).map_err(|err| {
+    let source = crate::bounded_input::read_repository_artifact(&absolute).map_err(|err| {
         format!(
             "read TypeScript rerun scope {} failed: {err}",
             absolute.display()
