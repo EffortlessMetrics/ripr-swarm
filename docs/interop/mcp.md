@@ -254,7 +254,7 @@ Read one document per listed item (#21275): `ripr_get_repair_card` when the list
 says `repair_packet_ready: true`, otherwise `ripr_get_gap`. A card or a repair
 start for any other item is refused. When no item is ready, work by hand: where
 no existing test would fail if the line were wrong, add one exact test, run it,
-refresh once, and stop.
+see it fail with the line broken, and stop.
 
 Status and list calls never return the full evidence graph; read one item at
 a time through the tool or the resource.
@@ -1028,7 +1028,7 @@ object (`kind` one of `nothing_to_do`, `write_test_by_hand`, `run_cli_repair`,
 `change_policy`, `commit_then_refresh`, `await_producer_fact`,
 `terminal_static_limit`, or `resume_durable_attempt`; the
 `reason`; an `mcp` route or `null`; and, only for `write_test_by_hand`,
-`after_editing_tests`; a
+an optional `after_editing_tests` refresh; a
 `seam_not_found` or `seam_ambiguous` refusal also carries `stub_route`, the
 `ripr agent stub --at FILE:LINE --kind FAMILY` command the shared stub resolver
 names, guidance that does not make the item repair-ready, omitted when the

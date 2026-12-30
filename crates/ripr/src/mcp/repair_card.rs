@@ -695,22 +695,22 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
 /// The recovery for a card read of an item the shared repair gate names one
 /// seam for and refuses (#18039): the same manual route `ripr_prepare_repair`
 /// gives the item (`write_test_by_hand`).
-const GATE_REFUSED_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; the shared repair gate refuses this seam, so calling ripr_get_repair_card or ripr_prepare_repair again changes nothing";
+const GATE_REFUSED_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, and confirm it fails when you break the changed line; no second ripr_refresh is needed; the shared repair gate refuses this seam, so calling ripr_get_repair_card or ripr_prepare_repair again changes nothing";
 
 /// The recovery for an item whose repair start waits only on an uncommitted
 /// inline test target (#21275). An agent usually has uncommitted edits, so the
 /// manual route comes first: it needs no commit.
-const HELD_TARGET_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; for the guided repair instead, commit or stash the file named above, run ripr_refresh, and read the card then";
+const HELD_TARGET_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, and confirm it fails when you break the changed line; no second ripr_refresh is needed; for the guided repair instead, commit or stash the file named above, run ripr_refresh, and read the card then";
 
 /// The recovery for a card read of an item several seams name (#18039).
-const AMBIGUOUS_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; for one candidate's card, the CLI's agent card command takes --seam-id with a seam named above. Calling ripr_get_repair_card again with this id changes nothing";
+const AMBIGUOUS_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, and confirm it fails when you break the changed line; no second ripr_refresh is needed; for one candidate's card, the CLI's agent card command takes --seam-id with a seam named above. Calling ripr_get_repair_card again with this id changes nothing";
 
 /// The recovery for a `seam_not_found` card refusal of an item the current
 /// snapshot holds but no seam resolves (#16996): the manual route
 /// `ripr_prepare_repair`'s `write_test_by_hand` names for the same item. It
 /// states that repeating the call changes nothing, so the derived remedy
 /// never reports a retry.
-const IN_SNAPSHOT_SEAM_NOT_FOUND_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; this item has no seam to bind a repair card, so re-listing ids or calling ripr_get_repair_card again changes nothing";
+const IN_SNAPSHOT_SEAM_NOT_FOUND_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, and confirm it fails when you break the changed line; no second ripr_refresh is needed; this item has no seam to bind a repair card, so re-listing ids or calling ripr_get_repair_card again changes nothing";
 
 /// Map one card-assembly failure onto the typed wire vocabulary. Refusal
 /// kinds travel under their pinned spellings so a loop driver branches on

@@ -1113,8 +1113,8 @@ fn description_length_budgets_keep_session_context_lean() -> Result<(), String> 
     // report when the code does otherwise, instead of "what it does now"
     // (+53): the change may be the bug.
     // #21275: the instructions say which read fits a ready item and what to
-    // do when none is ready (+202 with the three tool descriptions).
-    assert_eq!(total, 10982);
+    // do when none is ready (+222 with the three tool descriptions).
+    assert_eq!(total, 11002);
     Ok(())
 }
 
