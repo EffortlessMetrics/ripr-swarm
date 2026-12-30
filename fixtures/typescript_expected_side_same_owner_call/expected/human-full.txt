@@ -87,10 +87,10 @@ TypeScript repair packet (advisory)
   next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == x + 4`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  TypeScript preview advisory: check by hand whether the test at `src/m.test.ts:7` already covers this change; only if it does not, add or strengthen a focused assertion for the missing check `return value == x + 4`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_expected_side_same_owner_call/input --diff <cwd>/fixtures/typescript_expected_side_same_owner_call/diff.patch --mode fast probe:src_m.ts:typescript_preview:6350ffa5
   ripr context --root <cwd>/fixtures/typescript_expected_side_same_owner_call/input --diff <cwd>/fixtures/typescript_expected_side_same_owner_call/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:6350ffa5
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

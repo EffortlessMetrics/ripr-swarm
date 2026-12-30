@@ -89,7 +89,7 @@ struct Compared {
     /// Where each side stands.
     observed_at: Range<u32>,
     expected_at: Range<u32>,
-    /// The first argument is the observed one.
+    /// An assertion's first argument is the observed one.
     in_order: bool,
 }
 
@@ -495,13 +495,18 @@ impl Collector {
         }
     }
 
-    fn compare(&mut self, observed: &Expression<'_>, expected: &Expression<'_>, in_order: bool) {
+    fn compare(
+        &mut self,
+        observed: &Expression<'_>,
+        expected: Option<&Expression<'_>>,
+        in_order: bool,
+    ) {
         let place = |side: &Expression<'_>| side.span().start..side.span().end;
         let compared = Compared {
             observed: self.read(observed),
-            expected: self.read(expected),
+            expected: expected.map_or(Read::Opaque, |side| self.read(side)),
             observed_at: place(observed),
-            expected_at: place(expected),
+            expected_at: expected.map_or(0..0, place),
             in_order,
         };
         self.file
@@ -970,18 +975,18 @@ impl<'a> Visit<'a> for Collector {
             self.file.uses.calls.push(read);
         }
         // `expect(actual).toBe(expected)`, then `assert.equal(actual, expected)`.
+        let asserts = is_assertion_root(&call.callee);
         if let Some(expect) = expect_call(&call.callee) {
-            if let (Some(observed), Some(expected)) = (
-                expect.arguments.first().and_then(Argument::as_expression),
-                call.arguments.first().and_then(Argument::as_expression),
-            ) {
-                self.compare(observed, expected, true);
+            if let Some(observed) = expect.arguments.first().and_then(Argument::as_expression) {
+                // `expect(actual).toBeDefined()` compares with nothing.
+                let expected = call.arguments.first().and_then(Argument::as_expression);
+                self.compare(observed, expected, asserts);
             }
         } else if let [first, second, ..] = call.arguments.as_slice()
             && let (Some(first), Some(second)) = (first.as_expression(), second.as_expression())
         {
-            self.compare(first, second, true);
-            self.compare(second, first, false);
+            self.compare(first, Some(second), asserts);
+            self.compare(second, Some(first), false);
         }
         if let Expression::CallExpression(each) = unwrapped(&call.callee)
             && let Expression::StaticMemberExpression(member) = unwrapped(&each.callee)
