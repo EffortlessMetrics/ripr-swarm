@@ -700,6 +700,7 @@ fn a_warning_that_can_stop_collection_withholds_wildcard_shape_credit() -> Resul
         "[pytest]\nfilterwarnings = ignore\n",
         "[pytest] # [unit tests]\nfilterwarnings = ignore\n",
         "[pytest]\r\nfilterwarnings = ignore\r\n",
+        "[pytest]\nfilterwarnings = ignore\n# literals\r\u{a0}ignore::SyntaxWarning\n",
     ] {
         assert_eq!(classify(config)?.class, Exposed, "{config}");
     }
@@ -715,6 +716,8 @@ fn a_warning_that_can_stop_collection_withholds_wildcard_shape_credit() -> Resul
         "[pytest]\n# imported\rfilterwarnings = error\n",
         "[pytest]\n# imported\x0cfilterwarnings = error\n",
         "[pytest]\n# imported\u{2028}filterwarnings = error\n",
+        "[pytest]\nfilterwarnings = ignore\n# literals\r\u{a0}error::SyntaxWarning\n",
+        "[pytest]\nfilterwarnings = ignore\n# literals\u{2029}\u{a0}err::SyntaxWarning\n",
     ] {
         let strict = classify(config)?;
         assert_eq!(strict.class, WeaklyExposed, "{config}");

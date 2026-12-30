@@ -998,6 +998,11 @@ fn hidden_wildcard_filter(format: ConfigFormat, text: &str) -> bool {
     }
     let mut normalized = String::with_capacity(text.len());
     for line in text.lines().flat_map(|line| line.split(EXTRA)) {
+        // A newly split continuation can start with any Python whitespace.
+        // Make its indentation visible to the space-or-tab INI reader.
+        if line.starts_with(char::is_whitespace) {
+            normalized.push(' ');
+        }
         normalized.push_str(match line.split_once(['#', ';']) {
             Some((section, _)) if line.starts_with('[') => section,
             _ => line,
