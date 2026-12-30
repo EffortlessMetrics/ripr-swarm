@@ -2146,9 +2146,14 @@ fn find_related_tests_with_candidates<'a>(
         // #9982: a doctest is named for the item it documents and runs only
         // that item's example. Sharing a name token (`ready` from
         // `Poll::Ready`) with the changed expression relates it to nothing;
-        // outside the owner's own file only a call, a helper or seam route,
-        // or an equality dispatch may. Every other relation is unchanged.
-        if !same_test_file
+        // only a call, a helper or seam route, or an equality dispatch may.
+        // The owner's own file adds nothing either: a library keeps the
+        // examples of hundreds of functions in one file (#20306). There only
+        // the owner's own example stays, and every example when the change
+        // has no resolved owner to compare with.
+        if (!same_test_file
+            || owner_fn
+                .is_some_and(|owner| !test.name.contains(&format!(" - {} (line ", owner.name))))
             && !calls_owner
             && !equality_asserts_owner
             && !assertions_reference_owner

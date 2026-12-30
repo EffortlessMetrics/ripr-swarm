@@ -157,6 +157,39 @@ fn a_doc_example_call_that_does_not_name_the_library_supplies_no_row() -> Result
     Ok(())
 }
 
+/// #20306: rustdoc runs the example of the item it documents and nothing
+/// else, so another function's example in the same file is no related test of
+/// `half`. One that calls `half` still is.
+#[test]
+fn another_functions_doc_example_relates_only_through_a_call() -> Result<(), String> {
+    let own = &["assert_eq!(halver::half(4), 2);"];
+    let same = |example: &str| {
+        format!(
+            "/// Are both equal?\n///\n/// ```\n/// {example}\n/// ```\npub fn same(a: u32, b: u32) -> bool {{\n    a == b\n}}\n\n"
+        )
+    };
+    let names = |prefix: &str| -> Result<Vec<String>, String> {
+        let finding = guard_finding_with(own, "", prefix)?;
+        Ok(finding
+            .related_tests
+            .into_iter()
+            .map(|test| test.name)
+            .collect())
+    };
+    assert_eq!(
+        names(&same("assert!(halver::same(1, 1));"))?,
+        ["src/lib.rs - half (line 12)"]
+    );
+    let calling = names(&same("assert!(halver::same(halver::half(4), 2));"))?;
+    assert!(
+        calling
+            .iter()
+            .any(|name| name == "src/lib.rs - same (line 3)"),
+        "{calling:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_doc_example_constant_is_not_folded_from_the_library_file() -> Result<(), String> {
     // The library file's `LIMIT` is 6 and the example's is 4, so folding the

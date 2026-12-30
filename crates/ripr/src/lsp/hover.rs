@@ -583,7 +583,7 @@ fn diagnostic_hover_markdown(diagnostic: &Diagnostic) -> String {
     let mut lines = vec![
         hover_header(&classification),
         String::new(),
-        diagnostic.message.clone(),
+        super::diagnostics::message_in_hover(&diagnostic.message),
     ];
     if let Some(data) = &diagnostic.data {
         if let Some(finding_id) = data.get("finding_id").and_then(|value| value.as_str()) {
@@ -856,7 +856,7 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
         lines.push(String::new());
     }
     lines.extend([
-        diagnostic.message.clone(),
+        super::diagnostics::message_in_hover(&diagnostic.message),
         String::new(),
         "## RIPR Evidence".to_string(),
         stage_line("reach", &finding.ripr.reach),

@@ -147,6 +147,13 @@ fn unwitnessed_finding_fallback_explains_class_and_inspection() -> Result<(), St
         return Err("expected rendered finding hover".to_string());
     };
     assert!(content.value.contains(&finding.id));
+    // The hover keeps the explanation and drops the advice to hover (#20306).
+    assert!(
+        content
+            .value
+            .contains("No static test path to this change was found.\n")
+    );
+    assert!(!content.value.contains("Hover the highlighted code"));
     // The hover header leads with the plain class word (#9367); the raw
     // schema token stays on `Diagnostic.code` for the Problems panel.
     assert!(content.value.contains("no path"));
