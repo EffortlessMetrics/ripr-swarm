@@ -504,8 +504,8 @@ fn a_test_of_the_command_line_is_credited_also_beside_a_replaced_name() -> Resul
 /// its rows stay apart.
 #[test]
 fn an_added_raise_over_several_lines_is_one_finding_with_its_text() -> Result<(), String> {
-    let source = "def named(value):\n    if not callable(value):\n        raise ValueError(\n            f\"The '{value}' hook must be something callable.\"\n        )\n    return value\n";
-    let test = "import pytest\nfrom src.cart import named\n\n\ndef test_named():\n    with pytest.raises(ValueError, match=\"hook must be something callable\"):\n        named(\"a\")\n";
+    let source = "def named(value):\n    if not callable(value):\n        raise ValueError(\n            \"hook must be something callable\"\n        )\n    return value\n";
+    let test = "import pytest\nfrom src.cart import named\n\n\ndef test_named():\n    with pytest.raises(ValueError) as caught:\n        named(\"a\")\n    assert \"hook must be something callable\" in str(caught.value)\n";
     let findings = analyze_with_test("wrapped-text", source, test, &[3, 4, 5], Vec::new())?;
     let seen: Vec<_> = findings
         .iter()
@@ -519,8 +519,8 @@ fn an_added_raise_over_several_lines_is_one_finding_with_its_text() -> Result<()
     );
 
     let second = source.replace(
-        "callable.\"\n        )",
-        "callable.\",\n            value,\n        )",
+        "callable\"\n        )",
+        "callable\",\n            value,\n        )",
     );
     let findings = analyze_with_test(
         "wrapped-text-argument",
