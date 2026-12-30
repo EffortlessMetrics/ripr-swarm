@@ -11,9 +11,9 @@
 //! The admission is narrow and fails closed:
 //!
 //! - the file composes, through resolved `mod` edges only, under its
-//!   package's default `src/lib.rs` library root, and the manifest leaves
-//!   `autolib` on, moves no target, keeps `[lib] doctest` on and builds a
-//!   Rust library (`lib`, `rlib`, or no `crate-type`; not `proc-macro`);
+//!   package's `src/lib.rs` library root, and the manifest keeps that root
+//!   (`autolib` on or a `[lib]` table, no `[lib] path` elsewhere; the paths of other targets do
+//!   not matter), keeps `[lib] doctest` on and builds a Rust library (`lib`, `rlib`, or no `crate-type`; not `proc-macro`);
 //! - the example documents a public production function of that file,
 //!   declared on the line that follows the comment (a doc comment on a
 //!   statement, or on a private function whose example cannot compile,

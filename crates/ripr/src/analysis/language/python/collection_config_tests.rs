@@ -6,6 +6,7 @@
 use super::collection_config::{COLLECT_IGNORE, apply_collection_config, config_file_names};
 use super::source_facts::extract_source_facts;
 use super::test_activation::activation_control;
+use super::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -301,6 +302,85 @@ fn unevaluable_conftest_collection_forms_withhold_credit() -> Result<(), String>
             "def pytest_ignore_collect(collection_path):\n    return True\n",
         ),
         ("unparsable", "collect_ignore = [\n"),
+    ] {
+        assert_withheld(
+            label,
+            &[
+                ("tests/conftest.py", conftest),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+            "pytest.collection(unevaluated conftest)",
+        )?;
+    }
+    Ok(())
+}
+
+/// The docopt-ng conftest shape (#20293): a custom collector for a non-Python
+/// test file type.
+const COLLECT_FILE_HOOK: &str = "import pytest\n\n\ndef pytest_collect_file(file_path, parent):\n    if file_path.suffix == '.docopt':\n        return CaseFile.from_parent(path=file_path, parent=parent)\n\n\nclass CaseFile(pytest.File):\n    def collect(self):\n        return []\n";
+
+/// A plain `pytest_collect_file` only adds collectors: pytest still collects
+/// the test module, so the test keeps its credit (#20293).
+#[test]
+fn plain_collect_file_hook_keeps_credit() -> Result<(), String> {
+    for (label, conftest) in [
+        ("plain", COLLECT_FILE_HOOK.to_string()),
+        (
+            "guarded",
+            "import sys\n\nif sys.version_info >= (3, 9):\n    def pytest_collect_file(file_path, parent):\n        return None\n".to_string(),
+        ),
+        (
+            "beside-a-literal-ignore-of-another-file",
+            format!("collect_ignore = ['test_other.py']\n{COLLECT_FILE_HOOK}"),
+        ),
+    ] {
+        assert_credited(
+            label,
+            &[
+                ("tests/conftest.py", conftest.as_str()),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Every other form of the hook can change what pytest collects, or is not
+/// read, and still withholds credit: a wrapper sees and may replace the
+/// combined result, and a body may touch another collection switch.
+#[test]
+fn other_collect_file_hook_forms_withhold_credit() -> Result<(), String> {
+    for (label, conftest) in [
+        (
+            "wrapper",
+            "import pytest\n\n\n@pytest.hookimpl(wrapper=True)\ndef pytest_collect_file(file_path, parent):\n    result = yield\n    return None\n",
+        ),
+        (
+            "old-style-wrapper",
+            "import pytest\n\n\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_collect_file(file_path, parent):\n    outcome = yield\n    outcome.force_result(None)\n",
+        ),
+        (
+            "specname",
+            "import pytest\n\n\n@pytest.hookimpl(specname='pytest_collect_file')\ndef extra(file_path, parent):\n    return None\n",
+        ),
+        ("assigned", "pytest_collect_file = make_hook()\n"),
+        (
+            "body-names-another-switch",
+            "collect_ignore = []\n\n\ndef pytest_collect_file(file_path, parent):\n    collect_ignore.append(file_path.name)\n",
+        ),
+        (
+            "body-registers-another-hook",
+            "def pytest_collect_file(file_path, parent):\n    parent.config.pluginmanager.register(Plugin(), 'pytest_collect_file')\n",
+        ),
+        (
+            "class-held",
+            "class Plugin:\n    def pytest_collect_file(self, file_path, parent):\n        return None\n",
+        ),
+        (
+            "async",
+            "async def pytest_collect_file(file_path, parent):\n    return None\n",
+        ),
+        ("name-in-guard", "if pytest_collect_file:\n    pass\n"),
     ] {
         assert_withheld(
             label,
@@ -1282,11 +1362,11 @@ fn collection_item_reorders_notifications_and_rebound_hooks_keep_credit() -> Res
 }
 
 /// #17845 review: a condition-free `xfail` row runs as an ordinary case under
-/// `--runxfail`, so the cases that leave it out are not the input set. A
-/// project whose pytest configuration sets (or may set) that option keeps
-/// the table unread; without it the row stays out.
+/// `--runxfail`, so the cases that leave it out may not be every input. A
+/// project whose pytest configuration sets (or may set) that option marks the
+/// table; the rows that run are read either way (#21977).
 #[test]
-fn runxfail_in_addopts_keeps_an_xfail_table_unread() -> Result<(), String> {
+fn runxfail_in_addopts_marks_an_xfail_table_as_open() -> Result<(), String> {
     let test_file = "tests/test_calc.py";
     let source = "import pytest\nfrom calc import price\n\n\n@pytest.mark.parametrize(\"n\", [1, pytest.param(70, marks=pytest.mark.xfail)])\ndef test_price(n):\n    assert price(n) == 2 * n\n";
     let read = |label: &str,
@@ -1310,18 +1390,18 @@ fn runxfail_in_addopts_keeps_an_xfail_table_unread() -> Result<(), String> {
                     .iter()
                     .filter_map(|case| case.get("n").cloned())
                     .collect(),
-                cases.dropped_expected_failures,
+                cases.may_have_more,
             )
         }))
     };
-    let kept: Option<PythonParametrizeCasesView> = Some((vec!["1".to_string()], true));
-    assert_eq!(read("xfail-no-config", None)?, kept);
+    let table = |open: bool| Some((vec!["1".to_string()], open));
+    assert_eq!(read("xfail-no-config", None)?, table(false));
     assert_eq!(
         read(
             "xfail-plain-addopts",
             Some(("pytest.ini", "[pytest]\naddopts = -q\n"))
         )?,
-        kept
+        table(false)
     );
     for (label, path, text) in [
         (
@@ -1346,12 +1426,180 @@ fn runxfail_in_addopts_keeps_an_xfail_table_unread() -> Result<(), String> {
             "[pytest]\naddopts = -o xfail_strict=true\n",
         ),
     ] {
-        assert_eq!(read(label, Some((path, text)))?, None, "{label}");
+        assert_eq!(read(label, Some((path, text)))?, table(true), "{label}");
+    }
+    Ok(())
+}
+
+/// #20843: a `SyntaxWarning` fails the run only when the configuration turns
+/// warnings into errors, or is not read whole.
+#[test]
+fn a_configuration_that_may_fail_on_warnings_is_recorded_on_the_test() -> Result<(), String> {
+    let test_file = "tests/test_calc.py";
+    for (label, path, text, expected) in [
+        ("warn-none", "pytest.ini", "[pytest]\naddopts = -q\n", false),
+        (
+            "warn-ignore",
+            "pytest.ini",
+            "[pytest]\nfilterwarnings =\n    ignore::DeprecationWarning\n",
+            false,
+        ),
+        (
+            "warn-ini",
+            "pytest.ini",
+            "[pytest]\nfilterwarnings =\n    error\n    ignore::DeprecationWarning\n",
+            true,
+        ),
+        (
+            "warn-toml",
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\nfilterwarnings = [\"error\", \"ignore:x:UserWarning\"]\n",
+            true,
+        ),
+        (
+            "warn-addopts",
+            "pytest.ini",
+            "[pytest]\naddopts = -W error\n",
+            true,
+        ),
+        (
+            "warn-addopts-and-ini",
+            "pytest.ini",
+            "[pytest]\naddopts = -W error\nfilterwarnings =\n    ignore::DeprecationWarning\n",
+            true,
+        ),
+        (
+            "warn-override",
+            "pytest.ini",
+            "[pytest]\naddopts = -o filterwarnings=error\n",
+            true,
+        ),
+    ] {
+        let root = scratch(label)?;
+        write(&root, test_file, TEST_BODY)?;
+        write(&root, path, text)?;
+        let mut tests = extract_source_facts(Path::new(test_file), TEST_BODY).tests;
+        apply_collection_config(&mut tests, &HashMap::new(), &root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!tests.is_empty(), "{label}");
+        assert!(
+            tests.iter().all(|test| test.warning_may_fail == expected),
+            "{label}"
+        );
     }
     Ok(())
 }
 
 type PythonParametrizeCasesView = (Vec<String>, bool);
+
+#[test]
+fn conftest_runxfail_only_marks_affected_tables() -> Result<(), String> {
+    let root = scratch("xfail-hook")?;
+    let source = "import pytest\n\n@pytest.mark.parametrize('n', [1, pytest.param(70, marks=pytest.mark.xfail)])\ndef test_price(n):\n    assert n > 0\n";
+    let sets = "def pytest_configure(config):\n    config.option.runxfail = True\n";
+    let result = (|| {
+        for (hook, path, mark, open) in [
+            (sets, "project/test_price.py", "xfail", true),
+            (sets, "project/tests/test_price.py", "xfail", true),
+            (sets, "other/test_price.py", "xfail", false),
+            (sets, "project/test_skip.py", "skip", false),
+            (
+                "def pytest_load_initial_conftests(args):\n    args.append('--runxfail')\n",
+                "project/test_price.py",
+                "xfail",
+                true,
+            ),
+            (
+                "def pytest_configure(config):\n    setattr(config.option, 'runxfail', True)\n",
+                "project/test_price.py",
+                "xfail",
+                true,
+            ),
+            // A comment, a docstring and a read change nothing (#21977).
+            (
+                "# CI also runs this suite with --runxfail\n",
+                "project/test_price.py",
+                "xfail",
+                false,
+            ),
+            (
+                "\"\"\"CI also runs this suite with --runxfail.\"\"\"\n",
+                "project/test_price.py",
+                "xfail",
+                false,
+            ),
+            (
+                "def strict(request):\n    config = request.config\n    return config.option.runxfail or config.getoption('runxfail')\n",
+                "project/test_price.py",
+                "xfail",
+                false,
+            ),
+        ] {
+            write(&root, "project/conftest.py", hook)?;
+            let text = source.replace("pytest.mark.xfail", &format!("pytest.mark.{mark}"));
+            let mut tests = extract_source_facts(Path::new(path), &text).tests;
+            apply_collection_config(&mut tests, &HashMap::new(), &root);
+            let [test] = tests.as_slice() else {
+                return Err(format!("{path}: expected one test"));
+            };
+            let table = test.parametrize.as_ref();
+            let rows = table.map(|table| table.cases.len());
+            assert_eq!(rows, Some(1), "{hook}{path}");
+            assert_eq!(
+                table.map(|table| table.may_have_more),
+                Some(open),
+                "{hook}{path}"
+            );
+            assert!(activation_control(test).is_none(), "{path}");
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// The table's rows decide the verdict whatever the conftest says about
+/// `--runxfail` (#21977): a row that reaches the edit earns the credit, and
+/// without one the finding stays weak. It names the missing input only when no
+/// expected-failure row may hold it.
+#[test]
+fn runxfail_never_turns_a_table_that_misses_the_edit_into_credit() -> Result<(), String> {
+    let source = "def price(q):\n    if q > 3:\n        return 2\n    return 0\n";
+    let owners = extract_source_facts(Path::new("calc.py"), source).owners;
+    let read = |hook: &str, rows: &str| -> Result<(ExposureClass, bool), String> {
+        let root = scratch("xfail-verdict")?;
+        let file = "tests/test_calc.py";
+        let text = format!(
+            "import pytest\nfrom calc import price\n\n\n@pytest.mark.parametrize('q', [{rows}, pytest.param(7, marks=pytest.mark.xfail)])\ndef test_price(q):\n    assert price(q) == 0\n"
+        );
+        write(&root, "tests/conftest.py", hook)?;
+        let mut tests = extract_source_facts(Path::new(file), &text).tests;
+        apply_collection_config(&mut tests, &HashMap::new(), &root);
+        let _ = std::fs::remove_dir_all(&root);
+        let finding = classify_change_with_source(
+            Path::new("calc.py"),
+            2,
+            "    if q > 3:",
+            Some("    if q >= 3:"),
+            &owners,
+            &tests,
+            Some(source),
+        )
+        .ok_or("a changed guard should classify")?;
+        Ok((
+            finding.class,
+            !finding.activation.missing_discriminators.is_empty(),
+        ))
+    };
+    let sets = "def pytest_configure(config):\n    config.option.runxfail = True\n";
+    for hook in ["", "# CI also runs this suite with --runxfail\n", sets] {
+        let (class, names_input) = read(hook, "1, 2")?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{hook}");
+        assert_eq!(names_input, hook != sets, "{hook}");
+        assert_eq!(read(hook, "1, 3")?.0, ExposureClass::Exposed, "{hook}");
+    }
+    Ok(())
+}
 
 /// The editor server refreshes on exactly the files this pass reads: a name
 /// added here without the watcher list would leave the editor stale after an
@@ -1362,4 +1610,47 @@ fn editor_watcher_names_every_pytest_config_file_this_pass_reads() {
         config_file_names(),
         crate::config::PYTEST_CONFIG_FILE_NAMES.to_vec()
     );
+}
+
+#[test]
+fn an_annotated_collect_ignore_is_read_like_a_plain_one() -> Result<(), String> {
+    // #21212 (tox `tests/conftest.py`): an annotated binding and a guarded
+    // append that names another file leave this test collected.
+    assert_credited(
+        "annotated-other",
+        &[
+            (
+                "tests/conftest.py",
+                "import sys\nfrom typing import Final\n\ncollect_ignore: Final[list[str]] = []\nif sys.implementation.name == 'pypy':\n    collect_ignore.append('util/test_spinner.py')\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+        ],
+    )?;
+    // The same binding naming this file withholds it.
+    assert_withheld(
+        "annotated-this",
+        &[
+            (
+                "tests/conftest.py",
+                "collect_ignore: list[str] = ['test_calc.py']\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+        ],
+        "pytest.collection(collect_ignore)",
+    )?;
+    // An annotation with no value, or a value it cannot read, stays unevaluated.
+    for (label, conftest) in [
+        ("bare", "collect_ignore: list[str]\n"),
+        ("computed", "collect_ignore: list[str] = make_list()\n"),
+    ] {
+        assert_withheld(
+            label,
+            &[
+                ("tests/conftest.py", conftest),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+            "pytest.collection(unevaluated conftest)",
+        )?;
+    }
+    Ok(())
 }

@@ -164,6 +164,7 @@ Updated:
 
 Reason:
 RIPR-SPEC-0197: a constant new body earns credit only through the pin (#21004)
+RIPR-SPEC-0197: a changed tail constant names the value both versions return (#21011)
 
 Command:
 `cargo xtask goldens bless rust_constant_tail_change --reason "..."`

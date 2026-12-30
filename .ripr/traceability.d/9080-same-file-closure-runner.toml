@@ -1,0 +1,11 @@
+# An assertion in a closure that a same-file function only runs (#9080).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/syntax/owner_pin/local_runner/tests.rs::a_function_that_only_calls_its_closure_runs_it_once",
+  "crates/ripr/src/analysis/syntax/owner_pin/local_runner/tests.rs::a_function_that_may_not_run_its_closure_proves_nothing",
+  "crates/ripr/src/analysis/syntax/owner_pin/local_runner/tests.rs::a_name_the_file_may_bind_twice_proves_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/owner_pin/local_runner.rs",
+]

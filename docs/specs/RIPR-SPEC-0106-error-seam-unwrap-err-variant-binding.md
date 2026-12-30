@@ -12,8 +12,10 @@ Linked issues:
 - #18694 (an error built in a closure or `async` block, Part C closure payloads)
 - #6695 (`ok_or(Variant)?` propagation, Part C)
 - #18691 (shared enum qualifier observes no family, Part B)
+- #21698 (type arguments and discarded elements compare nothing, Part B)
 - #6904 (ReturnExpr enclosure: skip closure / async / nested-fn returns)
 - #18664 (`Err(..)` payload shape independent of the error type's name)
+- #20645 (exact error pin on the guard that returns it, Part H)
 
 Linked PRs:
 
@@ -153,6 +155,29 @@ was not for `error_path`. Other shared tokens and effect literals still count.
 Before, the qualifier counted when it was longer than two characters (the
 token extractor's floor), so `PayError` read `weakly_exposed` where `E` read
 `reachable_unrevealed`.
+
+#### Type arguments and discarded elements compare nothing (#21698)
+
+The enum and variant are read from what an assertion compares. Before that
+reading, on an error path or a changed `Err(..)` construction, two spellings are
+removed: the type arguments of a std constructor or container
+(`Ok::<u64, Error>(3)`, `Result::<u64, Error>::Ok(3)`, `None::<Error>`,
+`collect::<Result<_, Error>>()`, `size_of::<Error>()`), and the elements a
+literal tuple or array projection discards (`(3, Error::Empty).0`). An
+`assert_eq!(level("abc"), Ok::<_, Error>(3))` then reads as the same assertion
+written `Ok(3)`: the expected value is `Ok`, so it cannot observe which `Err`
+variant the changed line returns.
+
+Type arguments of an `Err(..)` or `Some(..)` construction are kept
+(`Err::<u64, _>(want)`), since the compared value there is, or may hold, the
+error. Type arguments of other names are kept too (`"x".parse::<Error>()`
+picks the compared value's type), as are braced const arguments.
+
+Nothing is removed unless the spelling is certain. A `<..>` without `::` counts
+only when it touches a type name that no non-std path qualifies and reads as a
+list of types, so `Kind::Vec < k && .. && k > Kind::Box` stays whole. A
+projection is split by the parser, so the comma in `<W as C<A, B>>::f()` does
+not move an element.
 
 ### Part C — `ok_or(Variant)?` returns the variant from the owner (#6695)
 
@@ -424,6 +449,40 @@ missing-discriminator fact (as Part D). The guarded `match` form and repo mode
 (which reads only the current source and has no old text) are unchanged. The same line's `return_value` finding reads the same pin under the same
 conditions, so the swap reads `exposed` on every finding of the line, as a
 pin of the new variant does (#20036).
+
+### Part H — a guard that returns the pinned error (#20645)
+
+In repo mode a `predicate_boundary` seam accepts value assertions only, so an
+exact error pin never graded one. A guard whose arm only returns an error
+(`if grams > 30_000 { return Err(QuoteError::TooHeavy); }`) could then not be
+closed by the boundary test the repair asks for. An `ExactErrorVariant`
+assertion now discriminates such a seam, and shows that the change reaches the
+returned value, when all of these hold:
+
+- the changed comparison is the whole condition of exactly one `if` in the
+  owner, outside any loop, closure or `async` block;
+- one arm of that `if` only returns `Err(Type::Variant ..)` or `Err` of a plain
+  string literal, by `return` or as the owner's tail;
+- the assertion names that variant with the same string payload, or that
+  message, and offers no alternative (`Err(E::V) | Ok(_)`);
+- the owner cannot return the same error without the guard: every other exit is
+  a written-out `Ok(..)` or an `Err` of another variant or message, with no `?`
+  and no macro; or the variant is declared once in the workspace, the guard is
+  its only construction outside a test's own body, and nothing the owner may
+  call leads back to it. Names are followed through every workspace function and
+  macro that carries them, whatever the number of calls, so a trait method or a
+  function passed as a value counts;
+- when another type has a method of the owner's name, every call of that name in
+  the test is on a value the test built as the owner's type, or is spelled
+  `Type::name(..)` with that type.
+
+FAIL-CLOSED rule: a constant or a constructor function in place of the variant,
+a macro that names it, a renamed import, a `#[from]` or other generating
+attribute on it, a derive on its enum that may build it (`Deserialize`,
+`EnumString`), a closure or a fake in test code that builds it, or a file naming
+it that does not parse refuses the pin. The
+seam's kind rule is unchanged, and the asserted call must still use the boundary
+input (the same-test pairing). Diff mode is unchanged.
 
 ## Non-Goals
 

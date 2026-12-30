@@ -1,0 +1,13 @@
+# Registers the NestJS and Angular testing-module proofs (#22401) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_testing_modules.rs::a_nest_module_that_gives_the_class_relates_its_tests",
+  "crates/ripr/tests/typescript_testing_modules.rs::a_nest_module_that_may_give_another_object_stays_unrelated",
+  "crates/ripr/tests/typescript_testing_modules.rs::an_angular_test_bed_that_gives_the_class_relates_its_tests",
+  "crates/ripr/tests/typescript_testing_modules.rs::an_angular_test_bed_that_may_give_another_object_stays_unrelated",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/angular_test_bed.rs::injected_class",
+  "crates/ripr/src/analysis/language/typescript/nest_testing_module.rs::testing_modules",
+]

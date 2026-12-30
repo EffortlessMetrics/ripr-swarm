@@ -119,8 +119,9 @@ impl Transport for LiveTransport<'_> {
 }
 
 /// Run the transaction under one started execution. `archives` maps each
-/// package name to the exact retained `.crate` bytes. The receipt is
-/// returned whatever the outcome; `Err` means the run could not start.
+/// package name to the exact retained `.crate` bytes. A started
+/// transaction returns its receipt whatever the outcome. `Err` means it never
+/// started, or a verify-only rerun found the package set incomplete.
 pub(crate) fn execute(
     execution: &StartedCratesIoExecution,
     request: &CratesIoTransactionRequest,
