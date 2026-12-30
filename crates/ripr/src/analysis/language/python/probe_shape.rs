@@ -259,7 +259,8 @@ pub(super) fn canonical_python_gap_for(
     let probe_kind = probe_family.as_str().to_string();
     let normalized_discriminator = normalize_python_gap_discriminator(probe_family, line_text);
     let id = crate::analysis::escape_id_controls(&format!(
-        "gap:python:{file}:{}:{behavior_kind}:{probe_kind}:{normalized_discriminator}",
+        "gap:python:{}:{}:{behavior_kind}:{probe_kind}:{normalized_discriminator}",
+        crate::analysis::escape_id_path(&file),
         owner.qualified_name
     ));
 

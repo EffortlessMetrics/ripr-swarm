@@ -185,6 +185,7 @@ pub(crate) fn perl_gap_record_for(finding: &Finding) -> Option<GapRecord> {
         line: Some(probe_line),
         owner: owner_name,
         dedupe_fingerprint: Some(finding.id.clone()),
+        changed_expression: None,
     };
 
     // Projection eligibility: mark agent_packet eligible (validator cond. 1).
@@ -228,6 +229,7 @@ pub(crate) fn perl_gap_record_for(finding: &Finding) -> Option<GapRecord> {
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -446,6 +448,7 @@ fn perl_preview_gap_record_from_shared(finding: &Finding, shared: &GapRecord) ->
             line: Some(source_line),
             owner: Some(changed_owner),
             dedupe_fingerprint: Some(shared.canonical_gap_id.clone()),
+            changed_expression: None,
         }),
         evidence_ids,
         projection_eligibility,
@@ -459,6 +462,7 @@ fn perl_preview_gap_record_from_shared(finding: &Finding, shared: &GapRecord) ->
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 

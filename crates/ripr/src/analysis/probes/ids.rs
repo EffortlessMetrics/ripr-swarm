@@ -162,8 +162,10 @@ pub(crate) fn fingerprint_probe_id(
 ) -> ProbeId {
     // Every producer passes through here, including the preview languages that
     // build their own path segment.
-    let sanitized_path = &escape_id_controls(sanitized_path);
+    // The fingerprint reads the segment as given: a name that spells the
+    // escape literally (`a%0Ab`) then keeps an id of its own.
     let fp8 = compute_fp8(sanitized_path, family_str, owner_str, normalized_expression);
+    let sanitized_path = &escape_id_controls(sanitized_path);
     if ordinal <= 1 {
         ProbeId(format!("{prefix}:{sanitized_path}:{family_str}:{fp8}"))
     } else {
@@ -262,6 +264,24 @@ pub(crate) fn escape_id_controls(text: &str) -> String {
         }
     }
     out
+}
+
+/// A path that an id prints as it is: [`escape_id_controls`], where a name
+/// that already spells such an escape (`a%0Ab`) has its `%` escaped too, so no
+/// two paths share the text. Any other `%` stays.
+pub(crate) fn escape_id_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for (at, ch) in path.char_indices() {
+        out.push(ch);
+        let spells_an_escape = ch == '%'
+            && path.as_bytes()[at + 1..]
+                .get(..2)
+                .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit));
+        if spells_an_escape {
+            out.push_str("25");
+        }
+    }
+    escape_id_controls(&out)
 }
 
 pub(crate) fn sanitize_path(path: &Path) -> String {

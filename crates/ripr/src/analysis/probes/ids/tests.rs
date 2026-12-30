@@ -248,4 +248,24 @@ fn control_characters_in_a_path_stay_inside_the_id_token() {
         "{:?}",
         preview.0
     );
+    let literal = fingerprint_probe_id("probe", "src_a%0Ab.ts", "typescript_preview", "", "x", 2);
+    assert_ne!(preview, literal);
+}
+
+/// Two files never share the path part of an id (review of #21121).
+#[test]
+fn a_file_name_that_spells_an_escape_keeps_its_own_id_text() {
+    assert_eq!(escape_id_path("src/a\nb.py"), "src/a%0Ab.py");
+    assert_eq!(escape_id_path("src/a%0Ab.py"), "src/a%250Ab.py");
+    assert_eq!(escape_id_path("src/a%250Ab.py"), "src/a%25250Ab.py");
+    for plain in [
+        "src/100%.py",
+        "src/a%zz.py",
+        "src/%é.py",
+        "src/a.py",
+        "%",
+        "%a",
+    ] {
+        assert_eq!(escape_id_path(plain), plain);
+    }
 }

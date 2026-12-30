@@ -332,10 +332,10 @@ pub(in super::super) fn unowned_change_findings(
             if covered {
                 continue;
             }
-            let probe_id = crate::analysis::escape_id_controls(&format!(
+            let probe_id = format!(
                 "probe:{}:{line}:perl-unowned",
-                file.path
-            ));
+                crate::analysis::escape_id_path(&file.path)
+            );
             let unknown = StageEvidence::new(
                 StageState::Unknown,
                 RiprConfidence::Low,

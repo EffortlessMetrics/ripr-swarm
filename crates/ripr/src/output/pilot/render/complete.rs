@@ -1,6 +1,7 @@
 use super::render_helpers::{
-    configured_off_gap, configured_off_start_note, no_repair_target_hand_step,
-    push_markdown_recommendation, push_path_field, push_top_seam_json, yes_no,
+    NO_TEST_PATH_START_NOTE, configured_off_gap, configured_off_start_note,
+    no_repair_target_hand_step, no_test_path_gap, push_markdown_recommendation, push_path_field,
+    push_top_seam_json, yes_no,
 };
 use super::why_line;
 use crate::agent::loop_commands::shell_path;
@@ -9,6 +10,7 @@ use crate::domain::LanguageId;
 use crate::output::agent_seam_packets::{
     suggested_assertion_for_classified_seam, targeted_test_brief_outline_for_classified_seam,
 };
+use crate::output::evidence_record::RepairStartVeto;
 use crate::output::human::terminal_safe;
 use crate::output::json::escape as json_escape;
 use crate::output::markdown::{PowershellForm, code_span, powershell_form};
@@ -297,7 +299,7 @@ fn render_pilot_summary_json_with_start(
         if idx == 0 {
             out.push('\n');
         }
-        push_top_seam_json(&mut out, entry, context.config);
+        push_top_seam_json(&mut out, entry, context.start_gate());
         if idx + 1 != top.len() {
             out.push_str(",\n");
         } else {
@@ -355,7 +357,7 @@ fn render_pilot_summary_json_with_start(
     }
     match top
         .first()
-        .and_then(|entry| repair_start_command(context.root, entry, context.config))
+        .and_then(|entry| repair_start_command(context.root, entry, context.start_gate()))
     {
         Some(command) => {
             // #16409: the start's premise, from the observation the human
@@ -607,9 +609,10 @@ fn observe_repair_start(
     };
     // The target's path-commit hazard is read only when the premise is
     // observed, the one path that prints a commit or start from it.
-    let target = uncommitted_inline_target(context.root, entry, observe_premise, context.config);
+    let target =
+        uncommitted_inline_target(context.root, entry, observe_premise, context.start_gate());
     let premise = (observe_premise
-        && repair_start_command(context.root, entry, context.config).is_some())
+        && repair_start_command(context.root, entry, context.start_gate()).is_some())
     .then(|| {
         crate::app::seam_start_premise(
             context.root,
@@ -622,7 +625,7 @@ fn observe_repair_start(
         entry,
         premise.as_ref(),
         target.as_ref(),
-        context.config,
+        context.start_gate(),
     );
     RepairStartObservation {
         target,
@@ -724,11 +727,11 @@ fn repair_start_prerequisite(
     entry: &ClassifiedSeam,
     premise: Option<&crate::app::SeamStartPremise>,
     inline_target: Option<&HeldInlineTarget>,
-    config: Option<&crate::config::RiprConfig>,
+    gate: RepairStartVeto<'_>,
 ) -> Option<StartStep> {
     let held = inline_target;
     let inline_target = held.map(|target| target.path.as_str());
-    repair_start_command(root, entry, config)?;
+    repair_start_command(root, entry, gate)?;
     let premise = match premise? {
         crate::app::SeamStartPremise::Withheld(advisory)
         | crate::app::SeamStartPremise::Unreadable(advisory) => {
@@ -843,7 +846,9 @@ pub(crate) fn render_pilot_summary_md(
     let top = ranked_top(classified, context.max_seams, context);
     let target = top
         .first()
-        .and_then(|entry| uncommitted_inline_target(context.root, entry, false, context.config))
+        .and_then(|entry| {
+            uncommitted_inline_target(context.root, entry, false, context.start_gate())
+        })
         .map(|target| target.path);
     render_pilot_summary_md_with_target(
         classified,
@@ -1043,7 +1048,7 @@ fn render_pilot_summary_md_unescaped(
         if let Some(label) = current_change_label(context, top[0]) {
             out.push_str(&format!("- Current change: {}\n", label.markdown()));
         }
-        push_markdown_recommendation(&mut out, top[0], context.config);
+        push_markdown_recommendation(&mut out, top[0], context.start_gate());
         out.push('\n');
 
         // A ranked seam is a gap worth reading, not a repair offer. When none
@@ -1051,7 +1056,7 @@ fn render_pilot_summary_md_unescaped(
         // them actionable (#4216 row 3).
         if top
             .iter()
-            .any(|entry| repair_start_command(context.root, entry, context.config).is_some())
+            .any(|entry| repair_start_command(context.root, entry, context.start_gate()).is_some())
         {
             out.push_str("## Ranked Actionable Seams\n\n");
             out.push_str(RANKING_ORDER_SENTENCE);
@@ -1161,7 +1166,7 @@ fn render_pilot_summary_md_unescaped(
     out.push_str("## Next Commands\n\n");
     let repair = top
         .first()
-        .and_then(|entry| repair_start_command(context.root, entry, context.config));
+        .and_then(|entry| repair_start_command(context.root, entry, context.start_gate()));
     // One ordinary route (#3906): when the top seam can be repaired, the
     // repair transaction replaces the manual before/after snapshot pair.
     let routes = next_language_routes(context, top.is_empty(), withheld);
@@ -1257,11 +1262,18 @@ fn render_pilot_summary_md_unescaped(
                 match PilotLanguageRoutes::blocked_route_text(routes) {
                     Some(route) => out.push_str(&format!("{route}\n")),
                     None => {
-                        out.push_str(NO_LANGUAGE_ROUTE_COMMAND);
+                        out.push_str(&no_language_command_close(
+                            context,
+                            NO_LANGUAGE_ROUTE_COMMAND,
+                        ));
                         out.push('\n');
                     }
                 }
                 return out;
+            }
+            if let Some(close) = unranked_change_close(context) {
+                out.push_str(&close);
+                out.push_str("\n\n");
             }
             out.push_str(
                 "Analyze the changed code in the languages outside the Rust seam scan with the diff-first check:\n\n",
@@ -1273,7 +1285,10 @@ fn render_pilot_summary_md_unescaped(
             return out;
         }
         (None, None) if unanalyzed_only(context).is_some() => {
-            out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
+            out.push_str(&no_language_command_close(
+                context,
+                NO_ANALYZED_LANGUAGE_COMMAND,
+            ));
             out.push('\n');
             return out;
         }
@@ -1287,7 +1302,7 @@ fn render_pilot_summary_md_unescaped(
             return out;
         }
         (None, None) if top.is_empty() && withheld > 0 => {
-            out.push_str(&withheld_only_next(context.seam_limit));
+            out.push_str(&withheld_only_next(context));
             out.push('\n');
             return out;
         }
@@ -1295,7 +1310,10 @@ fn render_pilot_summary_md_unescaped(
             if can_follow_language_routes(context, top.is_empty(), withheld)
                 && !unranked_languages.is_empty() =>
         {
-            out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
+            out.push_str(&no_language_command_close(
+                context,
+                NO_ANALYZED_LANGUAGE_COMMAND,
+            ));
             out.push('\n');
             return out;
         }
@@ -1399,7 +1417,9 @@ pub(crate) fn render_pilot_terminal(
     let top = ranked_top(classified, 1, context);
     let target = top
         .first()
-        .and_then(|entry| uncommitted_inline_target(context.root, entry, false, context.config))
+        .and_then(|entry| {
+            uncommitted_inline_target(context.root, entry, false, context.start_gate())
+        })
         .map(|target| target.path);
     render_pilot_terminal_with_target(
         classified,
@@ -1591,17 +1611,21 @@ fn render_pilot_terminal_unescaped(
         if let Some(value) = outline.candidate_value.as_ref() {
             out.push_str(&format!("  candidate value: {value}\n"));
         }
-        push_assertion_shape(
-            &mut out,
-            &outline.assertion_shape,
-            outline.assertion_drafted,
-        );
+        // #20589: without a target, `test to add` above already says what the
+        // test needs, so the internal `not_applicable` value is not printed.
+        if !outline.is_not_applicable() {
+            push_assertion_shape(
+                &mut out,
+                &outline.assertion_shape,
+                outline.assertion_drafted,
+            );
+        }
         // Only a seam that passes the fail-closed repair-packet flip gets the
         // paste-ready command. Route readiness alone is weaker: a ready seam
         // can still be ineligible, and offering a repair transaction there
         // would promise a target `agent repair` refuses. The closing block
         // uses the same builder, so the two lines cannot disagree (#3906).
-        let repair_command = repair_start_command(context.root, entry, context.config);
+        let repair_command = repair_start_command(context.root, entry, context.start_gate());
         if let (Some(_), Some(advisory)) = (repair_command.as_deref(), prerequisite.withheld()) {
             // #16381: no commit clears this premise, so no start is shown.
             out.push_str(&format!("  repair this gap: {advisory}\n"));
@@ -1629,11 +1653,13 @@ fn render_pilot_terminal_unescaped(
             // will never appear. When configuration turned the gap's class
             // off for agent results (#18941), say that instead of the
             // generic line: the reader can change it.
-            if configured_off_gap(entry, context.config) {
+            if configured_off_gap(entry, context.start_gate()) {
                 out.push_str(&format!(
                     "  repair this gap: {}\n",
                     configured_off_start_note(entry)
                 ));
+            } else if no_test_path_gap(entry, context.start_gate()) {
+                out.push_str(&format!("  repair this gap: {NO_TEST_PATH_START_NOTE}\n"));
             } else {
                 out.push_str(&format!(
                     "  repair this gap: {TERMINAL_NO_REPAIR_START_LINE}\n"
@@ -1647,8 +1673,9 @@ fn render_pilot_terminal_unescaped(
         // generic note would say no gap has a route when the setting is the
         // reason (#18941).
         if repair_command.is_none()
-            && !configured_off_gap(entry, context.config)
-            && routable_total(classified, context.config) == 0
+            && !configured_off_gap(entry, context.start_gate())
+            && !no_test_path_gap(entry, context.start_gate())
+            && routable_total(classified, context.start_gate()) == 0
         {
             out.push_str(&format!("  repair route: {NO_ROUTABLE_GAP_NOTE}\n"));
         }
@@ -1774,7 +1801,7 @@ fn render_pilot_terminal_unescaped(
     ));
     if let Some(command) = top
         .first()
-        .and_then(|entry| repair_start_command(context.root, entry, context.config))
+        .and_then(|entry| repair_start_command(context.root, entry, context.start_gate()))
     {
         if let Some(advisory) = prerequisite.withheld() {
             out.push_str(&format!("Next:\n  {advisory}\n"));
@@ -1853,9 +1880,16 @@ fn render_pilot_terminal_unescaped(
         ) {
             out.push_str(&format!("Next: {route}\n"));
         } else if commands.is_empty() {
-            out.push_str(NO_LANGUAGE_ROUTE_COMMAND);
+            out.push_str(&no_language_command_close(
+                context,
+                NO_LANGUAGE_ROUTE_COMMAND,
+            ));
             out.push('\n');
         } else {
+            if let Some(close) = unranked_change_close(context) {
+                out.push_str(&close);
+                out.push('\n');
+            }
             out.push_str("Next, analyze the changed code in these languages:\n");
             for command in commands {
                 out.push_str(&format!("  {command}\n"));
@@ -1868,7 +1902,10 @@ fn render_pilot_terminal_unescaped(
         return out;
     }
     if unanalyzed_only(context).is_some() {
-        out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
+        out.push_str(&no_language_command_close(
+            context,
+            NO_ANALYZED_LANGUAGE_COMMAND,
+        ));
         out.push('\n');
         return out;
     }
@@ -1878,7 +1915,7 @@ fn render_pilot_terminal_unescaped(
         return out;
     }
     if top.is_empty() && withheld > 0 {
-        out.push_str(&withheld_only_next(context.seam_limit));
+        out.push_str(&withheld_only_next(context));
         out.push('\n');
         return out;
     }
@@ -1890,7 +1927,10 @@ fn render_pilot_terminal_unescaped(
     if can_follow_language_routes(context, top.is_empty(), withheld)
         && !unranked_languages.is_empty()
     {
-        out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
+        out.push_str(&no_language_command_close(
+            context,
+            NO_ANALYZED_LANGUAGE_COMMAND,
+        ));
         out.push('\n');
         return out;
     }
@@ -1912,6 +1952,8 @@ fn render_pilot_terminal_unescaped(
             "  repo-exposure.json was cut (byte-bounded or seam-limited); capture a full baseline before editing:\n",
         );
         out.push_str(&format!("  {before}\n"));
+        // The two capture commands differ only in the file they write.
+        out.push_str("  then, with the test added:\n");
     }
     out.push_str(&format!("  {}\n", commands.after_snapshot));
     out.push_str(&format!("  {}\n", commands.outcome));
@@ -1921,6 +1963,13 @@ fn render_pilot_terminal_unescaped(
 /// Nothing was ranked, so no focused test was named. Keep the existing
 /// Rust limitation/current-change recovery when no language route can lead.
 fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'_>) {
+    // #20892: lifting a limit or splitting a file never checks a changed file
+    // pilot does not rank, so its check comes first.
+    let unranked_change = unranked_change_close(context);
+    if let Some(close) = &unranked_change {
+        out.push_str(close);
+        out.push('\n');
+    }
     match context.seam_limit {
         Some(limit) => out.push_str(&format!(
             "No gap was found in the {} spots checked, but {} of {} were not checked and may hold gaps: raise or remove RIPR_PILOT_SEAM_BUDGET and RIPR_REPO_EXPOSURE_SEAM_LIMIT, then rerun `ripr pilot`.\n",
@@ -1940,6 +1989,8 @@ fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'
         // #15278: no ranked gap is not "no test to add" while check
         // reports a gap on the change.
         None => match change_check_follow_up(context) {
+            // The line above already says to run and follow that check.
+            _ if unranked_change.is_some() => {}
             Some((CheckFollowUp::ReadsOpen(_), check)) => out.push_str(&format!(
                 "Pilot ranked no gap, but `ripr check` reads your changed code as a gap or cannot tell: run `{check}` and follow its next step.\n"
             )),
@@ -1969,9 +2020,9 @@ fn uncommitted_inline_target(
     root: &std::path::Path,
     entry: &ClassifiedSeam,
     with_hazard: bool,
-    config: Option<&crate::config::RiprConfig>,
+    gate: RepairStartVeto<'_>,
 ) -> Option<HeldInlineTarget> {
-    repair_start_command(root, entry, config)?;
+    repair_start_command(root, entry, gate)?;
     let path = repair_inline_target_file(entry)?;
     let held = crate::edit_cage::inline_target_uncommitted(root, &path, with_hazard)?;
     Some(HeldInlineTarget {
@@ -2013,7 +2064,9 @@ fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Opt
     Some(
         // Also true beside an unreadable path or an incomplete scope, which
         // disclose their own cause.
-        if change.is_changed()
+        if change.is_changed() && rust_label && rust_excluded(context).is_some() {
+            "change-first (Rust is not enabled, so pilot ranked no Rust code)".to_string()
+        } else if change.is_changed()
             && rust_label
             && (rust_not_analyzed(context).is_some()
                 || (no_rust_source(context) && unreadable_skips(context) > 0))
@@ -2198,6 +2251,22 @@ fn change_check_follow_up(context: PilotSummaryContext<'_>) -> Option<(CheckFoll
         return None;
     };
     Some((follow_up, bound_check_command(context, change)))
+}
+
+/// The closing line when nothing ranked and the change includes Rust that
+/// pilot never ranks but `ripr check` reads, such as a build script (#20892).
+fn unranked_change_close(context: PilotSummaryContext<'_>) -> Option<String> {
+    let change = context.current_change?;
+    let note = DiffOnlyNote::of(change)?;
+    let unchecked = if note.whole_change {
+        "your changed Rust code"
+    } else {
+        "all of your changed Rust code"
+    };
+    Some(format!(
+        "Pilot ranked no gap, but it did not check {unchecked}: run `{}` and follow its next step.",
+        bound_check_command(context, change)
+    ))
 }
 
 fn bound_check_command(context: PilotSummaryContext<'_>, change: &PilotCurrentChange) -> String {
@@ -2756,6 +2825,17 @@ fn scope_incomplete_close(context: PilotSummaryContext<'_>) -> Option<String> {
 const NO_LANGUAGE_ROUTE_COMMAND: &str =
     "No follow-up command applies: this ripr binary cannot analyze the languages listed above.";
 
+/// A closing line that says no command applies, unless `ripr check` covers a
+/// changed Rust file pilot does not rank (#20892).
+fn no_language_command_close(context: PilotSummaryContext<'_>, close: &'static str) -> String {
+    match unranked_change_close(context) {
+        Some(check) => {
+            format!("{check} Review changes in the other languages with their own tests.")
+        }
+        None => close.to_string(),
+    }
+}
+
 /// Why an empty ranking is a non-claim when pilot found only source in
 /// languages no ripr adapter reads.
 const UNANALYZED_ONLY_VERDICT: &str = "this repository's source is in languages ripr does not analyze, so the empty ranking is not a clean result. ripr analyzes Rust, plus TypeScript/JavaScript and Python as previews.";
@@ -2774,16 +2854,25 @@ const WITHHELD_ONLY_NEXT: &str = "Nothing to act on yet: the repo exposure repor
 
 /// [`WITHHELD_ONLY_NEXT`], unless a seam limit cut seams pilot never
 /// classified: those may hold gaps, so "no gap to test" would claim an
-/// absence the run did not establish, and raising the limit is the step.
-fn withheld_only_next(seam_limit: Option<&crate::analysis::SeamLimitInfo>) -> String {
-    match seam_limit {
+/// absence the run did not establish, and raising the limit is the step. A
+/// changed file pilot never ranks is something to act on (#20892).
+fn withheld_only_next(context: PilotSummaryContext<'_>) -> String {
+    let unranked_change = unranked_change_close(context);
+    let next = match context.seam_limit {
         Some(limit) => format!(
             "No gap ranked among the {} spots pilot checked, but its limit left {} of {} spots unchecked and they may hold gaps: raise or remove RIPR_PILOT_SEAM_BUDGET and RIPR_REPO_EXPOSURE_SEAM_LIMIT, then rerun pilot. The repo exposure report says, for each withheld spot, which step ripr could not work out.",
             limit.analyzed,
             limit.total.saturating_sub(limit.analyzed),
             limit.total
         ),
+        None if unranked_change.is_some() => {
+            "For each withheld spot, the repo exposure report says which step ripr could not work out.".to_string()
+        }
         None => WITHHELD_ONLY_NEXT.to_string(),
+    };
+    match unranked_change {
+        Some(close) => format!("{close} {next}"),
+        None => next,
     }
 }
 
@@ -2817,6 +2906,10 @@ fn rust_not_analyzed<'a>(context: PilotSummaryContext<'a>) -> Option<&'a RustNot
 
 fn push_not_analyzed_next(out: &mut String, context: PilotSummaryContext<'_>) {
     if let Some(not_analyzed) = rust_not_analyzed(context) {
+        if let Some(close) = unranked_change_close(context) {
+            out.push_str(&close);
+            out.push(' ');
+        }
         out.push_str(not_analyzed.next_step());
         out.push('\n');
     }
@@ -3006,7 +3099,7 @@ fn ranked_top<'a>(
         classified,
         max_seams,
         context.current_change,
-        context.config,
+        context.start_gate(),
     )
 }
 
@@ -3917,6 +4010,7 @@ fn capitalized(text: &str) -> String {
 fn repair_action_label(action: &str) -> &'static str {
     match action {
         "strengthen_existing_test" => "strengthen",
+        "add_new_test" => "add a new test beside",
         _ => "add or strengthen",
     }
 }

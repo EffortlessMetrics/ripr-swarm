@@ -97,6 +97,12 @@ fn is_reach_limitation(kind: &crate::domain::StaticLimitKind) -> bool {
     )
 }
 
+/// Printed under a related test whose assertion ripr could not tie to the
+/// change: neither a gap nor coverage is established, and running that test on
+/// both versions decides. ripr does not run it, so the line cannot assume that
+/// it passes now, and it does not say what two equal runs mean.
+const SETTLE_STEP: &str = "  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change\n";
+
 fn next_step_prefix(step: &str) -> &'static str {
     const NEXT_STEP_PREFIX: &str = "  Next step: ";
     const NEXT_STEP_NESTED_PREFIX: &str = "  Next step — ";
@@ -109,6 +115,21 @@ fn next_step_prefix(step: &str) -> &'static str {
         Some(idx) if idx <= NESTED_LABEL_MAX => NEXT_STEP_NESTED_PREFIX,
         _ => NEXT_STEP_PREFIX,
     }
+}
+
+/// #20589: the check screen already says that no repair starts for a preview
+/// finding, and why, so its instruction stops where the instruction ends. A
+/// tail that names its own cause stays. JSON, SARIF and `human-full` print the
+/// producer's whole sentence.
+fn without_packet_refusal(step: &str) -> String {
+    const REFUSAL: &str = " no actionable repair packet is emitted";
+    const NO_CAUSE: &str = " until verify, receipt, and edit-boundary fields are available";
+    let text = step.trim_end().trim_end_matches('.');
+    text.strip_suffix(NO_CAUSE)
+        .unwrap_or(text)
+        .strip_suffix(REFUSAL)
+        .and_then(|head| head.strip_suffix(';').or_else(|| head.strip_suffix(" and")))
+        .map_or_else(|| step.to_string(), str::to_string)
 }
 
 /// The severity word the human finding renderer prints: the shared effective
@@ -203,7 +224,7 @@ pub(super) fn digest_prints_missing_check(finding: &Finding) -> bool {
 }
 
 /// The digest's one missing-evidence line as `(label, value)`.
-fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
+pub(super) fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
     // #9033: the digest names the first entry the full form's Weakness list
     // would also show, so a one-line pointer never names an entry that
     // `--format human-full` dropped as a restatement of its Evidence block.
@@ -355,6 +376,17 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
         })
         .or_else(|| {
             classification_hint(&finding.class, &finding.ripr, refused_macro)
+                .map(|hint| {
+                    // "does not observe" is a reading ripr did not make when
+                    // it could not follow the test's own check (#20570).
+                    if hint == crate::output::gap_vocabulary::MISSING_DISCRIMINATOR_SENTENCE
+                        && crate::output::gap_vocabulary::existing_check_unread(finding)
+                    {
+                        crate::output::gap_vocabulary::EXISTING_CHECK_UNREAD_SENTENCE.to_string()
+                    } else {
+                        hint
+                    }
+                })
                 .filter(|_| !limit_names_the_reason)
         })
         .filter(|hint| !limit_restates_hint(hint))
@@ -384,17 +416,28 @@ pub(crate) fn render_finding_digest_with_config(
     finding: &Finding,
     config: &RiprConfig,
     root: &Path,
+    findings: &[Finding],
 ) -> String {
-    name_finding_language(finding, render_finding_digest_block(finding, config, root))
+    name_finding_language(
+        finding,
+        render_finding_digest_block(finding, config, root, findings),
+    )
 }
 
-fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Path) -> String {
+/// `findings` is the whole report: the changed statement of `finding` may
+/// continue on lines that are findings of their own.
+fn render_finding_digest_block(
+    finding: &Finding,
+    config: &RiprConfig,
+    root: &Path,
+    findings: &[Finding],
+) -> String {
     let mut out = String::new();
     let severity = display_severity(finding, config);
     out.push_str(&format!(
         "  File: {}:{}\n",
         crate::output::path::human_location_text(root, &finding.probe.location.file),
-        finding.probe.location.line
+        super::triage::finding_line_text(finding)
     ));
     if should_render_language_metadata(finding) {
         if let Some(language) = finding.language {
@@ -447,7 +490,13 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
     let changed = crate::output::flow_sink_line::with_arm_result(finding, changed);
     let changed = evidence_value(finding, crate::domain::TYPESCRIPT_DEFAULT_CONTEXT_PREFIX)
         .unwrap_or(&changed);
-    out.push_str(&format!("  Changed behavior: {}\n", one_line(changed)));
+    match changed_statement::whole_statement(finding, changed, findings) {
+        Some((first, last, statement)) => out.push_str(&format!(
+            "  Changed behavior (lines {first}-{last}): {}\n",
+            one_line(&statement)
+        )),
+        None => out.push_str(&format!("  Changed behavior: {}\n", one_line(changed))),
+    }
     if let Some((label, value)) = &digest_missing {
         let prefix = format!("  {label}: ");
         if prefix.chars().count() + value.chars().count() <= LINE_BUDGET {
@@ -505,12 +554,20 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
             // A test title is repository text: it stays on this row (#17514).
             crate::output::path::prose_path_text(&test.name)
         ));
+        // #21212: an unknown the reader can settle by running one test.
+        if test.miss == Some(RelatedTestMiss::ObservationUnconfirmed) {
+            out.push_str(SETTLE_STEP);
+        }
     } else if !finding.related_tests.is_empty() {
         out.push_str(&format!("  {}\n", finding.missing_related_test_headline()));
     }
     if let Some(placement) = repair_placement_from_evidence(finding) {
         out.push_str(&format!("  Suggested test file: {}\n", placement.test_file));
-        out.push_str(&format!("  Suggested test: {}\n", placement.test_name));
+        let label = match crate::output::python_repair_card::python_new_test_beside(finding) {
+            Some(_) => "Add a new test beside",
+            None => "Suggested test",
+        };
+        out.push_str(&format!("  {label}: {}\n", placement.test_name));
         if let Some(node_id) = placement.test_node_id {
             out.push_str(&format!("  Test node: {node_id}\n"));
         }
@@ -539,7 +596,7 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         // #4323: wrap, never truncate. The guidance leads with context and
         // ends with the imperative, so a hard cut deletes the remedy. Text
         // that fits the line budget keeps its single line.
-        let next_step = reconcile_next_step(finding);
+        let next_step = without_packet_refusal(&reconcile_next_step(finding));
         let prefix = next_step_prefix(&next_step);
         // #7756: labelled field line — no trailing period on the value.
         let collapsed =
@@ -1293,7 +1350,11 @@ fn render_finding_block(
         // gets no repair placement, as JSON omits one.
         out.push_str("\nRepair placement\n");
         out.push_str(&format!("  suggested file: {}\n", placement.test_file));
-        out.push_str(&format!("  suggested test: {}\n", placement.test_name));
+        out.push_str(&format!(
+            "  {}: {}\n",
+            suggested_test_label(finding),
+            placement.test_name
+        ));
         if let Some(node_id) = placement.test_node_id {
             out.push_str(&format!("  pytest node: {node_id}\n"));
         }
@@ -1536,7 +1597,11 @@ fn push_python_repair_card(
         card.suggested_assertion
     ));
     out.push_str(&format!("  suggested file: {}\n", card.suggested_test_file));
-    out.push_str(&format!("  suggested test: {}\n", card.suggested_test_name));
+    out.push_str(&format!(
+        "  {}: {}\n",
+        suggested_test_label(finding),
+        card.suggested_test_name
+    ));
     if let Some(node_id) = &card.suggested_test_node_id {
         out.push_str(&format!("  pytest node: {node_id}\n"));
     }
@@ -1820,12 +1885,19 @@ pub(crate) fn push_typescript_repair_packet_field_note(
                     .map(|l| l.to_string())
                     .unwrap_or_else(|| "?".to_string());
                 let owner = anchor.owner.as_deref().unwrap_or("unknown");
-                out.push_str(&format!("  source: {owner} at {file}:{line}\n"));
+                out.push_str(&format!(
+                    "  source: {} at {}:{line}\n",
+                    crate::output::path::prose_path_text(owner),
+                    crate::output::path::prose_path_text(file)
+                ));
             }
             // Related test + oracle from repair_route
             if let Some(route) = &record.repair_route {
                 if let Some(related) = &route.related_test {
-                    out.push_str(&format!("  related test: {related}\n"));
+                    out.push_str(&format!(
+                        "  related test: {}\n",
+                        crate::output::path::prose_path_text(related)
+                    ));
                 }
                 if let Some(shape) = &route.assertion_shape {
                     out.push_str(&format!("  oracle: {shape}\n"));
@@ -2224,6 +2296,8 @@ fn should_render_language_metadata(finding: &Finding) -> bool {
         || finding.owner_kind.is_some()
 }
 
+mod changed_statement;
+
 #[cfg(test)]
 mod classification_hint_tests;
 
@@ -2235,3 +2309,15 @@ mod next_step_prefix_tests;
 
 #[cfg(test)]
 mod one_line_tests;
+
+/// The label of the test a repair names: the one to edit, or the one a new
+/// test goes beside (#22006).
+fn suggested_test_label(finding: &Finding) -> &'static str {
+    match crate::output::python_repair_card::python_new_test_beside(finding) {
+        Some(_) => "add a new test beside",
+        None => "suggested test",
+    }
+}
+
+#[cfg(test)]
+mod settle_step_tests;

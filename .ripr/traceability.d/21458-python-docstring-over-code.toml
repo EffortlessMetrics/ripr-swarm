@@ -1,0 +1,7 @@
+# Registers the tests for a docstring that takes the place of removed code (#21458) under RIPR-SPEC-0156.
+[[extend]]
+id = "RIPR-SPEC-0156"
+tests = [
+  "crates/ripr/tests/python_docstring_over_code.rs::a_docstring_left_by_moved_code_has_no_finding",
+  "crates/ripr/tests/python_docstring_over_code.rs::code_under_a_new_docstring_keeps_its_own_record",
+]

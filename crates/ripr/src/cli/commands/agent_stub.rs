@@ -11,9 +11,10 @@ use crate::analysis::test_stub::TestStubPlacement;
 use crate::app::agent_brief::AgentBriefPolicy;
 use crate::app::test_stub::{
     AlreadyPresentRevalidation, StubNextRepair, StubPlacementDivergence, TargetLookup,
-    TestStubError, TestStubSelector, TestTargetRegistration, integration_target_lookup,
-    line_of_offset, package_manifest_for, package_outside_default_members, resolve_test_stub,
-    revalidate_already_present_stub, run_command, test_target_registration, write_test_stub,
+    TestStubError, TestStubResolution, TestStubSelector, TestTargetRegistration,
+    integration_target_lookup, line_of_offset, package_manifest_for,
+    package_outside_default_members, resolve_test_stub_replacing, revalidate_already_present_stub,
+    run_command, test_target_registration, write_test_stub,
 };
 use crate::cli::CommandError;
 use crate::cli::agent::AgentStubOptions;
@@ -38,7 +39,12 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     }
     ensure_command_root_noted(&options.root, "agent stub")?;
     let config = load_for_root(&options.root).map_err(CommandError::Failure)?;
-    let mut resolution = match resolve_test_stub(&options.root, &config, &options.selector) {
+    let mut resolution = match resolve_test_stub_replacing(
+        &options.root,
+        &config,
+        &options.selector,
+        options.was.as_deref(),
+    ) {
         Ok(resolution) => resolution,
         Err(error) => {
             let (refusal_kind, message, list_selectors) = match error {
@@ -92,7 +98,12 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             .as_ref()
             .is_ok_and(|stub| stub.already_present)
     {
-        match revalidate_already_present_stub(&options.root, &config, &options.selector) {
+        match revalidate_already_present_stub(
+            &options.root,
+            &config,
+            &options.selector,
+            options.was.as_deref(),
+        ) {
             Ok(AlreadyPresentRevalidation::Current(fresh))
             | Ok(AlreadyPresentRevalidation::Rewrite(fresh)) => {
                 resolution = *fresh;
@@ -114,6 +125,10 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     if let Some(note) = &resolution.at_note {
         disclosure.warnings.insert(0, note.clone());
     }
+    disclosure
+        .warnings
+        .extend(old_condition_note(&resolution, options.was.as_deref()));
+    disclosure.warnings.extend(resolution.was_scope.clone());
     // #10683: a related test already reaches the boundary and only its
     // assertion is weak. A second skeleton test would not fix that; point at
     // the existing test with `check`'s wording instead.
@@ -149,7 +164,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             &resolution.seam_id,
             kind,
             reason,
-            resolution.at_note.as_deref(),
+            [&resolution.at_note, &resolution.was_scope],
         )));
     }
     let Ok(stub) = &resolution.outcome else {
@@ -236,6 +251,13 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         })
     });
 
+    // #20912: a repair starts from the committed test file and adds the test
+    // itself. Once the stub is in that file, the start refuses it as an
+    // uncommitted change, and after a commit it finds the suggested test
+    // already there. No start is named then.
+    let in_file = written.is_some() || stub.already_present;
+    let next_repair = resolution.next_repair.as_ref().filter(|_| !in_file);
+
     if options.json {
         let mut document = serde_json::json!({
             "schema_version": RUST_TEST_STUB_SCHEMA_VERSION,
@@ -263,7 +285,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         // #8727: the repair journey this stub feeds. The block is present
         // only when the classified seam also establishes the repair route;
         // otherwise the key stays absent rather than inventing a route.
-        if let Some(next_repair) = &resolution.next_repair {
+        if let Some(next_repair) = next_repair {
             document["next_repair"] = next_repair_json(next_repair);
         }
         println!("{}", render(&document)?);
@@ -320,7 +342,13 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     // stub's placement and the repair packet's admitted surface disagree,
     // name both files here instead of letting the before phase refuse the
     // edit later at the dirty-premise gate.
-    if let Some(next_repair) = &resolution.next_repair {
+    if in_file {
+        println!(
+            "Then: fill it in, run it, and rerun `{}`.",
+            single_line(&check_command(&options))
+        );
+    }
+    if let Some(next_repair) = next_repair {
         println!("Next repair: {}", single_line(&next_repair.start_command));
         if let Some(divergence) = &next_repair.placement_divergence {
             println!("{}", single_line(&divergence_warning_line(divergence)));
@@ -447,6 +475,13 @@ fn divergent_write_refusal(seam_id: &str, next_repair: &StubNextRepair) -> Optio
 #[path = "agent_stub_run_line_tests.rs"]
 mod run_line_tests;
 
+/// The check to rerun after the stub is filled in. It names the root, so it
+/// reads the stubbed project from any directory.
+fn check_command(options: &AgentStubOptions) -> String {
+    let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
+    format!("ripr check --root {root}")
+}
+
 fn write_command(options: &AgentStubOptions) -> String {
     let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
     let selector = match &options.selector {
@@ -459,7 +494,23 @@ fn write_command(options: &AgentStubOptions) -> String {
             }
         }
     };
-    format!("ripr agent stub --root {root} {selector} --write")
+    let was = crate::app::stub_was_args(options.was.as_deref());
+    format!("ripr agent stub --root {root} {selector}{was} --write")
+}
+
+/// #21814: what the reader needs to know about the old condition. Without
+/// `--was` the inputs sit on the new boundary, which can pass on both
+/// versions; a `--was` that changed nothing is said, not dropped silently.
+fn old_condition_note(resolution: &TestStubResolution, was: Option<&str>) -> Option<String> {
+    let stub = resolution.outcome.as_ref().ok()?;
+    if resolution.old_condition_unknown && !stub.already_present {
+        return Some(
+            "note: the inputs below sit on the new condition's boundary. If the change moved a limit or added the condition, name the old one with --was (`false` for an added condition) to get inputs that tell the two apart"
+                .to_string(),
+        );
+    }
+    (was.is_some() && stub.replaced_condition.is_none())
+        .then(|| "note: --was did not change the suggested input: that input already tells the two conditions apart, the stub writes no input for this condition, or this gap is not a condition".to_string())
 }
 
 fn render(document: &serde_json::Value) -> Result<String, CommandError> {
@@ -516,9 +567,9 @@ struct StubGripDisclosure {
 /// The human refusal text. A refused nearest gap still names the seam, so the
 /// `--at` substitution note must travel with it or the line the user named
 /// is swapped for another silently (#6298).
-fn refusal_message(seam_id: &str, kind: &str, reason: &str, at_note: Option<&str>) -> String {
+fn refusal_message(seam_id: &str, kind: &str, reason: &str, notes: [&Option<String>; 2]) -> String {
     let mut message = format!("agent stub: no test stub for seam {seam_id} ({kind}): {reason}");
-    if let Some(note) = at_note {
+    for note in notes.into_iter().flatten() {
         message.push_str(&format!(". {note}"));
     }
     message

@@ -48,6 +48,7 @@ pub(crate) mod repair_card_handoff;
 /// real-opportunity accounting that back the versioned decision receipt.
 pub mod repair_card_usability;
 pub(crate) mod review_comments_receipt;
+pub(crate) mod review_config_scope;
 pub(crate) mod ripr_plus;
 mod running_binary;
 pub(crate) mod subcommand;
@@ -134,7 +135,7 @@ pub(crate) use navigation::{
     CheckDiffProvenance, CheckRepairRoute, FindingDrillIn, FindingNavigation, GapRepairRoute,
     PathCommitUnsafe, RepairRoute, RepairRouteRefusal, SeamStartPremise,
     commit_prerequisite_command, commit_step_subject, finding_navigation,
-    finding_navigation_with_worktree, path_commit_unsafe, seam_start_premise,
+    finding_navigation_with_worktree, path_commit_unsafe, seam_start_premise, stub_was_args,
 };
 pub(crate) use progress::{
     AnalysisProgressEvent, AnalysisProgressScope, AnalysisProgressSink, AnalysisProgressStage,
@@ -289,6 +290,20 @@ pub(crate) fn env_or_default_git_timeout(
     env_value: Result<String, std::env::VarError>,
 ) -> Result<Option<std::time::Duration>, String> {
     Ok(git_timeout_from_env_value(env_value)?.unwrap_or(Some(default_cli_git_timeout())))
+}
+
+/// The deadline for the working-tree change probe of a command without a
+/// `--git-timeout` flag (`doctor`, `explain`; #20785): `RIPR_GIT_TIMEOUT`
+/// when set (`0` disables it), else the probe's one-minute default. The
+/// probe is a disclosure side channel, so an invalid value keeps the default
+/// here; `ripr check` is the command that refuses it.
+pub(crate) fn working_tree_probe_deadline(
+    env_value: Result<String, std::env::VarError>,
+) -> Option<std::time::Duration> {
+    match git_timeout_from_env_value(env_value) {
+        Ok(Some(deadline)) => deadline,
+        Ok(None) | Err(_) => Some(crate::analysis::WORKING_TREE_PROBE_DEADLINE),
+    }
 }
 
 /// Public analysis effort profile used by both CLI flags and library
