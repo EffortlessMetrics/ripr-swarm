@@ -1,5 +1,3 @@
-#![cfg(not(ripr_lib_test_skip = "output"))]
-
 //! #21746: untracked or unconfirmed diff-only Rust must not read as
 //! "there is no test to add".
 
