@@ -270,6 +270,9 @@ pub(crate) fn test_replaces_object_member(
     owner: &TypeScriptOwner,
     key: &str,
 ) -> bool {
+    if replaced_in_ubq_file(test, key) {
+        return true;
+    }
     let body = test.body_text.as_str();
     if RESTORING_WORDS.iter().any(|word| body.contains(word)) {
         return false;
@@ -289,6 +292,20 @@ pub(crate) fn test_replaces_object_member(
             || replacement_call(body, test.body_text.as_str(), "stub", receiver, key, false)
             || assigns_receiver_member(body, receiver, key)
     })
+}
+
+/// Whether a file that imports ubq replaces a member named `key` anywhere, a
+/// hook or the module body included, or in a form that names no member
+/// (#21703). The object is not compared, so a sibling object's method of the
+/// same name is refused too.
+fn replaced_in_ubq_file(test: &TypeScriptTest, key: &str) -> bool {
+    test.imports_in_file
+        .iter()
+        .any(|import| import.source == "ubqtest")
+        && test
+            .member_replacements_in_file
+            .iter()
+            .any(|name| name == key || name == super::tests_extract::MEMBER_REPLACEMENT_ANY)
 }
 
 /// How a body uses `<receiver>.<key>`: calls, and reads that are neither a

@@ -1,0 +1,88 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_from_str_renamed_facade/input
+
+Summary: 2 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 2 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 3 changed file(s), 1 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach weak: No test is seen calling from_str; a trait method can run through formatting, operators or generic code
+  E2 [findings 1, 2]: infection unknown: No reachable tests were found, so infection cannot be established
+  E3 [findings 1, 2]: observation no: No reachable test oracle found
+  E4 [findings 1, 2]: discriminator no: No assertion can discriminate the changed behavior without a reachable test
+
+Finding 1: NOTE ./src/unit.rs:9
+  id: probe:src_unit.rs:match_arm:cf3fc11a
+Changed
+  after:  "m" =>
+Change type
+  a match arm changed
+  family: match_arm
+  delta:  control (changes which code path runs)
+  owner:  src/unit.rs::impl FromStr for Unit::from_str
+  gap id (for scripts): gap:rust:src/unit.rs:impl FromStr for Unit::from_str:match_arm:match_arm:lit6d
+Static exposure
+  infection_unknown (note, confidence 0.43)
+Evidence
+  shared evidence: E1, E2
+  - propagation yes: Changed behavior appears to influence match arm result: Ok(Self::Mega)
+  shared evidence: E3, E4
+  - local flow reaches match arm result: Ok(Self::Mega) (line 9)
+Weakness
+  - No reachable tests were found, so infection cannot be established
+  - No relevant oracle was detected
+  - No strong discriminator was detected
+Stop reasons:
+  - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
+    Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
+Next step
+  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which match arm each input selects, then name an input that would select the changed arm. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_from_str_renamed_facade/input --diff <cwd>/fixtures/rust_from_str_renamed_facade/diff.patch --mode fast probe:src_unit.rs:match_arm:cf3fc11a
+  ripr context --root <cwd>/fixtures/rust_from_str_renamed_facade/input --diff <cwd>/fixtures/rust_from_str_renamed_facade/diff.patch --mode fast --at probe:src_unit.rs:match_arm:cf3fc11a
+
+Finding 2: NOTE ./src/unit.rs:9
+  id: probe:src_unit.rs:return_value:bb7d33a7
+Changed
+  after:  Ok(Self::Mega)
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/unit.rs::impl FromStr for Unit::from_str
+  gap id (for scripts): gap:rust:src/unit.rs:impl FromStr for Unit::from_str:return_value:return_value:ok_self_mega
+Static exposure
+  infection_unknown (note, confidence 0.35)
+Evidence
+  shared evidence: E1, E2
+  - propagation weak: No complete owner-bound propagation witness found for returned value: "m" => Ok(Self::Mega)
+  shared evidence: E3, E4
+  - local flow reaches returned value: "m" => Ok(Self::Mega) (line 9)
+Weakness
+  - No reachable tests were found, so infection cannot be established
+  - No relevant oracle was detected
+  - No strong discriminator was detected
+Stop reasons:
+  - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
+    Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
+Next step
+  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see what the changed expression produces for each, then name an input for which the original and changed code would produce different results. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_from_str_renamed_facade/input --diff <cwd>/fixtures/rust_from_str_renamed_facade/diff.patch --mode fast probe:src_unit.rs:return_value:bb7d33a7
+  ripr context --root <cwd>/fixtures/rust_from_str_renamed_facade/input --diff <cwd>/fixtures/rust_from_str_renamed_facade/diff.patch --mode fast --at probe:src_unit.rs:return_value:bb7d33a7
+
+Note: ripr could not classify any of the 2 changed expression(s) in this diff well enough to
+  establish a static test path. Scope analyzed: 1 changed Rust file(s), 2 changed expression(s), and
+  0 statically linked related test(s). This is not a coverage assessment. A test may already
+  exercise these changes through macros, helper-call chains, or integration tests that ripr's static
+  model does not yet trace; if none does, add co-located tests that observe the changed behavior.

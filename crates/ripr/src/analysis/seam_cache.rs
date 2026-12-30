@@ -2522,7 +2522,7 @@ impl RepoCorpusFingerprintCache {
         if let Some(reason) = cache_store_dir_escape_reason(base, &self.dir) {
             return Err(reason);
         }
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create corpus fingerprint cache dir failed: {err}"))?;
         let envelope = CorpusFingerprintEnvelope {
             payload_digest: None,
@@ -2697,7 +2697,7 @@ impl RepoModuleTreeScanCache {
         {
             return Err(reason);
         }
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create module tree scan cache dir failed: {err}"))?;
         let envelope = ModuleTreeScanEnvelope {
             payload_digest: None,
@@ -3409,6 +3409,97 @@ pub(crate) fn cache_base_untrusted_reason(base: &Path) -> Option<String> {
     if !base.is_dir() {
         return None;
     }
+    let scoped = CACHE_BASE_ANSWERS.with(|answers| answers.borrow().clone());
+    let Some(answers) = scoped else {
+        return ask_git_about_cache_base(base);
+    };
+    // The ask is inside the lock so racing workers cannot all start the same
+    // Git process before the first answer is stored.
+    let mut answers = answers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(reason) = answers.get(base).cloned() {
+        return reason;
+    }
+    let reason = ask_git_about_cache_base(base);
+    answers.insert(base.to_path_buf(), reason.clone());
+    reason
+}
+
+type SharedCacheBaseAnswers = Arc<Mutex<HashMap<PathBuf, Option<String>>>>;
+
+thread_local! {
+    /// `Some` while [`with_one_answer_per_cache_base`] runs on this thread.
+    static CACHE_BASE_ANSWERS: std::cell::RefCell<Option<SharedCacheBaseAnswers>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The cache-base answers open on one thread, in a form a worker it spawns
+/// can install for the work it was handed. The scope itself stays owned by
+/// the caller and still closes when that caller's body returns.
+#[derive(Clone)]
+pub(crate) struct CacheBaseAnswerScope {
+    answers: Option<SharedCacheBaseAnswers>,
+}
+
+/// The scope open on this thread, or an empty one outside
+/// [`with_one_answer_per_cache_base`].
+pub(crate) fn current_cache_base_answer_scope() -> CacheBaseAnswerScope {
+    CacheBaseAnswerScope {
+        answers: CACHE_BASE_ANSWERS.with(|answers| answers.borrow().clone()),
+    }
+}
+
+/// Run `body` with `scope` installed on this thread, restoring whatever scope
+/// was here before. Parallel workers do not inherit thread-locals, so a pass
+/// that hands work to them captures [`current_cache_base_answer_scope`] first.
+pub(crate) fn with_cache_base_answer_scope<T>(
+    scope: &CacheBaseAnswerScope,
+    body: impl FnOnce() -> T,
+) -> T {
+    let Some(answers) = scope.answers.clone() else {
+        return body();
+    };
+    struct Restore(Option<SharedCacheBaseAnswers>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CACHE_BASE_ANSWERS.with(|answers| *answers.borrow_mut() = self.0.take());
+        }
+    }
+    let previous = CACHE_BASE_ANSWERS.with(|slot| slot.borrow_mut().replace(answers));
+    let _restore = Restore(previous);
+    body()
+}
+
+/// Run `body` with Git asked at most once per cache base in this scope.
+///
+/// A cache handle keeps its answer for its lifetime, but a pass that opens a
+/// handle per file asks again for each, at two Git processes or more every
+/// time. The answers are dropped when `body` returns, so a later run in the
+/// same process (the editor server) asks again. A nested call joins the open
+/// scope.
+pub(crate) fn with_one_answer_per_cache_base<T>(body: impl FnOnce() -> T) -> T {
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            CACHE_BASE_ANSWERS.with(|answers| answers.borrow_mut().take());
+        }
+    }
+    let opened = CACHE_BASE_ANSWERS.with(|answers| {
+        let mut answers = answers.borrow_mut();
+        let opened = answers.is_none();
+        if opened {
+            *answers = Some(Arc::new(Mutex::new(HashMap::new())));
+        }
+        opened
+    });
+    // `then`, not `then_some`: a guard built for a nested call would close
+    // the outer scope.
+    let _close = opened.then(|| Close);
+    body()
+}
+
+fn ask_git_about_cache_base(base: &Path) -> Option<String> {
     match crate::git::tracked_files_under(base) {
         Ok(false) => None,
         Ok(true) => Some(format!(
@@ -3834,7 +3925,7 @@ impl RepoFileFactCache {
                 message: message.clone(),
             });
         }
-        std::fs::create_dir_all(&self.dir).map_err(|err| FileFactStoreError {
+        crate::atomic_file::create_cache_dir_all(&self.dir).map_err(|err| FileFactStoreError {
             stage: FileFactStoreStage::CreateDir,
             message: format!("create file fact cache dir failed: {err}"),
         })?;
@@ -3998,7 +4089,7 @@ impl RepoSeamCountCache {
         key: &RepoSeamCacheKey,
         counts: &SeamGripClassCounts,
     ) -> Result<(), String> {
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create count cache dir failed: {err}"))?;
         let envelope = CountCacheEnvelope::new(key.clone(), counts.clone());
         let bytes = codec::encode_counts(&envelope)?;
@@ -5536,6 +5627,9 @@ mod tests;
 
 #[cfg(test)]
 mod generation_transition_tests;
+
+#[cfg(test)]
+mod key_match_tests;
 
 /// #7047: after a successful file-fact store, prune sibling schema directories
 /// that this build can never serve. Kept at the end of the file so the tests

@@ -1,0 +1,8 @@
+# A deeply nested `use` tree in a test file is read without recursion, so the check finishes (#20789).
+[[extend]]
+id = "RIPR-SPEC-0074"
+tests = [
+  "crates/ripr/tests/deep_use_tree_test_file.rs::a_deeply_nested_use_tree_in_a_test_file_does_not_abort_the_check",
+  "crates/ripr/src/analysis/classify/reveal/use_tree/tests.rs::a_deeply_nested_tree_is_read_without_recursion",
+  "crates/ripr/src/analysis/classify/reveal/use_tree/tests.rs::brace_groups_expand_in_source_order",
+]

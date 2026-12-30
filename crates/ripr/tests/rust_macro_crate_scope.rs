@@ -617,9 +617,10 @@ fn test_file_a_sibling_library_mounts_keeps_its_exported_shadow() -> Result<(), 
 
 /// #17451: ripgrep's `HomebrewFormula -> pkg/brew` link holds no manifest
 /// and no Rust file, so the manifest inventory stays closed and the fuzz
-/// binary's macro sites stay confined to the binary. A link that reaches a
-/// Rust file, leaves the root, or is a file link keeps the inventory open,
-/// and the conservative workspace-wide refusal with it.
+/// binary's macro sites stay confined to the binary. #20685: so does a
+/// `LICENSE` file link. A link that reaches a Rust file, leaves the root, or
+/// is a file link named like a manifest or Rust source at either end keeps
+/// the inventory open, and the conservative workspace-wide refusal with it.
 #[cfg(unix)]
 #[test]
 fn only_an_inert_in_root_symlink_keeps_the_fuzz_binary_confined() -> Result<(), String> {
@@ -628,12 +629,24 @@ fn only_an_inert_in_root_symlink_keeps_the_fuzz_binary_confined() -> Result<(), 
         std::process::id()
     ));
     std::fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+    std::fs::write(outside.join("NOTICE"), "notice\n").map_err(|e| e.to_string())?;
     for (link, target, exposed) in [
         ("HomebrewFormula", PathBuf::from("pkg/brew"), true),
         ("fuzz-alias", PathBuf::from("fuzz"), false),
         ("outside", outside.clone(), false),
-        // A file link is never inert: its own name decides what Cargo reads.
+        // A file link's own name decides what Cargo reads through it.
         ("fuzz/extra.rs", PathBuf::from("../pkg/brew/rg.rb"), false),
+        ("pkg/Cargo.toml", PathBuf::from("brew/rg.rb"), false),
+        ("pkg/cargo.TOML", PathBuf::from("brew/rg.rb"), false),
+        // A manifest or Rust source under another name is still one.
+        ("pkg/manifest", PathBuf::from("../fuzz/Cargo.toml"), false),
+        (
+            "pkg/source.txt",
+            PathBuf::from("../fuzz/parse_version.rs"),
+            false,
+        ),
+        ("pkg/notice", outside.join("NOTICE"), false),
+        ("fuzz/LICENSE-MIT", PathBuf::from("../pkg/brew/rg.rb"), true),
     ] {
         let subject = Subject::new(&[
             ("fuzz/Cargo.toml", BIN),

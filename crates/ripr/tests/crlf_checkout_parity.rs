@@ -1,7 +1,7 @@
 //! #14230: the same checkout reads the same on every platform. A Windows
 //! checkout with `core.autocrlf` holds CRLF sources on disk while
 //! `git diff` hands ripr LF lines. Each fixture here runs twice, once with LF
-//! sources and once with every `.rs`, `.ts` and `.py` file rewritten to CRLF,
+//! sources and once with every `.rs`, `.ts`, `.py` and `.toml` file in CRLF,
 //! against the same LF diff, and must give the same classes and evidence with
 //! no `\r` in any finding.
 //!
@@ -41,8 +41,9 @@ const PREVIEW_FIXTURES: &[&str] = &[
     "python_dunder_truthiness_integer",
 ];
 
-/// Source extensions rewritten to CRLF in the CRLF copy.
-const SOURCE_EXTENSIONS: &[&str] = &["rs", "ts", "py"];
+/// Extensions rewritten to CRLF in the CRLF copy. `toml` covers `ripr.toml`,
+/// whose published `config_identity` must not move with the line ending.
+const SOURCE_EXTENSIONS: &[&str] = &["rs", "ts", "py", "toml"];
 
 struct TempCopy {
     root: PathBuf,
@@ -274,6 +275,10 @@ fn crlf_preview_language_reports_match_their_lf_checkout() -> Result<(), String>
                 .as_array()
                 .is_some_and(|found| !found.is_empty()),
             "{fixture}: the LF run must produce findings"
+        );
+        assert!(
+            crlf["analysis_outcome"]["outcome"]["identity"]["config_identity"].is_string(),
+            "{fixture}: the run must publish the loaded config's identity"
         );
         // The LF report holds no `\r`, so equality also rules out a leak.
         assert_eq!(lf, crlf, "{fixture}: CRLF checkout drifted");

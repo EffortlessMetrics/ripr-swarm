@@ -1,0 +1,23 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier/changed_constant.rs",
+  "crates/ripr/src/analysis/language/typescript/clause_witness.rs",
+  "crates/ripr/src/analysis/language/typescript/strictness_edit.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/classifier/changed_constant/tests.rs::a_strictness_edit_names_the_input_only_loose_equality_accepts",
+  "crates/ripr/src/analysis/language/typescript/classifier/changed_constant/tests.rs::a_strictness_input_must_be_able_to_decide",
+  "crates/ripr/tests/typescript_strictness_edit.rs::a_strictness_edit_needs_an_input_only_one_equality_accepts",
+  "crates/ripr/tests/typescript_strictness_edit.rs::a_joined_condition_must_let_the_input_decide",
+  "crates/ripr/tests/typescript_strictness_edit.rs::a_call_that_never_brings_the_input_to_the_line_earns_nothing",
+  "crates/ripr/tests/typescript_strictness_edit.rs::defaults_and_object_fields_are_read_as_the_body_sees_them",
+  "crates/ripr/tests/typescript_strictness_edit.rs::a_write_through_a_cast_or_parentheses_is_a_write",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0087"
+code = ["crates/ripr/src/output/typescript_packet_projection.rs"]
+tests = [
+  "crates/ripr/tests/typescript_strictness_edit.rs::the_repair_never_repeats_a_call_both_versions_answer_alike",
+]

@@ -17,6 +17,8 @@ pub mod positioning_language;
 pub mod product_gate_plan;
 pub mod python_wheel;
 pub mod qualification_scope;
+pub mod repository_guard;
+pub mod test_file_layout;
 // Keep the shared matcher at its historical path for trusted-base compatibility.
 // Its bytes are included in source_identity.rs and the build-script watch set.
 #[path = "../../../xtask/src/policy/user_text.rs"]
@@ -414,6 +416,28 @@ pub fn fix_kind_name(fix_kind: &FixKind) -> &'static str {
     }
 }
 
+fn repository_guard_violations(workflows: &[(String, String)]) -> Result<Vec<String>, String> {
+    let path = Path::new(repository_guard::LEDGER);
+    if !path.exists() {
+        return Ok(vec![format!(
+            "{} is missing; automatic workflows need a recorded repository decision",
+            repository_guard::LEDGER
+        )]);
+    }
+    let ledger = repository_guard::parse_ledger(&read_text_lossy(path)?)?;
+    let settings_path = Path::new(&ledger.public_required_settings);
+    let settings = if settings_path.exists() {
+        Some(read_text_lossy(settings_path)?)
+    } else {
+        None
+    };
+    Ok(repository_guard::violations(
+        &ledger,
+        workflows,
+        settings.as_deref(),
+    ))
+}
+
 pub fn check_workflows_impl() -> Result<(), String> {
     let budgets = read_workflow_budgets("policy/workflow_allowlist.txt")?;
     let runtime_allowlist = read_count_allowlist("policy/workflow_action_runtime_allowlist.txt")?;
@@ -488,6 +512,7 @@ pub fn check_workflows_impl() -> Result<(), String> {
             }
         }
     }
+    violations.extend(repository_guard_violations(&workflows)?);
     let workflow_paths: BTreeSet<String> = workflows.iter().map(|(path, _)| path.clone()).collect();
     violations.extend(unpinned_allowlist_missing_file_violations(
         &unpinned_allowlist,
@@ -1050,6 +1075,14 @@ pub const ROUTED_RUST_DEADLINE_JOBS: [&str; 4] =
 
 pub const ROUTED_RUST_IMPLEMENTATION_JOBS: [&str; 1] = ["rust-github"];
 
+/// Jobs of the reusable workflow that run proof, each with its report upload
+/// step. Each must carry the runner and artifact contracts itself: a whole-file
+/// search would let one job's or step's copy cover another's (#20606).
+pub const RUST_GATES_PROOF_JOBS: [(&str, &str); 2] = [
+    ("rust-gates", "Upload RIPR reports"),
+    ("pr-evidence", "Upload PR evidence"),
+];
+
 pub const ROUTED_RUST_REUSABLE_WORKFLOW_PATH: &str = ".github/workflows/rust-gates.yml";
 
 pub const ROUTED_RUST_REUSABLE_WORKFLOW_REF: &str = "uses: ./.github/workflows/rust-gates.yml";
@@ -1407,7 +1440,7 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         ),
         (
             "run the extension e2e as a job of this run through the reusable workflow, so no other request's result can be read (#12252)",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select, admission]\n",
         ),
         (
             "select the extension e2e from the admitted diff and the full-ci and vscode labels (#12252)",
@@ -1415,7 +1448,7 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         ),
         (
             "run the extension e2e only when selected, by calling the reusable workflow (#12252)",
-            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
         ),
         (
             "read this run's own selection and e2e results in the Result (#12252)",
@@ -1515,10 +1548,11 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         ));
     }
     if !routed_rust_job_block_any(workflow, "result", |line| {
-        line.trim_end() == "    if: always()"
+        line.trim_end()
+            == "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always())"
     }) {
         violations.push(
-            ".github/workflows/routed-rust.yml result job must keep the job-level `if: always()` so the required context is reported (failed) rather than skipped when a prerequisite is skipped or cancelled (#4986)".to_string(),
+            ".github/workflows/routed-rust.yml result job must keep the job-level `if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always())` so the required context is reported (failed) rather than skipped in ripr-swarm when a prerequisite is skipped or cancelled; the repository guard keeps it out of public ripr (#4986, policy/repository-guard.toml)".to_string(),
         );
     }
     for job in ["detect-docs-only", "admission"] {
@@ -1638,7 +1672,7 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
             ));
         }
     }
-    let hosted_guard = "!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.detect-docs-only.result == 'success' && needs.admission.outputs.docs_only != 'true'";
+    let hosted_guard = "!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && needs.detect-docs-only.result == 'success' && needs.admission.outputs.docs_only != 'true'";
     for job in ["rust-github", "rust-github-tests"] {
         let mut condition = String::new();
         let mut in_condition = false;
@@ -1663,9 +1697,11 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
             }
             false
         });
-        if condition != hosted_guard {
+        if condition
+            != format!("github.repository == 'EffortlessMetrics/ripr-swarm' && ( {hosted_guard} )")
+        {
             violations.push(format!(
-                ".github/workflows/routed-rust.yml hosted job `{job}` must keep the admission, docs and cancellation guard `{hosted_guard}`"
+                ".github/workflows/routed-rust.yml hosted job `{job}` must keep the admission, docs and cancellation guard `{hosted_guard}` inside the ripr-swarm repository guard"
             ));
         }
         if !routed_rust_job_block_any(workflow, job, |line| {
@@ -1701,10 +1737,14 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
                 ));
             }
         }
-        if !implementation_workflow.contains("runs-on: ${{ fromJSON(inputs.runner-config) }}") {
-            violations.push(
-                "rust-gates.yml must convert the string runner-config input with fromJSON before assigning runs-on".to_string(),
-            );
+        for (job, _) in RUST_GATES_PROOF_JOBS {
+            if !routed_rust_job_block_any(implementation_workflow, job, |line| {
+                line == "    runs-on: ${{ fromJSON(inputs.runner-config) }}"
+            }) {
+                violations.push(format!(
+                    "rust-gates.yml job `{job}` must convert the string runner-config input with fromJSON before assigning runs-on"
+                ));
+            }
         }
         if !implementation_workflow.contains(
             "runner-config:\n        description: JSON string or object accepted by jobs.<job_id>.runs-on.\n        required: true\n        type: string",
@@ -1760,10 +1800,19 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
             "rust-gates.yml advisory reports must require successful required proof and explicit opt-in".to_string(),
         );
     }
-    if !implementation_workflow.contains("if: failure() || inputs.upload-success-artifacts") {
-        violations.push(
-            "rust-gates.yml must retain failure artifacts and permit explicitly opted-in successful artifacts".to_string(),
-        );
+    for (job, upload) in RUST_GATES_PROOF_JOBS {
+        let header = format!("      - name: {upload}");
+        let mut in_upload = false;
+        if !routed_rust_job_block_any(implementation_workflow, job, |line| {
+            if line.starts_with("      - ") {
+                in_upload = line == header;
+            }
+            in_upload && line == "        if: failure() || inputs.upload-success-artifacts"
+        }) {
+            violations.push(format!(
+                "rust-gates.yml job `{job}` must retain failure artifacts and permit explicitly opted-in successful artifacts"
+            ));
+        }
     }
 
     let toolchain_temp_steps = implementation_workflow

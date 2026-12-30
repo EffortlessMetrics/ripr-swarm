@@ -1068,6 +1068,43 @@ fn recording_git(bin: &Path) -> TestResult {
     )
 }
 
+/// A checkout made with `actions/checkout` `path:` is not the workspace, so
+/// both steps that touch the repository run in the `working-directory` input
+/// (#20398). The tests here run the blocks inside the clone, which is where
+/// the input puts them; the step keys themselves are pinned as text.
+#[test]
+fn the_repository_steps_run_in_the_working_directory_input() -> TestResult {
+    assert!(
+        ACTION.contains(
+            "  working-directory:\n    description: >-\n      Directory of the repository to check"
+        ),
+        "the input is declared"
+    );
+    for header in [
+        "    - name: Pick the ripr check base\n      id: base\n      if: inputs.install-only != 'true' || inputs.fetch-base == 'true'\n      shell: bash\n",
+        "    - name: Run ripr check\n      id: check\n      if: inputs.install-only != 'true'\n      shell: bash\n",
+    ] {
+        let start = ACTION.find(header).ok_or("step header")?;
+        let rest = &ACTION[start + header.len()..];
+        let run = rest.find("      run: |").ok_or("run block")?;
+        assert!(
+            rest[..run].contains("      working-directory: ${{ inputs.working-directory }}\n"),
+            "{header}"
+        );
+    }
+    let input = ACTION
+        .find("  working-directory:\n")
+        .map(|start| &ACTION[start..])
+        .ok_or("input")?;
+    let end = input.find("\n\n").ok_or("input end")?;
+    assert!(
+        input[..end].ends_with("    required: false\n    default: '.'"),
+        "the default is the workspace: {}",
+        &input[..end]
+    );
+    Ok(())
+}
+
 /// The base step alone, as `install-only` with `fetch-base` runs it.
 fn fetch_base_step(work: &Path, bin: &Path, env: &[(&str, &str)]) -> TestResult<Run> {
     let mut step_env = vec![
@@ -1461,6 +1498,37 @@ fn a_completed_check_lands_in_the_job_summary_and_outputs() -> TestResult {
         "report file {report}"
     );
     assert!(!run.text().contains("::error"), "{}", run.text());
+    Ok(())
+}
+
+/// A report or a refusal quotes source text. A line of backticks in it does
+/// not close the summary's text block, so what follows never renders.
+#[test]
+fn quoted_text_cannot_close_the_summary_block() -> TestResult {
+    let root = scratch("summary-fence")?;
+    let bin = tool_dir(&root)?;
+    let work = single_branch_clone(&root)?;
+    for (stream, exit) in [("1", "0"), ("2", "2")] {
+        stand_in(
+            &bin,
+            "ripr",
+            &format!(
+                "printf 'one\\n````\\n  `````` \\n![x](https://example.com)\\n' >&{stream}\nexit {exit}"
+            ),
+        )?;
+        let (_run, summary, _output) = check_with_files(&work, &bin)?;
+        let block = summary
+            .rsplit("````text\n")
+            .next()
+            .and_then(|rest| rest.split_once("\n````\n"))
+            .map(|(block, _)| block)
+            .ok_or_else(|| format!("no text block:\n{summary}"))?;
+        assert_eq!(
+            block, "one\n    ````\n      `````` \n![x](https://example.com)",
+            "{summary}"
+        );
+        fs::remove_file(work.join("step-summary.md"))?;
+    }
     Ok(())
 }
 
@@ -1960,6 +2028,99 @@ fn a_push_to_the_default_branch_compares_with_the_commit_before_the_push() -> Te
         "{}",
         run.text()
     );
+    assert_eq!(
+        recorded_argv(&work)?,
+        format!("check --root . --mode draft --format human --base {before}")
+    );
+    Ok(())
+}
+
+/// A force push can leave `before` naming a commit the remote no longer
+/// has. No fetch brings it back, so the step compares with the default
+/// branch itself and says so, instead of failing with fetch advice (#20404).
+#[test]
+fn a_push_whose_before_commit_is_gone_compares_with_the_default_branch() -> TestResult {
+    let root = scratch("push-before-gone")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let work = shallow_default_clone(&root)?;
+    let before = "1111111111111111111111111111111111111111";
+    assert!(
+        !git_succeeds(&work, &["cat-file", "-e", &format!("{before}^{{commit}}")])?,
+        "fixture must not hold the commit before the push"
+    );
+    let run = check_event(
+        &work,
+        &bin,
+        "",
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("RIPR_DEFAULT_BRANCH", "main"),
+            ("RIPR_EVENT_BEFORE", before),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(
+        run.text().contains(
+            "::warning::could not fetch the commit before this push; the remote no longer has \
+             it (a force push removes it), so this run compares with origin/main and has \
+             nothing to check"
+        ),
+        "{}",
+        run.text()
+    );
+    assert_eq!(
+        recorded_argv(&work)?,
+        "check --root . --mode draft --format human --base origin/main"
+    );
+    Ok(())
+}
+
+/// Control for #20404: a fetch that fails for any other reason (here an
+/// unreachable remote) must not turn into an empty comparison. The step
+/// keeps the commit as the base, so ripr reports the missing base.
+#[test]
+fn a_push_whose_before_commit_cannot_be_reached_keeps_it_as_the_base() -> TestResult {
+    let root = scratch("push-before-unreachable")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let work = shallow_default_clone(&root)?;
+    let before = origin_rev(&root, "main~2")?;
+    assert!(
+        !git_succeeds(&work, &["cat-file", "-e", &format!("{before}^{{commit}}")])?,
+        "fixture must start without the commit before the push"
+    );
+    let nowhere = root.join("no-such-remote");
+    git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            nowhere.to_str().ok_or("path")?,
+        ],
+    )?;
+    let run = check_event(
+        &work,
+        &bin,
+        "",
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("RIPR_DEFAULT_BRANCH", "main"),
+            ("RIPR_EVENT_BEFORE", &before),
+        ],
+    )?;
+    assert!(
+        run.text().contains(
+            "::warning::could not fetch the commit before this push; ripr will report the \
+             missing base"
+        ),
+        "{}",
+        run.text()
+    );
+    assert!(!run.text().contains("nothing to check"), "{}", run.text());
     assert_eq!(
         recorded_argv(&work)?,
         format!("check --root . --mode draft --format human --base {before}")
