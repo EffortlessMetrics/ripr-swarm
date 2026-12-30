@@ -102,6 +102,52 @@ pub(super) fn with_versions<R>(
     read(&old, &new)
 }
 
+/// Both versions of the module that holds the `@property` `owner` of the
+/// top-level class `class`, when the changed line stands in its getter
+/// (#22970).
+pub(super) fn with_class_versions<R>(
+    owner: &PythonOwner,
+    class: &str,
+    site: WitnessSite<'_>,
+    read: impl FnOnce(&Module<'_>, &Module<'_>) -> Option<R>,
+) -> Option<R> {
+    if site.source.len() > MAX_SOURCE {
+        return None;
+    }
+    let old_source = with_line(site.source, site.line, site.old_line_text)?;
+    let (old_tree, new_tree) = (
+        parse_module_shared(&owner.file, &old_source).ok()?,
+        parse_module_shared(&owner.file, site.source).ok()?,
+    );
+    let (Mod::Module(old_tree), Mod::Module(new_tree)) = (old_tree.as_ref(), new_tree.as_ref())
+    else {
+        return None;
+    };
+    let old = Module::read(&old_source, &old_tree.body);
+    let new = Module::read(site.source, &new_tree.body);
+    let getter = |module: &Module<'_>| {
+        module
+            .classes
+            .get(class)?
+            .body
+            .iter()
+            .find_map(|statement| match statement {
+                Stmt::FunctionDef(function) if function.name.as_str() == owner.name => {
+                    Some(function.range())
+                }
+                _ => None,
+            })
+    };
+    let range = getter(&new)?;
+    let first = line_at(site.source, usize::from(range.start()))?;
+    let last = line_at(site.source, usize::from(range.end()))?;
+    // The decorator line is not the getter's body.
+    if !(first..=last).contains(&site.line) || getter(&old).is_none() {
+        return None;
+    }
+    read(&old, &new)
+}
+
 /// How a test spells the changed function.
 pub(super) struct Spellings {
     /// The names it calls it by.

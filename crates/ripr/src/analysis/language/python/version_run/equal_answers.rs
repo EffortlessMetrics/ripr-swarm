@@ -26,12 +26,14 @@ use super::super::owner_result_field::dedent;
 use super::super::related_tests::PythonRelatedCandidate;
 use super::super::term_activation::PythonTermEvidence;
 use super::super::{PythonOwner, PythonTest};
-use super::telling_input::{Arguments, telling_input};
+use super::telling_input::{Arguments, Called, telling_input};
 use super::witness::{Spellings, Subject, may_replace, rows, spellings, with_versions};
 use super::{BTreeSet, Module, Names, Run, Value, WitnessSite, bind, walk_expr};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
+
+mod property;
 
 /// Calls run per finding. A test with more keeps the credit.
 const MAX_CALLS: usize = 256;
@@ -60,10 +62,25 @@ pub(in super::super) fn equal_answers(
     if integer_equivalent_rewrite(new_line, site.old_line_text) {
         return None;
     }
+    if let Some(class) = property::property_class(owner) {
+        return property::property_answers(
+            owner,
+            class,
+            site,
+            candidates,
+            (owners, &tests),
+            [site.old_line_text, new_line],
+        );
+    }
     let (seen, telling) = with_versions(owner, site, |old, new| {
         let calls = tests.iter().map(|test| (*test, owner));
         let (seen, given) = answers_alike(owner, (old, new), calls, owners)?;
-        let telling = telling_input(owner, (old, new), &given, &[site.old_line_text, new_line])?;
+        let telling = telling_input(
+            &Called::Function(owner),
+            (old, new),
+            &given,
+            &[site.old_line_text, new_line],
+        )?;
         Some((seen, telling))
     })?;
     // The calls read are all there are.

@@ -31,8 +31,49 @@ pub(super) struct TellingInput {
     pub(super) results: String,
 }
 
+/// What the tests run: a function, or a property of an object they build.
+pub(super) enum Called<'c> {
+    Function(&'c PythonOwner),
+    Property {
+        class: &'c str,
+        name: &'c str,
+        /// The parameters of the class's `__init__` after `self`.
+        parameters: Vec<String>,
+    },
+}
+
+impl Called<'_> {
+    fn parameter(&self, at: usize) -> Option<&str> {
+        match self {
+            Self::Function(owner) => Some(owner.parameters.get(at)?.name.as_str()),
+            Self::Property { parameters, .. } => parameters.get(at).map(String::as_str),
+        }
+    }
+
+    pub(super) fn answer(
+        &self,
+        module: &Module<'_>,
+        positional: Vec<Value>,
+        keywords: Vec<(String, Value)>,
+    ) -> Option<Value> {
+        let mut run = Run::new(module);
+        match self {
+            Self::Function(owner) => run.call(&owner.name, positional, keywords),
+            Self::Property { class, name, .. } => run.property(class, name, positional, keywords),
+        }
+    }
+
+    /// `f(1, 2)` or `Box(1, 2).room`.
+    pub(super) fn shown(&self, given: &[String]) -> String {
+        match self {
+            Self::Function(owner) => format!("{}({})", owner.name, given.join(", ")),
+            Self::Property { class, name, .. } => format!("{class}({}).{name}", given.join(", ")),
+        }
+    }
+}
+
 pub(super) fn telling_input(
-    owner: &PythonOwner,
+    called: &Called<'_>,
     (old, new): (&Module<'_>, &Module<'_>),
     given: &[Arguments],
     changed_lines: &[&str],
@@ -43,7 +84,7 @@ pub(super) fn telling_input(
     for (positional, keywords) in given.iter().take(MAX_STARTS) {
         for at in 0..positional.len() + keywords.len() {
             let (name, tested) = match at.checked_sub(positional.len()) {
-                None => (owner.parameters.get(at)?.name.as_str(), positional.get(at)?),
+                None => (called.parameter(at)?, positional.get(at)?),
                 Some(at) => {
                     let (name, value) = keywords.get(at)?;
                     (name.as_str(), value)
@@ -59,9 +100,7 @@ pub(super) fn telling_input(
                     None => *positional.get_mut(at)? = value.clone(),
                     Some(at) => keywords.get_mut(at)?.1 = value.clone(),
                 }
-                let answer = |module| {
-                    Run::new(module).call(&owner.name, positional.clone(), keywords.clone())
-                };
+                let answer = |module| called.answer(module, positional.clone(), keywords.clone());
                 let (Some(before), Some(after)) = (answer(old), answer(new)) else {
                     unread += 1;
                     if unread > MAX_UNREAD {
@@ -85,7 +124,7 @@ pub(super) fn telling_input(
                 let (Some(value), Some(before), Some(after), Some(given)) = texts else {
                     continue;
                 };
-                let call = format!("{}({})", owner.name, given.join(", "));
+                let call = called.shown(&given);
                 if [&value, &before, &after, &call]
                     .iter()
                     .any(|text| text.len() > SHOWN)

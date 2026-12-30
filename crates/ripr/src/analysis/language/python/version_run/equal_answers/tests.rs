@@ -11,7 +11,7 @@ use std::path::Path;
 
 /// The finding for the edit `old` to `new` of the one line of `source` that
 /// holds `EDIT`.
-fn finding(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, String> {
+pub(super) fn finding(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, String> {
     finding_beside("", source, old, new, tests)
 }
 

@@ -3864,6 +3864,23 @@ mutant calibrates the rule; ripr reports only the static shape.
     rule of RIPR-SPEC-0028 instead. The tests are
     `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
 
+    The same reading covers a `@property` of a top-level class (#22970).
+    `max(self.width - 4, 8)` made `max(self.width - 4, 10)` in `room` is not
+    credited by `assert Box(40).room == 36`, by `box = Box(40)` then
+    `box.room`, or by a keyword argument, and is by `Box(12).room == 10`.
+    ripr runs `__init__` and the getter of each version for every object the
+    tests build with values they spell. The class must have no decorator,
+    base or keyword, define `__init__` and the property once and no hook such
+    as `__getattr__` or `__slots__`, and its `__init__` may only bind names
+    and store values on `self`. The credit stays when a test uses the object
+    any other way than reading the property or a stored attribute (passing it
+    on, writing to it, `getattr`), uses the class otherwise (`isinstance`, a
+    call of another method), spells the property's name elsewhere, imports
+    from another project module, or builds an object through a fixture or a
+    helper, and when the class's module names the class outside its own body.
+    The tests are
+    `crates/ripr/src/analysis/language/python/version_run/equal_answers/property/tests.rs`.
+
 ### Verdict ladder
 
 No finding is produced for docstring, comment or blank changes, header-only

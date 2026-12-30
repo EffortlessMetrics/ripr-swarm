@@ -220,6 +220,8 @@ impl Number {
 /// What a module's top level gives its functions.
 struct Module<'a> {
     functions: BTreeMap<&'a str, &'a ast::StmtFunctionDef>,
+    /// Classes the module binds once, with no decorator, base or keyword.
+    classes: BTreeMap<&'a str, &'a ast::StmtClassDef>,
     /// Names the module binds once, to an expression.
     constants: BTreeMap<&'a str, &'a Expr>,
     names: ModuleBindingFacts,
@@ -229,6 +231,7 @@ impl<'a> Module<'a> {
     fn read(source: &str, body: &'a [Stmt]) -> Self {
         let names = ModuleBindingFacts::of(source, body);
         let mut functions = BTreeMap::new();
+        let mut classes = BTreeMap::new();
         let mut constants = BTreeMap::new();
         for statement in body {
             match statement {
@@ -237,6 +240,15 @@ impl<'a> Module<'a> {
                         && function.decorator_list.is_empty() =>
                 {
                     functions.insert(function.name.as_str(), function);
+                }
+                Stmt::ClassDef(class)
+                    if names.bound_once(class.name.as_str())
+                        && class.decorator_list.is_empty()
+                        && class.bases.is_empty()
+                        && class.keywords.is_empty()
+                        && class.type_params.is_empty() =>
+                {
+                    classes.insert(class.name.as_str(), class);
                 }
                 Stmt::Assign(assign) => {
                     if let [Expr::Name(name)] = assign.targets.as_slice()
@@ -257,6 +269,7 @@ impl<'a> Module<'a> {
         }
         Self {
             functions,
+            classes,
             constants,
             names,
         }
@@ -308,6 +321,29 @@ impl<'m, 'a> Run<'m, 'a> {
         keywords: Vec<(String, Value)>,
     ) -> Option<Value> {
         let function = *self.module.functions.get(name)?;
+        let mut names = self.arguments(function, 0, positional, keywords)?;
+        // Python decides which names are local before it runs the body.
+        let locals = Locals {
+            bound: body_bound_names(&function.body)?,
+        };
+        self.calls += 1;
+        let exit = self.block(&function.body, &mut names, &locals);
+        self.calls -= 1;
+        match exit? {
+            Exit::Returned(value) => Some(value),
+            Exit::Through => Some(Value::None),
+        }
+    }
+
+    /// The names a call gives `function`'s parameters, after the first
+    /// `skipped` of them.
+    fn arguments(
+        &mut self,
+        function: &ast::StmtFunctionDef,
+        skipped: usize,
+        positional: Vec<Value>,
+        keywords: Vec<(String, Value)>,
+    ) -> Option<Names> {
         let arguments = &function.args;
         if arguments.vararg.is_some() || arguments.kwarg.is_some() || self.calls >= MAX_CALLS {
             return None;
@@ -318,6 +354,9 @@ impl<'m, 'a> Run<'m, 'a> {
         let by_position = arguments.posonlyargs.iter().chain(&arguments.args);
         let only_position = arguments.posonlyargs.len();
         for (at, parameter) in by_position.chain(&arguments.kwonlyargs).enumerate() {
+            if at < skipped {
+                continue;
+            }
             let name = parameter.def.arg.as_str();
             let by_keyword_only = at >= only_position + arguments.args.len();
             let given = if by_keyword_only {
@@ -338,20 +377,76 @@ impl<'m, 'a> Run<'m, 'a> {
             };
             names.insert(name.to_string(), value);
         }
-        if positional.next().is_some() || !keywords.is_empty() {
+        (positional.next().is_none() && keywords.is_empty()).then_some(names)
+    }
+
+    /// The value `Class(...).name` reads, where `name` is a `@property` of a
+    /// class whose `__init__` only stores values on `self` (#22970). The
+    /// instance's attributes are names `self.<attribute>`, which no Python
+    /// name can spell.
+    fn property(
+        &mut self,
+        class: &str,
+        name: &str,
+        positional: Vec<Value>,
+        keywords: Vec<(String, Value)>,
+    ) -> Option<Value> {
+        let class = *self.module.classes.get(class)?;
+        let (init, getter) = property_parts(class, name)?;
+        // A bare `self` would read the module's.
+        if self.module.constants.contains_key("self") {
             return None;
         }
-        // Python decides which names are local before it runs the body.
+        let mut names = self.arguments(init, 1, positional, keywords)?;
         let locals = Locals {
-            bound: body_bound_names(&function.body)?,
+            bound: body_bound_names(&init.body)?,
         };
+        if locals.bound.iter().any(|bound| bound == "self") {
+            return None;
+        }
         self.calls += 1;
-        let exit = self.block(&function.body, &mut names, &locals);
+        let stored = self.init(&init.body, &mut names, &locals);
+        self.calls -= 1;
+        stored?;
+        names.retain(|bound, _| bound.starts_with("self."));
+        let locals = Locals {
+            bound: body_bound_names(&getter.body)?,
+        };
+        if locals.bound.iter().any(|bound| bound == "self") {
+            return None;
+        }
+        self.calls += 1;
+        let exit = self.block(&getter.body, &mut names, &locals);
         self.calls -= 1;
         match exit? {
             Exit::Returned(value) => Some(value),
             Exit::Through => Some(Value::None),
         }
+    }
+
+    /// Runs an `__init__` that only binds names and `self.<attribute>`.
+    fn init(&mut self, body: &[Stmt], names: &mut Names, locals: &Locals) -> Option<()> {
+        for statement in body {
+            self.step()?;
+            match statement {
+                Stmt::Assign(assign) => {
+                    let value = self.local_value(&assign.value, names, locals)?;
+                    for target in &assign.targets {
+                        match target {
+                            Expr::Attribute(attribute) if is_self(&attribute.value) => {
+                                names.insert(format!("self.{}", attribute.attr), value.clone());
+                            }
+                            target => bind(target, value.clone(), names)?,
+                        }
+                    }
+                }
+                Stmt::Expr(expression)
+                    if matches!(expression.value.as_ref(), Expr::Constant(_)) => {}
+                Stmt::Pass(_) => {}
+                _ => return None,
+            }
+        }
+        Some(())
     }
 
     fn block(&mut self, body: &[Stmt], names: &mut Names, locals: &Locals) -> Option<Exit> {
@@ -583,6 +678,10 @@ impl<'m, 'a> Run<'m, 'a> {
                 }
             }
             Expr::Call(call) => self.call_expression(call, names),
+            // `self.width` inside a property run.
+            Expr::Attribute(attribute) if is_self(&attribute.value) => {
+                self.copy(names.get(&format!("self.{}", attribute.attr))?)
+            }
             _ => None,
         }
     }
@@ -652,6 +751,94 @@ impl Locals {
         });
         unbound
     }
+}
+
+/// A bare `self`.
+fn is_self(expression: &Expr) -> bool {
+    matches!(expression, Expr::Name(name) if name.id.as_str() == "self")
+}
+
+/// The `__init__` and the `@property` named `name` of a class whose body
+/// only defines functions, binds plain names and holds a docstring, where
+/// each of the two is defined once, the class defines no hook that changes
+/// how its attributes are made or read, and `name` is bound nowhere else in
+/// it. Both take `self` alone first; the property takes nothing else.
+fn property_parts<'c>(
+    class: &'c ast::StmtClassDef,
+    name: &str,
+) -> Option<(&'c ast::StmtFunctionDef, &'c ast::StmtFunctionDef)> {
+    const HOOKS: [&str; 7] = [
+        "__new__",
+        "__setattr__",
+        "__getattr__",
+        "__getattribute__",
+        "__init_subclass__",
+        "__slots__",
+        "__class_getitem__",
+    ];
+    let mut bound: Vec<&str> = Vec::new();
+    let mut functions = Vec::new();
+    for statement in &class.body {
+        match statement {
+            Stmt::FunctionDef(function) => {
+                bound.push(function.name.as_str());
+                functions.push(function);
+            }
+            Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    let Expr::Name(target) = target else {
+                        return None;
+                    };
+                    bound.push(target.id.as_str());
+                }
+            }
+            Stmt::AnnAssign(assign) => {
+                let Expr::Name(target) = assign.target.as_ref() else {
+                    return None;
+                };
+                bound.push(target.id.as_str());
+            }
+            Stmt::Expr(expression) if matches!(expression.value.as_ref(), Expr::Constant(_)) => {}
+            Stmt::Pass(_) => {}
+            _ => return None,
+        }
+    }
+    let once = |wanted: &str| bound.iter().filter(|bound| **bound == wanted).count() == 1;
+    if name == "__init__"
+        || !once("__init__")
+        || !once(name)
+        || HOOKS.iter().any(|hook| bound.contains(hook))
+    {
+        return None;
+    }
+    let function = |wanted: &str| {
+        functions
+            .iter()
+            .copied()
+            .find(|function| function.name.as_str() == wanted)
+    };
+    let (init, getter) = (function("__init__")?, function(name)?);
+    let takes_self_first = |function: &ast::StmtFunctionDef| {
+        function
+            .args
+            .posonlyargs
+            .iter()
+            .chain(&function.args.args)
+            .next()
+            .is_some_and(|first| first.def.arg.as_str() == "self" && first.default.is_none())
+    };
+    let property = matches!(getter.decorator_list.as_slice(), [Expr::Name(decorator)]
+        if decorator.id.as_str() == "property");
+    let getter_args = &getter.args;
+    (init.decorator_list.is_empty()
+        && takes_self_first(init)
+        && property
+        && takes_self_first(getter)
+        && getter_args.posonlyargs.len() + getter_args.args.len() == 1
+        && getter_args.kwonlyargs.is_empty()
+        && getter_args.vararg.is_none()
+        && getter_args.kwarg.is_none())
+    .then_some((init, getter))
 }
 
 /// `target = value` for a name or a tuple of names.
