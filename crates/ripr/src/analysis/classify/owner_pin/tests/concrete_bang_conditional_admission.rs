@@ -4,8 +4,7 @@
 use super::*;
 use crate::analysis::syntax::parser_oracles_for_function;
 
-const LIB: &str =
-    "pub fn score(n: u32) -> u32 {\n    if n > 0 { n - 10 } else { 0 }\n}\n";
+const LIB: &str = "pub fn score(n: u32) -> u32 {\n    if n > 0 { n - 10 } else { 0 }\n}\n";
 
 fn module(test_body: &str) -> String {
     format!(
@@ -59,7 +58,10 @@ fn concrete_bang_conditional_admission_matches_assert_eq_twin() -> Result<(), St
             !pin,
             "{label}: owner return pin must refuse when execution admission refuses"
         );
-        assert_eq!(equality, pin, "{label}: pin admission must match equality admission");
+        assert_eq!(
+            equality, pin,
+            "{label}: pin admission must match equality admission"
+        );
     }
     Ok(())
 }

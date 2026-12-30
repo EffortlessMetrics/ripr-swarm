@@ -329,13 +329,13 @@ fn spec_0231_rule_8_leaves_admission_governed_assertions_to_their_refusal() {
         "score(2)",
         "admission-governed assertion",
     );
-    assert_credited(
+    assert_not_credited(
         &[
             "fn t() {\n    if false { assert!(score(2) == 4); }\n}",
             "fn t() {\n    if false {\n        assert!(score(2) == 4);\n    }\n}",
         ],
         "score(2)",
-        "admission-governed concrete-bang assertion",
+        "concrete-bang assertion in a literal-false block",
     );
     assert_not_credited(
         &[

@@ -124,6 +124,8 @@ mod computed_return_tail_13037;
 mod computed_return_tail_crate_qualified;
 #[path = "concat_literal_return.rs"]
 mod concat_literal_return;
+#[path = "concrete_bang_conditional_workspace.rs"]
+mod concrete_bang_conditional_workspace;
 #[path = "condition_granularity.rs"]
 mod condition_granularity;
 #[path = "config_inert_language_sections.rs"]

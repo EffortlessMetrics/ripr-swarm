@@ -13389,10 +13389,10 @@ fn test_crate_bindings_of_the_root_are_read_from_that_crate_only() {
 
 mod claims_direction;
 mod claims_import_scope;
+mod concrete_bang_conditional_admission;
 mod conditional_uses;
 mod expect_test_pins;
 mod helper_pins;
-mod concrete_bang_conditional_admission;
 mod path_value_pin;
 #[cfg(test)]
 mod projected_workspace_memo;
