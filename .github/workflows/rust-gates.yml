@@ -1343,3 +1343,24 @@ jobs:
             target/xtask/impacted-evidence/
           if-no-files-found: ignore
           retention-days: 5
+
+      # #17207: the Perl adapter is behind the non-default `lang-perl` feature,
+      # which no other required test command enables. These are the library tests
+      # whose path names `perl`: the adapter module plus the Perl output, config,
+      # doctor and check controls, about 310 tests. The rest of the library is not
+      # run here: its process-sensitive tests belong to nextest in the shards.
+      # The feature needs its own library test build whatever job runs it. It was
+      # the last 9 to 15 minutes of test shard 1, often the longest job of the
+      # run, while this job had ended about half an hour earlier (#20418). It
+      # does not depend on the event, so a manual run executes it too.
+      # A queue run stops after failed evidence; other events keep both results.
+      - name: Check native queue group before Perl library tests
+        id: queue-perl-current
+        if: ${{ !cancelled() && (github.event_name != 'merge_group' || success()) }}
+        uses: ./.github/actions/queue-group-current
+
+      - name: Perl adapter library tests (lang-perl)
+        id: perl-lib-tests
+        if: ${{ !cancelled() && (github.event_name != 'merge_group' || success()) && steps.queue-perl-current.outcome == 'success' }}
+        timeout-minutes: 30
+        run: cargo test -p ripr --lib --locked --features lang-perl -- perl
