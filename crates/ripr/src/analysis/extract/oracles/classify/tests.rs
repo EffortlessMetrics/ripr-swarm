@@ -364,7 +364,7 @@ fn spec_0231_rule_1_inequality_is_never_exact() -> Result<(), String> {
         // Controls: equality and positive patterns keep their readings.
         ("assert_eq!(score(2), 4);", ExactValue, Strong),
         ("assert_eq!(own(true), \"_a{}\");", ExactValue, Strong),
-        ("assert_eq!(v, r#\"{\"k\":1}\"#);", ExactValue, Strong),
+        ("assert_eq!(v, r#\"{\"k\":1}\"#);", WholeObjectEquality, Strong),
         (
             "assert_eq!(format!(\"{:?}\", a), format!(\"{:?}\", b));",
             WholeObjectEquality,
@@ -372,6 +372,16 @@ fn spec_0231_rule_1_inequality_is_never_exact() -> Result<(), String> {
         ),
         (
             "assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.3\");",
+            WholeObjectEquality,
+            Strong,
+        ),
+        (
+            "assert_eq!(b.json(), \"{\\\"log\\\":[7]}\");",
+            WholeObjectEquality,
+            Strong,
+        ),
+        (
+            "assert_eq!(format!(\"{{{r:?}}}{:?}\", check_ok!(r)), \"{Ok(A)}Ok(A)\");",
             WholeObjectEquality,
             Strong,
         ),

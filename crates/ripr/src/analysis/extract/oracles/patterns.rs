@@ -851,17 +851,24 @@ pub(super) fn is_whole_object_equality_assertion(line: &str) -> bool {
         return false;
     }
     // A `{` only inside strings or comments is not a struct literal operand.
-    // Compared string literals that contain `{` stay exact-value
-    // (`assert_eq!(own(true), "_a{}")`, #22340). Macro operands such as
-    // `format!("{:?}", x)` and `assert_eq!(format!(..), "1.3")` still compare
-    // whole rendered values.
+    // Only an expected plain string that pins a format-escape empty brace pair
+    // (`assert_eq!(own(true), "_a{}")`, #22340) stays exact-value. JSON and
+    // other plain strings with structural braces (`"{\"log\":[7]}"`,
+    // `"{Ok(A)}Ok(A)"`) still compare whole rendered values.
     let Some(arguments) = equality_assertion_arguments(line) else {
         return false;
     };
-    !arguments.iter().take(2).any(|operand| {
-        let operand = operand.trim();
-        is_string_literal(operand) && operand.contains('{')
-    })
+    !arguments
+        .iter()
+        .take(2)
+        .any(|operand| string_literal_pins_format_escape_empty_braces(operand.trim()))
+}
+
+fn string_literal_pins_format_escape_empty_braces(operand: &str) -> bool {
+    if !is_string_literal(operand) {
+        return false;
+    }
+    operand.contains("{}") && !operand.contains('\\')
 }
 
 /// RIPR-SPEC-0231 rule 1: `assert_ne!`, `debug_assert_ne!` and any other
