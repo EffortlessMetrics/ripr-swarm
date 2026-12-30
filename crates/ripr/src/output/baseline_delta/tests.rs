@@ -1336,6 +1336,36 @@ fn zero_status_withholds_achieved_over_self_produced_limited_delta() -> Result<(
     Ok(())
 }
 
+/// #21195: a failed gate run has no `analysis_scope`, and the entries said to
+/// regenerate it with a current build.
+#[test]
+fn a_failed_gate_run_is_the_reason_its_entries_were_not_judged() -> Result<(), String> {
+    let baseline = r#"{"schema_version": "0.1", "subject": {"analyzer_version": "0.10.0"},
+        "entries": [{"identity": {"canonical_gap_id": "gap:a"}, "path": "src/lib.rs"}]}"#;
+    for (status, failed) in [("config_error", true), ("advisory", false)] {
+        let current = format!(
+            r#"{{"schema_version": "0.1", "tool": "ripr", "status": "{status}", "decisions": [],
+                "subject": {{"analyzer_version": "0.11.0"}}}}"#
+        );
+        let report = build_baseline_delta_report(BaselineDeltaInput {
+            root: ".".to_string(),
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: Ok(baseline.to_string()),
+            current_gate_decision_json: Ok(current),
+        });
+        let markdown = render_baseline_delta_markdown(&report);
+        assert_eq!(
+            markdown.contains("Reason: the current gate run did not complete"),
+            failed,
+            "{markdown}"
+        );
+        assert!(!failed || !markdown.contains("current build"), "{markdown}");
+        assert!(!render_baseline_delta_json(&report)?.contains("\"resolved\": 1"));
+    }
+    Ok(())
+}
+
 #[test]
 fn baseline_delta_propagates_config_error_gate_status() -> Result<(), String> {
     // Issue #6257 review: the current side is gate-decision shaped, and

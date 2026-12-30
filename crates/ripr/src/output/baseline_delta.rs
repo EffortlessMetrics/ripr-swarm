@@ -645,19 +645,29 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                     // entry outside the disclosed scope is reported as that.
                     // A decision that discloses no scope says nothing about the
                     // file, so the missing build stays the reason (#7421).
-                    let unevaluated = absence_not_evaluated_reason(
-                        &absence_scope,
-                        baseline_record.path.as_deref(),
-                        baseline_record.changed_owner.as_deref(),
-                    );
+                    //
+                    // A failed gate run has no scope either, and its failure
+                    // is the reason whatever build made it (#21195).
+                    let gate_failed =
+                        current.current_gate_status.as_deref() == Some(GATE_STATUS_CONFIG_ERROR);
+                    let unevaluated = if gate_failed {
+                        Some(FAILED_GATE_RUN_REASON.to_string())
+                    } else {
+                        absence_not_evaluated_reason(
+                            &absence_scope,
+                            baseline_record.path.as_deref(),
+                            baseline_record.changed_owner.as_deref(),
+                        )
+                    };
                     let discontinuity = analyzer_version_discontinuity(
                         baseline.subject_analyzer_version.as_deref(),
                         current.subject_analyzer_version.as_deref(),
                     )
                     .filter(|versions| {
-                        versions.baseline.is_some()
-                            || unevaluated.is_none()
-                            || current.analysis_scope.is_none()
+                        !gate_failed
+                            && (versions.baseline.is_some()
+                                || unevaluated.is_none()
+                                || current.analysis_scope.is_none())
                     });
                     match discontinuity {
                         Some(discontinuity) => {
@@ -1952,6 +1962,9 @@ fn comparable_path(path: &str) -> String {
     }
     rest.to_string()
 }
+
+/// Why no absent entry can be judged against a `config_error` decision (#21195).
+const FAILED_GATE_RUN_REASON: &str = "the current gate run did not complete (status `config_error`), so it evaluated no gaps; fix the configuration error that run reported, rerun `ripr gate evaluate` (or `ripr gate check`), then compare with the new decision";
 
 /// Whether a baseline entry absent from current evidence may be read as
 /// resolved (issue #9301 F2). Returns `Some(reason)` when it may not.

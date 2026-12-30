@@ -155,7 +155,8 @@ and no candidate-feeding input up front instead of accepting it and failing
 later as `config_error` after writing reports (#7741). `--baseline` is a
 comparison input, not a candidate source (#7654). SARIF policy, receipts,
 recommendation calibration, mutation calibration, and baseline artifacts
-refine the decision only when present.
+refine the decision only when present. The gate warns with the count when items
+of a baseline's `entries` array name no gap and so cannot match one (#21195).
 
 ## Gate Modes
 
