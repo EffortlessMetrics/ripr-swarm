@@ -20,6 +20,8 @@ mod python_bom_source;
 mod python_case_variant_sibling;
 #[path = "python_closure_argument.rs"]
 mod python_closure_argument;
+#[path = "python_collection_selection.rs"]
+mod python_collection_selection;
 #[path = "python_compound_statement_exit.rs"]
 mod python_compound_statement_exit;
 #[path = "python_config_fifos.rs"]
