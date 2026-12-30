@@ -1,0 +1,6 @@
+{
+  "name": "typescript-spy-on-later-value-faked",
+  "private": true,
+  "type": "module",
+  "devDependencies": { "vitest": "5.1.2" }
+}

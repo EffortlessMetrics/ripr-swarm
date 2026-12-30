@@ -18,8 +18,8 @@ use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BindingIdentifier,
     BindingPattern, BindingProperty, CallExpression, ComputedMemberExpression, Declaration,
     Expression, ExpressionStatement, FormalParameter, IdentifierReference, ImportDeclaration,
-    ImportDeclarationSpecifier, Program, SimpleAssignmentTarget, Statement, StaticMemberExpression,
-    VariableDeclarationKind, VariableDeclarator,
+    ImportDeclarationSpecifier, ImportSpecifier, Program, SimpleAssignmentTarget, Statement,
+    StaticMemberExpression, VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -150,13 +150,40 @@ struct RunnerSpyMention {
 
 impl<'a> Visit<'a> for RunnerSpyMention {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if let Expression::StaticMemberExpression(member) = &call.callee
-            && matches!(member.property.name.as_str(), "spyOn" | "method")
-        {
-            self.found = true;
-        }
+        self.found |= match call.callee.get_inner_expression() {
+            Expression::StaticMemberExpression(member) => member.property.name == "method",
+            Expression::Identifier(name) => name.name == "spyOn",
+            _ => false,
+        };
         walk::walk_call_expression(self, call);
     }
+
+    // `(vi.spyOn)(..)`, `const watch = vi.spyOn`.
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        self.found |= member.property.name == "spyOn";
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        self.found |= names_spy_on(&member.expression);
+        walk::walk_computed_member_expression(self, member);
+    }
+
+    // `const { spyOn: watch } = vi`.
+    fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
+        self.found |= property.key.static_name().as_deref() == Some("spyOn");
+        walk::walk_binding_property(self, property);
+    }
+
+    fn visit_import_specifier(&mut self, named: &ImportSpecifier<'a>) {
+        self.found |= named.imported.name() == "spyOn";
+        walk::walk_import_specifier(self, named);
+    }
+}
+
+/// The key of `vi["spyOn"]`.
+fn names_spy_on(key: &Expression<'_>) -> bool {
+    matches!(key, Expression::StringLiteral(key) if key.value == "spyOn")
 }
 
 fn program_mentions_runner_spy(program: &Program<'_>) -> bool {
@@ -300,6 +327,14 @@ struct Spies {
     ignored_callbacks: HashSet<Span>,
     /// Locals that name Vitest's `vi`, Jest's `jest`, or a Vitest namespace.
     spy_on_runners: BTreeSet<String>,
+    /// Locals that hold `spyOn` itself (`const { spyOn } = vi`), and where they
+    /// are declared.
+    spy_on_functions: BTreeMap<String, BTreeSet<u32>>,
+    /// The `vi.spyOn` or `{ spyOn }` that such a local is given.
+    spy_on_bindings: HashSet<Span>,
+    /// The root of each member given a mock value:
+    /// `vi.mocked(cart.apply).mockReturnValue(1)`.
+    given_a_value_members: Vec<Option<String>>,
 }
 
 impl Spies {
@@ -307,12 +342,49 @@ impl Spies {
         matches!(name, "vi" | "vitest" | "jest") || self.spy_on_runners.contains(name)
     }
 
-    fn note_spy_on_runner_import(&mut self, source: &str, imported: &str, local: &str) {
+    fn note_spy_on_function(&mut self, local: &BindingIdentifier<'_>) {
+        self.spy_on_functions
+            .entry(local.name.to_string())
+            .or_default()
+            .insert(local.span.start);
+    }
+
+    /// Whether a local that holds `spyOn` is also declared as something else.
+    fn spy_on_function_is_rebound(&self) -> bool {
+        self.spy_on_functions
+            .iter()
+            .any(|(name, declared)| self.bindings.get(name) != Some(&declared.len()))
+    }
+
+    fn note_spy_on_runner_import(
+        &mut self,
+        source: &str,
+        imported: &str,
+        local: &BindingIdentifier<'_>,
+    ) {
         if (source == "vitest" && matches!(imported, "vi" | "vitest"))
             || (source == "@jest/globals" && imported == "jest")
         {
-            self.spy_on_runners.insert(local.to_string());
+            self.spy_on_runners.insert(local.name.to_string());
         }
+        // Bun, `@vitest/spy` and Storybook export the function itself.
+        if imported == "spyOn" {
+            self.note_spy_on_function(local);
+        }
+    }
+
+    /// Whether `expression` is `vi.spyOn` or `vi["spyOn"]`.
+    fn is_spy_on(&self, expression: &Expression<'_>) -> bool {
+        let object = match expression.get_inner_expression() {
+            Expression::StaticMemberExpression(member) if member.property.name == "spyOn" => {
+                &member.object
+            }
+            Expression::ComputedMemberExpression(member) if names_spy_on(&member.expression) => {
+                &member.object
+            }
+            _ => return false,
+        };
+        self.callee_object_is_spy_on_runner(object)
     }
 
     fn note_import_declaration(&mut self, import: &ImportDeclaration<'_>) {
@@ -326,7 +398,7 @@ impl Spies {
                     if !named.import_kind.is_type() =>
                 {
                     let imported = named.imported.name();
-                    self.note_spy_on_runner_import(source, imported.as_str(), &named.local.name);
+                    self.note_spy_on_runner_import(source, imported.as_str(), &named.local);
                 }
                 ImportDeclarationSpecifier::ImportNamespaceSpecifier(namespace)
                     if matches!(source, "vitest" | "@jest/globals") =>
@@ -372,23 +444,29 @@ impl Spies {
             {
                 self.spy_on_runners.insert(local.name.to_string());
             }
-            BindingPattern::ObjectPattern(pattern)
-                if matches!(
-                    init.get_inner_expression(),
-                    Expression::Identifier(namespace) if self.is_spy_on_runner(namespace.name.as_str())
-                ) =>
-            {
+            BindingPattern::BindingIdentifier(local) if self.is_spy_on(init) => {
+                self.note_spy_on_function(local);
+                self.spy_on_bindings
+                    .insert(init.get_inner_expression().span());
+            }
+            BindingPattern::ObjectPattern(pattern) if self.callee_object_is_spy_on_runner(init) => {
                 for property in &pattern.properties {
                     let value = match &property.value {
                         BindingPattern::AssignmentPattern(assignment) => &assignment.left,
                         value => value,
                     };
-                    if matches!(
-                        property.key.static_name().as_deref(),
-                        Some("vi" | "vitest" | "jest")
-                    ) && let BindingPattern::BindingIdentifier(local) = value
-                    {
-                        self.spy_on_runners.insert(local.name.to_string());
+                    let BindingPattern::BindingIdentifier(local) = value else {
+                        continue;
+                    };
+                    match property.key.static_name().as_deref() {
+                        Some("vi" | "vitest" | "jest") => {
+                            self.spy_on_runners.insert(local.name.to_string());
+                        }
+                        Some("spyOn") => {
+                            self.note_spy_on_function(local);
+                            self.spy_on_bindings.insert(property.span);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -418,6 +496,20 @@ impl Spies {
                 .iter()
                 .any(|spy| spy.member.is_none() && !self.is_harmless(spy))
             || (self.resets_all_mocks && self.has_unnamed_spy_on_non_other_object())
+            || self.may_give_an_unnamed_spy_a_value()
+            || self.spy_on_function_is_rebound()
+    }
+
+    /// `vi.spyOn(cart, name); vi.mocked(cart.apply).mockReturnValue(1)`: the
+    /// spy that calls through may be the one given a value later.
+    fn may_give_an_unnamed_spy_a_value(&self) -> bool {
+        let may_be_a_class =
+            |root: &Option<String>| root.as_ref().is_none_or(|root| !self.is_other_object(root));
+        self.given_a_value_members.iter().any(may_be_a_class)
+            && self
+                .found
+                .iter()
+                .any(|spy| spy.member.is_none() && may_be_a_class(&spy.root))
     }
 
     fn has_unnamed_spy_on_non_other_object(&self) -> bool {
@@ -525,8 +617,14 @@ impl Spies {
 
     fn note_given_a_value(&mut self, value: &Expression<'_>) {
         self.given_a_value_by_key |= reads_by_key(value);
-        if let Expression::Identifier(name) = value.get_inner_expression() {
-            self.given_a_value.insert(name.name.to_string());
+        match value.get_inner_expression() {
+            Expression::Identifier(name) => {
+                self.given_a_value.insert(name.name.to_string());
+            }
+            Expression::StaticMemberExpression(member) => {
+                self.given_a_value_members.push(root(&member.object));
+            }
+            _ => {}
         }
     }
 
@@ -537,18 +635,25 @@ impl Spies {
     }
 
     fn spied_member<'c, 'a>(&self, call: &'c CallExpression<'a>) -> Option<Spied<'c, 'a>> {
-        let Expression::StaticMemberExpression(callee) = &call.callee else {
-            return None;
-        };
-        let runs_real = match callee.property.name.as_str() {
-            "spyOn" if self.callee_object_is_spy_on_runner(&callee.object) => true,
-            "method" => match callee.object.get_inner_expression() {
-                Expression::Identifier(mock) if mock.name == "mock" => call.arguments.len() == 2,
-                Expression::StaticMemberExpression(mock) if mock.property.name == "mock" => {
-                    call.arguments.len() == 2
+        let callee = call.callee.get_inner_expression();
+        let runs_real = match callee {
+            Expression::Identifier(name)
+                if self.spy_on_functions.contains_key(name.name.as_str()) =>
+            {
+                true
+            }
+            _ if self.is_spy_on(callee) => true,
+            Expression::StaticMemberExpression(callee) if callee.property.name == "method" => {
+                match callee.object.get_inner_expression() {
+                    Expression::Identifier(mock) if mock.name == "mock" => {
+                        call.arguments.len() == 2
+                    }
+                    Expression::StaticMemberExpression(mock) if mock.property.name == "mock" => {
+                        call.arguments.len() == 2
+                    }
+                    _ => return None,
                 }
-                _ => return None,
-            },
+            }
             _ => return None,
         };
         let [target, member, ..] = call.arguments.as_slice() else {
@@ -650,6 +755,8 @@ impl<'a> Visit<'a> for Spies {
             self.note_other_replacement(call);
         }
         self.calls_or_checks.insert(call.callee.span());
+        self.calls_or_checks
+            .insert(call.callee.get_inner_expression().span());
         if is_expect(&call.callee)
             && let Some(checked) = call.arguments.first()
         {
@@ -756,7 +863,9 @@ impl<'a> Visit<'a> for Spies {
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         let property = member.property.name.as_str();
-        if !self.calls_or_checks.contains(&member.span) {
+        if !self.calls_or_checks.contains(&member.span)
+            && !self.spy_on_bindings.contains(&member.span)
+        {
             self.used_as_value.insert(property.to_string());
         }
         match &member.object {
@@ -783,6 +892,10 @@ impl<'a> Visit<'a> for Spies {
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
         match &member.expression {
+            Expression::StringLiteral(key)
+                if key.value == "spyOn"
+                    && (self.calls_or_checks.contains(&member.span)
+                        || self.spy_on_bindings.contains(&member.span)) => {}
             Expression::StringLiteral(key) => {
                 self.used_as_value.insert(key.value.to_string());
             }
@@ -809,7 +922,9 @@ impl<'a> Visit<'a> for Spies {
     }
 
     fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
-        if let Some(key) = property.key.static_name() {
+        if let Some(key) = property.key.static_name()
+            && !self.spy_on_bindings.contains(&property.span)
+        {
             self.used_as_value.insert(key.to_string());
         }
         walk::walk_binding_property(self, property);

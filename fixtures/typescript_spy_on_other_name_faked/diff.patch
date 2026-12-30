@@ -1,0 +1,11 @@
+diff --git a/src/cart.ts b/src/cart.ts
+index 0000000..1111111 100644
+--- a/src/cart.ts
++++ b/src/cart.ts
+@@ -1,5 +1,5 @@
+ export class Cart {
+   apply(n: number): number {
+-    return n * 2;
++    return n * 3;
+   }
+ }

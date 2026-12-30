@@ -1,0 +1,21 @@
+# Registers the other names of `spyOn` (#22697) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/method_replacement_guard/harmless_spies_tests.rs::spy_on_reached_another_way_with_a_mock_value_may_replace_any_member",
+  "crates/ripr/src/analysis/language/typescript/method_replacement_guard/harmless_spies_tests.rs::an_imported_spy_on_calls_through",
+  "crates/ripr/src/analysis/language/typescript/method_replacement_guard/harmless_spies_tests.rs::a_member_given_a_value_apart_from_its_unnamed_spy_may_be_replaced",
+]
+fixtures = [
+  "fixtures/typescript_spy_on_other_name_faked",
+  "fixtures/typescript_spy_on_later_value_faked",
+  "fixtures/typescript_spy_on_other_name_console_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_spy_on_other_name_faked",
+  "fixtures/typescript_spy_on_later_value_faked",
+  "fixtures/typescript_spy_on_other_name_console_control",
+]

@@ -127,3 +127,85 @@ fn a_late_vi_import_alias_is_seen_before_calls() {
     let source = "class Cart { apply() { return 1; } }\nconst c = new Cart();\nfor (const name of ['apply'] as const) {\n  v.spyOn(c, name).mockReturnValue(90);\n}\nimport { vi as v } from 'vitest';\n";
     assert!(may_replace(source), "{source}");
 }
+
+/// `body` in a test of a class, with an object `c` of it and `name` for one of
+/// its members.
+fn with_cart(body: &str) -> String {
+    format!(
+        "import {{ vi }} from 'vitest';\nclass Cart {{ apply() {{ return 1; }} }}\nconst c = new Cart();\nconst name = 'apply';\n{body}\n"
+    )
+}
+
+#[test]
+fn spy_on_reached_another_way_with_a_mock_value_may_replace_any_member() {
+    for spy_on in [
+        "const { spyOn } = vi;\nspyOn",
+        "const { spyOn: watch } = vi;\nwatch",
+        "const watch = vi.spyOn;\nwatch",
+        "const watch = vi['spyOn'];\nwatch",
+        "vi['spyOn']",
+        "(vi.spyOn)",
+        "(vi as any).spyOn",
+    ] {
+        for (call, expected) in [
+            ("(c, name).mockReturnValue(9);", true),
+            ("(c, name);", false),
+            ("(console, name).mockImplementation(() => {});", false),
+        ] {
+            let source = with_cart(&format!("{spy_on}{call}"));
+            assert_eq!(may_replace(&source), expected, "{source}");
+        }
+    }
+    // Another function may have the name.
+    for source in [
+        "const watch = vi.spyOn;\nfunction stub(watch: any) { watch(c, name); }",
+        "const call = (f: any) => f(c, name).mockReturnValue(1);\ncall(vi.spyOn);",
+    ] {
+        assert!(may_replace(&with_cart(source)), "{source}");
+    }
+}
+
+#[test]
+fn an_imported_spy_on_calls_through() {
+    for (call, expected) in [
+        ("spyOn(c, name).mockReturnValue(9);", true),
+        ("spyOn(c, name);", false),
+        ("spyOn(console, name).mockImplementation(() => {});", false),
+    ] {
+        let source = with_cart(&format!("import {{ spyOn }} from 'bun:test';\n{call}"));
+        assert_eq!(may_replace(&source), expected, "{source}");
+    }
+}
+
+#[test]
+fn a_member_given_a_value_apart_from_its_unnamed_spy_may_be_replaced() {
+    for (body, expected) in [
+        (
+            "vi.spyOn(c, name);\nvi.mocked(c.apply).mockReturnValue(9);",
+            true,
+        ),
+        (
+            "vi.spyOn(c, name);\n(c.apply as any).mockReturnValue(9);",
+            true,
+        ),
+        (
+            "vi.spyOn(Cart.prototype, name);\nc.apply.mockReturnValue(9);",
+            true,
+        ),
+        (
+            "vi.spyOn(c, name);\nvi.mocked(console.log).mockReturnValue();",
+            false,
+        ),
+        (
+            "vi.spyOn(console, name);\nvi.mocked(c.apply).mockReturnValue(9);",
+            false,
+        ),
+        (
+            "vi.spyOn(c, name);\nexpect(c.apply).toHaveBeenCalled();",
+            false,
+        ),
+    ] {
+        let source = with_cart(body);
+        assert_eq!(may_replace(&source), expected, "{source}");
+    }
+}

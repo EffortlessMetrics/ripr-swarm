@@ -2575,7 +2575,12 @@ calls through or is on another object. So do, wherever they stand:
   or a typed array and never assigns;
 - a mock value given to a name that is bound to `cart[name]` or by a function's
   parameters;
-- `spyOn` read as a value;
+- a mock value given to a written member (`vi.mocked(cart.apply).mockReturnValue(1)`)
+  in a file with a spy whose member is not written out (#22697), unless either
+  is on another object;
+- `spyOn` read as a value. A local that only ever holds it (`const { spyOn } = vi`,
+  `const watch = vi.spyOn`, an imported `spyOn`) is read as `vi.spyOn` itself,
+  and so are `vi["spyOn"]` and `(vi.spyOn)` (#22697);
 - `resetAllMocks()`, after which a spy returns nothing in Jest and in Vitest
   before version 3. The same option in a configuration file is not read.
 

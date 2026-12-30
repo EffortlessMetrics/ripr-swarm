@@ -1,0 +1,21 @@
+{
+  "id": "ts_spy_on_other_name_console_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_spy_on_other_name_console_control",
+  "vector": "a_real_method_beside_a_faked_console",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
