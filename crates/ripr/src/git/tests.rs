@@ -2899,7 +2899,7 @@ fn mcp_scope_wrapper_git_timeout_still_terminates_descendants() -> Result<(), St
     kill_descendant_if_needed(descendant);
     if !ended {
         return Err(format!(
-            "descendant {descendant} survived timeout under MCP process groups"
+            "descendant {descendant} was still running after the timeout under MCP process groups"
         ));
     }
     let _ = std::fs::remove_dir_all(&shim_dir);
