@@ -75,8 +75,16 @@ fn diff(old: &str, new: &str) -> String {
 }
 
 /// The findings for the edit `old` -> `new` of `size.py` under one test body.
-fn findings(old: &str, new: &str, test: &str) -> Result<Vec<Value>, String> {
+fn findings(
+    old: &str,
+    new: &str,
+    test: &str,
+    others: &[(&str, &str)],
+) -> Result<Vec<Value>, String> {
     let scratch = Scratch::create()?;
+    for (name, text) in others {
+        scratch.write(name, text)?;
+    }
     scratch.write("size.py", new)?;
     scratch.write("tests/__init__.py", "")?;
     scratch.write("tests/test_size.py", test)?;
@@ -103,13 +111,19 @@ fn findings(old: &str, new: &str, test: &str) -> Result<Vec<Value>, String> {
 }
 
 /// The finding on the changed line holding `text`.
-fn finding(old: &str, new: &str, text: &str, test: &str) -> Result<Value, String> {
+fn finding(
+    old: &str,
+    new: &str,
+    text: &str,
+    test: &str,
+    others: &[(&str, &str)],
+) -> Result<Value, String> {
     let line = new
         .lines()
         .position(|line| line.contains(text))
         .map(|at| at + 1)
         .ok_or("the new source must hold the changed line")?;
-    findings(old, new, test)?
+    findings(old, new, test, others)?
         .into_iter()
         .find(|finding| finding["probe"]["line"].as_u64() == Some(line as u64))
         .ok_or_else(|| format!("no finding on line {line}"))
@@ -125,8 +139,13 @@ const APART: &str = "    assert total(3) == 0\n";
 
 /// The class of the changed line under a whole test module.
 fn class_of(module: &str) -> Result<String, String> {
+    class_beside(module, &[])
+}
+
+/// The same, with other files of the project beside the test module.
+fn class_beside(module: &str, others: &[(&str, &str)]) -> Result<String, String> {
     let module = format!("from size import total\n\n\n{module}");
-    let finding = finding(OLD, NEW, "size % 4", &module)?;
+    let finding = finding(OLD, NEW, "size % 4", &module, others)?;
     Ok(finding["classification"].as_str().unwrap_or("").to_string())
 }
 
@@ -164,21 +183,81 @@ fn a_function_something_may_run_keeps_credit() -> Result<(), String> {
         format!("def test_other():\n{APART}\n\n{BLIND}"),
         format!("def setup_module():\n{APART}\n\n{BLIND}"),
         format!("def setup_function(function):\n{APART}\n\n{BLIND}"),
-        format!("import pytest\n\n\n@pytest.fixture(autouse=True)\ndef check():\n{APART}\n\n{BLIND}"),
+        format!(
+            "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef check():\n{APART}\n\n{BLIND}"
+        ),
         format!(
             "RUN = []\n\n\ndef keep(f):\n    RUN.append(f)\n    return f\n\n\n@keep\ndef check():\n{APART}\n\n{BLIND}    for f in RUN:\n        f()\n"
         ),
         // Found at run time: the name is in a string, or the file reads its
         // own names.
-        format!("import sys\n\n\ndef check():\n{APART}\n\n{BLIND}    getattr(sys.modules[__name__], 'check')()\n"),
+        format!(
+            "import sys\n\n\ndef check():\n{APART}\n\n{BLIND}    getattr(sys.modules[__name__], 'check')()\n"
+        ),
         format!("def check():\n{APART}\n\n{BLIND}    globals()['che' + 'ck']()\n"),
         // A method of a test class is not read as dead.
-        format!("class TestTotal:\n    def test_other(self):\n    {APART}\n    def test_total(self):\n        assert total(2) == 2\n"),
+        format!(
+            "class TestTotal:\n    def test_other(self):\n    {APART}\n    def test_total(self):\n        assert total(2) == 2\n"
+        ),
     ] {
         let class = class_of(&module)?;
         if class == "weakly_exposed" {
             return Err(format!("the function may run: {class} for {module:?}"));
         }
+    }
+    Ok(())
+}
+
+/// A setting or another file that may run the function keeps the verdict.
+#[test]
+fn a_function_run_from_outside_the_file_keeps_credit() -> Result<(), String> {
+    let module = format!("def check_total():\n{APART}\n\n{BLIND}");
+    for others in [
+        // pytest collects it under a `python_functions` setting.
+        [(
+            "pytest.ini",
+            "[pytest]\npython_functions = test_* check_*\n",
+        )],
+        [(
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\npython_functions = [\"test_*\", \"check_*\"]\n",
+        )],
+        [(
+            "setup.cfg",
+            "[tool:pytest]\npython_functions = test check\n",
+        )],
+        [("tox.ini", "[pytest]\npython_functions = test *_total\n")],
+        // Another file runs it, with or without a test of its own.
+        [(
+            "tests/test_zz.py",
+            "from tests.test_size import check_total as test_again\n",
+        )],
+        [(
+            "tests/test_zz.py",
+            "from tests.test_size import check_total\n\ntest_again = check_total\n",
+        )],
+        [(
+            "tests/test_zz.py",
+            "from tests.test_size import check_total\n\n\nclass TestAgain:\n    test_again = staticmethod(check_total)\n",
+        )],
+        [(
+            "tests/test_zz.py",
+            "from tests.test_size import check_total\n\ncheck_total()\n",
+        )],
+        [(
+            "tests/test_zz.py",
+            "import importlib\n\n\ndef test_other():\n    importlib.import_module('tests.test_size').check_total()\n",
+        )],
+    ] {
+        let class = class_beside(&module, &others)?;
+        if class == "weakly_exposed" {
+            return Err(format!("the function may run: {class} beside {others:?}"));
+        }
+    }
+    // The same file without any of them is the case the rule reads.
+    let class = class_of(&module)?;
+    if class != "weakly_exposed" {
+        return Err(format!("nothing runs the function: {class}"));
     }
     Ok(())
 }

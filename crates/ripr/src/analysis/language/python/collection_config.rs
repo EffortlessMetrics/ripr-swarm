@@ -154,6 +154,18 @@ pub(super) fn apply_collection_config(
             cases.may_have_more = true;
         }
         test.warning_may_fail = chain.iter().any(|(_, rules)| rules.warning_may_fail());
+        // A function of the file that nothing calls may be a test under a
+        // `python_functions` setting, so its body is read again (#22204).
+        if test.constant_rebinding.names_outside_read_helpers.is_some()
+            && chain.iter().any(|(_, rules)| {
+                rules
+                    .configs
+                    .iter()
+                    .any(IniRules::may_collect_other_functions)
+            })
+        {
+            test.constant_rebinding.names_outside_read_helpers = None;
+        }
         let file_reason = *file_reasons.entry(collected.clone()).or_insert_with(|| {
             chain.iter().find_map(|(dir, rules)| {
                 let apply_ini = nearest_config.is_some_and(|(nearest, _)| nearest == dir);
@@ -1350,6 +1362,12 @@ impl IniRules {
     /// so, or the section is not read whole (`addopts` unread, `-o`).
     fn may_run_xfail(&self) -> bool {
         self.runxfail || self.unevaluated
+    }
+
+    /// Whether this section may collect a function that is not named
+    /// `test...` (#22204).
+    fn may_collect_other_functions(&self) -> bool {
+        self.python_functions.is_some() || self.unevaluated
     }
 
     /// Whether a warning may fail a test under this section.

@@ -123,7 +123,7 @@ pub(super) fn helpers_read_whole(
 pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<String> {
     let mut dead = BTreeSet::new();
     // A file that finds its own names at run time may call any of them.
-    const DYNAMIC: [&str; 9] = [
+    const DYNAMIC: [&str; 14] = [
         "globals(",
         "locals(",
         "vars(",
@@ -133,6 +133,11 @@ pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<St
         "sys.modules",
         "inspect",
         "import *",
+        "__import__",
+        "import_module",
+        "__dict__",
+        "f_globals",
+        ".module",
     ];
     if DYNAMIC.iter().any(|needle| source.contains(needle))
         || file_rebinds_dynamically(source, body)
@@ -159,10 +164,11 @@ pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<St
     if candidates.is_empty() {
         return dead;
     }
-    let mut spelled: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut spelled: std::collections::BTreeMap<&str, usize> =
+        candidates.into_iter().map(|name| (name, 0)).collect();
     for word in source.split(|ch: char| !word_char(ch)) {
-        if candidates.contains(&word) {
-            *spelled.entry(word).or_default() += 1;
+        if let Some(times) = spelled.get_mut(word) {
+            *times += 1;
         }
     }
     dead.extend(
@@ -172,6 +178,49 @@ pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<St
             .map(|(name, _)| name.to_string()),
     );
     dead
+}
+
+/// Reads the functions of a test file again when another file of the run
+/// spells that file's name (#22204): `from tests.test_core import spare as
+/// test_again` runs `spare` from a file that may hold no test of its own, which
+/// `reads_its_helpers_whole` does not see. One pass over the sources, and only
+/// when some file left a function out.
+pub(super) fn read_again_when_named_elsewhere<S: std::hash::BuildHasher>(
+    tests: &mut [super::PythonTest],
+    sources: &std::collections::HashMap<std::path::PathBuf, String, S>,
+) {
+    let mut stems: std::collections::BTreeMap<&str, Vec<&Path>> = std::collections::BTreeMap::new();
+    for test in tests.iter() {
+        if test.constant_rebinding.names_outside_read_helpers.is_some()
+            && let Some(stem) = test.file.file_stem().and_then(|stem| stem.to_str())
+        {
+            let files = stems.entry(stem).or_default();
+            if !files.contains(&test.file.as_path()) {
+                files.push(test.file.as_path());
+            }
+        }
+    }
+    if stems.is_empty() {
+        return;
+    }
+    let mut named: BTreeSet<std::path::PathBuf> = BTreeSet::new();
+    for (file, source) in sources {
+        for word in source.split(|ch: char| !word_char(ch)) {
+            if let Some(files) = stems.get(word) {
+                named.extend(
+                    files
+                        .iter()
+                        .filter(|owner| **owner != file.as_path())
+                        .map(|owner| owner.to_path_buf()),
+                );
+            }
+        }
+    }
+    for test in tests.iter_mut() {
+        if named.contains(&test.file) {
+            test.constant_rebinding.names_outside_read_helpers = None;
+        }
+    }
 }
 
 struct Pass {

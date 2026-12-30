@@ -2312,6 +2312,7 @@ impl PythonAdapter {
             &workspace_read.sources,
             &options.root,
         );
+        helper_inline::read_again_when_named_elsewhere(&mut all_tests, &workspace_read.sources);
         // Project-relative names (#13675) are indexed before the re-export
         // pass so a nested project's initializer may name its modules by them
         // (`from pkg.core import limit`, #13737).
