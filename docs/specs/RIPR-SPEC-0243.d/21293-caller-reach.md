@@ -9,7 +9,9 @@ that declaration, through imports, re-exports and barrels. When the walk meets a
 file with an asserting test that uses one of those declarations, the finding
 reads `static_unknown` with reach, observation and discrimination unknown, and
 names the test file and the declaration it uses. A file named after the changed
-module is preferred. A use in a type is no use, and neither is a name that a
+module is preferred, also when it takes the same export through up to eight
+places that pass it on, as a package's own suite does (#23121). A use in a type
+is no use, and neither is a name that a
 parameter or local of the same declaration hides. A method of a class or object
 counts when a test takes it from the class or object itself, from a value made
 from it (`s = new S()`, `s = make()`, `s = module.get(S)`, `const { s } =

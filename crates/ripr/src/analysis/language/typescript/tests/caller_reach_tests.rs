@@ -419,6 +419,34 @@ fn the_test_named_after_the_module_is_preferred() -> Result<(), String> {
     reached("reach-prefixed-suite", "src/persist.ts", &prefixed, "`test/persistAsync.test.ts` uses `persist`")
 }
 
+/// The suite of the changed module takes the export through the package, a
+/// few modules further than an unrelated test does (#23121), as with Vue's
+/// `Teleport.spec.ts` and `@vue/runtime-test`.
+#[test]
+#[rustfmt::skip] // one file or row per line
+fn the_suite_that_imports_through_the_package_is_preferred() -> Result<(), String> {
+    let source = "const width = (n: number) => (extra: number) => {\n  return n + 1;\n};\nexport const persist = [width].map((make) => make(1))[0];\n";
+    let through = |module: &str| TEST_PERSIST.replace("../src/persist", module);
+    let (suite, short) = (through("../src/testing"), ("test/devtools.test.ts", TEST_PERSIST));
+    let mut files = vec![
+        ("src/persist.ts", source),
+        ("src/index.ts", "export { persist } from \"./persist\";\n"),
+        ("src/testing.ts", "export * from \"./index\";\n"),
+        short,
+        ("test/persist.test.ts", suite.as_str()),
+    ];
+    reached("reach-package-suite", "src/persist.ts", &files, "`test/persist.test.ts` uses `persist`")?;
+    // The same way leads to a test of another name: the nearest one stays.
+    files[4].0 = "test/another.test.ts";
+    reached("reach-package-other", "src/persist.ts", &files, "`test/devtools.test.ts` uses `persist`")?;
+    // A suite of that name that only tests a user of the export is no suite of it.
+    let user = "import { persist } from \"./persist\";\nexport const user = (n: number) => persist(n);\n";
+    let of_user = TEST_PERSIST.replace("../src/persist", "../src/user").replace("persist }", "user }").replace("persist(1)", "user(1)");
+    files[4] = ("test/persist.test.ts", &of_user);
+    files.push(("src/user.ts", user));
+    reached("reach-package-user", "src/persist.ts", &files, "`test/devtools.test.ts` uses `persist`")
+}
+
 const HOOK: &str =
     "export function useWidth(n: number) {\n  return n + 1;\n}\nexport const other = 1;\n";
 const PROBE: &str = "function Probe() { const width = useWidth(1); return <p>{width}</p>; }";
