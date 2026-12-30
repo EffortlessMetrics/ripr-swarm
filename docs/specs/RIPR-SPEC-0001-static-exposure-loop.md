@@ -82,6 +82,37 @@ template or raw string, or a `/` in TypeScript. So does a line inside a string o
 comment that spans lines, where the comma is text. The file is read from its top
 to know this, and once the reader loses its way every later line keeps its probe.
 
+For Python, a line in a multiline string can hold both data and code
+(#21928). A line starting with `#` inside a returned string can change the
+value. Compare the string content on each side, including its indentation.
+Keep a changed data row even beside a renamed private name. Leave a real
+comment after the closing quote out of that comparison. In an f-string,
+spacing in a field can be invisible or printed by a debug field. When
+fields or escapes make the spelling ambiguous, swap just that row's
+text in the token. When the old spelling already shows a change, check
+whether an extra `#` affects the new token. A real field comment leaves
+the tree unchanged. If the spellings are equivalent or only a comma
+changed, the hash can still switch between printed text and a field
+comment. Check both original roles, even when the hypothetical swap
+cannot be parsed. A field comment cannot carry deleted data. The
+deleted-statement rule in RIPR-SPEC-0156 applies. If either role cannot
+be verified or the per-file allowance runs out, this role check leaves
+the previous classification in place.
+
+When a line gains or loses only a trailing comma, the reader
+checks the comma and its insertion point against each file's string tokens.
+If the comma is data, the edit keeps its own source line, even beside a
+changed value or when the text looks like a comment, bracket, parameter or
+annotation. A real comment, docstring or type-only block stays quiet on its
+own side. When a docstring replaces a returned value, the old data belongs
+to the base revision under the deleted-statement rule in RIPR-SPEC-0156.
+
+A comma inside an f-string field or after closing quotes can be a Python
+separator. To skip it, toggling that comma alone must preserve the parsed
+statement on **each** side, ignoring source positions. A debug field that
+prints its own expression, a new tuple or a split string keeps its finding.
+If either check is inconclusive, this rule cannot dismiss the edit.
+
 A line that Git reports as both removed and added inside one replacement block
 seeds no probe on either side when its text is byte-identical (leading
 whitespace included, since it is content inside a multiline string), occurs
@@ -827,6 +858,35 @@ an oracle, not an input, so it must not produce `infection yes`; RIPR reports
 `infection weak` and says the boundary literal appears only outside the
 owner's inputs. A `mut`, shadowed, string, or computed binding is not an
 exact input value.
+
+A changed comparison with a character (`digit > b'9'` to `digit >= b'9'`) often
+reads one character of a text parameter. RIPR traces the compared operand back
+through the owner's body to a `&str`, `&[u8]`, `String` or `Vec<u8>` parameter.
+When a call that a real assertion checks passes that parameter a text literal
+that holds every changed character where the comparison can read it
+(`digits("192a")`), RIPR reports `infection unknown`, names the text, and says
+that it does not follow which characters reach the comparison (#5305). It then
+reports neither "no detected boundary input" nor a missing value for that
+comparison, because the test may already pass it, so a finding that read as a
+gap for that reason alone reads `infection_unknown`. The text never earns
+`infection yes`: the loop may stop before the character. The reading does not
+apply, and the finding stays as it was, when:
+
+- the operand reaches the comparison another way: from another parameter, a
+  field, a helper call, `len()`, `map`, or arithmetic;
+- the owner may change the text or the character in place on the way
+  (`b.reverse()`, `b[0] = x`, a macro that names it);
+- the comparison reads one fixed place (`b[0]`, `chars().next()`) and the text
+  holds something else there, or RIPR cannot tell which place it reads
+  (`b[k]`, `rest[0]` on a cursor, a slice such as `s[1..]`, `skip`, `take`).
+  A cursor that a loop moves on (`rest = &rest[1..]`) and `first()` or another
+  loop reads may stand at every place;
+- the call changes the text first (`"192a".replace('9', "8")`), or the text is
+  only a table cell, a comment, a message or an expected value;
+- no assertion checks that call, or the test is `#[ignore]`d, since that is
+  the clearer gap;
+- a condition was removed, or another changed condition compares with something
+  other than a character.
 
 Every readable direct free-owner call contributes its own input row, including
 repeated or nested calls on one source line (#13373). The source line shared by

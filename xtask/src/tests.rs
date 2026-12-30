@@ -11636,6 +11636,62 @@ fn pr_actionable_front_panel_fails_closed_without_artifacts() {
 }
 
 #[test]
+fn contract_source_selects_production_and_analysis_evidence() {
+    for (path, production, analysis) in [
+        (
+            "crates/ripr-contract/src/analysis/input_boundary.rs",
+            true,
+            true,
+        ),
+        ("crates/ripr-contract/src/bounded_input.rs", true, false),
+        ("crates/ripr-contract/src/analysis_outcome.rs", true, false),
+        ("crates/ripr-contract/README.md", false, false),
+        (
+            "crates/ripr-contract-extra/src/analysis/input.rs",
+            false,
+            false,
+        ),
+    ] {
+        let changes = [ChangedPath {
+            path: path.to_string(),
+            statuses: BTreeSet::from(["M".to_string()]),
+        }];
+        let warnings = pr_shape_warnings(&changes);
+        let warned = |prefix: &str| warnings.iter().any(|warning| warning.starts_with(prefix));
+        assert_eq!(warned("Production code changed"), production, "{path}");
+        assert_eq!(warned("Analysis code changed"), analysis, "{path}");
+        let surfaces = super::detected_surface_rows(&changes);
+        assert_eq!(
+            surfaces
+                .iter()
+                .any(|(name, paths)| *name == "Rust product code" && !paths.is_empty()),
+            production,
+            "{path}"
+        );
+        let missing = report_index_missing_expected(&[], &changes);
+        for report in ["pr-shape", "fixtures", "goldens", "capabilities"] {
+            assert_eq!(
+                missing.contains(&format!("target/ripr/reports/{report}.md")),
+                analysis,
+                "{path}: {report}"
+            );
+        }
+        let findings = critic_findings(&changes, &[], &[]);
+        for id in [
+            "analysis_without_behavior_evidence",
+            "analysis_missing_fixture_report",
+            "analysis_missing_golden_report",
+        ] {
+            assert_eq!(
+                findings.iter().any(|finding| finding.id == id),
+                analysis,
+                "{path}: {id}"
+            );
+        }
+    }
+}
+
+#[test]
 fn pr_shape_warnings_flag_analysis_without_evidence() {
     let changes = vec![ChangedPath {
         path: "crates/ripr/src/analysis/classifier.rs".to_string(),
@@ -53672,6 +53728,51 @@ fn ci_fixture_violations(
 #[test]
 fn check_ci_lane_whitelist_accepts_current_policy_ledgers() -> Result<(), String> {
     with_repo_cwd(super::check_ci_lane_whitelist_impl)
+}
+
+#[test]
+fn contract_source_and_manifest_share_the_rust_product_risk_pack() -> Result<(), String> {
+    let file = "policy/ci-risk-packs.toml";
+    let text = fs::read_to_string(repo_root()?.join(file)).map_err(|err| err.to_string())?;
+    let ledger = ci_document(file, &text)?;
+    let packs = super::ci_tables(&ledger, "risk_pack.rust_product");
+    let [pack] = packs.as_slice() else {
+        return Err("expected one rust_product risk pack".to_string());
+    };
+    let mut violations = Vec::new();
+    let paths = super::ci_required_table_array(file, pack, "paths", &mut violations)
+        .ok_or_else(|| format!("{violations:?}"))?;
+    let required = super::ci_required_table_array(file, pack, "required", &mut violations)
+        .ok_or_else(|| format!("{violations:?}"))?;
+    assert!(violations.is_empty(), "{violations:?}");
+    assert_eq!(
+        required,
+        [
+            "rust",
+            "msrv",
+            "static-language",
+            "policy",
+            "output-contracts",
+            "traceability"
+        ]
+    );
+    for (path, expected) in [
+        ("crates/ripr/src/bounded_input.rs", true),
+        ("crates/ripr/Cargo.toml", true),
+        ("crates/ripr-contract/src/bounded_input.rs", true),
+        ("crates/ripr-contract/src/analysis/input_boundary.rs", true),
+        ("crates/ripr-contract/Cargo.toml", true),
+        ("crates/ripr-contract/README.md", false),
+        ("crates/ripr-contract/tests/control.rs", false),
+        ("crates/ripr-contract-extra/src/lib.rs", false),
+    ] {
+        assert_eq!(
+            paths.iter().any(|glob| glob_matches(glob, path)),
+            expected,
+            "{path}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

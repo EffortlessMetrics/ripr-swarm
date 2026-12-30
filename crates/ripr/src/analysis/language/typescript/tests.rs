@@ -14,6 +14,17 @@ fn changed(path: &str) -> ChangedFile {
     }
 }
 
+/// No test is seen to call the owner: "no test found", or the name of a test
+/// whose code leads to it, with nothing claimed about what it notices (#21293).
+fn finds_no_call(finding: &Finding) -> bool {
+    finding.class == ExposureClass::NoStaticPath
+        || (finding.class == ExposureClass::StaticUnknown
+            && finding.stop_reasons == [crate::domain::StopReason::TransitiveReachUnresolved]
+            && finding.missing.first().is_some_and(|line| {
+                line.ends_with("ripr cannot tell whether that test would notice this change.")
+            }))
+}
+
 fn mock_specifiers(mocks: &Shared<TypeScriptMockRegistration>) -> Vec<String> {
     mocks
         .iter()
@@ -176,6 +187,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         screen_query_unsafe_in_file: false,
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        harmless_spies_in_file: Default::default(),
         require_rebound_in_file: false,
         testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
@@ -7192,6 +7204,55 @@ fn one_line_function_reading_does_not_claim_lookalikes_or_unchanged_guards() {
     let new = "function f(n: number) { if (n > 100) return n - 21; return 0 }";
     assert!(inline_guard_condition(new).is_some());
     assert_eq!(inline_guard_condition(old), inline_guard_condition(new));
+}
+
+#[test]
+fn a_one_line_method_is_read_by_its_statement() {
+    use super::probe_shape::{one_line_function_body, one_line_function_first_statement as first};
+    // #21726: a method head must not hide the returned comparison.
+    for (line, statement) in [
+        ("  ok(a: number) { return a >= 1; }", "return a >= 1;"),
+        ("ok(a: number): boolean { return a >= 1 },", "return a >= 1"),
+        (
+            "static async ok<T>(a: T, sep = ')') { return a > 1; }",
+            "return a > 1;",
+        ),
+        ("get #big() { return this.n > 1; }", "return this.n > 1;"),
+        ("functional(a) { return a > 1; }", "return a > 1;"),
+    ] {
+        assert_eq!(first(line), statement, "{line}");
+    }
+    for line in [
+        "if (a > 1) { return 2 }",
+        "if (a > 0) { return a >= 3; }",
+        "while (a > 0) { return a >= 3; }",
+        "} else if (a > 1) { return 2 }",
+        "while (a > 1) { a -= 1 }",
+        "switch (a) { default: return a > 1 }",
+        "return ok(a) { b }",
+        "case ok(a): { return a > 1 }",
+        "ok(a) ? b : { c: a > 1 }",
+        "ok(a) : { c: a > 1 }",
+        "ok(a, () => { return a > 1 })",
+        // Every other body keeps its parsed shape.
+        "ok(a) { this.n += a; return this.n > 1; }",
+        "ok(a) { if (a > 1) { return 2; } return 0; }",
+        "ok(a) { return a > 1 ? 2 : 0; }",
+        "ok(a) { return a === 1; }",
+        "ok(a) { return a > 1; return 2; }",
+        "ok(a) { return a + 1; }",
+        "ok(a) { return a + 1 > 2; }",
+        "ok(a) { return { big: a > 1 }; }",
+        "ok(a) { try { return a > 1 } catch { return false } }",
+        "ok(a) { for (const x of a) this.log.push(x) }",
+        "ok(a) { do { this.n++ } while (this.n < a) }",
+        "ok(a) { a > 1 && this.log.push(a); }",
+        "ok(a) { this.log.push(a); }",
+        "ok(a) {",
+        "ok(a) {}",
+    ] {
+        assert_eq!(one_line_function_body(line), line, "{line}");
+    }
 }
 
 #[test]
@@ -20997,6 +21058,22 @@ fn changed_with_lines(path: &str, lines: &[(usize, &str)]) -> ChangedFile {
     }
 }
 
+const OLD_TIER_LINE: &str = "  if (1000 < points) {";
+
+/// A comparison edit needs both headers. Treating only the opening line of
+/// a block as an insertion leaves an unmatched closing brace on the old side.
+fn replaced_line(path: &str, before: &str, (line, after): (usize, &str)) -> ChangedFile {
+    let mut change = changed_with_lines(path, &[(line, after)]);
+    change
+        .removed_lines
+        .push(crate::analysis::diff::ChangedLine {
+            line,
+            text: before.to_owned(),
+            new_side_line: line,
+        });
+    change
+}
+
 /// Shared runner: analyze a fixture whose changed line sits inside an
 /// unsupported owner shape and require the typed
 /// `typescript_owner_extraction_partial` limitation naming the shape.
@@ -22840,6 +22917,7 @@ mod boundary_arm_operand_tests;
 mod built_value_entry_tests;
 mod call_argument_field_tests;
 mod call_lexer_tests;
+mod caller_reach_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
 mod changed_field_tests;
@@ -22914,6 +22992,7 @@ mod jsx_untaken_arm_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
+mod local_boundary_check_tests;
 mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
@@ -22986,6 +23065,7 @@ mod throws_payload_form_tests;
 mod tool_config_tests;
 mod type_check_files_tests;
 mod typed_loose_equality_tests;
+mod ubq_runner_tests;
 mod unemitted_stage_unknown_tests;
 mod unexported_class_import_tests;
 mod unnamed_default_export_tests;

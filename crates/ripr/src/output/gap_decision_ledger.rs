@@ -1945,11 +1945,11 @@ fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Optio
         command_displays_are_complete(&verification_commands),
         anchor.file.is_some() && anchor.line.is_some(),
         "actionable",
-        string_at(finding, &["oracle_alignment"]),
+        python_card_oracle_alignment(finding, card),
         string_at(finding, &["alignment_reason"]),
         python_card_unread_owner_result_field(finding, card),
         python_card_len_only_append_effect(finding, card),
-        python_card_adds_new_error_test(finding, card),
+        python_card_adds_new_test(finding, card),
     );
     insert_projection(
         &mut projection_eligibility,
@@ -2043,21 +2043,45 @@ fn python_card_unread_owner_result_field(finding: &Value, card: &Value) -> bool 
 /// Why a repair that adds a new test for a changed `raise` may start (#22006).
 pub(crate) const PYTHON_NEW_ERROR_TEST: &str = "python_new_error_test_beside_related_test";
 
-/// Whether the card adds a new test for a changed `raise` beside the related
-/// test the producer named for it (#22006). On Windows the command for a nested
-/// project stays at the root, where the project may not import, so none starts.
-fn python_card_adds_new_error_test(finding: &Value, card: &Value) -> bool {
-    string_at(card, &["repair_action"]) == Some("add_new_test")
+/// Why a repair that adds the first test of a new function may start (#21206).
+pub(crate) const PYTHON_NEW_FUNCTION_TEST: &str = "python_first_test_of_new_function";
+
+/// Why the card may add a new test: for a changed `raise`, beside the related
+/// test the producer named for it (#22006), or for a function the change adds
+/// and no test calls, beside a test of its module (#21206). On Windows the
+/// command for a nested project stays at the root, where the project may not
+/// import, so none starts.
+fn python_card_adds_new_test(finding: &Value, card: &Value) -> Option<&'static str> {
+    let new_function = string_array_at(finding, &["evidence"])
+        .iter()
+        .any(|line| line.starts_with(crate::domain::PYTHON_NEW_FUNCTION));
+    let (family, reason) = if new_function {
+        ("return_value", PYTHON_NEW_FUNCTION_TEST)
+    } else {
+        ("error_path", PYTHON_NEW_ERROR_TEST)
+    };
+    let adds = string_at(card, &["repair_action"]) == Some("add_new_test")
         && !string_array_at(finding, &["evidence"])
             .iter()
             .any(|line| line.starts_with(crate::domain::WINDOWS_PYTEST_PROJECT_CWD))
-        && string_at(finding, &["probe", "family"]) == Some("error_path")
+        && string_at(finding, &["probe", "family"]) == Some(family)
         && string_at(card, &["suggested_location", "test_name"]).is_some_and(|name| {
             string_array_at(finding, &["evidence"])
                 .iter()
                 .filter_map(|line| line.strip_prefix(crate::domain::PYTHON_NEW_TEST_BESIDE))
                 .eq([name])
-        })
+        });
+    adds.then_some(reason)
+}
+
+/// The alignment a repair may rest on. A card that adds a new test and may not
+/// start has none: no other reason fits a test that does not exist yet.
+fn python_card_oracle_alignment<'a>(finding: &'a Value, card: &Value) -> Option<&'a str> {
+    let refused = string_at(card, &["repair_action"]) == Some("add_new_test")
+        && python_card_adds_new_test(finding, card).is_none();
+    (!refused)
+        .then(|| string_at(finding, &["oracle_alignment"]))
+        .flatten()
 }
 
 /// Whether the card's selected test observes the mutated container only
@@ -2194,7 +2218,7 @@ fn python_agent_packet_eligibility(
     alignment_reason: Option<&str>,
     unread_owner_result_field: bool,
     len_only_append_effect: bool,
-    new_error_test: bool,
+    new_test: Option<&'static str>,
 ) -> (bool, &'static str) {
     let ordinary_requirements = repairability == "repairable"
         && has_repair_route
@@ -2212,8 +2236,14 @@ fn python_agent_packet_eligibility(
         // related tests check does not matter: the producer established that
         // none checks an exception and that the named check fails on the code
         // before the edit (#22006).
-        (_, Some("no_family_relevant_assertion")) if new_error_test => {
+        (_, Some("no_family_relevant_assertion")) if new_test == Some(PYTHON_NEW_ERROR_TEST) => {
             (true, PYTHON_NEW_ERROR_TEST)
+        }
+        // No test calls the function, so none has a check to align (#21206).
+        (Some("unknown"), Some("no_strong_oracle"))
+            if new_test == Some(PYTHON_NEW_FUNCTION_TEST) =>
+        {
+            (true, PYTHON_NEW_FUNCTION_TEST)
         }
         // A related row with no family-relevant assertion, or one that now
         // shows a different assertion than the strength-only pick
@@ -2463,7 +2493,7 @@ fn gap_record_from_typescript_not_delegatable_finding(
     // and no-path findings must not be reframed as analyzer limitations.
     if !matches!(
         string_at(finding, &["classification"]),
-        Some("weakly_exposed" | "static_unknown")
+        Some("weakly_exposed" | "static_unknown" | "infection_unknown")
     ) || string_at(actionability, &["gap_state"]) == Some("already_observed")
     {
         return None;

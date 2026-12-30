@@ -1,7 +1,7 @@
 //! Runs the relocation tool's indirect-owner list check before the merge queue
 //! does. A new `#[path]` or `include!` load needs a row in
-//! `policy/relocation-indirect-owners.txt`; the only other place that says so is
-//! a queue test that runs after the full test build (#19956).
+//! `policy/relocation-indirect-owners.txt`. H checks affected previews with the
+//! protected helper. G checks its own tree here and in a queue test (#19956).
 
 const SCRIPT: &str = ".github/actions/pr-candidate-admission/mechanical_relocation.py";
 
