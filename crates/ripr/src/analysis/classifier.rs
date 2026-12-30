@@ -774,11 +774,12 @@ fn classify_with_owner(
                 texts,
                 workspace_root,
             )?;
-            put_first(
-                &mut related_tests,
-                vec![test],
-                RelationReason::HelperOwnerCall,
-            );
+            // A test that is related already keeps the way it was found.
+            let reason = related_tests
+                .iter()
+                .find(|(related, _)| std::ptr::eq(*related, test))
+                .map_or(RelationReason::HelperOwnerCall, |(_, reason)| *reason);
+            put_first(&mut related_tests, vec![test], reason);
             Some(flow)
         });
     // RIPR-SPEC-0133: detect assertion-shaped owners (oracles) here, where the

@@ -11,6 +11,10 @@ const OLD: &str = "value was empty";
 const NEW: &str = "duration was empty";
 const EMPTY: &str = r#"write!(f, "TEXT")"#;
 const BAD: &str = r#"write!(f, "bad {}", n)"#;
+/// A second place that holds the new text, so that only the reading of `fmt`
+/// can credit the pin: a text the workspace holds once is credited without it
+/// (#22858).
+const SECOND: &str = r#"pub const SECOND: &str = "duration was empty";"#;
 
 /// The library with the two arms' writers, extra items and one test body.
 fn library(empty: &str, bad: &str, extra: &str, body: &str) -> String {
@@ -157,6 +161,11 @@ fn a_pin_of_the_whole_changed_error_text_is_exposed() -> Result<(), String> {
             ..ROW
         },
         Row {
+            name: "unwrap_err, a second place holds the text",
+            extra: SECOND,
+            ..ROW
+        },
+        Row {
             name: "expect_err, expected text first",
             body: r#"assert_eq!("duration was empty", parse("").expect_err("e").to_string());"#,
             ..ROW
@@ -261,6 +270,7 @@ fn a_text_the_changed_line_may_not_have_written_is_not_exposed() -> Result<(), S
         Row {
             name: "an arm that writes by other means",
             bad: r#"fmt::Debug::fmt(n, f)"#,
+            extra: SECOND,
             ..ROW
         },
         Row {
@@ -374,7 +384,7 @@ fn a_text_the_old_placeholder_could_hold_is_not_exposed() -> Result<(), String> 
 #[test]
 fn a_message_chosen_in_a_let_is_read_as_its_literals() -> Result<(), String> {
     let version = |tail: &str, text: &str, expected: &str| {
-        library(EMPTY, BAD, "", "").replace(
+        library(EMPTY, BAD, SECOND, "").replace(
             "        match self {
             Error::Empty => write!(f, \"TEXT\"),
             Error::Bad(n) => write!(f, \"bad {}\", n),
@@ -509,14 +519,14 @@ fn a_result_that_a_globbed_macro_names_is_not_exposed() -> Result<(), String> {
         format!("{outer}\npub mod error {{\n{inner}}}\n")
     };
     let read = |outer: &str| classes(&version(OLD, outer), &version(NEW, outer));
-    let plain = read("pub struct Located<E>(pub E);")?;
+    let plain = read(&format!("{SECOND} pub struct Located<E>(pub E);"))?;
     assert!(
         plain.iter().all(|class| *class == ExposureClass::Exposed),
         "{plain:?}"
     );
-    let named = read(
-        "pub struct Located<E>(pub E); macro_rules! named { ($n:ident) => { pub type $n<T, E> = std::result::Result<T, Located<E>>; } } named!(Result);",
-    )?;
+    let named = read(&format!(
+        "{SECOND} pub struct Located<E>(pub E); macro_rules! named {{ ($n:ident) => {{ pub type $n<T, E> = std::result::Result<T, Located<E>>; }} }} named!(Result);",
+    ))?;
     assert!(!named.contains(&ExposureClass::Exposed), "{named:?}");
     Ok(())
 }
