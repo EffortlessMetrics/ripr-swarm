@@ -176,8 +176,8 @@ fn a_test_that_still_calls_the_removed_function_is_the_next_action() {
     );
     let rows = removal_only_rows(std::path::Path::new("."), &[&finding], "--format");
     assert!(
-        rows.as_deref()
-            .is_some_and(|rows| rows.contains(call) && !rows.contains("no test path")),
+        rows.as_ref()
+            .is_some_and(|(rows, _)| rows.contains(call) && !rows.contains("no test path")),
         "{rows:?}"
     );
 }
