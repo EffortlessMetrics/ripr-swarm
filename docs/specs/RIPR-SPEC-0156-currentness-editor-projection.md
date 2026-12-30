@@ -63,7 +63,9 @@ no end-to-end corpus a downstream consumer could run against.
     one line or wraps its parameters across several; a removed callback,
     call argument or control-block header leads on to the enclosing
     owner, and a header
-    an added header replaces (a type-only edit) keeps its owner live. A
+    an added header replaces (a type-only edit) keeps its owner live. In
+    Python that includes a wrapped header joined on one line, or the
+    reverse, in the block that deletes the body line. A
     removed import, re-export, comment or closing bracket records
     nothing, and a module-level deletion has no owner and records
     nothing.
@@ -98,6 +100,8 @@ no end-to-end corpus a downstream consumer could run against.
     rule Python reported the comment text as a changed `predicate` and
     could grade it `exposed`, and TypeScript recorded nothing for the
     removed line.
+    A docstring line in Python always leaves removed code unpaired
+    (#21458): it is never an edit of the code whose place it takes.
 
 ## Required Evidence
 

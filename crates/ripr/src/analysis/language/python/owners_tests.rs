@@ -1,6 +1,7 @@
 use super::PythonFramework;
 use super::admission::{PythonAdmissionContext, PythonTestFunction, assertion_admission};
 use super::conditional_defs::live_conditional_functions;
+use super::conditional_methods::{another_source_may_supply, conditional_methods};
 use super::module_constants::{
     PythonModuleConstant, PythonModuleNames, constants_visible_in_function, python_test_rebinding,
 };
@@ -160,6 +161,46 @@ pub(super) fn collect_owners_from_statements(
                     module_constants,
                     out,
                 );
+                // A method under a block of the class body is an owner
+                // too, or a test of any other method would credit it (#21803).
+                let conditional = conditional_methods(&class.body, source);
+                for definition in &conditional.nested {
+                    collect_owners_from_statements(
+                        file,
+                        source,
+                        std::slice::from_ref(*definition),
+                        Some(class_path.as_str()),
+                        None,
+                        imports,
+                        module_constants,
+                        out,
+                    );
+                }
+                for definition in class
+                    .body
+                    .iter()
+                    .chain(conditional.nested.iter().copied())
+                    .filter(|definition| conditional.marks(definition))
+                {
+                    let lines = line_for_range_start(source, definition.range())
+                        ..=line_for_range_end(source, definition.range());
+                    for owner in &mut out[first..] {
+                        if lines.contains(&owner.start_line) {
+                            let facts = &mut owner.class_facts;
+                            facts.other_branch_defines |= conditional.may_be_replaced(definition);
+                            facts.replaced_in_class |= conditional.is_replaced(definition);
+                            if conditional.may_be_skipped(definition) {
+                                facts.definition_may_be_skipped = true;
+                                facts.another_source_may_supply |= another_source_may_supply(
+                                    class,
+                                    &owner.name,
+                                    conditional.may_be_absent(definition),
+                                    source,
+                                );
+                            }
+                        }
+                    }
+                }
                 // Class-level facts a dunder binding relies on (#9421): a class
                 // with decorators, a metaclass, odd body statements or a second
                 // definition of the same path may run another method than the
@@ -712,6 +753,12 @@ fn owner_from_function(
         !decorators.is_empty() || is_async,
         binding_only,
     )
+    .with_forwards_to(
+        decorators
+            .is_empty()
+            .then(|| super::term_activation::forwarded_call(args, body))
+            .flatten(),
+    )
     .with_calls_own_name(super::module_callees::calls_own_name(
         &text_for_range(context.source, range),
         name,
@@ -721,11 +768,28 @@ fn owner_from_function(
         args,
         &parameters,
     ));
-    let same_class_callees = super::same_class_callees::same_class_callees_from_body(
-        body,
-        super::same_class_callees::method_receiver_name(&parameters, &decorators),
-        super::same_class_callees::receiver_is_instance(&decorators),
-    );
+    let (same_class_callees, mut same_class_dispatch) =
+        super::same_class_callees::same_class_callees_from_body(
+            body,
+            super::same_class_callees::method_receiver_name(&parameters, &decorators),
+            super::same_class_callees::receiver_is_instance(&decorators),
+            &parameters
+                .iter()
+                .map(|parameter| parameter.name.as_str())
+                .collect::<Vec<_>>(),
+        );
+    // #18358: a parameter or local named `getattr` is not the builtin. A module
+    // binding of the name is refused for the whole file after extraction.
+    if !same_class_dispatch.is_empty()
+        && super::module_constants::closure_owner_scope_names(
+            args,
+            body,
+            &text_for_range(context.source, range),
+        )
+        .is_none_or(|names| names.iter().any(|name| name == "getattr"))
+    {
+        same_class_dispatch.clear();
+    }
     // A handler whose every decorator is a static route decorator is called
     // by the framework when its route is requested, so a helper it calls is
     // reached through the handler (#14150), like a click command through its
@@ -778,7 +842,7 @@ fn owner_from_function(
         } else {
             (Vec::new(), Vec::new())
         };
-    let value_refs = super::module_callees::own_scope_value_refs(body, &parameters);
+    let value_refs = super::module_callees::own_scope_value_refs(body, args);
     let alias_callees = if transparent_decorators || click_command || routed_handler {
         super::module_callees::own_scope_alias_calls(body, &parameters)
     } else {
@@ -791,14 +855,10 @@ fn owner_from_function(
     } else {
         Vec::new()
     };
+    let may_yield = term_facts.may_yield();
     let constructs_own_class = context.class_context.is_some()
         && classmethod_only
-        && super::owner_method_result::constructs_own_class(
-            args,
-            body,
-            is_async,
-            term_facts.may_yield(),
-        );
+        && super::owner_method_result::constructs_own_class(args, body, is_async, may_yield);
     // The repair-placement reader needs more than `constructs_own_class`: a
     // body that can run off its end hands back `None` on that path, so it is
     // no factory for a receiver the repair card names (#18811).
@@ -823,10 +883,13 @@ fn owner_from_function(
         parameters,
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
+        used_otherwise: false,
+        used_beyond_raises: false,
         module_constants: constants_visible_in_function(
             context.module_constants,
             args,
@@ -834,6 +897,7 @@ fn owner_from_function(
             &text_for_range(context.source, range),
         ),
         same_class_callees,
+        same_class_dispatch,
         module_callees,
         opaque_callees,
         opaque_decorator,
@@ -850,6 +914,17 @@ fn owner_from_function(
             direct_class_return: direct_class_return(body),
             constructs_own_class,
             constructs_own_class_on_every_path,
+            returns_only_class: if context.class_context.is_none() {
+                super::owner_method_result::returns_only_class(
+                    args,
+                    body,
+                    is_async,
+                    may_yield,
+                    &text_for_range(context.source, range),
+                )
+            } else {
+                None
+            },
             bound_names: super::module_constants::closure_owner_scope_names(
                 args,
                 body,
@@ -869,6 +944,7 @@ fn owner_from_function(
         route_app_aliases: Vec::new(),
         pydantic_validator: false,
         generated_machine_reach: Vec::new(),
+        returned_by_decorators: Vec::new(),
     }
 }
 
@@ -986,12 +1062,16 @@ fn owner_from_class(
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
+        used_otherwise: false,
+        used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
+        same_class_dispatch: Vec::new(),
         module_callees: Vec::new(),
         opaque_callees: Vec::new(),
         opaque_decorator: None,
@@ -1016,6 +1096,7 @@ fn owner_from_class(
         route_app_aliases: Vec::new(),
         pydantic_validator: false,
         generated_machine_reach: Vec::new(),
+        returned_by_decorators: Vec::new(),
     }
 }
 
@@ -1044,12 +1125,16 @@ pub(super) fn module_owner(
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
+        used_otherwise: false,
+        used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
+        same_class_dispatch: Vec::new(),
         module_callees: Vec::new(),
         opaque_callees: Vec::new(),
         opaque_decorator: None,
@@ -1074,6 +1159,7 @@ pub(super) fn module_owner(
         route_app_aliases: Vec::new(),
         pydantic_validator: false,
         generated_machine_reach: Vec::new(),
+        returned_by_decorators: Vec::new(),
     }
 }
 
@@ -1554,6 +1640,7 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     ),
                     taken_exit,
+                    warning_may_fail: false,
                 });
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1750,6 +1837,7 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     ),
                     taken_exit,
+                    warning_may_fail: false,
                 });
             }
             Stmt::ClassDef(class) if local_classes.is_last_definition(class) => {
@@ -1844,6 +1932,8 @@ pub(super) fn collect_tests_from_statements(
                     let unresolved_base =
                         !class_is_unittest && has_unresolved_base(statements, class);
                     for test in &mut out[first_class_test..] {
+                        test.constant_rebinding.class_may_replace_methods |=
+                            local_classes.may_replace_methods.contains(class_name);
                         test.activation_controls.extend(
                             local_classes
                                 .class_activation_controls
@@ -2433,6 +2523,8 @@ struct LocalTestClasses<'a> {
     last_definitions: BTreeSet<*const ast::StmtClassDef>,
     /// Marks on known local ancestors can control an overridden test too.
     class_decorators: BTreeMap<&'a str, Vec<String>>,
+    /// The class or a known local base may supply a different test body.
+    may_replace_methods: BTreeSet<&'a str>,
     /// Argnames a class-level (or ancestor) pytest parametrize supplies.
     class_direct_parametrized: BTreeMap<&'a str, Vec<String>>,
     class_unsettled_indirect: BTreeMap<&'a str, Vec<String>>,
@@ -2563,15 +2655,20 @@ impl<'a> LocalTestClasses<'a> {
             found
                 .class_unsettled_indirect
                 .insert(name, unsettled_indirect);
-            let controls = scope
-                .ancestors_or_self(name)
-                .iter()
-                .filter_map(|ancestor| {
-                    scope
-                        .defs
-                        .get(ancestor)
-                        .zip(found.definition_imports.get(ancestor))
-                })
+            let ancestors = scope.ancestors_or_self(name);
+            let declarations = ancestors.iter().filter_map(|ancestor| {
+                scope
+                    .defs
+                    .get(ancestor)
+                    .zip(found.definition_imports.get(ancestor))
+            });
+            if declarations.clone().any(|((_, class), imports)| {
+                !class.keywords.is_empty()
+                    || super::test_activation::decorators_may_wrap(&class.decorator_list, imports)
+            }) {
+                found.may_replace_methods.insert(name);
+            }
+            let controls = declarations
                 .flat_map(|((_, class), imports)| {
                     super::test_activation::activation_controls(
                         &class.decorator_list,

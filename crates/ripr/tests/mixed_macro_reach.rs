@@ -148,7 +148,7 @@ fn weak_direct_oracle_preserves_the_macro_witness_in_ready_and_draft() -> Result
             human.contains("outer_triples") && human.contains("call_inner!"),
             "{human}"
         );
-        assert!(!human.contains("Write a test for it"), "{human}");
+        assert!(!offers_stub(&human), "{human}");
     }
     Ok(())
 }
@@ -188,4 +188,10 @@ fn lexical_transitive_route_with_weak_direct_keeps_the_gap() -> Result<(), Strin
     let finding = owner(&output)?;
     assert_ordinary_weak_gap(finding);
     Ok(())
+}
+
+/// Whether `check` printed either heading that stands above a stub command.
+fn offers_stub(screen: &str) -> bool {
+    screen.contains("Write a test for it:")
+        || screen.contains("If no existing test covers it, start one:")
 }

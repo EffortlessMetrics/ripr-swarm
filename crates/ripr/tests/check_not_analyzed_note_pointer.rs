@@ -173,6 +173,33 @@ fn a_config_without_a_language_list_keeps_detected_python() -> Result<(), String
     require(&screen, PYTHON_NOTE, true)
 }
 
+/// #17738: with no marker file and no root source, Python below root `test/`
+/// (singular) enables the preview as `tests/` does. A directory that only
+/// starts with the same letters does not.
+#[test]
+fn python_below_a_singular_test_directory_enables_the_preview() -> Result<(), String> {
+    for (directory, enabled) in [("test", true), ("testing", false)] {
+        let repo = Repo::create()?;
+        repo.git(&["rm", "-q", "over.py"])?;
+        for name in ["pkg", directory] {
+            std::fs::create_dir(repo.0.join(name)).map_err(|e| e.to_string())?;
+        }
+        repo.write("pkg/over.py", OLD_PYTHON)?;
+        repo.write(
+            &format!("{directory}/test_over.py"),
+            "from pkg.over import over\n\n\ndef test_over():\n    assert over(11)\n",
+        )?;
+        repo.git(&["add", "-A"])?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "layout"])?;
+        repo.write("pkg/over.py", NEW_PYTHON)?;
+        let screen = repo.check_change()?;
+        require(&screen, "Changed file(s) by language: python = 1\n", true)?;
+        require(&screen, "1 changed behavior checked", enabled)?;
+        require(&screen, PYTHON_NOTE, !enabled)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_preview_language_keeps_the_pointer_and_its_note() -> Result<(), String> {
     let repo = Repo::create()?;
@@ -254,30 +281,30 @@ fn two_preview_languages_off_get_named_lines_and_one_combined_snippet() -> Resul
 
 /// A mixed repository keeps its crate under `backend/`, so the root has no
 /// Rust marker. Its Rust change is analyzed, and the snippet that turns
-/// Python on must keep `rust`: pasted without it, the next run would report
+/// TypeScript on must keep `rust`: pasted without it, the next run would report
 /// the Rust file as not analyzed.
 #[test]
 fn the_snippet_keeps_rust_for_a_crate_nested_below_the_root() -> Result<(), String> {
     let repo = Repo::create()?;
     repo.git(&["rm", "-q", "-r", "Cargo.toml", "src", "over.py"])?;
-    for dir in ["backend/src", "scripts/tools"] {
+    for dir in ["backend/src", "web"] {
         std::fs::create_dir_all(repo.0.join(dir)).map_err(|e| e.to_string())?;
     }
     repo.write("backend/Cargo.toml", CARGO_TOML)?;
     repo.write("backend/src/lib.rs", OLD_RUST)?;
-    repo.write("scripts/pyproject.toml", "[project]\nname = \"tools\"\n")?;
-    repo.write("scripts/tools/over.py", OLD_PYTHON)?;
+    repo.write("web/package.json", "{\"name\": \"web\"}\n")?;
+    repo.write("web/over.ts", OLD_TS)?;
     repo.git(&["add", "-A"])?;
     repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "nested"])?;
     repo.write("backend/src/lib.rs", NEW_RUST)?;
-    repo.write("scripts/tools/over.py", NEW_PYTHON)?;
+    repo.write("web/over.ts", NEW_TS)?;
     let screen = repo.check_change()?;
-    // The premise: Rust was analyzed, Python was not.
+    // The premise: Rust was analyzed, TypeScript was not.
     require(&screen, "backend/src/lib.rs:2", true)?;
-    require(&screen, PYTHON_NOTE, true)?;
+    require(&screen, "Note: this diff contains 1 TypeScript file.", true)?;
     require(
         &screen,
-        "[languages]\nenabled = [\"rust\", \"python\"]\n",
+        "[languages]\nenabled = [\"rust\", \"typescript\"]\n",
         true,
     )?;
     // `ripr doctor` prints the same list for the same root.
@@ -288,7 +315,7 @@ fn the_snippet_keeps_rust_for_a_crate_nested_below_the_root() -> Result<(), Stri
         .map_err(|e| e.to_string())?;
     require(
         &String::from_utf8_lossy(&doctor.stdout),
-        "Set `enabled = [\"rust\", \"python\"]` under `[languages]`",
+        "Set `enabled = [\"rust\", \"typescript\"]` under `[languages]`",
         true,
     )
 }
@@ -552,4 +579,75 @@ fn hint_for_bare_table_is_a_line_to_set(before: &str) -> Result<(), String> {
             String::from_utf8_lossy(&validate.stderr)
         ))
     }
+}
+
+/// The paragraph that says why detection left an adapter off (#17738).
+const DETECTION_REASON: &str = "on by itself when the root has";
+
+/// #17738: with no language list, the note names what detection looked for and
+/// did not find. Adding one of the named files turns the adapter on, so the
+/// sentence states the rule that decided.
+#[test]
+fn an_undetected_preview_language_says_what_detection_looked_for() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["rm", "-q", "over.py"])?;
+    for dir in ["mypkg", "app"] {
+        std::fs::create_dir_all(repo.0.join(dir)).map_err(|e| e.to_string())?;
+    }
+    repo.write("mypkg/over.py", OLD_PYTHON)?;
+    repo.write("app/over.js", "exports.over = (qty) => qty > 10;\n")?;
+    repo.write("package.json", "{}\n")?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "nested"])?;
+    repo.write("mypkg/over.py", NEW_PYTHON)?;
+    repo.write("app/over.js", "exports.over = (qty) => qty >= 10;\n")?;
+    let screen = repo.check_change()?;
+    require(
+        &screen,
+        "ripr turns Python on by itself when the root has `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `noxfile.py`, or Python source at the root or under `src/`, `tests/` or `test/`. It found none of these.",
+        true,
+    )?;
+    // Beside a Cargo.toml, detection reads package source only at the root
+    // and under `src/`, and the sentence says the same.
+    require(
+        &screen,
+        "ripr turns TypeScript and JavaScript on by itself when the root has `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc`, TypeScript source under `src/` or `tests/`, or a `package.json` with JavaScript or TypeScript source beside it or under `src/`. It found none of these.",
+        true,
+    )?;
+    repo.write("requirements.txt", "")?;
+    repo.write("mypkg/over.py", OLD_PYTHON)?;
+    let detected = repo.check_change()?;
+    require(&detected, PYTHON_NOTE, false)?;
+    require(&detected, DETECTION_REASON, false)
+}
+
+/// Without a `Cargo.toml` every directory the package rule reads is named.
+#[test]
+fn an_undetected_javascript_root_names_every_package_source_directory() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["rm", "-q", "-r", "Cargo.toml", "src", "over.py"])?;
+    std::fs::create_dir_all(repo.0.join("app")).map_err(|e| e.to_string())?;
+    repo.write("package.json", "{}\n")?;
+    repo.write("app/over.js", "exports.over = (qty) => qty > 10;\n")?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "js"])?;
+    repo.write("app/over.js", "exports.over = (qty) => qty >= 10;\n")?;
+    let screen = repo.check_change()?;
+    require(
+        &screen,
+        "source beside it or under `src/`, `lib/`, `test/`, `tests/`, `__tests__/` or `resources/`. It found none of these.",
+        true,
+    )
+}
+
+/// An explicit list decided, not detection: the edit below the note already
+/// says so, and no detection sentence is printed.
+#[test]
+fn an_explicit_language_list_prints_no_detection_reason() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.write("ripr.toml", "[languages]\nenabled = [\"rust\"]\n")?;
+    repo.write("over.py", NEW_PYTHON)?;
+    let screen = repo.check_change()?;
+    require(&screen, PYTHON_NOTE, true)?;
+    require(&screen, DETECTION_REASON, false)
 }

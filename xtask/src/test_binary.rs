@@ -8,6 +8,103 @@
 
 use std::path::{Path, PathBuf};
 
+/// Packed readers have no local build fallback. Require the CLI selected
+/// from the producer's Cargo messages and recheck its bytes at the point of use.
+pub(crate) fn packed_ripr_binary() -> Result<Option<String>, String> {
+    packed_cli_inputs()?
+        .map(|(path, digest)| verify_packed_cli(&path, &digest))
+        .transpose()
+}
+
+/// The refresh process runs a private copy. Check the bytes it will execute
+/// even if the selected source was replaced between selection and copying.
+pub(crate) fn check_packed_copy(path: &Path) -> Result<(), String> {
+    if let Some((_, digest)) = packed_cli_inputs()? {
+        verify_packed_cli(path, &digest)?;
+    }
+    Ok(())
+}
+
+fn packed_cli_inputs() -> Result<Option<(PathBuf, String)>, String> {
+    let partition = std::env::var("RIPR_PACKED_TEST_PARTITION");
+    if partition == Err(std::env::VarError::NotPresent)
+        && std::env::var_os("RIPR_PACKED_CLI_SHA256").is_none()
+        && std::env::var_os("RIPR_PACKED_PARTITION_TMP").is_none()
+    {
+        return Ok(None);
+    }
+    if !matches!(partition.as_deref(), Ok("1" | "2")) {
+        return Err("invalid packed partition".into());
+    }
+    let path =
+        std::env::var_os("RIPR_TEST_BINARY").ok_or("packed reader has no RIPR_TEST_BINARY")?;
+    let digest = std::env::var("RIPR_PACKED_CLI_SHA256")
+        .map_err(|error| format!("missing or invalid packed CLI digest: {error}"))?;
+    Ok(Some((PathBuf::from(path), digest)))
+}
+
+fn verify_packed_cli(path: &Path, digest: &str) -> Result<String, String> {
+    if !path.is_absolute()
+        || path.is_symlink()
+        || !path.is_file()
+        || packed_cli_sha256(path)? != digest
+    {
+        return Err(format!("missing or changed packed CLI: {}", path.display()));
+    }
+    selected_path(path)
+}
+
+fn packed_cli_sha256(path: &Path) -> Result<String, String> {
+    // Keep the byte check on every invocation. Ubuntu's optimized SHA-256
+    // avoids repeatedly hashing a large executable in unoptimized test code.
+    #[cfg(target_os = "linux")]
+    if Path::new("/usr/bin/openssl").is_file() {
+        let bytes = crate::run::capture_process_output_isolated(
+            "/usr/bin/openssl",
+            &[
+                "dgst".into(),
+                "-sha256".into(),
+                "-binary".into(),
+                selected_path(path)?,
+            ],
+            &[],
+            &["OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES"],
+            &[],
+        )
+        .map_err(|error| error.message)?;
+        if bytes.len() != 32 {
+            return Err("unexpected packed CLI SHA-256 output".into());
+        }
+        return Ok(crate::reports::release_server::hex_lower(&bytes));
+    }
+    crate::reports::release_server::sha256_file(path)
+}
+
+#[test]
+fn packed_cli_refuses_missing_or_substituted_executables() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::fs::{File, write};
+    let root = TempRoot::new("packed-cli")?;
+    let path = root.root.join("ripr with spaces");
+    write(&path, b"original CLI!")?;
+    let modified = path.metadata()?.modified()?;
+    let hash = crate::reports::release_server::sha256_file(&path)?;
+    assert_eq!(verify_packed_cli(&path, &hash)?, selected_path(&path)?);
+    let refused = |file: &Path, pin: &str| {
+        let message = format!("missing or changed packed CLI: {}", file.display());
+        assert_eq!(verify_packed_cli(file, pin), Err(message));
+    };
+    refused(&path, "wrong pin");
+    write(&path, b"different CLI")?;
+    File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(modified)?;
+    refused(&path, &hash);
+    refused(&root.root.join("missing"), &hash);
+    Ok(())
+}
+
 /// Explicit inputs to [`resolve_built_ripr_binary`]; every field is a plain
 /// path so unit tests can stage synthetic target layouts without touching
 /// process-wide environment variables.
@@ -142,6 +239,9 @@ fn resolve_llvm_cov_target(target_dir: &Path, profile: &str) -> Result<String, S
 /// workspace root from the xtask manifest location, and the profile from the
 /// test build itself.
 pub(crate) fn resolve_built_ripr_binary_from_env() -> Result<String, String> {
+    if let Some(binary) = packed_ripr_binary()? {
+        return Ok(binary);
+    }
     let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(Path::to_path_buf)

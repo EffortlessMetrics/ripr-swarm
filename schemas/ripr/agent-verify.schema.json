@@ -1,0 +1,314 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.effortlessmetrics.dev/ripr/agent-verify.schema.json",
+  "title": "ripr agent verify result",
+  "description": "The advisory before/after comparison `ripr agent verify --json` writes on stdout, and the `target/ripr/workflow/agent-verify.json` the after phase of `ripr agent repair` writes, for two `repo-exposure-json` or two `check-findings-json` snapshots; `ripr agent receipt --verify-json` reads it. A refusal (exit `2` or `3`) writes nothing on stdout, so it has no document here. A conforming document reports static evidence movement only; it says nothing about whether a test would catch a wrong change, and executed tests remain separate proof.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tool",
+    "status",
+    "inputs",
+    "artifact_currentness",
+    "summary",
+    "changed_seams",
+    "unchanged_seams",
+    "new_gaps",
+    "resolved_gaps"
+  ],
+  "properties": {
+    "schema_version": {"const": "0.3"},
+    "tool": {"const": "ripr"},
+    "status": {"const": "advisory"},
+    "inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["before", "after", "before_content_sha256", "after_content_sha256"],
+      "properties": {
+        "before": {"type": "string", "minLength": 1, "description": "The `--before` path as given."},
+        "after": {"type": "string", "minLength": 1, "description": "The `--after` path as given."},
+        "before_content_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "description": "Digest of the exact before artifact bytes compared."
+        },
+        "after_content_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "description": "Digest of the exact after artifact bytes compared."
+        }
+      }
+    },
+    "artifact_currentness": {
+      "description": "How each snapshot relates to the checkout now. A snapshot at an older commit is historical. A snapshot at the current commit is dirty when it was produced from uncommitted changes or the worktree has uncommitted changes now, else current. The pair reads `current`, `historical_noncurrent`, `historical_before_current_after`, `current_before_historical_after`, `dirty_before`, `dirty_after` or `dirty_both`; a dirty side wins over the other side's label.",
+      "enum": [
+        "current",
+        "historical_noncurrent",
+        "historical_before_current_after",
+        "current_before_historical_after",
+        "dirty_before",
+        "dirty_after",
+        "dirty_both"
+      ]
+    },
+    "before_produced_from_dirty": {
+      "const": true,
+      "description": "Present only when the before snapshot was produced from a dirty worktree and is now historical."
+    },
+    "after_produced_from_dirty": {
+      "const": true,
+      "description": "Present only when the after snapshot was produced from a dirty worktree and is now historical."
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["improved", "changed", "regressed", "unchanged", "new", "resolved", "gap_movement"],
+      "properties": {
+        "improved": {"type": "integer", "minimum": 0},
+        "changed": {"type": "integer", "minimum": 0},
+        "regressed": {"type": "integer", "minimum": 0},
+        "unchanged": {"type": "integer", "minimum": 0},
+        "new": {"type": "integer", "minimum": 0},
+        "resolved": {"type": "integer", "minimum": 0},
+        "gap_movement": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["closed", "opened", "strengthened", "weakened", "unchanged", "new", "removed", "changed"],
+          "properties": {
+            "closed": {"type": "integer", "minimum": 0},
+            "opened": {"type": "integer", "minimum": 0},
+            "strengthened": {"type": "integer", "minimum": 0},
+            "weakened": {"type": "integer", "minimum": 0},
+            "unchanged": {"type": "integer", "minimum": 0},
+            "new": {"type": "integer", "minimum": 0},
+            "removed": {"type": "integer", "minimum": 0},
+            "changed": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "changed_seams": {
+      "type": "array",
+      "description": "Seams whose grip class moved, improved and changed first, then regressed.",
+      "items": {
+        "allOf": [
+          {"$ref": "#/$defs/movement"},
+          {"properties": {"change": {"enum": ["improved", "changed", "regressed"]}}}
+        ]
+      }
+    },
+    "unchanged_seams": {
+      "type": "array",
+      "description": "Seams in both snapshots whose grip class did not move.",
+      "items": {"allOf": [{"$ref": "#/$defs/movement"}, {"properties": {"change": {"const": "unchanged"}}}]}
+    },
+    "new_gaps": {
+      "type": "array",
+      "description": "Seams only the after snapshot has.",
+      "items": {"allOf": [{"$ref": "#/$defs/seam"}, {"properties": {"change": {"const": "new"}}}]}
+    },
+    "resolved_gaps": {
+      "type": "array",
+      "description": "Seams only the before snapshot has.",
+      "items": {"allOf": [{"$ref": "#/$defs/seam"}, {"properties": {"change": {"const": "resolved"}}}]}
+    },
+    "owner_opt_outs": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Present only when an owner opt-out withheld seams; they are excluded from both snapshots and not counted as new, resolved or removed.",
+      "required": ["withheld", "reason", "seam_ids", "owners", "excluded_from"],
+      "properties": {
+        "withheld": {"type": "integer", "minimum": 1},
+        "reason": {"const": "owner_mutants_skip"},
+        "seam_ids": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "owners": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "excluded_from": {"const": "both_snapshots"}
+      }
+    },
+    "bound_gap": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Present only for `--gap-id`: the bound gap read open in the before snapshot and `exposed` in the after snapshot. Any other outcome is a refusal with no document.",
+      "required": ["gap_id", "before_classification", "after_classification", "file", "line", "closed"],
+      "properties": {
+        "gap_id": {"type": "string", "minLength": 1},
+        "before_classification": {
+          "enum": [
+            "weakly_exposed",
+            "reachable_unrevealed",
+            "no_static_path",
+            "infection_unknown",
+            "propagation_unknown",
+            "static_unknown"
+          ]
+        },
+        "after_classification": {"const": "exposed"},
+        "file": {"type": "string", "minLength": 1},
+        "line": {"type": "integer", "minimum": 1},
+        "closed": {"const": true}
+      }
+    }
+  },
+  "$defs": {
+    "movement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seam_id",
+        "seam_kind",
+        "file",
+        "line",
+        "before",
+        "after",
+        "change",
+        "gap_movement",
+        "evidence_delta",
+        "evidence_source",
+        "reach_delta",
+        "activate_delta",
+        "propagate_delta",
+        "observe_delta",
+        "discriminate_delta",
+        "observed_values_added",
+        "observed_values_removed",
+        "missing_discriminators_resolved",
+        "missing_discriminators_reopened",
+        "oracle_strength_delta",
+        "related_test_delta",
+        "no_movement_reason",
+        "after_missing_discriminators",
+        "after_discriminate_state",
+        "after_open_legs"
+      ],
+      "properties": {
+        "seam_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The seam id from a repo-exposure snapshot, or the canonical gap id from a check-findings snapshot."
+        },
+        "seam_kind": {"type": "string", "minLength": 1},
+        "file": {"type": "string", "minLength": 1},
+        "line": {"type": "integer", "minimum": 1},
+        "before": {
+          "enum": [
+            "strongly_gripped",
+            "weakly_gripped",
+            "ungripped",
+            "reachable_unrevealed",
+            "activation_unknown",
+            "propagation_unknown",
+            "observation_unknown",
+            "discrimination_unknown",
+            "opaque",
+            "intentional",
+            "suppressed"
+          ]
+        },
+        "after": {
+          "enum": [
+            "strongly_gripped",
+            "weakly_gripped",
+            "ungripped",
+            "reachable_unrevealed",
+            "activation_unknown",
+            "propagation_unknown",
+            "observation_unknown",
+            "discrimination_unknown",
+            "opaque",
+            "intentional",
+            "suppressed"
+          ]
+        },
+        "change": {
+          "description": "How the grip class moved: up the grip ranking (`improved`), down it (`regressed`), to another class of the same rank (`changed`), or not at all (`unchanged`).",
+          "enum": ["improved", "changed", "regressed", "unchanged"]
+        },
+        "gap_movement": {
+          "description": "Whether the seam needs review attention before and after: `closed` (it no longer does), `opened` (it now does), `improved` or `regressed` (it still does, with a better or worse class), `changed`, or `unchanged`. A `closed` movement drops to `improved` while the after evidence still has a statically contradicted related test.",
+          "enum": ["closed", "opened", "improved", "regressed", "changed", "unchanged"]
+        },
+        "evidence_delta": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "evidence_source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "`evidence_record`, `legacy_fields` or `check_output_finding`, or `<before> -> <after>` when the two snapshots used different sources."
+        },
+        "reach_delta": {"if": {"type": "object"}, "then": {"$ref": "#/$defs/stage_delta"}, "else": {"type": "null"}},
+        "activate_delta": {"if": {"type": "object"}, "then": {"$ref": "#/$defs/stage_delta"}, "else": {"type": "null"}},
+        "propagate_delta": {"if": {"type": "object"}, "then": {"$ref": "#/$defs/stage_delta"}, "else": {"type": "null"}},
+        "observe_delta": {"if": {"type": "object"}, "then": {"$ref": "#/$defs/stage_delta"}, "else": {"type": "null"}},
+        "discriminate_delta": {
+          "if": {"type": "object"},
+          "then": {"$ref": "#/$defs/stage_delta"},
+          "else": {"type": "null"}
+        },
+        "observed_values_added": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "observed_values_removed": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "missing_discriminators_resolved": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "missing_discriminators_reopened": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "oracle_strength_delta": {
+          "type": ["string", "null"],
+          "description": "`<before> -> <after>` oracle strength when it moved, else null."
+        },
+        "related_test_delta": {"type": "integer"},
+        "no_movement_reason": {"type": ["string", "null"]},
+        "after_missing_discriminators": {
+          "description": "Null when the after snapshot did not record the field; only a present list, possibly empty, can establish that no discriminator is missing.",
+          "if": {"type": "array"},
+          "then": {"type": "array", "items": {"type": "string", "minLength": 1}},
+          "else": {"type": "null"}
+        },
+        "after_discriminate_state": {"type": ["string", "null"]},
+        "after_open_legs": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "seam": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seam_id", "seam_kind", "file", "line", "grip_class", "change"],
+      "properties": {
+        "seam_id": {"type": "string", "minLength": 1},
+        "seam_kind": {"type": "string", "minLength": 1},
+        "file": {"type": "string", "minLength": 1},
+        "line": {"type": "integer", "minimum": 1},
+        "grip_class": {
+          "enum": [
+            "strongly_gripped",
+            "weakly_gripped",
+            "ungripped",
+            "reachable_unrevealed",
+            "activation_unknown",
+            "propagation_unknown",
+            "observation_unknown",
+            "discrimination_unknown",
+            "opaque",
+            "intentional",
+            "suppressed"
+          ]
+        },
+        "change": {"enum": ["new", "resolved"]}
+      }
+    },
+    "stage_delta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "before_state",
+        "after_state",
+        "before_confidence",
+        "after_confidence",
+        "before_summary",
+        "after_summary"
+      ],
+      "properties": {
+        "before_state": {"type": ["string", "null"]},
+        "after_state": {"type": ["string", "null"]},
+        "before_confidence": {"type": ["string", "null"]},
+        "after_confidence": {"type": ["string", "null"]},
+        "before_summary": {"type": ["string", "null"]},
+        "after_summary": {"type": ["string", "null"]}
+      }
+    }
+  }
+}
