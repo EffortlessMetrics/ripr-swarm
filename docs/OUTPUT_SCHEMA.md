@@ -12447,8 +12447,11 @@ Field contract:
   headline-eligible recommendations or strengthen their evidence;
   `summary.unchanged_tests` still records that tests changed. A record with
   `reason: "suppressed_by_policy"` was matched by `--suppression-policy` (or a
-  suppression recorded in `--check-output`) and its `message` names the entry;
-  `gate evaluate` reads such records as non-blocking. Seam records carry the
+  suppression recorded in `--check-output`) and its `message` names the entry,
+  with the policy entry's owner and reason, and its `class` keeps the grip
+  class;
+  `gate evaluate` reads such records as non-blocking and repeats the message as
+  the decision's `gate_reason` (#21201). Seam records carry the
   optional `canonical_gap_id` when the seam has one, so a suppressed gap that
   moved still matches its baseline entry instead of reading as resolved.
   On the gap-ledger route, `unavailable_typescript_package_root` withholds

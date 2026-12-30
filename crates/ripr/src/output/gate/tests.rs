@@ -406,6 +406,72 @@ created_at = "2026-01-01"
     Ok(())
 }
 
+/// #21201: a row past its review date still applies, but the run says so, and a
+/// row that names the blocking gap without matching it is named with the reason.
+#[test]
+fn gate_acknowledgement_rows_that_need_attention_are_named_in_warnings() -> Result<(), String> {
+    let row = |extra: &str| {
+        format!(
+            r#"
+schema_version = 1
+[[acknowledgements]]
+acknowledgement_id = "ack-pricing-threshold"
+canonical_gap_id = "gap:dedf923a13a00573"
+reason = "accepted for this PR"
+actor = "reviewer"
+created_at = "2026-01-01"
+{extra}
+"#
+        )
+    };
+    let today = crate::output::suppressions::current_iso_date();
+    let run = |extra: &str| -> Result<(String, Vec<String>), String> {
+        let (_fixture, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        let name = "rows-needing-attention-acknowledgements.toml";
+        fs::write(input.root.join(name), row(extra))
+            .map_err(|err| format!("write acknowledgements ledger: {err}"))?;
+        input.acknowledgements = Some(PathBuf::from(name));
+        let report = build_gate_decision_report(&input)?;
+        let named = report
+            .warnings
+            .into_iter()
+            .filter(|warning| warning.contains("`ack-pricing-threshold`"))
+            .collect();
+        Ok((report.status, named))
+    };
+
+    for due in ["2020-01-01", today.as_str()] {
+        let (status, named) = run(&format!("review_after = \"{due}\""))?;
+        assert_eq!(status, "acknowledged", "{named:?}");
+        assert!(
+            named.len() == 1 && named[0].contains(&format!("due for review on {due}")),
+            "{named:?}"
+        );
+    }
+    let (status, named) = run("review_after = \"2999-01-01\"")?;
+    assert_eq!(
+        (status.as_str(), named.len()),
+        ("acknowledged", 0),
+        "{named:?}"
+    );
+
+    for (extra, reason) in [
+        ("seam_id = \"deadbeef\"", "its `seam_id` is `deadbeef`"),
+        (
+            "repository = \"/elsewhere\"",
+            "its `repository` is `/elsewhere`",
+        ),
+    ] {
+        let (status, named) = run(extra)?;
+        assert_eq!(status, "blocked", "{named:?}");
+        assert!(
+            named.len() == 1 && named[0].contains("was not applied") && named[0].contains(reason),
+            "{named:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn gate_malformed_structured_acknowledgement_is_config_error() -> Result<(), String> {
     let (_fixture, mut input) = fixture_input(GateMode::Acknowledgeable)?;
@@ -4810,6 +4876,7 @@ fn given_candidate_without_any_identity_then_baseline_identity_uses_path_line_cl
         suppressed: false,
         configured_off: false,
         suppression_reason: None,
+        suppression_detail: None,
         summary_reason: None,
         why_not_actionable: None,
         gap_ledger_gate_candidate: false,

@@ -14,7 +14,7 @@
 use crate::analysis::ClassifiedSeam;
 use crate::output::suppressions::{
     CheckSuppressionCandidate, SuppressionEntry, SuppressionKind, apply_check_suppressions,
-    current_iso_date, exposure_gap_suppression_entries, function_selector_label,
+    current_iso_date, exposure_gap_suppression_entries, function_selector_label, is_expired,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -135,10 +135,21 @@ impl ReviewCommentsSuppression {
                 .warnings
                 .extend(warnings.into_iter().filter(|w| w.starts_with("expired ")));
             for (seam_id, selector) in matched {
+                // The entry's own owner and reason, so a reader can ask the
+                // right person (#21201). Several live entries can share one
+                // selector; the matcher applies the first.
+                let recorded = applicable
+                    .iter()
+                    .find(|entry| {
+                        entry_label(entry) == selector
+                            && !is_expired(entry.expires.as_deref(), &self.today)
+                    })
+                    .map(|entry| format!(" (owner: {}; reason: {})", entry.owner, entry.reason))
+                    .unwrap_or_default();
                 resolved.by_seam.insert(
                     seam_id,
                     format!(
-                        "Suppressed by suppression policy `{}` entry `{selector}`.",
+                        "Suppressed by suppression policy `{}` entry `{selector}`{recorded}.",
                         policy.path
                     ),
                 );
