@@ -519,7 +519,7 @@ pub(crate) use name_sites::NameSites;
 /// [`prose_path_text`] does, where the finished text quotes it as a name
 /// ([`NameSites`]). A test title is not a name of this kind: the fragment that
 /// prints one spells it, so no title can change text it did not write.
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LineBreakNames(std::collections::BTreeSet<String>);
 
 impl LineBreakNames {
@@ -553,9 +553,28 @@ impl LineBreakNames {
         }
     }
 
-    pub(crate) fn keep_on_one_line(&self, report: String) -> String {
+    /// `fragment`, one field of a preview repair card that quotes some of
+    /// these names, with each spelled the way [`prose_path_text`] does. It
+    /// also covers a name with no text before its first break, so pass one
+    /// field, never a finished report.
+    pub(crate) fn spell_in(&self, fragment: &str) -> String {
+        let mut names: Vec<&String> = self.0.iter().collect();
+        // Longest first: one name can be the tail of another.
+        names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        names.into_iter().fold(fragment.to_string(), |text, name| {
+            text.replace(name.as_str(), &prose_path_text(name))
+        })
+    }
+
+    pub(crate) fn keep_on_one_line(&self, mut report: String) -> String {
         if self.0.is_empty() {
             return report;
+        }
+        // The Python adapter's reason for a module-level change quotes the
+        // file name whole, also when nothing precedes its first break.
+        for name in &self.0 {
+            let quoted = |name: &str| format!("module-level behavior in `{name}`");
+            report = report.replace(&quoted(name), &quoted(&prose_path_text(name)));
         }
         let mut sites = NameSites::in_text(&report);
         for name in &self.0 {

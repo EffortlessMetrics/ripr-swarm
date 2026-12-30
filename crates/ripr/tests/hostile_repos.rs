@@ -4927,4 +4927,209 @@ mod line_break_names {
         run(&hostile, &["status"])?;
         Ok(())
     }
+
+    const PY_CAP: &str = "def cap(a):\n    if a > 3:\n        return 3\n    return a\n";
+    const TS_CAP: &str =
+        "export function cap(a: number) {\n  if (a > 3) { return 3; }\n  return a;\n}\n";
+
+    /// A preview-language repository: `base` committed on `main`, then the
+    /// `changed` files rewritten in one commit on a new branch.
+    fn preview_repo(
+        root: &Path,
+        language: &str,
+        base: &[(&str, &str)],
+        changed: &[(&str, &str)],
+    ) -> Result<(), String> {
+        let write = |rel: &str, body: &str| {
+            let path = root.join(rel);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+            }
+            fs::write(path, body).map_err(|e| format!("write {rel:?} failed: {e}"))
+        };
+        write(
+            "ripr.toml",
+            &format!("[languages]\nenabled = [\"{language}\"]\n"),
+        )?;
+        write(".gitignore", "/target/\n")?;
+        for (rel, body) in base {
+            write(rel, body)?;
+        }
+        git(root, &["init", "-q", "-b", "main"])?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "base"])?;
+        git(root, &["checkout", "-q", "-b", "feat"])?;
+        for (rel, body) in changed {
+            write(rel, body)?;
+        }
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "change"])
+    }
+
+    /// `pilot` on the terminal and its written summary, with no row starting
+    /// at the marker in either. Returns both.
+    fn pilot_reports(root: &Path) -> Result<(String, String), String> {
+        let ran = run(root, &["pilot"])?;
+        let summary = fs::read_to_string(root.join("target/ripr/pilot/pilot-summary.md"))
+            .map_err(|e| format!("read summary failed: {e}"))?;
+        if let Some(line) = terminal_rows(&summary).find(|l| l.trim_start().starts_with(MARKER)) {
+            return Err(format!("a file name started the line {line:?}\n{summary}"));
+        }
+        Ok((ran.stdout, summary))
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_python_preview_card() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-pycard")?;
+        let test = |module: &str| {
+            format!("from {module} import cap\n\ndef test_cap():\n    assert cap(9)\n")
+        };
+        // A project in a directory whose name holds a line break.
+        let nested = scratch.path.join("nested");
+        preview_repo(
+            &nested,
+            "python",
+            &[
+                (
+                    "a\nZZMARK/pyproject.toml",
+                    "[project]\nname = \"x\"\nversion = \"1\"\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+                ),
+                ("a\nZZMARK/pricing.py", PY_CAP),
+                ("a\nZZMARK/tests/test_cap.py", &test("pricing")),
+            ],
+            &[("a\nZZMARK/pricing.py", &PY_CAP.replace('>', ">="))],
+        )?;
+        let (terminal, summary) = pilot_reports(&nested)?;
+        for row in [
+            "changed behavior: predicate_boundary changed at a\\nZZMARK/pricing.py:2",
+            "current test evidence: a\\nZZMARK/tests/test_cap.py:3",
+            "recommended repair: strengthen test_cap in a\\nZZMARK/tests/test_cap.py",
+            "2. strengthen test_cap in a\\nZZMARK/tests/test_cap.py",
+        ] {
+            assert!(terminal.contains(row), "{row:?}\n{terminal}");
+        }
+        for row in [
+            "Changed behavior: predicate_boundary changed at a\\nZZMARK/pricing.py:2",
+            "Current test evidence: a\\nZZMARK/tests/test_cap.py:3",
+            "Suggested test target: `test_cap` in `a\\nZZMARK/tests/test_cap.py`",
+            "strengthen `test_cap` in `a\\nZZMARK/tests/test_cap.py`",
+        ] {
+            assert!(summary.contains(row), "{row:?}\n{summary}");
+        }
+
+        // A module whose name has nothing before its line break.
+        let top = scratch.path.join("top");
+        preview_repo(
+            &top,
+            "python",
+            &[
+                (
+                    "pyproject.toml",
+                    "[project]\nname = \"x\"\nversion = \"1\"\n",
+                ),
+                ("\nZZMARK.py", PY_CAP),
+                (
+                    "tests/test_cap.py",
+                    "import importlib\ncap = importlib.import_module(\"\\nZZMARK\").cap\n\ndef test_cap():\n    assert cap(9)\n",
+                ),
+            ],
+            &[("\nZZMARK.py", &PY_CAP.replace('>', ">="))],
+        )?;
+        let spelled = "changed at \\nZZMARK.py:2";
+        let (terminal, summary) = pilot_reports(&top)?;
+        assert!(terminal.contains(spelled), "{terminal}");
+        assert!(summary.contains(spelled), "{summary}");
+        run(&top, &["check"])?;
+        let full = run(&top, &["check", "--format", "human-full"])?;
+        assert!(full.stdout.contains(spelled), "{}", full.stdout);
+        let explained = run(&top, &["explain", &first_finding(&top)?])?;
+        assert!(explained.stdout.contains(spelled), "{}", explained.stdout);
+        // The JSON document keeps the name as the file system spells it.
+        let json = run(&top, &["check", "--format", "json"])?;
+        assert!(
+            json.stdout.contains("changed at \\nZZMARK.py:2"),
+            "{}",
+            json.stdout
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&json.stdout).map_err(|e| format!("not JSON: {e}"))?;
+        let card = &parsed["findings"][0]["python_repair_card"]["changed_behavior"];
+        assert!(
+            card.as_str()
+                .is_some_and(|text| text.contains("changed at \nZZMARK.py:2")),
+            "{card}"
+        );
+        Ok(())
+    }
+
+    fn first_finding(root: &Path) -> Result<String, String> {
+        let ran = run(root, &["check", "--format", "json"])?;
+        let parsed: serde_json::Value =
+            serde_json::from_str(&ran.stdout).map_err(|e| format!("not JSON: {e}"))?;
+        parsed["findings"][0]["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("no finding\n{}", ran.stdout))
+    }
+
+    /// `pilot` has no TypeScript repair card; its summaries stay free of
+    /// split rows for a TypeScript project too.
+    #[test]
+    fn path_line_breaks_stay_inside_typescript_pilot_report() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-tspilot")?;
+        let root = scratch.path.join("nested");
+        preview_repo(
+            &root,
+            "typescript",
+            &[
+                (
+                    "a\nZZMARK/package.json",
+                    "{\"name\":\"x\",\"devDependencies\":{\"vitest\":\"1\"}}\n",
+                ),
+                ("a\nZZMARK/pricing.ts", TS_CAP),
+                (
+                    "a\nZZMARK/tests/cap.test.ts",
+                    "import { test, expect } from \"vitest\";\nimport { cap } from \"../pricing\";\ntest(\"t\", () => { expect(cap(9)).toBeTruthy(); });\n",
+                ),
+            ],
+            &[("a\nZZMARK/pricing.ts", &TS_CAP.replace("> 3", ">= 3"))],
+        )?;
+        let (terminal, _) = pilot_reports(&root)?;
+        assert!(terminal.contains("typescript"), "{terminal}");
+        Ok(())
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_top_level_preview_rows() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-toprows")?;
+        let python = scratch.path.join("python");
+        preview_repo(
+            &python,
+            "python",
+            &[("\nZZMARK.py", "a = 1\n")],
+            &[("\nZZMARK.py", "a = 2\n")],
+        )?;
+        let typescript = scratch.path.join("typescript");
+        preview_repo(
+            &typescript,
+            "typescript",
+            &[("\nZZMARK.ts", TS_CAP)],
+            &[("\nZZMARK.ts", &TS_CAP.replace("> 3", ">= 3"))],
+        )?;
+        for (root, row) in [
+            (&python, "module-level behavior in `\\nZZMARK.py`"),
+            (&typescript, "changed at \\nZZMARK.ts:2"),
+        ] {
+            run(root, &["check"])?;
+            let full = run(root, &["check", "--format", "human-full"])?;
+            assert!(full.stdout.contains(row), "{row:?}\n{}", full.stdout);
+            let explained = run(root, &["explain", &first_finding(root)?])?;
+            assert!(
+                explained.stdout.contains(row),
+                "{row:?}\n{}",
+                explained.stdout
+            );
+        }
+        Ok(())
+    }
 }

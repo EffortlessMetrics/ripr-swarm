@@ -1334,7 +1334,7 @@ fn render_finding_block(
         push_python_repair_card(&mut out, &card, finding, root, plain_repair_card_wording);
     } else if let Some(card) = typescript_preview_card(finding) {
         let explain = wording == JsonPointerWording::ExplainNamesCheck;
-        push_typescript_preview_card(&mut out, &card, root, explain);
+        push_typescript_preview_card(&mut out, &card, finding, root, explain);
         // §PR8 (RIPR-SPEC-0088): surface the full work-packet field-note when
         // actionable, or the named limitation when blocked. Emitted after the
         // preview card so it reads as a separate operator-facing section.
@@ -1565,6 +1565,7 @@ fn push_python_repair_card(
     root: &Path,
     plain_wording: bool,
 ) {
+    let one_line = |text: &str| card.line_break_names.spell_in(text);
     out.push_str("\nPython repair card (preview/advisory)\n");
     out.push_str(&format!("  card version: {}\n", card.card_version));
     out.push_str(&format!("  canonical gap: {}\n", card.canonical_gap_id));
@@ -1574,10 +1575,13 @@ fn push_python_repair_card(
     ));
     out.push_str(&format!("  repair action: {}\n", card.repair_action));
     out.push_str(&format!("  changed owner: {}\n", card.changed_owner));
-    out.push_str(&format!("  changed behavior: {}\n", card.changed_behavior));
+    out.push_str(&format!(
+        "  changed behavior: {}\n",
+        one_line(&card.changed_behavior)
+    ));
     out.push_str(&format!(
         "  current test evidence: {}\n",
-        card.current_test_evidence
+        one_line(&card.current_test_evidence)
     ));
     out.push_str(&format!(
         "  {}: {}\n",
@@ -1590,20 +1594,23 @@ fn push_python_repair_card(
     ));
     out.push_str(&format!(
         "  recommended test shape: {}\n",
-        card.recommended_test_shape
+        one_line(&card.recommended_test_shape)
     ));
     out.push_str(&format!(
         "  suggested assertion: {}\n",
         card.suggested_assertion
     ));
-    out.push_str(&format!("  suggested file: {}\n", card.suggested_test_file));
+    out.push_str(&format!(
+        "  suggested file: {}\n",
+        one_line(&card.suggested_test_file)
+    ));
     out.push_str(&format!(
         "  {}: {}\n",
         suggested_test_label(finding),
         card.suggested_test_name
     ));
     if let Some(node_id) = &card.suggested_test_node_id {
-        out.push_str(&format!("  pytest node: {node_id}\n"));
+        out.push_str(&format!("  pytest node: {}\n", one_line(node_id)));
     }
     push_project_pytest_forms(out, finding, root);
     if let Some(action) = rooted_pytest_action(finding, root) {
@@ -1646,9 +1653,11 @@ fn push_python_repair_card(
 fn push_typescript_preview_card(
     out: &mut String,
     card: &TypeScriptPreviewCard,
+    finding: &Finding,
     root: &Path,
     explain: bool,
 ) {
+    let names = crate::output::path::LineBreakNames::of_findings(root, [finding]);
     out.push_str("\nTypeScript preview card (advisory)\n");
     out.push_str(&format!("  card version: {}\n", card.card_version));
     out.push_str(&format!(
@@ -1662,7 +1671,10 @@ fn push_typescript_preview_card(
     if let Some(owner_kind) = &card.owner_kind {
         out.push_str(&format!("  owner kind: {owner_kind}\n"));
     }
-    out.push_str(&format!("  changed behavior: {}\n", card.changed_behavior));
+    out.push_str(&format!(
+        "  changed behavior: {}\n",
+        names.spell_in(&card.changed_behavior)
+    ));
     if let Some(test) = &card.related_test {
         out.push_str(&format!(
             "  related test: {}:{} {}\n",

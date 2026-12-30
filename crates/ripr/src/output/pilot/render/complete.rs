@@ -1221,7 +1221,7 @@ fn render_pilot_summary_md_unescaped(
                     "{} `{}` in `{}` (test files only)",
                     capitalized(repair_action_label(&card.repair_action)),
                     card.suggested_test_name,
-                    card.suggested_test_file
+                    card.line_break_names.spell_in(&card.suggested_test_file)
                 );
                 match card.receipt_command.as_ref() {
                     Some(receipt) => {
@@ -1238,7 +1238,7 @@ fn render_pilot_summary_md_unescaped(
                             "Run `ripr first-pr` before the test edit: it names this gap's receipt command (run any regeneration command it prints first). Then {} `{}` in `{}` (test files only), run the card's verify command, and run that receipt command:\n\n",
                             repair_action_label(&card.repair_action),
                             card.suggested_test_name,
-                            card.suggested_test_file
+                            card.line_break_names.spell_in(&card.suggested_test_file)
                         ));
                         vec![
                             &python_first_pr,
@@ -1845,7 +1845,7 @@ fn render_pilot_terminal_unescaped(
             "{} {} in {} (test files only): {}",
             repair_action_label(&card.repair_action),
             card.suggested_test_name,
-            card.suggested_test_file,
+            card.line_break_names.spell_in(&card.suggested_test_file),
             card.suggested_assertion
         );
         out.push_str("Next, in order:\n");
@@ -3161,7 +3161,8 @@ fn push_declined_rust_files_md(out: &mut String, declined: &[crate::analysis::De
     }
     out.push_str("## Rust Files Declined By A Parse Limit\n\n");
     for file in declined.iter().take(10) {
-        out.push_str(&format!("- `{}`: {}\n", declined_path(file), file.reason));
+        let path = prose_path_text(&declined_path(file));
+        out.push_str(&format!("- `{path}`: {}\n", file.reason));
     }
     if declined.len() > 10 {
         out.push_str(&format!("- and {} more\n", declined.len() - 10));
@@ -3178,7 +3179,8 @@ fn push_declined_rust_files_terminal(
     }
     out.push_str("Rust files declined by a parse limit:\n");
     for file in declined.iter().take(10) {
-        out.push_str(&format!("  {}: {}\n", declined_path(file), file.reason));
+        let path = prose_path_text(&declined_path(file));
+        out.push_str(&format!("  {path}: {}\n", file.reason));
     }
     if declined.len() > 10 {
         out.push_str(&format!("  and {} more\n", declined.len() - 10));
@@ -3235,7 +3237,8 @@ fn push_unparsed_rust_files_md(out: &mut String, unparsed: &[std::path::PathBuf]
     }
     out.push_str("## Rust Files That Do Not Parse\n\n");
     for path in unparsed.iter().take(10) {
-        out.push_str(&format!("- {}\n", code_span(&portable_path(path))));
+        let path = prose_path_text(&portable_path(path));
+        out.push_str(&format!("- {}\n", code_span(&path)));
     }
     if unparsed.len() > 10 {
         out.push_str(&format!("- and {} more\n", unparsed.len() - 10));
@@ -3249,7 +3252,7 @@ fn push_unparsed_rust_files_terminal(out: &mut String, unparsed: &[std::path::Pa
     }
     out.push_str("Rust files that do not parse:\n");
     for path in unparsed.iter().take(10) {
-        out.push_str(&format!("  {}\n", portable_path(path)));
+        out.push_str(&format!("  {}\n", prose_path_text(&portable_path(path))));
     }
     if unparsed.len() > 10 {
         out.push_str(&format!("  and {} more\n", unparsed.len() - 10));
@@ -3907,17 +3910,18 @@ fn push_python_first_use_md(out: &mut String, first_use: &PilotPythonFirstUse) {
 }
 
 fn push_python_repair_card_md(out: &mut String, card: &PythonRepairCard) {
+    let one_line = |text: &str| card.line_break_names.spell_in(text);
     out.push_str("- Top Python repairable gap:\n");
     out.push_str(&format!("  - Gap: `{}`\n", card.canonical_gap_id));
     out.push_str(&format!("  - Repair action: `{}`\n", card.repair_action));
     out.push_str(&format!("  - Changed owner: `{}`\n", card.changed_owner));
     out.push_str(&format!(
         "  - Changed behavior: {}\n",
-        card.changed_behavior
+        one_line(&card.changed_behavior)
     ));
     out.push_str(&format!(
         "  - Current test evidence: {}\n",
-        card.current_test_evidence
+        one_line(&card.current_test_evidence)
     ));
     out.push_str(&format!(
         "  - Missing discriminator: `{}`\n",
@@ -3925,7 +3929,7 @@ fn push_python_repair_card_md(out: &mut String, card: &PythonRepairCard) {
     ));
     out.push_str(&format!(
         "  - Recommended test shape: {}\n",
-        card.recommended_test_shape
+        one_line(&card.recommended_test_shape)
     ));
     out.push_str(&format!(
         "  - Suggested assertion: {}\n",
@@ -3933,7 +3937,8 @@ fn push_python_repair_card_md(out: &mut String, card: &PythonRepairCard) {
     ));
     out.push_str(&format!(
         "  - Suggested test target: `{}` in `{}`\n",
-        card.suggested_test_name, card.suggested_test_file
+        card.suggested_test_name,
+        one_line(&card.suggested_test_file)
     ));
     out.push_str(&format!("  - Verify: `{}`\n", card.verify_display()));
     if let Some(command) = card.receipt_command.as_deref() {
@@ -3968,14 +3973,18 @@ fn push_python_first_use_terminal(out: &mut String, first_use: &PilotPythonFirst
 }
 
 fn push_python_repair_card_terminal(out: &mut String, card: &PythonRepairCard) {
+    let one_line = |text: &str| card.line_break_names.spell_in(text);
     out.push_str("  language: python (preview)\n");
     out.push_str(&format!("  gap: {}\n", card.canonical_gap_id));
     out.push_str(&format!("  repair action: {}\n", card.repair_action));
     out.push_str(&format!("  changed owner: {}\n", card.changed_owner));
-    out.push_str(&format!("  changed behavior: {}\n", card.changed_behavior));
+    out.push_str(&format!(
+        "  changed behavior: {}\n",
+        one_line(&card.changed_behavior)
+    ));
     out.push_str(&format!(
         "  current test evidence: {}\n",
-        card.current_test_evidence
+        one_line(&card.current_test_evidence)
     ));
     out.push_str(&format!(
         // #4381: the label comes from the shared gap-vocabulary authority.
@@ -3987,9 +3996,12 @@ fn push_python_repair_card_terminal(out: &mut String, card: &PythonRepairCard) {
         "  recommended repair: {} {} in {}\n",
         repair_action_label(&card.repair_action),
         card.suggested_test_name,
-        card.suggested_test_file
+        one_line(&card.suggested_test_file)
     ));
-    out.push_str(&format!("  test shape: {}\n", card.recommended_test_shape));
+    out.push_str(&format!(
+        "  test shape: {}\n",
+        one_line(&card.recommended_test_shape)
+    ));
     out.push_str(&format!("  assertion: {}\n", card.suggested_assertion));
     out.push_str(&format!("  verify: {}\n", card.verify_display()));
     if let Some(command) = card.receipt_command.as_deref() {
