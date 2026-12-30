@@ -2206,6 +2206,33 @@ impl ReExportIndex {
         reached
     }
 
+    /// Whether the module `specifier` loads in `importer` is, or re-exports
+    /// from, `owner_file` (#21857). A package or path alias is not resolved
+    /// here: it may be the owner's module when it starts like an alias or its
+    /// last segment is the owner's file or folder name.
+    pub(super) fn module_may_hold_owner(
+        &self,
+        importer: &Path,
+        specifier: &str,
+        owner_file: &Path,
+    ) -> bool {
+        if is_relative_specifier(specifier) {
+            let owner = self.canonical_module(&normalized_module_path(owner_file));
+            return normalized_relative_import_module(importer, specifier, None, None)
+                .is_none_or(|module| self.reexported_modules(&module).contains(&owner));
+        }
+        let last = specifier.rsplit('/').next().unwrap_or(specifier);
+        let last = last.split('.').next().unwrap_or(last);
+        let folder = owner_file.parent().and_then(Path::file_name);
+        !specifier.starts_with("node:")
+            && (specifier.starts_with(['#', '~', '/'])
+                || specifier.starts_with("@/")
+                || [owner_file.file_stem(), folder]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| name.to_str().is_some_and(|name| name == last)))
+    }
+
     /// Every module `module`'s re-exports can bind a name from, followed
     /// through each kind of re-export edge, `module` itself included. Unlike
     /// name resolution the walk is not cut at [`MAX_REEXPORT_HOPS`]: a module

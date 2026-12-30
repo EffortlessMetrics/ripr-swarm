@@ -326,6 +326,7 @@ mod relation_index;
 mod repair_export_writes;
 #[cfg(test)]
 mod replaced_block_tests;
+mod replacement_flow;
 mod repo;
 #[cfg(test)]
 mod repo_tests;

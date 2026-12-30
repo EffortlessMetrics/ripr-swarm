@@ -29,9 +29,16 @@
 //! only when the file reaches the table by no other means and names no loader
 //! hook.
 //!
-//! Not modeled: a replacement made by a helper in another file, and a
-//! restore that returns the real function before a sibling test calls it
-//! (that sibling loses its relation).
+//! A write that needs the syntax tree is read by [`super::replacement_flow`]
+//! (#21857): an index write (`ns[key] = fake`) and a write through another
+//! binding of the module (`const o = ns`, or a parameter of a local helper
+//! called with `ns`).
+//!
+//! Not modeled: a module object read back out of another object
+//! (`const o = { ns }; o.ns.owner = fake`) or array, `Reflect.set`,
+//! `Object.defineProperties`, a helper run through `.call`, a replacement made
+//! by a helper in another file, and a restore that returns the real function
+//! before a sibling test calls it (that sibling loses its relation).
 
 use std::collections::BTreeMap;
 
@@ -58,11 +65,14 @@ pub(crate) const FUNCTION_REPLACEMENT_ANY: &str = "*";
 /// consumer of the `local.member` forms reads the entry as one.
 const TABLE_WRITE: &str = "!table:";
 
-/// What in a test file may replace the owner function.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// What in a test file may replace the owner function, the clearest first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum OwnerReplacement {
-    /// A replacement names the owner.
+    /// A replacement names the owner on a local that may hold its module.
     Named,
+    /// The replaced target or the member name is not readable from the text,
+    /// so a replacement of the owner cannot be ruled out (#21857).
+    NotRuledOut,
     /// A loader write or a whole-object replacement that names no member.
     Unnamed,
     /// A module-table write whose key may name the owner's module.
@@ -72,6 +82,27 @@ pub(crate) enum OwnerReplacement {
 /// Argument lists longer than this are not scanned; the call then replaces
 /// every name.
 const MAX_ARGUMENT_BYTES: usize = 8192;
+
+/// Member of an entry whose member name is not read and whose object must be
+/// the owner's module (#21857): `data[key] = 1` on another module's object
+/// replaces nothing here.
+pub(super) const WHOLE_MODULE_ANY: &str = "[]";
+
+/// Start of the object part of an entry on a module loaded in place. The
+/// specifier follows with each `.` written as `,`, so that every reader of
+/// `local.member` still splits the entry at the member.
+const LOADED_MODULE: &str = "require(";
+
+/// The object part of an entry on the module `specifier` loads.
+pub(super) fn loaded_module_name(specifier: &str) -> String {
+    format!("{LOADED_MODULE}{})", specifier.replace('.', ","))
+}
+
+/// The specifier [`loaded_module_name`] was given.
+fn loaded_module_specifier(local: &str) -> Option<String> {
+    let specifier = local.strip_prefix(LOADED_MODULE)?.strip_suffix(')')?;
+    Some(specifier.replace(',', "."))
+}
 
 /// Members the test file replaces with a substitute implementation.
 ///
@@ -87,6 +118,11 @@ const MAX_ARGUMENT_BYTES: usize = 8192;
 /// - `local.*`: the object reached through `local` is stubbed whole
 ///   (`sinon.stub(local)`) or through a member name that is not a plain string
 ///   literal;
+/// - `local.[]`: an index write with a key that is not read, or an unread
+///   member written through another binding of `local` (#21857). It counts
+///   only when `local` holds the owner's module;
+/// - `require(<specifier>).member` and `.[]`: the same on a module loaded in
+///   place;
 /// - [`FUNCTION_REPLACEMENT_ANY`]: the same, on a target that is not rooted
 ///   at an identifier.
 ///
@@ -106,14 +142,20 @@ const MAX_ARGUMENT_BYTES: usize = 8192;
 /// not a string literal records nothing (#20570): radash calls its own
 /// `_.replace(['a'], item, match)`, and an array written in the call is never
 /// the module that holds the owner, whichever function `replace` names. Any
-/// other target the text does not place keeps the "any member" entry.
-pub(crate) fn replaced_function_member_names(
-    source: &str,
-    string_consts: &BTreeMap<String, String>,
-) -> Vec<String> {
+/// other target the text does not place keeps the "any member" entry. A target
+/// written as any other literal that can neither hold nor name a module is
+/// skipped the same way (#20913).
+pub(crate) fn replaced_function_member_names(source: &str, program: &Program<'_>) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
-    record_object_assign_writes(source, &mut names);
-    record_module_table_and_loader_writes(source, string_consts, &mut names);
+    let mut calls = Vec::new();
+    record_object_assign_writes(source, &mut names, &mut calls);
+    // Only a module-table write reads a key from a `const` (#21706).
+    let table_keys = if source.contains("require.cache[") {
+        sole_string_consts(program)
+    } else {
+        BTreeMap::new()
+    };
+    record_module_table_and_loader_writes(source, &table_keys, &mut names);
     if super::tests_extract::ubq_replaces_an_unnamed_member(source) {
         names.insert(FUNCTION_REPLACEMENT_ANY.to_string());
     }
@@ -172,6 +214,17 @@ pub(crate) fn replaced_function_member_names(
             if !replaces {
                 continue;
             }
+            if arguments.first().is_some_and(|target| {
+                // `Object.defineProperty` writes the literal itself; a
+                // helper may write what the literal holds or names.
+                let itself = word == "defineProperty"
+                    && ["Object.", "Reflect."]
+                        .iter()
+                        .any(|object| source[..idx].ends_with(object));
+                is_literal(target) && (itself || !may_lead_to_a_module(target))
+            }) {
+                continue;
+            }
             let target = arguments.first().copied().and_then(root_identifier);
             let member = arguments.get(1).copied().and_then(plain_string_literal);
             if member.is_none()
@@ -179,6 +232,9 @@ pub(crate) fn replaced_function_member_names(
                 && arguments.first().copied().is_some_and(is_array_literal)
             {
                 continue;
+            }
+            if let Some(first) = arguments.first() {
+                record_call_write(source, first, member, &mut calls);
             }
             names.insert(replacement_entry(target, member));
         }
@@ -198,6 +254,7 @@ pub(crate) fn replaced_function_member_names(
             Some(&rest[..len]),
         ));
     }
+    names.extend(super::replacement_flow::flowing_writes(program, calls));
     names.into_iter().collect()
 }
 
@@ -252,7 +309,7 @@ pub(crate) fn owner_replacement_in_file(
     owner: &TypeScriptOwner,
     graph: &super::ReExportIndex,
 ) -> Option<OwnerReplacement> {
-    owner_replacement_beside(test, owner, &|local| {
+    owner_replacement_beside(test, owner, graph, &|local| {
         graph.is_other_default_spy(test, owner, local)
     })
 }
@@ -263,40 +320,166 @@ pub(crate) fn owner_replacement_in_file(
 pub(crate) fn owner_replacement_beside(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
+    graph: &super::ReExportIndex,
     other_default: &dyn Fn(&str) -> bool,
 ) -> Option<OwnerReplacement> {
     let names_owner =
         |member: &str| member == owner.name || (owner.exported_as_default && member == "default");
-    let entries = &test.function_replacements_in_file;
-    let named = entries.iter().any(|entry| {
-        if entry == FUNCTION_REPLACEMENT_ANY || entry.starts_with(TABLE_WRITE) {
-            return false;
+    let mut found: Option<OwnerReplacement> = None;
+    let mut note = |replacement: OwnerReplacement| {
+        found = Some(found.map_or(replacement, |known| known.min(replacement)));
+    };
+    for entry in test.function_replacements_in_file.iter() {
+        if entry == FUNCTION_REPLACEMENT_ANY {
+            note(OwnerReplacement::Unnamed);
+            continue;
         }
-        match entry.split_once('.') {
-            None => names_owner(entry),
-            Some((local, member)) => {
-                (member == "*" || names_owner(member))
-                    && !(member == "default" && other_default(local))
-                    && (test
-                        .imports_in_file
-                        .iter()
-                        .any(|import| import.local == local)
-                        || awaited_import_bindings(&test.body_text).any(|binding| binding == local))
+        if entry.starts_with(TABLE_WRITE) {
+            if table_write_may_replace(entry, owner) {
+                note(OwnerReplacement::ModuleTable);
             }
+            continue;
         }
-    });
-    if named {
-        Some(OwnerReplacement::Named)
-    } else if entries
-        .iter()
-        .any(|entry| entry == FUNCTION_REPLACEMENT_ANY)
-    {
-        Some(OwnerReplacement::Unnamed)
-    } else {
-        entries
-            .iter()
-            .any(|entry| table_write_may_replace(entry, owner))
-            .then_some(OwnerReplacement::ModuleTable)
+        let Some((local, member)) = entry.split_once('.') else {
+            if names_owner(entry) {
+                note(OwnerReplacement::NotRuledOut);
+            }
+            continue;
+        };
+        let whole = member == WHOLE_MODULE_ANY;
+        let applies = if let Some(specifier) = loaded_module_specifier(local) {
+            (whole || member == "*" || names_owner(member))
+                && graph.module_may_hold_owner(&test.file, &specifier, &owner.file)
+        } else if whole {
+            test.imports_in_file.iter().any(|import| {
+                import.local == local
+                    && (import.namespace || import.imported.as_deref() == Some("default"))
+                    && graph.module_may_hold_owner(&test.file, &import.source, &owner.file)
+            })
+        } else {
+            (member == "*" || names_owner(member))
+                && !(member == "default" && other_default(local))
+                && (test
+                    .imports_in_file
+                    .iter()
+                    .any(|import| import.local == local)
+                    || awaited_import_bindings(&test.body_text).any(|binding| binding == local))
+        };
+        if !applies {
+            continue;
+        }
+        if !whole && member != "*" {
+            return Some(OwnerReplacement::Named);
+        }
+        note(OwnerReplacement::NotRuledOut);
+    }
+    found
+}
+
+/// Whether `target` is an array, object, string or number literal (#20913).
+/// An index or a member of one (`[lib][0]`) is not.
+fn is_literal(target: &str) -> bool {
+    let target = without_parentheses(target);
+    let masked = ts_mask_literals_and_comments(target);
+    if masked.len() != target.len() {
+        return false;
+    }
+    if target.starts_with(['[', '{']) {
+        let chars: Vec<char> = masked.chars().collect();
+        return super::effect_target::matching_close(&chars, 0) == Some(chars.len() - 1);
+    }
+    plain_string_literal(target).is_some()
+        || (!target.is_empty() && target.chars().all(|digit| digit.is_ascii_digit()))
+}
+
+/// Whether a helper given the literal `target` may reach a module through it
+/// (#21857): a string that can be a specifier (`stub('../src/m', ..)`), or an
+/// array or object that holds a name or such a string
+/// (`stub({ mod: m, size: fake })`).
+fn may_lead_to_a_module(target: &str) -> bool {
+    let target = without_parentheses(target);
+    if let Some(text) = plain_string_literal(target) {
+        return may_be_specifier(text);
+    }
+    if !target.starts_with(['[', '{']) {
+        return false;
+    }
+    // Quoted text, then what the mask leaves of the code.
+    let masked = ts_mask_literals_and_comments(target);
+    if masked.len() != target.len() || masked.contains('`') {
+        return true;
+    }
+    let mut opened: Option<(usize, char)> = None;
+    for (at, ch) in masked.char_indices() {
+        match opened {
+            Some((start, quote)) if ch == quote => {
+                let key = masked[at + 1..].trim_start().starts_with(':');
+                if !key && may_be_specifier(&target[start + 1..at]) {
+                    return true;
+                }
+                opened = None;
+            }
+            None if matches!(ch, '\'' | '"') => opened = Some((at, ch)),
+            _ => {}
+        }
+    }
+    let mut rest = masked.as_str();
+    while let Some(start) = rest.find(is_javascript_identifier_char) {
+        let word = &rest[start..];
+        let len = word
+            .find(|ch| !is_javascript_identifier_char(ch))
+            .unwrap_or(word.len());
+        let (word, after) = word.split_at(len);
+        let plain = word.starts_with(|ch: char| ch.is_ascii_digit())
+            || matches!(word, "true" | "false" | "null" | "undefined")
+            || after.trim_start().starts_with(':');
+        if !plain {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
+/// Whether a string can name a module: a path or a package, with no space.
+fn may_be_specifier(text: &str) -> bool {
+    text.starts_with(['.', '/', '@', '#', '~'])
+        || (text.starts_with(|ch: char| ch.is_ascii_alphabetic())
+            && !text.contains(char::is_whitespace))
+}
+
+/// `target` without the parentheses around all of it: `({})` is `{}`, and
+/// `({}, lib)` is left as `{}, lib`, which is no literal.
+fn without_parentheses(target: &str) -> &str {
+    let mut target = target.trim();
+    while let Some(inner) = target.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        target = inner.trim();
+    }
+    target
+}
+
+/// Note a replacement call on a plain name, for the bindings that hold the
+/// same object. `argument` is a slice of `source`.
+fn record_call_write(
+    source: &str,
+    argument: &str,
+    member: Option<&str>,
+    calls: &mut Vec<super::replacement_flow::CallWrite>,
+) {
+    let Some(name) = root_identifier(argument) else {
+        return;
+    };
+    let whole = argument
+        .split(" as ")
+        .next()
+        .is_some_and(|object| !object.contains('.'));
+    let start = argument.as_ptr() as usize - source.as_ptr() as usize;
+    if let (true, Some(at)) = (whole, argument.find(name)) {
+        calls.push(super::replacement_flow::CallWrite {
+            at: start + at,
+            name: name.to_string(),
+            member: member.map(str::to_string),
+        });
     }
 }
 
@@ -367,10 +550,15 @@ pub(crate) fn sole_string_consts(program: &Program<'_>) -> BTreeMap<String, Stri
 }
 
 /// Record the members each `Object.assign(target, source, ...)` writes on a
-/// target rooted at an identifier (#17990). A target that is not (`{}`, a
-/// call result) builds a new value or is not an imported module object, so it
-/// records nothing: `Object.assign({}, defaults, options)` is ordinary code.
-fn record_object_assign_writes(source: &str, names: &mut std::collections::BTreeSet<String>) {
+/// target rooted at an identifier (#17990), or on an inline `require(...)`
+/// (#21857). Any other target (`{}`, a call result) builds a new value or is
+/// not an imported module object, so it records nothing:
+/// `Object.assign({}, defaults, options)` is ordinary code.
+fn record_object_assign_writes(
+    source: &str,
+    names: &mut std::collections::BTreeSet<String>,
+    calls: &mut Vec<super::replacement_flow::CallWrite>,
+) {
     const CALL: &str = "Object.assign";
     for (idx, _) in source.match_indices(CALL) {
         let before = source[..idx].chars().next_back();
@@ -390,19 +578,25 @@ fn record_object_assign_writes(source: &str, names: &mut std::collections::BTree
         } else {
             top_level_arguments(&inner[..end])
         };
-        let Some(target) = arguments.first().copied().and_then(root_identifier) else {
+        let Some(&first) = arguments.first() else {
+            continue;
+        };
+        let loaded = without_parentheses(first)
+            .strip_prefix("require(")
+            .and_then(|call| call.strip_suffix(')'))
+            .and_then(|specifier| plain_string_literal(specifier.trim()))
+            .map(loaded_module_name);
+        let Some(target) = root_identifier(first).or(loaded.as_deref()) else {
             continue;
         };
         for written in arguments.iter().skip(1) {
-            match object_literal_keys(written) {
-                Some(keys) => {
-                    for key in keys {
-                        names.insert(replacement_entry(Some(target), Some(key)));
-                    }
-                }
-                None => {
-                    names.insert(replacement_entry(Some(target), None));
-                }
+            let members = match object_literal_keys(written) {
+                Some(keys) => keys.into_iter().map(Some).collect(),
+                None => vec![None],
+            };
+            for member in members {
+                record_call_write(source, first, member, calls);
+                names.insert(replacement_entry(Some(target), member));
             }
         }
     }

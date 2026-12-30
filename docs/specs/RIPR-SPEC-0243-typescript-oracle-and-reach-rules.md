@@ -2678,7 +2678,11 @@ counts when it is rooted at a local the file imports (a plain identifier, a
 dotted path, a cast), at a local the test body binds with
 `const x = await import(...)`, or is not rooted at an identifier at all (a call result such as `require("./m")`); a
 global or a body-local object (`console`, `Date`, a fixture) is not the
-owner's module. A whole-object stub `stub(x)` or a member name that is not a
+owner's module. A target written as an array, object, string or number literal
+(`_.replace(['a'], null, fn)`) records nothing unless a helper may reach a
+module through it: a string that can be a specifier (`stub("./m", fakes)`), or
+a literal that holds a name or such a string (`stub({ mod: m, owner: fake })`)
+(#20913). A whole-object stub `stub(x)` or a member name that is not a
 plain string literal replaces every member of `x`. A default-exported owner
 is also named by `"default"`. The finding carries
 `typescript_spy_fabricated_observer`. That note leaves out a
@@ -2729,10 +2733,31 @@ like a `require.cache[key]` write. These conditions apply
 only to a file that writes `require.cache[key]`; a file with no such write
 records no module-table write. The limitation then says that the file writes
 the module cache, not that it replaces the owner. `delete
-require.cache[key]` only forces a fresh load and still relates. Not read: a
-replacement made by a helper in another file, and a restore before a sibling
-test's call (that sibling loses its relation). The fact is text-level and can
-only withhold.
+require.cache[key]` only forces a fresh load and still relates. An index
+write on a local (`x["owner"] = ...`, `x[key] = ...`), a destructuring target
+(`({ f: x.owner } = fakes)`) and `Object.assign(require("./m"), { owner: fake
+})` are read from the syntax tree as well (#21857), so text in a template
+literal or a comment is not a write. A write on another name for the module
+counts for the import it came from: `const o = x`, a later `o = x`, a parameter
+default, or a parameter `o` of a function, arrow or method of the file that is
+called with the plain name `x` in that position. Each name is followed by its
+scope: `o` in one function is not `o` in another. `x.store[key] = 1` and
+`put(x.store)` write a value the module holds, not the module. An unread member
+name written in one of these ways counts only when `x` is a namespace, default
+or `require` binding of a module that is, or re-exports from, the owner's file.
+`Object.defineProperty({}, key, d)` on a literal, and a local bound to one,
+replaces nothing. When the member name or the target is not readable, the
+finding says that ripr cannot rule out a replacement; only a write that names
+the owner on an imported local, or on the owner's module loaded in place, is
+reported as one. Fixtures: `javascript_indexed_write_replaces_owner` and
+`javascript_fresh_object_write_control`. Not read: a module read back out of
+another object or an array (`const o = { x }; o.x.owner = fake`), `Reflect.set`,
+`Object.defineProperties`, a local helper run through `.call`, a
+replacement made by a helper in another file, a class constructor called with
+the module, a function called where it is written, `for (const o of [x])` and
+`[x].forEach(..)`, `(0, x)`, a module loaded by a computed path
+(`require(path.join(..))`), and a restore before a sibling test's call (that
+sibling loses its relation). The fact is text-level and can only withhold.
 
 **Rule 5. A default import anchors only a default-exported owner.** A bare
 call `local(` through `import local from "<owner module>"` has a declaration
