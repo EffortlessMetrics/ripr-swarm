@@ -619,15 +619,6 @@ fn muse_command(muse: &Path, args: &[String]) -> Command {
         }
         return command;
     }
-    #[cfg(unix)]
-    if muse.extension().is_some_and(|extension| extension == "sh") {
-        // Run shell stubs through the shell binary so `execve` targets `/bin/sh`
-        // (read-only script open), not the script inode a peer may still hold open
-        // for writing during publication (#21608).
-        let mut command = Command::new("/bin/sh");
-        command.arg(muse).args(args);
-        return command;
-    }
     let mut command = Command::new(muse);
     command.args(args);
     command
@@ -2699,8 +2690,7 @@ mod tests {
     /// quoting only wraps tokens that need it), so the `%1`-style
     /// comparisons below see plain values on every host. `--muse-not-found`
     /// is exercised by passing a path that does not exist instead. On Unix the
-    /// stub is published through a staged rename (narrowing the writable
-    /// window) and spawned via `/bin/sh` in `muse_command` (read-only open).
+    /// stub is published through a staged rename (narrowing the writable window).
     fn write_stub_muse(root: &Path) -> Result<PathBuf, String> {
         let stub = if cfg!(windows) {
             root.join("stub-muse.cmd")
@@ -2751,8 +2741,8 @@ exit 2
     /// This narrows the fork/exec window: peers only see the destination path
     /// after `fs::write(&staged)` returns and the rename completes. A fork
     /// during `fs::write` can still inherit a writer on the same inode after
-    /// rename, so Unix stub spawns in this module use `/bin/sh script` in
-    /// `muse_command` instead of executing the script path directly (#21608).
+    /// rename; threaded tests spawn published stubs via `muse_stub_command`
+    /// (`/bin/sh script`) instead of executing the script path directly (#21608).
     fn publish_spawnable_shell_stub(destination: &Path, body: &[u8]) -> Result<(), String> {
         let staged = destination.with_extension("staged");
         let _ = fs::remove_file(&staged);
@@ -2777,6 +2767,26 @@ exit 2
                 .map_err(|err| format!("chmod shell stub failed: {err}"))?;
         }
         Ok(())
+    }
+
+    /// Spawn a hermetic Unix shell muse stub under threaded `cargo test`.
+    ///
+    /// Uses `/bin/sh` + script so `execve` targets the shell binary (read-only
+    /// script open), not the script inode a peer may still hold open for
+    /// writing during publication. Production `muse_command` is unchanged.
+    #[cfg(unix)]
+    fn muse_stub_command(muse: &Path, args: &[String]) -> Command {
+        if muse.extension().is_some_and(|extension| extension == "sh") {
+            let mut command = Command::new("/bin/sh");
+            command.arg(muse).args(args);
+            return command;
+        }
+        muse_command(muse, args)
+    }
+
+    #[cfg(windows)]
+    fn muse_stub_command(muse: &Path, args: &[String]) -> Command {
+        muse_command(muse, args)
     }
 
     fn base_options(
@@ -3393,65 +3403,8 @@ exit /b 2
         Ok(())
     }
 
-    /// Minimal muse stub body for concurrency fixtures.
-    #[cfg(unix)]
-    const MUSE_STUB_VERSION_SCRIPT: &[u8] =
-        b"#!/bin/sh\necho 'Muse Code 9.9.9-test (9.9.9-test)'\nexit 0\n";
-
-    /// Negative control: `execve` on a shell path fails while this process still
-    /// holds that path open for writing (the #21608 mechanism).
-    #[cfg(unix)]
-    #[test]
-    fn direct_shell_exec_fails_while_writer_still_open() -> Result<(), String> {
-        use std::io::Write;
-        use std::os::unix::fs::PermissionsExt;
-        use std::thread;
-
-        let root = temp_root("held-writer")?;
-        let stub = root.join("held.sh");
-        let mut writer = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&stub)
-            .map_err(|err| format!("open stub for write: {err}"))?;
-        writer
-            .write_all(MUSE_STUB_VERSION_SCRIPT)
-            .map_err(|err| format!("write stub: {err}"))?;
-        let mut permissions = writer
-            .metadata()
-            .map_err(|err| format!("stat stub: {err}"))?
-            .permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&stub, permissions).map_err(|err| format!("chmod stub: {err}"))?;
-        let stub_for_exec = stub.clone();
-        let handle = thread::spawn(move || Command::new(&stub_for_exec).arg("--version").output());
-        let outcome = handle
-            .join()
-            .map_err(|err| format!("join exec thread: {err:?}"))?;
-        drop(writer);
-        let message = match outcome {
-            Err(err) => err.to_string(),
-            Ok(output) => {
-                if output.status.success() {
-                    return Err(
-                        "expected direct exec to fail while a writer was still open".to_string()
-                    );
-                }
-                String::from_utf8_lossy(&output.stderr).into_owned()
-            }
-        };
-        if message.contains("Text file busy") || message.contains("os error 26") {
-            let _ = fs::remove_dir_all(&root);
-            return Ok(());
-        }
-        Err(format!(
-            "expected ETXTBSY while writer held open, got: {message}"
-        ))
-    }
-
     /// Threaded `cargo test` shares one process; peer threads must not see
-    /// `ETXTBSY` from published muse stubs spawned through `/bin/sh`.
+    /// `ETXTBSY` from published muse stubs spawned through `muse_stub_command`.
     #[cfg(unix)]
     #[test]
     fn muse_shell_stubs_survive_concurrent_publish_and_spawn() -> Result<(), String> {
@@ -3493,7 +3446,9 @@ exit /b 2
                             return;
                         }
                     };
-                    let output = match muse_command(&muse, &["--version".to_string()]).output() {
+                    let output = match muse_stub_command(&muse, &["--version".to_string()])
+                        .output()
+                    {
                         Ok(output) => output,
                         Err(err) => {
                             if let Ok(mut lock) = failures.lock() {
