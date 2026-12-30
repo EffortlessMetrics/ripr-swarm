@@ -1232,7 +1232,14 @@ path for the written inputs is decided by:
 
 and the returned expression on that path is a constant: a literal, a unit
 variant of a file-local enum (inline test module only), `None`, a tuple of
-constants, `Some`/`Ok`/`Err` of one constant, or a written parameter. A file
+constants, `Some`/`Ok`/`Err` of one constant, a written parameter, or integer
+arithmetic on written parameters and literals (#17454): `+`, `-`, `*`, `/`,
+`%`, unary `-` inside them, parentheses and `as` to an integer type, read by
+the same evaluator that compares two results below. The label then names
+the computed value (`n * 2` for `n = 10` reads `20`). No value is named
+when a step leaves the range of the type an operand shows, since the code
+panics or wraps there, when a division has a zero divisor, or when no
+operand shows a type (two literals alone). A file
 that redeclares, imports or renames `Some`, `Ok`, `Err` or `None` by name
 refuses.
 

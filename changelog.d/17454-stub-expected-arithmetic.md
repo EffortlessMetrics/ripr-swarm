@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- `ripr agent stub` now names the value on a path that computes it from the written inputs: for `if n >= 10 { n * 2 } else { 0 }` the expected-value fill-in reads "the changed code returns 20; with `>` it returns 0". A result that would leave the parameter's integer type is not named, and the expected value itself stays a `todo!()`. A stub whose two operators compute the same number for the written inputs is now refused like one whose two constants are equal (#17454).

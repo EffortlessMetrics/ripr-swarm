@@ -79,7 +79,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
         use super::*;
         let amount: u32 = 100;
         let threshold: u32 = 100;
-        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)\");
+        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 after the predicate change (what the change is meant to return; report a mismatch instead of asserting it) (the changed code returns 90; with `>` it returns 100; keep the intended one)\");
         assert_eq!(price(amount, threshold), expected);
     }
 ";
@@ -4342,10 +4342,77 @@ fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> 
             arm("K::B => 2"),
             Some("(the changed code returns 2; keep the intended one)"),
         ),
-        // A computed result on the taken path is not a constant.
+        // #17454: integer arithmetic over a written parameter is computed
+        // in that parameter's type.
         (
             format!(
                 "pub fn tax(n: u32) -> u32 {{\n    if n >= 10 {{ n * 2 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns 20; with `>` it returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: i32) -> i32 {{\n    if n > 10 {{ n }} else {{ (n - 12) * -(n + 1) }}\n}}\n{module}"
+            ),
+            "n > 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns 22; with `>=` it returns 10; keep the intended one)"),
+        ),
+        // An overflow of the parameter's type panics or wraps and two
+        // literals alone show no type: no value is named. Division and an
+        // integer cast are read.
+        (
+            format!(
+                "pub fn tax(n: u8) -> u8 {{\n    if n >= 200 {{ n + 100 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 200",
+            SeamKind::PredicateBoundary,
+            boundary("n == 200"),
+            None,
+        ),
+        (
+            format!(
+                "pub fn tax(n: u8) -> u8 {{\n    if n >= 200 {{ 0 }} else {{ n - 201 }}\n}}\n{module}"
+            ),
+            "n >= 200",
+            SeamKind::PredicateBoundary,
+            boundary("n == 200"),
+            Some("(the changed code returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: u32) -> u32 {{\n    if n >= 10 {{ n / 2 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns 5; with `>` it returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: u32) -> u64 {{\n    if n >= 10 {{ n as u64 * 2 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns 20; with `>` it returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: u32) -> u32 {{\n    if n >= 10 {{ n * 2_u32 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns 20; with `>` it returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: u32) -> u32 {{\n    if n >= 10 {{ 2 * 3 }} else {{ 0 }}\n}}\n{module}"
             ),
             "n >= 10",
             SeamKind::PredicateBoundary,

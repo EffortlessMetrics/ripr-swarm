@@ -26,7 +26,9 @@
 //!   `||`, `!` and parentheses;
 //! - a constant is a literal, a unit variant of a file-local enum (only in an
 //!   inline test module), `None`, a tuple of constants, `Some`/`Ok`/`Err` of
-//!   one constant, or a parameter the stub wrote. A file that redeclares,
+//!   one constant, a parameter the stub wrote, or integer arithmetic on
+//!   written parameters whose type an operand shows (#17454, see
+//!   `arithmetic`), named by its value. A file that redeclares,
 //!   imports or renames `Some`, `Ok`, `Err` or `None` by name refuses.
 //!
 //! Anything else keeps the labelled `todo!()`.
@@ -1070,6 +1072,14 @@ impl Context<'_> {
                     .map(|text| format!("-{text}"))
             }
             ast::Expr::ParenExpr(paren) => self.constant(&paren.expr()?),
+            // #17454: integer arithmetic on written inputs, as its value
+            // (`n * 2` for `n = 10` reads `20`). Only when an operand shows
+            // the type the result is computed in: two literals alone take
+            // their type from context this evaluator does not read.
+            ast::Expr::BinExpr(_) | ast::Expr::CastExpr(_) => {
+                let (value, range) = self.arithmetic(expr)?;
+                range.map(|_| value.to_string())
+            }
             ast::Expr::TupleExpr(tuple) => {
                 let fields = tuple
                     .fields()
