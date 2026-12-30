@@ -167,8 +167,11 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             (path.as_path(), places(observed, &named.lines))
         })
         .collect();
-    if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources, alias_map))
-    {
+    let tells_apart =
+        |arguments: &[String]| ts_call_tells_versions_apart(line, owner, arguments, workspace_root);
+    if sources.is_some_and(|sources| {
+        another_test_may_run_owner(owner, &judged, sources, alias_map, &tells_apart)
+    }) {
         return None;
     }
     let example = match unseen.example {
@@ -291,6 +294,8 @@ fn skips_itself(test: &TypeScriptTest, source: &str) -> bool {
 /// Whether a test may run the owner outside the assertions of `candidates`.
 /// A reading that judged those assertions alone then has no answer.
 pub(super) fn ts_another_use_may_notice(
+    line: &ReplacedLine<'_>,
+    workspace_root: Option<&Path>,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     sources: &HashMap<PathBuf, String>,
@@ -323,7 +328,9 @@ pub(super) fn ts_another_use_may_notice(
             });
         }
     }
-    another_test_may_run_owner(owner, &judged, sources, alias_map)
+    another_test_may_run_owner(owner, &judged, sources, alias_map, &|arguments| {
+        ts_call_tells_versions_apart(line, owner, arguments, workspace_root)
+    })
 }
 
 fn reads<'a>(observed: &'a [Observed], lines: &[usize]) -> Vec<Read<'a>> {

@@ -214,11 +214,15 @@ pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: 
 /// that hands the owner on or calls it, and names what that file gives it; or
 /// when it loads a file that discovery leaves out, such as a build of the
 /// module. A judged file does when it uses such a name outside its `reads`.
+///
+/// `tells_apart` answers whether a call of the owner with these arguments
+/// returns another value after the edit, `None` when that is not known.
 pub(super) fn another_test_may_run_owner(
     owner: &TypeScriptOwner,
     judged: &[(&Path, Vec<Read<'_>>)],
     sources: &HashMap<PathBuf, String>,
     alias_map: Option<&TsAliasMap>,
+    tells_apart: &dyn Fn(&[String]) -> Option<bool>,
 ) -> bool {
     let Some(handed) = callers::HandedOn::read(owner, sources, alias_map) else {
         return true;
@@ -246,11 +250,20 @@ pub(super) fn another_test_may_run_owner(
         {
             return true;
         }
-        let given = handed.given_to(path, text);
+        let given = handed.given_to(path, text, sources);
         let path = normalized_path(path);
         let reads = judged.iter().find(|(judged, _)| *judged == path);
         match given {
             callers::Given::Unread => true,
+            callers::Given::Calls(calls) => {
+                calls
+                    .iter()
+                    .any(|call| match call.name.as_deref() == Some(&owner.name) {
+                        true => tells_apart(&call.arguments) != Some(false),
+                        false => true,
+                    })
+                    && !replaces_module(owner, &path, text, sources, handed.a_caller_requires())
+            }
             callers::Given::Names(names) => match reads {
                 None => {
                     !names.is_empty()

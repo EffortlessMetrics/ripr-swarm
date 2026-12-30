@@ -12,7 +12,9 @@ use super::super::super::related_tests::{
     ImporterAliasMap, caller_text_memoized, importer_alias_map,
 };
 
-use super::whole_module::{namespace_names, runs_members_unnamed};
+use super::whole_module::{
+    MemberCall, calls_of_helper, calls_of_members, namespace_names, runs_members_unnamed,
+};
 use super::{
     Path, PathBuf, TsAliasMap, TypeScriptOwner, code_with_ascii_spaces, first_word,
     identifier_offsets, import_spans, in_declared_pattern, is_ident_byte, module_stems,
@@ -36,6 +38,9 @@ pub(super) enum Given {
     Names(BTreeSet<String>),
     /// It loads a file that uses the owner in a way this reader cannot name.
     Unread,
+    /// It calls what it is given without the name (`lib[key](5)`), here with
+    /// the owner's name where only the owner is given.
+    Calls(Vec<MemberCall>),
 }
 
 pub(super) struct HandedOn<'a> {
@@ -541,13 +546,20 @@ impl<'a> HandedOn<'a> {
             // What an unread file declares may be anything.
             !file.unread && names.any(|name| text.words().contains(name))
         };
-        self.files.iter().any(names_one)
-            || calls_any_member(text.code())
-            || runs_members_unnamed(text.code(), &namespace_names(text.code()))
+        self.files.iter().any(names_one) || calls_any_member(text.code()) || {
+            let whole = namespace_names(text.code());
+            runs_members_unnamed(text.code(), &whole)
+                && !calls_of_members(path, text.raw, &whole).calls.is_empty()
+        }
     }
 
     /// Every name in `text` that a file it loads gives it.
-    pub(super) fn given_to(&self, path: &Path, text: &str) -> Given {
+    pub(super) fn given_to(
+        &self,
+        path: &Path,
+        text: &str,
+        sources: &HashMap<PathBuf, String>,
+    ) -> Given {
         let text = Text::new(path, text, &self.packages, &self.places);
         let loaded: BTreeSet<usize> = text
             .known
@@ -559,16 +571,18 @@ impl<'a> HandedOn<'a> {
             .copied()
             .collect();
         let mut names = BTreeSet::new();
+        let mut calls = Vec::new();
         for file in loaded.iter().filter_map(|&at| self.files.get(at)) {
             if file.unread {
                 return Given::Unread;
             }
             if !file.names.is_empty() {
                 let whole = text.whole_module_names(&file.stems);
-                if !whole.is_empty()
-                    && (calls_any_member(text.code()) || runs_members_unnamed(text.code(), &whole))
-                {
+                if !whole.is_empty() && calls_any_member(text.code()) {
                     return Given::Unread;
+                }
+                if !whole.is_empty() && runs_members_unnamed(text.code(), &whole) {
+                    calls.extend(file.called_unnamed(path, text.raw, &whole, sources));
                 }
             }
             names.extend(
@@ -586,11 +600,48 @@ impl<'a> HandedOn<'a> {
             .flat_map(|name| renamed(text.code(), name))
             .collect();
         names.extend(other);
-        Given::Names(names)
+        if calls.is_empty() {
+            Given::Names(names)
+        } else {
+            Given::Calls(calls)
+        }
     }
 }
 
 impl HandedFile {
+    /// The calls that the test file `path` makes of what this file holds
+    /// without naming it. `whole` are its names for this file.
+    fn called_unnamed(
+        &self,
+        path: &Path,
+        text: &str,
+        whole: &[String],
+        sources: &HashMap<PathBuf, String>,
+    ) -> Vec<MemberCall> {
+        let found = calls_of_members(path, text, whole);
+        let mut calls = found.calls;
+        for helper in &found.helpers {
+            let file = sources
+                .iter()
+                .find(|(file, _)| leads_to(path, &helper.module, file));
+            if let Some((file, text)) = file {
+                calls.extend(calls_of_helper(file, text, helper));
+            }
+        }
+        calls.retain(|call| {
+            call.name
+                .as_ref()
+                .is_none_or(|name| self.names.contains(name))
+        });
+        // A loop over all runs the only function that matters here.
+        if let (1, Some(only)) = (self.names.len(), self.names.iter().next()) {
+            for call in &mut calls {
+                call.name = Some(only.clone());
+            }
+        }
+        calls
+    }
+
     /// Adds `taken`, the names `code` binds to one of them, and the
     /// declarations that use one. Returns the names that are new. `modules`
     /// are its names for a whole module.

@@ -14293,6 +14293,8 @@ fn classify_resolved_owner_once(
             .flatten()
             .is_some_and(|sources| {
             unseen_change::ts_another_use_may_notice(
+                &replaced_line,
+                workspace_root,
                 owner,
                 related_candidates,
                 sources,

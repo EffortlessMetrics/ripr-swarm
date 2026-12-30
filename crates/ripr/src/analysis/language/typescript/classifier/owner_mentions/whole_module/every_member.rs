@@ -1,0 +1,795 @@
+//! Which calls a test makes of the functions of a whole module without their
+//! names (#23066): in a loop over all of them that leaves none out, or under a
+//! key whose text can be put together.
+//!
+//! What is not read makes no call here, so the test keeps no credit for it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_parser::Parser;
+use oxc_span::GetSpan;
+
+use crate::analysis::language::typescript::{parse::parse_on_worker, source_type_for};
+
+/// How deep a helper may call another one, and how many texts a key may have.
+const MOST_DEPTH: usize = 3;
+const MOST_TEXTS: usize = 16;
+
+/// A call of the functions of the module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in super::super) struct MemberCall {
+    /// The function it calls; `None` for every one of them.
+    pub(in super::super) name: Option<String>,
+    /// The arguments as they are written.
+    pub(in super::super) arguments: Vec<String>,
+}
+
+/// A function of another file that is handed the module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in super::super) struct Helper {
+    pub(in super::super) module: String,
+    name: String,
+    place: usize,
+}
+
+#[derive(Default)]
+pub(in super::super) struct Found {
+    pub(in super::super) calls: Vec<MemberCall>,
+    pub(in super::super) helpers: Vec<Helper>,
+}
+
+/// The calls in `source`, which names the module by one of `names`.
+pub(in super::super) fn calls_of_members(path: &Path, source: &str, names: &[String]) -> Found {
+    let names: BTreeSet<String> = names.iter().cloned().collect();
+    walked(path, source, move |walk, program| {
+        walk.names = names;
+        walk.visit_program(program);
+    })
+}
+
+/// The calls that `helper` makes in `source`, its own file, of the functions
+/// of the module it is handed.
+pub(in super::super) fn calls_of_helper(
+    path: &Path,
+    source: &str,
+    helper: &Helper,
+) -> Vec<MemberCall> {
+    let (name, place) = (helper.name.clone(), helper.place);
+    walked(path, source, move |walk, _| {
+        walk.follow(&name, place, Handed::Module);
+    })
+    .calls
+}
+
+fn walked(
+    path: &Path,
+    source: &str,
+    start: impl FnOnce(&mut Walk<'_, '_>, &Program<'_>) + Send + 'static,
+) -> Found {
+    parse_on_worker(path, source, move |path, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(path)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return Found::default();
+        }
+        let program = parsed.program;
+        let file = File::read(&program, source);
+        let mut walk = Walk {
+            file: &file,
+            names: BTreeSet::new(),
+            lists: BTreeMap::new(),
+            texts: BTreeMap::new(),
+            depth: 0,
+            found: Found::default(),
+        };
+        start(&mut walk, &program);
+        walk.found
+    })
+    .unwrap_or_default()
+}
+
+struct Callable<'p, 'a> {
+    parameters: &'p FormalParameters<'a>,
+    body: &'p FunctionBody<'a>,
+}
+
+/// The functions and imports at the top of a file.
+struct File<'p, 'a> {
+    source: &'p str,
+    functions: BTreeMap<&'p str, Callable<'p, 'a>>,
+    /// By local name: the module, and the name there.
+    imports: BTreeMap<&'p str, (&'p str, String)>,
+}
+
+impl<'p, 'a> File<'p, 'a> {
+    fn read(program: &'p Program<'a>, source: &'p str) -> Self {
+        let mut file = Self {
+            source,
+            functions: BTreeMap::new(),
+            imports: BTreeMap::new(),
+        };
+        for statement in &program.body {
+            match statement {
+                Statement::ImportDeclaration(import) => {
+                    for specifier in import.specifiers.iter().flatten() {
+                        let ImportDeclarationSpecifier::ImportSpecifier(named) = specifier else {
+                            continue;
+                        };
+                        let there = named.imported.name().to_string();
+                        file.imports.insert(
+                            named.local.name.as_str(),
+                            (import.source.value.as_str(), there),
+                        );
+                    }
+                }
+                Statement::ExportNamedDeclaration(export) => {
+                    if let Some(declaration) = &export.declaration {
+                        file.declares(declaration);
+                    }
+                }
+                statement => {
+                    if let Some(declaration) = statement.as_declaration() {
+                        file.declares(declaration);
+                    }
+                }
+            }
+        }
+        file
+    }
+
+    fn declares(&mut self, declaration: &'p Declaration<'a>) {
+        match declaration {
+            Declaration::FunctionDeclaration(function) => {
+                if let (Some(name), Some(callable)) = (&function.id, of_function(function)) {
+                    self.functions.insert(name.name.as_str(), callable);
+                }
+            }
+            Declaration::VariableDeclaration(variables) if variables.kind.is_const() => {
+                for declarator in &variables.declarations {
+                    if let BindingPattern::BindingIdentifier(name) = &declarator.id
+                        && let Some(callable) = declarator.init.as_ref().and_then(callable)
+                    {
+                        self.functions.insert(name.name.as_str(), callable);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn of_function<'p, 'a>(function: &'p Function<'a>) -> Option<Callable<'p, 'a>> {
+    Some(Callable {
+        parameters: &function.params,
+        body: function.body.as_ref()?,
+    })
+}
+
+fn callable<'p, 'a>(expression: &'p Expression<'a>) -> Option<Callable<'p, 'a>> {
+    match plain(expression) {
+        Expression::ArrowFunctionExpression(arrow) => Some(Callable {
+            parameters: &arrow.params,
+            body: &arrow.body,
+        }),
+        Expression::FunctionExpression(function) => of_function(function),
+        _ => None,
+    }
+}
+
+/// `expression` without brackets and types.
+fn plain<'p, 'a>(expression: &'p Expression<'a>) -> &'p Expression<'a> {
+    match expression {
+        Expression::ParenthesizedExpression(inner) => plain(&inner.expression),
+        Expression::TSAsExpression(inner) => plain(&inner.expression),
+        Expression::TSSatisfiesExpression(inner) => plain(&inner.expression),
+        Expression::TSNonNullExpression(inner) => plain(&inner.expression),
+        Expression::TSTypeAssertion(inner) => plain(&inner.expression),
+        Expression::ChainExpression(inner) => match &inner.expression {
+            ChainElement::TSNonNullExpression(inner) => plain(&inner.expression),
+            _ => expression,
+        },
+        other => other,
+    }
+}
+
+fn name_of<'p>(expression: &'p Expression<'_>) -> Option<&'p str> {
+    match plain(expression) {
+        Expression::Identifier(name) => Some(name.name.as_str()),
+        _ => None,
+    }
+}
+
+/// The object and the name of `object.name`.
+fn member<'p, 'a>(expression: &'p Expression<'a>) -> Option<(&'p Expression<'a>, &'p str)> {
+    match plain(expression) {
+        Expression::StaticMemberExpression(member) => {
+            Some((&member.object, member.property.name.as_str()))
+        }
+        _ => None,
+    }
+}
+
+fn bound<'p>(pattern: &'p BindingPattern<'_>) -> Option<&'p str> {
+    match pattern {
+        BindingPattern::BindingIdentifier(name) => Some(name.name.as_str()),
+        BindingPattern::AssignmentPattern(given) => bound(&given.left),
+        _ => None,
+    }
+}
+
+/// What a list or a loop variable holds of the module.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Keys,
+    Values,
+    Entries,
+}
+
+/// What a helper is handed.
+#[derive(Clone, Copy)]
+enum Handed {
+    Module,
+    /// One function of the module, in a loop over all.
+    Member,
+}
+
+struct Walk<'w, 'a> {
+    file: &'w File<'w, 'a>,
+    /// The names of the module and of whole copies.
+    names: BTreeSet<String>,
+    /// `const keys = Object.keys(lib)`
+    lists: BTreeMap<String, Kind>,
+    /// The texts that a name may hold.
+    texts: BTreeMap<String, Vec<String>>,
+    depth: usize,
+    found: Found,
+}
+
+impl<'w, 'a> Walk<'w, 'a> {
+    /// `lib`, `lib as any`, `{ ...lib }`; not `{ ...lib, inc: other }`.
+    fn is_module(&self, expression: &Expression<'_>) -> bool {
+        match plain(expression) {
+            Expression::Identifier(name) => self.names.contains(name.name.as_str()),
+            Expression::ObjectExpression(object) => {
+                matches!(
+                    object.properties.as_slice(),
+                    [ObjectPropertyKind::SpreadProperty(spread)] if self.is_module(&spread.argument)
+                )
+            }
+            _ => false,
+        }
+    }
+
+    /// The list that `expression` makes of all members, none left out.
+    fn list(&self, expression: &Expression<'_>) -> Option<Kind> {
+        let call = match plain(expression) {
+            Expression::Identifier(name) => return self.lists.get(name.name.as_str()).copied(),
+            Expression::ArrayExpression(array) => {
+                return match array.elements.as_slice() {
+                    [ArrayExpressionElement::SpreadElement(spread)] => self.list(&spread.argument),
+                    _ => None,
+                };
+            }
+            Expression::CallExpression(call) => call,
+            _ => return None,
+        };
+        let (object, method) = member(&call.callee)?;
+        let first = call.arguments.first().and_then(Argument::as_expression);
+        let kind = match (name_of(object), method) {
+            (Some("Object"), "keys" | "getOwnPropertyNames") | (Some("Reflect"), "ownKeys") => {
+                Some(Kind::Keys)
+            }
+            (Some("Object"), "values") => Some(Kind::Values),
+            (Some("Object"), "entries") => Some(Kind::Entries),
+            _ => None,
+        };
+        if kind.is_some() {
+            return kind.filter(|_| first.is_some_and(|given| self.is_module(given)));
+        }
+        let kind = self.list(object)?;
+        match method {
+            "sort" | "toSorted" | "reverse" | "toReversed" => Some(kind),
+            "filter" => {
+                if first.and_then(name_of) == Some("Boolean") {
+                    return Some(kind);
+                }
+                let filter = first.and_then(callable)?;
+                let item = Item::of(
+                    kind,
+                    filter.parameters.items.first().map(|one| &one.pattern),
+                );
+                let mut chooses = Chooses::new(self, &item);
+                chooses.visit_function_body(filter.body);
+                (!chooses.answer()).then_some(kind)
+            }
+            // `Object.keys(lib).map((key) => lib[key])`
+            "map" if kind == Kind::Keys => {
+                let map = first.and_then(callable)?;
+                let item = Item::of(kind, map.parameters.items.first().map(|one| &one.pattern));
+                match map.body.statements.as_slice() {
+                    [Statement::ExpressionStatement(only)] => item
+                        .is_member(self, &only.expression)
+                        .then_some(Kind::Values),
+                    [Statement::ReturnStatement(only)] => only
+                        .argument
+                        .as_ref()
+                        .is_some_and(|given| item.is_member(self, given))
+                        .then_some(Kind::Values),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The texts `expression` may have, empty when one is not known.
+    fn written(&self, expression: &Expression<'_>) -> Vec<String> {
+        let joined = |before: Vec<String>, after: Vec<String>| -> Vec<String> {
+            before
+                .iter()
+                .flat_map(|head| after.iter().map(move |tail| format!("{head}{tail}")))
+                .take(MOST_TEXTS)
+                .collect()
+        };
+        match plain(expression) {
+            Expression::StringLiteral(text) => vec![text.value.to_string()],
+            Expression::Identifier(name) => self
+                .texts
+                .get(name.name.as_str())
+                .cloned()
+                .unwrap_or_default(),
+            Expression::BinaryExpression(both) if both.operator == BinaryOperator::Addition => {
+                joined(self.written(&both.left), self.written(&both.right))
+            }
+            Expression::TemplateLiteral(template) => {
+                let mut texts = vec![String::new()];
+                for (at, quasi) in template.quasis.iter().enumerate() {
+                    let Some(cooked) = &quasi.value.cooked else {
+                        return Vec::new();
+                    };
+                    texts = joined(texts, vec![cooked.to_string()]);
+                    if let Some(inner) = template.expressions.get(at) {
+                        texts = joined(texts, self.written(inner));
+                    }
+                }
+                texts
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The texts of a list of written strings.
+    fn written_items(&self, expression: &Expression<'_>) -> Option<Vec<String>> {
+        let Expression::ArrayExpression(array) = plain(expression) else {
+            return None;
+        };
+        let mut texts = Vec::new();
+        for element in &array.elements {
+            let written = self.written(element.as_expression()?);
+            if written.is_empty() || texts.len() >= MOST_TEXTS {
+                return None;
+            }
+            texts.extend(written);
+        }
+        Some(texts)
+    }
+
+    fn arguments(&self, call: &CallExpression<'_>) -> Vec<String> {
+        call.arguments
+            .iter()
+            .map(|given| {
+                let span = given.span();
+                self.file
+                    .source
+                    .get(span.start as usize..span.end as usize)
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// One run over all members: `pattern` holds each of them in `visit`.
+    fn over_all(
+        &mut self,
+        kind: Kind,
+        pattern: Option<&BindingPattern<'_>>,
+        visit: impl FnOnce(&mut Loop<'_, 'w, 'a>),
+    ) {
+        let mut body = Loop {
+            item: Item::of(kind, pattern),
+            walk: self,
+            leaves_some_out: false,
+            calls: Vec::new(),
+            helpers: Vec::new(),
+        };
+        visit(&mut body);
+        let (leaves_some_out, calls) = (body.leaves_some_out, body.calls);
+        let helpers = body.helpers;
+        if leaves_some_out {
+            return;
+        }
+        self.found.calls.extend(calls);
+        for (name, place) in helpers {
+            self.follow(&name, place, Handed::Member);
+        }
+    }
+
+    fn over_all_in(&mut self, kind: Kind, function: &Callable<'_, '_>, drops: bool) {
+        let pattern = function.parameters.items.first().map(|one| &one.pattern);
+        // `forEach((f) => f(5))` looks at nothing `f` returns.
+        let only = match function.body.statements.as_slice() {
+            [Statement::ExpressionStatement(only)] if !drops => Some(only),
+            _ => None,
+        };
+        self.over_all(kind, pattern, |body| match only {
+            Some(only) => body.visit_expression(&only.expression),
+            None => body.visit_function_body(function.body),
+        });
+    }
+
+    /// Reads the function `name` of this file, which gets the module, or one
+    /// member of it, as argument `place`.
+    fn follow(&mut self, name: &str, place: usize, handed: Handed) {
+        let file = self.file;
+        let Some(function) = file.functions.get(name) else {
+            if let (Handed::Module, Some((module, there))) = (handed, file.imports.get(name)) {
+                self.found.helpers.push(Helper {
+                    module: (*module).to_string(),
+                    name: there.clone(),
+                    place,
+                });
+            }
+            return;
+        };
+        let Some(parameter) = function.parameters.items.get(place) else {
+            return;
+        };
+        if self.depth >= MOST_DEPTH {
+            return;
+        }
+        let mut inner = Walk {
+            file,
+            names: BTreeSet::new(),
+            lists: BTreeMap::new(),
+            texts: BTreeMap::new(),
+            depth: self.depth + 1,
+            found: Found::default(),
+        };
+        match handed {
+            Handed::Module => {
+                let Some(name) = bound(&parameter.pattern) else {
+                    return;
+                };
+                inner.names.insert(name.to_string());
+                inner.visit_function_body(function.body);
+            }
+            Handed::Member => {
+                inner.over_all(
+                    Kind::Values,
+                    Some(&parameter.pattern),
+                    |body| match function.body.statements.as_slice() {
+                        [Statement::ExpressionStatement(only)] => {
+                            body.visit_expression(&only.expression);
+                        }
+                        _ => body.visit_function_body(function.body),
+                    },
+                );
+            }
+        }
+        self.found.calls.extend(inner.found.calls);
+        self.found.helpers.extend(inner.found.helpers);
+    }
+}
+
+impl<'a> Visit<'a> for Walk<'_, '_> {
+    fn visit_variable_declarator(&mut self, declared: &VariableDeclarator<'a>) {
+        if let Some(init) = &declared.init
+            && let Some(name) = bound(&declared.id)
+        {
+            if self.is_module(init) {
+                self.names.insert(name.to_string());
+            } else if let Some(kind) = self.list(init) {
+                self.lists.insert(name.to_string(), kind);
+            } else if declared.kind.is_const() {
+                let texts = self.written(init);
+                if !texts.is_empty() {
+                    self.texts.insert(name.to_string(), texts);
+                }
+            }
+        }
+        walk::walk_variable_declarator(self, declared);
+    }
+
+    fn visit_for_of_statement(&mut self, each: &ForOfStatement<'a>) {
+        if let Some(pattern) = declared_by(&each.left) {
+            if let Some(kind) = self.list(&each.right) {
+                self.over_all(kind, Some(pattern), |body| body.visit_statement(&each.body));
+            } else if let (Some(name), Some(texts)) =
+                (bound(pattern), self.written_items(&each.right))
+            {
+                self.texts.insert(name.to_string(), texts);
+            }
+        }
+        walk::walk_for_of_statement(self, each);
+    }
+
+    fn visit_for_in_statement(&mut self, each: &ForInStatement<'a>) {
+        if self.is_module(&each.right)
+            && let Some(pattern) = declared_by(&each.left)
+        {
+            self.over_all(Kind::Keys, Some(pattern), |body| {
+                body.visit_statement(&each.body);
+            });
+        }
+        walk::walk_for_in_statement(self, each);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if says_little(call) {
+            return;
+        }
+        // `Object.values(lib).map((f) => f(5))`
+        if let Some((object, method)) = member(&call.callee)
+            && matches!(method, "map" | "forEach" | "flatMap" | "every" | "some")
+            && let Some(kind) = self.list(object)
+            && let Some(function) = call
+                .arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .and_then(callable)
+        {
+            self.over_all_in(kind, &function, method == "forEach");
+        }
+        // `test.each(Object.keys(lib))("%s", (key) => ..)`
+        if let Expression::CallExpression(table) = plain(&call.callee)
+            && let Some((_, "each")) = member(&table.callee)
+            && let Some(rows) = table.arguments.first().and_then(Argument::as_expression)
+            && let Some(function) = call
+                .arguments
+                .get(1)
+                .and_then(Argument::as_expression)
+                .and_then(callable)
+        {
+            if let Some(kind) = self.list(rows) {
+                self.over_all_in(kind, &function, true);
+            } else if let (Some(name), Some(texts)) = (
+                function
+                    .parameters
+                    .items
+                    .first()
+                    .and_then(|one| bound(&one.pattern)),
+                self.written_items(rows),
+            ) {
+                self.texts.insert(name.to_string(), texts);
+            }
+        }
+        // `runAll(lib)`
+        if let Some(name) = name_of(&call.callee) {
+            for (place, given) in call.arguments.iter().enumerate() {
+                if given
+                    .as_expression()
+                    .is_some_and(|given| self.is_module(given))
+                {
+                    self.follow(name, place, Handed::Module);
+                }
+            }
+        }
+        // `lib["in" + "c"](5)`
+        if let Expression::ComputedMemberExpression(member) = plain(&call.callee)
+            && self.is_module(&member.object)
+        {
+            let arguments = self.arguments(call);
+            for name in self.written(&member.expression) {
+                self.found.calls.push(MemberCall {
+                    name: Some(name),
+                    arguments: arguments.clone(),
+                });
+            }
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+fn declared_by<'p, 'a>(left: &'p ForStatementLeft<'a>) -> Option<&'p BindingPattern<'a>> {
+    let ForStatementLeft::VariableDeclaration(declaration) = left else {
+        return None;
+    };
+    declaration.declarations.first().map(|one| &one.id)
+}
+
+/// Whether `call` is a check that hardly any result fails:
+/// `expect(f(5)).toBeDefined()`, `expect(() => f(5)).not.toThrow()`.
+fn says_little(call: &CallExpression<'_>) -> bool {
+    member(&call.callee).is_some_and(|(object, method)| match method {
+        "toBeDefined" | "toBeTypeOf" => true,
+        "toThrow" | "toThrowError" => member(object).is_some_and(|(_, word)| word == "not"),
+        _ => false,
+    })
+}
+
+/// The names of one member in a loop over all.
+#[derive(Default)]
+struct Item {
+    key: Option<String>,
+    /// Names that hold the function.
+    functions: BTreeSet<String>,
+}
+
+impl Item {
+    fn of(kind: Kind, pattern: Option<&BindingPattern<'_>>) -> Self {
+        let mut item = Self::default();
+        let name = |pattern: &BindingPattern<'_>| bound(pattern).map(str::to_string);
+        match (kind, pattern) {
+            (Kind::Keys, Some(pattern)) => item.key = name(pattern),
+            (Kind::Values, Some(pattern)) => item.functions.extend(name(pattern)),
+            (Kind::Entries, Some(BindingPattern::ArrayPattern(both))) => {
+                let part = |at: usize| both.elements.get(at)?.as_ref().and_then(name);
+                item.key = part(0);
+                item.functions.extend(part(1));
+            }
+            _ => {}
+        }
+        item
+    }
+
+    /// `f`, `lib[key]`, `Reflect.get(lib, key)`.
+    fn is_member(&self, walk: &Walk<'_, '_>, expression: &Expression<'_>) -> bool {
+        let is_key =
+            |given: &Expression<'_>| self.key.is_some() && name_of(given) == self.key.as_deref();
+        match plain(expression) {
+            Expression::Identifier(name) => self.functions.contains(name.name.as_str()),
+            Expression::ComputedMemberExpression(member) => {
+                walk.is_module(&member.object) && is_key(&member.expression)
+            }
+            Expression::CallExpression(call) => {
+                let argument = |at: usize| call.arguments.get(at).and_then(Argument::as_expression);
+                member(&call.callee).is_some_and(|(object, method)| {
+                    name_of(object) == Some("Reflect") && method == "get"
+                }) && argument(0).is_some_and(|given| walk.is_module(given))
+                    && argument(1).is_some_and(is_key)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether a condition tells members apart by their name.
+struct Chooses<'l, 'w, 'a> {
+    walk: &'l Walk<'w, 'a>,
+    item: &'l Item,
+    names_the_key: bool,
+    asks_for_a_type: bool,
+}
+
+impl<'l, 'w, 'a> Chooses<'l, 'w, 'a> {
+    fn new(walk: &'l Walk<'w, 'a>, item: &'l Item) -> Self {
+        Self {
+            walk,
+            item,
+            names_the_key: false,
+            asks_for_a_type: false,
+        }
+    }
+
+    /// `typeof lib[key] === "function"` leaves out nothing that could be run.
+    fn answer(&self) -> bool {
+        self.names_the_key && !self.asks_for_a_type
+    }
+}
+
+impl<'a> Visit<'a> for Chooses<'_, '_, '_> {
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        match expression {
+            Expression::ComputedMemberExpression(_)
+                if self.item.is_member(self.walk, expression) => {}
+            Expression::Identifier(name) => {
+                self.names_the_key |= self.item.key.as_deref() == Some(name.name.as_str());
+            }
+            Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::Typeof => {
+                self.asks_for_a_type = true;
+            }
+            other => walk::walk_expression(self, other),
+        }
+    }
+}
+
+struct Loop<'l, 'w, 'a> {
+    walk: &'l Walk<'w, 'a>,
+    item: Item,
+    leaves_some_out: bool,
+    calls: Vec<MemberCall>,
+    /// Functions that are handed the member, and as which argument.
+    helpers: Vec<(String, usize)>,
+}
+
+impl Loop<'_, '_, '_> {
+    fn condition(&mut self, test: &Expression<'_>) {
+        let mut chooses = Chooses::new(self.walk, &self.item);
+        chooses.visit_expression(test);
+        self.leaves_some_out |= chooses.answer();
+    }
+}
+
+impl<'a> Visit<'a> for Loop<'_, '_, '_> {
+    fn visit_variable_declarator(&mut self, declared: &VariableDeclarator<'a>) {
+        if let Some(init) = &declared.init
+            && let Some(name) = bound(&declared.id)
+            && self.item.is_member(self.walk, init)
+        {
+            self.item.functions.insert(name.to_string());
+        }
+        walk::walk_variable_declarator(self, declared);
+    }
+
+    fn visit_if_statement(&mut self, branch: &IfStatement<'a>) {
+        self.condition(&branch.test);
+        walk::walk_if_statement(self, branch);
+    }
+
+    fn visit_conditional_expression(&mut self, either: &ConditionalExpression<'a>) {
+        self.condition(&either.test);
+        walk::walk_conditional_expression(self, either);
+    }
+
+    fn visit_logical_expression(&mut self, both: &LogicalExpression<'a>) {
+        self.condition(&both.left);
+        walk::walk_logical_expression(self, both);
+    }
+
+    fn visit_switch_statement(&mut self, switch: &SwitchStatement<'a>) {
+        self.condition(&switch.discriminant);
+        walk::walk_switch_statement(self, switch);
+    }
+
+    fn visit_break_statement(&mut self, _: &BreakStatement<'a>) {
+        self.leaves_some_out = true;
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        // `typeof lib[key](5)` looks at the kind of the result alone.
+        if unary.operator != UnaryOperator::Typeof {
+            walk::walk_unary_expression(self, unary);
+        }
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        // `lib[key](5);` drops the result.
+        let mut expression = plain(&statement.expression);
+        if let Expression::AwaitExpression(awaited) = expression {
+            expression = plain(&awaited.argument);
+        }
+        if let Expression::CallExpression(call) = expression
+            && self.item.is_member(self.walk, &call.callee)
+        {
+            return;
+        }
+        walk::walk_expression_statement(self, statement);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if says_little(call) {
+            return;
+        }
+        if self.item.is_member(self.walk, &call.callee) {
+            self.calls.push(MemberCall {
+                name: None,
+                arguments: self.walk.arguments(call),
+            });
+        } else if let Some(name) = name_of(&call.callee) {
+            for (place, given) in call.arguments.iter().enumerate() {
+                if given
+                    .as_expression()
+                    .is_some_and(|given| self.item.is_member(self.walk, given))
+                {
+                    self.helpers.push((name.to_string(), place));
+                }
+            }
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+#[cfg(test)]
+mod tests;

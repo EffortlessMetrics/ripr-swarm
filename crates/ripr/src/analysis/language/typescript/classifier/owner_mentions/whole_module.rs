@@ -2,6 +2,9 @@
 //! runs its functions without a name: `(lib as any)[key](5)` in a loop over
 //! `Object.keys(lib)`, a spread copy, or a helper that takes the module.
 
+mod every_member;
+pub(super) use every_member::{MemberCall, calls_of_helper, calls_of_members};
+
 use super::callers::last_word;
 use super::{first_word, identifier_offsets, import_spans};
 
@@ -22,7 +25,8 @@ enum Use {
     Copied(String),
 }
 
-/// `whole` are the names that the file gives the module.
+/// Whether the text of a file may do so; [`calls_of_members`] reads what it
+/// does. `whole` are the names that the file gives the module.
 pub(super) fn runs_members_unnamed(code: &str, whole: &[String]) -> bool {
     let imports = import_spans(code);
     let mut names: Vec<String> = Vec::new();

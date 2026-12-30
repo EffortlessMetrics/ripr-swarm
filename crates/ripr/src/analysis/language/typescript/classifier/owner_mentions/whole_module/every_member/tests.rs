@@ -1,0 +1,102 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
+
+use super::*;
+
+fn found(body: &str) -> Found {
+    let source = format!("import * as lib from '../src';\n{body}\n");
+    calls_of_members(Path::new("t.test.ts"), &source, &["lib".to_string()])
+}
+
+fn calls(body: &str) -> Vec<(Option<String>, String)> {
+    let calls = found(body).calls.into_iter();
+    calls
+        .map(|call| (call.name, call.arguments.join(", ")))
+        .collect()
+}
+
+#[test]
+fn a_loop_that_calls_every_function_is_read() {
+    for body in [
+        "for (const k of Object.keys(lib)) out.push(lib[k](5));",
+        "for (const k in lib) out[k] = (lib as any)[k]?.(5);",
+        "const out = Object.keys(lib).sort().map((k) => {\n  return (lib as any)[k](5);\n});",
+        "for (const k of Object.keys(lib)) { const fn = lib[k as keyof typeof lib]; out.push(fn(5)); }",
+        "const all: any = { ...lib };\nconst keys = Object.keys(all);\nkeys.forEach((k) => { out[k] = all[k](5); });",
+        "const out = Reflect.ownKeys(lib).filter((k) => typeof k === 'string').map((k) => Reflect.get(lib, k)(5));",
+        "const out = Object.entries(<any>lib).map(([k, f]) => [k, f(5)]);",
+        "const out = Object.keys(lib).map((k) => lib[k]).map((f) => f(5));",
+        "for (const f of Object.values(lib)) if (typeof f === 'function') out.push(f(5));",
+        "test.each(Object.keys(lib))('%s', (k) => {\n  expect(lib[k](5)).toBe(want[k]);\n});",
+        "const runAll = (m: any) => Object.keys(m).map((k) => m[k](5));\nexpect(runAll(lib)).toEqual([1]);",
+        "function check(f: any) { expect(f(5)).toBe(1); }\nfor (const f of Object.values(lib)) check(f);",
+    ] {
+        assert_eq!(calls(body), [(None, "5".to_string())], "{body}");
+    }
+}
+
+#[test]
+fn a_key_put_together_of_written_parts_is_read() {
+    let call = |name: &str| (Some(name.to_string()), "5".to_string());
+    for (body, names) in [
+        ("lib['cla' + 'mp'](5);", vec!["clamp"]),
+        (
+            "const end = 'mp';\n(lib as any)[`cla${end}`](5);",
+            vec!["clamp"],
+        ),
+        (
+            "it.each(['a', 'b'])('%s', (end) => { lib['get' + end](5); });",
+            vec!["geta", "getb"],
+        ),
+    ] {
+        let expected: Vec<_> = names.into_iter().map(call).collect();
+        assert_eq!(calls(body), expected, "{body}");
+    }
+    assert!(calls("lib['get' + pick()](5);").is_empty());
+}
+
+#[test]
+fn a_test_that_leaves_functions_out_or_looks_at_no_result_is_no_run_of_all() {
+    for body in [
+        "expect(Object.keys(lib).length).toBe(2);",
+        "const count = (m: any) => Object.keys(m).length;\nexpect(count(lib)).toBe(2);",
+        "const same = (m: any) => m;\nexpect(same(lib)).toBe(lib);",
+        "const run = (m: any) => m.dec(5);\nexpect(run(lib)).toBe(1);",
+        "expect({ ...lib }).toEqual({ ...lib });",
+        "for (const k of Object.keys(lib)) if (k !== 'inc') out[k] = lib[k](5);",
+        "for (const k of Object.keys(lib)) { if (k === 'inc') continue; out[k] = lib[k](5); }",
+        "for (const k of Object.keys(lib)) { out[k] = lib[k](5); break; }",
+        "Object.keys(lib).filter((k) => k.startsWith('d')).map((k) => lib[k](5));",
+        "Object.keys(lib).slice(0, 1).map((k) => lib[k](5));",
+        "const k = Object.keys(lib).sort()[0];\nexpect(lib[k](5)).toBe(1);",
+        "const all = { ...lib, inc: () => 6 };\nObject.keys(all).map((k) => all[k](5));",
+        "for (const k of Object.keys(lib)) expect(typeof lib[k](5)).toBe('number');",
+        "for (const f of Object.values(lib)) expect(f(5)).toBeDefined();",
+        "for (const f of Object.values(lib)) f(5);",
+        "Object.values(lib).forEach((f) => f(5));",
+        "for (const k of Object.keys(other)) out.push(other[k](5));",
+    ] {
+        assert!(calls(body).is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn a_helper_of_another_file_is_read_there() {
+    let found = found("import { runAll as run } from './h';\nexpect(run(1, lib)).toEqual([1]);");
+    assert!(found.calls.is_empty());
+    let [helper] = found.helpers.as_slice() else {
+        assert_eq!(found.helpers.len(), 1);
+        return;
+    };
+    assert_eq!(helper.module, "./h");
+    let read = |source: &str| calls_of_helper(Path::new("h.ts"), source, helper);
+    let runs = "export function runAll(n: number, m: any) { return Object.values(m).map((f: any) => f(n)); }";
+    assert_eq!(
+        read(runs),
+        [MemberCall {
+            name: None,
+            arguments: vec!["n".to_string()],
+        }]
+    );
+    assert!(read("export const runAll = (n: number, m: any) => Object.keys(m).length;").is_empty());
+    assert!(read("export { runAll } from './other';").is_empty());
+}

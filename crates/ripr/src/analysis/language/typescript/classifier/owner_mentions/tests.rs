@@ -200,7 +200,13 @@ fn a_test_file_that_loads_the_module_its_own_way_may_run_the_owner() {
     ] {
         let sources = HashMap::from([(PathBuf::from(path), text.to_string())]);
         assert_eq!(
-            another_test_may_run_owner(&owner, &[(judged.as_path(), Vec::new())], &sources, None),
+            another_test_may_run_owner(
+                &owner,
+                &[(judged.as_path(), Vec::new())],
+                &sources,
+                None,
+                &|_| None
+            ),
             expected,
             "{path}: {text}"
         );
@@ -470,7 +476,13 @@ fn a_test_file_may_run_the_owner_under_the_name_its_module_gives_it() {
                 .push_str(text);
         }
         assert_eq!(
-            another_test_may_run_owner(&owner, &[(judged.as_path(), Vec::new())], &sources, None),
+            another_test_may_run_owner(
+                &owner,
+                &[(judged.as_path(), Vec::new())],
+                &sources,
+                None,
+                &|_| None
+            ),
             expected,
             "{name}"
         );
