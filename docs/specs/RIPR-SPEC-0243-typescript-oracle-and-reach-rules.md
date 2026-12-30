@@ -766,6 +766,11 @@ root (`runner.skipIf`) is not descended. An options
 object that skips the suite (`{ skip: true }`) is honored as for `describe`, and
 strict mode is read from the callback, not the title.
 
+One test registered that way, `it.skipIf(cond)('name', fn)` or
+`test.runIf(cond)('name', fn)`, active modifiers before the factory included,
+is read in the same way (#22919). A literal `true` or `false` condition keeps
+the test out.
+
 **Rule 12. A named function passed as the callback is the test body
 (2026-10-20).** `test("title", name)` runs the function `name`, so its body
 supplies the test's assertions and owner calls, as an inline callback would.

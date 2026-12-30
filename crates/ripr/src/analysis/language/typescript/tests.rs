@@ -23690,6 +23690,57 @@ fn describe_run_if_untitled_callback_strict_directive_keeps_block_functions_bloc
     assert_eq!(tests[0].local_name, "x");
 }
 
+/// #22919: one test under a runtime condition, like a suite under one.
+#[test]
+fn a_test_registered_with_skip_if_or_run_if_is_indexed_under_its_condition() -> Result<(), String> {
+    let source = "it.skipIf(process.platform === 'win32')('a', () => { expect(f(1)).toBe(2); });\ntest.concurrent.runIf(ci)('b', async () => { expect(f(2)).toBe(3); });\n";
+    let tests = extract_tests(Path::new("tests/a.test.ts"), source);
+    let guards: Vec<Option<&str>> = tests
+        .iter()
+        .map(|test| test.conditional_registration.as_deref())
+        .collect();
+    assert_eq!(
+        guards,
+        [
+            Some("it.skipIf(process.platform === 'win32')"),
+            Some("test.concurrent.runIf(ci)")
+        ]
+    );
+    assert!(tests.iter().all(|test| test.assertions.is_empty()));
+    assert!(tests.iter().all(|test| test.body_text.contains("f(")));
+    for source in [
+        "it.skipIf(true)('a', () => { expect(f(1)).toBe(2); });\n",
+        "it.runIf(ci)('a', { skip: true }, () => { expect(f(1)).toBe(2); });\n",
+        "it.skip.runIf(ci)('a', () => { expect(f(1)).toBe(2); });\n",
+        "runner.runIf(ci)('a', () => { expect(f(1)).toBe(2); });\n",
+        "const test = { runIf: () => () => {} };\ntest.runIf(ci)('a', () => { expect(f(1)).toBe(2); });\n",
+    ] {
+        let tests = extract_tests(Path::new("tests/a.test.ts"), source);
+        assert!(tests.is_empty(), "{source}: {tests:?}");
+    }
+
+    let root = ts_unique_tempdir("conditional-test")?;
+    ts_write_file(
+        &root.join("src/math.ts"),
+        "export function add(a: number, b: number): number {\n  return a + b;\n}\n",
+    )?;
+    ts_write_file(
+        &root.join("tests/math.test.ts"),
+        "import { it, expect } from 'vitest';\nimport { add } from '../src/math';\nit.runIf(!process.env.CI)('adds', () => {\n  expect(add(1, 2)).toBe(3);\n});\n",
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/math.ts", &[(2, "  return a + b;")])],
+    )?;
+    assert!(!result.findings.is_empty());
+    for finding in &result.findings {
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+        assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
+    }
+    Ok(())
+}
+
 /// The untitled callback-only conditional suite
 /// (`describe.runIf(cond)(() => { ... })`) is indexed under its factory
 /// guard, so it must not fire the `typescript_test_extraction_partial`
