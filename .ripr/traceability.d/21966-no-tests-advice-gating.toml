@@ -12,9 +12,9 @@ tests = [
   "crates/ripr/tests/no_tests_message_gating_21966.rs::unsigned_right_shift_does_not_suppress_no_tests_message",
 ]
 code = [
-  "crates/ripr/src/analysis/language/first_test/mod.rs",
-  "crates/ripr/src/analysis/language/first_test/admission.rs",
-  "crates/ripr/src/analysis/language/first_test/workspace.rs",
-  "crates/ripr/src/analysis/language/first_test/pytest_hints.rs",
+  "crates/ripr/src/analysis/language/first_test.rs",
+  "crates/ripr/src/analysis/language/first_test_admission.rs",
+  "crates/ripr/src/analysis/language/first_test_workspace.rs",
+  "crates/ripr/src/analysis/language/first_test_pytest_hints.rs",
   "crates/ripr/src/analysis/language/python/workspace.rs",
 ]

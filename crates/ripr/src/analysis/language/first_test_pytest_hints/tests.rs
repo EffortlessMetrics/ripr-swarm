@@ -1,4 +1,4 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::language::first_test"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::first_test_pytest_hints"))]
 use super::pytest_config_suggests_unindexed_tests;
 
 #[cfg(feature = "lang-python")]

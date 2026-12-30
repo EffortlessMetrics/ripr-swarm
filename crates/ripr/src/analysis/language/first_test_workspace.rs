@@ -8,9 +8,9 @@ fn skip_discovery_dir_name(name: &str) -> bool {
 }
 
 #[cfg(feature = "lang-python")]
-use super::super::adapter::LanguageAdapter;
+use super::adapter::LanguageAdapter;
 #[cfg(feature = "lang-python")]
-use super::super::python::{PythonAdapter, is_python_test_file};
+use super::python::{PythonAdapter, is_python_test_file};
 /// Counters updated by the Python workspace walk.
 #[cfg(feature = "lang-python")]
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]

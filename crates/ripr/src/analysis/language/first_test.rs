@@ -6,11 +6,6 @@
 //! for a first test instead. Rust owns the same rule beside its own index
 //! (`NO_INDEXED_RUST_TESTS_NEXT_STEP`).
 
-mod admission;
-#[cfg(feature = "lang-python")]
-mod pytest_hints;
-mod workspace;
-
 use crate::domain::{ExposureClass, Finding};
 
 /// Text that shows a source file belongs to a test suite whose layout ripr
@@ -123,11 +118,11 @@ pub(super) fn ask_for_first_test(findings: &mut [Finding], wording: &FirstTestWo
 }
 
 #[cfg(feature = "lang-python")]
-pub(in crate::analysis::language) use admission::python_workspace_admits_no_tests_message;
+pub(in crate::analysis::language) use super::first_test_admission::python_workspace_admits_no_tests_message;
 #[cfg(feature = "lang-typescript")]
-pub(in crate::analysis::language) use admission::typescript_workspace_admits_no_tests_message;
+pub(in crate::analysis::language) use super::first_test_admission::typescript_workspace_admits_no_tests_message;
 #[cfg(feature = "lang-python")]
-pub(in crate::analysis::language) use workspace::{
+pub(in crate::analysis::language) use super::first_test_workspace::{
     PythonWorkspaceWalkStats, note_python_pruned_directory, note_python_symlink,
 };
 

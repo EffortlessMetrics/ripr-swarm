@@ -7,6 +7,6 @@ tests = [
   "crates/ripr/tests/first_test_preview_languages.rs::a_project_that_may_hold_tests_keeps_the_ordinary_wording",
 ]
 code = [
-  "crates/ripr/src/analysis/language/first_test/mod.rs",
+  "crates/ripr/src/analysis/language/first_test.rs",
   "crates/ripr/src/output/human/no_path_note.rs",
 ]

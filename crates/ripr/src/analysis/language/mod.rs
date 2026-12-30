@@ -23,6 +23,12 @@
 pub(crate) mod adapter;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 mod first_test;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod first_test_admission;
+#[cfg(feature = "lang-python")]
+mod first_test_pytest_hints;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod first_test_workspace;
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
