@@ -493,6 +493,19 @@ pub(crate) fn probes_for_file_with_relations(
     let old_test_module_ranges = old_roles
         .map(|old| test_module_ranges_for(old, &changed.path))
         .unwrap_or_default();
+    // A line added in a test replaces no production line (#22044).
+    let added_test_lines = if changed.removed_lines.is_empty() {
+        BTreeSet::new()
+    } else {
+        changed
+            .added_lines
+            .iter()
+            .map(|added| added.new_side_line)
+            .filter(|line| {
+                changed_line_is_test_evidence(index, &changed.path, *line, &test_module_ranges)
+            })
+            .collect::<BTreeSet<_>>()
+    };
     let added_bounds = if changed.removed_lines.is_empty() {
         vec![false; changed.added_lines.len()]
     } else {
@@ -1310,19 +1323,6 @@ pub(crate) fn probes_for_file_with_relations(
 
     let represented_short_lines = represented_short_replacements(changed, &probes);
     let represented_value_lines = represented_value_replacements(changed, &probes);
-    // A line added in a test replaces no production line (#22044).
-    let added_test_lines = if changed.removed_lines.is_empty() {
-        BTreeSet::new()
-    } else {
-        changed
-            .added_lines
-            .iter()
-            .map(|added| added.new_side_line)
-            .filter(|line| {
-                changed_line_is_test_evidence(index, &changed.path, *line, &test_module_ranges)
-            })
-            .collect::<BTreeSet<_>>()
-    };
     for (removed_index, removed) in changed.removed_lines.iter().enumerate() {
         if crate::analysis::cancellation::checkpoint().is_err() {
             break;
