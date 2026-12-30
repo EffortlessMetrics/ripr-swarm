@@ -304,8 +304,9 @@ jobs:
             # alone 9 to 10 (#20418), so it is compiled first.
             build_phase library-tests cargo test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics
             # The list wrapper, the covered-by check and `verify` run the normal
-            # xtask program, which Cargo builds only for an integration target.
-            workspace+=(--test kani_version_probe)
+            # xtask program, and xtask unit tests run the normal ripr program.
+            # Cargo builds a program only for an integration target of its package.
+            workspace+=(--test kani_version_probe --test wrapped_owner_pins)
           fi
           build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask "${without_xtask[@]}" --message-format=json-render-diagnostics
           build_phase workspace cargo test --no-run --locked --workspace "${workspace[@]}" --message-format=json-render-diagnostics

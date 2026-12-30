@@ -623,7 +623,7 @@ class WorkflowControls(unittest.TestCase):
                                     "build_phase without-xtask cargo " + expected[1],
                                     "build_phase workspace cargo " + expected[2]])
         expected[1] = expected[1].replace('"${without_xtask[@]}"', "--lib --bins")
-        expected[2] = expected[2].replace('"${workspace[@]}"', "--lib --bins --example shown --test kani_version_probe")
+        expected[2] = expected[2].replace('"${workspace[@]}"', "--lib --bins --example shown --test kani_version_probe --test wrapped_owner_pins")
         with tempfile.TemporaryDirectory(prefix="dependency-shell-") as temporary:
             root = Path(temporary)
             binary = root / "bin"

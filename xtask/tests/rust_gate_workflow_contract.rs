@@ -2150,12 +2150,12 @@ fn native_discovery_hook_preserves_calls_and_scope() {
         .find_map(|line| line.strip_prefix(".github/workflows/rust-test-shards.yml|"))
         .and_then(|value| value.split_once('|'))
         .map(|(limit, _)| limit);
-    assert_eq!(bound, Some("54"));
+    assert_eq!(bound, Some("55"));
     let largest = repo_policy::extract_workflow_run_blocks(SHARDS)
         .iter()
         .map(|block| block.non_empty_lines)
         .max();
-    assert_eq!(largest, Some(54));
+    assert_eq!(largest, Some(55));
     let global = include_str!("../../.config/nextest.toml");
     assert!(global.contains("experimental = [\"wrapper-scripts\"]"));
     assert!(!global.contains("list-wrapper"));
@@ -2931,7 +2931,7 @@ exit "$status"
             let phases = [
                 "test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics\n",
                 "test --no-run --locked --workspace --exclude xtask --lib --bins --example without-xtask --message-format=json-render-diagnostics\n",
-                "test --no-run --locked --workspace --lib --bins --example workspace --test kani_version_probe --message-format=json-render-diagnostics\n",
+                "test --no-run --locked --workspace --lib --bins --example workspace --test kani_version_probe --test wrapped_owner_pins --message-format=json-render-diagnostics\n",
             ];
             let started = if library != 0 {
                 1
