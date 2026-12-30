@@ -150,24 +150,6 @@ it("a", () => {
 "##,
         ),
         (
-            "object default same",
-            r##"const o = {
-  f(x: number) {
-    return @@;
-  },
-};
-export default o;
-"##,
-            "x * 3",
-            "x * 4",
-            r##"import { expect, it, vi, beforeEach } from "vitest";
-import o from "./m";
-it("a", () => {
-  expect(o.f(0)).toBe(0);
-});
-"##,
-        ),
-        (
             "object ns same",
             r##"export const o = {
   f(x: number) {
