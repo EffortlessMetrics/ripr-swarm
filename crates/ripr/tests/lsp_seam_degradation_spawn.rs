@@ -1509,7 +1509,7 @@ fn exposed_field_shadows_prefix_let_fixture_root(name: &str) -> Result<FixtureRo
     fs::write(fixture.path.join("src/lib.rs"), lib).map_err(|err| format!("write lib: {err}"))?;
     fs::write(
         fixture.path.join("tests/pair.rs"),
-        "use pairlead::version;\n\n#[test]\nfn version_k_observed() {\n    let p = version(3);\n    assert_eq!(p.k, 4);\n}\n",
+        "use pairlead::{other, version};\n\n#[test]\nfn version_k_observed() {\n    let p = version(3);\n    assert_eq!(p.k, 4);\n}\n\n#[test]\nfn other_observed() {\n    assert_eq!(other(3), 5);\n}\n",
     )
     .map_err(|err| format!("write test: {err}"))?;
     fixture_git_ok(&fixture.path, &["init", "-q"])?;
@@ -1539,6 +1539,8 @@ fn exposed_field_shadows_prefix_let_fixture_root(name: &str) -> Result<FixtureRo
 /// the same line as `ripr check` / `start_here` — not the earlier hidden line.
 #[test]
 fn withheld_marker_lead_matches_check_when_exposed_decides_prefix_let() -> Result<(), String> {
+    const EXPECTED_LEAD: u64 = 13;
+
     let fixture = exposed_field_shadows_prefix_let_fixture_root("withheld-lead-21967")?;
     let check = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(["check", "--base", "HEAD"])
@@ -1555,6 +1557,11 @@ fn withheld_marker_lead_matches_check_when_exposed_decides_prefix_let() -> Resul
         .and_then(|place| place.rsplit_once(':'))
         .and_then(|(_, line)| line.trim().parse::<u64>().ok())
         .ok_or_else(|| format!("ripr check named no first finding: {human}"))?;
+    if lead != EXPECTED_LEAD {
+        return Err(format!(
+            "ripr check must lead on line {EXPECTED_LEAD} once other() is observed; got {lead}: {human}"
+        ));
+    }
 
     let (status, diagnostics) = refresh_lib_in_mode(&fixture, "actionable", "draft")?;
     let (_, full) = refresh_lib_in_mode(&fixture, "full", "draft")?;
@@ -1563,6 +1570,13 @@ fn withheld_marker_lead_matches_check_when_exposed_decides_prefix_let() -> Resul
             .as_u64()
             .map(|line| line + 1)
     };
+    if !full.iter().any(|row| {
+        line_of(row) == Some(EXPECTED_LEAD) && row["code"].as_str() == Some("static_unknown")
+    }) {
+        return Err(format!(
+            "fixture needs a static_unknown on the lead line {EXPECTED_LEAD}: {full:?}"
+        ));
+    }
     if !full
         .iter()
         .any(|row| row["code"].as_str() == Some("exposed"))
