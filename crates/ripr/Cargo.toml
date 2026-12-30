@@ -309,6 +309,7 @@ test = [
   { name = "macro_held_owner_call", path = "tests/macro_held_owner_call.rs", test = false },
   { name = "macro_imported_tests", path = "tests/macro_imported_tests.rs", test = false },
   { name = "main_rs_harness_less_credit", path = "tests/main_rs_harness_less_credit.rs", test = false },
+  { name = "masked_return_unpaired_22257", path = "tests/masked_return_unpaired_22257.rs", test = false },
   { name = "masked_wrapper_operand", path = "tests/masked_wrapper_operand.rs", test = false },
   { name = "match_arm_assert_admission", path = "tests/match_arm_assert_admission.rs", test = false },
   { name = "match_arm_bare_input_constant", path = "tests/match_arm_bare_input_constant.rs", test = false },
