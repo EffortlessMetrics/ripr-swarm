@@ -9617,6 +9617,52 @@ fn body_import() {
     Ok(())
 }
 
+/// #8629: a test with many assertions is read for one method. Only an operand
+/// that spells the method can hold its call, so the others are never parsed,
+/// and a body that does not spell it is not parsed at all.
+#[test]
+fn only_operands_that_spell_the_method_are_parsed() -> Result<(), String> {
+    let root = temp_dir("operands-that-spell-the-method")?;
+    write_manifest(&root)?;
+    let others = (0..20)
+        .map(|n| format!("    assert_eq!(other({n}), {n} + 1);\n"))
+        .collect::<String>();
+    let path = write(
+        &root,
+        "src/lib.rs",
+        &format!(
+            "pub struct Meter;\nimpl Meter {{\n    pub fn limit(&self) -> u32 {{ 3 }}\n    \
+             pub fn floor(&self) -> u32 {{ 1 }}\n}}\npub fn other(n: u32) -> u32 {{ n + 1 }}\n\
+             #[cfg(test)]\nmod tests {{\nuse super::*;\n#[test]\nfn reads() {{\n{others}    \
+             assert_eq!(Meter.limit(), 3);\n}}\n}}\n"
+        ),
+    )?;
+    let index = crate::analysis::facts::build_index(&root, &[path])?;
+    let owner = |name: &str| {
+        index
+            .functions()
+            .iter()
+            .find(|function| function.name == name)
+            .ok_or_else(|| format!("fixture did not index {name}"))
+    };
+    let test = index.tests().first().ok_or("fixture did not index reads")?;
+    let resolves = |method: &str| -> Result<(bool, usize), String> {
+        let before = index.source_syntax.fragment_count();
+        let found = inherent_receiver_call_resolves(
+            test,
+            method,
+            "Meter",
+            Some(&index),
+            Some(owner(method)?),
+        );
+        Ok((found, index.source_syntax.fragment_count() - before))
+    };
+    assert_eq!(resolves("floor")?, (false, 0));
+    // The test body and the one operand `Meter.limit()`.
+    assert_eq!(resolves("limit")?, (true, 2));
+    Ok(())
+}
+
 #[test]
 fn inherent_receiver_corpus_boundary_and_live_scope() {
     for (body, method, ty, expected) in [
