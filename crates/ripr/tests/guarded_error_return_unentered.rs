@@ -228,7 +228,7 @@ fn a_changed_error_return_in_a_guard_the_tests_enter_names_nothing() -> Result<(
 }
 
 #[test]
-fn shared_refusals_keep_the_exposed_reading_for_error_returns() -> Result<(), String> {
+fn shared_refusals_name_no_guard_for_error_returns() -> Result<(), String> {
     type Tweak = fn(&str) -> String;
     let rows: [(&str, Tweak); 3] = [
         ("a mutable parameter", |source| {
@@ -249,11 +249,11 @@ fn shared_refusals_keep_the_exposed_reading_for_error_returns() -> Result<(), St
     ];
     for (label, tweak) in rows {
         let found = readings_with(MISSING_TESTS, 12, &tweak)?;
-        if found
-            .iter()
-            .any(|(class, named)| *named || *class != ExposureClass::Exposed)
-        {
-            return Err(format!("{label} must stay exposed and unnamed: {found:?}"));
+        // These tests pass on both versions, so running the function may
+        // withhold the credit (#20831, #21535). The guard reading itself
+        // answers for no finding.
+        if found.is_empty() || found.iter().any(|(_, named)| *named) {
+            return Err(format!("{label} must name no guard: {found:?}"));
         }
     }
     Ok(())
