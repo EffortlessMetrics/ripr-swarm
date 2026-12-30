@@ -3,7 +3,7 @@ diff --git a/src/join.ts b/src/join.ts
 +++ b/src/join.ts
 @@ -3,7 +3,7 @@ export function side(...parts: string[]): string {
    for (const part of parts) {
-     depth += part === ".." ? -1 : 1;
+     depth += part.normalize() === ".." ? -1 : 1;
    }
 -  if (depth >= 0) {
 +  if (depth > 0) {
