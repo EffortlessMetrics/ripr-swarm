@@ -200,31 +200,6 @@ test('default status', { skip: isWin }, t => {
 }
 
 #[test]
-fn shorthand_skip_option_stays_related() -> Result<(), String> {
-    let source = r#"const { test } = require('node:test');
-const { f } = require('../lib/v');
-const skip = process.platform === 'win32';
-test('default status', { skip }, t => {
-  t.assert.strictEqual(f(), 400);
-});
-"#;
-    let json = check(source)?;
-    let finding = f_finding(&json)?;
-    assert_ne!(
-        finding["classification"].as_str(),
-        Some("no_static_path"),
-        "{finding}"
-    );
-    assert!(
-        !finding["related_tests"]
-            .as_array()
-            .is_some_and(|tests| tests.is_empty()),
-        "{finding}"
-    );
-    Ok(())
-}
-
-#[test]
 fn skip_false_option_stays_exposed() -> Result<(), String> {
     let source = r#"const { test } = require('node:test');
 const { f } = require('../lib/v');

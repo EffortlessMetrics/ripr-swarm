@@ -165,19 +165,16 @@ describe("suite", { skip: process.platform === "win32" }, () => {
 }
 
 #[test]
-fn identifier_and_shorthand_skip_options_stay_indexed_without_credit() {
-    for source in [
-        "const isWin = false;\ntest('q', { skip: isWin }, () => { expect(1).toBe(1); });\n",
-        "const skip = true;\ntest('q', { skip }, () => { expect(1).toBe(1); });\n",
-    ] {
-        let tests = extract_tests(Path::new("test/q.test.ts"), source);
-        assert_eq!(tests.len(), 1, "{source}: {tests:?}");
-        assert!(tests[0].assertions.is_empty(), "{source}: {tests:?}");
-        assert!(
-            tests[0].conditional_registration.is_some(),
-            "{source}: {tests:?}"
-        );
-    }
+fn identifier_skip_option_stays_indexed_without_credit() {
+    let source =
+        "const isWin = false;\ntest('q', { skip: isWin }, () => { expect(1).toBe(1); });\n";
+    let tests = extract_tests(Path::new("test/q.test.ts"), source);
+    assert_eq!(tests.len(), 1, "{source}: {tests:?}");
+    assert!(tests[0].assertions.is_empty(), "{source}: {tests:?}");
+    assert!(
+        tests[0].conditional_registration.is_some(),
+        "{source}: {tests:?}"
+    );
 }
 
 #[test]

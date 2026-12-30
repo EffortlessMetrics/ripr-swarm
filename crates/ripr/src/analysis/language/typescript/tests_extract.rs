@@ -6017,10 +6017,10 @@ pub(super) fn declaration_option_property_is_active(
         "skip" | "todo" => match &property.value {
             Expression::BooleanLiteral(literal) => !literal.value,
             Expression::StringLiteral(_) => false,
-            Expression::Identifier(ident) => {
-                registration_options
-                    || (unshadowed_undefined && !property.shorthand && ident.name == "undefined")
+            Expression::Identifier(ident) if ident.name == "undefined" => {
+                unshadowed_undefined && !property.shorthand
             }
+            Expression::Identifier(_) => registration_options && !property.shorthand,
             _ => registration_options,
         },
         _ => match &property.value {

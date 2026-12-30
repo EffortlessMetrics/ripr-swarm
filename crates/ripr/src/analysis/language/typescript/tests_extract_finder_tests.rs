@@ -14,16 +14,13 @@ fn shadowed_undefined_skip_option_is_not_a_partial_extraction_gap() {
     let file = Path::new("test/q.test.ts");
     let source = "const undefined = true;\ntest('q', { skip: undefined }, () => {\n  expect(1).toBe(1);\n});\n";
     let tests = extract_tests(file, source);
-    assert_eq!(
-        tests.len(),
-        1,
-        "shadowed undefined is a conditional skip: {tests:?}"
+    assert!(
+        tests.is_empty(),
+        "shadowed undefined does not register: {tests:?}"
     );
-    assert!(tests[0].assertions.is_empty(), "{tests:?}");
-    assert!(tests[0].conditional_registration.is_some(), "{tests:?}");
     assert!(
         detect_partial_test_extraction(file, source, &tests).is_none(),
-        "indexed conditional skip is not a dropped active test"
+        "withheld shadowed registration is not a dropped active test"
     );
 }
 
@@ -46,16 +43,13 @@ fn nested_describe_callback_shadow_is_not_a_partial_extraction_gap() {
     let file = Path::new("test/q.test.ts");
     let source = "describe('s', () => {\n  const undefined = true;\n  test('q', { skip: undefined }, () => {\n    expect(1).toBe(1);\n  });\n});\n";
     let tests = extract_tests(file, source);
-    assert_eq!(
-        tests.len(),
-        1,
-        "nested-scope shadow is conditional: {tests:?}"
+    assert!(
+        tests.is_empty(),
+        "nested-scope shadow does not register: {tests:?}"
     );
-    assert!(tests[0].assertions.is_empty(), "{tests:?}");
-    assert!(tests[0].conditional_registration.is_some(), "{tests:?}");
     assert!(
         detect_partial_test_extraction(file, source, &tests).is_none(),
-        "nested-scope conditional skip is not a dropped active test"
+        "withheld nested shadow registration is not a dropped active test"
     );
 }
 
