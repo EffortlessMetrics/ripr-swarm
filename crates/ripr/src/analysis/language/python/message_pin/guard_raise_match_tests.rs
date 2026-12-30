@@ -156,6 +156,30 @@ fn a_known_return_on_the_other_arm_is_not_downgraded_by_shared_match() -> Result
 }
 
 #[test]
+fn boundary_raises_match_stays_exposed_when_other_arm_does_not_raise() -> Result<(), String> {
+    let source = "def validate(n):\n    if n > 11:\n        raise ValueError('too big')\n    return {}.get(n)\n";
+    let tests = "import pytest\nfrom src.validation import validate\n\ndef test_low():\n    assert validate(1) is None\n\ndef test_limit():\n    with pytest.raises(ValueError, match='too big'):\n        validate(11)\n";
+    let owners = extract_owners(Path::new("src/validation.py"), source);
+    let tests = extract_tests(Path::new("tests/test_validation.py"), tests);
+    let finding = classify_change_with_source(
+        Path::new("src/validation.py"),
+        2,
+        "    if n > 10:",
+        Some("    if n > 11:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "non-raise arm with boundary pytest match must classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(
+        !finding_has_guard_shared_match_downgrade(&finding),
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn shared_boundary_match_stays_weakly_when_off_boundary_test_pins_nine() -> Result<(), String> {
     let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n\ndef test_nine():\n    with pytest.raises(ValueError, match='bad small'):\n        fee(9)\n";
     let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;

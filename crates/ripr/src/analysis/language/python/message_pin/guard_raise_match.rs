@@ -344,10 +344,10 @@ fn classify_pattern(arms: &GuardArms, pattern: &str) -> PatternVerdict {
     let (Some(true_message), Some(false_message)) =
         (arms.true_message.as_ref(), arms.false_message.as_ref())
     else {
-        let Some(true_message) = arms.true_message.as_ref() else {
+        if arms.true_message.is_none() {
             return PatternVerdict::FailClosed;
-        };
-        if arms.false_message.is_none() && !pattern_matches(pattern, true_message) {
+        }
+        if arms.false_message.is_none() {
             return PatternVerdict::Distinguishing;
         }
         return PatternVerdict::FailClosed;
