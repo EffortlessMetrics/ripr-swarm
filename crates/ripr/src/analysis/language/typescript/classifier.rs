@@ -21,8 +21,8 @@ use changed_constant::{
 };
 pub(super) use owner_mentions::CallerText;
 
-mod never_reached;
 mod class_field;
+mod never_reached;
 mod nullish_param_guard;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
