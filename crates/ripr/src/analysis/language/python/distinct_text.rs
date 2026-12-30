@@ -32,7 +32,7 @@ use super::{PythonAssertion, PythonTest};
 use rustpython_parser::ast::{self, CmpOp, Constant, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::{Mode, StringKind, Tok, lexer::lex};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -119,6 +119,74 @@ const REFUSED_TEST_NAMES: [&str; 10] = [
     "__contains__",
     "__eq__",
 ];
+
+/// Names that read a file. A test that asks a document for the text
+/// (`"..." in README.read_text()`) runs no changed line.
+const FILE_READS: [&str; 4] = ["open", "read_bytes", "read_text", "readlines"];
+
+/// Whether the test, or a name of its file or a `conftest.py` that it uses (a
+/// fixture, a helper, a module value), reads a file itself.
+fn test_reads_a_file(
+    file: &Path,
+    source: &str,
+    function: &Function<'_>,
+    module: &[Stmt],
+    sources: &HashMap<PathBuf, String>,
+) -> bool {
+    let words = |text: &str| -> BTreeSet<String> {
+        text.split(|letter: char| !letter.is_alphanumeric() && letter != '_')
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let reads = |text: &str| {
+        FILE_READS.iter().any(|name| text.contains(name)) && {
+            let named = words(text);
+            FILE_READS.iter().any(|name| named.contains(*name))
+        }
+    };
+    let Some(own) = source.get(function.span()) else {
+        return true;
+    };
+    if reads(own) {
+        return true;
+    }
+    let used = words(own);
+    let supplies = |source: &str, body: &[Stmt]| {
+        body.iter().any(|statement| {
+            let names: Vec<&str> = match statement {
+                Stmt::FunctionDef(def) => vec![def.name.as_str()],
+                Stmt::Assign(assign) => assign
+                    .targets
+                    .iter()
+                    .filter_map(|target| match target {
+                        Expr::Name(name) => Some(name.id.as_str()),
+                        _ => None,
+                    })
+                    .collect(),
+                Stmt::AnnAssign(assign) => match assign.target.as_ref() {
+                    Expr::Name(name) => vec![name.id.as_str()],
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            };
+            names.iter().any(|name| used.contains(*name))
+                && source
+                    .get(usize::from(statement.start())..usize::from(statement.end()))
+                    .is_none_or(reads)
+        })
+    };
+    supplies(source, module)
+        || sources.iter().any(|(other, source)| {
+            other != file
+                && other.file_name().is_some_and(|name| name == "conftest.py")
+                && FILE_READS.iter().any(|name| source.contains(name))
+                && match parse_module_result(other, source) {
+                    Ok(Mod::Module(conftest)) => supplies(source, &conftest.body),
+                    _ => true,
+                }
+        })
+}
 
 /// Whether `source` can tell a mock what `==` or `in` answers. Reading the
 /// method of a class (`C.__eq__.__code__`) tells nothing.
@@ -954,6 +1022,9 @@ fn pinned_in(
         });
         let function = named.next()?;
         if named.next().is_some() {
+            return None;
+        }
+        if test_reads_a_file(&test.file, source, &function, &module.body, sources) {
             return None;
         }
         let read = memo.of(&test.file, source)?;

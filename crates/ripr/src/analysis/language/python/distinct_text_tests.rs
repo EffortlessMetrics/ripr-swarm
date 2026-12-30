@@ -447,6 +447,52 @@ fn a_data_file_beside_the_test_or_the_module_that_holds_the_text_refuses_it() ->
     Ok(())
 }
 
+/// A test that asks a document for the text runs no changed line. The search
+/// for data files leaves prose out, so the test itself is refused.
+#[test]
+fn a_test_that_reads_a_file_for_the_text_is_refused() {
+    let check = "    assert \"is not a valid Python name\" in text\n";
+    let head = "from pathlib import Path\nfrom app.names import make\n\n\n";
+    let with_output = format!(
+        "{head}def shown():\n    return Path(\"a\").read_text()\n\n\ndef test_make(capsys):\n    make(\"1st\")\n    text = capsys.readouterr().out\n{check}"
+    );
+    assert!(pinned_by(&with_output).is_some(), "{with_output}");
+    for test in [
+        format!("{head}def test_make():\n    text = Path(\"README.md\").read_text()\n{check}"),
+        format!(
+            "{head}def test_make():\n    with open(\"README.md\") as file:\n        text = file.read()\n{check}"
+        ),
+        format!(
+            "{head}text = Path(\"README.md\").read_text()\n\n\ndef test_make():\n    make(\"1st\")\n{check}"
+        ),
+        format!(
+            "{head}def shown():\n    return Path(\"a\").read_bytes().decode()\n\n\ndef test_make():\n    text = shown()\n{check}"
+        ),
+    ] {
+        assert!(pinned_by(&test).is_none(), "{test}");
+    }
+    let fixture = format!("{head}def test_make(readme):\n    text = readme\n{check}");
+    let conftest = "import pytest\nfrom pathlib import Path\n\n\n@pytest.fixture\ndef readme():\n    return Path(\"README.md\").read_text()\n";
+    for (conftest, wanted) in [
+        (conftest.to_string(), false),
+        (
+            conftest.replace("Path(\"README.md\").read_text()", "str(4)"),
+            true,
+        ),
+    ] {
+        let used = pinned(
+            &[
+                (NAMES, SOURCE),
+                (TEST, &fixture),
+                ("tests/conftest.py", &conftest),
+            ],
+            TEXT_LINE,
+            Some("        return \"cannot be used\""),
+        );
+        assert_eq!(used.is_some(), wanted, "{conftest}");
+    }
+}
+
 /// A command line test, which calls no changed function by name, and one that
 /// replaces another function of the project (tox).
 #[test]
