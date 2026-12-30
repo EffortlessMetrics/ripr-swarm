@@ -79,8 +79,7 @@ fn unanalyzed_working_tree_note(output: &CheckOutput) -> String {
 fn has_untracked_header(output: &CheckOutput) -> bool {
     output.analyzed_revisions.is_some()
         && !output.untracked_working_tree_source_paths.is_empty()
-        && (output.unanalyzed_working_tree
-            || crate::output::analyzed_revisions::is_working_tree_read(output))
+        && crate::output::analyzed_revisions::untracked_is_relevant(output)
 }
 
 /// The bounded empty-scope action can own the remedy instead of the header.
@@ -109,13 +108,26 @@ fn render_working_tree_disclosure(out: &mut String, output: &CheckOutput, bounde
         return;
     }
     let ignored = if crate::output::analyzed_revisions::is_working_tree_read(output) {
-        if !untracked_disclosed
-            && let Some(message) = crate::output::analyzed_revisions::working_tree_untracked_message(
-                &output.untracked_working_tree_source_paths,
+        if !untracked_disclosed {
+            let reading = untracked_reading(output);
+            if let Some(message) = crate::output::analyzed_revisions::working_tree_untracked_message(
+                &reading.rest,
                 escape_terminal_display,
-            )
-        {
-            out.push_str(&format!("\nNote: {message}\n"));
+            ) {
+                out.push_str(&format!("\nNote: {message}\n"));
+                if reading.rest_may_hold_tests {
+                    out.push_str(&format!(
+                        "Note: {}.\n",
+                        crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
+                    ));
+                }
+            }
+            if let Some(message) = crate::output::analyzed_revisions::untracked_tests_read_message(
+                &reading,
+                escape_terminal_display,
+            ) {
+                out.push_str(&format!("\nNote: {message}\n"));
+            }
         }
         crate::output::analyzed_revisions::working_tree_ignored_message(
             &output.ignored_working_tree_source_paths,
@@ -151,6 +163,10 @@ pub(crate) fn selected_triage_finding<'a>(
 ) -> Option<&'a Finding> {
     triage::select_human_triage(output, config).selected
 }
+
+/// The gap the selected finding leads ahead of only because no test reaches it
+/// (#21212), so the check pipeline can look up that gap's repair start.
+pub(crate) use triage::displaced_gap_in;
 
 /// The selected subject and the eligible rows from the first 20 omitted
 /// findings in report order, which is the stub-route cutoff rather than the
@@ -409,10 +425,108 @@ fn no_behavior_base_hint(output: &CheckOutput) -> String {
     )
 }
 
-/// The empty-findings headline. An incomplete analysis checked less than it
-/// was asked to, so claiming it "checked no changed behavior" would contradict
-/// the `Analysis outcome` disclosure printed just above it.
-fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
+const NO_CHANGED_BEHAVIOR: &str = "No findings: ripr checked no changed behavior.\n";
+
+/// The empty-findings closing line. When the shared verification owner refuses
+/// completion over untracked source (the fact `--format agent` stops on), the
+/// line says the result is not clean and names the repair (#20830).
+fn no_findings_line(
+    output: &CheckOutput,
+    drill_in: Option<&FindingDrillIn>,
+) -> std::borrow::Cow<'static, str> {
+    let scope = no_findings_scope_line(output);
+    let Some(repair) = untracked_closing_repair(output, drill_in) else {
+        return scope;
+    };
+    let line = if scope.contains("not a clean result") {
+        format!(
+            "{} Untracked source was also not analyzed. {repair}\n",
+            scope.trim_end()
+        )
+    } else if scope == NO_CHANGED_BEHAVIOR {
+        format!(
+            "No findings reported: untracked source was not analyzed, so this is not a clean result. {repair}\n"
+        )
+    } else {
+        format!(
+            "{} Untracked source was not analyzed, so this is not a clean result. {repair}\n",
+            scope.trim_end()
+        )
+    };
+    std::borrow::Cow::Owned(line)
+}
+
+/// The command that brings the left-out untracked source into the diff, or
+/// `None` when no untracked source blocks a clean claim. The rerun is the
+/// run's own [`FindingNavigation::worktree_list_command`], so its explicit
+/// base and file scope are kept. Library rendering has no run inputs and binds
+/// the root and the analyzed base from `output`.
+fn untracked_closing_repair(
+    output: &CheckOutput,
+    drill_in: Option<&FindingDrillIn>,
+) -> Option<String> {
+    use crate::agent::loop_commands::shell_arg;
+    use crate::app::check_verification::VerificationRefusal::UntrackedSourceExcluded;
+    /// Beyond this many files the closing line stops spelling each one.
+    const SPELLED_PATHS: usize = 10;
+    if !crate::output::analyzed_revisions::untracked_is_relevant(output)
+        || !output
+            .verification()
+            .refusals
+            .contains(&UntrackedSourceExcluded)
+    {
+        return None;
+    }
+    let paths = output
+        .untracked_enabled_language_source()
+        .collect::<Vec<_>>();
+    let replay = drill_in.and_then(|FindingDrillIn::Commands(navigation)| {
+        Some((
+            navigation.worktree_list_command()?.to_string(),
+            Some(shell_arg(navigation.root_display())),
+        ))
+    });
+    let (rerun, root) = replay.unwrap_or_else(|| {
+        let root = (output.root != Path::new("."))
+            .then(|| shell_arg(&crate::output::path::human_path(&output.root)));
+        let mut rerun = "ripr check".to_string();
+        if let Some(root) = &root {
+            rerun.push_str(&format!(" --root {root}"));
+        }
+        if let Some(base) = output.base.as_deref() {
+            rerun.push_str(&format!(" --base {}", shell_arg(base)));
+        }
+        if !crate::output::analyzed_revisions::is_working_tree_read(output) {
+            rerun.push_str(" --worktree");
+        }
+        (rerun, root)
+    });
+    // `--literal-pathspecs`: a name holding `[`, `*` or `?` is never read as
+    // a pattern, as in `app::navigation::commit_prerequisite_command`.
+    let git = root.map_or_else(
+        || "git --literal-pathspecs".to_string(),
+        |root| format!("git -C {root} --literal-pathspecs"),
+    );
+    let add = if paths.len() > SPELLED_PATHS {
+        format!(
+            "Run `{git} add -N -- <paths>` for the untracked files (`--json` lists the untracked paths in `untracked_working_tree_source_paths`)"
+        )
+    } else {
+        let files = paths
+            .iter()
+            .map(|path| shell_arg(path))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("Run `{git} add -N -- {files}`")
+    };
+    Some(format!("{add}, then re-run `{rerun}`."))
+}
+
+/// What the run examined when it has no findings. An incomplete analysis
+/// checked less than it was asked to, so claiming it "checked no changed
+/// behavior" would contradict the `Analysis outcome` disclosure printed just
+/// above it.
+fn no_findings_scope_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
     use std::borrow::Cow;
     match &output.analysis_outcome {
         Some(outcome) if !outcome.kind.is_complete() => Cow::Borrowed(
@@ -457,7 +571,7 @@ fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
         _ if evidence_only_change(output) => Cow::Borrowed(
             "Nothing to check: every changed source file in scope is test code (test, bench or example files, inline test modules, or files outside a source layout), so ripr examined no production behavior.\n",
         ),
-        _ => Cow::Borrowed("No findings: ripr checked no changed behavior.\n"),
+        _ => Cow::Borrowed(NO_CHANGED_BEHAVIOR),
     }
 }
 
@@ -488,7 +602,7 @@ pub(crate) fn render_bounded_with_config_and_navigation(
     render_partial_scope_disclosure(&mut out, output);
 
     if output.findings.is_empty() {
-        out.push_str(&no_findings_line(output));
+        out.push_str(&no_findings_line(output, drill_in));
         if !has_untracked_header(output) {
             out.push_str(&no_behavior_base_hint(output));
         }
@@ -564,7 +678,7 @@ pub(crate) fn render_full_with_config_and_navigation(
     render_partial_scope_disclosure(&mut out, output);
 
     if output.findings.is_empty() {
-        out.push_str(&no_findings_line(output));
+        out.push_str(&no_findings_line(output, drill_in));
         out.push_str(&no_behavior_base_hint(output));
         // RIPR-SPEC-0083: disclose when no analysis scope was provided
         // (#4012: or when the established range is empty — the note then
@@ -669,27 +783,65 @@ fn untracked_header_line(output: &CheckOutput, bounded: bool) -> Option<String> 
     if !has_untracked_header(output) || (!bounded && !output.unanalyzed_working_tree) {
         return None;
     }
-    let untracked = &output.untracked_working_tree_source_paths;
-    let noun = if untracked.len() == 1 {
-        "file"
-    } else {
-        "files"
-    };
-    let listing = crate::output::analyzed_revisions::name_paths(untracked, escape_terminal_display);
-    let header = format!(
-        "untracked: {} {noun} not analyzed ({listing})",
-        untracked.len()
-    );
-    if !bounded {
-        return Some(format!(
-            "{header}; run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`\n"
+    // #20437: a file whose tests this run read is named apart, never as
+    // "not analyzed" beside a result its test decided.
+    let reading = untracked_reading(output);
+    let untracked = &reading.rest;
+    let noun = |count: usize| if count == 1 { "file" } else { "files" };
+    let mut lines = String::new();
+    if !untracked.is_empty() {
+        let listing =
+            crate::output::analyzed_revisions::name_paths(untracked, escape_terminal_display);
+        let mut header = format!(
+            "untracked: {} {} not analyzed ({listing})",
+            untracked.len(),
+            noun(untracked.len())
+        );
+        if reading.rest_may_hold_tests {
+            header = format!(
+                "untracked: {} {} not analyzed as changed code ({listing}); {}",
+                untracked.len(),
+                noun(untracked.len()),
+                crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
+            );
+        }
+        if !bounded {
+            lines.push_str(&format!(
+                "{header}; run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`\n"
+            ));
+        } else if untracked_repair_in_start_here(output) {
+            lines.push_str(&format!("{header}\n"));
+        } else {
+            lines.push_str(&format!("{header}; {}\n", untracked_repair(output)));
+        }
+    }
+    if !reading.read.is_empty() {
+        let listing =
+            crate::output::analyzed_revisions::name_paths(&reading.read, escape_terminal_display);
+        lines.push_str(&format!(
+            "untracked tests read: {} {} ({listing}); their tests {} these results but Git does not hold them; run `git add <paths>` before you commit, or a committed read will not see them\n",
+            reading.read.len(),
+            noun(reading.read.len()),
+            crate::output::analyzed_revisions::UNTRACKED_READ_VERB
         ));
     }
-    if untracked_repair_in_start_here(output) {
-        Some(format!("{header}\n"))
-    } else {
-        Some(format!("{header}; {}\n", untracked_repair(output)))
+    Some(lines)
+}
+
+/// How this run used its untracked files. Only a working-tree read relates
+/// tests from files Git does not hold; any other read used none of them.
+fn untracked_reading(output: &CheckOutput) -> crate::output::analyzed_revisions::UntrackedReading {
+    if !crate::output::analyzed_revisions::is_working_tree_read(output) {
+        return crate::output::analyzed_revisions::UntrackedReading {
+            read: Vec::new(),
+            rest: output.untracked_working_tree_source_paths.clone(),
+            rest_may_hold_tests: false,
+        };
     }
+    crate::output::analyzed_revisions::untracked_reading(
+        &output.findings,
+        &output.untracked_working_tree_source_paths,
+    )
 }
 
 /// Name the analyzed base and head (RIPR-SPEC-0116 amendment): a live
@@ -858,26 +1010,29 @@ pub(super) fn render_header_summary(
             } else {
                 format!(" ({untraced} through a call path ripr could not trace)")
             };
-            let mut classes = format!(
-                "{} appear noticed by tests, {} partly noticed{}, {} reached but not noticed{}, {} no test path{untraced}",
-                s.exposed,
-                s.weakly_exposed,
-                unconfirmed(
-                    crate::domain::ExposureClass::WeaklyExposed,
+            let mut classes = summary_line::class_buckets(&[
+                (s.exposed, "appear noticed by tests", String::new()),
+                (
                     s.weakly_exposed,
-                    "notice"
+                    "partly noticed",
+                    unconfirmed(
+                        crate::domain::ExposureClass::WeaklyExposed,
+                        s.weakly_exposed,
+                        "notice",
+                    ),
                 ),
-                s.reachable_unrevealed,
-                unconfirmed(
-                    crate::domain::ExposureClass::ReachableUnrevealed,
+                (
                     s.reachable_unrevealed,
-                    "reach"
+                    "reached but not noticed",
+                    unconfirmed(
+                        crate::domain::ExposureClass::ReachableUnrevealed,
+                        s.reachable_unrevealed,
+                        "reach",
+                    ),
                 ),
-                s.no_static_path,
-            );
-            if unknown > 0 {
-                classes.push_str(&format!(", {unknown} unclear"));
-            }
+                (s.no_static_path, "no test path", untraced),
+                (unknown, "unclear", String::new()),
+            ]);
             // #12921: "no test path" is not "no guard of any kind". Say how many of
             // them are reached only by a verifier harness ripr does not evaluate.
             if s.proof_harness_only > 0 {
@@ -887,24 +1042,18 @@ pub(super) fn render_header_summary(
                 ));
             }
             // #15313: two checks (a predicate and a return value) can sit on one
-            // edited line. Name the line count the `Counts:` line also prints, so a
-            // reader can match "2 changed behaviors" to their one-line edit.
+            // edited line. Name the line count, so a reader can match "2 changed
+            // behaviors" to their one-line edit.
             let on_lines = shared_line_note(output);
             // #15313: `found` means "listed for review", and a reader takes it as a
             // gap count. `all_clear` is the decision behind the Start here
             // `State: no test gap found` (`triage::reads_all_clear`); the Summary
             // says so in the same words, and only then.
-            let listed = if all_clear {
-                format!("No test gap: {unsuppressed} listed")
-            } else {
-                format!("{unsuppressed} found")
-            };
+            let listed = summary_line::listed_clause(s.probes, unsuppressed, suppressed, all_clear);
             out.push_str(&format!(
-                "Summary: {} changed {} checked{on_lines}: {}. {listed}, {} suppressed by your settings{owner_opt_out}{base_side}\n\n",
+                "Summary: {} changed {} checked{on_lines}{classes}{listed}{owner_opt_out}{base_side}\n\n",
                 s.probes,
                 if s.probes == 1 { "behavior" } else { "behaviors" },
-                classes,
-                suppressed,
             ));
         }
     } else {
@@ -948,7 +1097,7 @@ pub(super) fn render_header_summary(
 /// #15313: names the candidate-line count when several checks share a line
 /// (" on 1 candidate line"). Empty when each check has its own line or the run
 /// carries no analysis outcome. The count is the producer's own
-/// `candidate_line_count`, the number the `Counts:` line prints.
+/// `candidate_line_count`.
 fn shared_line_note(output: &CheckOutput) -> String {
     let Some(outcome) = &output.analysis_outcome else {
         return String::new();
@@ -1033,6 +1182,16 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
         ));
     }
     if outcome.limitations.is_empty() {
+        if plain {
+            out.push_str(&summary_line::counts_line(
+                outcome.counts.changed_file_count,
+                outcome.counts.changed_line_count,
+                outcome.counts.candidate_line_count,
+                outcome.counts.probe_count,
+            ));
+            out.push('\n');
+            return;
+        }
         out.push_str(&format!(
             // #7756: labelled field line — no trailing period.
             "  Counts: {} changed file(s), {} changed line(s), {} candidate line(s), {} changed behavior(s) checked, {} finding(s)\n\n",
@@ -1065,7 +1224,14 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
         }
     }
     let mut named_not_analyzed_printed = false;
-    for limitation in &outcome.limitations {
+    // #20297: a limitation that names one file is about this change more often
+    // than a project-wide count. On a project with 521 example tests that ripr
+    // does not index, that count hid the two changed files it had skipped.
+    let (named, project_wide): (Vec<_>, Vec<_>) = outcome
+        .limitations
+        .iter()
+        .partition(|limitation| limitation.path.is_some());
+    for limitation in named.into_iter().chain(project_wide) {
         // Plain words lead; on the full surface the schema tokens follow in
         // parentheses so the line still greps against JSON and docs (#4323).
         // The bounded surface drops the tokens (#8165).
@@ -1647,17 +1813,16 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
             s.no_static_path
         )
     };
-    let mut note = if output
-        .findings
-        .iter()
-        .all(no_path_note::offers_first_rust_test)
-    {
-        format!("Note: {lead} {scope_summary} ripr found no Rust tests in the analyzed workspace.")
+    let mut note = if let Some(first) = no_path_note::shared_first_test(&output.findings) {
+        format!("Note: {lead} {scope_summary} {}.", first.no_tests)
     } else {
         format!(
             "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; {tail}."
         )
     };
+    if s.no_static_path > 0 && s.changed_rust_files > 0 {
+        note.push_str(&no_path_note::unread_workspace_packages(&output.root));
+    }
     // #6340: name the tests ripr cannot link to a Rust change. Human output
     // only; the verdict and every other format are unchanged.
     if s.no_static_path > 0
@@ -2200,6 +2365,7 @@ mod hidden_locations_tests;
 mod no_path_note;
 mod sections;
 mod shared;
+mod summary_line;
 mod triage;
 pub(crate) use triage::lead_finding;
 pub(crate) use triage::python_no_repair_packet_reason;

@@ -2,7 +2,7 @@ use crate::agent::loop_commands::shell_arg;
 use crate::analysis::test_stub::{SAME_BOUNDARY_OUTPUT_GUIDANCE, TestStubRefusal};
 use crate::analysis::{SourceRoleContext, classify_with, seeds_diff_probes};
 use crate::app::RepairRouteRefusal;
-use crate::app::test_stub::StubRouteDecision;
+use crate::app::test_stub::{StubChoice, StubPreview, StubRouteDecision};
 use crate::app::{
     CheckDiffProvenance, CheckOutput, FindingDrillIn, FindingNavigation, GapRepairRoute,
     RepairRoute,
@@ -16,6 +16,7 @@ use crate::domain::{
     current_command_platform, select_canonical_next_action,
 };
 use crate::output::count_noun::count_noun;
+use crate::output::gap_order::is_unexplained_no_path;
 use crate::output::path::display_path;
 use crate::output::preview_actionability::{
     preview_actionability_for, repo_scope_no_repair_reason,
@@ -24,7 +25,11 @@ use crate::output::python_repair_card::python_repair_card;
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use std::collections::BTreeSet;
 
+mod possible_gaps;
+mod python_declaration;
 mod removal_action;
+mod repeats;
+mod top_gap_action;
 
 /// A changed Python predicate that holds several relational comparisons, as
 /// the boundary analysis names it in the Missing check (`The changed predicate
@@ -288,9 +293,32 @@ impl HumanTriageState {
     }
 }
 
+/// The plain `State:` words for a preview finding that ripr could not decide:
+/// the answer a Rust finding of these classes gets, then the preview note
+/// (#21212). "Advisory" alone did not say that there is no verdict.
+const UNDECIDED_PREVIEW_LABEL: &str = "ripr cannot tell from reading the code whether tests would notice this (preview language, advisory only)";
+
+fn leads_with_undecided_preview(triage: &HumanTriage<'_>) -> bool {
+    triage.state == HumanTriageState::PreviewLimited
+        && triage.selected.is_some_and(|finding| {
+            matches!(
+                finding.class,
+                ExposureClass::StaticUnknown
+                    | ExposureClass::InfectionUnknown
+                    | ExposureClass::PropagationUnknown
+            )
+        })
+}
+
 /// The plain `State:` words for a top gap whose reach the evidence does not
 /// establish (#15336).
 const UNCONFIRMED_REACH_TOP_GAP_LABEL: &str = "a possible test gap (test reach not confirmed)";
+
+/// The plain `State:` words for a selected line with no test path and no named
+/// limit (`output::gap_order`, #21212).
+const NO_PATH_GAP_LABEL: &str = "a possible test gap (no test path found)";
+const NO_PATH_SAFE_ACTION: &str =
+    "  Safe next action: look at the reason below and the existing tests before adding a test\n";
 
 /// The finding `Start here` names, chosen from findings the caller has already
 /// cleared of suppressions and owner opt-outs. Shared with the editor (#21212)
@@ -337,6 +365,74 @@ pub(crate) fn lead_finding<'a>(
         .map(|(_, finding)| finding)
 }
 
+/// #21212: the gap that would lead if `lead` were not an unexplained missing
+/// path. The run still holds that gap, so it stays `top_gap` (a consumer of the
+/// canonical next action is not told that the whole run is limited because of
+/// the order of two rows), and its repair start is still offered.
+fn displaced_gap<'a>(
+    lead: &Finding,
+    considered: &[&'a Finding],
+    root: &std::path::Path,
+    config: &RiprConfig,
+) -> Option<&'a Finding> {
+    if !is_unexplained_no_path(lead) {
+        return None;
+    }
+    let others: Vec<&'a Finding> = considered
+        .iter()
+        .copied()
+        .filter(|finding| !is_unexplained_no_path(finding))
+        .collect();
+    let role_context = triage_role_context(config);
+    lead_finding(&others, root, config).filter(|finding| {
+        finding.class != ExposureClass::Exposed
+            && !is_preview_limited(finding)
+            && !is_static_limited(finding)
+            && file_role_rank(finding, root, &role_context)
+                == file_role_rank(lead, root, &role_context)
+    })
+}
+
+/// [`displaced_gap`] for a whole run, so the check pipeline can look up its
+/// repair start when the selected finding has none.
+pub(crate) fn displaced_gap_in<'a>(
+    output: &'a CheckOutput,
+    config: &RiprConfig,
+) -> Option<&'a Finding> {
+    let triage = select_human_triage(output, config);
+    displaced_gap(triage.selected?, &triage.omitted, &output.root, config)
+}
+
+/// #21212: the selected finding is an unexplained missing path in a function
+/// the workspace does call. An uncalled function keeps its own, firmer words
+/// (#14919).
+fn selected_no_path_gap(triage: &HumanTriage<'_>) -> bool {
+    triage.selected.is_some_and(|finding| {
+        is_unexplained_no_path(finding) && !finding.is_unreferenced_no_static_path()
+    })
+}
+
+/// Whether the run says it could not read some Rust tests: a changed Rust file
+/// it failed on, or an unchanged test file it could only index lexically. A
+/// missing path then has an explanation even though the finding names none. A
+/// failure in a file of another language explains nothing here.
+fn some_rust_tests_were_not_read(output: &CheckOutput) -> bool {
+    use crate::analysis_outcome::AnalysisLimitationKind::{ProducerFailure, ProducerTimeout};
+    output.analysis_outcome.as_ref().is_some_and(|outcome| {
+        outcome.limitations.iter().any(|limitation| {
+            let failed = matches!(limitation.kind, ProducerFailure | ProducerTimeout)
+                && limitation
+                    .path
+                    .as_deref()
+                    .is_none_or(|path| path.ends_with(".rs"));
+            failed
+                || limitation.bounded_detail.as_deref().is_some_and(|detail| {
+                    detail.starts_with(crate::analysis::language::RUST_LEXICAL_TEST_INDEX_PARTIAL)
+                })
+        })
+    })
+}
+
 pub(crate) fn select_human_triage<'a>(
     output: &'a CheckOutput,
     config: &RiprConfig,
@@ -368,7 +464,9 @@ pub(crate) fn select_human_triage<'a>(
                 HumanTriageState::PreviewLimited
             } else if finding.class == ExposureClass::Exposed {
                 HumanTriageState::NoActionableGap
-            } else if is_static_limited(finding) {
+            } else if is_static_limited(finding)
+                && displaced_gap(finding, &considered, &output.root, config).is_none()
+            {
                 HumanTriageState::StaticLimited
             } else {
                 HumanTriageState::TopGap
@@ -483,27 +581,6 @@ fn no_diff_finding_safe_action_line(triage: &HumanTriage<'_>, all_noticed: bool)
     )
 }
 
-/// True when a rendered finding digest carries a `Next step` line (either
-/// prefix form the digest uses).
-fn digest_prints_next_step(digest: &str) -> bool {
-    digest
-        .lines()
-        .any(|line| line.starts_with("  Next step: ") || line.starts_with("  Next step — "))
-}
-
-/// The `Safe next action` line for a selected test gap (#14173). The digest
-/// below already states the concrete instruction as `Next step`, so the line
-/// points there instead of repeating the State line in internal words. When
-/// the digest prints no `Next step`, it names the digest lines a reader can
-/// act from (the `Why` reason and the related test). The static advisory boundary stays on both.
-fn top_gap_safe_action_line(digest_has_next_step: bool) -> &'static str {
-    if digest_has_next_step {
-        "  Safe next action: follow the Next step below; this is static advisory evidence only\n"
-    } else {
-        "  Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only\n"
-    }
-}
-
 /// #18008: the leading `Start here` line for a run whose limitation is
 /// `unresolved_conflict_markers` while Git has a merge, rebase or cherry-pick
 /// in progress at the analysis root. It reuses the operation text the doctor
@@ -571,17 +648,17 @@ pub(crate) fn render_human_triage(
     // has one authority.
     let check_case = check_case_or_fallback(triage, output, drill_in, provenance);
     let all_noticed = reads_all_clear_for_case(check_case, output);
-    let first_test_owner = triage
-        .selected
-        .filter(|finding| super::no_path_note::offers_first_rust_test(finding))
-        .and_then(|finding| finding.probe.owner.as_ref())
-        .and_then(|owner| owner.0.rsplit("::").next());
+    let first_test_owner = triage.selected.and_then(|finding| {
+        let first = super::no_path_note::first_test(finding)?;
+        let owner = finding.probe.owner.as_ref()?;
+        Some((first, owner.0.rsplit("::").next()?))
+    });
     out.push_str(&format!(
         "  State: {}\n",
         if all_noticed {
             "no test gap found"
-        } else if first_test_owner.is_some() {
-            "ripr found no Rust tests in the analyzed workspace"
+        } else if let Some((first, _)) = first_test_owner {
+            first.no_tests
         } else if triage.selected.is_none()
             && triage.state == HumanTriageState::NoActionableGap
             && removal_action::is_removal_only(&triage.omitted)
@@ -597,6 +674,17 @@ pub(crate) fn render_human_triage(
             // is a possible gap. The `top_gap` state id and the canonical
             // next action are unchanged; only the words are.
             UNCONFIRMED_REACH_TOP_GAP_LABEL
+        } else if leads_with_undecided_preview(triage) {
+            UNDECIDED_PREVIEW_LABEL
+        } else if selected_no_path_gap(triage) {
+            // #21212: such a line leads because it is the likeliest real gap,
+            // so the words must not call it undecided, unless the run could
+            // not read some Rust tests and the missing path may be there.
+            if some_rust_tests_were_not_read(output) {
+                HumanTriageState::StaticLimited.plain_label()
+            } else {
+                NO_PATH_GAP_LABEL
+            }
         } else {
             triage.state.plain_label()
         }
@@ -606,22 +694,34 @@ pub(crate) fn render_human_triage(
     // disagree about which command is recommended.
     let recommend_start = check_case == NextActionCheckCase::PreviewAdvisory
         && recommends_gap_repair_start(triage.selected, drill_in);
-    // #14173: the digest is rendered once, before the action line, so that
-    // line can point at the `Next step` only when the digest prints one.
-    let digest = triage
-        .selected
-        .map(|finding| render_finding_digest_with_config(finding, config, &output.root));
+    // #14173, #20589: the digest is rendered once, before the action line,
+    // so a selected gap's `Next step` can take the action line's place.
+    let mut digest = triage.selected.map(|finding| {
+        render_finding_digest_with_config(finding, config, &output.root, &output.findings)
+    });
+    // #20589: true once the `Removed code` block has named every finding.
+    let mut removed_lines_listed = false;
     match check_case {
-        NextActionCheckCase::TopGap | NextActionCheckCase::StaticLimited
-            if let Some(owner) = first_test_owner =>
+        NextActionCheckCase::TopGap
+        | NextActionCheckCase::StaticLimited
+        | NextActionCheckCase::PreviewAdvisory
+            if let Some((first, owner)) = first_test_owner =>
         {
             out.push_str(&format!(
-                "  Safe next action: write a first Rust test for `{owner}`\n"
+                "  Safe next action: write a first {} test for `{owner}`\n",
+                first.language
             ));
         }
-        NextActionCheckCase::TopGap => out.push_str(top_gap_safe_action_line(
-            digest.as_deref().is_some_and(digest_prints_next_step),
-        )),
+        NextActionCheckCase::TopGap => {
+            match digest
+                .as_mut()
+                .and_then(top_gap_action::take_next_step_line)
+            {
+                Some(next_step) => out.push_str(&next_step),
+                None if selected_no_path_gap(triage) => out.push_str(NO_PATH_SAFE_ACTION),
+                None => out.push_str(top_gap_action::NO_NEXT_STEP_LINE),
+            }
+        }
         NextActionCheckCase::CandidateFilterHidAll => {
             // #4320: findings exist but the #3281 candidate filter hid
             // every one — the run is not a policy suppression. Claiming
@@ -635,12 +735,13 @@ pub(crate) fn render_human_triage(
                 rerun_format_flags(output),
             ));
             // #15617: a removal-only run also lists what was removed.
-            if let Some(rows) = removal_action::removal_only_rows(
+            if let Some((rows, all_listed)) = removal_action::removal_only_rows(
                 &output.root,
                 &triage.omitted,
                 rerun_format_flags(output),
             ) {
                 out.push_str(&rows);
+                removed_lines_listed = all_listed;
             }
         }
         NextActionCheckCase::SuppressedByPolicy => {
@@ -665,11 +766,18 @@ pub(crate) fn render_human_triage(
             let plain_no_path = triage.selected.is_some_and(|finding| {
                 finding.class == ExposureClass::NoStaticPath && finding.static_limit_kind.is_none()
             });
-            out.push_str(if plain_no_path {
-                "  Safe next action: look at the reason below and the existing tests before adding a test\n"
-            } else {
-                "  Safe next action: look at the reason below before adding a test\n"
-            });
+            // #20589: as for a selected gap, the digest's own instruction
+            // takes the place of a line that only sends the reader to it.
+            match digest
+                .as_mut()
+                .and_then(top_gap_action::take_next_step_line)
+            {
+                Some(next_step) => out.push_str(&next_step),
+                None if plain_no_path => out.push_str(NO_PATH_SAFE_ACTION),
+                None => out.push_str(
+                    "  Safe next action: look at the reason below before adding a test\n",
+                ),
+            }
         }
         NextActionCheckCase::PreviewAdvisory => {
             // #2273: the shared repair-packet validator is the only authority
@@ -724,6 +832,32 @@ pub(crate) fn render_human_triage(
                     }
                     Some(finding) if finding.class == ExposureClass::Exposed => {
                         out.push_str(EXPOSED_PREVIEW_SAFE_ACTION);
+                    }
+                    // #20451: when the classifier also stopped on another
+                    // blocker (reach only through same-module callers, an
+                    // unresolved path), that blocker decides the verdict, and
+                    // making the expected value a literal would change nothing.
+                    // Name the classifier's own step instead.
+                    Some(finding)
+                        if !finding.stop_reasons.is_empty()
+                            && typescript_dynamic_blocker_for(finding).is_some()
+                            && let Some(step) = typescript_stop_reason_step(finding) =>
+                    {
+                        let step = super::sections::name_finding_language(finding, step);
+                        out.push_str(&format!(
+                            "  Safe next action: {step}, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
+                        ));
+                    }
+                    // #22023: a readable exact check exists, but the owner
+                    // computes the compared value. Another test ripr could not
+                    // read must not stand in for it.
+                    Some(finding)
+                        if let Some(blocker) = typescript_local_boundary_blocker_for(finding) =>
+                    {
+                        let blocker = super::sections::name_finding_language(finding, blocker);
+                        out.push_str(&format!(
+                            "  Safe next action: {blocker}; run the related tests with only this line as it was before (adding back any name it needs that no longer exists), then as it is now: if an assertion fails on exactly one of the two, the change is covered and needs no new test; if none does, add an exact test whose input makes them differ. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
+                        ));
                     }
                     // An unresolved expected value (a named TypeScript limitation)
                     // is worded for the person who must act on it: which test line
@@ -955,11 +1089,18 @@ pub(crate) fn render_human_triage(
                 );
             }
             let stub_eligible = offers_test_stub(finding);
+            let stub_route = navigation
+                .stub_route_for(&finding.id)
+                .filter(|_| stub_eligible);
+            let changed_choice = matches!(stub_route,
+                Some(StubRouteDecision::Ambiguous { choices, .. })
+                if StubChoice::only_changed(choices).is_some()
+            );
             // The test route is mentioned beside a held repair start only
             // when a runnable stub is actually rendered below.
-            let stub_rendered = stub_eligible
-                && matches!(
-                    navigation.stub_route_for(&finding.id),
+            let stub_rendered = changed_choice
+                || matches!(
+                    stub_route,
                     Some(StubRouteDecision::Stub { .. } | StubRouteDecision::SeamStub { .. })
                 );
             // #10710: whether this finding printed a runnable repair start; a
@@ -1058,8 +1199,61 @@ pub(crate) fn render_human_triage(
                         && navigation.repair_route_for(&finding.id).is_none()
                         && let Some(refusal) = navigation.repair_route_refusal()
                     {
-                        let advisory = refusal.advisory(&navigation.repair_command(&finding.id));
-                        out.push_str(&format!("  {advisory}\n"));
+                        let line = if changed_choice
+                            && matches!(
+                                refusal,
+                                RepairRouteRefusal::SeveralSpotsOnChangedLine { .. }
+                            ) {
+                            "no repair start offered: several spots share this line. The test below targets the changed comparison.".to_string()
+                        } else {
+                            // #17731: the reason quotes the shared adapter
+                            // ("TypeScript preview has ..."); a JavaScript
+                            // finding names JavaScript here as in its block.
+                            let advisory = super::sections::name_finding_language(
+                                finding,
+                                refusal.advisory(&navigation.repair_command(&finding.id)),
+                            );
+                            repeats::refusal_line(out, advisory)
+                        };
+                        out.push_str(&format!("  {line}\n"));
+                    }
+                    // #21212: this line leads ahead of a gap ripr can repair.
+                    // Keep that start on the screen; `ripr repair` without an
+                    // id takes the same one.
+                    if let Some(route) = navigation.displaced_repair_route() {
+                        let command = navigation.repair_command(&route.seam_id);
+                        // The possible-gap rows can leave that gap out, so
+                        // name its place here.
+                        let place = output
+                            .findings
+                            .iter()
+                            .find(|other| other.id == route.finding_id)
+                            .map(|other| {
+                                format!(
+                                    " ({}:{})",
+                                    crate::output::path::human_location_text(
+                                        &output.root,
+                                        &other.probe.location.file
+                                    ),
+                                    finding_line_text(other)
+                                )
+                            })
+                            .unwrap_or_default();
+                        out.push_str(&format!(
+                            "  ripr can start a repair for another gap in this change{place}:\n"
+                        ));
+                        if let Some(commit) = navigation.repair_prerequisite(route) {
+                            out.push_str(&format!(
+                                "  Commit your {} first (the repair start refuses to begin while it is uncommitted):\n  {commit}\n  Then start the repair:\n",
+                                route.commit_subject()
+                            ));
+                        } else if let Some(file) = route.uncommitted_target.as_deref() {
+                            out.push_str(&format!(
+                                "  (needs a committed `{file}`; commit or stash its changes first)\n"
+                            ));
+                        }
+                        out.push_str(&format!("  {command}\n"));
+                        super::push_powershell_variant(out, "  ", &command);
                     }
                 }
             }
@@ -1069,36 +1263,38 @@ pub(crate) fn render_human_triage(
             // no test-writing route either, and neither does a weak finding
             // whose reach witness ripr could not trace (#7071).
             if stub_eligible {
+                let test_heading = test_stub_heading(
+                    finding,
+                    triage.state == HumanTriageState::StaticLimited || selected_no_path_gap(triage),
+                    first_test_owner.is_some(),
+                );
                 // #5471: only when the check pipeline ran the stub's own
                 // resolver for this finding and it produced a stub; a refusal
                 // prints its reason, and no decision prints nothing.
-                match navigation.stub_route_for(&finding.id) {
+                match stub_route {
                     Some(StubRouteDecision::Stub {
                         file,
                         line,
                         kind,
                         preview,
+                        was,
                     }) => {
-                        let command = navigation.stub_command(file, *line, kind);
-                        out.push_str("Write a test for it:\n");
-                        push_stub_preview(out, preview);
-                        out.push_str(&format!("  {command}\n"));
-                        super::push_powershell_variant(out, "  ", &command);
+                        let command = navigation.stub_command(file, *line, kind, was.as_deref());
+                        push_test_stub(out, "", test_heading, &command, Some(preview));
                     }
-                    Some(StubRouteDecision::SeamStub { seam_id }) => {
-                        let command = navigation.stub_seam_command(seam_id);
-                        out.push_str("Write a test for it:\n");
-                        out.push_str(&format!("  {command}\n"));
-                        super::push_powershell_variant(out, "  ", &command);
+                    Some(StubRouteDecision::SeamStub { seam_id, was }) => {
+                        let command = navigation.stub_seam_command(seam_id, was.as_deref());
+                        push_test_stub(out, "", test_heading, &command, None);
                     }
-                    Some(StubRouteDecision::Ambiguous { reason, seam_ids }) => {
+                    Some(StubRouteDecision::Ambiguous { reason, choices }) => {
                         push_ambiguous_stub_choices(
                             out,
                             navigation,
                             &finding.id,
                             reason,
-                            seam_ids,
+                            choices,
                             "",
+                            test_heading,
                         );
                     }
                     Some(StubRouteDecision::WeakOracle { guidance }) => {
@@ -1162,7 +1358,10 @@ pub(crate) fn render_human_triage(
     // lower-ranked candidates, so the selected-branch count line names the
     // same mix instead of labeling every omission "lower-priority".
     if triage.omitted.is_empty() {
-        out.push_str("\nMore:\n");
+        out.push_str(&format!(
+            "\n{}\n",
+            repeats::more_views(rerun_format_flags(output))
+        ));
     } else {
         out.push_str("\nHidden:\n");
         if triage.selected.is_none() {
@@ -1173,16 +1372,38 @@ pub(crate) fn render_human_triage(
         } else {
             out.push_str(&selected_hidden_line(&triage.omitted));
         }
-        let listed = hidden_window(&triage.omitted);
+        // #21212: omitted findings on current code print as a compact block;
+        // a finding whose row carries a test id keeps that row.
+        let (kept, compact) = possible_gaps::split(&triage.omitted, |finding| {
+            offers_test_stub(finding)
+                && matches!(
+                    drill_in,
+                    Some(FindingDrillIn::Commands(navigation))
+                        if matches!(
+                            navigation.stub_route_for(&finding.id),
+                            Some(
+                                StubRouteDecision::SeamStub { .. }
+                                    | StubRouteDecision::Ambiguous { .. }
+                            )
+                        )
+                )
+        });
+        // Rows for lines the `Removed code` block already names are left out.
+        let (rows, listed) = if removed_lines_listed {
+            (Vec::new(), kept.clone())
+        } else {
+            (hidden_rows(&kept), hidden_window(&kept))
+        };
         // #7643: when the omitted set mixes currentness categories, the
         // count line's clauses cannot be connected to individual bullets;
-        // append each finding's category so the reader can tell an
-        // outranked candidate from base-side evidence without a rerun.
+        // append the category of each finding that is not a candidate, so
+        // the reader can tell an outranked candidate (no label, #20589)
+        // from base-side evidence without a rerun.
         // Single-category sets keep the legacy bullet: the count line
         // already names the one category that applies.
         let label_currentness = {
             let mut categories = std::collections::BTreeSet::new();
-            for finding in &triage.omitted {
+            for finding in &kept {
                 categories.insert(hidden_bullet_currentness(finding));
             }
             categories.len() > 1
@@ -1195,13 +1416,13 @@ pub(crate) fn render_human_triage(
         // #14308 item 3: a long reason the row above already printed is
         // written once; later rows say `same as above`.
         let mut last_reason: Option<String> = None;
-        for row_members in hidden_rows(&triage.omitted) {
+        for row_members in rows {
             // #14299: one row stands for every omitted finding that shares
             // file, owner, class, currentness and reason. Members that also
             // share line and kind keep the legacy row and its repeat count.
             let members: Vec<&Finding> = row_members
                 .iter()
-                .filter_map(|index| triage.omitted.get(*index).copied())
+                .filter_map(|index| kept.get(*index).copied())
                 .collect();
             let Some(finding) = members.first().copied() else {
                 continue;
@@ -1215,11 +1436,7 @@ pub(crate) fn render_human_triage(
                 continue;
             }
             let repeat = members.len();
-            let currentness = if label_currentness {
-                format!(", {}", hidden_bullet_currentness(finding))
-            } else {
-                String::new()
-            };
+            let currentness = repeats::currentness_suffix(finding, label_currentness);
             let mut row = String::new();
             row.push_str(&format!(
                 "    - {}{} ({}{}); kind: {}; reason: {}\n",
@@ -1237,21 +1454,27 @@ pub(crate) fn render_human_triage(
                 && let Some(FindingDrillIn::Commands(navigation)) = drill_in
             {
                 match navigation.stub_route_for(&finding.id) {
-                    Some(StubRouteDecision::Ambiguous { reason, seam_ids }) => {
+                    Some(StubRouteDecision::Ambiguous { reason, choices }) => {
                         push_ambiguous_stub_choices(
                             &mut row,
                             navigation,
                             &finding.id,
                             reason,
-                            seam_ids,
+                            choices,
                             "      ",
+                            test_stub_heading(
+                                finding,
+                                is_static_limited(finding),
+                                super::no_path_note::first_test(finding).is_some(),
+                            ),
                         );
                     }
-                    Some(StubRouteDecision::SeamStub { seam_id }) => {
+                    Some(StubRouteDecision::SeamStub { seam_id, was }) => {
                         // One command template below serves every listed row;
-                        // only the row's id repeats here.
-                        row.push_str(&format!("      Test id: {seam_id}\n"));
-                        stub_template = Some(navigation.stub_seam_command("TEST_ID"));
+                        // only the row's id repeats here, with the old
+                        // condition when this row's test depends on it.
+                        row.push_str(&test_id_lines(seam_id, was.as_deref()));
+                        stub_template = Some(navigation.stub_seam_command("TEST_ID", None));
                     }
                     _ => {}
                 }
@@ -1269,6 +1492,27 @@ pub(crate) fn render_human_triage(
         if let Some((prev, count, prev_reason)) = previous.take() {
             push_hidden_row(out, &prev, count, &prev_reason, &mut last_reason);
         }
+        // #20589: the remainder continues the rows, so it stands under them
+        // and not under the class glossary below.
+        let remaining = kept.len() - listed.len();
+        if remaining > 0 {
+            // The window above holds the highest-priority omitted findings,
+            // so the remainder names its own class mix: the reader can see
+            // whether anything beyond the window is still a gap.
+            out.push_str(&format!(
+                "    - … and {remaining} more omitted finding(s): {}. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n",
+                unlisted_class_mix(&kept)
+            ));
+        }
+        // A run whose commands are withheld (#13502) prints none to reuse.
+        let explain_shown = triage.selected.is_some()
+            && matches!(
+                drill_in,
+                Some(FindingDrillIn::Commands(navigation))
+                    if !navigation.finding_routes_withheld()
+            );
+        let compact = possible_gaps::block(&output.root, &compact, explain_shown);
+        out.push_str(&compact.text);
         if let Some(command) = stub_template {
             out.push_str("  Write a test for a listed row, replacing TEST_ID with its Test id:\n");
             out.push_str(&format!("    {command}\n"));
@@ -1279,11 +1523,13 @@ pub(crate) fn render_human_triage(
         // rerun to read them.
         let mut listed_classes: Vec<&ExposureClass> = Vec::new();
         for class in ExposureClass::ALL.iter() {
-            if listed.iter().any(|finding| finding.class == *class) {
+            if compact.classes.contains(class)
+                || listed.iter().any(|finding| finding.class == *class)
+            {
                 listed_classes.push(class);
             }
         }
-        if !listed_classes.is_empty() {
+        if !listed_classes.is_empty() && !removed_lines_listed {
             out.push_str("  Hidden classes:\n");
             for class in listed_classes {
                 out.push_str(&format!(
@@ -1293,20 +1539,11 @@ pub(crate) fn render_human_triage(
                 ));
             }
         }
-        let remaining = triage.omitted.len() - listed.len();
-        if remaining > 0 {
-            // The window above holds the highest-priority omitted findings,
-            // so the remainder names its own class mix: the reader can see
-            // whether anything beyond the window is still a gap.
-            out.push_str(&format!(
-                "    - … and {remaining} more omitted finding(s): {}. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n",
-                unlisted_class_mix(&triage.omitted)
-            ));
-        }
+        out.push_str(&format!(
+            "  {}\n",
+            repeats::more_views(rerun_format_flags(output))
+        ));
     }
-    let rerun = rerun_format_flags(output);
-    out.push_str(&format!("  Full evidence: rerun with {rerun} human-full\n"));
-    out.push_str(&format!("  Machine data: rerun with {rerun} json\n\n"));
 }
 
 /// The flags a "rerun with `--format`" hint names before the format value.
@@ -1452,12 +1689,8 @@ fn grouped_hidden_row(
     if members.len() < 2 || (first_line == last_line && kinds.len() == 1) {
         return None;
     }
-    let lines = grouped_line_text(members.iter().map(|f| f.probe.location.line));
-    let currentness = if label_currentness {
-        format!(", {}", hidden_bullet_currentness(first))
-    } else {
-        String::new()
-    };
+    let lines = grouped_line_text(members.iter().flat_map(|f| finding_lines(f)));
+    let currentness = repeats::currentness_suffix(first, label_currentness);
     let owner = first
         .probe
         .owner
@@ -1492,6 +1725,11 @@ const GROUPED_LINE_RUNS_LISTED: usize = 3;
 /// span length:
 /// `1078-1241 (5 distinct lines)`.
 fn grouped_line_text(lines: impl Iterator<Item = usize>) -> String {
+    line_runs_text(lines, GROUPED_LINE_RUNS_LISTED)
+}
+
+/// [`grouped_line_text`] with the number of runs it may list.
+fn line_runs_text(lines: impl Iterator<Item = usize>, runs_listed: usize) -> String {
     let distinct: std::collections::BTreeSet<usize> = lines.collect();
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for line in &distinct {
@@ -1507,7 +1745,7 @@ fn grouped_line_text(lines: impl Iterator<Item = usize>) -> String {
             format!("{start}-{end}")
         }
     };
-    if runs.len() <= GROUPED_LINE_RUNS_LISTED {
+    if runs.len() <= runs_listed {
         return runs.iter().map(run_text).collect::<Vec<_>>().join(", ");
     }
     match (distinct.first(), distinct.last()) {
@@ -1540,19 +1778,38 @@ fn unlisted_class_mix(omitted: &[&Finding]) -> String {
         .join(", ")
 }
 
-/// The inputs the stub under "Write a test for it" already holds, read from
-/// the stub the printed command produces and labelled as that command labels
-/// them (#20283). It restates the stub and adds no claim about the test's
-/// result; the text is repository-derived, so it is spelled single-line and
-/// terminal-safe. Nothing is printed when the stub derived no input.
-fn push_stub_preview(out: &mut String, preview: &crate::app::test_stub::StubPreview) {
-    if preview.derived_inputs.is_empty() {
-        return;
+/// When reach or coverage is uncertain, ask the reader to look first.
+/// A hidden finding's evidence can differ from the leading finding's.
+fn test_stub_heading(finding: &Finding, uncertain: bool, first_test: bool) -> &'static str {
+    if !first_test
+        && (uncertain || super::sections::reach_claim_is_unsupported(&finding.class, &finding.ripr))
+    {
+        "If no existing test covers it, start one:\n"
+    } else {
+        "Write a test for it:\n"
     }
-    out.push_str(&format!(
-        "  Inputs from the changed code: {}\n",
-        crate::terminal_text::single_line(&preview.derived_inputs.join(", "))
-    ));
+}
+
+/// Show only the inputs the printed command's stub already holds (#20283).
+/// Repository text stays single-line and terminal-safe.
+fn push_test_stub(
+    out: &mut String,
+    indent: &str,
+    heading: &str,
+    command: &str,
+    preview: Option<&StubPreview>,
+) {
+    out.push_str(indent);
+    out.push_str(heading);
+    let child = format!("{indent}  ");
+    if let Some(preview) = preview.filter(|p| !p.derived_inputs.is_empty()) {
+        out.push_str(&format!(
+            "{child}Inputs from the changed code: {}\n",
+            crate::terminal_text::single_line(&preview.derived_inputs.join(", "))
+        ));
+    }
+    out.push_str(&format!("{child}{command}\n"));
+    super::push_powershell_variant(out, &child, command);
 }
 
 /// Share display eligibility across the selected row and hidden routing.
@@ -1605,9 +1862,61 @@ pub(super) fn hidden_stub_route_findings<'a>(triage: &HumanTriage<'a>) -> Vec<&'
 /// route or recovery it omits that clause. Either way the reader is never
 /// pointed at a command that would refuse.
 fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool) -> String {
-    if stub_refusal == TestStubRefusal::SameBoundaryOutput.reason() {
+    if TestStubRefusal::INDISTINGUISHABLE
+        .iter()
+        .any(|refusal| refusal.reason() == stub_refusal)
+    {
         return format!("{SAME_BOUNDARY_OUTPUT_GUIDANCE}\n");
     }
+    let shape = hand_written_test_shape(finding, stub_refusal);
+    let (lead, add_then_rerun) = if reach_confirmed(finding) {
+        (
+            "Write this test by hand",
+            "add the test, then rerun `ripr check`",
+        )
+    } else {
+        (UNCONFIRMED_REACH_LEAD, "if you add one, rerun `ripr check`")
+    };
+    if no_route {
+        format!(
+            "{lead}: {shape}. ripr has no repair route for this kind of change yet, so there is no command to run; {add_then_rerun}.\n"
+        )
+    } else {
+        // The repair advisory above names its own next step; do not claim
+        // that no route exists beside it.
+        format!("{lead}: {shape}; then rerun `ripr check`.\n")
+    }
+}
+
+/// The lead of a hand-written step when no test is confirmed to reach the
+/// change.
+/// #2379: the existing tests often already catch it (real mutation runs
+/// caught most such changes), so the step checks them first and makes the new
+/// test conditional, matching the Next step printed above it. The no-route
+/// close stays conditional too: someone who finds a suitable existing test is
+/// not told to add another.
+const UNCONFIRMED_REACH_LEAD: &str = "Check the existing tests first: ripr could not confirm that any test reaches this change, and tests often reach it through calls ripr does not trace. If none checks it, write this test by hand";
+
+/// The `advice=` text of `explain --format agent` for a Rust gap that names no
+/// value to assert: the test default `check` output tells a person to write
+/// by hand. `None` wherever that output offers no test-writing step either.
+/// Explain resolves no stub, so the step is the one for the changed line's
+/// kind.
+pub(super) fn hand_written_test_advice(finding: &Finding) -> Option<String> {
+    if !offers_test_stub(finding) || !finding.activation.missing_discriminators.is_empty() {
+        return None;
+    }
+    let lead = if reach_confirmed(finding) {
+        "Write this test by hand"
+    } else {
+        UNCONFIRMED_REACH_LEAD
+    };
+    Some(format!("{lead}: {}", hand_written_test_shape(finding, "")))
+}
+
+/// What the hand-written test calls and asserts, from the stub refusal when
+/// one names a narrower shape and from the changed line's kind otherwise.
+fn hand_written_test_shape(finding: &Finding, stub_refusal: &str) -> String {
     let formatter_step: String;
     let shape: &str = match finding.probe.family {
         // The changed field sits in a value the owner does not return
@@ -1686,32 +1995,7 @@ fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool)
             "call the function with an input that reaches the changed line and assert the exact value it returns"
         }
     };
-    // #2379: when no test is confirmed to reach the change, the existing
-    // tests often already catch it (real mutation runs caught most such
-    // changes), so the step checks them first and makes the new test
-    // conditional, matching the Next step printed above it.
-    // The no-route close must stay conditional too: someone who finds a
-    // suitable existing test is not told to add another.
-    let (lead, add_then_rerun) = if reach_confirmed(finding) {
-        (
-            "Write this test by hand",
-            "add the test, then rerun `ripr check`",
-        )
-    } else {
-        (
-            "Check the existing tests first: ripr could not confirm that any test reaches this change, and tests often reach it through calls ripr does not trace. If none checks it, write this test by hand",
-            "if you add one, rerun `ripr check`",
-        )
-    };
-    if no_route {
-        format!(
-            "{lead}: {shape}. ripr has no repair route for this kind of change yet, so there is no command to run; {add_then_rerun}.\n"
-        )
-    } else {
-        // The repair advisory above names its own next step; do not claim
-        // that no route exists beside it.
-        format!("{lead}: {shape}; then rerun `ripr check`.\n")
-    }
+    shape.to_string()
 }
 
 /// Reach is `yes` and not callee-only: the same guard the SARIF message and
@@ -1867,9 +2151,18 @@ fn push_ambiguous_stub_choices(
     navigation: &crate::app::FindingNavigation,
     finding_id: &str,
     reason: &str,
-    seam_ids: &[String],
+    choices: &[(String, StubChoice)],
     indent: &str,
+    heading: &str,
 ) {
+    if let Some((id, was, preview)) = StubChoice::only_changed(choices) {
+        if !indent.is_empty() {
+            out.push_str(&format!("{indent}Finding id: {finding_id}\n"));
+        }
+        let command = navigation.stub_seam_command(id, Some(was));
+        push_test_stub(out, indent, heading, &command, Some(preview));
+        return;
+    }
     out.push_str(&format!(
         "{indent}Choose a test-stub spot for {finding_id}: {}\n",
         plain_stub_reason(reason)
@@ -1879,11 +2172,24 @@ fn push_ambiguous_stub_choices(
     out.push_str(&format!(
         "{child}They do not establish a repair binding or close a static limitation.\n"
     ));
-    for seam_id in seam_ids {
-        let command = navigation.stub_seam_command(seam_id);
+    for (seam_id, choice) in choices {
+        let command = navigation.stub_seam_command(seam_id, choice.was.as_deref());
         out.push_str(&format!("{child}{command}\n"));
         super::push_powershell_variant(out, &child, &command);
     }
+}
+
+/// The `Test id` line of a listed row, with the old condition when the row's
+/// test depends on it. The command template is shared, so its PowerShell line
+/// cannot carry a condition that PowerShell quotes another way.
+fn test_id_lines(seam_id: &str, was: Option<&str>) -> String {
+    let was = crate::terminal_text::single_line(&crate::app::stub_was_args(was));
+    let mut lines = format!("      Test id: {seam_id}{was}\n");
+    if let Some(form) = crate::output::markdown::powershell_text_variant(&format!("ripr{was}")) {
+        let form = form.strip_prefix("ripr").unwrap_or(&form);
+        lines.push_str(&format!("      (PowerShell) Test id: {seam_id}{form}\n"));
+    }
+    lines
 }
 
 fn hidden_finding_reason(finding: &Finding) -> String {
@@ -2276,14 +2582,35 @@ fn no_selection_mix(omitted: &[&Finding]) -> NoSelectionMix {
     }
 }
 
+/// Python's grouped diff probe carries the exact, wholly added source
+/// span. Name its continuation lines even when it moves into Hidden.
+fn finding_lines(finding: &Finding) -> std::ops::RangeInclusive<usize> {
+    let start = finding.probe.location.line;
+    let extra = if crate::output::flow_sink_line::wrapped_python_preview(finding).is_some() {
+        finding.probe.expression.lines().count().saturating_sub(1)
+    } else {
+        0
+    };
+    start..=start.saturating_add(extra)
+}
+
+pub(super) fn finding_line_text(finding: &Finding) -> String {
+    let lines = finding_lines(finding);
+    if lines.start() == lines.end() {
+        lines.start().to_string()
+    } else {
+        format!("{}-{}", lines.start(), lines.end())
+    }
+}
+
 /// #17421: the line part of a single `Hidden:` row. A finding on a removed
 /// line names its old-file line the way the `Removed code` rows do
 /// (#15335), because the head anchor points at code that was never removed;
-/// every other finding keeps `:line`.
+/// every other finding names its candidate line or statement span.
 fn hidden_row_line_text(finding: &Finding) -> String {
     match finding.base_line {
         Some(old) => format!(" (old line {old})"),
-        None => format!(":{}", finding.probe.location.line),
+        None => format!(":{}", finding_line_text(finding)),
     }
 }
 
@@ -2296,9 +2623,12 @@ fn hidden_bullet_currentness(finding: &Finding) -> &'static str {
         crate::domain::SourceCurrentness::BaseDeleted
         | crate::domain::SourceCurrentness::MovedOrRenamed => "base-side",
         crate::domain::SourceCurrentness::UnresolvedSubject => "unresolved currentness",
-        _ => "lower-priority candidate",
+        _ => LOWER_PRIORITY_CANDIDATE,
     }
 }
+
+/// The currentness category of an omitted finding on current code.
+const LOWER_PRIORITY_CANDIDATE: &str = "lower-priority candidate";
 
 /// #5021: the `Hidden:` count line for a run where a top gap was selected.
 /// `triage.omitted` is every considered finding except the selected one, so
@@ -2654,6 +2984,36 @@ fn typescript_dynamic_blocker_for(finding: &Finding) -> Option<String> {
     crate::output::typescript_packet_projection::typescript_dynamic_assertion_blocker(finding)
 }
 
+fn typescript_local_boundary_blocker_for(finding: &Finding) -> Option<String> {
+    if !matches!(
+        finding.language,
+        Some(LanguageId::TypeScript) | Some(LanguageId::JavaScript)
+    ) {
+        return None;
+    }
+    crate::output::typescript_packet_projection::typescript_local_boundary_blocker(finding)
+}
+
+/// #20451: the classifier's own next step for a finding it stopped on, with
+/// the advisory preamble and the packet disclaimer removed, since the Safe
+/// next action line states both in its own words.
+fn typescript_stop_reason_step(finding: &Finding) -> Option<String> {
+    let step = finding.recommended_next_step.as_deref()?.trim();
+    let step = [
+        "TypeScript preview advisory: ",
+        "JavaScript preview advisory: ",
+    ]
+    .iter()
+    .find_map(|prefix| step.strip_prefix(prefix))
+    .unwrap_or(step);
+    let step = step
+        .strip_suffix("No repair packet is emitted.")
+        .unwrap_or(step)
+        .trim_end()
+        .trim_end_matches('.');
+    (!step.is_empty()).then(|| step.to_string())
+}
+
 /// #17780: the equality boundary a changed comparison sits on
 /// (`key == 'skip2'`), when the finding is a predicate change that names
 /// one as its missing check. Other families spell a returned value with
@@ -2729,7 +3089,10 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
         )
     } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
         // #5531: the typed repo scope, not placement, is why no card exists.
-        (scope_reason, "add or strengthen a test by hand")
+        (
+            scope_reason,
+            crate::output::gap_vocabulary::ADD_TEST_BY_HAND,
+        )
     } else if let Some(reason_and_step) = uncredited_assertion_reason_and_step(&finding.evidence) {
         reason_and_step
     } else if finding.activation.missing_discriminators.is_empty() {
@@ -2741,20 +3104,23 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
             // #13790: several comparisons in one predicate: name that reason
             // here; the per-boundary rows ride the `agent repair` refusal.
             // Routing stays closed.
-            (predicate.reason(), "add or strengthen a test by hand")
+            (
+                predicate.reason(),
+                crate::output::gap_vocabulary::ADD_TEST_BY_HAND,
+            )
         } else if let Some(operand) = unresolved_boundary_operand(&finding.missing) {
             (
                 format!(
                     "static evidence cannot bind `{operand}` to a test input, so the boundary equality cannot become a repair target"
                 ),
-                "add or strengthen a test by hand",
+                crate::output::gap_vocabulary::ADD_TEST_BY_HAND,
             )
         } else if has_unresolved_strong_calls(&finding.missing) {
             // #10990: a strong call with unresolved inputs keeps the boundary
             // finding weak and withholds the card; say so in plain words.
             (
                 "static evidence cannot place every strong related test input, so the boundary equality cannot become a repair target".to_string(),
-                "add or strengthen a test by hand",
+                crate::output::gap_vocabulary::ADD_TEST_BY_HAND,
             )
         } else {
             // #19532: the new sentence is for a finding whose digest line
@@ -2767,13 +3133,13 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
             };
             (
                 python_no_card_generic_reason(named).to_string(),
-                "add or strengthen a test by hand",
+                crate::output::gap_vocabulary::ADD_TEST_BY_HAND,
             )
         }
     } else {
         (
             "its test placement or related-test evidence is incomplete".to_string(),
-            "add or strengthen a test by hand",
+            crate::output::gap_vocabulary::ADD_TEST_BY_HAND,
         )
     }
 }
@@ -2791,13 +3157,20 @@ fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -
         return EXPOSED_PREVIEW_SAFE_ACTION.to_string();
     }
     if python_repair_card(finding).is_some() {
+        // #22006: the repair adds a test instead of editing the named one.
+        let apply = match crate::output::python_repair_card::python_new_test_beside(finding) {
+            Some(_) => "add the new test the next step below asks for",
+            None => "apply the next step below to the suggested test",
+        };
         if recommend_repair_start {
             // #10709: one recommended route, the by-hand edit named once.
             return format!(
-                "  Safe next action: preview-language evidence is advisory. Recommended: {GAP_REPAIR_START_RECOMMENDATION}; alternative, by hand: apply the next step below to the suggested test and run its verify command before relying on it\n"
+                "  Safe next action: preview-language evidence is advisory. Recommended: {GAP_REPAIR_START_RECOMMENDATION}; alternative, by hand: {apply} and run its verify command before relying on it\n"
             );
         }
-        return "  Safe next action: preview-language evidence is advisory; apply the next step below to the suggested test and run its verify command before relying on it\n".to_string();
+        return format!(
+            "  Safe next action: preview-language evidence is advisory; {apply} and run its verify command before relying on it\n"
+        );
     }
     if let Some(kind) = finding.static_limit_kind.as_ref() {
         return format!(
@@ -2806,6 +3179,8 @@ fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -
         );
     }
     let (reason, manual_step) = python_no_repair_card_reason_and_step(finding);
+    let manual_step =
+        crate::output::gap_vocabulary::python_manual_step(&finding.missing, manual_step);
     format!(
         "  Safe next action: this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`\n"
     )
@@ -3018,7 +3393,8 @@ fn decisive_shadows_unknown(decisive: &Finding, unknown: &Finding) -> bool {
             || exposed_field_covers_closed_prefix_let(decisive, unknown))
 }
 
-/// `repair_rank` for a non-preview static-limited finding: behind every
+/// `repair_rank` for a non-preview static-limited finding, once
+/// `not_unexplained_no_path` has put the unexplained ones first: behind every
 /// routed or unrouted gap (`reachable_unrevealed` 2, `weakly_exposed` 3) and
 /// level with the unknown classes, ahead of `exposed`.
 const STATIC_LIMITED_REPAIR_TIER: u8 = 5;
@@ -3027,7 +3403,7 @@ const STATIC_LIMITED_REPAIR_TIER: u8 = 5;
 /// already hold a strong oracle the analyzer cannot tie to the changed line
 /// (`domain::is_untied_strong_oracle`). It takes the unrouted
 /// `weakly_exposed` tier whatever its route, and the `untied` key then puts it
-/// behind every other weak finding, while it still leads `no_static_path`,
+/// behind every other weak finding, while it still leads other `no_static_path`,
 /// the unknown classes and `exposed`.
 const UNTIED_STRONG_ORACLE_REPAIR_TIER: u8 = 3;
 
@@ -3047,6 +3423,10 @@ struct TriageRank<'a> {
     shadowed: u8,
     /// 1 for a preview-language finding.
     preview: u8,
+    /// #21212: 0 for a stable `no_static_path` finding without a named limit
+    /// (`output::gap_order`), ahead of a printed route and of the evidence
+    /// keys: those mark lines a test is already linked to.
+    not_unexplained_no_path: u8,
     /// 0 for a non-exposed finding with a printable repair route, the shared
     /// static-limited tier, or the class rank.
     repair: u8,
@@ -3070,6 +3450,9 @@ struct TriageRank<'a> {
     /// gap in `provider_contract/`. The class order breaks that tie before
     /// the path does.
     class: u8,
+    /// #21460: 1 for a Python line that declares something. It stands above
+    /// the code it introduces, so without this key it won the path tie below.
+    declares: u8,
     path: &'a std::path::Path,
     line: usize,
 }
@@ -3106,6 +3489,11 @@ fn triage_rank<'a>(
     } else {
         class_rank
     };
+    // #20297: inside one class, a finding with a next step comes first.
+    // `LIMIT = 5` above a changed function led it by line number alone,
+    // although no test can call the constant and ripr had nothing to suggest
+    // for it. The repair tier above keeps the plain class rank.
+    let class_rank = 2 * class_rank + u8::from(finding.recommended_next_step.is_none());
     let role_rank = file_role_rank(finding, root, context);
     // #9346 (same-behavior): an unknown production probe shadowed by a
     // decisive production verdict covering the same changed behavior
@@ -3128,6 +3516,7 @@ fn triage_rank<'a>(
         role: role_rank,
         shadowed: shadowed_rank,
         preview: preview_rank,
+        not_unexplained_no_path: u8::from(!is_unexplained_no_path(finding)),
         repair: repair_rank,
         untied: u8::from(untied),
         no_possible_gap: u8::from(
@@ -3142,6 +3531,7 @@ fn triage_rank<'a>(
         no_missing_evidence: u8::from(finding.missing.is_empty()),
         negated_confidence: -(finding.confidence * 100.0) as i32,
         class: class_rank,
+        declares: u8::from(python_declaration::is_python_declaration(finding)),
         path: finding.probe.location.file.as_path(),
         line: finding.probe.location.line,
     }
@@ -3180,8 +3570,8 @@ fn has_ranked_repair_route(finding: &Finding) -> bool {
         // it to the routed tier over a gap whose route does print.
         // #14919: an unreferenced owner ranks by class among the gaps,
         // behind every gap whose route prints. Since #15926 its route can
-        // print too (when its seam passes the repair-packet flip); the rank
-        // stays conservative so Start here does not move.
+        // print too (when its seam passes the repair-packet flip). This tier
+        // orders it only when `not_unexplained_no_path` did not already.
         return !is_static_limited(finding)
             && !finding.is_unreferenced_no_static_path()
             && has_repair_route(finding);
@@ -3226,12 +3616,11 @@ fn printed_repair_route<'a>(
 /// `check --format json` (#11976), built from the navigation's own commands
 /// and the same gates the human screen applies. `explain_command` is always
 /// present. `stub_command` appears for any carried finding whose resolved
-/// decision is a stub start (wider than the screen, which lists a stub only
-/// for the top finding and `SeamStub` among hidden ones); it is the same
-/// legitimate `ripr agent stub` command. `repair` appears only where the
-/// screen would print a repair route;
-/// a route held by uncommitted files names its blocker and carries no
-/// runnable `command`. An absent key means no route was offered. The whole
+/// decision is a stub start. An ambiguous decision stays unresolved even
+/// when its human advice names one changed comparison (#22054).
+/// `repair` appears only where the screen would print a repair route.
+/// A route held by uncommitted files names its blocker and carries no
+/// runnable `command`. An absent key means no route was selected. The whole
 /// member is withheld for a candidate-tree subject (see
 /// `FindingNavigation::finding_routes_withheld`).
 pub(crate) fn finding_routes_json(
@@ -3247,17 +3636,23 @@ pub(crate) fn finding_routes_json(
     if offers_test_stub(finding) {
         match navigation.stub_route_for(&finding.id) {
             Some(StubRouteDecision::Stub {
-                file, line, kind, ..
+                file,
+                line,
+                kind,
+                was,
+                ..
             }) => {
                 routes.insert(
                     "stub_command".to_string(),
-                    navigation.stub_command(file, *line, kind).into(),
+                    navigation
+                        .stub_command(file, *line, kind, was.as_deref())
+                        .into(),
                 );
             }
-            Some(StubRouteDecision::SeamStub { seam_id }) => {
+            Some(StubRouteDecision::SeamStub { seam_id, was }) => {
                 routes.insert(
                     "stub_command".to_string(),
-                    navigation.stub_seam_command(seam_id).into(),
+                    navigation.stub_seam_command(seam_id, was.as_deref()).into(),
                 );
             }
             _ => {}

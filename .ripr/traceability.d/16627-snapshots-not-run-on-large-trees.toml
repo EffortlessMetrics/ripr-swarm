@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0067"
+tests = [
+  "xtask/src/reports/pr_causal_delta.rs::a_tree_refused_for_its_size_is_reported_as_not_run",
+]

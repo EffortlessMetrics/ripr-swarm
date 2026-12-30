@@ -44,7 +44,7 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
         "DONE",
         "STOP and report",
         "verify is refused with no gap row: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND",
         // #17745: listed unconfirmed rows are gaps, the existing suite runs
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
@@ -248,6 +248,41 @@ const TYPESCRIPT: AgentLanguages = AgentLanguages {
     typescript_not_enabled: false,
 };
 const ALL_ENABLED: [LanguageId; 3] = [LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript];
+const RUST_AND_PYTHON: [LanguageId; 2] = [LanguageId::Rust, LanguageId::Python];
+
+fn write_nested_mixed_repo(root: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(root.join("crates/core/src")).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(root.join("python")).map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("crates/core/Cargo.toml"),
+        "[package]\nname = \"core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("crates/core/src/lib.rs"),
+        "pub fn answer() -> i32 { 42 }\n",
+    )
+    .map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("python/pyproject.toml"),
+        "[project]\nname = \"py\"\n",
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn assert_mixed_rust_and_python(languages: AgentLanguages) {
+    assert!(
+        languages.rust && languages.python,
+        "expected mixed: {languages:?}"
+    );
+    let block = languages.block();
+    assert!(block.starts_with(AGENT_BLOCK), "{block}");
+    assert!(block.contains("pytest -k"), "{block}");
+    let front = languages.cursor_frontmatter();
+    assert!(front.contains("Rust/Python behavior"), "{front}");
+    assert!(front.contains("\"**/*.rs\", \"**/*.py\""), "{front}");
+}
 
 fn assert_compact_verification(block: &str) {
     let (before_verify, verify) = block.split_once("4. VERIFY").unwrap_or(("", ""));
@@ -389,14 +424,17 @@ fn python_block_names_pytest_and_does_not_promise_guided_repair() {
         "a missing `verify=` line",
         "empty scope, no changed behavior, partial analysis",
         "verify is refused with no gap row: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND",
         // #17745: listed unconfirmed rows are gaps, the existing suite runs
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
         "`unanalyzed=`: `git add -N` a file only if your change needs it",
         "Never force-add ignored generated files.",
         "the change may be unintended",
-        "after 3 exact-assert tests",
+        "after one more exact-assert test, or after your third `ripr check`",
+        // #20723: agents ran 3 to 5 checks; tests first and a stated run budget cut that to 2.
+        "2 `ripr check` runs in total is normal, 3 is the limit",
+        "DETAIL  Optional, most gaps do not need it.",
         "exits 2 or 3",
         "same root, `--base` and `--worktree` on the saved source",
     ] {
@@ -486,6 +524,71 @@ fn detect_reads_the_root_markers() -> Result<(), String> {
         AgentLanguages::detect(&root, &ALL_ENABLED),
     )?;
     assert!(planned.body.contains("**/*.py"), "{}", planned.body);
+    Ok(())
+}
+
+/// #21849: nested `crates/*/Cargo.toml` plus a Python package must keep the Rust
+/// agent loop when `ripr check` analyzes both, without a root manifest or `ripr.toml`.
+#[test]
+fn detect_keeps_rust_for_nested_crate_with_python() -> Result<(), String> {
+    let root = temp_root("nested-mixed")?;
+    write_nested_mixed_repo(&root)?;
+    assert_mixed_rust_and_python(AgentLanguages::detect(&root, &RUST_AND_PYTHON));
+    Ok(())
+}
+
+/// #21849: an explicit `ripr.toml` that enables Rust and Python must not fall
+/// back to Python-only notes when shallow markers miss the nested crate.
+#[test]
+fn detect_keeps_rust_for_configured_mixed_nested_repo() -> Result<(), String> {
+    let root = temp_root("configured-mixed")?;
+    write_nested_mixed_repo(&root)?;
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\", \"python\"]\n",
+    )
+    .map_err(|err| err.to_string())?;
+    assert_mixed_rust_and_python(AgentLanguages::detect(&root, &RUST_AND_PYTHON));
+    Ok(())
+}
+
+#[test]
+fn detect_python_only_repo_stays_python_only() -> Result<(), String> {
+    let root = temp_root("python-only")?;
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"solo\"\n")
+        .map_err(|err| err.to_string())?;
+    let languages = AgentLanguages::detect(&root, &RUST_AND_PYTHON);
+    assert_eq!(languages, PYTHON);
+    assert!(languages.block().contains("(Python, preview)"));
+    assert!(!languages.block().starts_with(AGENT_BLOCK));
+    Ok(())
+}
+
+#[test]
+fn detect_python_only_ignores_generated_rust_under_build() -> Result<(), String> {
+    let root = temp_root("python-build-rs")?;
+    std::fs::create_dir_all(root.join("build")).map_err(|err| err.to_string())?;
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"solo\"\n")
+        .map_err(|err| err.to_string())?;
+    std::fs::write(root.join("build/bindings.rs"), "fn main() {}\n")
+        .map_err(|err| err.to_string())?;
+    let languages = AgentLanguages::detect(&root, &RUST_AND_PYTHON);
+    assert_eq!(languages, PYTHON, "build/*.rs must not restore Rust notes");
+    Ok(())
+}
+
+#[test]
+fn detect_rust_only_nested_crate_stays_rust() -> Result<(), String> {
+    let root = temp_root("rust-nested")?;
+    std::fs::create_dir_all(root.join("crates/core")).map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("crates/core/Cargo.toml"),
+        "[package]\nname = \"core\"\n",
+    )
+    .map_err(|err| err.to_string())?;
+    let languages = AgentLanguages::detect(&root, &[LanguageId::Rust]);
+    assert_eq!(languages, AgentLanguages::RUST);
+    assert_eq!(languages.block(), AGENT_BLOCK);
     Ok(())
 }
 

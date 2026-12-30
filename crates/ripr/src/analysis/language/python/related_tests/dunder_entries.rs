@@ -40,14 +40,47 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     pub(in crate::analysis::language::python) methods: std::sync::Arc<Vec<String>>,
     /// Whether the class's `__enter__` is a bare `return self`.
     pub(in crate::analysis::language::python) enter_returns_self: bool,
+    /// For a method of a class nested in a class: the enclosing class's
+    /// methods that reach it (`Spec.__init__` for `Spec.Parser.parse`,
+    /// #20581). Reach only; empty when unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) nested_class_entries:
+        Vec<super::super::same_class_callees::nested_class::NestedClassEntry>,
     /// The class has no decorators, metaclass or other class keywords, a body
     /// of only methods and plain attributes (no dunder assigned or defined
     /// conditionally), and is the only definition of its path in the file.
     /// Anything else may run a regenerated or replaced method. Set at
     /// extraction; `false` when unknown.
     pub(in crate::analysis::language::python) plain: bool,
+    /// For a method: another branch of the class body's `if` or `try` blocks
+    /// defines it too, so a test that calls it may run the other version
+    /// (`conditional_methods.rs`, #21803). Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) other_branch_defines: bool,
+    /// For a method: a later statement of the class body always replaces it
+    /// (`dump = alt`, a second `def dump`), so no call by name runs it. Set at
+    /// extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) replaced_in_class: bool,
+    /// For a method: the class body may skip its `def`, so a call may raise
+    /// instead of running it. Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) definition_may_be_skipped: bool,
+    /// For a method the class body may skip: a base class, `__getattr__`, a
+    /// class decorator or an assignment may supply the name instead. Set at
+    /// extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) another_source_may_supply: bool,
     /// The class lists no base class. A base may define `__ne__`.
     pub(in crate::analysis::language::python) no_bases: bool,
+    /// Every class name the class's bases lead to, as far as its file shows
+    /// (`file_class_ancestry.rs`, #21250). `None` when a base cannot be read, or when
+    /// unknown: the class may then descend from any class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::analysis::language::python) ancestors: Option<Arc<Vec<String>>>,
+    /// Method names the body calls as `super().name(...)` (#21252), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::analysis::language::python) super_callees: Vec<String>,
     /// Trimmed text of the single-line expression statements written directly
     /// in this method's body (not nested under a guard). Set at extraction.
     pub(in crate::analysis::language::python) direct_statements: Vec<String>,
@@ -99,6 +132,10 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// extraction like [`Self::module_objects`]; empty when unknown.
     #[serde(default)]
     pub(in crate::analysis::language::python) module_rebound_names: Arc<Vec<String>>,
+    /// When [`Self::module_rebound_names`] is `*`: the names the module still
+    /// shows bound again (#21238). Read only for reach.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) opaque_module_rebound_names: Arc<Vec<String>>,
     /// For a top-level function owner: a statement written directly in its
     /// module body, after the `def`, calls it by bare name, so importing the
     /// module runs it (#18964). `false` when unknown, which withholds the
@@ -862,14 +899,14 @@ fn operator_at(text: &str, idx: usize) -> Option<&'static str> {
 
 /// Whether an assertion's text runs the owner dunder through an operator whose
 /// receiver is a statically bound instance of the owner class and whose result
-/// is an asserted operand. With no factories supplied this is unchanged from
-/// the original strict path; validated same-module factories are allowed only
-/// for the weak module-helper receiver proof.
+/// is an asserted operand. `None` is the strict path. `Some` is the weak
+/// module-helper receiver proof, which also accepts the validated same-package
+/// factories it names and the objects a parametrize table hands the test.
 pub(in crate::analysis::language::python) fn operator_entry_in_text_with_factories(
     text: &str,
     test: &PythonTest,
     owner: &PythonOwner,
-    factories: &[String],
+    factories: Option<&[String]>,
 ) -> bool {
     let Some(class) = dunder_method_class(owner) else {
         return false;
@@ -887,10 +924,25 @@ pub(in crate::analysis::language::python) fn operator_entry_in_text_with_factori
         return false;
     }
     let (mut class_locals, mut instances) = bound_receivers(test, owner, class);
-    if !factories.is_empty() {
+    if let Some(factories) = factories
+        && !factories.is_empty()
+    {
         class_locals.extend_from_slice(factories);
         instances.extend(bound_instances_for_callables(test, factories, true));
     }
+    // The weak module-helper relation also reads a parametrize table: some row
+    // hands the test an object of the class under this argname.
+    let table_receivers = instances.len();
+    if factories.is_some() {
+        instances.extend(
+            test.parametrized_constructions
+                .iter()
+                .filter(|(_, callee)| class_locals.contains(callee))
+                .map(|(name, _)| name.clone()),
+        );
+    }
+    let weak_receivers =
+        factories.is_some_and(|names| !names.is_empty()) || instances.len() > table_receivers;
     if class_locals.is_empty() {
         return false;
     }
@@ -900,7 +952,7 @@ pub(in crate::analysis::language::python) fn operator_entry_in_text_with_factori
         };
         if python_text_hides_code(text, at)
             || bracket_depth_at(text, at) < base
-            || !operator_runs_module_helper(operator, owner, !factories.is_empty())
+            || !operator_runs_module_helper(operator, owner, weak_receivers)
             || !grouping_chain_is_plain(text, at, base)
         {
             continue;

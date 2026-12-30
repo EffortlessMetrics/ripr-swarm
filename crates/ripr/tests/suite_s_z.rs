@@ -10,6 +10,8 @@
 
 #[path = "same_line_call_inputs.rs"]
 mod same_line_call_inputs;
+#[path = "same_name_in_two_packages.rs"]
+mod same_name_in_two_packages;
 #[path = "sarif_uri_identity.rs"]
 mod sarif_uri_identity;
 #[path = "scanner_path_states.rs"]
@@ -18,6 +20,8 @@ mod scanner_path_states;
 mod scoped_drill_in;
 #[path = "self_type_respelling.rs"]
 mod self_type_respelling;
+#[path = "setter_field_read_21911.rs"]
+mod setter_field_read_21911;
 #[path = "shared_cfg_gate_owner_pin.rs"]
 mod shared_cfg_gate_owner_pin;
 #[path = "short_circuit_operand.rs"]
@@ -72,8 +76,12 @@ mod terminal_styling_inert;
 mod test_file_macro_crate_path;
 #[path = "test_file_type_call_identity.rs"]
 mod test_file_type_call_identity;
+#[path = "tested_private_helper_reach_21668.rs"]
+mod tested_private_helper_reach_21668;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
+#[path = "tokio_select_versions_20595.rs"]
+mod tokio_select_versions_20595;
 #[path = "trait_owner_rival_receiver.rs"]
 mod trait_owner_rival_receiver;
 #[path = "troubleshooting_guide.rs"]

@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -12,6 +12,6 @@ impl P {
+     }
+ 
+     fn unit(&self) -> u64 {
+-        self.s * 2 + 1
++        self.s * 2 + 2
+     }
+ }

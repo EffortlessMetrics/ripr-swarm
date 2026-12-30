@@ -28,11 +28,11 @@ Change type
   gap id (for scripts): gap:rust:src/lib.rs:origin_shift:field_construction:field_construction:y_1
 
 Static exposure
-  weakly_exposed (warning, confidence 0.92)
+  weakly_exposed (warning, confidence 0.84)
 
 Evidence
   - reach yes: Related tests appear to reach origin_shift: shift_sets_x
-  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - infection weak: Every related test's assertions hold with the same truth value on the baseline and the change, so no assertion tells the versions apart
   - propagation yes: Complete propagation witness reaches constructed field: y: 1
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
@@ -67,11 +67,11 @@ Change type
   gap id (for scripts): gap:rust:src/lib.rs:origin_shift:return_value:return_value:point_x_dx_y_1
 
 Static exposure
-  weakly_exposed (warning, confidence 0.92)
+  weakly_exposed (warning, confidence 0.84)
 
 Evidence
   - reach yes: Related tests appear to reach origin_shift: shift_sets_x
-  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - infection weak: Every related test's assertions hold with the same truth value on the baseline and the change, so no assertion tells the versions apart
   - propagation yes: Complete propagation witness reaches returned value: Point { x: dx, y: 1 }
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
