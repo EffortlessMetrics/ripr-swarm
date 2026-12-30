@@ -20,7 +20,7 @@ concurrency:
 jobs:
   sentinel:
     name: Observe landed qualification
-    if: github.repository == 'EffortlessMetrics/ripr-swarm' && github.ref == 'refs/heads/main'
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

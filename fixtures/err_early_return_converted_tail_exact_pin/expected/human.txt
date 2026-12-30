@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/err_early_return_converted_tail_exact_pin/input
 
-Summary: 3 changed behaviors checked on 2 candidate lines: 2 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 1 unclear. 3 found, 0 suppressed by your settings
+Summary: 3 changed behaviors checked on 2 candidate lines: 3 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path. No test gap: 3 listed, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 3 changed line(s), 2 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
@@ -20,33 +20,23 @@ Analysis outcome: findings below (analysis complete)
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 Start here:
-  State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below before adding a test
+  State: no test gap found
+  Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run
   File: ./src/lib.rs:8
-  Static exposure: unknown (severity: warning, confidence 0.66)
-  Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
+  Static exposure: exposed (severity: info, confidence 1.00)
   Gap ID (for scripts): gap:rust:src/lib.rs:parse_amount:predicate_boundary:predicate:text.starts_with_lit2d
   Changed behavior: text.starts_with('-')
-  Missing check (1 of 2): No detected boundary input for the changed predicate
   Related test: tests/amount.rs:4 a_leading_minus_is_refused_at_zero
-  Next step: Open the related test, check whether it reaches the changed code, and inspect other
-    existing tests. Trace their inputs through the local or computed operand (including default and
-    empty cases) to see which side of the changed condition they exercise, then name an input that
-    would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or
-    tighten a test only if this finds a gap; compare old and new code with the project's configured
-    test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
-  Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion not established
+  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
     - reach yes: Related tests appear to reach parse_amount: a_leading_minus_is_refused_at_zero
-    - infection unknown: The only literals ripr reads in related tests are numeric literals [0], which ripr does not compare with the changed char boundary ['-']; activation/infection…
+    - infection yes: A related test asserts the error this added guard returns, so its input makes the guard true
     - 8 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/err_early_return_converted_tail_exact_pin/input --diff <cwd>/fixtures/err_early_return_converted_tail_exact_pin/diff.patch --mode fast probe:src_lib.rs:predicate:e99cf1f0
   ripr context --root <cwd>/fixtures/err_early_return_converted_tail_exact_pin/input --diff <cwd>/fixtures/err_early_return_converted_tail_exact_pin/diff.patch --mode fast --at probe:src_lib.rs:predicate:e99cf1f0
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; follow the Next step above, then rerun `ripr check`
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/err_early_return_converted_tail_exact_pin/input --at src/lib.rs:8 --kind predicate
+  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
 
 Hidden:
   2 lower-priority finding(s) omitted from default human output.

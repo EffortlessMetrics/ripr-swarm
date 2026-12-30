@@ -1,0 +1,12 @@
+# A changed Rust file's old version and type names are read once (#21393).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::the_old_file_is_read_once_for_all_its_readers",
+  "crates/ripr/src/analysis/syntax/fn_signature/tests.rs::a_run_collects_the_type_names_of_a_file_once",
+]
+code = [
+  "crates/ripr/src/analysis/probes/classify.rs",
+  "crates/ripr/src/analysis/probes/diff.rs",
+  "crates/ripr/src/analysis/syntax/fn_signature.rs",
+]

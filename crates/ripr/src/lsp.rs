@@ -36,6 +36,7 @@ mod saved_edit_sequence;
 mod session_end;
 #[cfg(test)]
 mod source_origin_tests;
+mod start_here;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -87,6 +88,9 @@ pub fn serve() -> Result<(), String> {
     // Each save re-indexes the workspace; unchanged files' parse facts are
     // served from memory instead of being decoded from the disk cache again.
     crate::analysis::enable_process_fact_memo();
+    // Classifying a saved change reads whole test files for their
+    // assertions; unchanged files keep their reading between saves.
+    crate::analysis::enable_process_assertion_readings();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

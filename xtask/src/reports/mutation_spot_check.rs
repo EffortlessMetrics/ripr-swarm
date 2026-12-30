@@ -19,6 +19,10 @@
 //!   function-body mutants), `unknown_genre` (absent from `mutants.json`),
 //!   `unsupported_seam_kind`, `unscoreable_outcome`, or `unknown_join_method`.
 //!
+//! A `missed` mutant in code the run did not compile, because a cargo feature
+//! that was off gates it, has the outcome `feature_disabled` and is an
+//! `unscoreable_outcome` (see [`feature_gate`]).
+//!
 //! Scored verdict families: `strongly_gripped` claims a discriminator exists
 //! (a caught mutant agrees, a missed one is an overclaim); `ungripped` and
 //! `reachable_unrevealed` claim none does (a missed mutant agrees, a caught one
@@ -38,8 +42,10 @@
 //! outcomes (see [`pilot`]), because a wrong top recommendation is the error a
 //! developer meets first.
 
+mod best_class;
 mod cargo_mutants_diff;
 mod cosmic_ray;
+mod feature_gate;
 mod mutmut;
 pub(crate) mod pilot;
 mod python_calibration;
@@ -158,6 +164,8 @@ const LIMITATION_REASONS: &[&str] = &[
     "missing_stryker_report",
     "invalid_stryker_report",
     "instrument_baseline_failed",
+    "instrument_disagrees",
+    "instrument_replay_failed",
 ];
 
 fn harness_owned_mutants_arg(arg: &str) -> bool {
@@ -318,7 +326,7 @@ fn records_jsonl(repos: &[RepoRun]) -> String {
     let mut out = String::new();
     for repo in repos {
         for record in &repo.records {
-            let line = json!({
+            let mut line = json!({
                 "repo": repo.name,
                 "language": repo.language,
                 "disposition": record.disposition,
@@ -333,6 +341,9 @@ fn records_jsonl(repos: &[RepoRun]) -> String {
                 "mutant": record.mutant,
                 "genre": normalized_genre(&record.genre),
             });
+            if record.join_method == synthetic_diff::AGREEMENT_METHOD {
+                line["best_class"] = json!(record.best_class());
+            }
             out.push_str(&line.to_string());
             out.push('\n');
         }
@@ -692,6 +703,9 @@ struct RepoRun {
     mutant_set_sha256: String,
     metrics: Value,
     records: Vec<Record>,
+    /// Missed mutants whose code a disabled cargo feature kept out of the
+    /// build (#20627); `None` where the harness does not read gates.
+    feature_disabled: Option<Value>,
     /// Judged pilot recommendations, or why pilot produced none. A pilot
     /// failure does not discard the repo's validated mutation outcomes.
     pilot: Result<Vec<Value>, String>,
@@ -767,9 +781,11 @@ fn spot_check_repo(
             )
         })
     };
-    let outcomes = read_mutants_out("outcomes.json")?;
+    let mut outcomes = read_mutants_out("outcomes.json")?;
     let mutant_records = read_mutants_out("mutants.json")?;
     let diffs_checked = require_mutants_match_checkout(name, checkout, &revision, &mutant_records)?;
+    let feature_disabled = feature_gate::disabled_mutants(checkout, &mutant_records, &outcomes);
+    feature_gate::mark_outcomes(&mut outcomes, &feature_disabled);
     let pilot_top = pilot::pilot_top_seams(binary, scratch, name, checkout);
 
     let calibration = run_text(
@@ -795,13 +811,14 @@ fn spot_check_repo(
         .get("cargo_mutants_version")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let records = classify_complete_records(
+    let mut records = classify_complete_records(
         &calibration,
         &exposure_json,
         &mutant_genres(&mutant_records),
         &mutant_records,
     )
     .map_err(|err| format!("`{name}`: {err}"))?;
+    feature_gate::mark_records(&mut records, &feature_disabled);
 
     let diff_mode = if options.rust_diff_mode {
         let read_source = |path: &str| {
@@ -854,6 +871,7 @@ fn spot_check_repo(
         cargo_mutants_version,
         metrics: calibration.get("metrics").cloned().unwrap_or(Value::Null),
         records,
+        feature_disabled: Some(feature_gate::summary(&feature_disabled)),
         synthetic: None,
         pilot: pilot_top.map(|top| {
             pilot::judge_recommendations(
@@ -1304,6 +1322,9 @@ struct Record {
     /// ripr's own classification token for a synthetic-diff record; empty for
     /// the Rust span join, whose `grip_class` is the seam's.
     verdict_token: String,
+    /// Only ambiguous diff joins need additional information. Precise joins
+    /// already retain the sole class, and span joins have no diff findings.
+    ambiguous_best_class: Option<&'static str>,
     /// The mutation genre retained from the producing tool: the
     /// cargo-mutants `genre` for a Rust span-join record, or the producing
     /// tool's mutator name for a synthetic-diff record. Empty when the
@@ -1523,6 +1544,7 @@ fn classify_records(
             mutant,
             operator_token,
             verdict_token: String::new(),
+            ambiguous_best_class: None,
             genre: genre.to_string(),
         });
     }
@@ -1542,6 +1564,7 @@ fn classify_records(
             mutant,
             operator_token: "not_applicable",
             verdict_token: String::new(),
+            ambiguous_best_class: None,
         }
     };
     for (key, disposition) in [
@@ -1953,6 +1976,9 @@ fn repo_entry(repo: &RepoRun) -> Value {
         "outcomes_by_disposition_and_genre": disposition_genre_table(&repo.records),
         "outcomes_by_grip_class_and_genre": grip_genre_table(&repo.records),
     });
+    if let (Some(disabled), Some(fields)) = (&repo.feature_disabled, entry.as_object_mut()) {
+        fields.insert("feature_disabled_mutants".to_string(), disabled.clone());
+    }
     if let (Some(extra), Some(fields)) = (
         repo.synthetic.as_ref().and_then(Value::as_object),
         entry.as_object_mut(),
@@ -2040,6 +2066,7 @@ fn synthetic_section(repos: &[&RepoRun], examples: usize) -> Value {
         "excluded": exclusions,
         "scored_families": families,
         "verdict_tokens_by_outcome": tokens,
+        "best_class": best_class::summary(repos),
         "outcomes_by_disposition_and_grip_class": outcomes,
         "outcomes_by_disposition_and_genre": synthetic_by_disposition_genre,
         "outcomes_by_grip_class_and_genre": synthetic_by_grip_genre,
@@ -2903,6 +2930,26 @@ fn spot_check_markdown(report: &Value) -> String {
             ));
         }
     }
+    for repo in repos() {
+        let count = repo
+            .pointer("/feature_disabled_mutants/count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if count > 0 {
+            let gates = repo
+                .pointer("/feature_disabled_mutants/by_cfg")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .map(|(gate, count)| format!("`{gate}` ({count})"))
+                .collect::<Vec<_>>();
+            out.push_str(&format!(
+                "\n{}: {count} missed mutants are in code the run did not compile, so they are not scored: {}.\n",
+                name(repo),
+                gates.join(", ")
+            ));
+        }
+    }
     out.push_str("\n## Scored verdicts (canonical precise joins)\n\n| Verdict family | Seams | Mutants | Agree | Overclaim | False gap | Agreement |\n| --- | --- | --- | --- | --- | --- | --- |\n");
     if let Some(families) = report.get("scored_families").and_then(Value::as_object) {
         for (family, row) in families {
@@ -3049,6 +3096,9 @@ fn synthetic_markdown(report: &Value, key: &str, title: &str) -> String {
         "\n## {title} (real mutants, {})\n\n",
         languages.into_iter().collect::<Vec<_>>().join(", ")
     );
+    if section.get("best_class").is_some() {
+        out.push_str("### Strict join by class and owner\n\n");
+    }
     if let Some(boundary) = section.get("claim_boundary").and_then(Value::as_str) {
         out.push_str(&format!("{boundary}\n\n"));
     }
@@ -3103,6 +3153,9 @@ fn synthetic_markdown(report: &Value, key: &str, title: &str) -> String {
                 .and_then(Value::as_f64)
                 .map_or_else(|| "n/a".to_string(), |rate| format!("{:.1}%", rate * 100.0)),
         ));
+    }
+    if let Some(best) = section.get("best_class") {
+        out.push_str(&best_class::markdown(best));
     }
     out.push_str(&genre_cross_tab_markdown(
         section.get("outcomes_by_disposition_and_genre"),
@@ -3322,6 +3375,8 @@ fn example_line(row: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod best_class_report;
+
     use super::*;
 
     fn baseline_outcomes() -> Value {
@@ -3788,6 +3843,16 @@ mod tests {
             report["limitations"][0]["reason"],
             "instrument_baseline_failed"
         );
+
+        for reason in ["instrument_disagrees", "instrument_replay_failed"] {
+            let options =
+                parse_options(&strings(&["--limitation", &format!("hookable={reason}")]))?;
+            let mut report = build_report(&[], 5, TEST_ANALYZER);
+            apply_run_envelope(&mut report, &options);
+            assert_eq!(report["corpus"]["scored"], 0);
+            assert_eq!(report["limitations"][0]["name"], "hookable");
+            assert_eq!(report["limitations"][0]["reason"], reason);
+        }
 
         let options = parse_options(&strings(&[
             "--repo",
@@ -4746,6 +4811,7 @@ exit 2
             mutant_set_sha256: "0".repeat(64),
             metrics: Value::Null,
             records,
+            feature_disabled: None,
             pilot: Ok(Vec::new()),
             synthetic: None,
         }
@@ -4766,9 +4832,11 @@ exit 2
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["repo"], "demo");
         assert_eq!(lines[0]["verdict_token"], "no_static_path");
+        assert_eq!(lines[0]["best_class"], "no_static_path");
         assert_eq!(lines[0]["grip_class"], "ungripped");
         assert_eq!(lines[0]["outcome"], "caught");
         assert_eq!(lines[1]["disposition"], "no_finding_on_mutated_lines");
+        assert_eq!(lines[1].get("best_class"), Some(&Value::Null));
         assert_eq!(lines[1]["mutant"], "src/a.ts:2:1: M [missed] id=1");
         Ok(())
     }
@@ -4791,6 +4859,7 @@ exit 2
             mutant: format!("src/a.ts:2:1: M [{outcome}] id=1"),
             operator_token: "not_applicable",
             verdict_token: token.to_string(),
+            ambiguous_best_class: None,
             genre: "EqualityOperator".to_string(),
         }
     }
@@ -4936,6 +5005,7 @@ exit 2
             mutant: "src/a.rs:3:7: replace > with < in f".to_string(),
             operator_token: "present",
             verdict_token: String::new(),
+            ambiguous_best_class: None,
             genre: "BinaryOperator".to_string(),
         }
     }
@@ -5043,6 +5113,24 @@ exit 2
             serde_json::from_str(&fs::read_to_string(&path).map_err(|err| err.to_string())?)
                 .map_err(|err| err.to_string())?;
         assert_eq!(out["recall_of_missed"], with["recall_of_missed"]);
+        assert_eq!(
+            out[RUST_DIFF_MODE_SECTION]["best_class"],
+            section["best_class"]
+        );
+        // Older v2 reports never observed the classes discarded by strict joins.
+        let mut legacy = with;
+        legacy[RUST_DIFF_MODE_SECTION]
+            .as_object_mut()
+            .ok_or("missing diff section")?
+            .remove("best_class")
+            .ok_or("missing best-class table")?;
+        fs::write(&path, legacy.to_string()).map_err(|err| err.to_string())?;
+        rederive_summaries(&path, &BTreeSet::new())?;
+        let legacy: Value =
+            serde_json::from_str(&fs::read_to_string(&path).map_err(|err| err.to_string())?)
+                .map_err(|err| err.to_string())?;
+        assert!(legacy[RUST_DIFF_MODE_SECTION].get("best_class").is_none());
+        assert!(!spot_check_markdown(&legacy).contains("### Best class"));
         fs::remove_dir_all(&dir).map_err(|err| err.to_string())?;
         Ok(())
     }

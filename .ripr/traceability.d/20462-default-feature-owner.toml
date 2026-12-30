@@ -1,0 +1,14 @@
+# A changed function behind a default feature keeps the credit of an ungated
+# one (#20462).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/default_feature_owner_gate.rs::a_default_feature_gate_keeps_the_ungated_credit",
+  "crates/ripr/tests/default_feature_owner_gate.rs::a_gate_the_default_build_does_not_settle_earns_no_credit",
+  "crates/ripr/tests/default_feature_owner_gate.rs::the_twin_a_default_build_leaves_out_earns_no_credit",
+  "crates/ripr/tests/default_feature_owner_gate.rs::an_input_both_versions_agree_on_earns_no_credit",
+]
+code = [
+  "crates/ripr/src/analysis/diff/base_owner.rs",
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+]
