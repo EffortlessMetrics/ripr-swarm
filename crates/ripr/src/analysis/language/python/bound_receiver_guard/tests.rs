@@ -238,6 +238,11 @@ fn replacement_is_read_from_the_test_body() -> Result<(), String> {
         Ok(test_replaces_method(test, method))
     };
     assert!(replaces("    c.bump = lambda by: 5", "bump")?);
+    assert!(replaces("    c.__class__ = Fake", "bump")?);
+    assert!(replaces(
+        "    setattr(Counter.bump, '__code__', code)",
+        "bump"
+    )?);
     assert!(replaces("    monkeypatch.setattr(c, 'bump', f)", "bump")?);
     assert!(replaces(
         "    with patch.object(c, \"bump\"):\n        pass",

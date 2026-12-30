@@ -685,6 +685,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "cap_omitted_seams_may_include_changed_lines": {
+          "description": "Present only when cap_omitted_seams is nonzero (#17806). When true, a dropped seam may be placed on a changed line; when false, the cap cannot have hidden a blocking changed-line candidate.",
+          "type": "boolean"
+        },
         "omitted_by_policy": {
           "description": "Working-set seams dropped by policy (configured off, static limitation, not agent-visible); 0 when none. Same absence semantics as cap_omitted_seams.",
           "type": "integer",
@@ -726,6 +730,25 @@
           "type": "integer",
           "minimum": 1
         },
+        "unresolved_omitted_seams_by_owner": {
+          "description": "How many of the omitted_by_policy seams other than the strongly_gripped ones each function holds, keyed by owner (`file::function`). ripr did not judge or list these seams, so baseline diff keeps an absent baseline entry in one of these functions and may resolve one in any other function of an analyzed file (#21190). Absent when there are none, and when more than 1000 functions hold them; baseline diff then resolves nothing.",
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 1000,
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "unresolved_omitted_new_owners": {
+          "description": "The keys of unresolved_omitted_seams_by_owner whose `fn` line the diff added (a new, renamed or moved function), or all of them when function spans were not resolved. The code of a baselined gap may have moved there, so baseline diff keeps every absent entry while the list is not empty (#21190). Present, possibly empty, exactly when unresolved_omitted_seams_by_owner is.",
+          "type": "array",
+          "maxItems": 1000,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
         "fully_judged_changed_functions": {
           "description": "The changed production functions whose span holds no seam counted in static_limited_omitted_seams and overlaps no function that holds one. The inline-comment plan reads it to tell whether an unjudged seam can sit in the function a posted comment is on (#20321). Present only beside static_limited_omitted_seams, and only when at least one such function has a resolved span; absence establishes nothing.",
           "type": "array",
@@ -749,6 +772,33 @@
         },
         "parser_declined_files": {
           "description": "Changed production files the parser declined (nesting budget, parse error, non-UTF-8). Their lexical fallback extracts no seams, so they are excluded from changed_production_files and absence of a seam in them is not evidence of resolution. Present only when at least one such file exists.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "config_excluded_files": {
+          "description": "Changed Rust files that `[languages.rust] generated_file_patterns` in ripr.toml left out, so nothing was judged for them (#21216). Present only when at least one such file exists.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "gitattributes_excluded_files": {
+          "description": "Changed files `.gitattributes` marks `linguist-generated` or `linguist-vendored`, so nothing was judged for them (#21941). Present only when at least one such file exists.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "config_changed_files": {
+          "description": "The ripr.toml files that apply to the root and that the reviewed range changes, relative to the root, so `../ripr.toml` for one above it (#21216). Present only when at least one such file exists.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -1009,6 +1059,9 @@
         },
         "source": {
           "const": "gap_decision_ledger"
+        },
+        "changed_source": {
+          "description": "The changed source line of a gap-ledger card (`expression`, a string) and its owner (`owner`, a string or null), when its GapRecord carries them. Display only. The shape is described rather than constrained, because this object accepted extra properties before the field existed."
         },
         "gap_id": {
           "type": "string",
@@ -1667,7 +1720,7 @@
               "description": "Whether the withheld seam itself matches an added diff line. Absent in older reports."
             },
             "class": {
-              "description": "Grip class (ungripped, weakly_gripped, ...) of a seam withheld as a static limitation; the message names it in exposure words (#13892).",
+              "description": "Grip class (ungripped, weakly_gripped, ...) of a seam withheld as a static limitation (#13892) or switched off by severity settings (`severity_off`, #21216); the message names it in exposure words.",
               "type": "string",
               "minLength": 1
             },
@@ -1708,6 +1761,32 @@
                 "null"
               ],
               "minimum": 1
+            },
+            "gap_state": {
+              "description": "Present only when the record is already observed; such a row is not an open finding (#20330).",
+              "const": "already_observed"
+            },
+            "finding": {
+              "description": "The ledger record's `finding_summary` (#20331).",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "classification"
+              ],
+              "properties": {
+                "classification": {
+                  "type": "string"
+                },
+                "owner": {
+                  "type": "string"
+                },
+                "changed": {
+                  "type": "string"
+                },
+                "may_miss": {
+                  "type": "string"
+                }
+              }
             },
             "reason": {
               "type": "string",

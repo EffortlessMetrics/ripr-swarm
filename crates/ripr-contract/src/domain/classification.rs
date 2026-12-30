@@ -15,6 +15,10 @@ A test may already exercise it through macros, helper-call chains, or integratio
 ripr's static model does not yet trace. If none does, add a co-located test that reaches and \
 observes the changed behavior so an assertion can notice if it is wrong.";
 
+/// #20827: joins the function a diff deleted to the test that still calls it,
+/// in a finding's missing check. The human report finds the test by it.
+pub const REMOVED_FUNCTION_STILL_CALLED: &str = " was removed, but the test ";
+
 /// #9173: a root build script runs under Cargo before the package compiles and
 /// no package source mounts it, so "add a co-located test" cannot close the
 /// gap; point at what can.

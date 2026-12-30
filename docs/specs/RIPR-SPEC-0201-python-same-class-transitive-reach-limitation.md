@@ -19,6 +19,8 @@ Linked issues:
   raise the same-class caller relation depth from five to eight `self.` hops.
 - [#17437](https://github.com/EffortlessMetrics/ripr-swarm/issues/17437) —
   a closure returned by its factory reads `no_static_path` with "add a test".
+- [#18358](https://github.com/EffortlessMetrics/ripr-swarm/issues/18358) —
+  relate methods reached through a same-class `getattr` name dispatch.
 
 Linked PRs:
 
@@ -89,8 +91,9 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    the body, the witness names the smallest entry name. pytest never runs
    `setUp` on a plain class, so it constructs nothing there.
 
-Nested functions, lambdas, `@staticmethod` bodies, `getattr`, `super()`, and
-non-receiver attributes are not edges. A same-named class imported from another
+Nested functions, lambdas, `@staticmethod` bodies, `super()`, and
+non-receiver attributes are not edges. A `getattr` name dispatch is an edge only
+for the slice 2 relation below, not for this limitation. A same-named class imported from another
 module does not fire. A cross-module function façade that never constructs the
 owner class does not fire.
 
@@ -214,17 +217,27 @@ functions that call it (#4568) and a method reached from a protocol dunder
 relates through that dunder (#13776, example 7):
 
 1. The owner is a `Method` or `ClassMethod`, not a dunder, its name is defined
-   exactly once in its class body, and no other class of the owner's file
-   defines a method of that name (a subclass there may override the method the
+   exactly once in its class body, and no class of the owner's file that may
+   descend from the owner's class defines a method of that name. A class
+   whose bases lead only to imported, builtin or unrelated classes of the file
+   does not descend from it, such as `AsyncClient` beside `Client` (#21250); an
+   unreadable base may (a subclass there may override the method the
    `self.` call dispatches to).
 2. A caller is a method of the same file and class whose `same_class_callees`
    path reaches the owner within eight hops (the edges of the trigger
-   condition: `self.` / `cls.` calls and bound-method aliases; no `getattr`,
-   `super()`, nested function, lambda or `@staticmethod` edges).
+   condition: `self.` / `cls.` calls and bound-method aliases, plus the name
+   dispatch of "Name dispatch" below; no `super()`, nested function, lambda or
+   `@staticmethod` edges).
    `__init_subclass__` and `__del__` are never callers; `__init__` is. A
    method name defined more than once in the class body is no hop (the last
    definition binds it, and the extractor does not tell which one that is),
    so an earlier definition's edge never stands for a later one (#18375).
+   When every base of the class can be read, the methods its instances
+   inherit from classes of the same file are callers too, and a
+   `super().name()` call is an edge (`Option(...)` runs
+   `Parameter.__init__`, which calls `Option._parse_decls`, #21252). A name
+   that two of those bases define is no hop. The test must build or call the
+   owner's own class, as in item 3.
 3. A test relates when its own relation to a caller is oracle-eligible: it
    calls the caller on a receiver bound to the class (`Parser().parse(...)`),
    or constructs the class for `__init__` (`constructor_call`). For a caller
@@ -280,27 +293,68 @@ relates through that dunder (#13776, example 7):
    A later credit-ranked sort (module-value, module-constant or bool credit)
    may reorder the rows again.
 
+#### Name dispatch (#18358)
+
+A method that looks a method up by a built name and calls it
+(`led = getattr(self, "_token_led_%s" % kind)` then `led(left)`) is an edge to
+every method of its class that the name can spell. All of these hold:
+
+- the call is `getattr(<receiver>, <name>)` or
+  `getattr(<receiver>, <name>, <default>)` on the method's own receiver (or a
+  local bound to its class);
+- `<name>` is `"pre%ssuf" % x`, `"pre" + x`, `f"pre{x}suf"` (no conversion or
+  format spec) or `"pre{}suf".format(x)`, with exactly one slot, a non-empty
+  literal prefix, and at least three ASCII letters or digits in prefix and
+  suffix together;
+- the result is called, directly or through a local of the method body; a
+  lookup that only tests for the method, returns it or passes it on is no edge;
+- `getattr` is the builtin: the module does not bind or assign the name and
+  writes no namespace dynamically (`setattr`, `globals`, `patch` and the rest
+  of the module-binding reading), and the method has no parameter or local of
+  that name;
+- no `__getattribute__` is defined in the owner's file.
+
+A method name fits when it starts with the prefix, ends with the suffix, is
+longer than both together and does not start with `__` (Python mangles those).
+A bound-method default (`self._error_nud_token`) of such a call is an edge too.
+The other guards of this relation are unchanged, so a subclass override in the
+file, a test that replaces the method and a test that does not call an entry
+method on the class still relate nothing. Which values the slot takes at run
+time is not read: a fitting method that no input selects is still related,
+which is why the reading stays weak. A name built in a local first
+(`name = "visit_" + kind`), a dispatch table and a lookup inside a nested
+function or lambda are not read.
+
 Known limits: the edge list over-approximates (a recorded `self.` call under a
 dead branch or after a `return` still counts); the class reference is read
 from the test body only, so a test that builds the instance in a pytest
 fixture or a unittest `setUp` relates nothing through this route, and a
 subclass defined at module level of the test file is not seen.
 
+A module helper that such a dunder calls (`fquotmod` from `Duration.__add__`)
+also relates when the operands come from a parametrize table: for each operand
+that is an argname, some row pytest runs builds an object of the class, inline or
+in a module list (`left + right` with `(Duration(3), Duration(4))`, #21231). An
+argname the rows give only plain values (`right` in `(Duration(3), 5)`), one the
+body rebinds, or one `indirect=` routes to a fixture does not count.
+
 The relation is `helper_owner_call`: reach only, never an oracle, so the finding
-reads at most `weakly_exposed` (or `static_unknown` where another limit holds),
-never `exposed`, and the limitation below does not attach because a test is
+reads `static_unknown` with a limit that names the callers (#21313), never
+`exposed`, and the limitation below does not attach because a test is
 related. A test that only constructs the class still relates nothing when
 `__init__` does not reach the owner (example 1 keeps the limitation).
 
 Measured on real mutmut outcomes in #18332: killed mutants in parse and
-jmespath.py move from `no_static_path` to `weakly_exposed`, and surviving ones
-move with them, so the reading stays weak.
+jmespath.py moved from `no_static_path` to `weakly_exposed`, and surviving ones
+moved with them, so the reading is no evidence either way (#21313).
 
 ## Required Evidence
 
 - Positive fixture: `fixtures/python_transitive_reach_positive/` — limitation fires.
 - Negative fixture: `fixtures/python_transitive_reach_negative/` — limitation does not fire
   for a same-named other-module class.
+- Name-dispatch fixture: `fixtures/python_getattr_name_dispatch_reach/` — a
+  called lookup relates weakly, a lookup that only tests for the method does not.
 - Unit tests in `crates/ripr/src/analysis/language/python/transitive_reach.rs`
   covering construction, alias/module import, bound-method alias, classmethod
   `cls.` edges, import-without-construct, other-module class, missing self-path,
@@ -354,7 +408,8 @@ read as written below.
    owner's class (a dict subscript in the same test counts); that is accepted
    because the reading only withdraws the confident claim and grants nothing:
    the finding reads `static_unknown` with `dynamic_dispatch` (or
-   `weakly_exposed` when the explicit dunder call relates the test), never
+   with `python_transitive_reach_unresolved` when the explicit dunder call
+   relates the test), never
    `exposed`, and no oracle credit. A test that only constructs the class (as
    in examples 1 and 2), imports a same-named class from another module, or
    exercises no protocol of a reaching dunder stays `no_static_path`; a dunder
@@ -374,12 +429,14 @@ read as written below.
    reach `no` with "0 related". The class stays `static_unknown`, and the
    stage never reads `yes` from this rule.
 9. `Parser('a').parse('x, y')` in a test, `parse` -> `self._split` ->
-   `self._strip`: a change in `_split` or `_strip` reads `weakly_exposed` with
+   `self._strip`: a change in `_split` or `_strip` reads `static_unknown` with
    the test related as `helper_owner_call` through `Parser.parse`, no oracle
    (#18332). A helper `__init__` reaches relates a test that constructs the
    class through `Parser.__init__`. A same-file subclass overriding the helper,
-   a same-named class from another module, a `getattr` dispatch, a call only
-   inside a nested function, and a nine-hop chain relate nothing.
+   a same-named class from another module, a call only inside a nested
+   function, and a nine-hop chain relate nothing. A called
+   `getattr(self, "_parse_" + kind)` dispatch in `parse` relates the test to a
+   change in `_parse_int`; `getattr(self, kind)` relates nothing (#18358).
 
 ## Test Mapping
 
@@ -429,5 +486,6 @@ read as written below.
 ## Follow-up Boundary
 
 Slice 2 (#18332) relates method-to-method tests as `helper_owner_call`.
-`getattr` name dispatch (`getattr(self, "_token_led_" + kind)`) and functions
+A `getattr` whose name has no literal part, a name built in a local before the
+lookup, a base-class visitor whose handlers live in a subclass, and functions
 passed as values (#18171) remain unrelated.

@@ -326,12 +326,25 @@ fn miss_reading_closures(source: &str) -> Vec<String> {
 
 /// Documented explanation-only readers and producers allowed to name the miss
 /// inside such a closure: `(path suffix, snippet fragment)`.
-const MISS_CLOSURE_ALLOWLIST: [(&str, &str); 7] = [
+const MISS_CLOSURE_ALLOWLIST: &[(&str, &str)] = &[
     // RIPR-SPEC-0090: chooses the closing note's wording after counting
     // all retained rows. It does not select rows for reach or oracle credit.
     (
         "output/human/no_path_note.rs",
         ".all(|test| test.miss == Some(RelatedTestMiss::NoCallPath))",
+    ),
+    // #21624: the editor's "now exposed" note names a new test only when its
+    // row records no miss. It picks words for the note; reach and oracle
+    // credit are decided before it.
+    (
+        "lsp/resolved_findings.rs",
+        "&& test.miss.is_none() && is_new(test)",
+    ),
+    // #20437: decides which words a disclosure line uses for an untracked
+    // test file. It selects no row for reach or oracle credit.
+    (
+        "output/analyzed_revisions.rs",
+        ".filter(|test| test.miss != Some(crate::domain::RelatedTestMiss::NoCallPath))",
     ),
     // Tracked RIPR-SPEC-0224 gap: the exact-oracle next step still excludes
     // `missing_exact_assertion` rows after the role check; eligibility itself

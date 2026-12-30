@@ -442,9 +442,8 @@ fn a_head_file_deleted_from_the_worktree_is_scanned_from_head() -> Result<(), St
             &root,
             [("b/src/lib.rs", Some(head_lib))],
         );
-        assert_eq!(
-            overlay.committed_paths_missing_on_disk(),
-            vec!["b/src/lib.rs".to_owned()],
+        assert!(
+            !root.join("b/src/lib.rs").exists(),
             "fixture control: `b/src/lib.rs` exists only at `HEAD`"
         );
         crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
@@ -1422,10 +1421,6 @@ fn symlink_identity_keeps_backslash_and_non_utf8_names_apart() -> Result<(), Str
             ("a\\b/notes.txt", ""),
         ],
     )?;
-    let first = root.join(OsStr::from_bytes(b"raw\xff"));
-    let second = root.join(OsStr::from_bytes(b"raw\xfe"));
-    std::fs::create_dir_all(&first).map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(&second).map_err(|error| error.to_string())?;
     let link = |target: &Path| {
         let path = root.join("alias");
         let _ = std::fs::remove_file(&path);
@@ -1435,16 +1430,27 @@ fn symlink_identity_keeps_backslash_and_non_utf8_names_apart() -> Result<(), Str
     let two_components = workspace_symlink_identity(&root);
     link(&root.join("a\\b"))?;
     let one_component = workspace_symlink_identity(&root);
-    link(&first)?;
-    let first_raw = workspace_symlink_identity(&root);
-    link(&second)?;
-    let second_raw = workspace_symlink_identity(&root);
+    // APFS refuses a file name that is not valid UTF-8 (EILSEQ).
+    let raw = if cfg!(target_vendor = "apple") {
+        None
+    } else {
+        let first = root.join(OsStr::from_bytes(b"raw\xff"));
+        let second = root.join(OsStr::from_bytes(b"raw\xfe"));
+        std::fs::create_dir_all(&first).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&second).map_err(|error| error.to_string())?;
+        link(&first)?;
+        let first_raw = workspace_symlink_identity(&root);
+        link(&second)?;
+        Some((first_raw, workspace_symlink_identity(&root)))
+    };
     let _ = std::fs::remove_dir_all(&root);
 
     assert_eq!(two_components.as_deref(), Some("alias\0in\0a/b\0dir"));
     assert_eq!(one_component.as_deref(), Some("alias\0in\0a%5Cb\0dir"));
-    assert_eq!(first_raw.as_deref(), Some("alias\0in\0raw%FF\0dir"));
-    assert_eq!(second_raw.as_deref(), Some("alias\0in\0raw%FE\0dir"));
+    if let Some((first_raw, second_raw)) = raw {
+        assert_eq!(first_raw.as_deref(), Some("alias\0in\0raw%FF\0dir"));
+        assert_eq!(second_raw.as_deref(), Some("alias\0in\0raw%FE\0dir"));
+    }
     Ok(())
 }
 
@@ -1582,4 +1588,64 @@ fn shadowed_tree_walk_reads_nothing_outside_the_workspace() -> Result<(), String
     assert!(boundary.verify().is_err());
     drop(boundary);
     std::fs::remove_dir_all(outer).map_err(|error| error.to_string())
+}
+
+/// jiff #803: a benchmark crate keeps its harness and modules under `src/`.
+/// Its library is empty, so only the `[[bench]]` root compiles the modules.
+#[test]
+fn a_module_only_a_declared_bench_compiles_is_benchmark_code() -> Result<(), String> {
+    const BENCH: &str = "[package]\nname='tree'\nversion='0.1.0'\nedition='2021'\n[lib]\nbench=false\n[[bench]]\nname='tree'\nharness=false\npath='src/bench.rs'\n";
+    let case = |name: &str, files: &[(&str, &str)]| -> Result<(bool, bool), String> {
+        let root = fixture(name, files)?;
+        let date = Path::new("src/date.rs");
+        let mut context = super::super::cargo_targets::context_for_files(&root, [date]);
+        apply_module_graph_evidence(&root, &mut context, [date]);
+        let seeds = super::super::source_role::seeds_diff_probes(date, &context);
+        let orphan = context.module_graph_orphans.contains(date);
+        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+        Ok((seeds, orphan))
+    };
+    let bench = ("src/bench.rs", "mod date;\nfn main() { date::run(); }\n");
+    let date = ("src/date.rs", "pub fn run() -> u8 { 1 }\n");
+    let manifest = ("Cargo.toml", BENCH);
+    let empty = ("src/lib.rs", "// intentionally empty\n");
+    assert_eq!(
+        case("bench-module", &[manifest, empty, bench, date])?,
+        (false, false)
+    );
+    for (name, files) in [
+        // The library compiles the module too.
+        (
+            "bench-shared",
+            vec![manifest, ("src/lib.rs", "pub mod date;\n"), bench, date],
+        ),
+        // The library may compile it through a macro ripr cannot read.
+        (
+            "bench-macro",
+            vec![manifest, ("src/lib.rs", "modules! { date }\n"), bench, date],
+        ),
+        // The build script may be what compiles it.
+        (
+            "bench-build",
+            vec![manifest, empty, bench, date, ("build.rs", "fn main() {}\n")],
+        ),
+        // Another package compiles it as production.
+        (
+            "bench-outside",
+            vec![
+                manifest,
+                empty,
+                bench,
+                date,
+                ("other/Cargo.toml", MANIFEST),
+                (
+                    "other/src/lib.rs",
+                    "#[path = \"../../src/date.rs\"]\npub mod date;\n",
+                ),
+            ],
+        ),
+    ] {
+        assert_eq!(case(name, &files)?, (true, false), "{name}");
+    }
+    Ok(())
 }

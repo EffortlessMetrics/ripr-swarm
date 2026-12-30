@@ -217,6 +217,7 @@ struct StoredFacts {
     owner_foreign_writes: Interned<ForeignWrites>,
     owner_module_objects: Interned<Arc<Vec<String>>>,
     owner_module_rebound_names: Interned<Arc<Vec<String>>>,
+    owner_opaque_rebound_names: Interned<Arc<Vec<String>>>,
     owner_module_constants: Interned<Vec<PythonModuleConstant>>,
 }
 
@@ -234,6 +235,10 @@ struct RebindingModuleLists {
     module_approx_bands: Arc<Vec<PythonModuleConstant>>,
     helper_names: Arc<Vec<String>>,
     outside_test_names: Option<Arc<Vec<String>>>,
+    #[serde(default)]
+    names_outside_read_helpers: Option<Arc<Vec<String>>>,
+    #[serde(default)]
+    import_parts: Arc<Vec<String>>,
     rewritten_names: Arc<Vec<String>>,
 }
 
@@ -321,12 +326,11 @@ impl StoredFacts {
     fn from_facts(facts: &PythonSourceFacts) -> Self {
         let mut facts = facts.clone();
         facts.facts.clear();
-        let owner_imports = Interned::intern(
-            facts
-                .owners
-                .iter_mut()
-                .map(|owner| std::mem::take(&mut owner.imports)),
-        );
+        let owner_imports = Interned::intern(facts.owners.iter_mut().map(|owner| {
+            let imports = owner.imports.to_vec();
+            owner.imports = super::shared_list::SharedList::default();
+            imports
+        }));
         let test_imports = Interned::intern(
             facts
                 .tests
@@ -347,6 +351,10 @@ impl StoredFacts {
                 module_approx_bands: std::mem::take(&mut rebinding.module_approx_bands),
                 helper_names: std::mem::take(&mut rebinding.helper_names),
                 outside_test_names: std::mem::take(&mut rebinding.outside_test_names),
+                names_outside_read_helpers: std::mem::take(
+                    &mut rebinding.names_outside_read_helpers,
+                ),
+                import_parts: std::mem::take(&mut rebinding.import_parts),
                 rewritten_names: std::mem::take(&mut rebinding.rewritten_names),
             }
         }));
@@ -380,6 +388,12 @@ impl StoredFacts {
                 .iter_mut()
                 .map(|owner| std::mem::take(&mut owner.class_facts.module_rebound_names)),
         );
+        let owner_opaque_rebound_names = Interned::intern(
+            facts
+                .owners
+                .iter_mut()
+                .map(|owner| std::mem::take(&mut owner.class_facts.opaque_module_rebound_names)),
+        );
         let owner_module_constants = Interned::intern(
             facts
                 .owners
@@ -396,6 +410,7 @@ impl StoredFacts {
             owner_foreign_writes,
             owner_module_objects,
             owner_module_rebound_names,
+            owner_opaque_rebound_names,
             owner_module_constants,
         }
     }
@@ -413,31 +428,38 @@ impl StoredFacts {
             owner_foreign_writes,
             owner_module_objects,
             owner_module_rebound_names,
+            owner_opaque_rebound_names,
             owner_module_constants,
         } = self;
         let owner_imports = owner_imports.expand(facts.owners.len())?;
         let owner_foreign_writes = owner_foreign_writes.expand(facts.owners.len())?;
         let owner_module_objects = owner_module_objects.expand(facts.owners.len())?;
         let owner_module_rebound_names = owner_module_rebound_names.expand(facts.owners.len())?;
+        let owner_opaque_rebound_names = owner_opaque_rebound_names.expand(facts.owners.len())?;
         let owner_module_constants = owner_module_constants.expand(facts.owners.len())?;
         let test_imports = test_imports.expand(facts.tests.len())?;
         let test_rebindings = test_rebindings.expand(facts.tests.len())?;
         let rebinding_modules = rebinding_modules.expand(facts.tests.len())?;
         let test_value_helpers = test_value_helpers.expand(facts.tests.len())?;
-        for (((((owner, imports), foreign_writes), module_objects), rebound_names), constants) in
-            facts
-                .owners
-                .iter_mut()
-                .zip(owner_imports)
-                .zip(owner_foreign_writes)
-                .zip(owner_module_objects)
-                .zip(owner_module_rebound_names)
-                .zip(owner_module_constants)
+        let owner_rebound_names = owner_module_rebound_names
+            .into_iter()
+            .zip(owner_opaque_rebound_names);
+        for (((((owner, imports), foreign_writes), module_objects), rebound), constants) in facts
+            .owners
+            .iter_mut()
+            .zip(owner_imports)
+            .zip(owner_foreign_writes)
+            .zip(owner_module_objects)
+            .zip(owner_rebound_names)
+            .zip(owner_module_constants)
         {
-            owner.imports = imports;
+            owner.imports = super::shared_list::SharedList::from(imports);
             owner.foreign_writes = foreign_writes;
             owner.class_facts.module_objects = module_objects;
-            owner.class_facts.module_rebound_names = rebound_names;
+            (
+                owner.class_facts.module_rebound_names,
+                owner.class_facts.opaque_module_rebound_names,
+            ) = rebound;
             owner.module_constants = constants;
         }
         for ((((test, imports), mut rebinding), lists), value_helpers) in facts
@@ -460,6 +482,8 @@ impl StoredFacts {
                 module_approx_bands,
                 helper_names,
                 outside_test_names,
+                names_outside_read_helpers,
+                import_parts,
                 rewritten_names,
             } = lists;
             test.module_classes = module_classes;
@@ -473,11 +497,14 @@ impl StoredFacts {
             rebinding.module_approx_bands = module_approx_bands;
             rebinding.helper_names = helper_names;
             rebinding.outside_test_names = outside_test_names;
+            rebinding.names_outside_read_helpers = names_outside_read_helpers;
+            rebinding.import_parts = import_parts;
             rebinding.rewritten_names = rewritten_names;
             test.value_helpers = value_helpers;
             test.imports = imports;
             test.constant_rebinding = rebinding;
         }
+        super::shared_list::reshare_owner_imports(&mut facts.owners);
         Some(facts)
     }
 }
@@ -718,7 +745,7 @@ impl PythonFileFactStore {
         {
             return Ok(false);
         }
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create python file fact cache dir failed: {err}"))?;
         crate::atomic_file::write_cache(
             &self.dir.join(key.filename()),

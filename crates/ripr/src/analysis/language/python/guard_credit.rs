@@ -66,13 +66,26 @@ fn lexed_source(source: &str) -> std::rc::Rc<LexedSource> {
     })
 }
 
-/// Last significant byte on each physical prefix line. Interior string lines
-/// and comment-only lines have no entry. Unknown execution/binding syntax
-/// refuses only the new guarded-write credit, leaving direct writes unchanged.
+/// The strict reading of [`prefix_line_ends`].
+#[cfg(test)]
 pub(super) fn safe_prefix_line_ends(
     owner: &PythonOwner,
     source: &str,
     changed_index: usize,
+) -> Option<Vec<Option<usize>>> {
+    prefix_line_ends(owner, source, changed_index, false)
+}
+
+/// Last significant byte on each physical prefix line. Interior string lines
+/// and comment-only lines have no entry. Unknown execution/binding syntax
+/// refuses only the new guarded-write credit, leaving direct writes unchanged.
+/// `bare_tests` also admits an `if` header that ends in a name (`if not port:`):
+/// its colon opens the block and writes nothing.
+pub(super) fn prefix_line_ends(
+    owner: &PythonOwner,
+    source: &str,
+    changed_index: usize,
+    bare_tests: bool,
 ) -> Option<Vec<Option<usize>>> {
     let lexed = lexed_source(source);
     let starts = &lexed.line_starts;
@@ -191,11 +204,23 @@ pub(super) fn safe_prefix_line_ends(
                 _ => {}
             }
         }
-        if declaration || definition || loop_target || target_is_written(tail) {
+        let header_end = bare_tests
+            && matches!(tail, [Tok::Colon, Tok::Newline, ..])
+            && matches!(statement_start(&statement), Some(Tok::If));
+        if declaration || definition || loop_target || (target_is_written(tail) && !header_end) {
             return None;
         }
     }
     Some(ends)
+}
+
+/// The first token of a statement read backwards, past its indentation.
+fn statement_start<'a>(reversed: &[&&'a Tok]) -> Option<&'a Tok> {
+    reversed
+        .iter()
+        .rev()
+        .map(|token| **token)
+        .find(|token| !matches!(token, Tok::Indent | Tok::Dedent))
 }
 
 fn binding_operator(token: &Tok) -> bool {

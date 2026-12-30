@@ -4,7 +4,7 @@
   "mode": "fast",
   "root": "fixtures/python_operator_method_helper_reach/input",
   "config_path": "<cwd>/fixtures/python_operator_method_helper_reach/input/ripr.toml",
-  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"python","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:0a307c7bdaa90b929b181872ff637c259e21531b6082843611e7a18e0a950304","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -12,27 +12,15 @@
   "findings": [
     {
       "id": "probe:src_semverx___init__.py:python_preview:e8af6aeb",
-      "canonical_gap_id": "gap:python:src/semverx/__init__.py:_cmp:return_value:return_value:a<b-a>b",
-      "canonical_gap_group_size": 1,
-      "canonical_gap": {
-        "id": "gap:python:src/semverx/__init__.py:_cmp:return_value:return_value:a<b-a>b",
-        "language": "python",
-        "file": "src/semverx/__init__.py",
-        "owner": "_cmp",
-        "behavior_kind": "return_value",
-        "probe_kind": "return_value",
-        "normalized_discriminator": "a<b-a>b"
-
-      },
-      "classification": "weakly_exposed",
-      "severity": "warning",
-      "confidence": 0.40,
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.20,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "heuristic_related_test_only", "summary": "the related-test link is heuristic only"}
+        {"code": "discriminator_not_established", "summary": "whether a test checks this behavior is not established"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_semverx___init__.py:python_preview:e8af6aeb",
         "family": "return_value",
@@ -44,24 +32,23 @@
        },
       "ripr": {
         "reach": {"state":"weak","confidence":"low","summary":"1 heuristic Python test link(s) found for owner `_cmp`; relation is uncertain"},
-        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return (a < b) - (a > b)`"},
-        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "infect": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim."},
         "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
-        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape."}
+        "discriminate": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim."}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"heuristic_related_test_only","summary":"the related-test link is heuristic only"}]},
-        {"stage":"infect","state":"yes","confidence":"low"},
-        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"reach","state":"weak","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"weak","confidence":"low"},
-        {"stage":"discriminate","state":"weak","confidence":"low"}
+        {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_cmp`; relation is uncertain", "infection yes: Changed Python return expression can alter the owner return value: `return (a < b) - (a > b)`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches returned value: return (a < b) - (a > b) (line 2)", "related test tests/test_compare.py:4 test_lt uses relational check oracle, not graded against this probe: assert Version(1) < Version(2)"],
+      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_cmp`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_compare.py:4 test_lt uses relational check oracle, not graded against this probe: assert Version(1) < Version(2)"],
       "flow_sinks": [
-        {"kind":"return_value","text":"return (a < b) - (a > b)","line":2}
       ],
-      "evidence": ["owner: _cmp", "owner_kind: function", "test_framework: pytest (test_lt)", "test_verify_command: python -m pytest tests/test_compare.py::test_lt (test_lt)", "related_test_relation: helper_owner_call (test_lt)", "related_test_uncertain: helper_owner_call (test_lt)", "helper_owner_call: Version.__lt__ calls _cmp through compare (test_lt)"],
-      "missing": ["No related Python test calls `_cmp` directly; the related tests reach it only through helper calls (for example `test_lt`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `_cmp` with an exact-value assertion."],
+      "evidence": ["owner: _cmp", "owner_kind: function", "static_limit python_transitive_reach_unresolved: related tests reach `_cmp` only through its callers (`Version.__lt__`)", "test_framework: pytest (test_lt)", "test_verify_command: python -m pytest tests/test_compare.py::test_lt (test_lt)", "related_test_relation: helper_owner_call (test_lt)", "related_test_uncertain: helper_owner_call (test_lt)", "helper_owner_call: Version.__lt__ calls _cmp through compare (test_lt)"],
+      "missing": ["Static limit `python_transitive_reach_unresolved`: No test calls `_cmp` directly, but `tests/test_compare.py` uses `Version.__lt__`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_cmp` directly in a test with an exact-value assertion."],
       "assertion_texts": {
       },
       "activation": {
@@ -87,7 +74,7 @@
           "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
-      "stop_reasons": [],
+      "stop_reasons": ["transitive_reach_unresolved"],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
       "recommended_next_step": "",
@@ -95,6 +82,7 @@
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",
+      "static_limit_kind": "python_transitive_reach_unresolved",
       "oracle_alignment": "unknown",
       "alignment_reason": "no_strong_oracle",
       "source_currentness": "candidate_current"
