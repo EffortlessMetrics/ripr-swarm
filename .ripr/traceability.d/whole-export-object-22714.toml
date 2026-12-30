@@ -1,0 +1,15 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/whole_export_object_tests.rs::an_object_that_is_the_whole_export_is_read_by_key",
+  "crates/ripr/src/analysis/language/typescript/tests/whole_export_object_tests.rs::a_function_of_the_object_keeps_its_own_owner",
+  "crates/ripr/src/analysis/language/typescript/tests/whole_export_object_tests.rs::a_settings_file_and_a_replaced_object_have_no_owner",
+  "crates/ripr/src/analysis/language/typescript/tests/whole_export_object_tests.rs::an_object_that_only_lists_names_has_no_owner",
+  "crates/ripr/src/analysis/language/typescript/tests/whole_export_object_tests.rs::a_constant_with_a_key_written_again_earns_no_credit",
+  "crates/ripr/src/analysis/language/typescript/constant_key_guard/tests.rs::a_whole_export_without_a_name_has_the_same_path",
+  "crates/ripr/src/analysis/language/typescript/constant_key_guard/tests.rs::a_call_of_a_function_that_reads_nothing_outside_leaves_the_change_out",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/constant_key_guard/own_functions.rs",
+  "crates/ripr/src/analysis/language/typescript/owners/whole_export_value.rs",
+]
