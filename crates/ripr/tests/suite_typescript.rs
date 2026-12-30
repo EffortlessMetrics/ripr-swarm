@@ -34,6 +34,8 @@ mod typescript_alias_scan_nesting_budget;
 mod typescript_argument_boundary;
 #[path = "typescript_argument_shape_guard.rs"]
 mod typescript_argument_shape_guard;
+#[path = "typescript_assigned_function_body.rs"]
+mod typescript_assigned_function_body;
 #[path = "typescript_ava_serial_registration.rs"]
 mod typescript_ava_serial_registration;
 #[path = "typescript_ava_snapshot.rs"]
@@ -166,6 +168,8 @@ mod typescript_related_test_reports;
 mod typescript_replaced_methods;
 #[path = "typescript_replaced_owner_function.rs"]
 mod typescript_replaced_owner_function;
+#[path = "typescript_required_whole_function.rs"]
+mod typescript_required_whole_function;
 #[path = "typescript_script_dispatch_verify_command.rs"]
 mod typescript_script_dispatch_verify_command;
 #[path = "typescript_setup_file_mocks.rs"]

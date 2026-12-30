@@ -357,7 +357,8 @@ impl<'a> HandedOn<'a> {
             });
         }
         let module = files.get_mut(own_at)?;
-        let own = vec![owner.name.clone()];
+        // A file loads `fn.up` of `export namespace fn` as `fn`.
+        let own = vec![owner.name.split('.').next().unwrap_or_default().to_string()];
         let gained = match sources.get(&owner.file) {
             Some(text) => module.take_owner(owner, text),
             None => {
@@ -659,9 +660,17 @@ impl HandedFile {
             found.extend(after.strip_prefix(':').and_then(first_word));
             return;
         }
-        if ["function", "class", "const", "let", "var", "typeof"]
-            .iter()
-            .any(|keyword| before.ends_with(keyword))
+        if [
+            "function",
+            "class",
+            "const",
+            "let",
+            "var",
+            "typeof",
+            "namespace",
+        ]
+        .iter()
+        .any(|keyword| before.ends_with(keyword))
         {
             // `export default async function f() {`
             let head = before
