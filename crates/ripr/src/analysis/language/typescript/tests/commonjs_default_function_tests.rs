@@ -813,3 +813,108 @@ fn an_error_of_another_handed_out_function_earns_no_credit() -> Result<(), Strin
     );
     Ok(())
 }
+
+const CODES: &str = "const codes = {\n  A: 500,\n  B: 1\n};\n";
+
+fn constant_class(label: &str, tail: &str, test: &str) -> Result<ExposureClass, String> {
+    class_for_changed(label, &format!("{CODES}{tail}"), 2, "  A: 500,", test)
+}
+
+/// #22713: a constant that is the module's whole export keeps the tests that
+/// read it, as a named export does. #22719: a test of another key does not see
+/// the change.
+#[test]
+fn a_whole_export_constant_is_read_by_key() -> Result<(), String> {
+    for (label, tail, binding) in [
+        (
+            "constant-es-named",
+            "export { codes };\n",
+            "import { codes } from '../src/k.js';",
+        ),
+        (
+            "constant-es-default",
+            "export default codes;\n",
+            "import codes from '../src/k.js';",
+        ),
+        (
+            "constant-cjs-whole",
+            "module.exports = codes;\n",
+            "const codes = require('../src/k.js');",
+        ),
+    ] {
+        for (read, class) in [
+            ("expect(codes.A).toBe(500)", ExposureClass::Exposed),
+            (
+                "expect(codes).toEqual({ A: 500, B: 1 })",
+                ExposureClass::Exposed,
+            ),
+            ("expect(codes.B).toBe(1)", ExposureClass::WeaklyExposed),
+            ("expect(codes['B']).toBe(1)", ExposureClass::WeaklyExposed),
+        ] {
+            let test = format!("{binding}\n\ntest('t', () => {{\n  {read};\n}});\n");
+            assert_eq!(
+                constant_class(label, tail, &test)?,
+                class,
+                "{label}: {read}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #22713: a sentence in a string that holds the word `arguments` or `module`
+/// is no use of the module object; code in a string still refuses the file.
+#[test]
+fn a_sentence_in_a_string_keeps_the_whole_export() -> Result<(), String> {
+    let test = "const codes = require('../src/k.js');\n\ntest('t', () => {\n  expect(codes.A).toBe(500);\n});\n";
+    for (label, text, class) in [
+        (
+            "constant-sentence",
+            "'Async function has too many arguments. The module can\\'t load.'",
+            ExposureClass::Exposed,
+        ),
+        (
+            "constant-code-text",
+            "'x = arguments[2]'",
+            ExposureClass::NoStaticPath,
+        ),
+    ] {
+        let tail = format!("const note = {text};\nmodule.exports = codes;\n");
+        assert_eq!(constant_class(label, &tail, test)?, class, "{label}");
+    }
+    Ok(())
+}
+
+/// Another binding under the default export, a second write or a local of the
+/// same name is not the constant.
+#[test]
+fn another_value_is_not_the_whole_export_constant() -> Result<(), String> {
+    let read = "test('t', () => {\n  expect(k.A).toBe(500);\n});\n";
+    for (label, tail, binding, body) in [
+        (
+            "constant-other-default",
+            "export default function run() { return 1; }\n",
+            "import k from '../src/k.js';",
+            read,
+        ),
+        (
+            "constant-written-twice",
+            "module.exports = codes;\nmodule.exports = {};\n",
+            "const k = require('../src/k.js');",
+            read,
+        ),
+        (
+            "constant-local-name",
+            "export default codes;\n",
+            "import k from '../src/k.js';",
+            "test('t', () => {\n  const k = { A: 500 };\n  expect(k.A).toBe(500);\n});\n",
+        ),
+    ] {
+        assert_eq!(
+            constant_class(label, tail, &format!("{binding}\n\n{body}"))?,
+            ExposureClass::NoStaticPath,
+            "{label}"
+        );
+    }
+    Ok(())
+}

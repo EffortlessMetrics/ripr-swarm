@@ -4423,6 +4423,14 @@ so only module-level `arguments` (and arrows there) refuses; a file that names
 `arguments.callee.caller.arguments` walks back to the wrapper. `module.exports`
 passed whole as a call argument (`populate(module.exports, codes)`) hands the
 callee the exported value, which it can decorate but not replace.
+The same gate makes one top-level `const` the module's whole export
+(#22713): `module.exports = codes;` with `const errors = require(...)`, and
+`export default codes;` with `import errors from ...`. The test then reads the
+constant under its own name for it, as with a named export. A destructured
+`require` (`const { A } = require(...)`) is not followed.
+A quoted string of two words or more that holds only letters, digits, spaces
+and sentence marks (`'too many arguments.'`) is no use of the module object,
+so it does not refuse the file.
 A body that declares the exported name itself holds another variable, so no
 write there reaches the export (#22675): fastify's `function fastify (options)
 { const fastify = { ... } }` stays the whole export. This covers a parameter, a
@@ -4981,6 +4989,19 @@ them drops to `weakly_exposed` too (a generic call is not yet resolved as an
 owner call, so it already reads `weakly_exposed`). A key-list change, a
 shorthand or spread member, a computed key and a literal of fewer than two
 fields are outside this multi-value rule.
+
+A constant object is read by key in the same way (#22719). For a changed line
+inside a top-level `const codes = { ... }`, also in a type assertion or
+`Object.freeze(...)`, the keys that lead to the line are known: `x`, then `A`.
+A strong assertion whose every use of the constant leaves that path at another
+key of the same literal (`codes.x.B`, `codes['y']`) passes whatever `A` is, so
+it is no evidence for the change; so is a call of a plain object method
+(`codes.toString()`). The other key must be written in the literal and its
+value must hold no function, class or `this` and must not name the constant,
+because such a value can answer with the changed one. A read of the changed
+key, of an object around it, of the whole constant or through a computed key
+keeps its credit. A constant built by any other call (`make({ ... })`) is not
+read by key: the call can tie its keys together.
 
 A key-level edit of a one-line returned literal follows the same reading
 (#18007): a key added, removed or renamed, or a spread member added, removed

@@ -168,6 +168,8 @@ pub(crate) struct CreditFacts<'a> {
     /// removed or renamed, or a spread member changed) and the fields it
     /// provably leaves alone.
     pub(crate) key_change: Option<&'a TypeScriptObjectKeyChange>,
+    /// #22719: the keys that lead from a constant object to the changed line.
+    pub(crate) constant_key: Option<&'a super::constant_key_guard::ConstantKeyPath>,
 }
 
 /// Shared inputs for row-local and aggregate changed-sink observation (#5528).
@@ -295,6 +297,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         unchanged_shorthand,
         changed_return,
         key_change,
+        constant_key,
     } = credits;
     let inline_changed_field = (changed_field.is_none() && old_line_text.is_some())
         .then(|| {
@@ -490,6 +493,11 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     workspace_root,
                 )
             };
+            // #22719: `codes.B` for a change of `codes.A`.
+            if constant_key.is_some_and(|path| path.only_other_keys(observed, &owner_names)) {
+                merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                continue;
+            }
             // #14857: only a direct read of the unchanged shorthand on a bare
             // owner call can establish this mismatch. A whole or compound
             // subject may also observe the edited explicit field.
@@ -13475,6 +13483,12 @@ fn classify_resolved_owner_once(
         })
         .flatten();
     let key_change = ts_object_key_change(old_line_text, line_text);
+    let constant_key = sources
+        .and_then(|sources| sources.get(file))
+        .filter(|_| !related_candidates.is_empty())
+        .and_then(|source| {
+            super::constant_key_guard::ConstantKeyPath::read(owner, file, source, line)
+        });
     let changed_field = changed_fields
         .as_ref()
         .and_then(|fields| (fields.len() == 1).then(|| fields[0].clone()));
@@ -14322,6 +14336,7 @@ fn classify_resolved_owner_once(
                     unchanged_shorthand,
                     changed_return: changed_return.as_ref(),
                     key_change: key_change.as_ref(),
+                    constant_key: constant_key.as_ref(),
                 },
             ));
 
@@ -14921,6 +14936,7 @@ fn classify_resolved_owner_once(
             unchanged_shorthand,
             changed_return: changed_return.as_ref(),
             key_change: key_change.as_ref(),
+            constant_key: constant_key.as_ref(),
         },
         mock_paths: &context.mock_paths,
         reexport_index,
@@ -15728,6 +15744,7 @@ fn classify_resolved_owner_once(
                 unchanged_shorthand,
                 changed_return: changed_return.as_ref(),
                 key_change: key_change.as_ref(),
+                constant_key: constant_key.as_ref(),
             },
             discriminator: missing_discriminators.first(),
             error_facts: &error_facts,
@@ -21501,6 +21518,7 @@ struct Rule8LadderFacts<'a> {
     unchanged_shorthand: Option<&'a str>,
     changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
     key_change: Option<&'a TypeScriptObjectKeyChange>,
+    constant_key: Option<&'a super::constant_key_guard::ConstantKeyPath>,
 }
 
 /// RIPR-SPEC-0243 rule 8 over the related candidates of an `exposed` ladder
@@ -21534,6 +21552,7 @@ fn ts_rule8_mocked_changed_callee(
         unchanged_shorthand,
         changed_return,
         key_change,
+        constant_key,
     } = ladder;
     let mut files: Vec<&Path> = Vec::new();
     for candidate in candidates {
@@ -21600,6 +21619,7 @@ fn ts_rule8_mocked_changed_callee(
                     unchanged_shorthand,
                     changed_return,
                     key_change,
+                    constant_key,
                 },
             )
         {

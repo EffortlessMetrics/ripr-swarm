@@ -4,6 +4,7 @@ mod assigned_names;
 mod default_object;
 mod gate_exempt;
 mod inner_names;
+mod whole_export_value;
 
 use super::*;
 use oxc_ast::ast::{
@@ -904,9 +905,12 @@ fn mark_default_exported_bindings<'a>(body: &'a [Statement<'a>], owners: &mut [T
         return;
     }
     for owner in owners.iter_mut() {
+        // A value is the default export only while no later write replaces it,
+        // so a `let` keeps its named reading (#22713).
         if owner.class_name.is_none()
-            && owner.owner_kind != OwnerKind::ModuleFunction
             && default_locals.contains(owner.name.as_str())
+            && (owner.owner_kind != OwnerKind::ModuleFunction
+                || whole_export_value::is_module_const(body, &owner.name))
         {
             owner.exported_as_default = true;
         }
@@ -1116,6 +1120,9 @@ fn mark_commonjs_default_binding(
         )
     {
         return;
+    }
+    if let Some(name) = target {
+        whole_export_value::mark_commonjs_value(&program.body, name, owners);
     }
     let Some(name) = declared else {
         return;
