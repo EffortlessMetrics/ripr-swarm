@@ -17,8 +17,8 @@ use super::float::Width;
 use super::formatting::formatted;
 use super::receiver::Shape;
 use super::{
-    BTreeMap, Operand, Reading, Scalar, Scope, Version, binary_value, integer, literal_value,
-    parse_clean_source_file_memoized, parse_operand, runs_in_place, shared_type,
+    BTreeMap, Operand, Reading, Scalar, Scope, Version, binary_value, integer, is_attributed,
+    literal_value, parse_clean_source_file_memoized, parse_operand, runs_in_place, shared_type,
 };
 use ra_ap_syntax::{
     AstNode, ast,
@@ -533,6 +533,9 @@ fn run_statements(
     }
     let statements = block.stmt_list()?;
     for statement in statements.statements() {
+        if is_attributed(statement.syntax()) {
+            return None;
+        }
         match statement {
             ast::Stmt::LetStmt(binding) => {
                 let ast::Pat::IdentPat(pattern) = binding.pat()? else {
@@ -1125,6 +1128,10 @@ pub(super) fn only_iterators_have(method: &str) -> bool {
             | "count"
             | "sum"
             | "product"
+            | "nth"
+            | "next"
+            | "min"
+            | "max"
     )
 }
 
