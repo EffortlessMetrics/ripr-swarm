@@ -22,8 +22,8 @@ use super::{
 };
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
-    BeforeEdit, Load, Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen,
-    names_from_around, results_differ, versions_that_return,
+    BeforeEdit, Load, MAX_ASSERTIONS, Observed, ObservingFile, OwnerVersions, ReturnsExpected,
+    change_is_unseen, names_from_around, results_differ, versions_that_return,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -167,7 +167,9 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         OwnerKind::Function | OwnerKind::ArrowFunction => {}
         // Any code that names the member may run it on an object of its own.
         OwnerKind::Method | OwnerKind::ClassMethod
-            if owner.class_name.is_some() && !member_named_elsewhere(owner, sources?) => {}
+            if owner.class_name.is_some()
+                && !member_named_elsewhere(owner, sources?)
+                && !named_by_a_string(run_name(owner), sources?) => {}
         _ => return None,
     }
     let run_name = run_name(owner);
@@ -188,6 +190,12 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             },
         })
     });
+    let asked = candidates.iter().filter(|one| one.relation.uses_oracle());
+    if asked.map(|one| one.test.assertions.len()).sum::<usize>() > MAX_ASSERTIONS {
+        return None;
+    }
+    // Each test file once: its path, its text and that text without literals.
+    let mut texts: Vec<(&Path, String, String)> = Vec::new();
     let mut files: Vec<ObservingFile> = Vec::new();
     let mut mentions: Vec<OwnerMentions<'_>> = Vec::new();
     for candidate in candidates {
@@ -195,6 +203,15 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             continue;
         }
         let test = candidate.test;
+        if test.assertions.is_empty() {
+            continue;
+        }
+        if !texts.iter().any(|(path, ..)| *path == test.file) {
+            let source = analyzed_test_source(root, &test.file)?;
+            let code = ts_mask_literals_and_comments(&source);
+            texts.push((&test.file, source, code));
+        }
+        let (_, source, code) = texts.iter().find(|(path, ..)| *path == test.file)?;
         for assertion in &test.assertions {
             // Any other strong kind (a mock call, a rejection) is not a
             // returned value or a callback's error. A weaker assertion can
@@ -217,8 +234,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             };
             // ripr records no expected side for a negated matcher, or for a
             // name that a table around the test binds.
-            let unrecorded =
-                unrecorded_expected(&analyzed_test_source(root, &test.file)?, assertion);
+            let unrecorded = unrecorded_expected(source, code, assertion);
             if assertion.has_dynamic_matcher_arg
                 && assertion.dynamic_expected_text.is_none()
                 && unrecorded.is_none()
@@ -252,7 +268,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                 None => {
                     files.push(ObservingFile {
                         path: test.file.clone(),
-                        source: analyzed_test_source(root, &test.file)?,
+                        source: source.clone(),
                         receivers: unshadowed_owner_namespace_receivers(
                             test,
                             owner,
@@ -674,16 +690,52 @@ fn belongs_to_a_built_in(code: &str, at: usize) -> bool {
     declared
 }
 
+/// Whether a test file writes the member's name as a string that can read it:
+/// `toHaveProperty("fee", 0)`, `order["fee"]`. A title is no such string.
+fn named_by_a_string(name: &str, sources: &HashMap<PathBuf, String>) -> bool {
+    sources
+        .iter()
+        .filter(|(path, _)| is_test_file(path))
+        .any(|(_, text)| {
+            text.match_indices(name).any(|(at, _)| {
+                let before = text.get(..at).unwrap_or_default();
+                let after = text.get(at + name.len()..).unwrap_or_default();
+                let is_quoted = before.ends_with(['"', '\'', '`'])
+                    && after.starts_with(['"', '\'', '`', '.', '[']);
+                is_quoted && !opens_a_title(before)
+            })
+        })
+}
+
+/// Whether `before` ends with the call and the quote that open the title of a
+/// test: `it("`, `describe.only('`.
+fn opens_a_title(before: &str) -> bool {
+    let mut chars = before.chars();
+    chars.next_back();
+    let Some(callee) = chars.as_str().trim_end().strip_suffix('(') else {
+        return false;
+    };
+    let start = callee.rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')));
+    let callee = start.map_or(callee, |start| callee.get(start + 1..).unwrap_or_default());
+    matches!(
+        callee.split('.').next(),
+        Some("describe" | "it" | "test" | "suite" | "context" | "specify")
+    )
+}
+
 /// The argument of `expect(..).not.toBe(..)`, or of `expect(..).toBe(want)`
 /// with no text recorded, as the test writes it.
-fn unrecorded_expected(source: &str, assertion: &TypeScriptAssertion) -> Option<String> {
+fn unrecorded_expected(
+    source: &str,
+    code: &str,
+    assertion: &TypeScriptAssertion,
+) -> Option<String> {
     let start = usize::try_from(assertion.observed_start?).ok()?;
     let observed = assertion.observed_expression.as_deref()?;
     let end = start + observed.len();
     if source.get(start..end)? != observed {
         return None;
     }
-    let code = ts_mask_literals_and_comments(source);
     let after = code.get(end..)?;
     let open = after.find('(')?;
     let is_negated = after
@@ -888,5 +940,33 @@ fn a_member_of_a_built_in_field_is_not_the_owners() {
         ("seen = new Set(); f(seen: Box) {}", "this.seen.add(n);"),
     ] {
         assert!(!read(field, call), "{field} {call}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_string_that_can_read_a_member_is_told_from_a_title() {
+    let named = |text: &str| {
+        let sources = HashMap::from([(PathBuf::from("a.test.ts"), text.to_string())]);
+        named_by_a_string("fee", &sources)
+    };
+    for text in [
+        "expect(new C(3)).toHaveProperty(\"fee\", 5);",
+        "expect(c).not.toHaveProperty('fee', 6);",
+        "expect(c['fee']).toBe(5);",
+        "const p = `fee`;",
+        "expect(c).toHaveProperty('fee.top', 5);",
+        "it.each([\"fee\"])(\"%s\", (p) => {});",
+    ] {
+        assert!(named(text), "{text}");
+    }
+    for text in [
+        "describe(\"fee\", () => {});",
+        "it.only('fee', () => {});",
+        "it(\"asks the fee\", () => {});",
+        "expect(c.fee()).toBe(5);",
+        "expect(c[\"coffee\"]).toBe(5);",
+    ] {
+        assert!(!named(text), "{text}");
     }
 }
