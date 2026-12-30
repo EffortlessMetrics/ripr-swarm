@@ -669,7 +669,7 @@ pub(super) fn read_baseline_impl(
             if index.entries_without_identity > 0 {
                 warnings.push(format!(
                     "baseline {}: {} of its `entries` name no gap, so the gate skipped them; \
-                     remove them, or re-create the baseline with `ripr baseline create`",
+                     repair or remove them after review, then rerun",
                     display_path(path),
                     index.entries_without_identity
                 ));

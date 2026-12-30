@@ -581,6 +581,20 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                     });
                 }
                 MatchResult::None => {
+                    // #21195: a failed gate run judged nothing, and that is
+                    // the reason whatever build made either side and whatever
+                    // recorded the entry.
+                    if current.current_gate_status.as_deref() == Some(GATE_STATUS_CONFIG_ERROR) {
+                        warnings.push(format!(
+                            "baseline entry {} is absent from current evidence but not evaluated: {FAILED_GATE_RUN_REASON}",
+                            baseline_record.identity.sort_key()
+                        ));
+                        items.push(not_evaluated_item(
+                            baseline_record,
+                            FAILED_GATE_RUN_REASON.to_string(),
+                        ));
+                        continue;
+                    }
                     // #21852: an entry recorded from a whole-repository check
                     // is judged by one, and by nothing else.
                     match check_absence(
@@ -645,29 +659,19 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                     // entry outside the disclosed scope is reported as that.
                     // A decision that discloses no scope says nothing about the
                     // file, so the missing build stays the reason (#7421).
-                    //
-                    // A failed gate run has no scope either, and its failure
-                    // is the reason whatever build made it (#21195).
-                    let gate_failed =
-                        current.current_gate_status.as_deref() == Some(GATE_STATUS_CONFIG_ERROR);
-                    let unevaluated = if gate_failed {
-                        Some(FAILED_GATE_RUN_REASON.to_string())
-                    } else {
-                        absence_not_evaluated_reason(
-                            &absence_scope,
-                            baseline_record.path.as_deref(),
-                            baseline_record.changed_owner.as_deref(),
-                        )
-                    };
+                    let unevaluated = absence_not_evaluated_reason(
+                        &absence_scope,
+                        baseline_record.path.as_deref(),
+                        baseline_record.changed_owner.as_deref(),
+                    );
                     let discontinuity = analyzer_version_discontinuity(
                         baseline.subject_analyzer_version.as_deref(),
                         current.subject_analyzer_version.as_deref(),
                     )
                     .filter(|versions| {
-                        !gate_failed
-                            && (versions.baseline.is_some()
-                                || unevaluated.is_none()
-                                || current.analysis_scope.is_none())
+                        versions.baseline.is_some()
+                            || unevaluated.is_none()
+                            || current.analysis_scope.is_none()
                     });
                     match discontinuity {
                         Some(discontinuity) => {

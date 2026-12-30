@@ -1341,7 +1341,8 @@ fn zero_status_withholds_achieved_over_self_produced_limited_delta() -> Result<(
 #[test]
 fn a_failed_gate_run_is_the_reason_its_entries_were_not_judged() -> Result<(), String> {
     let baseline = r#"{"schema_version": "0.1", "subject": {"analyzer_version": "0.10.0"},
-        "entries": [{"identity": {"canonical_gap_id": "gap:a"}, "path": "src/lib.rs"}]}"#;
+        "entries": [{"identity": {"canonical_gap_id": "gap:a"}, "path": "src/lib.rs"},
+            {"identity": {"canonical_gap_id": "gap:b"}, "path": "src/lib.rs", "source": "whole_repo_check"}]}"#;
     for (status, failed) in [("config_error", true), ("advisory", false)] {
         let current = format!(
             r#"{{"schema_version": "0.1", "tool": "ripr", "status": "{status}", "decisions": [],
@@ -1356,8 +1357,10 @@ fn a_failed_gate_run_is_the_reason_its_entries_were_not_judged() -> Result<(), S
         });
         let markdown = render_baseline_delta_markdown(&report);
         assert_eq!(
-            markdown.contains("Reason: the current gate run did not complete"),
-            failed,
+            markdown
+                .matches("Reason: the current gate run did not complete")
+                .count(),
+            if failed { 2 } else { 0 },
             "{markdown}"
         );
         assert!(!failed || !markdown.contains("current build"), "{markdown}");
