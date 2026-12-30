@@ -2069,7 +2069,8 @@ pub(crate) fn verify_command_for_test_file(
                 if !entry.bare_runnable || node_test_cannot_load(test_file) {
                     return None;
                 }
-                let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows))?;
+                let file_str =
+                    package_relative_file_arg(discovery, test_file, cfg!(windows), true)?;
                 return Some(format!("node --test {file_str}"));
             }
             if discovery
@@ -2077,6 +2078,30 @@ pub(crate) fn verify_command_for_test_file(
                 .is_some_and(|fw| fw != TsFramework::NodeTest)
             {
                 return None;
+            }
+        } else if registered_with_node()
+            && discovery
+                .framework_hint
+                .is_some_and(|fw| fw != TsFramework::NodeTest)
+        {
+            // #22346: bare `node --test` or glob positionals that select this
+            // file, while Vitest remains the dependency-backed framework hint.
+            if let Some(in_package) = package_relative_normalized_path(discovery, test_file) {
+                match super::node_test_selection::readable_node_test_script_selects(
+                    &in_package,
+                    script,
+                ) {
+                    Some(true) => {
+                        if node_test_cannot_load(test_file) {
+                            return None;
+                        }
+                        let file_str =
+                            package_relative_file_arg(discovery, test_file, cfg!(windows), true)?;
+                        return Some(format!("node --test {file_str}"));
+                    }
+                    Some(false) => return None,
+                    None => {}
+                }
             }
         }
     }
