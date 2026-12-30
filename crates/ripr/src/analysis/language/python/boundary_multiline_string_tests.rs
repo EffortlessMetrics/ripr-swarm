@@ -271,3 +271,84 @@ fn assigned_literal_returned_later_stays_conservative() -> Result<(), String> {
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
+
+#[test]
+fn returned_multiline_f_string_interior_is_exposed() -> Result<(), String> {
+    let owner = "def check(x):\n    return f\"\"\"\nif b == {x}:\n\"\"\"\n";
+    let finding = classify_string_edit(
+        owner,
+        3,
+        "if b == {x}:",
+        "if b == {x + 1}:",
+        "from src.check import check\n\n\ndef test_check():\n    assert check(1) == \"\\nif b == 1:\\n\"\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn returned_multiline_bytes_interior_is_exposed() -> Result<(), String> {
+    let owner = "def check():\n    return b\"\"\"\nif b == 1:\n\"\"\"\n";
+    let finding = classify_string_edit(
+        owner,
+        3,
+        "if b == 1:",
+        "if b == 2:",
+        "from src.check import check\n\n\ndef test_check():\n    assert check() == b\"\\nif b == 1:\\n\"\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn old_side_returned_interior_pins_pairing_when_new_is_not_interior() -> Result<(), String> {
+    let old_owner = "def check():\n    return '''\nif b == 1:\n'''\n";
+    let new_owner = "def check():\n    return \"\\nif b == 1:\\n\"\n";
+    assert_eq!(
+        super::no_behavior::multiline_string_return_literal_interior(
+            new_owner,
+            2,
+            Some(old_owner),
+            Some(3)
+        )
+        .unwrap_or(false),
+        true
+    );
+    let no_behavior = PythonNoBehaviorContext {
+        multiline_string_boundary_abstain:
+            super::no_behavior::boundary_readers_abstain_multiline_string(
+                new_owner,
+                2,
+                Some(old_owner),
+                Some(3),
+            ),
+        multiline_string_return_literal_interior:
+            super::no_behavior::multiline_string_return_literal_interior(
+                new_owner,
+                2,
+                Some(old_owner),
+                Some(3),
+            )
+            .unwrap_or(false),
+        sole_line_replacement: true,
+        ..PythonNoBehaviorContext::default()
+    };
+    let owners = extract_owners(Path::new("src/check.py"), new_owner);
+    let tests = extract_tests(
+        Path::new("tests/test_check.py"),
+        "from src.check import check\n\n\ndef test_check():\n    assert check() == \"\\nif b == 1:\\n\"\n",
+    );
+    let finding = classify_change_with_context(
+        Path::new("src/check.py"),
+        2,
+        "    return \"\\nif b == 1:\\n\"",
+        Some("    return '''"),
+        &owners,
+        &tests,
+        no_behavior,
+        Some(new_owner),
+    )
+    .ok_or_else(|| "expected a finding".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}

@@ -689,23 +689,21 @@ pub(super) fn boundary_readers_abstain_multiline_string(
     new_abstain || old_abstain
 }
 
-fn multiline_string_constant_interior_line(
-    source: &SourceText<'_>,
-    expr: &Expr,
-    line: usize,
-) -> bool {
-    let Expr::Constant(constant) = expr else {
-        return false;
-    };
-    let Constant::Str(text) = &constant.value else {
-        return false;
-    };
-    if !text.contains('\n') {
-        return false;
-    }
+fn expr_strict_multiline_interior_line(source: &SourceText<'_>, expr: &Expr, line: usize) -> bool {
     let start = line_for_range_start(source, expr.range());
     let end = line_for_range_end(source, expr.range());
-    start < line && line < end
+    if start >= end || !(start < line && line < end) {
+        return false;
+    }
+    match expr {
+        Expr::JoinedStr(_) => true,
+        Expr::Constant(constant) => match &constant.value {
+            Constant::Str(text) => text.contains('\n'),
+            Constant::Bytes(bytes) => bytes.contains(&b'\n'),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// Whether a returned expression carries a multiline string whose strict
@@ -717,7 +715,9 @@ fn returned_expr_covers_multiline_string_interior(
     line: usize,
 ) -> bool {
     match expr {
-        Expr::Constant(_) => multiline_string_constant_interior_line(source, expr, line),
+        Expr::Constant(_) | Expr::JoinedStr(_) => {
+            expr_strict_multiline_interior_line(source, expr, line)
+        }
         Expr::Tuple(tuple) => tuple
             .elts
             .iter()
@@ -763,7 +763,9 @@ fn return_statements_cover_multiline_string_interior(
 /// True when `line` is strict interior of a multiline literal that is a
 /// `return` value (`return`, `if c: return`, parenthesized/ternary wrappers).
 /// `yield`, lambdas and assigned literals (`text = '''`; `return text`) are
-/// out of contract and stay conservatively unreturned.
+/// out of contract and stay conservatively unreturned. The statement walk
+/// does not enter `try`/`with`/`for`/`while`/`match` bodies; backslash-continued
+/// single-quoted strings without an embedded newline stay outside the contract.
 pub(super) fn strict_multiline_string_interior_is_returned_literal(
     source: &str,
     line: usize,
