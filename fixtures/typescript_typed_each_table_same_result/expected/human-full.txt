@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/m.ts::half
+  gap id (for scripts): gap:typescript:typescript_preview:614d3c07
 
 Language
   language: typescript
@@ -75,7 +76,7 @@ TypeScript preview card (advisory)
   repair action: add a focused assertion for the missing check `return value == Math.floor(n / 3)` in the related test, shaped like `expect(half(0)).toBe(expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is an advisory summary; the complete repair packet is projected separately and is also advisory.
 
 TypeScript repair packet (advisory)
@@ -96,7 +97,7 @@ TypeScript repair packet (advisory)
   authority: preview_advisory_only
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == Math.floor(n / 3)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == Math.floor(n / 3)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; when `ripr check` prints a `ripr agent repair` start, that start runs it; `ripr repair` covers Rust files only)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_typed_each_table_same_result/input --diff <cwd>/fixtures/typescript_typed_each_table_same_result/diff.patch --mode fast probe:src_m.ts:typescript_preview:614d3c07
