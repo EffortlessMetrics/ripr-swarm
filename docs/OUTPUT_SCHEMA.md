@@ -13585,7 +13585,9 @@ Field contract:
   receipt says the files it read are not the `head_sha` commit, or were not
   compared with it, `producer_subject` also carries `worktree_limitation`
   (`worktree_differs_from_head` or `worktree_head_unverified`) and the
-  decision's `warnings` say so, which keeps the status off `pass` (#19107). A
+  decision's `warnings` say so, which keeps the status off `pass` (#19107). In
+  `calibrated-gate` it also makes the top-level `status` `blocked` (exit `3`),
+  and no acknowledgement label lifts that block (#21184). A
   receipt with a `null` `reusable_cache_identity` and neither limitation reads
   as `worktree_head_unverified`. The field is absent otherwise. The block
   has no timestamp: identical evaluations stay byte-identical, and staleness
