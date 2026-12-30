@@ -72,6 +72,7 @@ fn a_test_that_leaves_functions_out_or_looks_at_no_result_is_no_run_of_all() {
         "for (const k of Object.keys(lib)) expect(typeof lib[k](5)).toBe('number');",
         "for (const f of Object.values(lib)) expect(f(5)).toBeDefined();",
         "for (const f of Object.values(lib)) f(5);",
+        "function run(f: any) { f(5); }\nfor (const f of Object.values(lib)) run(f);",
         "Object.values(lib).forEach((f) => f(5));",
         "for (const k of Object.keys(other)) out.push(other[k](5));",
     ] {

@@ -93,6 +93,17 @@ fn walked(
 struct Callable<'p, 'a> {
     parameters: &'p FormalParameters<'a>,
     body: &'p FunctionBody<'a>,
+    /// `(f) => f(5)` gives what the call returns.
+    is_expression: bool,
+}
+
+impl<'p, 'a> Callable<'p, 'a> {
+    fn expression(&self) -> Option<&'p Expression<'a>> {
+        match self.body.statements.as_slice() {
+            [Statement::ExpressionStatement(only)] if self.is_expression => Some(&only.expression),
+            _ => None,
+        }
+    }
 }
 
 /// The functions and imports at the top of a file.
@@ -164,6 +175,7 @@ fn of_function<'p, 'a>(function: &'p Function<'a>) -> Option<Callable<'p, 'a>> {
     Some(Callable {
         parameters: &function.params,
         body: function.body.as_ref()?,
+        is_expression: false,
     })
 }
 
@@ -172,6 +184,7 @@ fn callable<'p, 'a>(expression: &'p Expression<'a>) -> Option<Callable<'p, 'a>> 
         Expression::ArrowFunctionExpression(arrow) => Some(Callable {
             parameters: &arrow.params,
             body: &arrow.body,
+            is_expression: arrow.expression,
         }),
         Expression::FunctionExpression(function) => of_function(function),
         _ => None,
@@ -419,12 +432,9 @@ impl<'w, 'a> Walk<'w, 'a> {
     fn over_all_in(&mut self, kind: Kind, function: &Callable<'_, '_>, drops: bool) {
         let pattern = function.parameters.items.first().map(|one| &one.pattern);
         // `forEach((f) => f(5))` looks at nothing `f` returns.
-        let only = match function.body.statements.as_slice() {
-            [Statement::ExpressionStatement(only)] if !drops => Some(only),
-            _ => None,
-        };
+        let only = function.expression().filter(|_| !drops);
         self.over_all(kind, pattern, |body| match only {
-            Some(only) => body.visit_expression(&only.expression),
+            Some(only) => body.visit_expression(only),
             None => body.visit_function_body(function.body),
         });
     }
@@ -469,11 +479,9 @@ impl<'w, 'a> Walk<'w, 'a> {
                 inner.over_all(
                     Kind::Values,
                     Some(&parameter.pattern),
-                    |body| match function.body.statements.as_slice() {
-                        [Statement::ExpressionStatement(only)] => {
-                            body.visit_expression(&only.expression);
-                        }
-                        _ => body.visit_function_body(function.body),
+                    |body| match function.expression() {
+                        Some(only) => body.visit_expression(only),
+                        None => body.visit_function_body(function.body),
                     },
                 );
             }
