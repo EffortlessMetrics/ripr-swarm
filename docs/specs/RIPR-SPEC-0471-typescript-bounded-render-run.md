@@ -60,6 +60,10 @@ source what the component renders for the props each related test passes, on
 the old and on the new version of the line, and answers the test's queries and
 matchers on both pages. No process is started. Files are read, never run.
 
+A change that only adds one line or only deletes one line is read the same way:
+the old version is then the file as it was before the change. A change with any
+other line in the file has no such reading.
+
 The run knows a small subset of the language and of React:
 
 - literals, templates, arithmetic, comparisons, conditions, destructuring with
@@ -91,6 +95,9 @@ The run knows a small subset of the language and of React:
   `toBeChecked`;
 - `toBeGreaterThan`, `toBeLessThan` and their `OrEqual` forms;
 - assignments to local variables and to `ref.current`, `switch`, `for (.. of ..)`;
+- `new Set(..)` and `new Map(..)` with `add`, `set`, `get`, `has`, `delete`, `clear` and
+  `size`. A test that reads a list or collection made once for the whole file stops
+  the run when an earlier test may have changed it;
 - `beforeEach`, `beforeAll` and constants around the test.
 
 A role query is answered for the common roles, and only when nothing on the page
@@ -164,6 +171,9 @@ already.
 6. As example 4, where the text comes from a component of another file that reads a
    hook the test mocks with `vi.mock`: `exposed` when the mocked result renders the
    changed arm, `weakly_exposed` when it renders the other.
+7. The only changed line deletes a `Set` cleanup from an effect; the only test never
+   unmounts: `weakly_exposed`. With a second test that unmounts and checks the set's
+   `size`: `exposed`.
 
 ## Test Mapping
 
@@ -182,7 +192,7 @@ already.
   modules and test files; `render_run/eval.rs`: expressions and statements;
   `render_run/react.rs`: components; `render_run/dom.rs`: queries and matchers;
   `render_run/files.rs`: other files and module mocks;
-  `render_run/library.rs`: known functions; `render_run/value.rs`: values.
+  `render_run/library.rs`: known functions; `render_run/keyed.rs`: `Set` and `Map`; `render_run/value.rs`: values.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:
   `ts_render_reading` (both rules).
 
