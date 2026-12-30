@@ -37,10 +37,10 @@ use super::model::{
 };
 use super::stray_files;
 use super::{SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind};
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Chain-walk bound, mirroring the include pass's depth limit. Module and
 /// include chains past this bound are exotic input that fails closed instead
@@ -1211,9 +1211,10 @@ fn conditional_module_targets(index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
 }
 
 #[cfg(test)]
-static INVISIBLE_DECLARATION_SOURCE_READS: AtomicUsize = AtomicUsize::new(0);
-#[cfg(test)]
-static INVISIBLE_DECLARATION_TEXT_PASSES: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static INVISIBLE_DECLARATION_SOURCE_READS: Cell<usize> = const { Cell::new(0) };
+    static INVISIBLE_DECLARATION_TEXT_PASSES: Cell<usize> = const { Cell::new(0) };
+}
 
 /// One pass over a package's indexed sources and `build.rs` for invisible
 /// `mod` declarations (#20765).
@@ -1260,9 +1261,13 @@ fn invisible_mod_keyword_boundary_ok(text: &str, at: usize) -> bool {
 
 /// Every `mod <stem>` mention accepted by
 /// [`module_may_be_declared_invisibly_reference`]'s `match_indices` check.
+fn invisible_mod_stem_char(ch: char) -> bool {
+    ch == '_' || ch.is_alphanumeric() || unicode_ident::is_xid_continue(ch)
+}
+
 fn collect_invisible_mod_stems_from_text(text: &str, out: &mut BTreeSet<String>) {
     #[cfg(test)]
-    INVISIBLE_DECLARATION_TEXT_PASSES.fetch_add(1, Ordering::SeqCst);
+    INVISIBLE_DECLARATION_TEXT_PASSES.with(|count| count.set(count.get() + 1));
     let mut candidate_stems = BTreeSet::new();
     for (at, _) in text.match_indices("mod ") {
         if !invisible_mod_keyword_boundary_ok(text, at) {
@@ -1275,11 +1280,7 @@ fn collect_invisible_mod_stems_from_text(text: &str, out: &mut BTreeSet<String>)
         let rest = &text[stem_start..];
         let mut stem = String::new();
         for ch in rest.chars() {
-            if stem.is_empty() {
-                if !(ch == '_' || unicode_ident::is_xid_start(ch)) {
-                    break;
-                }
-            } else if !(ch == '_' || unicode_ident::is_xid_continue(ch)) {
+            if !invisible_mod_stem_char(ch) {
                 break;
             }
             stem.push(ch);
@@ -1302,28 +1303,36 @@ fn read_source_for_invisible_declaration_scan(
     source: &Path,
 ) -> Result<String, std::io::Error> {
     #[cfg(test)]
-    INVISIBLE_DECLARATION_SOURCE_READS.fetch_add(1, Ordering::SeqCst);
+    INVISIBLE_DECLARATION_SOURCE_READS.with(|count| count.set(count.get() + 1));
     std::fs::read_to_string(workspace_root.join(source))
 }
 
 #[cfg(test)]
 pub(super) fn invisible_declaration_source_reads_reset() {
-    INVISIBLE_DECLARATION_SOURCE_READS.store(0, Ordering::SeqCst);
+    INVISIBLE_DECLARATION_SOURCE_READS.with(|count| count.set(0));
 }
 
 #[cfg(test)]
 pub(super) fn invisible_declaration_source_reads_take() -> usize {
-    INVISIBLE_DECLARATION_SOURCE_READS.swap(0, Ordering::SeqCst)
+    INVISIBLE_DECLARATION_SOURCE_READS.with(|count| {
+        let value = count.get();
+        count.set(0);
+        value
+    })
 }
 
 #[cfg(test)]
 pub(super) fn invisible_declaration_text_passes_reset() {
-    INVISIBLE_DECLARATION_TEXT_PASSES.store(0, Ordering::SeqCst);
+    INVISIBLE_DECLARATION_TEXT_PASSES.with(|count| count.set(0));
 }
 
 #[cfg(test)]
 pub(super) fn invisible_declaration_text_passes_take() -> usize {
-    INVISIBLE_DECLARATION_TEXT_PASSES.swap(0, Ordering::SeqCst)
+    INVISIBLE_DECLARATION_TEXT_PASSES.with(|count| {
+        let value = count.get();
+        count.set(0);
+        value
+    })
 }
 
 fn build_package_invisible_declaration_scan(

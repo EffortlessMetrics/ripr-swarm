@@ -163,29 +163,32 @@ fn cfg_if_or_macro_rules_in_sibling_hides_unrelated_candidates() -> Result<(), S
 }
 
 #[test]
-fn unicode_mod_stem_matches_reference() -> Result<(), String> {
+fn unicode_path_mapped_x_rs_matches_reference() -> Result<(), String> {
     let stem = "x\u{0338}";
     let root = temp_dir("unicode-mod-stem")?;
     write_manifest(&root)?;
-    let module_file = format!("src/{stem}.rs");
     let files = vec![
         write(
             &root,
             "src/lib.rs",
             &format!(
-                "#[cfg(test)]\n#[path = \".\"]\nmod outer {{\n    #[path = \"{stem}.rs\"]\n    mod {stem} {{\n        #[test]\n        fn nested() {{ assert!(true); }}\n    }}\n}}\n",
+                "#[cfg(test)]\n#[path = \".\"]\nmod outer {{\n    #[path = \"x.rs\"]\n    mod {stem};\n}}\n",
             ),
         )?,
-        write(&root, "src/stray.rs", "pub fn stray() -> i32 {{ 1 }}\n")?,
-        write(&root, &module_file, "pub fn placeholder() -> i32 {{ 0 }}\n")?,
+        write(&root, "src/stray.rs", "pub fn stray() -> i32 { 1 }\n")?,
+        write(
+            &root,
+            "src/x.rs",
+            "#[test]\nfn nested() { assert!(true); }\n",
+        )?,
     ];
     let index = build_index(&root, &files).map_err(|error| error.to_string())?;
-    assert_scan_matches_reference(&index, &root, &package_dir(), Path::new(&module_file))?;
+    assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/x.rs"))?;
     assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/stray.rs"))?;
     let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
     assert!(
-        scan.may_hide_declaration(Path::new(&module_file)),
-        "combining-mark module stem must not be truncated away from mod mentions"
+        scan.may_hide_declaration(Path::new("src/x.rs")),
+        "mod {stem} must still hide the path-mapped x.rs stem via literal mod x"
     );
     assert!(
         !scan.may_hide_declaration(Path::new("src/stray.rs")),
