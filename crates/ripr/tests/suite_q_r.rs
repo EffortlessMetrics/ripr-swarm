@@ -136,12 +136,16 @@ mod rust_include_compilation_unit;
 mod rust_local_named_like_callee;
 #[path = "rust_macro_crate_scope.rs"]
 mod rust_macro_crate_scope;
+#[path = "rust_macro_use_audited_crate.rs"]
+mod rust_macro_use_audited_crate;
 #[path = "rust_moved_item.rs"]
 mod rust_moved_item;
 #[path = "rust_named_scope_literal_mount.rs"]
 mod rust_named_scope_literal_mount;
 #[path = "rust_only_pipeline_outcome.rs"]
 mod rust_only_pipeline_outcome;
+#[path = "rust_owner_named_like_its_method.rs"]
+mod rust_owner_named_like_its_method;
 #[path = "rust_relational_boundary_earlier_return.rs"]
 mod rust_relational_boundary_earlier_return;
 #[path = "rust_trait_default_override_receivers.rs"]
