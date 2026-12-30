@@ -15,6 +15,7 @@ use super::{
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
+use crate::analysis::language::typescript::related_tests::default_import_locals;
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
     Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen, results_differ,
@@ -117,6 +118,16 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                             alias_map,
                             workspace_root,
                         ),
+                        defaults: default_import_locals(
+                            test,
+                            owner,
+                            alias_map,
+                            workspace_root,
+                            true,
+                        )
+                        .into_iter()
+                        .map(String::from)
+                        .collect(),
                         observed: vec![observed],
                     });
                     mentions.push(OwnerMentions::default());

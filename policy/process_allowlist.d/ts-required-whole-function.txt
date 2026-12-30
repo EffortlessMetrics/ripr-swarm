@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_required_whole_function.rs|Command::new|1|typescript-preview|#22743: integration test runs the worktree-built ripr binary against isolated temporary TypeScript and JavaScript workspaces to compare the ways a test names a changed function; no shell, network, or user-repository mutation.

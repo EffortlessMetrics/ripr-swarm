@@ -64,6 +64,8 @@ pub(super) struct ObservingFile {
     pub(super) source: String,
     /// Names the owner's module is imported under as a whole.
     pub(super) receivers: Vec<String>,
+    /// Names the owner is imported under as the whole of its module.
+    pub(super) defaults: Vec<String>,
     pub(super) observed: Vec<Observed>,
 }
 

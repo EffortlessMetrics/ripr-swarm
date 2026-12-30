@@ -1689,13 +1689,19 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             // #10629: a `describe.skipIf(cond)` / `describe.runIf(cond)` suite
             // is indexed under its factory call as the guard, like an `if`.
             // #21749: so is a `describe.each(table)` suite without a known row.
-            let guard = guard.or_else(|| {
-                super::runtime_skip::rowless_table(
-                    statement_call(stmt)?,
-                    &scope.rowless_tables,
-                    source.text(),
-                )
-            });
+            let guard = guard
+                .or_else(|| {
+                    statement_call(stmt).and_then(|call| {
+                        registration_option_skip_condition(call, source, unshadowed_undefined)
+                    })
+                })
+                .or_else(|| {
+                    super::runtime_skip::rowless_table(
+                        statement_call(stmt)?,
+                        &scope.rowless_tables,
+                        source.text(),
+                    )
+                });
             let guarded = guard.is_some();
             if let Some(guard) = guard {
                 scope.guards.push(guard);
@@ -1927,6 +1933,9 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                                 |function| super::runtime_skip::function_skip_calls(function).any(),
                             );
                         skips.then(|| super::runtime_skip::SKIPPED_IN_BODY.to_string())
+                    })
+                    .or_else(|| {
+                        registration_option_skip_condition(call, source, unshadowed_undefined)
                     });
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
@@ -5974,11 +5983,11 @@ fn call_callee_is_active_declaration(
 /// it (`it(name, fn, opts)`), and `node:test` also accepts it in place of
 /// the name (`test(opts, fn)`); all three positions are checked.
 ///
-/// Fail-closed (#4638 / #5433): a `skip` / `todo` / `fails` / `expectFailure` key whose value is
-/// anything but literal `false` / `undefined`, a spread, a computed key, or a
-/// method/accessor makes the registration inactive — it is then handled
-/// exactly like `.skip` (no test, no describe walk, not a dropped
-/// registration).
+/// Fail-closed (#4638 / #5433): a `skip` / `todo` / `fails` / `expectFailure` key
+/// whose value is a spread, computed key, method/accessor, literal `true`, or a
+/// string reason makes the registration inactive — handled like `.skip`. A
+/// dynamic `skip` / `todo` expression keeps the registration indexed under a
+/// condition (#21705) instead of dropping it as `no_static_path`.
 fn declaration_options_are_active(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
     declaration_options_are_active_with_undefined(call, true)
 }
@@ -5994,7 +6003,7 @@ fn declaration_options_are_active_with_undefined(
         {
             Some(Expression::ObjectExpression(options)) => {
                 options.properties.iter().all(|property| {
-                    declaration_option_property_is_active(property, unshadowed_undefined)
+                    declaration_option_property_is_active(property, unshadowed_undefined, true)
                 })
             }
             _ => true,
@@ -6002,10 +6011,14 @@ fn declaration_options_are_active_with_undefined(
     })
 }
 
-/// Also the reader of an assertion's own `{ skip, todo }` options (#21841).
+/// Whether a `{ skip, todo, fails, expectFailure }` property leaves an options
+/// object "running". Registration callers pass `registration_options: true`
+/// so dynamic `skip`/`todo` values stay indexed (#21705). Assertion options
+/// (#21841) pass `false` and keep fail-closed admission.
 pub(super) fn declaration_option_property_is_active(
     property: &ObjectPropertyKind<'_>,
     unshadowed_undefined: bool,
+    registration_options: bool,
 ) -> bool {
     let ObjectPropertyKind::ObjectProperty(property) = property else {
         // `{ ...opts }` may carry `skip: true`.
@@ -6029,13 +6042,72 @@ pub(super) fn declaration_option_property_is_active(
     if property.method || property.kind != oxc_ast::ast::PropertyKind::Init {
         return false;
     }
-    match &property.value {
-        Expression::BooleanLiteral(literal) => !literal.value,
-        Expression::Identifier(ident) => {
-            unshadowed_undefined && !property.shorthand && ident.name == "undefined"
-        }
-        _ => false,
+    match key {
+        "skip" | "todo" => match &property.value {
+            Expression::BooleanLiteral(literal) => !literal.value,
+            Expression::StringLiteral(_) => false,
+            Expression::Identifier(ident) if ident.name == "undefined" => {
+                unshadowed_undefined && !property.shorthand
+            }
+            Expression::Identifier(_) => registration_options && !property.shorthand,
+            _ => registration_options,
+        },
+        _ => match &property.value {
+            Expression::BooleanLiteral(literal) => !literal.value,
+            Expression::Identifier(ident) => {
+                unshadowed_undefined && !property.shorthand && ident.name == "undefined"
+            }
+            _ => false,
+        },
     }
+}
+
+/// A `node:test` / Vitest options object whose `skip` / `todo` value is not
+/// provably on registers the test for reach and withholds assertion credit
+/// (#21705).
+pub(super) fn registration_option_skip_condition(
+    call: &oxc_ast::ast::CallExpression<'_>,
+    source: &SourceText<'_>,
+    unshadowed_undefined: bool,
+) -> Option<String> {
+    for argument in call.arguments.iter().take(3) {
+        let Expression::ObjectExpression(options) = argument
+            .as_expression()
+            .map(Expression::get_inner_expression)?
+        else {
+            continue;
+        };
+        for property in &options.properties {
+            let ObjectPropertyKind::ObjectProperty(property) = property else {
+                continue;
+            };
+            if property.computed {
+                continue;
+            }
+            if !matches!(
+                property.key.static_name().as_deref(),
+                Some("skip") | Some("todo")
+            ) {
+                continue;
+            }
+            match &property.value {
+                Expression::BooleanLiteral(literal) if !literal.value => continue,
+                Expression::Identifier(ident)
+                    if !property.shorthand && ident.name == "undefined" && unshadowed_undefined =>
+                {
+                    continue;
+                }
+                Expression::BooleanLiteral(_) | Expression::StringLiteral(_) => return None,
+                _ => {}
+            }
+            return Some(snippet_for_span(
+                source.text(),
+                property.span.start as usize,
+                property.span.end as usize,
+            ));
+        }
+    }
+    None
 }
 
 fn call_callee_is_active_each_declaration(

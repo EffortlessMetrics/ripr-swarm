@@ -20,6 +20,8 @@
 //! The listing-cache types serve the TypeScript adapter and the leaf probes
 //! serve the Python adapter, so each half compiles only with its language.
 
+#[cfg(feature = "lang-python")]
+use crate::analysis::committed_source::{EntryKind, entry_kind_at};
 #[cfg(feature = "lang-typescript")]
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "lang-typescript")]
@@ -58,7 +60,7 @@ impl DirNames {
     /// part of the listing fails.
     pub fn read(dir: &Path) -> Option<Self> {
         let mut names = Self::default();
-        for entry in std::fs::read_dir(dir).ok()? {
+        for entry in crate::analysis::committed_source::read_dir_at(dir).ok()? {
             let name = entry.ok()?.file_name().to_string_lossy().into_owned();
             *names.lowered.entry(name.to_lowercase()).or_default() += 1;
             names.exact.insert(name);
@@ -140,7 +142,7 @@ pub fn leaf_listed_exactly(path: &Path) -> bool {
     } else {
         parent
     };
-    let Ok(entries) = std::fs::read_dir(parent) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(parent) else {
         return true;
     };
     let mut readable = true;
@@ -158,29 +160,29 @@ pub fn leaf_listed_exactly(path: &Path) -> bool {
 /// [`Path::exists`] in the modeled tools' letter-case rules: a path present
 /// only under another letter case does not exist.
 pub fn exists_exactly(path: &Path) -> bool {
-    path.exists() && leaf_listed_exactly(path)
+    crate::analysis::committed_source::exists_at(path) && leaf_listed_exactly(path)
 }
 
 #[cfg(feature = "lang-python")]
 /// [`Path::is_file`] in the modeled tools' letter-case rules.
 pub fn is_file_exactly(path: &Path) -> bool {
-    path.is_file() && leaf_listed_exactly(path)
+    crate::analysis::committed_source::is_file_at(path) && leaf_listed_exactly(path)
 }
 
 #[cfg(feature = "lang-python")]
 /// [`Path::is_dir`] in the modeled tools' letter-case rules.
 pub fn is_dir_exactly(path: &Path) -> bool {
-    path.is_dir() && leaf_listed_exactly(path)
+    crate::analysis::committed_source::is_dir_at(path) && leaf_listed_exactly(path)
 }
 
 #[cfg(feature = "lang-python")]
-/// [`std::fs::symlink_metadata`] in the modeled tools' letter-case rules: a
+/// [`entry_kind_at`] in the modeled tools' letter-case rules: a
 /// path present only under another letter case reads as
 /// [`std::io::ErrorKind::NotFound`].
-pub fn symlink_metadata_exactly(path: &Path) -> std::io::Result<std::fs::Metadata> {
-    let metadata = std::fs::symlink_metadata(path)?;
+pub fn entry_kind_exactly(path: &Path) -> std::io::Result<EntryKind> {
+    let kind = entry_kind_at(path)?;
     if leaf_listed_exactly(path) {
-        Ok(metadata)
+        Ok(kind)
     } else {
         Err(std::io::Error::from(std::io::ErrorKind::NotFound))
     }
