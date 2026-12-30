@@ -6844,6 +6844,58 @@ fn rebound_answers_are_reused_per_requested_name_set() {
 }
 
 #[test]
+fn a_repeat_check_reads_only_the_edited_file_for_rebound_macros() -> Result<(), String> {
+    // #11613: a check after a one-line edit parsed every file that may bind
+    // an assertion macro, once per name set asked. Each check has its own
+    // index, so only the stored scans can spare the unchanged files.
+    use crate::analysis::syntax::take_binding_free_index_count;
+    let root = std::env::temp_dir().join(format!(
+        "ripr-rebound-reuse-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let check = |files: &[&str]| {
+        let mut index = crate::analysis::rust_index::RustIndex::default();
+        index.drop_in_manifests = crate::analysis::facts::drop_in::DropInManifests::new(&root);
+        for (number, source) in files.iter().enumerate() {
+            let path = PathBuf::from(format!("src/file{number}.rs"));
+            index.insert_file_only(
+                path.clone(),
+                crate::analysis::facts::FileFacts {
+                    path,
+                    source: (*source).into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let _ = take_binding_free_index_count();
+        let rebound = macro_names_rebound(&index, &["assert", "assert_eq"]);
+        (rebound, take_binding_free_index_count())
+    };
+    let wrapper = "macro_rules! check { ($e:expr) => { assert!($e) }; }\n#[test]\nfn t() { check!(1 == 1); }\n";
+    let other = "macro_rules! same { ($e:expr) => { assert_eq!($e, 1) }; }\n#[test]\nfn u() { same!(1); }\n";
+    let edited = "macro_rules! check { ($e:expr) => { assert!($e) }; }\n#[test]\nfn t() { check!(2 == 2); }\n";
+    let rebinds = "macro_rules! assert { ($e:expr) => {}; }\n";
+    let first = check(&[wrapper, other]);
+    let repeat = check(&[wrapper, other]);
+    let after_edit = check(&[edited, other]);
+    let after_rebind = check(&[wrapper, rebinds]);
+    let rebind_again = check(&[wrapper, rebinds]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(first, (false, 2));
+    assert_eq!(repeat, (false, 0));
+    assert_eq!(after_edit, (false, 1));
+    // The stored answers still tell a file that rebinds the name.
+    assert_eq!(after_rebind, (true, 1));
+    assert_eq!(rebind_again, (true, 0));
+    Ok(())
+}
+
+#[test]
 fn rebound_memo_keeps_binding_detection_behavior() {
     // #10977: the memoized answer reports the same binding a fresh
     // scan would: a `macro_rules!` rebinding the name is rebound,
@@ -6879,6 +6931,199 @@ fn rebound_memo_keeps_binding_detection_behavior() {
     assert_eq!(index.call_identity_memos.rebound_scan_count(), 1);
     assert!(!macro_names_rebound(&index, &["assert"]));
     assert_eq!(index.call_identity_memos.rebound_scan_count(), 1);
+}
+
+/// An index holding `sources` as `src/file<n>.rs`, in order.
+fn rebound_scan_index(sources: &[&str]) -> crate::analysis::rust_index::RustIndex {
+    let mut index = crate::analysis::rust_index::RustIndex::default();
+    for (number, source) in sources.iter().enumerate() {
+        index.insert_file_only(
+            PathBuf::from(format!("src/file{number}.rs")),
+            crate::analysis::facts::FileFacts {
+                path: PathBuf::from(format!("src/file{number}.rs")),
+                source: (*source).into(),
+                ..Default::default()
+            },
+        );
+    }
+    index
+}
+
+#[test]
+fn primed_rebound_scans_hold_the_in_line_answers_and_are_not_rerun() {
+    // #21592: the priming scan reads every file once for the fixed name
+    // sets and folds them in index order; each memo entry must be what the
+    // first asking probe would have computed in line.
+    use super::{
+        ASSERTION_MACROS, INPUT_ASSERTION_MACROS, names_rebound_sites, prime_rebound_scans,
+    };
+    let include = "include!(concat!(env!(\"OUT_DIR\"), \"/generated.rs\"));\npub fn score(amount: i32) -> bool {\n    amount > 10\n}\n";
+    let clean = "#[test]\nfn score_boundary() {\n    assert!(score(20));\n}\n";
+    let rebinding = "macro_rules! assert {\n    () => {};\n}\n";
+    let keys: [(bool, &[&str]); 5] = [
+        (
+            false,
+            &crate::analysis::classify::owner_pin::ADMITTED_ASSERTION_MACROS,
+        ),
+        (false, &INPUT_ASSERTION_MACROS),
+        (true, &INPUT_ASSERTION_MACROS),
+        (true, &ASSERTION_MACROS),
+        (false, &ASSERTION_MACROS),
+    ];
+    // Expansion-only sites; a site that rebinds anywhere after one (the
+    // fold stops there and keeps the earlier file); one before (the fold
+    // never reaches the include); no site at all.
+    let corpora: [(&[&str], &str); 4] = [
+        (
+            &[include, clean, include],
+            "anywhere: false, expansion: {(\"src/file0.rs\", false), (\"src/file2.rs\", false)}",
+        ),
+        (
+            &[include, clean, rebinding, include],
+            "anywhere: true, expansion: {(\"src/file0.rs\", false)}",
+        ),
+        (&[rebinding, include], "anywhere: true, expansion: {}"),
+        (&[clean], "anywhere: false, expansion: {}"),
+    ];
+    // 600 files span three priming batches: the name sets settle in the
+    // second batch (`file450`), so nothing of the third (`file599`) is kept.
+    let mut spread = vec![clean; 600];
+    spread[0] = include;
+    spread[599] = include;
+    let mut settles_mid_way = spread.clone();
+    settles_mid_way[450] = rebinding;
+    let corpora = corpora.into_iter().chain([
+        (
+            spread.as_slice(),
+            "anywhere: false, expansion: {(\"src/file0.rs\", false), (\"src/file599.rs\", false)}",
+        ),
+        (
+            settles_mid_way.as_slice(),
+            "anywhere: true, expansion: {(\"src/file0.rs\", false)}",
+        ),
+    ]);
+    for (sources, expected) in corpora {
+        let in_line = rebound_scan_index(sources);
+        let primed = rebound_scan_index(sources);
+        prime_rebound_scans(&primed);
+        let after_priming = primed.call_identity_memos.rebound_scan_count();
+        // One entry per primed name set, and the module-resolving
+        // input-assertion scan only where the unresolved one found a site.
+        let second_pass = expected != "anywhere: false, expansion: {}";
+        assert_eq!(after_priming, 4 + usize::from(second_pass));
+        for (resolve, names) in keys {
+            let want = format!("{:?}", names_rebound_sites(&in_line, names, resolve));
+            assert_eq!(
+                format!("{:?}", names_rebound_sites(&primed, names, resolve)),
+                want,
+                "resolve={resolve} names={names:?}"
+            );
+            assert_eq!(want, format!("ReboundSites {{ {expected} }}"));
+        }
+        // Asking never rescans a primed key; the second-pass key is the only
+        // one left to scan on demand, and only where priming skipped it.
+        assert_eq!(primed.call_identity_memos.rebound_scan_count(), 5);
+        assert_eq!(in_line.call_identity_memos.rebound_scan_count(), 5);
+    }
+}
+
+#[test]
+fn primed_rebound_scans_keep_each_module_edge_reading() {
+    // #21592: a `#[macro_use]` module counts as binding every name until
+    // the composition resolves it to an indexed file (#17911), so the two
+    // readings of one name set differ here. Priming must fill each entry
+    // with its own reading.
+    use super::{ASSERTION_MACROS, names_rebound_sites, prime_rebound_scans};
+    use crate::analysis::facts::{SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind};
+    let build = || {
+        let mut index = rebound_scan_index(&[
+            "#[macro_use]\nmod helpers;\n",
+            "pub fn score(amount: i32) -> bool {\n    amount > 10\n}\n",
+        ]);
+        index.execution_module_parents = Some(
+            [(
+                PathBuf::from("src/file1.rs"),
+                vec![SourceRoleProvenanceEdge {
+                    kind: SourceRoleProvenanceEdgeKind::Module,
+                    parent: PathBuf::from("src/file0.rs"),
+                    child: PathBuf::from("src/file1.rs"),
+                    declaration: "mod helpers;".to_string(),
+                    line: 2,
+                    requires_test: false,
+                    block_level: false,
+                }],
+            )]
+            .into_iter()
+            .collect(),
+        );
+        index
+    };
+    let in_line = build();
+    let primed = build();
+    prime_rebound_scans(&primed);
+    let read = |index: &crate::analysis::rust_index::RustIndex, resolve| {
+        format!(
+            "{:?}",
+            names_rebound_sites(index, &ASSERTION_MACROS, resolve)
+        )
+    };
+    assert_eq!(
+        read(&in_line, false),
+        "ReboundSites { anywhere: true, expansion: {} }"
+    );
+    assert_eq!(
+        read(&in_line, true),
+        "ReboundSites { anywhere: false, expansion: {} }"
+    );
+    assert_eq!(read(&primed, false), read(&in_line, false));
+    assert_eq!(read(&primed, true), read(&in_line, true));
+    // The unresolved input-assertion scan found the module, so the second
+    // pass primed its module-resolving twin, with that twin's own reading.
+    let input = |index: &crate::analysis::rust_index::RustIndex, resolve| {
+        format!(
+            "{:?}",
+            names_rebound_sites(index, &super::INPUT_ASSERTION_MACROS, resolve)
+        )
+    };
+    assert_eq!(primed.call_identity_memos.rebound_scan_count(), 5);
+    assert_eq!(
+        input(&primed, true),
+        "ReboundSites { anywhere: false, expansion: {} }"
+    );
+    assert_eq!(input(&primed, true), input(&in_line, true));
+    assert_eq!(input(&primed, false), input(&in_line, false));
+    assert_eq!(primed.call_identity_memos.rebound_scan_count(), 5);
+}
+
+#[test]
+fn workers_that_miss_one_rebound_key_together_scan_once() {
+    // #21592: four classify workers that asked for one name set together
+    // each walked the corpus. The first now computes and the rest wait.
+    let memos = crate::analysis::classify::CallIdentityMemos::default();
+    let computed = std::sync::atomic::AtomicUsize::new(0);
+    let together = std::sync::Barrier::new(4);
+    let key = || (false, vec!["assert".to_string()]);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                together.wait();
+                let sites = memos.macro_rebound(key(), || {
+                    computed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    super::ReboundSites::default()
+                });
+                assert!(sites.is_empty());
+            });
+        }
+    });
+    assert_eq!(computed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(memos.rebound_scan_count(), 1);
+    // Another key is its own computation.
+    memos.macro_rebound(
+        (true, vec!["assert".to_string()]),
+        super::ReboundSites::default,
+    );
+    assert_eq!(memos.rebound_scan_count(), 2);
 }
 
 #[test]

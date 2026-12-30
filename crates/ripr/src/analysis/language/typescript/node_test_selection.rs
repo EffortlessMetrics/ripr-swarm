@@ -75,7 +75,7 @@ impl NodeTestSelection {
         &mut self,
         root: &Path,
         relative: &Path,
-        sources: &HashMap<PathBuf, String>,
+        loads: &super::workspace_test_loads::WorkspaceTestLoads,
     ) -> Option<&'static str> {
         let normalized = normalized_path(relative);
         let mut directory = super::setup_file_mocks::parent_dir(&normalized).to_string();
@@ -102,7 +102,7 @@ impl NodeTestSelection {
         }
         // A selected file can load this one, and its tests then run in that
         // process.
-        (withdrawn && !loaded_by_another_file(&normalized, sources)).then_some(NOT_SELECTED)
+        (withdrawn && !loads.loads(&normalized)).then_some(NOT_SELECTED)
     }
 }
 
@@ -113,58 +113,6 @@ pub(crate) fn why_not_actionable(file: &Path, condition: &str) -> Option<String>
             "the recognized test file `{}` is outside what the package's `node --test` script runs, so its tests do not run; they are indexed for reach but their assertions earn no credit",
             normalized_path(file),
         )
-    })
-}
-
-/// Whether another workspace file names `normalized` in a relative module
-/// specifier (`require('../lib/calc.spec.js')`, `import "./calc.spec"`).
-/// Any quoted relative path that resolves to the file counts, with or
-/// without its extension, so a load this pass cannot rule out keeps the
-/// file's reading.
-pub(super) fn loaded_by_another_file(normalized: &str, sources: &HashMap<PathBuf, String>) -> bool {
-    let file_name = normalized.rsplit('/').next().unwrap_or(normalized);
-    let stem = file_name
-        .rsplit_once('.')
-        .map_or(file_name, |(stem, _)| stem);
-    let without_extension = normalized
-        .rsplit_once('.')
-        .map_or(normalized, |(path, _)| path);
-    sources.iter().any(|(file, source)| {
-        let other = normalized_path(file);
-        if other == normalized || !source.contains(stem) {
-            return false;
-        }
-        let directory = super::setup_file_mocks::parent_dir(&other);
-        quoted_relative_paths(source).any(|specifier| {
-            super::setup_file_mocks::join_normalized(directory, specifier).is_some_and(|resolved| {
-                resolved == normalized
-                    || resolved == without_extension
-                    || resolved
-                        .rsplit_once('.')
-                        .is_some_and(|(path, _)| path == without_extension)
-            })
-        })
-    })
-}
-
-/// Quoted strings of one line that start with `./` or `../`.
-fn quoted_relative_paths(source: &str) -> impl Iterator<Item = &str> {
-    source.lines().flat_map(|line| {
-        let mut found = Vec::new();
-        let mut rest = line;
-        while let Some(open) = rest.find(['\'', '"', '`']) {
-            let quote = rest[open..].chars().next().unwrap_or('"');
-            let after = &rest[open + 1..];
-            let Some(close) = after.find(quote) else {
-                break;
-            };
-            let text = &after[..close];
-            if text.starts_with("./") || text.starts_with("../") {
-                found.push(text);
-            }
-            rest = &after[close + 1..];
-        }
-        found
     })
 }
 
@@ -190,9 +138,16 @@ fn opinion(selection: &Selection, in_package: &str) -> Option<Opinion> {
     }
 }
 
+/// Node passes this path to the test subprocess without a leading
+/// `./`. A leading hyphen then introduces an option, even if the parent
+/// command selected the file explicitly (#21728).
+pub(super) fn runnable_path(relative: &str) -> bool {
+    !relative.starts_with('-')
+}
+
 /// Node's default `--test` patterns, for any JavaScript or TypeScript
 /// extension (TypeScript files join them when type stripping is on).
-fn default_selects(in_package: &str) -> bool {
+pub(super) fn default_selects(in_package: &str) -> bool {
     let mut segments: Vec<&str> = in_package.split('/').collect();
     let Some(file_name) = segments.pop() else {
         return false;

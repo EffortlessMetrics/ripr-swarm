@@ -2,10 +2,11 @@ use super::PythonOwner;
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
 use super::related_tests::{PythonRelatedCandidate, line_prefix_looks_like_comment_or_string};
 use super::source_facts::parse_module_result;
+use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
 use super::static_limits::is_simple_python_identifier;
 use crate::analysis::diff::ChangedLine;
 use crate::domain::{OracleStrength, OwnerKind};
-use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
+use rustpython_parser::ast::{Arguments, Constant, Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 /// A changed line that carries no runtime behavior, so there is no behavior delta
 /// for a test to discriminate: a blank line, a `#` comment, or a bare
@@ -142,6 +143,32 @@ impl BracketEvidence {
         }
     }
 
+    pub(super) fn new_standalone_string(&self, at: usize) -> bool {
+        self.new.as_ref().is_some_and(|r| r.standalone_at(at))
+    }
+
+    pub(super) fn old_standalone_string(&self, at: usize) -> bool {
+        self.old.as_ref().is_some_and(|r| r.standalone_at(at))
+    }
+
+    /// Logical, multi-line statements occupying their own physical lines.
+    pub(super) fn wrapped_statements(&self) -> &[(usize, usize)] {
+        self.new.as_ref().map_or(&[], |ranges| &ranges.wrapped)
+    }
+
+    /// The same logical statements in the reconstructed base.
+    pub(super) fn old_wrapped_statements(&self) -> &[(usize, usize)] {
+        self.old.as_ref().map_or(&[], |ranges| &ranges.wrapped)
+    }
+
+    pub(super) fn new_shared_statement(&self, at: usize) -> Option<&std::ops::Range<usize>> {
+        self.new.as_ref()?.shared_at(at)
+    }
+
+    pub(super) fn old_shared_statement(&self, at: usize) -> Option<&std::ops::Range<usize>> {
+        self.old.as_ref()?.shared_at(at)
+    }
+
     /// The old-side ranges for the deleted-line path: none to check when the
     /// old file did not lex, and an empty set when there is no old file.
     pub(super) fn old_ranges_for_deleted(&self) -> Option<&[std::ops::RangeInclusive<usize>]> {
@@ -155,12 +182,34 @@ impl BracketEvidence {
 
 #[derive(Default)]
 struct ContinuationRanges {
+    wrapped: Vec<(usize, usize)>,
+    /// Multiline expressions that share a line with another statement.
+    /// Their exact bytes can be compared without joining whole lines.
+    shared: Vec<std::ops::Range<usize>>,
+    /// Byte spans of plain string statements, excluding other code on
+    /// a shared line. Each is a logical statement, so they are disjoint.
+    standalone: Vec<std::ops::Range<usize>>,
     /// Physical lines reached through brackets or a lexer-confirmed join.
     lines: Vec<std::ops::RangeInclusive<usize>>,
     /// The corresponding logical statement for a join can also contain a
     /// multiline token. Its interior is not itself an explicit join.
     explicit_statements: Vec<ExplicitStatement>,
     join_lines: Vec<usize>,
+}
+
+impl ContinuationRanges {
+    fn shared_at(&self, at: usize) -> Option<&std::ops::Range<usize>> {
+        // An insertion can be exactly at the end of the last token.
+        let index = self.shared.partition_point(|span| span.end < at);
+        self.shared.get(index).filter(|span| span.start <= at)
+    }
+
+    fn standalone_at(&self, at: usize) -> bool {
+        let index = self.standalone.partition_point(|span| span.end <= at);
+        self.standalone
+            .get(index)
+            .is_some_and(|span| span.contains(&at))
+    }
 }
 
 struct ExplicitStatement {
@@ -179,9 +228,12 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
     let (mut depth, mut open_line) = (0usize, 0usize);
     let mut statement_start = None;
     let mut has_expression = false;
+    let mut only_plain_strings = true;
+    let mut saw_literal = false;
     let mut previous_end = 0;
     let mut pending_joins = Vec::<std::ops::Range<usize>>::new();
     let mut header_lambdas = None;
+    let mut shared_start = false;
     for result in lex(source, Mode::Module) {
         let (token, range) = result.ok()?;
         // A compound header's colon separates an inline suite just as a
@@ -189,6 +241,41 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
         // in the header is still inside the header expression.
         let suite_colon = depth == 0 && matches!(token, Tok::Colon) && header_lambdas == Some(0);
         if matches!(token, Tok::Newline | Tok::Semi) || suite_colon {
+            // Let the lexer decide where a plain literal ends, including
+            // escaped quotes and implicit concatenation. A bare f-string
+            // may still run code. A return includes a non-string token.
+            if only_plain_strings
+                && saw_literal
+                && let Some(start) = statement_start
+                && source.get(start..previous_end)?.contains('\n')
+            {
+                ranges.standalone.push(start..previous_end);
+            }
+            // The outer brackets need not span the whole statement, e.g.
+            // f(…) + g(…). Only a logical boundary can end the finding.
+            if has_expression
+                && let Some(start) = statement_start
+                && source.get(start..previous_end)?.contains('\n')
+            {
+                let end = if suite_colon {
+                    usize::from(range.end())
+                } else {
+                    previous_end
+                };
+                let rest = source.get(end..)?.split('\n').next()?.trim_start();
+                // Only the whole-line case is eligible for grouping findings.
+                // Keep the suite or semicolon neighbor out of the comparison.
+                let shared_end =
+                    matches!(token, Tok::Semi) || (!rest.is_empty() && !rest.starts_with('#'));
+                if shared_start || shared_end {
+                    ranges.shared.push(start..end);
+                } else {
+                    ranges
+                        .wrapped
+                        .push((indexed.line_for_offset(start), indexed.line_for_offset(end)));
+                }
+            }
+            shared_start = !matches!(token, Tok::Newline);
             if has_expression
                 && !pending_joins.is_empty()
                 && let Some(start) = statement_start
@@ -208,6 +295,8 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
             pending_joins.clear();
             statement_start = None;
             has_expression = false;
+            only_plain_strings = true;
+            saw_literal = false;
             header_lambdas = None;
             continue;
         }
@@ -229,6 +318,21 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
         // Decide at the logical boundary: a string sequence can acquire an
         // operator or method after a join, while plain strings alone stay quiet.
         has_expression |= !matches!(token, Tok::String { .. });
+        // Allow parentheses around a constant, never a call on it.
+        only_plain_strings = only_plain_strings
+            && match token {
+                Tok::Lpar => !saw_literal,
+                Tok::String {
+                    kind, ref value, ..
+                } => {
+                    saw_literal = true;
+                    // The lexer retains doubled braces. Only a remaining
+                    // opening brace can start a field that runs an expression.
+                    !kind.is_any_fstring() || value.split("{{").all(|part| !part.contains('{'))
+                }
+                Tok::Rpar => saw_literal,
+                _ => false,
+            };
         if statement_start.is_none() {
             statement_start = Some(start);
             if matches!(
@@ -431,7 +535,7 @@ fn is_literal_keyword_argument(text: &str) -> bool {
 /// last code token, so `# comment`s drop out while a `#` inside a string
 /// stays. The statement is lexed whole, because a single line may open a
 /// bracket another line closes. `None` when the statement does not lex.
-fn statement_lines_without_comments<'a>(lines: &[&'a str]) -> Option<Vec<&'a str>> {
+pub(super) fn statement_lines_without_comments<'a>(lines: &[&'a str]) -> Option<Vec<&'a str>> {
     use rustpython_parser::{Mode, Tok, lexer::lex};
     let text = lines.join("\n");
     let mut starts = Vec::with_capacity(lines.len());
@@ -555,6 +659,160 @@ pub(super) fn multi_line_string_line_ranges(
         }
     }
     Some(spans)
+}
+
+/// Whether `line` lies strictly between the opening and closing physical
+/// lines of a multiline string literal. Delimiter lines that also hold
+/// executable code stay false (#22316).
+pub(super) fn line_is_strict_multiline_string_interior(source: &str, line: usize) -> Option<bool> {
+    let ranges = multi_line_string_line_ranges(source)?;
+    Some(ranges.iter().any(|span| {
+        let start = *span.start();
+        let end = *span.end();
+        start < line && line < end
+    }))
+}
+
+/// Boundary readers abstain on a diff line only when the new or paired old
+/// physical line is strict multiline-string interior content.
+pub(super) fn boundary_readers_abstain_multiline_string(
+    new_source: &str,
+    new_line: usize,
+    old_source: Option<&str>,
+    old_line: Option<usize>,
+) -> bool {
+    let new_abstain =
+        line_is_strict_multiline_string_interior(new_source, new_line).unwrap_or(false);
+    let old_abstain = old_line.zip(old_source).is_some_and(|(line, source)| {
+        line_is_strict_multiline_string_interior(source, line).unwrap_or(false)
+    });
+    new_abstain || old_abstain
+}
+
+fn expr_strict_multiline_interior_line(source: &SourceText<'_>, expr: &Expr, line: usize) -> bool {
+    let start = line_for_range_start(source, expr.range());
+    let end = line_for_range_end(source, expr.range());
+    if start >= end || !(start < line && line < end) {
+        return false;
+    }
+    match expr {
+        Expr::JoinedStr(_) => true,
+        Expr::Constant(constant) => match &constant.value {
+            Constant::Str(text) => text.contains('\n'),
+            Constant::Bytes(bytes) => bytes.contains(&b'\n'),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether a returned expression carries a multiline string whose strict
+/// interior includes `line`. Tuple/list/ternary wrappers are followed; call
+/// arguments are not (#22316).
+fn returned_expr_covers_multiline_string_interior(
+    source: &SourceText<'_>,
+    expr: &Expr,
+    line: usize,
+) -> bool {
+    match expr {
+        Expr::Constant(_) | Expr::JoinedStr(_) => {
+            expr_strict_multiline_interior_line(source, expr, line)
+        }
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .any(|element| returned_expr_covers_multiline_string_interior(source, element, line)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .any(|element| returned_expr_covers_multiline_string_interior(source, element, line)),
+        Expr::IfExp(expression) => {
+            returned_expr_covers_multiline_string_interior(source, &expression.body, line)
+                || returned_expr_covers_multiline_string_interior(source, &expression.orelse, line)
+        }
+        _ => false,
+    }
+}
+
+fn return_statements_cover_multiline_string_interior(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    line: usize,
+) -> bool {
+    statements.iter().any(|statement| match statement {
+        Stmt::Return(returned) => returned.value.as_ref().is_some_and(|value| {
+            returned_expr_covers_multiline_string_interior(source, value, line)
+        }),
+        Stmt::If(guard) => {
+            return_statements_cover_multiline_string_interior(source, &guard.body, line)
+                || return_statements_cover_multiline_string_interior(source, &guard.orelse, line)
+        }
+        Stmt::FunctionDef(function) => {
+            return_statements_cover_multiline_string_interior(source, &function.body, line)
+        }
+        Stmt::AsyncFunctionDef(function) => {
+            return_statements_cover_multiline_string_interior(source, &function.body, line)
+        }
+        Stmt::ClassDef(class) => {
+            return_statements_cover_multiline_string_interior(source, &class.body, line)
+        }
+        _ => false,
+    })
+}
+
+/// True when `line` is strict interior of a multiline literal that is a
+/// `return` value (`return`, `if c: return`, parenthesized/ternary wrappers).
+/// `yield`, lambdas and assigned literals (`text = '''`; `return text`) are
+/// out of contract and stay conservatively unreturned. The statement walk
+/// does not enter `try`/`with`/`for`/`while`/`match` bodies; backslash-continued
+/// single-quoted strings without an embedded newline stay outside the contract.
+pub(super) fn strict_multiline_string_interior_is_returned_literal(
+    source: &str,
+    line: usize,
+) -> Option<bool> {
+    if !line_is_strict_multiline_string_interior(source, line)? {
+        return Some(false);
+    }
+    let Ok(Mod::Module(module)) =
+        parse_module_result(Path::new("multiline_return_literal.py"), source)
+    else {
+        return None;
+    };
+    let indexed = SourceText::new(source);
+    Some(return_statements_cover_multiline_string_interior(
+        &indexed,
+        &module.body,
+        line,
+    ))
+}
+
+/// Returned-literal interior on every strict-interior side that drives boundary
+/// abstention (#22316).
+pub(super) fn multiline_string_return_literal_interior(
+    new_source: &str,
+    new_line: usize,
+    old_source: Option<&str>,
+    old_line: Option<usize>,
+) -> Option<bool> {
+    let new_interior =
+        line_is_strict_multiline_string_interior(new_source, new_line).unwrap_or(false);
+    let old_interior = old_line.zip(old_source).is_some_and(|(line, source)| {
+        line_is_strict_multiline_string_interior(source, line).unwrap_or(false)
+    });
+    if !new_interior && !old_interior {
+        return Some(false);
+    }
+    if new_interior && !strict_multiline_string_interior_is_returned_literal(new_source, new_line)?
+    {
+        return Some(false);
+    }
+    if old_interior
+        && let Some((line, source)) = old_line.zip(old_source)
+        && !strict_multiline_string_interior_is_returned_literal(source, line)?
+    {
+        return Some(false);
+    }
+    Some(true)
 }
 
 /// A line that only opens, continues, or closes a block or bracket and holds
@@ -825,6 +1083,13 @@ pub(super) type DefSignatureSkeleton = (
     Option<String>,                // **kwargs name
 );
 
+/// Whether a one-line `def` / `async def` header names a parameter default.
+pub(crate) fn def_line_has_parameter_default(line: &str) -> bool {
+    def_signature_skeleton(line).is_some_and(|(_, _, _, _, params, _, _)| {
+        params.iter().any(|(_, default)| default.is_some())
+    })
+}
+
 pub(super) fn def_signature_skeleton(line: &str) -> Option<DefSignatureSkeleton> {
     let trimmed = line.trim_start();
     if !(trimmed.starts_with("def ") || trimmed.starts_with("async def ")) {
@@ -842,9 +1107,19 @@ pub(super) fn def_signature_skeleton(line: &str) -> Option<DefSignatureSkeleton>
         Stmt::AsyncFunctionDef(f) => Some((true, f.name.to_string(), &f.args)),
         _ => None,
     })?;
+    Some(signature_skeleton(&snippet, is_async, &name, args))
+}
+
+/// The skeleton of a parsed header; `source` is the text its nodes point into.
+pub(super) fn signature_skeleton(
+    source: &str,
+    is_async: bool,
+    name: &str,
+    args: &Arguments,
+) -> DefSignatureSkeleton {
     let slice = |expr: &Expr| -> String {
         let range = expr.range();
-        snippet
+        source
             .get(usize::from(range.start())..usize::from(range.end()))
             .unwrap_or_default()
             .to_string()
@@ -859,15 +1134,15 @@ pub(super) fn def_signature_skeleton(line: &str) -> Option<DefSignatureSkeleton>
         let default = arg.default.as_ref().map(|expr| slice(expr));
         params.push((arg.def.arg.to_string(), default));
     }
-    Some((
+    (
         is_async,
-        name,
+        name.to_string(),
         args.posonlyargs.len(),
         args.kwonlyargs.len(),
         params,
         args.vararg.as_ref().map(|arg| arg.arg.to_string()),
         args.kwarg.as_ref().map(|arg| arg.arg.to_string()),
-    ))
+    )
 }
 
 /// Legacy `class` header base list: no bases (`class X:` / `class X():`) or a

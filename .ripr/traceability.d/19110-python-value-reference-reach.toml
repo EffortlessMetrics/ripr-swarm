@@ -1,0 +1,17 @@
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::literal_setattr_disclosure_preserves_namespace_guards",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::iterated_dispatch_tables_name_the_value_reference",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::stored_callbacks_and_defaults_name_the_value_reference",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::called_alias_chains_and_conditional_callees_name_the_value_reference",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::shadowed_aliases_and_unused_chains_stay_silent",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/module_constants.rs",
+  "crates/ripr/src/analysis/language/python/source_facts.rs",
+  "crates/ripr/src/analysis/language/python/transitive_reach.rs",
+  "crates/ripr/src/analysis/language/python/related_tests/dunder_entries.rs",
+  "crates/ripr/src/analysis/language/python/module_callees.rs",
+  "crates/ripr/src/analysis/language/python/owners_tests.rs",
+]

@@ -84,6 +84,7 @@ fn python_finding(evidence: Vec<String>) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -168,6 +169,36 @@ fn unittest_and_findings_without_a_pytest_route_are_untouched() {
         per_test,
         ["test_verify_command: .venv/bin/python -m pytest t.py::test_a (test_a)"]
     );
+}
+
+/// #20823: the unittest route runs in the project venv too. A foreign line and
+/// a run without a venv keep PATH `python`, and a second pass changes nothing.
+#[test]
+fn unittest_route_names_the_project_venv() {
+    let lines = [
+        "suggested_verify_command: python -m unittest tests.test_a.TestA.test_total",
+        "suggested_verify_command_confidence: high",
+        "test_verify_command: python -m unittest tests.test_a.TestA.test_total (test_total)",
+        "test_verify_command: python -m unittest other.test_b.TestB.test_x (test_x)",
+    ];
+    let decision =
+        PytestVerifyInterpreter::from_facts(Some(".venv/bin/python"), VenvPytest::Missing);
+    let mut rewritten = evidence(&lines);
+    for _ in 0..2 {
+        decision.rewrite_unittest(&mut rewritten, &[3]);
+        assert_eq!(
+            rewritten,
+            [
+                "suggested_verify_command: .venv/bin/python -m unittest tests.test_a.TestA.test_total",
+                "suggested_verify_command_confidence: high",
+                "test_verify_command: .venv/bin/python -m unittest tests.test_a.TestA.test_total (test_total)",
+                "test_verify_command: python -m unittest other.test_b.TestB.test_x (test_x)",
+            ]
+        );
+    }
+    let mut kept = evidence(&lines);
+    PytestVerifyInterpreter::from_facts(None, VenvPytest::NoVenv).rewrite_unittest(&mut kept, &[]);
+    assert_eq!(kept, lines);
 }
 
 /// #15302: a related test outside the nested project keeps its

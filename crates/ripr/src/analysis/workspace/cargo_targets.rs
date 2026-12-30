@@ -49,6 +49,7 @@
 //! output — fails closed to `manifest_unavailable`: a registration
 //! grants nothing, never over-credits.
 
+use crate::analysis::committed_source::is_file_at;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -123,7 +124,7 @@ fn build_script_from_manifest(value: &toml::Value, manifest_dir: &Path) -> Optio
         Some(toml::Value::String(path)) => manifest_dir.join(path.trim()),
         Some(toml::Value::Boolean(true)) | None => {
             let default = manifest_dir.join("build.rs");
-            if !default.is_file() {
+            if !is_file_at(&default) {
                 return None;
             }
             default
@@ -713,8 +714,8 @@ impl ManifestInventory {
     /// each post-processing pass, unreached-file drop and helper gate opened
     /// its own batch, so polkadot-sdk ran the identical `cargo metadata`
     /// seven times (about 0.45 s each plus a 3.5 MB JSON parse). The probe
-    /// reads the worktree manifests whatever source overlay the run uses,
-    /// but the loaded inventory also recovers committed name-only test
+    /// reads the manifests of the snapshot the installed source overlay
+    /// describes, and the loaded inventory also recovers committed name-only test
     /// targets from the current committed-source overlay, so the entry is
     /// keyed by that overlay too (none, or the installed one); a later run
     /// (or LSP refresh) opens a new scope and probes again. On Unix the key is
@@ -750,7 +751,7 @@ impl ManifestInventory {
     }
 
     fn manifest_at(&mut self, dir: &Path) -> OwnedManifest {
-        if !dir.join("Cargo.toml").is_file() {
+        if !is_file_at(&dir.join("Cargo.toml")) {
             return OwnedManifest::Absent;
         }
         if let Some(cached) = self.manifests.get(dir) {
@@ -793,6 +794,7 @@ const CARGO_METADATA_PROBE_DEADLINE: std::time::Duration = std::time::Duration::
 /// its output wiring. Split out so its environment is testable (#4734).
 fn cargo_metadata_command(workspace_root: &Path) -> std::process::Command {
     let mut command = std::process::Command::new("cargo");
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     command
         .args([
             "metadata",
@@ -839,15 +841,34 @@ fn cargo_metadata_command(workspace_root: &Path) -> std::process::Command {
 /// pipe buffer and deadlock against the poll; the file is removed on
 /// every path.
 fn run_workspace_cargo_metadata(workspace_root: &Path) -> Option<MetadataState> {
+    use crate::analysis::committed_source::{CargoMetadataRoot, cargo_metadata_root};
     #[cfg(test)]
     METADATA_PROBE_RUNS.with(|runs| runs.set(runs.get() + 1));
-    let manifest_path = workspace_root.join("Cargo.toml");
-    if !manifest_path.is_file() {
+    let CargoMetadataRoot::Head(head) = cargo_metadata_root(workspace_root) else {
+        // An unknown target keeps its tests' credit, so where the committed
+        // manifests cannot be laid out the ones on disk are the better answer.
+        return probe_cargo_metadata(workspace_root, None);
+    };
+    // A toolchain chosen for this directory does not reach the copy, so Cargo
+    // can refuse it there and answer here.
+    probe_cargo_metadata(workspace_root, Some(&head))
+        .or_else(|| probe_cargo_metadata(workspace_root, None))
+}
+
+/// The probe behind [`run_workspace_cargo_metadata`], in the copy `head` or in
+/// the working tree.
+fn probe_cargo_metadata(
+    workspace_root: &Path,
+    head: Option<&crate::analysis::committed_source::HeadCargoRoot>,
+) -> Option<MetadataState> {
+    // A repository toolchain `path` would make rustup run the repository's own
+    // `cargo`; fail closed like any other unavailable metadata.
+    if head.is_none() && crate::config::repository_toolchain_path_pin(workspace_root).is_some() {
         return None;
     }
-    // A repository toolchain `path` would make rustup run the repository's
-    // own `cargo`; fail closed like any other unavailable metadata.
-    if crate::config::repository_toolchain_path_pin(workspace_root).is_some() {
+    let probed = head.map_or(workspace_root, |head| head.path());
+    let manifest_path = probed.join("Cargo.toml");
+    if !manifest_path.is_file() {
         return None;
     }
     let stdout_path = std::env::temp_dir().join(format!(
@@ -864,7 +885,7 @@ fn run_workspace_cargo_metadata(workspace_root: &Path) -> Option<MetadataState> 
     let parsed = std::fs::File::create(&stdout_path)
         .ok()
         .and_then(|stdout_file| {
-            let mut command = cargo_metadata_command(workspace_root);
+            let mut command = cargo_metadata_command(probed);
             command
                 .stdout(std::process::Stdio::from(stdout_file))
                 .stderr(stderr_file);
@@ -883,7 +904,10 @@ fn run_workspace_cargo_metadata(workspace_root: &Path) -> Option<MetadataState> 
                     std::fs::read(&stdout_path)
                         .ok()
                         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                        .map(|value| {
+                        .map(|mut value| {
+                            if let Some(head) = head {
+                                head.relocate(&mut value);
+                            }
                             let mut inventory = workspace_target_inventory(&value);
                             recover_committed_name_only_tests(workspace_root, &mut inventory);
                             MetadataState::Loaded(std::sync::Arc::new(inventory))
@@ -1689,7 +1713,7 @@ where
             // does is the nearest one above.
             let anchored = workspace_root.join(file);
             owning_package_dir(workspace_root, &anchored)
-                .filter(|dir| dir.join("Cargo.toml").is_file())
+                .filter(|dir| is_file_at(&dir.join("Cargo.toml")))
                 .or_else(|| nearest_manifest_dir(workspace_root, &anchored))
         });
     }
@@ -1997,7 +2021,7 @@ pub(super) fn nearest_manifest_dir(workspace_root: &Path, file: &Path) -> Option
     file.ancestors()
         .skip(1)
         .take_while(|dir| dir.starts_with(workspace_root))
-        .find(|dir| dir.join("Cargo.toml").is_file())
+        .find(|dir| is_file_at(&dir.join("Cargo.toml")))
         .map(Path::to_path_buf)
 }
 
@@ -2031,7 +2055,7 @@ fn package_root_of(floor: &Path, file: &Path) -> Option<PathBuf> {
             if !target_dir
                 || owner
                     .as_ref()
-                    .is_some_and(|dir| dir.join("Cargo.toml").is_file())
+                    .is_some_and(|dir| is_file_at(&dir.join("Cargo.toml")))
             {
                 return owner;
             }

@@ -215,7 +215,7 @@ fn an_unrelated_external_library_root_does_not_hide_a_local_macro_export() -> Re
 #[test]
 fn unchanged_index_reuse_refreshes_warmed_auxiliary_macro_export_witnesses() -> Result<(), String> {
     use crate::analysis::facts::{
-        build_analysis_index_from_loaded_files, index_build_probe,
+        build_extensible_analysis_index_from_loaded_files, index_build_probe,
         reuse_cached_index_with_loaded_files,
     };
     let manifest = "[package]\nname='consumer'\nversion='0.0.0'\n[dev-dependencies]\nother={path='target/other'}\n";
@@ -242,7 +242,7 @@ fn unchanged_index_reuse_refreshes_warmed_auxiliary_macro_export_witnesses() -> 
         (PathBuf::from("tests/pin.rs"), test.as_bytes().to_vec()),
     ];
     assert!(files.iter().all(|(path, _)| !path.starts_with("target")));
-    let mut cached = build_analysis_index_from_loaded_files(&root, &files, &[])?;
+    let mut cached = build_extensible_analysis_index_from_loaded_files(&root, &files, &[])?;
     let original_hash = cached.files_content_hash.clone();
     assert!(
         cached
@@ -679,6 +679,42 @@ fn declared_test_bench_and_example_paths_are_macro_boundaries() -> Result<(), St
 }
 
 #[test]
+fn discovered_main_rs_test_targets_are_macro_boundaries() -> Result<(), String> {
+    // #22636: Cargo discovers `tests/<name>/main.rs` as a target of its own.
+    const PACKAGE: &str = "[package]\nname='demo'\nversion='0.0.0'\nedition='2021'\n";
+    for (extra, file, expected) in [
+        ("", "tests/it/main.rs", true),
+        ("", "benches/it/main.rs", true),
+        ("", "examples/it/main.rs", true),
+        ("", "tests/it/other.rs", false),
+        ("", "tests/deep/it/main.rs", false),
+        ("", "src/it/main.rs", false),
+        ("autotests=false\n", "tests/it/main.rs", false),
+        (
+            "[[test]]\nname='other'\npath='suite/other.rs'\n",
+            "tests/it/main.rs",
+            true,
+        ),
+        // Each of these roots could load the file as one of its modules.
+        ("[lib]\npath='lib.rs'\n", "tests/it/main.rs", false),
+        ("[lib]\npath='tests/lib.rs'\n", "tests/it/main.rs", false),
+        ("[lib]\npath='tests/it/lib.rs'\n", "tests/it/main.rs", false),
+        (
+            "[lib]\npath='tests/it/main.rs'\n",
+            "tests/it/main.rs",
+            false,
+        ),
+    ] {
+        let manifest = format!("{PACKAGE}{extra}");
+        let root = temp_workspace("main-rs-test-root", &[("Cargo.toml", &manifest)])?;
+        let observed = MemberCrates::new(&root).is_non_importable_target_root(Path::new(file));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(observed, expected, "{file}: {manifest}");
+    }
+    Ok(())
+}
+
+#[test]
 fn binary_macro_boundaries_refuse_library_targets_in_build_output() -> Result<(), String> {
     let root = temp_workspace(
         "binary-library-under-target",
@@ -698,6 +734,24 @@ fn binary_macro_boundaries_refuse_library_targets_in_build_output() -> Result<()
         ],
     )?;
     assert!(!MemberCrates::new(&root).is_binary_target_root(Path::new("fuzz/parse.rs")));
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// #21936: a configuration `HEAD` holds decides, also once the disk lost it.
+#[test]
+fn a_committed_cargo_configuration_missing_on_disk_keeps_features_unknown() -> Result<(), String> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    let files = [("Cargo.toml", PRICING), (".cargo/config", "")];
+    let root = temp_workspace("lost-config", &files)?;
+    for (committed, known) in [(None, true), (Some(&b""[..]), false)] {
+        let entries = [(".cargo/config", None), (".cargo/config.toml", committed)];
+        let overlay = CommittedSourceOverlay::from_entries(&root, entries);
+        let features = with_overlay(Some(overlay.into()), || {
+            MemberCrates::new(&root).features_possibly_enabled(Path::new("src/lib.rs"))
+        });
+        assert_eq!(features.is_some(), known, "{committed:?}");
+    }
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
@@ -1134,6 +1188,71 @@ fn the_owners_own_package_names_its_library() -> Result<(), String> {
     assert_eq!(
         names(&files, "pricing/tests/t.rs", "pricing/src/lib.rs")?,
         Vec::<String>::new()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_package_listed_among_its_own_dev_dependencies_names_its_library() -> Result<(), String> {
+    let inherited = "[workspace]\nmembers = [\"pricing\", \"orders\"]\n[workspace.dependencies]\npricing = { path = \"pricing\" }\n";
+    let elsewhere = "[workspace]\nmembers = [\"pricing\", \"orders\"]\n[workspace.dependencies]\npricing = { path = \"fake\" }\n";
+    let own: &[&str] = &["pricing"];
+    let nothing: &[&str] = &[];
+    // Workspace manifest, the dev-dependency entry, the names a test may use.
+    let rows = [
+        (ROOT, "pricing = { path = \".\" }", own),
+        (ROOT, "pricing = { path = \".\", features = [\"x\"] }", own),
+        (ROOT, "pricing = { path = \"../pricing\" }", own),
+        (inherited, "pricing = { workspace = true }", own),
+        (elsewhere, "pricing = { workspace = true }", nothing),
+        (ROOT, "pricing = { workspace = true }", nothing),
+        (ROOT, "pricing = \"0.1\"", nothing),
+        (
+            ROOT,
+            "pricing = { git = \"https://example.com/p\" }",
+            nothing,
+        ),
+        (
+            ROOT,
+            "pricing = { path = \".\", git = \"https://example.com/p\" }",
+            nothing,
+        ),
+        (
+            ROOT,
+            "pricing = { path = \"../orders\", package = \"orders\" }",
+            nothing,
+        ),
+        // One target binds the name to the package, another to a registry
+        // crate: which one a test sees is not known.
+        (
+            ROOT,
+            "pricing = { path = \".\" }\n[target.'cfg(windows)'.dev-dependencies]\npricing = \"0.1\"",
+            nothing,
+        ),
+    ];
+    for (root, entry, expected) in rows {
+        let manifest = format!("{PRICING}[dev-dependencies]\n{entry}\n");
+        let files = [
+            ("Cargo.toml", root),
+            ("pricing/Cargo.toml", manifest.as_str()),
+            ("orders/Cargo.toml", "[package]\nname = \"orders\"\n"),
+        ];
+        assert_eq!(
+            names(&files, "pricing/tests/t.rs", "pricing/src/lib.rs")?,
+            expected,
+            "{root}{entry}"
+        );
+    }
+    // The library may carry another name than the package.
+    let manifest = "[package]\nname = \"pricing-core\"\nversion = \"0.1.0\"\n[lib]\nname = \"pricing\"\n[dev-dependencies]\npricing = { package = \"pricing-core\", path = \".\" }\n";
+    let files = [
+        ("Cargo.toml", ROOT),
+        ("pricing/Cargo.toml", manifest),
+        ("orders/Cargo.toml", "[package]\nname = \"orders\"\n"),
+    ];
+    assert_eq!(
+        names(&files, "pricing/tests/t.rs", "pricing/src/lib.rs")?,
+        own
     );
     Ok(())
 }
@@ -1604,8 +1723,9 @@ fn target_root_answers_are_memoized_per_analysis_only() -> Result<(), String> {
 }
 
 /// #17451: an in-root link holding no manifest or Rust file keeps the
-/// library-root inventory closed; a link reaching Rust source, one leaving
-/// the root, and a `[lib] path` whose `..` steps out of a link do not.
+/// library-root inventory closed, and so does a file link with neither end
+/// named like one (#20685); a link reaching Rust source, one leaving the
+/// root, and a `[lib] path` whose `..` steps out of a link do not.
 #[cfg(unix)]
 #[test]
 fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(), String> {
@@ -1638,7 +1758,23 @@ fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(),
             None,
             false,
         ),
-        ("notes.txt", PathBuf::from("pkg/brew/rg.rb"), None, false),
+        (
+            "pkg/cargo.TOML",
+            PathBuf::from("pkg/brew/sub.toml"),
+            None,
+            false,
+        ),
+        (
+            "pkg/notes.RS",
+            PathBuf::from("pkg/brew/extra.txt"),
+            None,
+            false,
+        ),
+        // A manifest or Rust source stays one under another name.
+        ("notes.txt", PathBuf::from("fuzz/Cargo.toml"), None, false),
+        ("pkg/parse.txt", PathBuf::from("fuzz/parse.rs"), None, false),
+        // Neither end is named like either (#20685: `LICENSE-MIT` links).
+        ("LICENSE-MIT", PathBuf::from("pkg/brew/rg.rb"), None, true),
     ] {
         let manifest = match lib {
             Some(path) => {

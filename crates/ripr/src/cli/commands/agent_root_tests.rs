@@ -100,6 +100,7 @@ fn cli_snapshot_verify_absolute_inputs_retain_literal_unix_root() -> Result<(), 
         after: after.clone(),
         gap_id: None,
         json: true,
+        out: None,
     })?;
     let value: serde_json::Value =
         serde_json::from_str(&verify).map_err(|error| error.to_string())?;
@@ -125,6 +126,7 @@ fn cli_snapshot_verify_absolute_inputs_retain_literal_unix_root() -> Result<(), 
         after: PathBuf::from("target/identity/after.json"),
         gap_id: None,
         json: true,
+        out: None,
     })?;
     app::agent_receipt::validate_agent_receipt_verify_json(&root, &relative)?;
     assert_eq!(
@@ -249,6 +251,7 @@ fn cli_receipt_first_action_reopens_literal_unix_root_and_refuses_decoy() -> Res
         after: after.clone(),
         gap_id: None,
         json: true,
+        out: None,
     })?;
     let verify: serde_json::Value =
         serde_json::from_str(&verify_text).map_err(|error| error.to_string())?;
@@ -488,6 +491,7 @@ fn patch_brief(root: &Path) -> Result<serde_json::Value, String> {
         working_set: crate::cli::agent::AgentBriefWorkingSet::Diff(PathBuf::from("diff.patch")),
         json: true,
         max_seams: 3,
+        out: None,
     })?;
     serde_json::from_str(&rendered).map_err(|error| error.to_string())
 }
@@ -663,6 +667,7 @@ fn cli_non_git_patch_snapshots_refuse_missing_git_revision_provenance() -> Resul
         after,
         gap_id: None,
         json: true,
+        out: None,
     })
     .err()
     .ok_or("non-Git verify was admitted")?;
@@ -718,6 +723,7 @@ fn cli_git_patch_brief_without_base_verifies_real_boundary_edit() -> Result<(), 
         after,
         gap_id: None,
         json: true,
+        out: None,
     })?;
     let value: serde_json::Value =
         serde_json::from_str(&verify).map_err(|error| error.to_string())?;

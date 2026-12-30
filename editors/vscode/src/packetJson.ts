@@ -36,6 +36,10 @@ export function stringValues(value: Record<string, unknown> | undefined): string
  * with them gone a single-quoted span means the same thing in bash, zsh,
  * fish and PowerShell: nothing inside it expands.
  *
+ * Control and invisible formatting characters (`ripr`'s
+ * `needs_terminal_escape` set) are refused anywhere too: they act on
+ * the terminal the command is pasted into, or hide part of it.
+ *
  * Refused outside single-quoted spans: `$`, `(` and `)`, which open command
  * and process substitution (`$(cmd)`, `<(cmd)`, `>(cmd)`; #4225). The server
  * quotes all three, so a quoted gap id such as `'len(x)>0'` still passes.
@@ -49,6 +53,9 @@ export function stringValues(value: Record<string, unknown> | undefined): string
  * Callers pass `isWindowsHost()`: the server quotes for its own host.
  */
 export function hasUnsafeShellMetacharacter(command: string, windowsQuoting = false): boolean {
+  if (TERMINAL_CONTROL.test(command)) {
+    return true;
+  }
   // Single-quoted spans are skipped as a whole so a `"` inside one is still
   // refused and cannot pair up with a later `"` as a console-quoted span.
   const checked = windowsQuoting
@@ -65,6 +72,9 @@ export function hasUnsafeShellMetacharacter(command: string, windowsQuoting = fa
     || spans.some((span, index) => index % 2 === 0 && /[$()]/.test(span))
     || (windowsQuoting && spans.some((span, index) => index % 2 === 1 && /[<>]/.test(span)));
 }
+
+const TERMINAL_CONTROL =
+  /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u061c\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/u;
 
 /**
  * One span in the Windows console form the server's `windows_console_quote`
@@ -106,9 +116,10 @@ export const TEST_RUNNER_VERIFY_COMMAND_PREFIXES: readonly string[] = [
   'venv/bin/python -m pytest',
   'pytest',
   'python -m unittest',
-  // `jest --coverage=false` precedes `jest` so the longer prefix is matched
-  // first: it is the one option a producer emits (#17346).
-  ...['jest --coverage=false', 'jest', 'vitest run', 'ava', 'mocha'].flatMap((bin) => [
+  // Longer Jest prefixes come first so they are matched first. They hold the
+  // two options a producer emits: coverage off (#17346) and a literal path in
+  // place of a pattern (#20657).
+  ...['jest --coverage=false --runTestsByPath', 'jest --coverage=false', 'jest', 'vitest run', 'ava', 'mocha'].flatMap((bin) => [
     `npx --no-install ${bin}`,
     `pnpm exec ${bin}`,
     `yarn ${bin}`,
@@ -124,23 +135,48 @@ export const TEST_RUNNER_VERIFY_COMMAND_PREFIXES: readonly string[] = [
 /**
  * A test-runner verify command names package-relative test paths and node ids,
  * as the LSP's `command_payload_is_safe` requires: an option token could load
- * a config, plugin or module beyond the one test the packet points at, and an
+ * a config, plugin or module beyond the one test the packet points at (except
+ * the package-local config the producer copies from `scripts.test`), and an
  * absolute, home or parent path (`/`, `C:`, `~`, `..`) could run tests outside
  * the producer's package-local scope.
  */
 export function testRunnerCommandLeavesScope(normalized: string): boolean {
+  const command = withoutScriptConfig(normalized);
   const prefix = TEST_RUNNER_VERIFY_COMMAND_PREFIXES.find((candidate) =>
-    normalized === candidate || normalized.startsWith(`${candidate} `)
+    command === candidate || command.startsWith(`${candidate} `)
   );
   if (prefix === undefined) {
     return false;
   }
   return normalized.includes('../')
     || normalized.includes('..\\')
-    || normalized.slice(prefix.length).split(' ').some((word) => {
-      const bare = word.replace(/^['"]/, '');
+    || command.slice(prefix.length).split(' ').some((word) => {
+      // Every quote goes: `''-p` and `"-p"` both reach the runner as `-p`.
+      const bare = word.replace(/['"]/g, '');
       return /^[-/\\~]/.test(bare) || /^[A-Za-z]:/.test(bare) || bare === '..';
     });
+}
+
+/**
+ * The command without the one `--config <path>` the TypeScript producer puts
+ * directly after `jest` or `vitest run` when `scripts.test` names a config
+ * (#17346); for Jest its `--coverage=false` must follow. The path must pass
+ * the server's `verify_config_path_is_package_local` test: package-local,
+ * literal in every supported shell and not an option. Anything else is left in
+ * place, where the leading `-` is refused.
+ */
+function withoutScriptConfig(command: string): string {
+  const match = /^((?:npx --no-install|pnpm exec|yarn|bun run) (?:jest|vitest run)) --config (?:'([^']*)'|"([^"]*)"|([^\s'"]+))( .*)?$/.exec(command);
+  const config = match?.[2] ?? match?.[3] ?? match?.[4];
+  if (match === null || config === undefined) {
+    return command;
+  }
+  const rest = match[5] ?? '';
+  const packageLocal = /^[A-Za-z0-9._@+][A-Za-z0-9._/@+ -]*$/.test(config)
+    && config.trim() === config
+    && !config.split('/').includes('..');
+  const inPlace = match[1].endsWith('vitest run') || `${rest} `.startsWith(' --coverage=false ');
+  return packageLocal && inPlace ? `${match[1]}${rest}` : command;
 }
 
 /**
@@ -156,10 +192,13 @@ export function rootedTestRunnerVerifyCommandIsSafe(
   if (!match) {
     return false;
   }
-  if (hasUnsafeShellMetacharacter(trimmed, isWindowsHost())) {
+  // Only the runner is scanned. The wrapper's own `(`, `&&` and `)` are fixed
+  // by the pattern, and the root token must equal the server's quoting of a
+  // selected root below, so neither can carry an operator of its own.
+  const [, rootToken, inner] = match;
+  if (hasUnsafeShellMetacharacter(inner, isWindowsHost()) || inner.includes('<') || inner.includes('>')) {
     return false;
   }
-  const [, rootToken, inner] = match;
   const rootMatches = redirectRoots.some((root) => {
     if (!path.isAbsolute(root)) {
       return false;
@@ -200,34 +239,31 @@ export function serverShellArg(value: string, windows: boolean = isWindowsHost()
 }
 
 /**
- * Whether the tail of a `> file` redirect writes exactly `artifact`.
+ * Whether the tail of a `> file` redirect writes a file under
+ * `<displayRoot>/target/ripr/`, as the server's `redirect_target_is_ripr_artifact`
+ * requires of the redirect it anchors under the command's `--root` (#4001).
  *
- * The server renders the tail with its `shell_arg` quoting: bare when every
- * character is in `[A-Za-z0-9._/:-]`, otherwise single-quoted. Since #3938 it
- * anchors the target at the resolved `--root` with forward slashes, so a
- * `--root .` command names `artifact` under the server's cwd. The legacy
- * relative form is still accepted. Any other root, file, `..` segment or
- * trailing token is rejected. Callers check the text before the redirect
- * with `hasUnsafeShellMetacharacter`; this function owns the tail.
+ * `displayRoot` is the forward-slash spelling the command's own `--root`
+ * names, so a redirect under another spelling or another root is refused, as
+ * is a relative target: it would follow the terminal's directory. The tail
+ * must be exactly the server's `shell_arg` rendering of one path, with no
+ * empty, `.` or `..` segment below the root. A segment ending in a dot or a
+ * space, or holding `:`, names some other file on Windows. Callers check the
+ * text before the redirect with `hasUnsafeShellMetacharacter`; this function
+ * owns the tail.
  */
-export function redirectTargetMatches(
+export function redirectTargetIsRiprArtifact(
   tail: string,
-  artifact: string,
-  roots: readonly string[],
+  displayRoot: string,
   windowsQuoting = false
 ): boolean {
   const target = redirectTailPath(tail, windowsQuoting);
-  if (target === undefined) {
+  if (target === undefined || serverShellArg(target, windowsQuoting) !== tail) {
     return false;
   }
-  if (target === artifact) {
-    return true;
-  }
-  if (!path.isAbsolute(target) || target.split('/').includes('..')) {
-    return false;
-  }
-  const expected = normalizePath(target);
-  return roots.some((root) => normalizePath(path.join(root, artifact)) === expected);
+  const artifacts = `${displayRoot.replace(/\/$/, '')}/target/ripr/`;
+  return target.startsWith(artifacts)
+    && target.slice(artifacts.length).split('/').every((segment) => !/^$|[. ]$|:/.test(segment));
 }
 
 /**
@@ -252,6 +288,38 @@ function redirectTailPath(tail: string, windowsQuoting = false): string | undefi
 }
 
 /**
+ * Split `command` at its one stdout redirect, ` > <tail>`. Only the spans a
+ * shell leaves literal are skipped (single quotes, and with `windowsQuoting`
+ * console double quotes), so a quoted `>` is argument data. `undefined` when
+ * an unquoted `<` or any operator other than a spaced `>` (`>>`, `2>`, `>f`)
+ * is there. The tail is returned as written; its own checks refuse a second
+ * redirect, since a tail must be one token.
+ */
+export function splitStdoutRedirect(
+  command: string,
+  windowsQuoting = false
+): { body: string; tail?: string } | undefined {
+  let quote: string | undefined;
+  for (let index = 0; index < command.length; index += 1) {
+    const character = command[index];
+    if (quote !== undefined) {
+      if (character === quote) {
+        quote = undefined;
+      }
+    } else if (character === "'" || (windowsQuoting && character === '"')) {
+      quote = character;
+    } else if (character === '<') {
+      return undefined;
+    } else if (character === '>') {
+      return command[index - 1] === ' ' && command[index + 1] === ' '
+        ? { body: command.slice(0, index - 1), tail: command.slice(index + 2) }
+        : undefined;
+    }
+  }
+  return { body: command };
+}
+
+/**
  * Whether every shell redirect in `command` writes inside the workspace
  * (#4265). Call it only on a command `hasUnsafeShellMetacharacter` accepts:
  * with `"` and `\` refused, single quotes alone delimit the spans a shell
@@ -271,29 +339,14 @@ export function redirectStaysInWorkspace(
   roots: readonly string[],
   windowsQuoting = false
 ): boolean {
-  let at = -1;
-  let quote: string | undefined;
-  for (let index = 0; index < command.length && at < 0; index += 1) {
-    const character = command[index];
-    const quoted = quote !== undefined;
-    if (character === quote) {
-      quote = undefined;
-    } else if (!quoted && (character === "'" || (windowsQuoting && character === '"'))) {
-      quote = character;
-    } else if (!quoted && character === '<') {
-      return false;
-    } else if (!quoted && character === '>') {
-      at = index;
-    }
-  }
-  if (at < 0) {
-    return true;
-  }
-  // The tail must be one token, so a second `>` or `<` after it fails there.
-  if (command[at - 1] !== ' ' || command[at + 1] !== ' ') {
+  const split = splitStdoutRedirect(command, windowsQuoting);
+  if (split === undefined) {
     return false;
   }
-  const target = redirectTailPath(command.slice(at + 2), windowsQuoting);
+  if (split.tail === undefined) {
+    return true;
+  }
+  const target = redirectTailPath(split.tail, windowsQuoting);
   if (target === undefined || target.split('/').includes('..')) {
     return false;
   }
