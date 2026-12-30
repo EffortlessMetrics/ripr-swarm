@@ -7,6 +7,20 @@ struct OwnedCandidate {
     entry: ClassifiedSeam,
     why_now: AgentBriefWhyNow,
     second_stage: bool,
+    // #21204: matched the working set on a changed line or in a changed
+    // function, so it is kept past the cap for the gate to judge.
+    scoped: bool,
+    twin: Option<(TwinRole, String)>,
+}
+
+impl OwnedCandidate {
+    fn selected(&self) -> AgentBriefSelectedSeam<'_> {
+        AgentBriefSelectedSeam {
+            seam: &self.entry,
+            why_now: self.why_now.clone(),
+            arm_result: None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -213,6 +227,7 @@ impl<'a> BoundedAgentBrief<'a> {
             }
         }
         let direct = why_now_for(&entry, &self.normalized);
+        let scoped = direct.is_some() && self.changed_scope.contains(&entry.seam);
         let why_now = if let Some(why_now) = direct {
             if !self.matched_scope {
                 // Fallback never contributes once any scoped seam is represented,
@@ -254,23 +269,29 @@ impl<'a> BoundedAgentBrief<'a> {
             .visible_candidates
             .checked_add(1)
             .ok_or("streamed review candidate count overflow")?;
-        self.candidates.push(OwnedCandidate {
+        let candidate = OwnedCandidate {
             ordinal,
+            second_stage: self.first_stage.is_some(),
+            scoped,
+            twin: twin_key(&entry.seam),
             entry,
             why_now,
-            second_stage: self.first_stage.is_some(),
-        });
+        };
+        // The list stays ranked: a changed-scope seam is never dropped, so a
+        // large diff must not re-sort it on every observation.
         let policy = self.policy;
-        self.candidates.sort_by(|left, right| {
+        let position = self.candidates.partition_point(|retained| {
             compare_selected_parts(
-                &left.entry,
-                &left.why_now,
-                &right.entry,
-                &right.why_now,
+                &retained.entry,
+                &retained.why_now,
+                &candidate.entry,
+                &candidate.why_now,
                 policy,
             )
-            .then(left.ordinal.cmp(&right.ordinal))
+            .then(retained.ordinal.cmp(&candidate.ordinal))
+                == Ordering::Less
         });
+        self.candidates.insert(position, candidate);
         self.retain_top();
         Ok(())
     }
@@ -281,7 +302,9 @@ impl<'a> BoundedAgentBrief<'a> {
     /// as a definite survivor would drop the seam the complete selection shows
     /// in its place.
     ///
-    /// Payload retention stays bounded at twice the cap. When more unmatched
+    /// A seam on a changed line or in a changed function is never dropped:
+    /// the gate judges each one the cap cuts (#21204). Retention of every
+    /// other seam stays bounded at twice the cap. When more unmatched
     /// twins than that rank ahead of the cap, a seam the complete selection
     /// could show may be dropped; `retention_overflow` records it so the
     /// selection says so instead of claiming parity.
@@ -297,7 +320,7 @@ impl<'a> BoundedAgentBrief<'a> {
         // four times the cap.
         let protect = self.first_stage.is_some();
         self.candidates.retain(|candidate| {
-            let protected = protect && !candidate.second_stage;
+            let protected = candidate.scoped || (protect && !candidate.second_stage);
             if definite >= limit && !protected {
                 return false;
             }
@@ -306,10 +329,7 @@ impl<'a> BoundedAgentBrief<'a> {
                 return false;
             }
             kept += 1;
-            if !matches!(
-                twin_key(&candidate.entry.seam),
-                Some((TwinRole::ReturnValue, _))
-            ) {
+            if !matches!(candidate.twin, Some((TwinRole::ReturnValue, _))) {
                 definite += 1;
             }
             true
@@ -347,8 +367,8 @@ impl<'a> BoundedAgentBrief<'a> {
                         .ok_or("streamed review fold count overflow")?;
                     self.candidates.retain(|candidate| {
                         !matches!(
-                            twin_key(&candidate.entry.seam),
-                            Some((TwinRole::ReturnValue, retained)) if retained == key
+                            &candidate.twin,
+                            Some((TwinRole::ReturnValue, retained)) if *retained == key
                         )
                     });
                 }
@@ -413,7 +433,9 @@ impl<'a> BoundedAgentBrief<'a> {
     pub(crate) fn selection(&self) -> Result<AgentBriefSelection<'_>, String> {
         // Unfolded return-value twins may be retained past the cap; only the
         // first `limit` are shown.
-        let shown = &self.candidates[..self.candidates.len().min(self.limit)];
+        let (shown, past_cap) = self
+            .candidates
+            .split_at(self.candidates.len().min(self.limit));
         let mut warnings = grouped_omission_warnings(
             self.named_omissions
                 .iter()
@@ -484,13 +506,11 @@ impl<'a> BoundedAgentBrief<'a> {
             returned: shown.len(),
             default: DEFAULT_AGENT_BRIEF_MAX_SEAMS,
             hard_cap: AGENT_BRIEF_HARD_MAX_SEAMS,
-            top_seams: shown
+            top_seams: shown.iter().map(OwnedCandidate::selected).collect(),
+            cut_scoped_seams: past_cap
                 .iter()
-                .map(|item| AgentBriefSelectedSeam {
-                    seam: &item.entry,
-                    why_now: item.why_now.clone(),
-                    arm_result: None,
-                })
+                .filter(|item| item.scoped)
+                .map(OwnedCandidate::selected)
                 .collect(),
             warnings,
             omitted_by_cap: omitted,

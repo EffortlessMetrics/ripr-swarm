@@ -55,7 +55,7 @@ pub(crate) const ABSENT_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks 
 
 /// The warning that marks a calibrated-gate block caused by the review cap
 /// dropping seams that a card would place on a changed line (#21204).
-pub(crate) const CAP_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the review cap may have left seams in the changed code out of the gate input: no decision was made for the omitted seams, so the listed decisions are not evidence that the whole change is tested; split the change so each diff touches fewer functions, or run in a mode that does not block on unjudged changes";
+pub(crate) const CAP_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the review cap may have left seams in the changed code out of the gate input: no decision was made for the omitted seams, so the listed decisions are not evidence that the whole change is tested; rerun `ripr gate check --base <rev>` with this ripr, split the change so each diff touches fewer functions, or run in a mode that does not block on unjudged changes";
 /// The closed top-level `status` set a gate decision may carry
 /// (`schemas/ripr/gate-decision.schema.json`, in schema order), mirrored
 /// from the `top_level_status` producer. Consumers validating an unknown
@@ -433,6 +433,7 @@ pub(crate) fn build_gate_decision_report_for(
     // are display-only and must not count as unjudged seams (#21622).
     if gap_ledger.is_none() && pr_guidance.is_object() {
         disclose_cap_omitted_seams_from_guidance_suppressed(&mut analysis_scope, &pr_guidance);
+        verify_itemized_cap_cards(&mut analysis_scope, &pr_guidance);
     }
     // #14082: a changed file the parser declined yields no seams, and a seam
     // withheld as a static limitation never becomes a candidate, so zero
@@ -912,9 +913,53 @@ fn candidates_from_pr_guidance(value: &Value) -> Vec<GateCandidate> {
         .into_iter()
         .flatten()
     {
-        candidates.push(candidate_from_guidance_item("suppressed", item, true));
+        let (source, suppressed) = suppressed_array_lane(item);
+        candidates.push(candidate_from_guidance_item(source, item, suppressed));
     }
     candidates
+}
+
+/// Whether a `suppressed[]` item is the full card of a seam the review cap
+/// left out of the listed lanes (#21204). A bare `summary_cap` row (a gap
+/// ledger record, or an older producer) carries too little to be judged.
+fn is_cap_cut_card(item: &Value) -> bool {
+    item.get("reason").and_then(Value::as_str) == Some("summary_cap")
+        && ["seam_id", "grip_class", "summary_reason"]
+            .iter()
+            .all(|key| item.get(key).and_then(Value::as_str).is_some())
+}
+
+/// The lane and suppression state one `suppressed[]` item is judged under: a
+/// cap-cut card is judged exactly as a `summary_only` item is.
+fn suppressed_array_lane(item: &Value) -> (&'static str, bool) {
+    if is_cap_cut_card(item) {
+        ("summary_only", false)
+    } else {
+        ("suppressed", true)
+    }
+}
+
+/// Keeps `cap_omitted_seams_itemized` on the reported scope only when the
+/// document holds that many full cap-cut cards (#21204). A count the cards do
+/// not back leaves the cap warning in force.
+fn verify_itemized_cap_cards(analysis_scope: &mut Option<Value>, pr_guidance: &Value) {
+    let Some(scope) = analysis_scope.as_mut().and_then(Value::as_object_mut) else {
+        return;
+    };
+    let cards = pr_guidance
+        .get("suppressed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| is_cap_cut_card(item))
+        .count();
+    let backed = scope
+        .get("cap_omitted_seams_itemized")
+        .and_then(Value::as_u64)
+        .is_some_and(|claimed| u64::try_from(cards) == Ok(claimed));
+    if !backed {
+        scope.remove("cap_omitted_seams_itemized");
+    }
 }
 
 /// The PR-guidance findings the gate judges from the guidance although a gap
@@ -993,6 +1038,11 @@ fn guidance_candidates_outside_ledger(
             .into_iter()
             .flatten()
         {
+            let (source, suppressed) = if source == "suppressed" {
+                suppressed_array_lane(item)
+            } else {
+                (source, suppressed)
+            };
             let candidate = candidate_from_guidance_item(source, item, suppressed);
             // Match on the item's own gap id even where the candidate
             // withholds it.
@@ -2027,7 +2077,11 @@ fn static_limited_scope_warning(scope: &Value) -> Option<String> {
 /// line (`cap_omitted_seams_may_include_changed_lines: false`, #17806). Only a
 /// card placed on a changed line can block: the seam's own line changed, or
 /// another line of its function did, and the producer's statement covers
-/// both. A count that is not a non-negative integer warns too, and so does a
+/// both. Silent too when every dropped seam is accounted for:
+/// `cap_omitted_seams_itemized` full cards the gate judged (verified against
+/// the document by `verify_itemized_cap_cards`) plus
+/// `cap_omitted_seams_not_itemized` seams the producer had no card to add
+/// for. A count that is not a non-negative integer warns too, and so does a
 /// statement that is not a boolean.
 fn cap_omitted_scope_warning(scope: &Value) -> Option<String> {
     let value = scope.get("cap_omitted_seams")?;
@@ -2035,14 +2089,16 @@ fn cap_omitted_scope_warning(scope: &Value) -> Option<String> {
     Some(match value.as_u64() {
         Some(0) => return None,
         Some(_) if may_include_changed_lines == Some(&Value::Bool(false)) => return None,
+        Some(count) if cap_omissions_all_judged(scope, count) => return None,
         Some(count) if may_include_changed_lines.is_none_or(|statement| statement.is_boolean()) => {
             format!(
                 "analysis_scope lists cap_omitted_seams: {count} seam(s) in the reviewed scope \
                  were left out by the review cap and may sit on changed lines or in changed \
                  functions; no gate decision was made for them, so the decisions listed here \
-                 are not evidence that the whole change is tested; split the change so each \
-                 diff touches fewer functions, then rerun (a single function with more seams \
-                 than the cap, or a change inside a nested function, cannot be judged in full yet)"
+                 are not evidence that the whole change is tested; rerun `ripr gate check \
+                 --base <rev>` with this ripr, which lists those seams for the gate, or split \
+                 the change so each diff touches fewer functions (with gap-ledger guidance, \
+                 pass the ledger with `--gap-ledger`)"
             )
         }
         Some(_) => "analysis_scope has a malformed cap_omitted_seams_may_include_changed_lines, \
@@ -2056,6 +2112,14 @@ fn cap_omitted_scope_warning(scope: &Value) -> Option<String> {
                  then rerun"
             .to_string(),
     })
+}
+
+fn cap_omissions_all_judged(scope: &Value, omitted: u64) -> bool {
+    let count = |key: &str| scope.get(key).and_then(Value::as_u64);
+    count("cap_omitted_seams_itemized")
+        .zip(count("cap_omitted_seams_not_itemized"))
+        .and_then(|(itemized, rest)| itemized.checked_add(rest))
+        == Some(omitted)
 }
 
 /// The warning for seams the review cap left out of the gate input (#21204),

@@ -191,10 +191,19 @@ counts the ranked seams the cap dropped, and
 `cap_omitted_seams_may_include_changed_lines` says whether one of them may be
 a seam that would be placed on a changed line: its own line changed, or
 another line of its function did. `false` is a guarantee; `true` is
-conservative. The gate judges only the listed seams, so it treats a
-nonzero or malformed count as a warning, unless that statement is `false`, and
-`calibrated-gate` blocks on it (#21204). In the other modes the dropped seams
-are still unjudged: the warning is a disclosure, not a decision about them.
+conservative.
+
+The cap bounds what is shown, not what the gate judges (#21204). Every dropped
+seam on a changed line or in a changed function is listed in `suppressed` with
+its full card, reason `summary_cap`, and a `summary_reason`, after the same
+suppression policy and nearby-test rules as a listed seam. The gate decides
+each such card exactly as a `summary_only` item.
+`cap_omitted_seams_itemized` counts those cards and
+`cap_omitted_seams_not_itemized` the other dropped seams; the two sum to
+`cap_omitted_seams`. When the sum or the card count does not hold, or the
+document predates the fields, the gate treats a nonzero or malformed count as a
+warning, unless the changed-line statement is `false`, and `calibrated-gate`
+blocks on it.
 
 The diff is the committed `--base`/`--head` range, but owners, tests and
 evidence are read from the files on disk. After diff discovery the command

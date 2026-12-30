@@ -860,7 +860,33 @@ fn cap_cut_gap_is_disclosed(edit_beside_the_gap: bool) -> Result<(), String> {
         capped_review["analysis_scope"]["cap_omitted_seams_may_include_changed_lines"], true,
         "{capped_review}"
     );
-    let (capped, capped_gate) = gate("capped-review.json", "acknowledgeable", &[])?;
+    // The produced document itemizes the cut seams, so the gate judges them.
+    let (judged, judged_gate) = gate("capped-review.json", "acknowledgeable", &[])?;
+    assert_eq!(judged.status.code(), Some(3), "{judged_gate}");
+    assert_eq!(judged_gate["summary"]["blocking"], 1, "{judged_gate}");
+    assert!(judged_gate.to_string().contains("fee30"), "{judged_gate}");
+    assert!(
+        !judged_gate["warnings"]
+            .to_string()
+            .contains("cap_omitted_seams"),
+        "{judged_gate}"
+    );
+    // A document from a producer that only counts them: bare rows.
+    let mut old = capped_review.clone();
+    for item in old["suppressed"]
+        .as_array_mut()
+        .ok_or("no suppressed array")?
+    {
+        *item = serde_json::json!({
+            "seam_id": item["seam_id"],
+            "file": item["seam"]["file"],
+            "line": item["seam"]["line"],
+            "reason": item["reason"],
+            "message": item["message"],
+        });
+    }
+    write(&root, "old-review.json", &old.to_string())?;
+    let (capped, capped_gate) = gate("old-review.json", "acknowledgeable", &[])?;
     // The fixture must really be the hidden case: the gap has no decision.
     assert_eq!(capped_gate["summary"]["blocking"], 0, "{capped_gate}");
     assert!(
@@ -902,7 +928,7 @@ fn cap_cut_gap_is_disclosed(edit_beside_the_gap: bool) -> Result<(), String> {
         ],
     )?;
     let calibrated = ["--baseline", "baseline.json"];
-    let (blocked, blocked_gate) = gate("capped-review.json", "calibrated-gate", &calibrated)?;
+    let (blocked, blocked_gate) = gate("old-review.json", "calibrated-gate", &calibrated)?;
     assert_eq!(blocked_gate["summary"]["blocking"], 0, "{blocked_gate}");
     assert_eq!(blocked_gate["status"], "blocked", "{blocked_gate}");
     assert_eq!(blocked.status.code(), Some(3), "{blocked_gate}");
@@ -915,7 +941,7 @@ fn cap_cut_gap_is_disclosed(edit_beside_the_gap: bool) -> Result<(), String> {
     );
     assert_eq!(stderr.matches(&expected).count(), 1, "{stderr}");
     // baseline-check blocks only new debt, so the cap stays a warning there.
-    let (baselined, baselined_gate) = gate("capped-review.json", "baseline-check", &calibrated)?;
+    let (baselined, baselined_gate) = gate("old-review.json", "baseline-check", &calibrated)?;
     assert_eq!(baselined.status.code(), Some(0), "{baselined_gate}");
     assert_eq!(baselined_gate["status"], "advisory", "{baselined_gate}");
     assert!(
@@ -947,7 +973,7 @@ fn cap_cut_gap_is_disclosed(edit_beside_the_gap: bool) -> Result<(), String> {
         ],
     )?;
     let with_ledger = ["--baseline", "baseline.json", "--gap-ledger", "ledger.json"];
-    let (ledger, ledger_gate) = gate("capped-review.json", "calibrated-gate", &with_ledger)?;
+    let (ledger, ledger_gate) = gate("old-review.json", "calibrated-gate", &with_ledger)?;
     assert_eq!(
         ledger_gate["analysis_scope"]["scope"], "gap_ledger_artifact",
         "{ledger_gate}"

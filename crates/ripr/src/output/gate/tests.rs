@@ -6385,6 +6385,7 @@ fn e2e_review_comments_doc_with_outcome(
         default: DEFAULT_AGENT_BRIEF_MAX_SEAMS,
         hard_cap: AGENT_BRIEF_HARD_MAX_SEAMS,
         top_seams: Vec::new(),
+        cut_scoped_seams: Vec::new(),
         warnings: Vec::new(),
         omitted_by_cap,
         omitted_by_policy: 0,

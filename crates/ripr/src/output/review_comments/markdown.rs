@@ -389,6 +389,25 @@ fn push_suppressed_items(lines: &mut Vec<String>, value: Option<&Value>) {
             {
                 format!("{reason} ({message})")
             }
+            // #21204: a full card under `summary_cap` was cut from the lists
+            // above for space only. The gate judges it like a listed item,
+            // so it must not read as silenced.
+            _ if reason == "summary_cap" && string_field(item, "grip_class").is_some() => {
+                let place = item
+                    .get("placement")
+                    .and_then(Value::as_object)
+                    .and_then(|placement| {
+                        Some(format!(
+                            " at {}:{}",
+                            placement.get("path").and_then(Value::as_str)?,
+                            placement.get("line").and_then(Value::as_u64)?
+                        ))
+                    })
+                    .unwrap_or_default();
+                format!(
+                    "{reason} (not suppressed: past the review list limit{place}; `ripr gate` still judges it)"
+                )
+            }
             _ => reason.to_string(),
         };
         lines.push(format!(
