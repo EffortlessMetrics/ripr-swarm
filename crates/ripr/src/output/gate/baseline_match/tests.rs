@@ -30,11 +30,7 @@ fn unchanged(canonical: &str, seam_id: &str, expression: &str, line: u64) -> Gat
     candidate_from_guidance_item("summary_only", &card, false)
 }
 
-fn entry(
-    canonical: Option<&str>,
-    seam_id: Option<&str>,
-    fallback: Option<&str>,
-) -> Value {
+fn entry(canonical: Option<&str>, seam_id: Option<&str>, fallback: Option<&str>) -> Value {
     entry_at(canonical, seam_id, fallback, None)
 }
 
@@ -259,7 +255,8 @@ fn a_card_for_another_language_has_no_check_gap_id() {
 }
 
 #[test]
-fn a_moved_rust_check_gap_keeps_its_baseline_entry_without_rehashing_canonical_ids() {
+fn a_moved_rust_check_gap_keeps_its_baseline_entry_without_rehashing_canonical_ids()
+-> Result<(), String> {
     // #20369: canonical ids still carry the file-qualified owner; relocation
     // joins on the file-agnostic `gap:rust:` key only after the owner leaves
     // the recorded file at the evaluated head.
@@ -274,32 +271,25 @@ fn a_moved_rust_check_gap_keeps_its_baseline_entry_without_rehashing_canonical_i
         SeamKind::PredicateBoundary,
         EXPRESSION,
     )
-    .expect("rust gap id");
+    .ok_or_else(|| "rust gap id".to_string())?;
     let new_check = rust_gap_id_for_seam_shape(
         "src/metrics.rs",
         "src/metrics.rs::clip_distance",
         SeamKind::PredicateBoundary,
         EXPRESSION,
     )
-    .expect("rust gap id");
+    .ok_or_else(|| "rust gap id".to_string())?;
     assert_ne!(old_check, new_check);
 
-    let root = std::env::temp_dir().join(format!(
-        "ripr-20369-move-{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("ripr-20369-move-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("src")).expect("mkdir");
-    fs::write(
-        root.join("src/lib.rs"),
-        "pub fn other() {}\n",
-    )
-    .expect("write lib");
+    fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    fs::write(root.join("src/lib.rs"), "pub fn other() {}\n").map_err(|error| error.to_string())?;
     fs::write(
         root.join("src/metrics.rs"),
         "pub fn clip_distance(x: u32) -> u32 { if x > 10 { x } else { 0 } }\n",
     )
-    .expect("write metrics");
+    .map_err(|error| error.to_string())?;
 
     let baseline = [entry_at(
         Some(old_check.as_str()),
@@ -325,10 +315,12 @@ fn a_moved_rust_check_gap_keeps_its_baseline_entry_without_rehashing_canonical_i
         [BaselineMatch::Identity]
     );
     let _ = fs::remove_dir_all(&root);
+    Ok(())
 }
 
 #[test]
-fn a_second_rust_gap_with_the_same_short_owner_blocks_while_the_first_remains() {
+fn a_second_rust_gap_with_the_same_short_owner_blocks_while_the_first_remains() -> Result<(), String>
+{
     use crate::analysis::language::rust_gap_id_for_seam_shape;
     use crate::analysis::seams::SeamKind;
     use std::fs;
@@ -340,31 +332,28 @@ fn a_second_rust_gap_with_the_same_short_owner_blocks_while_the_first_remains() 
         SeamKind::PredicateBoundary,
         EXPRESSION,
     )
-    .expect("rust gap id");
+    .ok_or_else(|| "rust gap id".to_string())?;
     let check_c = rust_gap_id_for_seam_shape(
         "src/c.rs",
         "src/c.rs::fee",
         SeamKind::PredicateBoundary,
         EXPRESSION,
     )
-    .expect("rust gap id");
+    .ok_or_else(|| "rust gap id".to_string())?;
 
-    let root = std::env::temp_dir().join(format!(
-        "ripr-20369-dup-{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("ripr-20369-dup-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("src")).expect("mkdir");
+    fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
     fs::write(
         root.join("src/a.rs"),
         "pub fn fee(amount: u32, threshold: u32) -> u32 { if amount >= threshold { amount - 5 } else { amount } }\n",
     )
-    .expect("write a");
+    .map_err(|error| error.to_string())?;
     fs::write(
         root.join("src/c.rs"),
         "pub fn fee(amount: u32, threshold: u32) -> u32 { amount }\n",
     )
-    .expect("write c");
+    .map_err(|error| error.to_string())?;
 
     let baseline = [entry_at(
         Some(check_a.as_str()),
@@ -374,12 +363,26 @@ fn a_second_rust_gap_with_the_same_short_owner_blocks_while_the_first_remains() 
     )];
     let at_a = candidate_from_guidance_item(
         "comments",
-        &rust_card("src/a.rs", "src/a.rs::fee", Some("gap:a"), "seam-a", EXPRESSION, 1),
+        &rust_card(
+            "src/a.rs",
+            "src/a.rs::fee",
+            Some("gap:a"),
+            "seam-a",
+            EXPRESSION,
+            1,
+        ),
         false,
     );
     let at_c = candidate_from_guidance_item(
         "comments",
-        &rust_card("src/c.rs", "src/c.rs::fee", Some("gap:c"), "seam-c", EXPRESSION, 1),
+        &rust_card(
+            "src/c.rs",
+            "src/c.rs::fee",
+            Some("gap:c"),
+            "seam-c",
+            EXPRESSION,
+            1,
+        ),
         false,
     );
     assert_eq!(at_a.check_gap_id.as_deref(), Some(check_a.as_str()));
@@ -392,10 +395,11 @@ fn a_second_rust_gap_with_the_same_short_owner_blocks_while_the_first_remains() 
         vec![false, true]
     );
     let _ = fs::remove_dir_all(&root);
+    Ok(())
 }
 
 #[test]
-fn an_impl_function_that_stays_blocks_a_new_gap_in_another_file() {
+fn an_impl_function_that_stays_blocks_a_new_gap_in_another_file() -> Result<(), String> {
     use crate::analysis::language::rust_gap_id_for_seam_shape;
     use crate::analysis::seams::SeamKind;
     use std::fs;
@@ -407,32 +411,29 @@ fn an_impl_function_that_stays_blocks_a_new_gap_in_another_file() {
         SeamKind::PredicateBoundary,
         EXPRESSION,
     )
-    .expect("rust gap id");
+    .ok_or_else(|| "rust gap id".to_string())?;
     let check_c = rust_gap_id_for_seam_shape(
         "src/c.rs",
         "src/c.rs::impl A::fee",
         SeamKind::PredicateBoundary,
         EXPRESSION,
     )
-    .expect("rust gap id");
+    .ok_or_else(|| "rust gap id".to_string())?;
     assert_ne!(check_a, check_c);
 
-    let root = std::env::temp_dir().join(format!(
-        "ripr-20369-impl-dup-{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("ripr-20369-impl-dup-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("src")).expect("mkdir");
+    fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
     fs::write(
         root.join("src/a.rs"),
         "struct A;\nimpl A { pub fn fee(amount: u32, threshold: u32) -> u32 { if amount >= threshold { amount - 5 } else { amount } } }\n",
     )
-    .expect("write a");
+    .map_err(|error| error.to_string())?;
     fs::write(
         root.join("src/c.rs"),
         "struct A;\nimpl A { pub fn fee(amount: u32, threshold: u32) -> u32 { amount } }\n",
     )
-    .expect("write c");
+    .map_err(|error| error.to_string())?;
 
     let baseline = [entry_at(
         Some(check_a.as_str()),
@@ -457,10 +458,11 @@ fn an_impl_function_that_stays_blocks_a_new_gap_in_another_file() {
         [BaselineMatch::New(NewGap::Unlisted)]
     );
     let _ = fs::remove_dir_all(&root);
+    Ok(())
 }
 
 #[test]
-fn a_missing_recorded_file_allows_relocating_the_gap() {
+fn a_missing_recorded_file_allows_relocating_the_gap() -> Result<(), String> {
     use crate::analysis::language::rust_gap_id_for_seam_shape;
     use crate::analysis::seams::SeamKind;
     use std::fs;
@@ -472,26 +474,23 @@ fn a_missing_recorded_file_allows_relocating_the_gap() {
         SeamKind::PredicateBoundary,
         EXPRESSION,
     )
-    .expect("rust gap id");
+    .ok_or_else(|| "rust gap id".to_string())?;
     let new_check = rust_gap_id_for_seam_shape(
         "src/b.rs",
         "src/b.rs::fee",
         SeamKind::PredicateBoundary,
         EXPRESSION,
     )
-    .expect("rust gap id");
+    .ok_or_else(|| "rust gap id".to_string())?;
 
-    let root = std::env::temp_dir().join(format!(
-        "ripr-20369-missing-{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("ripr-20369-missing-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("src")).expect("mkdir");
+    fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
     fs::write(
         root.join("src/b.rs"),
         "pub fn fee(amount: u32, threshold: u32) -> u32 { if amount >= threshold { amount - 5 } else { amount } }\n",
     )
-    .expect("write b");
+    .map_err(|error| error.to_string())?;
 
     let baseline = [entry_at(
         Some(old_check.as_str()),
@@ -501,7 +500,14 @@ fn a_missing_recorded_file_allows_relocating_the_gap() {
     )];
     let moved = candidate_from_guidance_item(
         "comments",
-        &rust_card("src/b.rs", "src/b.rs::fee", Some("gap:b"), "seam-b", EXPRESSION, 1),
+        &rust_card(
+            "src/b.rs",
+            "src/b.rs::fee",
+            Some("gap:b"),
+            "seam-b",
+            EXPRESSION,
+            1,
+        ),
         false,
     );
     assert_eq!(moved.check_gap_id.as_deref(), Some(new_check.as_str()));
@@ -510,4 +516,5 @@ fn a_missing_recorded_file_allows_relocating_the_gap() {
         [BaselineMatch::Identity]
     );
     let _ = fs::remove_dir_all(&root);
+    Ok(())
 }

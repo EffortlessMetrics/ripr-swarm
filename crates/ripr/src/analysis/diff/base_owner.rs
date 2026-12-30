@@ -624,7 +624,10 @@ pub(crate) fn rust_gap_qualified_owner_still_in_file_source(
     qualified_owner: &str,
 ) -> Option<bool> {
     let qualified_owner = unraw(qualified_owner);
-    let name = qualified_owner.rsplit("::").next().unwrap_or(qualified_owner);
+    let name = qualified_owner
+        .rsplit("::")
+        .next()
+        .unwrap_or(qualified_owner);
     let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
     let root = parse.tree().syntax().clone();
     Some(named_functions(&root, name).any(|function| {

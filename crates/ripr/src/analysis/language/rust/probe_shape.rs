@@ -128,7 +128,6 @@ const RUST_CHECK_GAP_BEHAVIOR_KINDS: &[&str] = &[
     "static_unknown",
 ];
 
-/// Workspace-relative file and qualified owner from a `gap:rust:` check id.
 /// Qualified owner segment minted into a `gap:rust:` id for `function`.
 pub(crate) fn rust_gap_qualified_owner_for_function(
     file: &Path,
@@ -146,6 +145,7 @@ pub(crate) fn rust_gap_qualified_owner_for_function(
     )
 }
 
+/// Workspace-relative file and qualified owner from a `gap:rust:` check id.
 pub(crate) fn rust_check_gap_location(gap_id: &str) -> Option<(&str, &str)> {
     let tail = gap_id.strip_prefix("gap:rust:")?;
     let (file, after_file) = tail.split_once(':')?;

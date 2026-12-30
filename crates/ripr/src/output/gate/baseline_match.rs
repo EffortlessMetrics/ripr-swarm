@@ -6,8 +6,8 @@
 //! identity of a baselined one is new (#20365).
 
 use super::model::GateCandidate;
-use crate::analysis::rust_gap_qualified_owner_still_in_file_source;
 use crate::analysis::language::{rust_check_gap_file_agnostic_key, rust_check_gap_location};
+use crate::analysis::rust_gap_qualified_owner_still_in_file_source;
 use crate::output::baseline_delta::{canonical_gap_id_from_value, canonical_identity_divergence};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -110,9 +110,21 @@ pub(super) fn match_baseline(
     let mut matches = vec![None; candidates.len()];
     let mut paired_entries = BTreeSet::<usize>::new();
     for group in canonical_groups(candidates, baseline).values() {
-        pair_group(group, candidates, baseline, &mut matches, &mut paired_entries);
+        pair_group(
+            group,
+            candidates,
+            baseline,
+            &mut matches,
+            &mut paired_entries,
+        );
     }
-    pair_relocated(candidates, baseline, relocation, &mut matches, &mut paired_entries);
+    pair_relocated(
+        candidates,
+        baseline,
+        relocation,
+        &mut matches,
+        &mut paired_entries,
+    );
     let positions = PositionIndex::new(baseline);
     candidates
         .iter()
