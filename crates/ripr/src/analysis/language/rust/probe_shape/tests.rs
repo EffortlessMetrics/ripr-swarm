@@ -172,8 +172,11 @@ fn windows_separators_normalize_into_the_identity() -> Result<(), String> {
 #[test]
 fn a_file_name_that_spells_an_escape_keeps_its_own_gap_id() {
     let id = |file: &str| {
+        // As every caller does: the name reaches the id as its stable text,
+        // which has escaped the `%` once.
+        let file = crate::analysis::stable_path_text(Path::new(file));
         rust_gap_id_for_seam_shape(
-            file,
+            &file,
             &format!("{file}::over"),
             SeamKind::PredicateBoundary,
             "n > 10",

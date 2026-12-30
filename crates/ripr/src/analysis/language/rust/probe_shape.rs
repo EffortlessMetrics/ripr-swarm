@@ -89,8 +89,7 @@ fn mint_rust_gap_id(
     normalized_discriminator: &str,
 ) -> String {
     crate::analysis::escape_id_controls(&format!(
-        "gap:rust:{}:{owner}:{behavior_kind}:{probe_kind}:{normalized_discriminator}",
-        crate::analysis::escape_id_path(file)
+        "gap:rust:{file}:{owner}:{behavior_kind}:{probe_kind}:{normalized_discriminator}"
     ))
 }
 
