@@ -2334,9 +2334,10 @@ impl TypeScriptAdapter {
                 let commented_header = guard_changes
                     .as_ref()
                     .and_then(|changes| changes.commented_header(added.line, &added.text));
-                if !is_probe_candidate(added.line, commented_header.unwrap_or(&added.text))
-                    || erased_types.added.contains(&added.line)
-                {
+                if !is_probe_candidate(added.line, commented_header.unwrap_or(&added.text)) {
+                    continue;
+                }
+                if erased_types.added.contains(&added.line) {
                     continue;
                 }
                 if wrapped_header_lines.contains(&added.line) || renamed_lines.contains(&added.line)
