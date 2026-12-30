@@ -817,6 +817,23 @@ fn test_patches_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
     found
 }
 
+/// Whether a substituting sibling's stand-in may still apply after its test
+/// or directory scope ends, so setting it aside would miscredit another test.
+fn substitution_may_outlive_test(test: &PythonTest) -> bool {
+    if test.body_text.contains(".start(") {
+        return true;
+    }
+    // A top-level `conftest.py` attribute store is not restored; pytest may
+    // import that conftest while collecting other folders (#22187). Per-test
+    // `monkeypatch` in the sibling does not undo that store, so this check is
+    // not gated on `test_has_mocked_module`.
+    test.constant_rebinding
+        .around_stores
+        .plain
+        .iter()
+        .any(|(file, _)| file.file_name().and_then(|name| name.to_str()) == Some("conftest.py"))
+}
+
 /// Whether there is at least one related test and every one of them replaces
 /// the owner itself.
 pub(super) fn owner_patched_by_every_test(
@@ -832,8 +849,9 @@ pub(super) fn owner_patched_by_every_test(
 /// Set aside the oracle-eligible related tests that substitute behavior, or
 /// whose generated inputs earn the `property_based_test` limit (#17646), when
 /// an oracle-eligible test with neither also reaches the owner. Returns
-/// whether anything was dropped. A sibling that leaves a patch running
-/// (`.start(`) is never set aside, since the patch may outlive its test.
+/// whether anything was dropped. A sibling whose substitution may outlive its
+/// test (`.start(`, or an unrestored top-level `conftest.py` attribute store)
+/// is never set aside.
 pub(super) fn drop_limited_siblings(
     candidates: &mut Vec<PythonRelatedCandidate<'_>>,
     owner: &PythonOwner,
@@ -871,7 +889,7 @@ pub(super) fn drop_limited_siblings(
     };
     if candidates
         .iter()
-        .any(|candidate| substituting(candidate) && candidate.test.body_text.contains(".start("))
+        .any(|candidate| substituting(candidate) && substitution_may_outlive_test(candidate.test))
     {
         return false;
     }
