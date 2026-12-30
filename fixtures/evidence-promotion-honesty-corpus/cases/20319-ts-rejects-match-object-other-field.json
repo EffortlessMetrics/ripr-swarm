@@ -1,0 +1,24 @@
+{
+  "id": "ts_rejects_match_object_other_field",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_rejects_match_object_other_field",
+  "vector": "a_rejected_error_matched_on_a_field_the_change_does_not_move",
+  "probe_family": "error_path",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

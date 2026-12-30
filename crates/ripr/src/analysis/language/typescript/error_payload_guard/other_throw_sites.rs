@@ -183,6 +183,7 @@ fn other_may_throw_call_sites(
     let body_offset = owner_source.len() - owner_body.len();
     let masked_body_chars: Vec<char> = masked_body.chars().collect();
     let changed = changed_line.trim();
+    let mut control_arms = BracedControlArms::new(&masked_body_chars);
     let mut sites = Vec::new();
     for (rel_at, ch) in masked_body_chars.iter().enumerate() {
         if *ch != '(' {
@@ -205,7 +206,9 @@ fn other_may_throw_call_sites(
         {
             continue;
         }
-        if !bare_call_may_be_throw_helper(&masked_body_chars, rel_at) {
+        if !control_header_shares_call_line(&masked_body_chars, rel_at)
+            && !control_arms.enclose(rel_at)
+        {
             continue;
         }
         let Some((rel_start, rel_end)) =
@@ -233,15 +236,11 @@ fn other_may_throw_call_sites(
     sites
 }
 
-/// Whether a bare callee call may be a throw helper: an `if`/`else`/`while`/
-/// `for` arm on the same line, or inside that arm's `{ ... }` block (#18995).
-/// Plain body statements such as `instanceofCheck(a)` after an `if (a) throw`
-/// are not counted.
-fn bare_call_may_be_throw_helper(body_chars: &[char], open_paren: usize) -> bool {
-    control_header_shares_call_line(body_chars, open_paren)
-        || inside_braced_control_arm(body_chars, open_paren)
-}
-
+/// Whether a control header (`if`/`else`/`while`/`for`) on the call's own line
+/// covers it. Such a bare call, or one inside a control arm's `{ ... }` block
+/// ([`BracedControlArms`]), may be a throw helper (#18995). Plain body
+/// statements such as `instanceofCheck(a)` after an `if (a) throw` are not
+/// counted.
 fn control_header_shares_call_line(body_chars: &[char], open_paren: usize) -> bool {
     let line_start = body_chars[..open_paren]
         .iter()
@@ -297,36 +296,54 @@ fn control_header_shares_call_line(body_chars: &[char], open_paren: usize) -> bo
 }
 
 fn word_at(chars: &[char], at: usize, word: &str) -> bool {
-    find_word_start(chars, word, at) == Some(at)
+    let end = (at + word.len()).min(chars.len());
+    // The character after the word decides its boundary.
+    let window = &chars[..(end + 1).min(chars.len())];
+    find_word_start(window, word, at) == Some(at)
 }
 
-fn inside_braced_control_arm(body_chars: &[char], open_paren: usize) -> bool {
-    let mut depth = 0i32;
-    let mut control_depths = Vec::<i32>::new();
-    for (index, ch) in body_chars.iter().enumerate() {
-        if index >= open_paren {
-            break;
-        }
-        match ch {
-            '{' => {
-                depth += 1;
-                if brace_opens_control_arm(body_chars, index) {
-                    control_depths.push(depth);
-                }
-            }
-            '}' => {
-                if control_depths
-                    .last()
-                    .is_some_and(|control| *control == depth)
-                {
-                    control_depths.pop();
-                }
-                depth -= 1;
-            }
-            _ => {}
+/// The control arms open at a position, read front to back: a body with many
+/// calls is walked once, not once per call.
+struct BracedControlArms<'a> {
+    body_chars: &'a [char],
+    read: usize,
+    depth: i32,
+    control_depths: Vec<i32>,
+}
+
+impl<'a> BracedControlArms<'a> {
+    fn new(body_chars: &'a [char]) -> Self {
+        Self {
+            body_chars,
+            read: 0,
+            depth: 0,
+            control_depths: Vec::new(),
         }
     }
-    !control_depths.is_empty()
+
+    /// Whether a control arm's `{ ... }` block encloses `at`. Callers ask with
+    /// positions that never go back.
+    fn enclose(&mut self, at: usize) -> bool {
+        while self.read < at {
+            match self.body_chars[self.read] {
+                '{' => {
+                    self.depth += 1;
+                    if brace_opens_control_arm(self.body_chars, self.read) {
+                        self.control_depths.push(self.depth);
+                    }
+                }
+                '}' => {
+                    if self.control_depths.last() == Some(&self.depth) {
+                        self.control_depths.pop();
+                    }
+                    self.depth -= 1;
+                }
+                _ => {}
+            }
+            self.read += 1;
+        }
+        !self.control_depths.is_empty()
+    }
 }
 
 fn brace_opens_control_arm(body_chars: &[char], brace_at: usize) -> bool {
@@ -736,7 +753,8 @@ fn reject_site_starts(masked: &str) -> Vec<usize> {
 }
 
 /// Whether the name at `at` sits directly in a parameter list: the
-/// enclosing `( ... )` is followed by `=>` or by a function body `{`.
+/// enclosing `( ... )` follows `function` or `function name`, or is followed
+/// on the same line by `=>` or by a function body `{`.
 fn is_parameter_declaration(masked: &str, at: usize) -> bool {
     // A default value (`(resolve, fail = reject) => ...`) hands the
     // reference on, so only a name at the start of a parameter counts.
@@ -761,6 +779,9 @@ fn is_parameter_declaration(masked: &str, at: usize) -> bool {
     let Some(open) = open else {
         return false;
     };
+    if follows_function_keyword(masked[..open].trim_end()) {
+        return true;
+    }
     let mut depth = 0usize;
     for (offset, ch) in masked[open..].char_indices() {
         match ch {
@@ -768,7 +789,9 @@ fn is_parameter_declaration(masked: &str, at: usize) -> bool {
             ')' | ']' | '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    let after = masked[open + offset + 1..].trim_start();
+                    // Only on the same line: `g(reject)` followed by a
+                    // block statement on the next line is a call.
+                    let after = masked[open + offset + 1..].trim_start_matches([' ', '\t']);
                     return after.starts_with("=>") || after.starts_with('{');
                 }
             }
@@ -776,6 +799,46 @@ fn is_parameter_declaration(masked: &str, at: usize) -> bool {
         }
     }
     false
+}
+
+/// `before` without a list of type parameters at its end: `function run<T>`.
+fn before_type_parameters(before: &str) -> &str {
+    if !before.ends_with('>') {
+        return before;
+    }
+    let mut depth = 0usize;
+    for (at, ch) in before.char_indices().rev() {
+        match ch {
+            // The arrow of a function type.
+            '>' if before[..at].ends_with('=') => {}
+            '>' => depth += 1,
+            '<' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return before[..at].trim_end();
+                }
+            }
+            _ => {}
+        }
+    }
+    before
+}
+
+/// Whether `before` ends in `function`, `function*`, `function name` or
+/// `function name<T>`: its parameter list comes next, wherever the body's
+/// brace stands.
+fn follows_function_keyword(before: &str) -> bool {
+    let before = before_type_parameters(before);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let keyword = |text: &str| {
+        let text = text.strip_suffix('*').map_or(text, str::trim_end);
+        text.strip_suffix("function")
+            .is_some_and(|head| !head.ends_with(is_word) && !head.trim_end().ends_with(['.', '#']))
+    };
+    keyword(before) || {
+        let head = before.trim_end_matches(is_word);
+        head.len() < before.len() && keyword(head.trim_end())
+    }
 }
 
 /// The end of the statement starting at `start`: a `;` or line break at

@@ -93,7 +93,7 @@
         "suppressed": true
       },
       "gap_state": null,
-      "gate_reason": "configured-hidden or suppressed candidate preserved as `severity_off`",
+      "gate_reason": "changed gap switched off by severity settings in ripr.toml; kept visible as suppressed, not resolved",
       "id": "ripr-gate-suppressed-seam",
       "placement": {
         "line": 89,

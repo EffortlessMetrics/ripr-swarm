@@ -894,17 +894,36 @@ fn review_comments_writes_json_and_markdown_from_loaded_diff() -> Result<(), Str
     let out = root.join("target/ripr/review/comments.json");
     let root_arg = root.display().to_string();
     let out_arg = out.display().to_string();
+    let loaded_range = std::cell::RefCell::new(None);
     review_comments_with_diff_loader(
         &args(&[
             "--root", &root_arg, "--base", "HEAD~1", "--head", "HEAD", "--out", &out_arg,
         ]),
         |diff_root, base, head| {
             assert_eq!(diff_root, root.as_path());
-            assert_eq!(base, "HEAD~1");
-            assert_eq!(head, "HEAD");
+            loaded_range.replace(Some((base.to_string(), head.to_string())));
             Ok("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-    if amount >= 10 { amount - 1 } else { amount }\n+    if amount > 10 { amount - 1 } else { amount }\n".to_string())
         },
     )?;
+
+    // #18667: the loader reads the commits the receipt resolved, not the
+    // revision names again. The fixture root may sit inside a checkout where
+    // both names resolve, or where one does not; then the names pass through.
+    let receipt_text = std::fs::read_to_string(out.with_file_name("run-receipt.json"))
+        .map_err(|err| format!("read run receipt: {err}"))?;
+    let receipt: serde_json::Value =
+        serde_json::from_str(&receipt_text).map_err(|err| format!("parse run receipt: {err}"))?;
+    let (loaded_base, loaded_head) = loaded_range.take().ok_or("the diff loader must run once")?;
+    let is_commit = |value: &str| value.len() >= 40 && value.bytes().all(|b| b.is_ascii_hexdigit());
+    let receipt_base = receipt["base_sha"].as_str().ok_or("receipt base_sha")?;
+    let receipt_head = receipt["head_sha"].as_str().ok_or("receipt head_sha")?;
+    if is_commit(receipt_base) && is_commit(receipt_head) {
+        assert_eq!(loaded_base, receipt_base);
+        assert_eq!(loaded_head, receipt_head);
+    } else {
+        assert_eq!(loaded_base, "HEAD~1");
+        assert_eq!(loaded_head, "HEAD");
+    }
 
     let rendered_json =
         std::fs::read_to_string(&out).map_err(|err| format!("read review comments JSON: {err}"))?;
@@ -3736,4 +3755,150 @@ fn provisional_review_refuses_stale_first_stage_sufficient_publication() -> Resu
     assert_eq!(receipt["missing_artifacts"], seed["completed_artifacts"]);
     assert_eq!(receipt["limitations"][0]["repair_route"], error);
     Ok(())
+}
+
+/// #21941: `.gitattributes` `linguist-generated` must exclude a changed file from
+/// review-comments judgment the same way `ripr check` leaves it out.
+#[test]
+fn linguist_generated_changed_file_is_not_judged_by_review_comments() -> Result<(), String> {
+    use crate::app::{CheckInput, Mode, OutputFormat, check_workspace};
+    use crate::output::review_comments::GITATTRIBUTES_EXCLUDED_FILES;
+    use crate::testing::fixture_git::{fixture_git_ok, remove_fixture_tree};
+
+    let root = unique_command_test_dir("review-comments-linguist-generated");
+    std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
+    fixture_git_ok(&root, &["init", "-q", "--initial-branch=main"])?;
+    for (key, value) in [
+        ("user.name", "Review Comments"),
+        ("user.email", "review-comments@example.com"),
+        ("core.autocrlf", "false"),
+    ] {
+        fixture_git_ok(&root, &["config", "--local", key, value])?;
+    }
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|err| format!("write {path}: {err}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"linguist_review\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        "src/lib.rs",
+        "pub fn is_large(n: u32) -> bool {\n    n > 10\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn large() {\n        assert!(is_large(50));\n    }\n}\n",
+    )?;
+    write(".gitattributes", "src/lib.rs linguist-generated\n")?;
+    fixture_git_ok(&root, &["add", "."])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    write(
+        "src/lib.rs",
+        "pub fn is_large(n: u32) -> bool {\n    n >= 10\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn large() {\n        assert!(is_large(50));\n    }\n}\n",
+    )?;
+    fixture_git_ok(&root, &["commit", "-q", "-am", "weak boundary"])?;
+
+    let check = check_workspace(CheckInput {
+        root: root.clone(),
+        base: Some("HEAD~1".into()),
+        mode: Mode::Draft,
+        format: OutputFormat::Json,
+        ..CheckInput::default()
+    })?;
+    assert!(
+        check.findings.is_empty(),
+        "check must leave linguist-generated files out: {:?}",
+        check.findings
+    );
+
+    let out = root.join("target/ripr/review/comments.json");
+    std::fs::create_dir_all(out.parent().ok_or("comments parent")?)
+        .map_err(|err| err.to_string())?;
+    let root_arg = root.display().to_string();
+    let out_arg = out.display().to_string();
+    review_comments_with_diff_loader(
+        &args(&[
+            "--root", &root_arg, "--base", "HEAD~1", "--head", "HEAD", "--out", &out_arg,
+        ]),
+        load_review_comments_diff,
+    )?;
+
+    let document: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&out).map_err(|err| format!("read comments: {err}"))?,
+    )
+    .map_err(|err| format!("parse comments: {err}"))?;
+    let scope = document
+        .get("analysis_scope")
+        .ok_or("analysis_scope missing")?;
+    assert_eq!(
+        scope[GITATTRIBUTES_EXCLUDED_FILES],
+        serde_json::json!(["src/lib.rs"])
+    );
+    let mentions_lib = document.to_string().contains("src/lib.rs:2");
+    assert!(
+        !mentions_lib,
+        "review-comments must not judge linguist-generated lib.rs: {document}"
+    );
+    remove_fixture_tree(&root)
+}
+
+#[test]
+fn an_ordinary_changed_file_is_still_judged_when_sibling_is_linguist_generated()
+-> Result<(), String> {
+    use crate::testing::fixture_git::{fixture_git_ok, remove_fixture_tree};
+
+    let root = unique_command_test_dir("review-comments-linguist-control");
+    std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
+    fixture_git_ok(&root, &["init", "-q", "--initial-branch=main"])?;
+    for (key, value) in [
+        ("user.name", "Review Comments"),
+        ("user.email", "review-comments@example.com"),
+        ("core.autocrlf", "false"),
+    ] {
+        fixture_git_ok(&root, &["config", "--local", key, value])?;
+    }
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|err| format!("write {path}: {err}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"linguist_review_control\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write("src/extra.rs", "pub fn bump(n: u32) -> u32 { n + 1 }\n")?;
+    write(
+        "src/lib.rs",
+        "pub mod extra;\n\npub fn is_large(n: u32) -> bool {\n    n > 10\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn large() {\n        assert!(is_large(50));\n    }\n}\n",
+    )?;
+    write(".gitattributes", "src/extra.rs linguist-generated\n")?;
+    fixture_git_ok(&root, &["add", "."])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    write(
+        "src/lib.rs",
+        "pub mod extra;\n\npub fn is_large(n: u32) -> bool {\n    n >= 10\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn large() {\n        assert!(is_large(50));\n    }\n}\n",
+    )?;
+    write("src/extra.rs", "pub fn bump(n: u32) -> u32 { n + 2 }\n")?;
+    fixture_git_ok(&root, &["commit", "-q", "-a", "-m", "weak boundary"])?;
+
+    let out = root.join("target/ripr/review/comments.json");
+    std::fs::create_dir_all(out.parent().ok_or("comments parent")?)
+        .map_err(|err| err.to_string())?;
+    review_comments_with_diff_loader(
+        &args(&[
+            "--root",
+            &root.display().to_string(),
+            "--base",
+            "HEAD~1",
+            "--head",
+            "HEAD",
+            "--out",
+            &out.display().to_string(),
+        ]),
+        load_review_comments_diff,
+    )?;
+    let document: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&out).map_err(|err| format!("read comments: {err}"))?,
+    )
+    .map_err(|err| format!("parse comments: {err}"))?;
+    assert!(
+        document.to_string().contains("src/lib.rs"),
+        "ordinary lib.rs must still be judged: {document}"
+    );
+    remove_fixture_tree(&root)
 }

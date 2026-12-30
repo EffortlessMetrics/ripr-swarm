@@ -5,23 +5,33 @@
 //! one shape it can decide exactly: a reader that is one expression over its
 //! parameters and the constant, called by tests whose assertions compare the
 //! call to literals. It evaluates each assertion with the constant's old
-//! initializer and again with the new one. An assertion that holds before and
-//! fails after notices the change; when every related assertion holds both
-//! ways, no related test can.
+//! initializer and again with the new one. A test whose assertions hold with
+//! exactly one of the two values notices the change, whether it was written
+//! for the old value or for the new one (#21255); when every related assertion
+//! holds both ways, no related test can.
 //!
 //! Nothing here approximates. A control-flow reader, a lookup, a binding,
-//! a non-literal expected value, an unreadable assertion or an assertion that
-//! does not hold on the old value (the test is stale, or misread) ends in
-//! `None`, and the caller keeps `static_unknown`.
+//! a non-literal expected value, an unreadable assertion or a test that holds
+//! with neither value (it is stale, or misread) ends in `None`, and the caller
+//! keeps `static_unknown`.
 
+mod admission;
 mod assoc;
 pub(super) mod expr;
+mod module_scopes;
+mod old_build;
 
+pub(in crate::analysis) use self::admission::{
+    const_items_are_plain, readers_are_unedited, test_calls_the_readers, test_declares_its_own,
+};
 pub(in crate::analysis) use self::assoc::associated_const_binding;
+#[cfg(test)]
+pub(in crate::analysis) use self::module_scopes::MODULE_SCOPE_BUILDS;
+pub(in crate::analysis) use self::module_scopes::module_scopes;
 use std::collections::BTreeMap;
 
 use self::expr::{
-    Assertion, Machine, Reader, Value, parse_assertion, parse_const_decl, parse_reader,
+    Assertion, Expr, Machine, Reader, Value, parse_assertion, parse_const_decl, parse_reader,
     parse_trait_reader,
 };
 use super::related_tests::normalize_path;
@@ -37,6 +47,7 @@ const TEST_LIMIT: usize = 8;
 #[derive(Clone, Debug, Default)]
 pub(in crate::analysis) struct ChangedConsts {
     by_line: BTreeMap<(String, usize), ConstChange>,
+    before: old_build::OldBuild,
 }
 
 #[derive(Clone, Debug)]
@@ -86,7 +97,50 @@ impl ChangedConsts {
                 );
             }
         }
-        Self { by_line }
+        Self {
+            by_line,
+            before: old_build::OldBuild::default(),
+        }
+    }
+
+    /// Keep the diff of the project at `root`, for the question where a test's
+    /// names led before it. Only a changed constant asks it. `files` gives
+    /// every file of the diff, not only those the run analyzes, or `None` when
+    /// they are not all known; then no test's names are taken to lead as before.
+    pub(in crate::analysis) fn with_old_build(
+        mut self,
+        root: &std::path::Path,
+        files: impl FnOnce() -> Option<Vec<ChangedFile>>,
+    ) -> Self {
+        if !self.by_line.is_empty() {
+            self.before = old_build::OldBuild::new(root, files());
+        }
+        self
+    }
+
+    /// Read the project as it was before the diff. Call it before any probe is
+    /// queued: `led_to_readers` answers no without it.
+    pub(in crate::analysis) fn prime_old_build(&self, index: &crate::analysis::facts::RustIndex) {
+        let constants: Vec<String> = self
+            .by_line
+            .values()
+            .filter(|change| const_value_changes(change))
+            .filter_map(|change| Some(parse_const_decl(change.new_declaration.trim())?.name))
+            .collect();
+        if !constants.is_empty() {
+            self.before.prime(&constants, index);
+        }
+    }
+
+    /// Whether the names `test` calls `readers` by led to them before the
+    /// diff too.
+    pub(in crate::analysis) fn led_to_readers(
+        &self,
+        test: &TestSummary,
+        readers: &[&FunctionSummary],
+        index: &crate::analysis::facts::RustIndex,
+    ) -> bool {
+        self.before.leads_to(test, readers, index)
     }
 
     pub(in crate::analysis) fn lookup(
@@ -95,6 +149,35 @@ impl ChangedConsts {
         line: usize,
     ) -> Option<&ConstChange> {
         self.by_line.get(&(normalize_path(file), line))
+    }
+
+    /// The old and new integer value of the one constant `name` whose
+    /// declaration in `file` the diff changes, when both are read and differ
+    /// (#20541).
+    pub(in crate::analysis) fn moved_integer(
+        &self,
+        file: &std::path::Path,
+        name: &str,
+    ) -> Option<(i128, i128)> {
+        let file = normalize_path(file);
+        let mut values = self
+            .by_line
+            .range((file.clone(), 0)..=(file, usize::MAX))
+            .filter_map(|(_, change)| {
+                let old = parse_const_decl(change.old_declaration.trim())?;
+                let new = parse_const_decl(change.new_declaration.trim())?;
+                (new.name == name).then_some((old, new))
+            });
+        let (Some((old, new)), None) = (values.next(), values.next()) else {
+            return None;
+        };
+        let (Value::Int(before), Value::Int(after)) = (
+            expr::evaluate_initializer(&old.init, old.ty)?,
+            expr::evaluate_initializer(&new.init, new.ty)?,
+        ) else {
+            return None;
+        };
+        (before != after).then_some((i128::from(before), i128::from(after)))
     }
 }
 
@@ -135,141 +218,10 @@ pub(in crate::analysis) fn shares_module_scope(
     module_scopes(source).shares(declaration_line, function_lines)
 }
 
-/// The module-nesting stack in force at the start of every line of a source
-/// (#13577). A pure function of the source text, so a run builds it once per
-/// distinct text and every probe's [`shares_module_scope`] question reads it:
-/// a diff that touches a large file used to re-mask and re-scan that whole
-/// file once per candidate helper per probe.
-#[derive(Clone)]
-pub(in crate::analysis) struct ModuleScopes(std::rc::Rc<BTreeMap<usize, Vec<Option<String>>>>);
-
-#[cfg(test)]
-thread_local! {
-    /// Test witness: module-scope tables built (not served from the run memo)
-    /// on this thread.
-    pub(in crate::analysis) static MODULE_SCOPE_BUILDS: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
-}
-
-/// The scopes of `source`, built once per run scope (see
-/// [`crate::analysis::syntax::run_memo`]) and rebuilt on every call outside
-/// one.
-pub(in crate::analysis) fn module_scopes(source: &str) -> ModuleScopes {
-    crate::analysis::syntax::run_memo::memoize(
-        crate::analysis::syntax::run_memo::Product::ModuleScopes,
-        0,
-        source,
-        || build_module_scopes(source),
-    )
-}
-
-fn build_module_scopes(source: &str) -> ModuleScopes {
-    #[cfg(test)]
-    MODULE_SCOPE_BUILDS.with(|builds| builds.set(builds.get() + 1));
-    let masked = crate::analysis::extract::mask_comments_and_strings(source);
-    let mut stack: Vec<Option<String>> = Vec::new();
-    let mut scopes: BTreeMap<usize, Vec<Option<String>>> = BTreeMap::new();
-    for (at, line) in masked.lines().enumerate() {
-        let number = at + 1;
-        scopes.insert(number, stack.clone());
-        let mut words = line.split_whitespace().peekable();
-        let mut module: Option<String> = None;
-        while let Some(word) = words.next() {
-            if word == "mod"
-                && let Some(name) = words.peek()
-            {
-                module = Some(name.trim_end_matches('{').to_string());
-            }
-        }
-        for ch in line.chars() {
-            match ch {
-                '{' => stack.push(module.take()),
-                '}' => {
-                    stack.pop();
-                }
-                _ => {}
-            }
-        }
-    }
-    ModuleScopes(std::rc::Rc::new(scopes))
-}
-
-impl ModuleScopes {
-    /// The named modules that enclose a line, outermost first. `None` when
-    /// the line is unknown or sits inside any brace that is not a module's.
-    pub(in crate::analysis) fn modules_at(&self, line: usize) -> Option<Vec<&str>> {
-        self.0.get(&line)?.iter().map(Option::as_deref).collect()
-    }
-
-    /// [`shares_module_scope`] over the stored scopes.
-    pub(in crate::analysis) fn shares(
-        &self,
-        declaration_line: usize,
-        function_lines: &[usize],
-    ) -> bool {
-        let Some(declared) = self.0.get(&declaration_line) else {
-            return false;
-        };
-        if declared.iter().any(Option::is_none) {
-            return false;
-        }
-        function_lines
-            .iter()
-            .all(|line| self.0.get(line) == Some(declared))
-    }
-
-    /// The chain of inline `mod` names in force at `line`, outermost first,
-    /// ignoring non-module blocks. `None` when the line is outside the
-    /// scanned source (#14508 review).
-    pub(in crate::analysis) fn module_chain_at(&self, line: usize) -> Option<Vec<&str>> {
-        let chain = self.0.get(&line)?;
-        Some(chain.iter().filter_map(|name| name.as_deref()).collect())
-    }
-
-    /// Whether the chain of `mod` items in force at `declaration_line` is at
-    /// least as deep as `use_module_depth` and is a prefix of the chain at
-    /// `call_line`. That is a declaration in the import's module or a nested
-    /// module, and in the call's module or an enclosing one. A declaration in
-    /// an enclosing module than the import is shadowed by the import, so it
-    /// does not withhold the call (#14508 review).
-    pub(in crate::analysis) fn declaration_shadows_import(
-        &self,
-        declaration_line: usize,
-        use_module_depth: usize,
-        call_line: usize,
-    ) -> bool {
-        let (Some(declared), Some(used)) = (self.0.get(&declaration_line), self.0.get(&call_line))
-        else {
-            return false;
-        };
-        // A non-module block (`impl`, `fn`, or a bare block) around the
-        // declaration is not a module scope. Dropping that marker would make
-        // an associated or block-local function look like a root declaration
-        // and falsely shadow a genuine import (#14508 review).
-        if declared.iter().any(Option::is_none) {
-            return false;
-        }
-        let declared = declared
-            .iter()
-            .filter_map(|name| name.as_deref())
-            .collect::<Vec<_>>();
-        let used = used
-            .iter()
-            .filter_map(|name| name.as_deref())
-            .collect::<Vec<_>>();
-        declared.len() >= use_module_depth
-            && declared.len() <= used.len()
-            && declared
-                .iter()
-                .zip(used.iter())
-                .all(|(declared, used)| declared == used)
-    }
-}
-
 /// What evaluating the related tests under the old and new value showed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::analysis) enum ConstFlow {
-    /// A related assertion holds on the old value and fails on the new.
+    /// A related assertion holds on exactly one of the two values.
     Discriminated(ConstFlowDetail),
     /// Every related assertion holds on both values.
     Indistinguishable(ConstFlowDetail),
@@ -281,8 +233,8 @@ pub(in crate::analysis) struct ConstFlowDetail {
     pub old_value: String,
     pub new_value: String,
     pub reader: String,
-    /// The test and assertion the summary cites: the first to fail on the
-    /// new value, else the first evaluated.
+    /// The test and assertion the summary cites: the first to hold on only one
+    /// value, else the first evaluated.
     pub test: String,
     pub assertion: String,
     pub old_result: String,
@@ -291,11 +243,27 @@ pub(in crate::analysis) struct ConstFlowDetail {
     /// The constant value that produced `new_result`.
     pub new_result_at: String,
     pub tests_evaluated: usize,
+    /// The cited assertion holds on the new value and fails on the old one.
+    pub holds_on_new: bool,
     /// The edit kept the value; `new_value` lists the neighbours tried.
     pub rewrite: bool,
     /// For a rewrite: each neighbour with the assertion that first broke on
     /// it. The credit needs one per neighbour, so all are cited.
     pub neighbour_breaks: Vec<String>,
+}
+
+/// What [`evaluate_const_flow`] asks its caller about a test.
+pub(in crate::analysis) struct TestRules<'a> {
+    /// Whether each assertion of a test that calls a reader surely runs
+    /// whenever the test does. A test it refuses notices neither value;
+    /// another test may still decide.
+    pub decides: &'a dyn Fn(&TestSummary) -> bool,
+    /// Whether those calls surely reach the readers, in every build. It is
+    /// asked only of a test written for the new value: that test is the one
+    /// that would still pass had it called something else.
+    pub reaches: &'a dyn Fn(&TestSummary) -> bool,
+    /// Whether the constant's name in the test is an item of the test file.
+    pub has_its_own: &'a dyn Fn(&TestSummary) -> bool,
 }
 
 /// Evaluate the flow, or `None` when any part of it is unreadable.
@@ -307,12 +275,15 @@ pub(in crate::analysis) struct ConstFlowDetail {
 /// `assoc_type` is the self type of the `impl Trait for Type` that declares an
 /// associated constant (see `associated_const_binding`): its readers are trait
 /// default methods, and every call a test makes to one must name that type.
+///
+/// `rules` answers what the text of one test cannot.
 pub(in crate::analysis) fn evaluate_const_flow(
     change: &ConstChange,
     readers: &[&FunctionSummary],
     tests: &[&TestSummary],
     functions_named: &dyn Fn(&str) -> usize,
     assoc_type: Option<&str>,
+    rules: &TestRules<'_>,
 ) -> Option<ConstFlow> {
     let old = parse_const_decl(&change.old_declaration)?;
     let new = parse_const_decl(&change.new_declaration)?;
@@ -381,14 +352,52 @@ pub(in crate::analysis) fn evaluate_const_flow(
     let mut first_seen: Option<ConstFlowDetail> = None;
     let mut failing: Option<ConstFlowDetail> = None;
     let mut broke: Vec<Option<ConstFlowDetail>> = vec![None; afters.len()];
-    for test in tests {
+    // Whether some test was left out, so that no answer holds for "every test".
+    let mut unread = false;
+    'tests: for test in tests {
+        if !(rules.decides)(test) {
+            unread = true;
+            continue;
+        }
+        // Whether every assertion read so far holds with the old value, and
+        // with the new one.
+        let (mut holds_on_old, mut holds_on_new) = (true, true);
+        let mut separating: Option<ConstFlowDetail> = None;
         let mut evaluated = 0usize;
         let mut calls_evaluated = 0usize;
+        let mut constant_reads = 0usize;
+        // A test that is left out half-way takes its breaks with it.
+        let mut test_broke: Vec<Option<ConstFlowDetail>> = vec![None; afters.len()];
         for oracle in &test.assertions {
             if !reader_names
                 .iter()
                 .any(|name| mentions_call(&oracle.text, name))
             {
+                // `assert_eq!(LIMIT, 10)` calls no reader but fails the test
+                // with the other value all the same.
+                let spelled = admission::spellings(&oracle.text, &old.name);
+                if spelled > 0 && (rules.has_its_own)(test) {
+                    // `assert_eq!(LIMIT, 10)` of another `LIMIT`.
+                    constant_reads += spelled;
+                } else if let Some(assertion) = parse_assertion(&oracle.text)
+                    // `LIMIT - 11` may overflow in the constant's type. The name
+                    // is then not accounted for, which refuses a new-value test.
+                    && !assertion.computes()
+                {
+                    let mut settled = true;
+                    let mut with = |value: &Value| {
+                        let literal = Expr::Literal(value.clone());
+                        let named = BTreeMap::from([(old.name.as_str(), &literal)]);
+                        let held = before.holds(&assertion.substitute(&named));
+                        settled &= held.is_some();
+                        held != Some(false)
+                    };
+                    holds_on_old &= with(&old_value);
+                    holds_on_new &= with(&new_value);
+                    if settled {
+                        constant_reads += spelled;
+                    }
+                }
                 continue;
             }
             let assertion = parse_assertion(&oracle.text)?;
@@ -399,6 +408,12 @@ pub(in crate::analysis) fn evaluate_const_flow(
             {
                 return None;
             }
+            // `scale(2) - 7` may overflow in the result's type, which is not
+            // known here: this test is left out, another may still decide.
+            if assertion.computes_on_a_call() {
+                unread = true;
+                continue 'tests;
+            }
             let names = assertion.call_names();
             if !assertion.has_literal_expectation()
                 || names.is_empty()
@@ -408,9 +423,9 @@ pub(in crate::analysis) fn evaluate_const_flow(
             {
                 return None;
             }
-            // The test must pass today; a stale or misread assertion decides
-            // nothing.
-            if !before.holds(&assertion)? {
+            let held = before.holds(&assertion)?;
+            // A rewrite has one value, and the test must pass with it.
+            if rewrite && !held {
                 return None;
             }
             evaluated += 1;
@@ -424,14 +439,22 @@ pub(in crate::analysis) fn evaluate_const_flow(
                 ));
             }
             for ((after, value), first_break) in
-                afters.iter().zip(&alternatives).zip(broke.iter_mut())
+                afters.iter().zip(&alternatives).zip(test_broke.iter_mut())
             {
-                if !after.holds(&assertion)? {
+                let holds = after.holds(&assertion)?;
+                if !rewrite {
+                    holds_on_old &= held;
+                    holds_on_new &= holds;
+                }
+                if holds != held {
                     // The cited result is the one that broke the assertion,
                     // not the first value tried.
-                    let detail = explain.detail(test, &oracle.text, &assertion, (after, value));
-                    if failing.is_none() {
-                        failing = Some(detail.clone());
+                    let detail = ConstFlowDetail {
+                        holds_on_new: holds,
+                        ..explain.detail(test, &oracle.text, &assertion, (after, value))
+                    };
+                    if separating.is_none() {
+                        separating = Some(detail.clone());
                     }
                     if first_break.is_none() {
                         *first_break = Some(detail);
@@ -447,6 +470,47 @@ pub(in crate::analysis) fn evaluate_const_flow(
             .count();
         if evaluated == 0 || body_calls != calls_evaluated {
             return None;
+        }
+        // One assertion for each value: the test fails with both.
+        if !holds_on_old && !holds_on_new {
+            return None;
+        }
+        // `if LIMIT != 10 { panic!() }` or `assert_eq!(fx::LIMIT, 10)` ties
+        // the test's result to the constant in a way not evaluated here.
+        let reads_elsewhere = admission::spellings_past_imports(&test.body, &old.name)
+            != constant_reads
+            || admission::formats_inline(&test.body, &old.name)
+                > test
+                    .assertions
+                    .iter()
+                    .filter(|oracle| admission::formats_only_its_message(&oracle.text))
+                    .map(|oracle| admission::formats_inline(&oracle.text, &old.name))
+                    .sum::<usize>();
+        if rewrite {
+            for (first, own) in broke.iter_mut().zip(test_broke) {
+                *first = first.take().or(own);
+            }
+            continue;
+        }
+        if holds_on_old == holds_on_new {
+            unread |= reads_elsewhere;
+            continue;
+        }
+        // The test tells the values apart. One written for the new value
+        // decides only when nothing but its reader calls depends on the
+        // constant or on a reader.
+        let settled = !holds_on_new
+            || (assoc_type.is_none()
+                && !reads_elsewhere
+                && reader_names
+                    .iter()
+                    .map(|name| admission::spellings_past_imports(&test.body, name))
+                    .sum::<usize>()
+                    == calls_evaluated
+                && (rules.reaches)(test));
+        match separating.filter(|_| settled) {
+            Some(detail) => failing = failing.or(Some(detail)),
+            None => unread = true,
         }
     }
     let detail = |detail: ConstFlowDetail| ConstFlowDetail {
@@ -476,8 +540,8 @@ pub(in crate::analysis) fn evaluate_const_flow(
     }
     match (failing, first_seen) {
         (Some(failing), _) => Some(ConstFlow::Discriminated(detail(failing))),
-        (None, Some(first)) => Some(ConstFlow::Indistinguishable(detail(first))),
-        (None, None) => None,
+        (None, Some(first)) if !unread => Some(ConstFlow::Indistinguishable(detail(first))),
+        (None, _) => None,
     }
 }
 
@@ -534,6 +598,7 @@ impl Explain<'_> {
             new_result: render(after),
             new_result_at: at.render(),
             tests_evaluated: 0,
+            holds_on_new: false,
             rewrite: false,
             neighbour_breaks: Vec::new(),
         }
@@ -562,7 +627,7 @@ fn calls_name_the_type(text: &str, name: &str, self_type: &str) -> bool {
 }
 
 /// Whether `text` calls `name(`: a whole-word occurrence followed by `(`.
-pub(super) fn mentions_call(text: &str, name: &str) -> bool {
+pub(in crate::analysis) fn mentions_call(text: &str, name: &str) -> bool {
     let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
     text.match_indices(name).any(|(at, _)| {
         text[..at].chars().next_back().is_none_or(|ch| !word(ch))

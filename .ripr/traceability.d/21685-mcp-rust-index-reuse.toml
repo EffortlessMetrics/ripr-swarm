@@ -1,0 +1,15 @@
+# MCP refresh shares Rust parse inputs while keeping raw source custody (#21685).
+[[extend]]
+id = "RIPR-SPEC-0211"
+tests = [
+  "crates/ripr/tests/support/mcp_index_reuse.rs::edited_refresh_reuses_unchanged_inventory_inputs_and_matches_cold",
+  "crates/ripr/src/analysis/facts/process_memo/tests.rs::an_edit_equal_to_the_previous_reading_is_normalized_again",
+  "crates/ripr/src/analysis/facts/process_memo/tests.rs::facts_keep_the_requested_path_spelling",
+  "crates/ripr/src/analysis/facts/process_memo/tests.rs::replacing_crlf_sources_only_charges_the_retained_text",
+  "crates/ripr/src/analysis/syntax/nesting/shared_parses/tests.rs::a_long_session_bounds_first_reads_and_keeps_repeated_parses",
+]
+code = [
+  "crates/ripr/src/mcp/mod.rs",
+  "crates/ripr/src/analysis/facts/process_memo.rs",
+  "crates/ripr/src/analysis/syntax/nesting/shared_parses.rs",
+]

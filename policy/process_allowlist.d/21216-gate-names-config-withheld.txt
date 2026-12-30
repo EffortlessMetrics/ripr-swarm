@@ -1,0 +1,1 @@
+crates/ripr/tests/gate_names_config_withheld.rs|Command::new|1|cli-tests|#21216: one spawn site of CARGO_BIN_EXE_ripr runs `gate check` against an isolated temp git repo whose change edits ripr.toml; fixture git uses the shared bounded helper; no shell, network, or user-repository mutation.
