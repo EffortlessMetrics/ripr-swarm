@@ -84,6 +84,15 @@ pub enum ReceiptError {
 }
 
 fn receipt(selection: &Selection, inputs: FactInputs<'_>) -> Result<Receipt, ReceiptError> {
+    receipt_for_analyzer(selection, inputs, crate::build_identity::cache_identity())
+}
+
+/// The analyzer identity is a parameter so tests can vary what one process cannot.
+fn receipt_for_analyzer(
+    selection: &Selection,
+    inputs: FactInputs<'_>,
+    analyzer: &str,
+) -> Result<Receipt, ReceiptError> {
     if inputs.generation.trim().is_empty()
         || inputs
             .build
@@ -107,7 +116,7 @@ fn receipt(selection: &Selection, inputs: FactInputs<'_>) -> Result<Receipt, Rec
             &portable,
             std::env::consts::OS,
             selection.root.as_os_str().as_encoded_bytes(),
-            crate::build_identity::cache_identity(),
+            analyzer,
         ),
     )
     .map_err(ReceiptError::Encoding)?;

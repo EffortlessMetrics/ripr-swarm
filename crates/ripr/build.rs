@@ -43,9 +43,6 @@ use build_commit_record::{
 };
 
 fn main() {
-    // The #6352 parser branch declares this feature. Check its actual compiler
-    // cfg even in compositions where Cargo does not offer that feature yet.
-    println!("cargo:rustc-check-cfg=cfg(feature, values(\"lang-go\"))");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/build_compiler_record.rs");
     println!("cargo:rerun-if-env-changed=RUSTC");

@@ -1,7 +1,10 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::go_package"))]
 //! #6509. Receipts are compared after a fresh project selection.
 use super::super::selection::{Limits, SourceAdmission, SourcePolicy, Workspace};
-use super::{BuildContext, ConsumedEnrichment, FactInputs, ReceiptError, observe_snapshot};
+use super::{
+    BuildContext, ConsumedEnrichment, FactInputs, ReceiptError, observe_snapshot, receipt,
+    receipt_for_analyzer,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 const LIMITS: Limits = Limits {
@@ -176,6 +179,69 @@ fn selected_context_and_consumed_enrichment_partition_the_same_project() -> Resu
             ),
             Err(ReceiptError::MissingIdentity)
         ));
+    }
+    Ok(())
+}
+
+#[test]
+fn concrete_key_binds_the_analyzer_identity() -> Result<(), String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let (selection, observed) = observe_snapshot(
+        tmp.path(),
+        &layout(),
+        "m/go.mod",
+        Workspace::RootFile,
+        LIMITS,
+        &Header("fixture.header.v1"),
+        SYNTAX,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let keyed = |analyzer: &str| {
+        receipt_for_analyzer(&selection, SYNTAX, analyzer).map_err(|e| format!("{e:?}"))
+    };
+    let first = keyed("analyzer-a")?;
+    let second = keyed("analyzer-b")?;
+    assert_eq!(first.portable_key(), second.portable_key());
+    assert!(!second.is_current(first.cache_key().as_bytes()));
+    // The production path passes this build's identity, not some other value.
+    let current = keyed(crate::build_identity::cache_identity())?;
+    assert_eq!(observed, current);
+    assert_eq!(receipt(&selection, SYNTAX), Ok(current));
+    Ok(())
+}
+
+#[test]
+fn entry_and_byte_budgets_partition_the_same_selection() -> Result<(), String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let files = layout();
+    let observe = |limits| {
+        observe_snapshot(
+            tmp.path(),
+            &files,
+            "m/go.mod",
+            Workspace::RootFile,
+            limits,
+            &Header("fixture.header.v1"),
+            SYNTAX,
+        )
+        .map_err(|e| format!("{e:?}"))
+    };
+    let (selected, original) = observe(LIMITS)?;
+    for limits in [
+        Limits {
+            entries: LIMITS.entries + 1,
+            ..LIMITS
+        },
+        Limits {
+            bytes: LIMITS.bytes + 1,
+            ..LIMITS
+        },
+    ] {
+        let (selection, other) = observe(limits)?;
+        // The selection digest does not move, so only the receipt can tell them apart.
+        assert_eq!(selection.currentness, selected.currentness);
+        assert_ne!(original.portable_key(), other.portable_key());
+        assert!(!other.is_current(original.cache_key().as_bytes()));
     }
     Ok(())
 }
