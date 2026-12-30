@@ -23,6 +23,7 @@
 mod isolated_calls;
 mod macro_hop;
 mod reach_kind;
+mod std_namesake;
 
 use crate::analysis::classify::call_identity::{
     path_qualified_call_types, production_text_calls_owner, shared_owner_call_identity,
@@ -160,7 +161,8 @@ pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     /// within a run, but every seam of one owner asked again: on a repo-wide
     /// walk the repeated reverse walk was the largest single cost.
     reaching: Mutex<HashMap<String, ReachingSlot<'a>>>,
-    /// [`OwnerDispatch`] by owner name.
+    /// [`OwnerDispatch`] by owner name, or by owner id for
+    /// [`Self::owner_reach_past_std_namesakes`].
     dispatch: Mutex<HashMap<String, DispatchSlot<'a>>>,
 }
 
@@ -806,6 +808,17 @@ impl<'a> ReachGraph<'a> {
     /// exactly when such a chain exists. Walking the reversed edges from the
     /// owner finds the same set once per owner.
     fn names_reaching(&self, owner_name: &str) -> HashSet<&'a str> {
+        self.names_reaching_past(owner_name, &HashSet::new())
+    }
+
+    /// [`Self::names_reaching`] without the direct callers in `namesakes`,
+    /// which call another function of the owner's name (#23119). They stay in
+    /// the set when they reach the owner another way.
+    fn names_reaching_past(
+        &self,
+        owner_name: &str,
+        namesakes: &HashSet<&'a str>,
+    ) -> HashSet<&'a str> {
         let mut reaching: HashSet<&'a str> = HashSet::new();
         let mut frontier: Vec<&str> = vec![owner_name];
         let mut seen: HashSet<&str> = HashSet::from([owner_name]);
@@ -813,6 +826,9 @@ impl<'a> ReachGraph<'a> {
             let mut next = Vec::new();
             for callee in frontier {
                 for caller in self.callers.get(callee).into_iter().flatten() {
+                    if callee == owner_name && namesakes.contains(caller) {
+                        continue;
+                    }
                     if seen.insert(caller) {
                         reaching.insert(caller);
                         next.push(*caller);
@@ -956,6 +972,17 @@ impl<'a> ReachGraph<'a> {
     fn walk_past_bound<T>(
         &self,
         owner_name: &str,
+        try_level: impl FnMut(&HashSet<&'a str>) -> Option<T>,
+    ) -> Option<T> {
+        self.walk_past_bound_past(owner_name, &HashSet::new(), try_level)
+    }
+
+    /// [`Self::walk_past_bound`] without the direct callers in `namesakes`,
+    /// as [`Self::names_reaching_past`] leaves them out.
+    fn walk_past_bound_past<T>(
+        &self,
+        owner_name: &str,
+        namesakes: &HashSet<&'a str>,
         mut try_level: impl FnMut(&HashSet<&'a str>) -> Option<T>,
     ) -> Option<T> {
         if !self.test_entered_names().contains(owner_name) {
@@ -970,6 +997,9 @@ impl<'a> ReachGraph<'a> {
             let mut next = Vec::new();
             for callee in frontier {
                 for caller in self.callers.get(callee).into_iter().flatten() {
+                    if callee == owner_name && namesakes.contains(caller) {
+                        continue;
+                    }
                     if seen.insert(caller) {
                         reaching.insert(caller);
                         next.push(*caller);
@@ -1607,6 +1637,9 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     index: &'a RustIndex,
     graph: &'g ReachGraph<'a>,
     owner_name: String,
+    /// Direct callers left out of `reaching` (#23119); empty for the plain
+    /// name walk.
+    namesakes: HashSet<&'a str>,
     reaching: Arc<HashSet<&'a str>>,
     dispatch: Arc<OwnerDispatch<'a>>,
     /// Every name with a name path to the owner at any depth, built on the
@@ -2181,7 +2214,7 @@ impl OwnerReach<'_, '_> {
         if self.dispatch.path_untraced
             && (*self.dispatch.past_depth_bound.get_or_init(|| {
                 self.graph
-                    .walk_past_bound(&self.owner_name, |_| Some(()))
+                    .walk_past_bound_past(&self.owner_name, &self.namesakes, |_| Some(()))
                     .is_some()
             }) || self
                 .dispatch
@@ -3232,14 +3265,69 @@ impl<'a> TransitiveReachIndex<'a> {
     /// same-file test of one probe reuses the reverse walk (#6297).
     pub(in crate::analysis) fn owner_reach(&self, owner_name: &str) -> OwnerReach<'_, 'a> {
         let reaching = self.names_reaching(owner_name);
+        let namesakes = HashSet::new();
         OwnerReach {
             index: self.index,
             graph: self.graph(),
             owner_name: owner_name.to_string(),
-            dispatch: self.owner_dispatch(owner_name, &reaching),
+            dispatch: self.owner_dispatch(owner_name, owner_name, &namesakes, &reaching),
+            namesakes,
             reaching,
             unbounded_reaching: OnceLock::new(),
         }
+    }
+
+    /// [`Self::owner_reach`] of an inherent method without the callers that
+    /// only call a standard method of its name (`items.iter().cloned()` for a
+    /// changed `Error::cloned`, #23119). `None` when there is no such caller,
+    /// so the plain walk already answers.
+    pub(in crate::analysis) fn owner_reach_past_std_namesakes(
+        &self,
+        owner: &FunctionSummary,
+    ) -> Option<OwnerReach<'_, 'a>> {
+        if !matches!(owner.item.container, FunctionContainer::Inherent { .. }) {
+            return None;
+        }
+        let owner_type = super::related_tests::impl_self_type_name(&owner.id.0)?;
+        let graph = self.graph();
+        let owner_name = owner.name.as_str();
+        let namesakes: HashSet<&'a str> = graph
+            .callers
+            .get(owner_name)?
+            .iter()
+            .copied()
+            .filter(|caller| {
+                *caller != owner_name
+                    && graph.by_name.get(caller).is_some_and(|functions| {
+                        functions
+                            .iter()
+                            .filter(|function| {
+                                calls_of(function).any(|call| call.name == owner_name)
+                            })
+                            .all(|function| {
+                                std_namesake::calls_only_std_namesake(
+                                    function,
+                                    owner_name,
+                                    &owner_type,
+                                    |name| graph.by_name.contains_key(name),
+                                )
+                            })
+                    })
+            })
+            .collect();
+        if namesakes.is_empty() {
+            return None;
+        }
+        let reaching = Arc::new(graph.names_reaching_past(owner_name, &namesakes));
+        Some(OwnerReach {
+            index: self.index,
+            graph,
+            owner_name: owner_name.to_string(),
+            dispatch: self.owner_dispatch(&owner.id.0, owner_name, &namesakes, &reaching),
+            namesakes,
+            reaching,
+            unbounded_reaching: OnceLock::new(),
+        })
     }
 
     /// The memoized [`OwnerDispatch`] of `owner_name`. It reads only the
@@ -3248,22 +3336,29 @@ impl<'a> TransitiveReachIndex<'a> {
     /// share it.
     fn owner_dispatch(
         &self,
+        memo_key: &str,
         owner_name: &str,
+        namesakes: &HashSet<&'a str>,
         reaching: &HashSet<&'a str>,
     ) -> Arc<OwnerDispatch<'a>> {
         let slot = Arc::clone(
             self.dispatch
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .entry(owner_name.to_string())
+                .entry(memo_key.to_string())
                 .or_default(),
         );
-        Arc::clone(slot.get_or_init(|| Arc::new(self.compute_owner_dispatch(owner_name, reaching))))
+        Arc::clone(
+            slot.get_or_init(|| {
+                Arc::new(self.compute_owner_dispatch(owner_name, namesakes, reaching))
+            }),
+        )
     }
 
     fn compute_owner_dispatch(
         &self,
         owner_name: &str,
+        namesakes: &HashSet<&'a str>,
         reaching: &HashSet<&'a str>,
     ) -> OwnerDispatch<'a> {
         let graph = self.graph();
@@ -3316,7 +3411,9 @@ impl<'a> TransitiveReachIndex<'a> {
             });
         let path_untraced = graph.macro_may_mention(owner_name)
             || reaching.iter().any(|name| graph.macro_may_mention(name))
-            || graph.walk_past_bound(owner_name, |_| Some(())).is_some();
+            || graph
+                .walk_past_bound_past(owner_name, namesakes, |_| Some(()))
+                .is_some();
         OwnerDispatch {
             implicit_dispatch,
             fmt_dispatch_types,
