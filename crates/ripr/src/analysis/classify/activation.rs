@@ -66,6 +66,7 @@ pub(in crate::analysis) fn activation_evidence_with_value_facts(
         index,
         workspace_complete,
         value_facts,
+        probe.before.as_deref(),
     )
     .activation
 }
@@ -97,6 +98,7 @@ pub(in crate::analysis) fn activation_and_boundary_input(
     index: &crate::analysis::rust_index::RustIndex,
     workspace_complete: bool,
     value_facts: Option<&TestValueFacts>,
+    paired_field_before: Option<&str>,
 ) -> ActivationWithBoundaryInput {
     let settled = settled_owner_call_views(owner_fn, related_tests, index);
     let settled_refs = settled.iter().map(AsRef::as_ref).collect::<Vec<_>>();
@@ -134,6 +136,7 @@ pub(in crate::analysis) fn activation_and_boundary_input(
         index,
         workspace_complete,
         &mut unresolved_boundary,
+        paired_field_before,
     );
     missing_discriminators.sort_by(|left, right| {
         left.value
@@ -3841,6 +3844,7 @@ fn missing_discriminator_facts(
     index: &crate::analysis::rust_index::RustIndex,
     workspace_complete: bool,
     unresolved_boundary: &mut Option<String>,
+    paired_field_before: Option<&str>,
 ) -> Vec<MissingDiscriminatorFact> {
     let mut missing = Vec::new();
     // #20375: a receiver the test built on the boundary is such a call. The
@@ -3906,8 +3910,14 @@ fn missing_discriminator_facts(
         missing.push(fact);
     }
     if matches!(probe.family, ProbeFamily::FieldConstruction)
-        && let Some(fact) =
-            missing_field_value_discriminator(probe, owner_fn, related_tests, flow_sinks, index)
+        && let Some(fact) = missing_field_value_discriminator(
+            probe,
+            owner_fn,
+            related_tests,
+            flow_sinks,
+            index,
+            paired_field_before,
+        )
     {
         missing.push(fact);
     }
@@ -8594,6 +8604,7 @@ fn missing_field_value_discriminator(
     related_tests: &[&TestSummary],
     flow_sinks: &[FlowSinkFact],
     index: &crate::analysis::rust_index::RustIndex,
+    paired_field_before: Option<&str>,
 ) -> Option<MissingDiscriminatorFact> {
     let owner_name = owner_fn.map(|owner| owner.name.as_str());
     // Only meaningful when there is a StructField flow sink.
@@ -8645,9 +8656,35 @@ fn missing_field_value_discriminator(
     // #6578: the variant-field pattern rule's workspace scan depends only on
     // the variant name, so one probe pays for it once.
     let variant_heads = std::cell::RefCell::new(std::collections::BTreeMap::<String, usize>::new());
+    let pin_syntax = super::OwnerPinSyntax::default();
+    let direct_field_literal_refused = |test: &TestSummary, assertion: &OracleFact| {
+        owner_fn.is_some_and(|owner| {
+            super::OwnerReturnPin::field_construction_direct_literal_refused(
+                probe,
+                owner,
+                test,
+                assertion,
+                index,
+                &pin_syntax,
+                &|file, name| {
+                    index.files().get(file).is_some_and(|facts| {
+                        super::reveal::file_imports_foreign_callee_name(
+                            &facts.source,
+                            name,
+                            &index.package_names,
+                        )
+                    })
+                },
+                paired_field_before,
+            )
+        })
+    };
     let field_already_observed = related_tests.iter().any(|test| {
         test.assertions.iter().any(|assertion| {
             if super::literal_assertion::compares_fresh_field_projection(probe, test, assertion, index) {
+                return false;
+            }
+            if direct_field_literal_refused(test, assertion) {
                 return false;
             }
             matches!(

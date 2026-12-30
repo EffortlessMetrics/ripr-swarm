@@ -16,7 +16,19 @@ pub(super) fn paired_direct_field_literal(
     assertion: &OracleFact,
     index: &RustIndex,
 ) -> Option<(String, String)> {
-    let suffix = format!(".{}", gate.field);
+    paired_direct_field_literal_for_field(operands, &gate.field, owner, test, assertion, index)
+}
+
+/// [`paired_direct_field_literal`] without a whole-value pin gate.
+pub(in crate::analysis) fn paired_direct_field_literal_for_field(
+    operands: [&str; 2],
+    field: &str,
+    owner: &str,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    index: &RustIndex,
+) -> Option<(String, String)> {
+    let suffix = format!(".{field}");
     [(0_usize, 1_usize), (1, 0)]
         .into_iter()
         .find_map(|(field_at, literal_at)| {

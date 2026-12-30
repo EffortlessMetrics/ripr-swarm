@@ -111,6 +111,7 @@ impl<'a> BooleanBoundaryPin<'a> {
             index,
             false,
             None,
+            self.probe.before.as_deref(),
         );
         if activation.unresolved_boundary.is_some() {
             return false;

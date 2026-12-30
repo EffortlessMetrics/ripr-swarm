@@ -65,7 +65,7 @@ fn helper_assertion_admitted(source: &str) -> Result<(bool, bool), String> {
     let pin = OwnerReturnPin::establish(&probe, owner, &index)
         .ok_or("premise: the free owner establishes a pin")?;
     let syntax = OwnerPinSyntax::default();
-    let shared = syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index);
+    let shared = syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index, None);
     let pinned = pin.admits(test, &assertion, &index, &|_, _| false, &syntax);
     Ok((shared, pinned))
 }
@@ -378,7 +378,7 @@ fn the_indexed_helper_assertion_is_the_admitted_one() -> Result<(), Box<dyn Erro
     let pin = OwnerReturnPin::establish(&probe, owner, &index)
         .ok_or("premise: the free owner establishes a pin")?;
     let syntax = OwnerPinSyntax::default();
-    assert!(syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index));
+    assert!(syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index, None));
     assert!(pin.admits(test, assertion, &index, &|_, _| false, &syntax));
     Ok(())
 }
@@ -417,7 +417,7 @@ fn returned_helpers_lend_the_indexed_panic_assertion_and_exact_loan() -> Result<
         let owner = owner(&index, "with_tip");
         let probe = return_probe(owner, "tip + bill");
         let pin = OwnerReturnPin::establish(&probe, owner, &index).ok_or("premise: owner pin")?;
-        assert!(syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index));
+        assert!(syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index, None));
         assert!(pin.admits(test, assertion, &index, &|_, _| false, &syntax));
     }
     Ok(())
@@ -886,7 +886,7 @@ fn a_predicate_assert_eq_is_admitted_like_the_bare_assert() -> Result<(), String
         .ok_or("premise: the test's assert_eq! parses")?;
     let syntax = OwnerPinSyntax::default();
     assert!(
-        syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index, None),
         "a predicate assert_eq! is admitted like the bare assert! when the owner is reached only through the gated mod"
     );
     Ok(())
@@ -922,7 +922,7 @@ fn a_qualified_predicate_assert_eq_is_admitted_like_the_bare_assert() -> Result<
         .ok_or("premise: the test's std::assert_eq! is indexed")?;
     let syntax = OwnerPinSyntax::default();
     assert!(
-        syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index),
+        syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index, None),
         "a qualified predicate assert_eq! is admitted like the bare assert! when the owner is reached only through the gated mod"
     );
     Ok(())
@@ -956,7 +956,7 @@ fn a_qualified_predicate_assert_eq_in_a_known_disabled_module_is_still_refused()
          module-declaration refusal (refusal={refusal:?})"
     );
     assert!(
-        !syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index),
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index, None),
         "a qualified predicate assert_eq! in a module no build compiles is not admitted"
     );
     Ok(())
@@ -992,7 +992,7 @@ fn a_predicate_assert_eq_reaching_an_ungated_owner_through_a_gated_mod_is_refuse
         "an ungated owner reached through a gated mod keeps the module-declaration refusal (refusal={refusal:?})"
     );
     assert!(
-        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index, None),
         "a predicate assert_eq! that reaches an ungated owner through a gated mod is not admitted"
     );
     Ok(())
@@ -1034,7 +1034,7 @@ fn a_gated_predicate_assert_eq_is_still_refused_when_it_is_shadowed() -> Result<
         "a shadowed predicate assert_eq! is still refused as MacroBinding (refusal={refusal:?})"
     );
     assert!(
-        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index, None),
         "a shadowed predicate assert_eq! is not admitted"
     );
     Ok(())
@@ -1079,7 +1079,7 @@ fn a_gated_predicate_assert_eq_in_an_include_fragment_is_still_refused() -> Resu
         "an include-fragment predicate assert_eq! is still refused as IncludedFile (refusal={refusal:?})"
     );
     assert!(
-        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index, None),
         "an include-fragment predicate assert_eq! is not admitted"
     );
     Ok(())
@@ -1113,7 +1113,7 @@ fn a_predicate_assert_eq_in_a_known_disabled_module_is_still_refused() -> Result
         "a `#[cfg(any())]` module keeps the module-declaration refusal (refusal={refusal:?})"
     );
     assert!(
-        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index, None),
         "a predicate assert_eq! in a module no build compiles is not admitted"
     );
     Ok(())
@@ -1157,7 +1157,7 @@ fn a_value_guarded_predicate_assert_eq_in_a_disabled_module_is_still_refused() -
         "a disabled module's refusal is not a limit of ripr's reading (refusal={refusal:?})"
     );
     assert!(
-        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index, None),
         "a value-guarded predicate assert_eq! in a module no build compiles is not admitted"
     );
     Ok(())
@@ -1201,7 +1201,7 @@ fn a_predicate_assert_eq_in_an_ungated_child_module_of_a_gated_mod_is_admitted()
         "a test in an ungated child module of the gated mod is admitted (refusal={refusal:?})"
     );
     assert!(
-        syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index, None),
         "the shared-gate rule reaches a test composed through a nested `mod tests;`"
     );
     Ok(())
@@ -1234,7 +1234,7 @@ fn a_predicate_assert_eq_in_a_cfg_attr_feature_gated_module_is_admitted_like_dir
         .ok_or("premise: the test's assert_eq! parses")?;
     let syntax = OwnerPinSyntax::default();
     assert!(
-        syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index, None),
         "cfg_attr(all(), cfg(feature)) module gates admit predicate assert_eq! like direct cfg"
     );
     Ok(())
@@ -1270,7 +1270,7 @@ fn a_predicate_assert_eq_in_a_cfg_attr_disabled_module_is_still_refused() -> Res
         "a `cfg_attr(all(), cfg(any()))` module keeps the module-declaration refusal (refusal={refusal:?})"
     );
     assert!(
-        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index, None),
         "a predicate assert_eq! in a module no build compiles is not admitted"
     );
     Ok(())
@@ -1303,7 +1303,7 @@ fn a_predicate_assert_eq_in_a_cfg_attr_with_unestablished_outer_condition_is_ref
     let syntax = OwnerPinSyntax::default();
     let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, &assertion, &index);
     assert!(
-        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index, None),
         "unestablished cfg_attr conditions do not inherit the direct-cfg admission (refusal={refusal:?})"
     );
     Ok(())
@@ -1364,7 +1364,7 @@ fn a_gated_predicate_assert_eq_in_a_dead_branch_or_ignored_test_is_still_refused
         };
         assert!(matched, "{name}: {expected} (refusal={refusal:?})");
         assert!(
-            !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+            !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index, None),
             "{name}: a dead or ignored predicate assert_eq! is not admitted"
         );
     }

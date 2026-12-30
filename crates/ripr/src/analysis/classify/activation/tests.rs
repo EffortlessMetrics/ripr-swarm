@@ -1846,6 +1846,7 @@ fn given_field_assignment_to_named_constant_then_reversed_predicate_credits_boun
         &index,
         false,
         None,
+        None,
     );
     assert!(
         has_observed_boundary_equality(&gathered.activation),
@@ -1927,6 +1928,7 @@ fn field_named_constant_boundary_gathered(
         None,
         &index,
         false,
+        None,
         None,
     )
 }
@@ -2138,6 +2140,7 @@ fn given_constant_minus_offset_boundary_then_boundary_is_the_offset_value_not_th
             None,
             &index,
             false,
+            None,
             None,
         )
     };
@@ -4162,6 +4165,7 @@ fn boundary_input(
         &crate::analysis::rust_index::RustIndex::default(),
         false,
         None,
+        None,
     )
 }
 
@@ -5377,6 +5381,7 @@ fn given_computed_helper_hop_argument_then_boundary_is_unresolved_not_missing() 
             &index,
             false,
             None,
+            None,
         )
     };
 
@@ -5763,6 +5768,7 @@ fn given_offset_of_opaque_constant_then_boundary_is_unresolved_not_missing() {
             None,
             &index,
             false,
+            None,
             None,
         );
         assert!(

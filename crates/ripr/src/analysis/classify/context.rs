@@ -2,7 +2,7 @@ use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use super::activation::TestValueFacts;
 use super::helper_transfer::HelperChain;
 use super::reveal::FileUseStatements;
-use crate::domain::{Probe, RelationReason};
+use crate::domain::{Probe, ProbeFamily, RelationReason};
 
 pub(in crate::analysis) struct ProbeContext<'a> {
     pub propagation_origin: Option<&'a crate::analysis::diff::ChangedLine>,
@@ -286,6 +286,22 @@ impl<'a> ProbeContext<'a> {
         self.moved_threshold_probe.as_ref().unwrap_or(self.probe)
     }
 
+    /// Old field-line text for a sole owner-line diff when [`Probe::before`]
+    /// was not filled on the probe (#22063).
+    pub(in crate::analysis) fn paired_field_line_before(&self) -> Option<&str> {
+        let probe_before = self.probe.before.as_deref();
+        let sole_before = self.owner_sole_change.as_deref();
+        if matches!(self.probe.family, ProbeFamily::FieldConstruction)
+            && let Some(sole) = sole_before
+            && probe_before.is_some_and(|before| {
+                !field_initializer_line_names_changed_field(before, &self.probe.expression)
+            })
+        {
+            return Some(sole);
+        }
+        probe_before.or(sole_before)
+    }
+
     /// Share one classification run's per-file `use` scan across probes.
     pub(in crate::analysis) fn with_file_use_statements(
         mut self,
@@ -503,6 +519,24 @@ pub(in crate::analysis) fn owner_import_crate_names<'i>(
     let mut names = index.package_names.clone();
     names.extend(member);
     std::borrow::Cow::Owned(names)
+}
+
+/// Whether `before` is a whole field initializer line for the field named in
+/// `expression` (for example `retries: n,`), not a span cut from the diff
+/// (#22063).
+fn field_initializer_line_names_changed_field(before: &str, expression: &str) -> bool {
+    let Some(field) = expression.split(':').next() else {
+        return false;
+    };
+    let field = field.trim();
+    if field.is_empty() {
+        return false;
+    }
+    let before = before.trim();
+    before.starts_with(field)
+        && before
+            .strip_prefix(field)
+            .is_some_and(|rest| rest.starts_with(':') || rest.starts_with(" :"))
 }
 
 #[cfg(test)]
