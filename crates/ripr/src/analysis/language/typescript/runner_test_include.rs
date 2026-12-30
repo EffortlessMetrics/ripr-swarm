@@ -27,8 +27,10 @@
 //! - keys: Vitest `include` directly inside a `test` object (so
 //!   `coverage.include` and `typecheck.include` are not read), and Jest
 //!   `testMatch`, at any depth;
-//! - patterns: string literals, relative to the config's directory (Jest
-//!   `<rootDir>/` too), with `**`, `*`, `?`, `{a,b}`, `[ab]` and the
+//! - patterns: literal Vitest paths relative to the config, or Jest paths
+//!   that can match an absolute test path: `<rootDir>/`, or a leading `**/`
+//!   once a leading `./`, any `*/` segments and alternations are resolved
+//!   (#18845). Both allow `**`, `*`, `?`, `{a,b}`, `[ab]` and the
 //!   `?(a|b)` / `@(a|b)` extglobs. Any other pattern is skipped;
 //! - a Vitest `dir` literal in the same `test` object narrows the patterns
 //!   to that directory, as the runner does;
@@ -64,7 +66,6 @@ use super::source_type_for;
 use crate::analysis::path_glob::path_glob_matches;
 use oxc_ast::ast::{
     CallExpression, Expression, ObjectExpression, ObjectProperty, ObjectPropertyKind,
-    StringLiteral, TemplateLiteral,
 };
 use oxc_parser::Parser;
 use std::borrow::Cow;
@@ -424,17 +425,7 @@ fn config_patterns(file: &Path, source: &str) -> Option<Vec<String>> {
         if reader.refused {
             return None;
         }
-        let mut out = Vec::new();
-        for (dir, raw) in reader.raw {
-            for expanded in expand_pattern(&raw)? {
-                out.push(if dir.is_empty() {
-                    expanded
-                } else {
-                    format!("{dir}/{expanded}")
-                });
-            }
-        }
-        Some(out)
+        Some(reader.patterns)
     })
     .ok()
     .flatten()
@@ -442,16 +433,12 @@ fn config_patterns(file: &Path, source: &str) -> Option<Vec<String>> {
 
 #[derive(Default)]
 struct IncludeReader {
-    /// `(dir, pattern)`: the `dir` narrowing of the enclosing `test` object
-    /// (`""` for none) and the pattern as written.
-    raw: Vec<(String, String)>,
+    /// Expanded patterns relative to this config's directory.
+    patterns: Vec<String>,
     /// `dir` of each enclosing `test` object.
     dirs: Vec<String>,
     /// Whether each enclosing `test` object lists projects (#17705).
     lists_projects: Vec<bool>,
-    /// Depth of enclosing pattern values; literals are patterns while it is
-    /// positive.
-    in_patterns: usize,
     /// Depth of enclosing `test` object values (Vitest).
     in_test_object: usize,
     /// A narrowing key or a non-literal pattern: the config adds nothing.
@@ -489,13 +476,12 @@ impl<'a> oxc_ast_visit::Visit<'a> for IncludeReader {
             }
             // A pattern list must be literal: a variable or a call could
             // hold anything.
-            if !is_literal_pattern_list(&property.value) {
+            if self
+                .read_patterns(&property.value, key == Some(JEST_MATCH_KEY))
+                .is_none()
+            {
                 self.refused = true;
-                return;
             }
-            self.in_patterns += 1;
-            self.visit_expression(&property.value);
-            self.in_patterns -= 1;
             return;
         }
         if key == Some("test") {
@@ -549,28 +535,39 @@ impl<'a> oxc_ast_visit::Visit<'a> for IncludeReader {
         oxc_ast_visit::walk::walk_call_expression(self, call);
         self.calls.pop();
     }
-
-    fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
-        if self.in_patterns > 0 {
-            self.raw
-                .push((self.current_dir(), literal.value.to_string()));
-        }
-    }
-
-    fn visit_template_literal(&mut self, template: &TemplateLiteral<'a>) {
-        if self.in_patterns > 0 {
-            match template.single_quasi() {
-                Some(quasi) => self.raw.push((self.current_dir(), quasi.to_string())),
-                None => self.refused = true,
-            }
-        }
-        oxc_ast_visit::walk::walk_template_literal(self, template);
-    }
 }
 
 impl IncludeReader {
-    fn current_dir(&self) -> String {
-        self.dirs.last().cloned().unwrap_or_default()
+    fn read_patterns(&mut self, value: &Expression<'_>, jest: bool) -> Option<()> {
+        use oxc_ast::ast::ArrayExpressionElement;
+        let Expression::ArrayExpression(array) = value.get_inner_expression() else {
+            return None;
+        };
+        let dir = self.dirs.last().map_or("", String::as_str);
+        for element in &array.elements {
+            let raw = match element {
+                ArrayExpressionElement::StringLiteral(literal) => literal.value.as_str(),
+                ArrayExpressionElement::TemplateLiteral(template) => {
+                    template.single_quasi()?.as_str()
+                }
+                _ => return None,
+            };
+            // Validate every entry first. In particular, dropping a negation
+            // could make a different, positive pattern credit an excluded file.
+            let expanded = if jest {
+                jest_patterns(raw)?
+            } else {
+                expand_pattern(raw)?
+            };
+            for pattern in expanded {
+                self.patterns.push(if dir.is_empty() {
+                    pattern
+                } else {
+                    format!("{dir}/{pattern}")
+                });
+            }
+        }
+        Some(())
     }
 }
 
@@ -617,20 +614,6 @@ fn test_object_lists_projects(value: &Expression<'_>) -> bool {
     })
 }
 
-/// An array whose every element is a string literal or a template literal
-/// without substitutions.
-fn is_literal_pattern_list(value: &oxc_ast::ast::Expression<'_>) -> bool {
-    use oxc_ast::ast::ArrayExpressionElement;
-    let Expression::ArrayExpression(array) = value.get_inner_expression() else {
-        return false;
-    };
-    array.elements.iter().all(|element| match element {
-        ArrayExpressionElement::StringLiteral(_) => true,
-        ArrayExpressionElement::TemplateLiteral(template) => template.single_quasi().is_some(),
-        _ => false,
-    })
-}
-
 /// The plain `**` / `*` / `?` globs one config pattern stands for, relative
 /// to the config directory. `None` when the pattern uses syntax this reader
 /// does not expand (negation, `+(`/`*(`/`!(` extglobs, a negated class, an
@@ -656,6 +639,46 @@ pub(crate) fn expand_pattern(raw: &str) -> Option<Vec<String>> {
         .map(|expanded| join_normalized("", &expanded))
         .collect::<Option<_>>()?;
     Some(out)
+}
+
+/// The globs one Jest `testMatch` entry stands for (#18845). Jest tests the
+/// absolute filename, so a `<rootDir>/` entry keeps every expansion, and any
+/// other entry keeps only the expansions that are `**` or whose leading
+/// globstar (after at most two `*/` segments) reaches past the directories
+/// above the config. A leading
+/// `./` is dropped first, as Jest's matcher does. An expansion that still
+/// holds `//` or `/./` matches no absolute path. `None` when
+/// [`expand_pattern`] refuses the entry.
+fn jest_patterns(raw: &str) -> Option<Vec<String>> {
+    /// Leading `*/` segments that any absolute checkout path satisfies.
+    const MAX_LEADING_STAR_SEGMENTS: usize = 2;
+    let validated = expand_pattern(raw)?;
+    if raw.starts_with("<rootDir>/") {
+        return Some(validated);
+    }
+    let mut written = Vec::new();
+    expand_into(raw.strip_prefix("./").unwrap_or(raw), &mut written)?;
+    Some(
+        written
+            .iter()
+            .filter(|pattern| !pattern.contains("//") && !pattern.contains("/./"))
+            .filter_map(|pattern| {
+                // Each leading `*/` asks for one more directory above the
+                // file. Two hold for any checkout below `/` (the empty part
+                // before the leading slash, then the directory holding the
+                // checkout); a longer run depends on where the checkout
+                // lives, which is unknown here, so it stays unread.
+                let mut tail = pattern.as_str();
+                let mut leading = 0;
+                while let Some(rest) = tail.strip_prefix("*/") {
+                    tail = rest;
+                    leading += 1;
+                }
+                (leading <= MAX_LEADING_STAR_SEGMENTS && (tail == "**" || tail.starts_with("**/")))
+                    .then(|| tail.to_string())
+            })
+            .collect(),
+    )
 }
 
 /// Expand the first alternation group of `pattern` and recurse.

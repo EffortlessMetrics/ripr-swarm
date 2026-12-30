@@ -33,7 +33,7 @@
       "silent"
     ]
   },
-  "reasoning": "`check_twin` asserts both `size.twin_a(si)` and `size.twin_b(si)`, and both methods call `twin`. A single helper call reaches two callers of the owner, so no one caller carries the row; ripr must decline the chain and abstain, never pick one. 1 of 1 listed mutants fails cargo test; the extra mutant `bytes > unit`, run by hand, fails it too. Spec cells: RIPR-SPEC-0158, RIPR-SPEC-0159.",
+  "reasoning": "`check_twin` asserts both `size.twin_a(si)` and `size.twin_b(si)`, and both methods call `twin`. A single helper call reaches two callers of the owner, so no one caller carries the row; ripr may read reach through one of them but must bind no value, and abstain. 1 of 1 listed mutants fails cargo test; the extra mutant `bytes > unit`, run by hand, fails it too. Spec cells: RIPR-SPEC-0158, RIPR-SPEC-0159.",
   "labeling_observation": {
     "ripr_commit": "581975f",
     "full_checkout_verdict": "limited",

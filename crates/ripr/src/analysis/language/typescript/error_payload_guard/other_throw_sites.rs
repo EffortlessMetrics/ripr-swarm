@@ -736,7 +736,8 @@ fn reject_site_starts(masked: &str) -> Vec<usize> {
 }
 
 /// Whether the name at `at` sits directly in a parameter list: the
-/// enclosing `( ... )` is followed by `=>` or by a function body `{`.
+/// enclosing `( ... )` follows `function` or `function name`, or is followed
+/// on the same line by `=>` or by a function body `{`.
 fn is_parameter_declaration(masked: &str, at: usize) -> bool {
     // A default value (`(resolve, fail = reject) => ...`) hands the
     // reference on, so only a name at the start of a parameter counts.
@@ -761,6 +762,9 @@ fn is_parameter_declaration(masked: &str, at: usize) -> bool {
     let Some(open) = open else {
         return false;
     };
+    if follows_function_keyword(masked[..open].trim_end()) {
+        return true;
+    }
     let mut depth = 0usize;
     for (offset, ch) in masked[open..].char_indices() {
         match ch {
@@ -768,7 +772,9 @@ fn is_parameter_declaration(masked: &str, at: usize) -> bool {
             ')' | ']' | '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    let after = masked[open + offset + 1..].trim_start();
+                    // Only on the same line: `g(reject)` followed by a
+                    // block statement on the next line is a call.
+                    let after = masked[open + offset + 1..].trim_start_matches([' ', '\t']);
                     return after.starts_with("=>") || after.starts_with('{');
                 }
             }
@@ -776,6 +782,46 @@ fn is_parameter_declaration(masked: &str, at: usize) -> bool {
         }
     }
     false
+}
+
+/// `before` without a list of type parameters at its end: `function run<T>`.
+fn before_type_parameters(before: &str) -> &str {
+    if !before.ends_with('>') {
+        return before;
+    }
+    let mut depth = 0usize;
+    for (at, ch) in before.char_indices().rev() {
+        match ch {
+            // The arrow of a function type.
+            '>' if before[..at].ends_with('=') => {}
+            '>' => depth += 1,
+            '<' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return before[..at].trim_end();
+                }
+            }
+            _ => {}
+        }
+    }
+    before
+}
+
+/// Whether `before` ends in `function`, `function*`, `function name` or
+/// `function name<T>`: its parameter list comes next, wherever the body's
+/// brace stands.
+fn follows_function_keyword(before: &str) -> bool {
+    let before = before_type_parameters(before);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let keyword = |text: &str| {
+        let text = text.strip_suffix('*').map_or(text, str::trim_end);
+        text.strip_suffix("function")
+            .is_some_and(|head| !head.ends_with(is_word) && !head.trim_end().ends_with(['.', '#']))
+    };
+    keyword(before) || {
+        let head = before.trim_end_matches(is_word);
+        head.len() < before.len() && keyword(head.trim_end())
+    }
 }
 
 /// The end of the statement starting at `start`: a `;` or line break at
