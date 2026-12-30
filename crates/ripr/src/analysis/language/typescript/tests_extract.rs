@@ -291,6 +291,23 @@ fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extra
                 let unwrapped =
                     super::rethrow_wrapper::expand_rethrow_wrappers(&ret.program.body, source);
                 let Some(unwrapped) = unwrapped else {
+                    if let Some(expanded) =
+                        super::generator_yield_forward::expand_generator_yield_for_of(
+                            &ret.program.body,
+                            source,
+                        )
+                    {
+                        let reparsed =
+                            Parser::new(allocator, &expanded, source_type_for(file)).parse();
+                        if reparsed.errors.is_empty() {
+                            return super::assertion_helper::expand_assertion_helpers(
+                                &reparsed.program.body,
+                                &expanded,
+                            )
+                            .or(Some(expanded));
+                        }
+                        return Some(expanded);
+                    }
                     return super::assertion_helper::expand_assertion_helpers(
                         &ret.program.body,
                         source,
@@ -300,12 +317,21 @@ fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extra
                 if !reparsed.errors.is_empty() {
                     return Some(unwrapped);
                 }
+                let expanded = super::generator_yield_forward::expand_generator_yield_for_of(
+                    &reparsed.program.body,
+                    &unwrapped,
+                )
+                .unwrap_or(unwrapped);
+                let reparsed = Parser::new(allocator, &expanded, source_type_for(file)).parse();
+                if !reparsed.errors.is_empty() {
+                    return Some(expanded);
+                }
                 Some(
                     super::assertion_helper::expand_assertion_helpers(
                         &reparsed.program.body,
-                        &unwrapped,
+                        &expanded,
                     )
-                    .unwrap_or(unwrapped),
+                    .unwrap_or(expanded),
                 )
             },
         ))
@@ -378,6 +404,24 @@ fn extract_tests_expanding_suite_factories(
         }
         if expand {
             let source_type = source_type_for(file);
+            if let Some(expanded) = super::generator_yield_forward::expand_generator_yield_for_of(
+                &ret.program.body,
+                source,
+            ) {
+                let reparsed = Parser::new(allocator, &expanded, source_type).parse();
+                if reparsed.errors.is_empty() {
+                    return (
+                        Vec::new(),
+                        None,
+                        Some(super::suite_factory::SuiteFactoryExpansion {
+                            source: expanded,
+                            call_lines: Vec::new(),
+                            covered: Vec::new(),
+                            reach_only_starts: Vec::new(),
+                        }),
+                    );
+                }
+            }
             if let Some(inlined) =
                 super::helper_inline::inline_test_helpers(&ret.program.body, source)
             {
@@ -569,6 +613,10 @@ fn extract_tests_expanding_suite_factories(
             test.imports_in_file = shared_imports.clone();
         }
         let code = blank_ranges(source, &masked);
+        let masked_file_text: Shared<String> = Shared::from(vec![code.clone()]);
+        for test in &mut tests {
+            test.masked_file_text = masked_file_text.clone();
+        }
         let enum_use = (!imports.is_empty())
             .then(|| enum_member_guard::EnumMemberUse::new(&ret.program.body, source));
         let unstable_member_roots: Vec<String> = imports
@@ -4800,6 +4848,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         imports_in_file: Default::default(),
+        masked_file_text: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         stable_static_class_imports: Default::default(),
         scope_bindings: Default::default(),
