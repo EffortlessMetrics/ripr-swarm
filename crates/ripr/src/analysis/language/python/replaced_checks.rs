@@ -105,7 +105,7 @@ fn self_members(text: &str) -> Vec<String> {
         .match_indices("self.")
         .filter_map(|(at, prefix)| {
             text[at + prefix.len()..]
-                .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
                 .next()
                 .filter(|name| !name.is_empty())
                 .map(str::to_string)
