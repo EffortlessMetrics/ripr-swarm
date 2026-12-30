@@ -609,20 +609,16 @@ fn awaited(argument: i32, result: i32) -> [String; 2] {
 
 #[test]
 fn a_coroutine_every_test_awaits_with_one_result_earns_no_credit() -> Result<(), String> {
-    for (argument, result, alike) in [(5, 5, true), (15, 10, false)] {
-        for tests in awaited(argument, result) {
-            let finding = finding(COROUTINE, "10", "20", &tests)?;
-            // What else holds back a coroutine's credit is another rule's.
-            let said = finding.missing.join("\n");
-            assert_eq!(
-                said.contains("returns the same value"),
-                alike,
-                "{tests}{said}"
-            );
-            if alike {
-                assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tests}");
-            }
-        }
+    for (argument, result, class) in [
+        (5, 5, ExposureClass::WeaklyExposed),
+        (15, 10, ExposureClass::Exposed),
+    ] {
+        let [run, awaits] = awaited(argument, result);
+        let read = finding(COROUTINE, "10", "20", &awaits)?;
+        assert_eq!(read.class, class, "{awaits}");
+        // Another rule holds back what `asyncio.run` returns, told apart or not.
+        let read = finding(COROUTINE, "10", "20", &run)?;
+        assert_eq!(read.class, ExposureClass::WeaklyExposed, "{run}");
     }
     Ok(())
 }
