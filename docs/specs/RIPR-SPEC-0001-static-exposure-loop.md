@@ -1648,6 +1648,11 @@ next function uses the same name (`self`), and so does a statement moved into a
 helper right below the function. A tail expression replaced by a call to a new
 helper that holds it keeps its own rule (#17432).
 
+Whether a removed line was test code is read from the old file, rebuilt from the
+diff (#22044). Git can place a deleted production line between the lines of a
+test added in the same change; it keeps its probe, and no added test line is
+paired with it. Without a readable old file the place in the new file decides.
+
 An added line that only opens a container whose contents carry their own probes
 gets no finding for its opening text (#22053, #22051). There are two:
 
