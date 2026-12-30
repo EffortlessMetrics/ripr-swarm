@@ -175,6 +175,11 @@ fn another_function_of_the_factorys_name_stays_unlinked() -> Result<(), String> 
             "from m import *\nfrom other import optional\n".to_string(),
             false,
         ),
+        (
+            "two star imports",
+            "from m import *\nfrom other import *\n".to_string(),
+            false,
+        ),
         ("nothing", "import pytest\n".to_string(), false),
         (
             "the owner's module",

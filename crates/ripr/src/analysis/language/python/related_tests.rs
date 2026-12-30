@@ -4146,7 +4146,13 @@ pub(super) fn inline_factory_return_calls_owner(test: &PythonTest, owner: &Pytho
 /// module, one the test file defines, or one nothing imports is another
 /// function (#21866).
 fn bare_name_is_the_owner_modules(test: &PythonTest, owner: &PythonOwner, name: &str) -> bool {
-    if test_binds_local(test, name) || test.constant_rebinding.rebinds(name) {
+    // Not `PythonTestRebinding::rebinds`: a star import alone makes that one
+    // answer yes for every name.
+    let rebinding = &test.constant_rebinding;
+    if test_binds_local(test, name)
+        || rebinding.names.iter().any(|bound| bound == name)
+        || rebinding.module_rebinds(name)
+    {
         return false;
     }
     if test.file == owner.file {
@@ -4155,12 +4161,10 @@ fn bare_name_is_the_owner_modules(test: &PythonTest, owner: &PythonOwner, name: 
     test.imports.iter().any(|import| {
         module_contains_owner(&import.source_module, owner)
             && if import.imported == "*" {
-                !test.imports.iter().any(|other| other.alias == name)
-                    && !test
-                        .constant_rebinding
-                        .module_bound
-                        .iter()
-                        .any(|bound| bound == name)
+                !test.imports.iter().any(|other| {
+                    other.alias == name
+                        || (other.imported == "*" && other.source_module != import.source_module)
+                }) && !rebinding.module_bound.iter().any(|bound| bound == name)
             } else {
                 import.imported == name
                     && import.alias == name
