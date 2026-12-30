@@ -628,21 +628,6 @@ fn a_shadowed_or_reassigned_receiver_keeps_the_gap() -> Result<(), String> {
     Ok(())
 }
 
-pub fn half(x: i32) -> Result<i32, E> {
-    Ok(check(x)? >> 1)
-}",
-        "",
-        "assert_eq!(half(-4), Err(E::Negative));",
-    );
-    keeps_gap(
-        &lib,
-        7,
-        "    Ok(check(x)? / 2)",
-        "    Ok(check(x)? >> 1)",
-        ProbeFamily::ReturnValue,
-    )
-}
-
 #[test]
 fn a_closure_the_tail_never_calls_keeps_the_gap() -> Result<(), String> {
     let lib = owner_with_test(
@@ -1064,4 +1049,18 @@ fn a_pinned_error_beside_a_change_after_the_call_keeps_the_gap() -> Result<(), S
 pub enum E { Negative }
 fn check(x: i32) -> Result<i32, E> {
     if x < 0 { Err(E::Negative) } else { Ok(x) }
+}
+pub fn half(x: i32) -> Result<i32, E> {
+    Ok(check(x)? >> 1)
+}",
+        "",
+        "assert_eq!(half(-4), Err(E::Negative));",
+    );
+    keeps_gap(
+        &lib,
+        7,
+        "    Ok(check(x)? / 2)",
+        "    Ok(check(x)? >> 1)",
+        ProbeFamily::ReturnValue,
+    )
 }
