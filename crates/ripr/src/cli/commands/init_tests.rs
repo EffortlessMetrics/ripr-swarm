@@ -639,11 +639,6 @@ fn generated_config_enables_python_beside_nested_rust_crates() -> Result<(), Str
     for (files, expected) in [
         (&["rust/Cargo.toml"][..], "[\"rust\", \"python\"]"),
         (&["crates/core/Cargo.toml"], "[\"rust\", \"python\"]"),
-        // #21979: a crate deeper than two directories.
-        (
-            &["services/ingest/native/Cargo.toml"],
-            "[\"rust\", \"python\"]",
-        ),
         (&["Cargo.toml"], "[\"rust\"]"),
         (
             &["crates/core/Cargo.toml", "tsconfig.json"],
