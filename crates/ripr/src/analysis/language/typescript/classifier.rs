@@ -14869,6 +14869,14 @@ fn classify_resolved_owner_once(
         ref_write: context.ref_write.as_ref(),
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
+    // The run put the mocked modules in place and answered with them.
+    if matches!(render_reading, Some(TsRenderReading::Seen(..)))
+        && static_limit
+            .as_ref()
+            .is_some_and(|limit| limit.kind == StaticLimitKind::MockedModule)
+    {
+        static_limit = None;
+    }
     // #18936: every related assertion already expects the returned literal. A
     // rule above that names the exact input to add (a collapsed conditional, a
     // dropped operand, an unentered arm) keeps its own text, still without a
