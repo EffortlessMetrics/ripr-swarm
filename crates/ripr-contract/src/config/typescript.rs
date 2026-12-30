@@ -343,7 +343,7 @@ pub fn detect_typescript_project(root: &Path) -> bool {
 
 /// A package-led root (#11336): `package.json` at the root plus JavaScript or
 /// TypeScript source (not tooling config files) at the root or under
-/// `src`/`lib`/`test`/`tests`/`__tests__` (beside a `Cargo.toml`, only the root and `src`: Rust
+/// `src`/`lib`/`test`/`tests`/`__tests__`/`resources` (beside a `Cargo.toml`, only the root and `src`: Rust
 /// `tests/` hold integration tests and fixtures, #11418). A Cargo or Python
 /// project at the same root does not exclude it: a polyglot repository whose JS/TS changes were reported as
 /// "not analyzed" is the case this exists for. `package.json` alone stays a
@@ -372,13 +372,15 @@ pub fn detect_javascript_led_root(root: &Path) -> bool {
 pub const JAVASCRIPT_LED_MANIFESTS: &[&str] = &["package.json"];
 /// Source directories that `detect_javascript_led_root` reads below a
 /// package-led root. Beside a `Cargo.toml`, only `src` counts. `lib` and
-/// `__tests__` cover the common Jest layout (#17738); `package.json` plus
+/// `__tests__` cover the common Jest layout (#17738), and `resources` a
+/// Laravel app, whose front end is in `resources/js` (#21316); `package.json` plus
 /// source there is still required. Named vendored/build directories
 /// (`node_modules`, `vendor`, `dist`, ...) and hidden directories stay
 /// excluded, but a committed bundle or compiled output directly in `lib/`
 /// still counts as source, as it already does under `src/`.
 #[cfg(any(feature = "lang-typescript", test))]
-pub const JAVASCRIPT_LED_SOURCE_DIRS: &[&str] = &["src", "lib", "test", "tests", "__tests__"];
+pub const JAVASCRIPT_LED_SOURCE_DIRS: &[&str] =
+    &["src", "lib", "test", "tests", "__tests__", "resources"];
 
 /// Canonical root manifest name for a candidate name (host path rule).
 #[cfg(any(feature = "lang-typescript", test))]
@@ -386,7 +388,8 @@ pub fn javascript_led_manifest_name(name: &str) -> Option<&'static str> {
     canonical_marker_name(JAVASCRIPT_LED_MANIFESTS, name)
 }
 
-/// Canonical root source-directory marker (`src`, `lib`, `test`, `tests` or `__tests__`) for a
+/// Canonical root source-directory marker (`src`, `lib`, `test`,
+/// `tests`, `__tests__` or `resources`) for a
 /// path component, with the same host path rule as the TypeScript and Python
 /// marker names. The detector resolves these directories through the
 /// filesystem (`root.join(dir)`), so on a case-insensitive host a
@@ -519,7 +522,7 @@ pub enum NestedDetectionInput {
     /// Detectable TypeScript source below a package's `src`/`tests`.
     TypescriptSource,
     /// A container package's `package.json`, or its JavaScript or TypeScript
-    /// source at the package root or below `src`/`lib`/`test`/`tests`/`__tests__`.
+    /// source at the package root or below `src`/`lib`/`test`/`tests`/`__tests__`/`resources`.
     PackageLedPresence,
 }
 

@@ -234,9 +234,10 @@ while (process.env.CI) {
         let result = TypeScriptAdapter.analyze_diff(
             &options,
             &OraclePolicy::default(),
-            &[changed_with_lines(
+            &[replaced_line(
                 "src/pricing.ts",
-                &[(2, "  if (amount >= 150) {")],
+                "  if (amount > 150) {",
+                (2, "  if (amount >= 150) {"),
             )],
         );
         let _ = std::fs::remove_dir_all(&root);
