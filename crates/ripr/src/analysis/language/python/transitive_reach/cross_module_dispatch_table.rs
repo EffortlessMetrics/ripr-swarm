@@ -7,7 +7,7 @@
 use super::{PythonTransitiveWitness, caller_reach_witness, find_python_transitive_witness};
 use crate::analysis::language::python::related_tests::{
     PythonRelationKind, cross_module_attribute_binding, cross_module_owner_binding,
-    helper_owner_is_unique_top_level_function, related_test_relation,
+    module_bindings_enumerated, related_test_relation,
 };
 use crate::analysis::language::python::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
@@ -79,7 +79,7 @@ pub(super) fn find_cross_module_dispatch_table_witness(
     owners: &[PythonOwner],
     tests: &[PythonTest],
 ) -> Option<(String, PythonTransitiveWitness)> {
-    if !helper_owner_is_unique_top_level_function(owner, owners) {
+    if !super::value_name_is_the_owner(owner, owners) {
         return None;
     }
     let mut referrers: Vec<&PythonOwner> = owners
@@ -87,6 +87,7 @@ pub(super) fn find_cross_module_dispatch_table_witness(
         .filter(|other| {
             other.file != owner.file
                 && top_level_function(other)
+                && module_bindings_enumerated(other)
                 && other.qualified_name != owner.qualified_name
                 && referrer_holds_owner_as_value(other, owner, owners)
         })
