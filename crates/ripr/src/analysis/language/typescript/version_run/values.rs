@@ -227,6 +227,55 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Whether every equality matcher tells the two values apart. `toEqual` sees
+    /// neither the order of the members nor one that holds `undefined`, and Chai's
+    /// `equal` takes `0` and `-0` for the same.
+    pub(super) fn always_differs(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Arr(a), Value::Arr(b)) => {
+                a.len() != b.len() || a.iter().zip(b.iter()).any(|(a, b)| a.always_differs(b))
+            }
+            (Value::Obj(a), Value::Obj(b)) => {
+                let absent = Value::Undefined;
+                let differs = |from: &[(String, Value<'a>)], to: &[(String, Value<'a>)]| {
+                    from.iter().any(|(name, member)| {
+                        budget::spend_names(to.len()).is_some()
+                            && member.always_differs(
+                                to.iter()
+                                    .find(|(known, _)| known == name)
+                                    .map_or(&absent, |(_, member)| member),
+                            )
+                    })
+                };
+                differs(a, b) || differs(b, a)
+            }
+            (Value::Num(a), Value::Num(b)) if a.partial_cmp(b).is_some_and(Ordering::is_eq) => {
+                false
+            }
+            _ => !self.same(other),
+        }
+    }
+
+    /// Whether the value is, or holds, an array or object with another inside.
+    pub(super) fn holds_a_reference(&self) -> bool {
+        match self {
+            Value::Arr(items) => items.iter().any(Value::has_identity),
+            Value::Obj(members) => members.iter().any(|(_, member)| member.has_identity()),
+            _ => false,
+        }
+    }
+
+    /// Whether the value is, or holds, a function, a pattern or a promise.
+    /// [`Value::same`] calls two of them different, which proves no difference.
+    pub(super) fn holds_function(&self) -> bool {
+        match self {
+            Value::Func(_) | Value::Builtin(_) | Value::Regex(_) | Value::Promise(_) => true,
+            Value::Arr(items) => items.iter().any(Value::holds_function),
+            Value::Obj(members) => members.iter().any(|(_, member)| member.holds_function()),
+            _ => false,
+        }
+    }
+
     /// `a === b`; `None` when it would compare two identities.
     pub(super) fn strictly_equals(&self, other: &Self) -> Option<bool> {
         Some(match (self, other) {

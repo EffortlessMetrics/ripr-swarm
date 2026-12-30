@@ -91,8 +91,9 @@ impl<'a> TestFile<'a> {
             None => {
                 let names = facts::FileFacts::read(expression, &[]);
                 let known = |name: &str| {
-                    (self.owners.contains(&name) || self.modules.contains(&name))
-                        && self.facts.declared_once(name)
+                    name == "Boolean"
+                        || (self.owners.contains(&name) || self.modules.contains(&name))
+                            && self.facts.declared_once(name)
                 };
                 if !names.referenced().all(known) {
                     return None;

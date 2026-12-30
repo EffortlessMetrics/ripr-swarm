@@ -40,6 +40,11 @@ struct Edit {
 /// The class of the one finding on the edited line when `src/m.test.ts` is
 /// `test`.
 fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
+    class_beside(edit, test, &[])
+}
+
+/// [`class_of`] in a project that also holds `files`.
+fn class_beside(edit: &Edit, test: &str, files: &[(&str, &str)]) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-unseen-change-{}-{}",
@@ -58,6 +63,9 @@ fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(root, "src/m.ts", &edit.source.replace("@@", edit.new))?;
     write_file(root, "src/m.test.ts", test)?;
+    for (path, text) in files {
+        write_file(root, path, text)?;
+    }
     write_file(
         root,
         "change.diff",
@@ -301,6 +309,56 @@ const LOOP: Edit = Edit {
 "#,
     old: "x > 1",
     new: "x > 2",
+};
+
+/// `src/g.ts`, which imports the changed function.
+macro_rules! g_ts {
+    ($body:literal) => {
+        ("src/g.ts", concat!("import { f } from \"./m\";\n", $body))
+    };
+}
+
+/// `src/g.test.ts`, which imports the caller.
+macro_rules! g_test {
+    ($body:literal) => {
+        (
+            "src/g.test.ts",
+            concat!(
+                "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\n",
+                $body
+            ),
+        )
+    };
+}
+
+/// A module whose function calls the changed one.
+const CALLER: (&str, &str) = g_ts!("export function g(n: number) { return f(n) + 1; }\n");
+
+/// A test that runs the caller and checks nothing.
+const BARE_RUN: (&str, &str) = g_test!("it(\"b\", () => {\n  g(3);\n});\n");
+
+/// A component that calls the function.
+const COMPONENT: (&str, &str) = (
+    "src/G.vue",
+    "<script setup lang=\"ts\">\nimport { f } from \"./m\";\nconst v = f(3) + 1;\n</script>\n<template><p>{{ v }}</p></template>\n",
+);
+
+/// The same, handing the value on as it is.
+const PLAIN_CALLER: (&str, &str) = g_ts!("export function g(n: number) { return f(n); }\n");
+
+/// A test that checks the caller where the versions differ.
+const CALLER_TEST: (&str, &str) = g_test!("it(\"b\", () => { expect(g(3)).toBe(7); });\n");
+
+/// The module of the function also calls it through another module.
+const CYCLE: Edit = Edit {
+    source: "import { g } from \"./g\";\nexport function f(n: number) { return @@; }\nexport function k(n: number) { return g(n); }\n",
+    ..FACTOR
+};
+
+/// The same edit on a line of its own.
+const BLOCK: Edit = Edit {
+    source: "export function f(n: number) {\n  return @@;\n}\n",
+    ..FACTOR
 };
 
 /// A rewrite with the same result.
@@ -1093,4 +1151,1084 @@ fn a_call_the_reader_cannot_finish_keeps_the_class() -> Result<(), String> {
     };
     let test = file("import { f } from \"./m\";\nit(\"t\", () => { expect(f(6)).toBe(false) });\n");
     assert_class(&[("a call that takes too long", &calls, test)], "exposed")
+}
+
+/// #21797, #21799, #22003: beside a direct test that cannot tell the versions
+/// apart stands one that can, and it reaches the function another way.
+#[test]
+fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(), String> {
+    let blind = "it(\"a\", () => { expect(f(0)).toBe(0); });\n";
+    let inside = Edit {
+        source: "export function f(n: number) { return @@; }\nexport const g = (n: number) => f(n) + 1;\n",
+        ..FACTOR
+    };
+    for (name, edit, tests, files) in [
+        (
+            "a caller in another module",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./g\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![CALLER],
+        ),
+        (
+            "a caller in the same module",
+            &inside,
+            "import { f, g } from \"./m\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![],
+        ),
+        (
+            "a caller in another test file",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            vec![CALLER, CALLER_TEST],
+        ),
+        (
+            "a caller whose result an unread check takes",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            vec![
+                CALLER,
+                g_test!(
+                    "import { verify } from \"./verify\";\nit(\"b\", () => { verify(g(3), 7); });\n"
+                ),
+            ],
+        ),
+        (
+            "a module mock that keeps the original",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            vec![
+                CALLER,
+                g_test!(
+                    "vi.mock(\"./m\", async (load) => ({ ...(await load<any>()), other: 1 }));\nit(\"b\", () => { expect(g(3)).toBe(7); });\n"
+                ),
+            ],
+        ),
+        (
+            "a caller that throws",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            vec![
+                g_ts!(
+                    "export function g(n: number) { if (f(n) !== n * 2) throw new Error(\"bad\"); }\n"
+                ),
+                g_test!("it(\"b\", () => {\n  g(5);\n});\n"),
+            ],
+        ),
+        (
+            "a caller that must not throw",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            vec![
+                CALLER,
+                g_test!("it(\"b\", () => { expect(() => {\n  g(5);\n}).not.toThrow(); });\n"),
+            ],
+        ),
+        (
+            "a check in a callback of the caller",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            vec![
+                g_ts!("export function g(n: number, done: any) { done(f(n) + 1); }\n"),
+                g_test!("it(\"b\", () => {\n  g(3, (r) => { expect(r).toBe(7); });\n});\n"),
+            ],
+        ),
+        (
+            "a mock whose factory calls a helper",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            vec![
+                CALLER,
+                g_test!(
+                    "vi.mock(\"./m\", () => real());\nit(\"b\", () => { expect(g(3)).toBe(7); });\n"
+                ),
+            ],
+        ),
+        (
+            "a caller whose helper throws",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            vec![
+                g_ts!(
+                    "import { limit } from \"./limit\";\nexport function g(n: number) { return limit(f(n)); }\n"
+                ),
+                BARE_RUN,
+                (
+                    "src/limit.ts",
+                    "export function limit(v: number) { if (v > 6) throw new Error(\"big\"); return v; }\n",
+                ),
+            ],
+        ),
+        (
+            "a caller that reads a member of a lookup",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            vec![
+                g_ts!(
+                    "const LABELS: any = { 6: \"six\" };\nexport function g(n: number) { return LABELS[f(n)].length; }\n"
+                ),
+                BARE_RUN,
+            ],
+        ),
+        (
+            "a caller with a typed call of its helper",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            vec![
+                g_ts!(
+                    "import { limit } from \"./limit\";\nexport function g(n: number) { return limit<number>(f(n)); }\n"
+                ),
+                BARE_RUN,
+            ],
+        ),
+        (
+            "a caller that takes the value apart",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            vec![
+                g_ts!("export function g(n: number) { const { a }: any = f(n); return a; }\n"),
+                BARE_RUN,
+            ],
+        ),
+        (
+            "a path that the test completes",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            vec![
+                CALLER,
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nit(\"b\", async () => { const n = \"g\"; const m = await import(`./${n}`); expect(m[n](3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
+            "a caller in a frozen export",
+            &FACTOR,
+            "import { f } from \"./m\";\nconst { g } = require(\"./g\");\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![(
+                "src/g.js",
+                "const { f } = require(\"./m\");\nmodule.exports = Object.freeze({ g: (n) => f(n) + 1 });\n",
+            )],
+        ),
+        (
+            "a component that calls it",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            vec![
+                COMPONENT,
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport G from \"./G.vue\";\nit(\"b\", () => { expect(mount(G).text()).toBe(\"7\"); });\n",
+                ),
+            ],
+        ),
+        (
+            "a component loaded behind a bundler comment",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            vec![
+                COMPONENT,
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nit(\"b\", async () => { const G = await import(/* webpackChunkName: \"g\" */ \"./G.vue\"); expect(mount(G).text()).toBe(\"7\"); });\n",
+                ),
+            ],
+        ),
+        (
+            "a component loaded past its mock",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            vec![
+                COMPONENT,
+                (
+                    "src/g.test.ts",
+                    "import { expect, it, vi } from \"vitest\";\nit(\"b\", async () => { const G = await vi.importActual<any>(\"./G.vue\"); expect(mount(G).text()).toBe(\"7\"); });\n",
+                ),
+            ],
+        ),
+        (
+            "a word for skipping that the file gives another meaning",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            vec![
+                CALLER,
+                g_test!("const xit = it;\nxit(\"b\", () => { expect(g(3)).toBe(7); });\n"),
+            ],
+        ),
+        (
+            "a word for skipping that a helper gives",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            vec![
+                CALLER,
+                (
+                    "src/g.test.ts",
+                    "import { expect } from \"vitest\";\nimport { xit } from \"./helpers\";\nimport { g } from \"./g\";\nxit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
+            "a runner that a helper gives",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            vec![
+                CALLER,
+                (
+                    "src/g.test.ts",
+                    "import { expect } from \"vitest\";\nimport { it } from \"@/helpers\";\nimport { g } from \"./g\";\nit.skip(\"b\", () => { expect(g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
+            "a caller that loads a file by the value",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            vec![
+                g_ts!("export function g(n: number) { return require(\"./data/\" + f(n)); }\n"),
+                BARE_RUN,
+            ],
+        ),
+        (
+            "a test beside a skipped one",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            vec![
+                CALLER,
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nit.skip(\"a\", () => { check(1); });\nimport type { H } from \"./h\";\nit(\"b\", async () => {\n  if (on) {\n  } else { expect((await import(\"./g\")).g(3)).toBe(7); }\n});\n",
+                ),
+            ],
+        ),
+        (
+            "a component behind a barrel",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            vec![
+                COMPONENT,
+                ("src/ui.ts", "export { default as G } from \"./G.vue\";\n"),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { G } from \"./ui\";\nit(\"b\", () => { expect(mount(G).text()).toBe(\"7\"); });\n",
+                ),
+            ],
+        ),
+        (
+            "a caller in an assigned export",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            vec![
+                g_ts!("export = { g: (n: number) => f(n) + 1 };\n"),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport api = require(\"./g\");\nit(\"b\", () => { expect(api.g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
+            "a directory that ends in a slash",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./lib/\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![(
+                "src/lib/index.ts",
+                "import { f } from \"../m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+            )],
+        ),
+        (
+            "a hook",
+            &FACTOR,
+            "import { beforeEach } from \"vitest\";\nimport { f } from \"./m\";\nlet r: any;\nbeforeEach(() => { r = f(3); });\nit(\"b\", () => { expect(r).toBe(6); });\n",
+            vec![],
+        ),
+        (
+            "a wrapper in the test file",
+            &FACTOR,
+            "import { f } from \"./m\";\nconst run = (n: number) => f(n);\nit(\"b\", () => { expect(run(3)).toBe(6); });\n",
+            vec![],
+        ),
+        (
+            "a thrown error",
+            &FACTOR,
+            "import { f } from \"./m\";\nit(\"b\", () => { const r = f(3); if (r !== 6) throw new Error(\"bad\"); });\n",
+            vec![],
+        ),
+        (
+            "the same text with another local",
+            &FACTOR,
+            "import { f } from \"./m\";\nit(\"b\", () => { const n = 0; expect(f(n)).toBe(0); });\nit(\"c\", () => { const n = 100; const verify = expect; verify(f(n)).toBe(200); });\n",
+            vec![],
+        ),
+        (
+            "a caller, beside a changed return line",
+            &BLOCK,
+            "import { f } from \"./m\";\nimport { g as h } from \"./g\";\nit(\"b\", () => { expect(h(3)).toBe(7); });\n",
+            vec![CALLER],
+        ),
+        (
+            "a caller under another name",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g as h } from \"./g\";\nit(\"b\", () => { expect(h(3)).toBe(7); });\n",
+            vec![CALLER],
+        ),
+        (
+            "a caller that is the default export",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport h from \"./g\";\nit(\"b\", () => { expect(h(3)).toBe(7); });\n",
+            vec![g_ts!("export default (n: number) => f(n) + 1;\n")],
+        ),
+        (
+            "a caller from a package of the workspace",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"@acme/core\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![
+                CALLER,
+                (
+                    "package.json",
+                    "{\"name\":\"root\",\"private\":true,\"workspaces\":[\"packages/*\"]}",
+                ),
+                (
+                    "packages/core/package.json",
+                    "{\"name\":\"@acme/core\",\"main\":\"src/index.ts\"}",
+                ),
+                (
+                    "packages/core/src/index.ts",
+                    "export { g } from \"../../../src/g\";\n",
+                ),
+            ],
+        ),
+        (
+            "a caller that renames the function",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./g\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![(
+                "src/g.ts",
+                "import * as m from \"./m\";\nconst { f: h } = m;\nexport const ONE = 1, g = (n: number) => h(n) + ONE;\n",
+            )],
+        ),
+        (
+            "a caller in an exported object literal",
+            &FACTOR,
+            "import { f } from \"./m\";\nconst { g } = require(\"./g\");\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![(
+                "src/g.js",
+                "const { f } = require(\"./m\");\nmodule.exports = {\n  one: 1,\n  g: (n) => f(n) + 1,\n};\n",
+            )],
+        ),
+        (
+            "a caller that comes back through the function's own module",
+            &CYCLE,
+            "import { f, k } from \"./m\";\nit(\"b\", () => { expect(k(3)).toBe(7); });\n",
+            vec![CALLER],
+        ),
+        (
+            "a member of an object that calls it",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./g\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![g_ts!(
+                "const api = {\n  g(n: number) {\n    return f(n) + 1;\n  },\n};\nexport const { g } = api;\n"
+            )],
+        ),
+        (
+            "a global that calls it",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport \"./g\";\nit(\"b\", () => { expect((globalThis as any).g(3)).toBe(7); });\n",
+            vec![g_ts!("(globalThis as any).g = (n: number) => f(n) + 1;\n")],
+        ),
+        (
+            "a caller that takes the whole of an alias",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./g\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![
+                ("tsconfig.json", ALIASES),
+                ("src/index.ts", "export * from \"./m\";\n"),
+                (
+                    "src/g.ts",
+                    "import * as lib from \"@lib\";\nexport const g = (n: number) => lib.f(n) + 1;\n",
+                ),
+            ],
+        ),
+        (
+            "a caller of a module that is exported as one name",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./g\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![
+                ("src/index.ts", "export * as utils from \"./m\";\n"),
+                (
+                    "src/g.ts",
+                    "import { utils } from \"./index\";\nexport function g(n: number) {\n  return utils.f(n) + 1;\n}\n",
+                ),
+            ],
+        ),
+        (
+            "a caller that loads the module when it runs",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./g\";\nit(\"b\", async () => { expect(await g(3)).toBe(7); });\n",
+            vec![(
+                "src/g.ts",
+                "export function g(n: number) { return import(\"./m\").then((m) => m.f(n) + 1); }\n",
+            )],
+        ),
+        (
+            "a module of callers exported under its import name",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { math } from \"./api\";\nit(\"b\", () => { expect(math.g(3)).toBe(7); });\n",
+            vec![
+                CALLER,
+                (
+                    "src/api.ts",
+                    "import * as math from \"./g\";\nexport { math };\n",
+                ),
+            ],
+        ),
+        (
+            "an alias of the nearest configuration",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"@lib\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![
+                (
+                    "src/tsconfig.json",
+                    "{\"compilerOptions\":{\"paths\":{\"@lib\":[\"./inner/index.ts\"]}}}",
+                ),
+                ("src/inner/index.ts", "export * from \"./g\";\n"),
+                (
+                    "src/inner/g.ts",
+                    "import { f } from \"../m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+                ),
+            ],
+        ),
+        (
+            "imports from the base folder",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { h } from \"h\";\nit(\"b\", () => { expect(h(3)).toBe(7); });\n",
+            vec![
+                (
+                    "tsconfig.json",
+                    "{\"compilerOptions\":{\"baseUrl\":\"src\"}}",
+                ),
+                (
+                    "src/g.ts",
+                    "import { f } from \"m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+                ),
+                (
+                    "src/h.ts",
+                    "import { g } from \"g\";\nexport const h = (n: number) => g(n);\n",
+                ),
+            ],
+        ),
+        (
+            "a class that is handed the module",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport h, {\n  other,\n} from \"./g\";\nit(\"b\", () => { expect(new h().run(3)).toBe(7 * other); });\n",
+            vec![(
+                "src/g.ts",
+                "import * as math from \"./m\";\nexport default class S {\n  constructor(private readonly deps = math) {}\n  run(n: number) {\n    return this.deps.f(n) + 1;\n  }\n}\nexport const other = 1;\n",
+            )],
+        ),
+        (
+            "a class field",
+            &FACTOR,
+            "import { f } from \"./m\";\nclass Held {\n  v = f(3);\n}\nit(\"b\", () => { check(new Held().v); });\n",
+            vec![],
+        ),
+        (
+            "a promise the runner waits for",
+            &FACTOR,
+            "import { f } from \"./m\";\nconst chk = (v: number) => { if (v !== 6) throw new Error(\"bad\"); };\nit(\"b\", () => Promise.resolve(3).then((n) => f(n)).then(chk));\n",
+            vec![],
+        ),
+        (
+            "a spread local",
+            &FACTOR,
+            "import { f } from \"./m\";\nit(\"b\", () => { const r: any = f(3); check(...r); });\n",
+            vec![],
+        ),
+        (
+            "the second name of a declaration",
+            &FACTOR,
+            "import { f } from \"./m\";\nit(\"b\", () => { const a = 6, r = f(3); check(a, r); });\n",
+            vec![],
+        ),
+    ] {
+        let class = class_beside(edit, &file(&format!("{tests}{blind}")), &files)
+            .map_err(|error| format!("{name}: {error}"))?;
+        if class == "weakly_exposed" {
+            return Err(format!("{name}: {class}"));
+        }
+    }
+    // The direct test alone, and beside a caller that no test runs.
+    let alone = file(&format!("import {{ f }} from \"./m\";\n{blind}"));
+    assert_class(
+        &[
+            ("alone", &FACTOR, alone.clone()),
+            ("on a line of its own", &BLOCK, alone.clone()),
+            ("Windows line endings", &FACTOR, alone.replace('\n', "\r\n")),
+            ("an unused caller", &inside, alone),
+            (
+                "a local of each test",
+                &FACTOR,
+                file(
+                    "import { f } from \"./m\";\nit(\"a\", () => {\n  const r = f(0);\n  expect(r).toBe(0);\n});\nit(\"b\", () => {\n  const r = [1].length;\n  expect(r).toBe(1);\n});\n",
+                ),
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// Callers of callers, however the files are named.
+#[test]
+fn a_long_chain_of_callers_is_followed_to_its_test() -> Result<(), String> {
+    const DEPTH: usize = 20;
+    let modules: Vec<(String, String)> = (0..=DEPTH)
+        .map(|at| {
+            let (from, callee) = match at {
+                0 => ("m".to_string(), "f".to_string()),
+                _ => (format!("c{}", at - 1), format!("g{}", at - 1)),
+            };
+            (
+                format!("src/c{at}.ts"),
+                format!(
+                    "import {{ {callee} }} from \"./{from}\";\nexport function g{at}(n: number) {{ return {callee}(n); }}\n"
+                ),
+            )
+        })
+        .collect();
+    let last = format!(
+        "import {{ expect, it }} from \"vitest\";\nimport {{ g{DEPTH} }} from \"./c{DEPTH}\";\nit(\"b\", () => {{ expect(g{DEPTH}(3)).toBe(6); }});\n"
+    );
+    let mut files: Vec<(&str, &str)> = modules
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    files.push(("src/last.test.ts", &last));
+    let direct = file("import { f } from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n");
+    match class_beside(&FACTOR, &direct, &files)?.as_str() {
+        "exposed" => Ok(()),
+        class => Err(format!("the last caller is tested, but reads {class}")),
+    }
+}
+
+/// A barrel hands on what each caller gains at once, however many modules load
+/// it, so the search still has an answer in an ordinary workspace.
+#[test]
+fn callers_behind_a_barrel_of_many_modules_are_followed() -> Result<(), String> {
+    let mut modules = vec![(
+        "src/index.ts".to_string(),
+        (0..20)
+            .map(|at| format!("export * from \"./c{at}\";\n"))
+            .collect::<String>()
+            + "export * from \"./m\";\nexport const util = 1;\n",
+    )];
+    modules.extend((0..20).map(|at| {
+        (
+            format!("src/c{at}.ts"),
+            format!(
+                "import {{ f }} from \"./index\";\nexport const g{at} = (n: number) => f(n);\n"
+            ),
+        )
+    }));
+    modules.extend((0..450).map(|at| {
+        (
+            format!("src/u{at}.ts"),
+            format!("import {{ util }} from \"./index\";\nexport const u{at} = util + {at};\n"),
+        )
+    }));
+    let files: Vec<(&str, &str)> = modules
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let direct = file("import { f } from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n");
+    match class_beside(&FACTOR, &direct, &files)?.as_str() {
+        "weakly_exposed" => Ok(()),
+        class => Err(format!("no test runs a caller: {class}")),
+    }
+}
+
+const ALIASES: &str = "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@/*\":[\"src/*\"],\"@lib\":[\"src/index.ts\"]}}}";
+
+/// #22003, the other way round: nothing here runs the caller, so the blind
+/// direct test still earns no credit.
+#[test]
+fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
+    // Not all ASCII, and a library function has the name of a caller below.
+    let direct = "// caf\u{e9} \u{2014} nothing\nimport { join } from \"node:path\";\nimport { f } from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n";
+    for (name, files) in [
+        (
+            "a library function of the same name",
+            vec![g_ts!("export function join(n: number) { return f(n); }\n")],
+        ),
+        (
+            "a test that runs the caller and checks nothing",
+            vec![
+                PLAIN_CALLER,
+                g_test!("it(\"g\", () => {\n  g(5);\n  expect(1 + 1).toBe(2);\n});\n"),
+            ],
+        ),
+        (
+            "a test that speaks of a component",
+            vec![(
+                "src/h.test.ts",
+                "import { expect, it } from \"vitest\";\n// \"Widget.vue\"\n// import W from \"./Widget.vue\";\nit(\"h\", () => { expect(\"Foo.vue\".length).toBe(7); });\n",
+            )],
+        ),
+        (
+            "a test that loads data and speaks of imports",
+            vec![(
+                "src/h.test.ts",
+                "import path from \"node:path\";\nimport { expect, it } from \"vitest\";\n// we cannot require(esm) here\nit(\"rejects import() calls\", () => { expect(require(path.join(__dirname, \"a.json\"))).toEqual({}); });\n",
+            )],
+        ),
+        (
+            "a test that runs a generic caller and checks nothing",
+            vec![
+                g_ts!("export function g<T>(n: number) { return !!(f(n) > 2); }\n"),
+                g_test!("it(\"g\", () => {\n  g(5);\n});\n"),
+            ],
+        ),
+        (
+            "a test that runs the caller twice without semicolons",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\"\nexport function g(n: number) { return f(n) }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\"\nimport { g } from \"./g\"\nit(\"g\", () => {\n  g(5)\n  g(6)\n  expect(true).toBe(true)\n})\n",
+                ),
+            ],
+        ),
+        (
+            "a test that replaces the function's module",
+            vec![
+                PLAIN_CALLER,
+                g_test!(
+                    "vi.mock(\"./m\", () => ({ f: () => 1 }));\nit(\"g\", () => { expect(g(5)).toBe(1); });\n"
+                ),
+            ],
+        ),
+        ("no other file", vec![]),
+        (
+            "another file with the name of the caller's",
+            vec![
+                (
+                    "src/users/service.ts",
+                    "import { f } from \"../m\";\nexport function create(n: number) { return f(n); }\n",
+                ),
+                (
+                    "src/orders/service.ts",
+                    "export function create(n: number) { return n; }\n",
+                ),
+                (
+                    "src/o.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { create } from \"./orders/service\";\nit(\"o\", () => { expect(create(1)).toBe(1); });\n",
+                ),
+            ],
+        ),
+        (
+            "a type of the caller's module",
+            vec![
+                g_ts!("export type R = number;\nexport function g(n: number) { return f(n); }\n"),
+                (
+                    "src/r.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport type { R } from \"./g\";\nit(\"r\", () => { const r: R = 1; expect(r).toBe(1); });\n",
+                ),
+            ],
+        ),
+        (
+            "a member of the same name on something else",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { other } from \"./m\";\nexport function h(x: any) { return x.f(1); }\n",
+                ),
+                (
+                    "src/h.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { h } from \"./g\";\nit(\"h\", () => { expect(h({ f: () => 1 })).toBe(1); });\n",
+                ),
+            ],
+        ),
+        (
+            "a test of another file, loaded by an alias",
+            vec![
+                ("tsconfig.json", ALIASES),
+                ("src/parse.ts", "export const parse = (s: string) => s;\n"),
+                (
+                    "src/p.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { parse } from \"@/parse\";\nit(\"p\", () => { const f = \"x\"; expect(parse(f)).toBe(\"x\"); });\n",
+                ),
+            ],
+        ),
+        (
+            "a key and a comment that spell its name",
+            vec![
+                PLAIN_CALLER,
+                (
+                    "src/r.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { other } from \"./m\";\n// unlike 'f', this one is constant\nit(\"r\", () => { const s = { f: 1 }; expect(s).toEqual({ f: other }); });\n",
+                ),
+            ],
+        ),
+        (
+            "a string that spells the name of the caller's file",
+            vec![
+                (
+                    "src/user.ts",
+                    "import { f } from \"./m\";\nexport function save(n: number) { return f(n); }\n",
+                ),
+                (
+                    "src/db.ts",
+                    "export const db = { save: (role: string) => role };\n",
+                ),
+                (
+                    "src/r.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { db } from \"./db\";\nit(\"r\", () => { const role = \"user\"; expect(db.save(role)).toBe(\"user\"); });\n",
+                ),
+            ],
+        ),
+        (
+            "a default export that uses another function",
+            vec![
+                (
+                    "src/o.ts",
+                    "import { other } from \"./m\";\nexport default function main(n: number) { return other + n; }\n",
+                ),
+                (
+                    "src/o.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport main from \"./o\";\nit(\"o\", () => { expect(main(3)).toBe(4); });\n",
+                ),
+            ],
+        ),
+        (
+            "a type taken from the caller by an alias",
+            vec![
+                CALLER,
+                ("tsconfig.json", ALIASES),
+                (
+                    "src/h.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport type {\n  g,\n} from \"@/g\";\nconst h: typeof g = () => 1;\nit(\"h\", () => { expect(h(1)).toBe(1); });\n",
+                ),
+            ],
+        ),
+        (
+            "a skipped test of the caller",
+            vec![
+                CALLER,
+                (
+                    "src/g.test.ts",
+                    "import { describe, expect, it } from \"vitest\";\nimport { h } from \"../it/utils\";\nimport { g } from \"./g\";\nit.skip(\"g\", () => { expect(g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
+            "a skipped suite of the caller, with a skipped test in it",
+            vec![
+                CALLER,
+                (
+                    "src/g.test.ts",
+                    "import { describe, expect, it } from \"vitest\";\nimport { g } from \"./g\";\ndescribe.skip(\"g\", () => {\n  it.skip(\"é\", () => { expect(g(3)).toBe(7); });\n  it(\"h\", () => { expect(g(4)).toBe(9); });\n});\n",
+                ),
+            ],
+        ),
+        (
+            "a test of the caller switched off by xit",
+            vec![
+                CALLER,
+                (
+                    "src/g.test.ts",
+                    "import { g } from \"./g\";\nxit(\"g\", () => { expect(g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
+            "a neighbour of the caller, in a module that prints",
+            vec![
+                g_ts!(
+                    "console.log(f(1));\nexport function g(n: number) { return f(n); }\nexport const h = () => 1;\n"
+                ),
+                (
+                    "src/h.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { h } from \"./g\";\nit(\"h\", () => { expect(h()).toBe(1); });\n",
+                ),
+            ],
+        ),
+    ] {
+        for edit in [&FACTOR, &BLOCK] {
+            let class = class_beside(edit, &file(direct), &files)
+                .map_err(|error| format!("{name}: {error}"))?;
+            if class != "weakly_exposed" {
+                return Err(format!("{name}: {class}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `export default function f` behind a barrel that names it.
+#[test]
+fn a_default_export_a_barrel_names_is_followed() -> Result<(), String> {
+    for source in [
+        "export default function f(n: number) {\n  return @@;\n}\n",
+        "export default function f<T>(n: number) {\n  return @@;\n}\n",
+    ] {
+        let edit = Edit { source, ..FACTOR };
+        let direct = file("import f from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n");
+        let alone = class_beside(&edit, &direct, &[])?;
+        let tested = class_beside(
+            &edit,
+            &direct,
+            &[
+                ("src/index.ts", "export { default as dbl } from \"./m\";\n"),
+                (
+                    "src/g.ts",
+                    "import { dbl } from \"./index\";\nexport const g = (n: number) => dbl(n) + 1;\n",
+                ),
+                CALLER_TEST,
+            ],
+        )?;
+        if (alone.as_str(), tested.as_str()) != ("weakly_exposed", "exposed") {
+            return Err(format!(
+                "{source}: {alone} alone, {tested} beside g.test.ts"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A skipped test in the file of the blind one, under a name for the owner and
+/// under a name for its result.
+#[test]
+fn a_skipped_check_is_no_reason_to_keep_credit() -> Result<(), String> {
+    let blind = "import { f } from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n";
+    let cases: Vec<(&str, &Edit, String)> = [
+        (
+            "a wrapper only a skipped test uses",
+            "const run = (n: number) => f(n);\nit.skip(\"b\", () => { expect(run(3)).toBe(6); });\n",
+        ),
+        (
+            "a result only a skipped test checks",
+            "it.skip(\"b\", () => { const r = f(3); check(r); });\n",
+        ),
+        (
+            "a check in a test that Playwright skips",
+            "test.fixme(\"b\", () => { expect(f(3)).toBe(6); });\n",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, rest)| (name, &FACTOR, file(&format!("{blind}{rest}"))))
+    .collect();
+    assert_class(&cases, "weakly_exposed")?;
+    for (test, expected) in [
+        ("(t) => { t.skip(\"later\"); @@ }", "weakly_exposed"),
+        ("({ skip }) => { skip(); @@ }", "weakly_exposed"),
+        ("function () { this.skip(); @@ }", "weakly_exposed"),
+        ("(t) => { t.skip(\"a\" === os, \"b\"); @@ }", "exposed"),
+        ("(t) => { test.skip(); @@ }", "exposed"),
+        ("(t) => { t.signal.aborted && t.skip(); @@ }", "exposed"),
+        ("function () { this.ready || this.skip(); @@ }", "exposed"),
+        ("(t) => { @@ t.skip(); }", "exposed"),
+        ("(t) => { db.skip(); if (slow) t.skip(); @@ }", "exposed"),
+    ] {
+        let test = test.replace("@@", "expect(f(3)).toBe(6);");
+        let found = class_of(&BLOCK, &file(&format!("{blind}it(\"db\", {test});\n")))?;
+        if found != expected {
+            return Err(format!("{test}: {found}"));
+        }
+    }
+    Ok(())
+}
+
+/// #21629 beside #22003: a test whose assertions always pass checks nothing
+/// that it runs, unless it hands the value to something else.
+#[test]
+fn an_assertion_that_always_passes_is_no_reason_to_keep_credit() -> Result<(), String> {
+    let class = |rest: &str| {
+        class_of(
+            &BLOCK,
+            &file(&format!(
+                "import {{ f }} from \"./m\";\nit(\"a\", () => {{ expect(f(0)).toBe(0); }});\n{rest}"
+            )),
+        )
+    };
+    for (body, expected) in [
+        ("f(3);\n  expect(\"é\").toBe(\"é\");", "weakly_exposed"),
+        (
+            "if (f(3) !== 6) {\n    expect(1).toBe(1);\n  }",
+            "weakly_exposed",
+        ),
+        (
+            "const r = f(3);\n  check(r);\n  expect(1).toBe(1);",
+            "exposed",
+        ),
+        ("last = f(3);\n  expect(1).toBe(1);", "exposed"),
+        (
+            "const label = f(3);\n  expect(1).toBe(1);",
+            "weakly_exposed",
+        ),
+        ("f(3).then(check);\n  expect(1).toBe(1);", "exposed"),
+        ("assert.isAbove(f(3), 5);\n  expect(1).toBe(1);", "exposed"),
+        ("check!(f(3));\n  expect(1).toBe(1);", "exposed"),
+        (
+            "const r: number = f(3);\n  assert.isAbove(r, 5);\n  expect(1).toBe(1);",
+            "exposed",
+        ),
+        (
+            "const done = f(3).then(check);\n  expect(1).toBe(1);",
+            "exposed",
+        ),
+        ("if (f(3) !== 6) last++;\n  expect(1).toBe(1);", "exposed"),
+    ] {
+        let rest = format!(
+            "let last = 0;\nit(\"b\", () => {{\n  {body}\n}});\nafterEach(() => {{ check(last); }});\n"
+        );
+        for rest in [rest.replace("() => {\n", "function () {\n"), rest] {
+            let found = class(&rest)?;
+            if found != expected {
+                return Err(format!("{rest}: {found}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// #22003 for a method: the instance runs it, so the uses of the instance
+/// decide, not the class that made it.
+#[test]
+fn a_method_is_run_where_its_instance_is_used() -> Result<(), String> {
+    const ADD: Edit = Edit {
+        source: "export class Cart {\n  total = 0;\n  add(n: number): number {\n    this.total += @@;\n    return this.total;\n  }\n}\n",
+        old: "n",
+        new: "n * 2",
+    };
+    let hook = "let cart: Cart;\nbeforeEach(() => { cart = new Cart(); });\nit(\"a\", () => { expect(cart.add(0)).toBe(0); });\n";
+    let local = "it(\"a\", () => { const cart = new Cart(); expect(cart.add(0)).toBe(0); });\n";
+    let check = "const check = expect;\n";
+    for (name, tests, expected) in [
+        ("one local instance", local.to_string(), "weakly_exposed"),
+        ("one instance of a hook", hook.to_string(), "weakly_exposed"),
+        (
+            "a check of another instance",
+            format!(
+                "{check}{local}it(\"b\", () => {{ const c = new Cart(); check(c.add(5)).toBe(5); }});\n"
+            ),
+            "exposed",
+        ),
+        (
+            "a statement on the instance of a hook",
+            format!(
+                "{check}{hook}it(\"b\", () => {{ cart.add(5); check(cart.total).toBe(5); }});\n"
+            ),
+            "exposed",
+        ),
+        (
+            "an instance of a subclass",
+            format!(
+                "{check}{local}class Big extends Cart {{}}\nit(\"b\", () => {{ const c = new Big(); check(c.add(5)).toBe(5); }});\n"
+            ),
+            "exposed",
+        ),
+    ] {
+        let test = format!(
+            "import {{ beforeEach, expect, it }} from \"vitest\";\nimport {{ Cart }} from \"./m\";\n{tests}"
+        );
+        let class = class_beside(&ADD, &test, &[]).map_err(|error| format!("{name}: {error}"))?;
+        if class != expected {
+            return Err(format!("{name}: {class}"));
+        }
+    }
+    Ok(())
+}
+
+/// #22251: a non-ASCII letter or Windows line ends move bytes, not meaning.
+/// The input both versions agree on stays weak, and one that tells them apart
+/// stays exposed.
+#[test]
+fn other_letters_and_line_ends_keep_the_reading() -> Result<(), String> {
+    for (input, want, class) in [("0", "0", "weakly_exposed"), ("3", "9", "exposed")] {
+        let test = |title: &str, above: &str, below: &str| {
+            file(&format!(
+                "import {{ f }} from \"./m\";\n{above}it(\"{title}\", () => {{ expect(f({input})).toBe({want}); }});\n{below}"
+            ))
+        };
+        assert_class(
+            &[
+                ("a comment above", &FACTOR, test("c", "// caf\u{e9}\n", "")),
+                (
+                    "a comment below",
+                    &FACTOR,
+                    test("c", "", "// \u{65e5}\u{672c}\n"),
+                ),
+                ("a title", &FACTOR, test("na\u{ef}ve \u{1f600}", "", "")),
+                (
+                    "a string",
+                    &FACTOR,
+                    test("c", "const name = \"\u{e9}\";\n", ""),
+                ),
+                (
+                    "Windows line ends",
+                    &FACTOR,
+                    test("c", "// a\n\n", "").replace('\n', "\r\n"),
+                ),
+                (
+                    "both",
+                    &FACTOR,
+                    test("\u{e9}", "// \u{e9}\n", "").replace('\n', "\r\n"),
+                ),
+            ],
+            class,
+        )
+        .map_err(|error| format!("f({input}): {error}"))?;
+    }
+    Ok(())
+}
+
+/// #22251: a no-break space beside the owner's name does not hide a check
+/// ripr did not read, and wide spaces elsewhere leave the reading as it was.
+#[test]
+fn a_wide_space_reads_as_a_space() -> Result<(), String> {
+    let unread = |space: &str| {
+        file(&format!(
+            "import {{ f }} from \"./m\";\nconst verify = expect;\nit(\"\u{e9}\", () => {{ expect(f(0)).toBe(0); verify({space}f(3)).toBe(9); }});\n"
+        ))
+    };
+    assert_class(
+        &[
+            ("an ASCII space", &FACTOR, unread(" ")),
+            ("a no-break space", &FACTOR, unread("\u{a0}")),
+            ("an ideographic space", &FACTOR, unread("\u{3000}")),
+            ("a zero-width no-break space", &FACTOR, unread("\u{feff}")),
+        ],
+        "exposed",
+    )?;
+    // The caller that a second test file checks. What that test notices is not
+    // established, as for a function over several lines (#22299); a caller that is
+    // not seen would leave `weakly_exposed`.
+    let alone = file("import { f } from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n");
+    for space in [" ", "\u{a0}", "\u{3000}"] {
+        let caller = format!(
+            "import {{{space}f }} from \"./m\";\nexport const g = (n: number) =>{space}f(n) + 1;\n"
+        );
+        let class = class_beside(&FACTOR, &alone, &[("src/g.ts", &caller), CALLER_TEST])?;
+        if class != "static_unknown" {
+            return Err(format!("a caller with {space:?}: got {class}"));
+        }
+    }
+    let read = |above: &str, space: &str| {
+        file(&format!(
+            "import {{ f }} from \"./m\";\n{above}\nit(\"c\", () => {{ expect({space}f(0)).toBe(0); }});\n"
+        ))
+    };
+    assert_class(
+        &[
+            ("in a comment", &FACTOR, read("// a\u{a0}b", "")),
+            (
+                "in a regular expression",
+                &FACTOR,
+                read("const r = [/a\u{a0}b/, `t`];", ""),
+            ),
+            ("in other code", &FACTOR, read("const\u{3000}r = 1;", "")),
+            ("beside a call it reads", &FACTOR, read("", "\u{a0}")),
+        ],
+        "weakly_exposed",
+    )
 }

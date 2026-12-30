@@ -110,11 +110,23 @@ answers `Some(true)`, `Some(false)` or `None` for one (seam, oracle) pair.
   `let` in a nested block that closed earlier is skipped (#14569). An
   initializer that reads the name itself (`let got = got.unwrap();`) is not
   resolved. Without that single anchor only a sole plain binding resolves.
-- Exactly one operand must be a call to the owner whose arguments all fold to
-  integers: the bare `owner(..)` form, `owner(..).await`, or a
+- Exactly one operand must be a call to the owner whose arguments are each
+  `true`, `false` or an expression that folds to an integer: the bare `owner(..)` form, `owner(..).await`, or a
   single-identifier wrapper (`wrapper(owner(..))`), matching the sibling
   invisibility path. A wrapper that changes the arguments is not modelled
   and answers `None`.
+- An integration test may spell the call through its package's own library
+  path with no `use` (`pkg::owner(..)`, `pkg::module::owner(..)`, #20682).
+  That spelling is read as the bare call when
+  `own_crate_qualified_owner_path` establishes it, the authority the diff
+  reading uses. A path it does not establish answers `None`.
+- An owner whose body calls the owner again (`cut(p + 100)`, `self::cut(..)`,
+  `.map(cut)`), or a method on a `mut` parameter, answers `None` for a
+  package-path call or a `bool` argument: the test's argument may not be the
+  one a branch reads (#20682). Only a call or path use of the name counts, not
+  a record field, a field access or a method on another receiver. A bare call
+  with integer arguments is folded as written and may still answer
+  `Some(false)`. A cycle through another function is not followed.
 - For a same-file free call passing a literal one-field tuple struct, a
   comparison such as `a.0 > 100` can select the other arm of a tail `if`.
   The constructor and its primitive field type must be established, and both
@@ -407,6 +419,16 @@ return the diff deletes beside the tail, may have returned the pinned value
 too, so propagation stays unknown (`bare_name_tail_unpaired`). A new owner,
 with nothing removed inside it, has no old return to agree with. A prefix `-`/`!` deleted from the name stays
 with the #14815 unary-tail reader.
+A tail of any other shape that is the owner's whole body (`self.0 >= 10`)
+follows the same rule (`whole_body_tail_unpaired`, #20644), unless every
+removed line inside the owner reads as the old tail or as a line that cannot
+decide its value: a comment, a blank line, a `println!`-family, `log::` or
+`tracing::` print whose arguments make no call, or a plain `let` that neither
+the old tail nor the new owner names.
+Such a change is read as the one-line change it is: the old tail, written on
+one line, is compared with the new one at the tested inputs. An old tail that
+picks its value in an `if`, a `match`, a closure or a block with statements is
+not read, so propagation stays unknown.
 A trailing comment on the tail (`amount /* unchanged */`) is not part of the
 probe's expression, so the sink and the token refusal below read the same
 bare name.

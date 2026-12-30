@@ -55,6 +55,9 @@ pub(super) struct Run<'a> {
     pub(super) globals: BTreeSet<&'static str>,
     /// Module or test `const`s that hold an array or an object.
     pub(super) shared: BTreeSet<&'a str>,
+    /// One of them holds another array or object, which other code of the file
+    /// can hand out and a test can then write.
+    pub(super) shared_holds_more: bool,
 }
 
 impl<'a> Run<'a> {
@@ -67,6 +70,7 @@ impl<'a> Run<'a> {
             owner_calls: Vec::new(),
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
+            shared_holds_more: false,
         }
     }
 
@@ -137,6 +141,7 @@ impl<'a> Run<'a> {
         };
         if lasting && matches!(value, Value::Arr(_) | Value::Obj(_)) {
             self.shared.insert(name);
+            self.shared_holds_more |= value.holds_a_reference();
         }
         Some(value)
     }

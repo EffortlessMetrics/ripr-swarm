@@ -39,7 +39,7 @@ Preview actionability
   category: complete_repair_packet
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == [...xs]` in the related test, shaped like `expect(ordered([1, 2, 3])).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == [...xs]` in the related test, shaped like `expect(ordered([1, 2, 3])).toEqual(expected)`
   raw evidence: src/m.ts:2 (typescript_preview_probe) source=probe:src_m.ts:typescript_preview:a9512d92 owner=ordered
 
 Static exposure
@@ -72,7 +72,7 @@ TypeScript preview card (advisory)
   verify: npx --no-install vitest run test/m.test.ts
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == [...xs]` in the related test, shaped like `expect(ordered([1, 2, 3])).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == [...xs]` in the related test, shaped like `expect(ordered([1, 2, 3])).toEqual(expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -82,7 +82,7 @@ TypeScript repair packet (advisory)
   canonical gap: gap:typescript:typescript_preview:a9512d92
   source: ordered at src/m.ts:2
   related test: test/m.test.ts::t
-  oracle: expect(ordered([1, 2, 3])).toBe(expected)
+  oracle: expect(ordered([1, 2, 3])).toEqual(expected)
   edit surface: test/m.test.ts
   verify: npx --no-install vitest run test/m.test.ts
   receipt: ripr receipt write --gap gap:typescript:typescript_preview:a9512d92 --verify-command 'npx --no-install vitest run test/m.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3Aa9512d92.json'
@@ -102,4 +102,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_sort_dropped_sorted_input/input --diff <cwd>/fixtures/typescript_sort_dropped_sorted_input/diff.patch --mode fast probe:src_m.ts:typescript_preview:a9512d92
   ripr context --root <cwd>/fixtures/typescript_sort_dropped_sorted_input/input --diff <cwd>/fixtures/typescript_sort_dropped_sorted_input/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:a9512d92
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

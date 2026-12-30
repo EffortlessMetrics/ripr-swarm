@@ -80,6 +80,7 @@ fn timeout_retry_keeps_the_requested_base() -> Result<(), String> {
         root: Path::new(&root),
         timeout_ms: 100,
         requested_base: Some("origin/release-1"),
+        refused_starts: None,
         ..pilot_context(&artifacts)
     };
     let human_retry = format!(

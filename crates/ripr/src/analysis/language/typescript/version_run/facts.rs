@@ -79,6 +79,11 @@ impl FileFacts {
         self.declared.get(name) == Some(&1)
     }
 
+    /// Whether `Boolean` can be anything but the built-in function here.
+    pub(super) fn replaces_boolean(&self) -> bool {
+        self.declared.contains_key("Boolean") || self.written.contains("Boolean")
+    }
+
     /// Whether the built-in functions are the language's own as far as the file
     /// shows: it writes to none, declares none again, keeps none under another
     /// name, reaches no prototype, and imports no local module for its effect
