@@ -1380,6 +1380,24 @@ uses is an import or a built-in global: a helper declared in the test or its
 file (`const run = () => parse('')`) may still run the owner (amended
 2026-12-22, #19535).
 
+An exact error check also reads `broad_error` / weak when the changed line is
+in a function that the owner only hands out (`return { setLimit, close }`) and
+the checked expression does not run that function (#22675). An app object can
+hand out many functions, and a test of an error in `app.close()` saw nothing of
+one in `app.setLimit`, also when it calls `app.setLimit(1)` before. The checked
+expression names the function itself or through locals of the test
+(`const run = () => app.setLimit(-1)`, `const { setLimit: run } = app`). A
+check that runs a helper declared outside the test (`low(app)`) or a member
+with a computed name (`app[key]`) keeps the reading above, because it can
+run any function. A method of the same name that the test
+defines on its own object (`const other = { setLimit() { .. } }`) is another
+function, unless that object takes the name from elsewhere. One that calls nothing (`error.message`)
+does not say where its error came from: there it is enough that the test names
+the function. The rule needs one declaration of the name, `function` or
+`const`, and no other use in the owner than as a property of the same name. A
+function the owner also calls, passes on or lists under another name can run
+unnamed and keeps the reading above.
+
 **Rule 9. Self-comparing matchers are not exact.** A `toBe`, `toEqual`
 or `toStrictEqual` whose `expect` argument and matcher argument are the
 same token sequence, ignoring whitespace outside string literals
@@ -4735,6 +4753,23 @@ so only module-level `arguments` (and arrows there) refuses; a file that names
 `arguments.callee.caller.arguments` walks back to the wrapper. `module.exports`
 passed whole as a call argument (`populate(module.exports, codes)`) hands the
 callee the exported value, which it can decorate but not replace.
+The same gate makes one top-level `const` the module's whole export
+(#22713): `module.exports = codes;` with `const errors = require(...)`, and
+`export default codes;` with `import errors from ...`. The test then reads the
+constant under its own name for it, as with a named export. A destructured
+`require` (`const { A } = require(...)`) is not followed. A constant that may
+be a function is left out: another binding, a function chosen by an operator, or
+the result of a call that takes one, since `wrap((x) => x * 3)` may drop its
+argument.
+A quoted string of two words or more that holds only letters, digits, spaces
+and sentence marks (`'too many arguments.'`) is no use of the module object,
+so it does not refuse the file.
+A body that declares the exported name itself holds another variable, so no
+write there reaches the export (#22675): fastify's `function fastify (options)
+{ const fastify = { ... } }` stays the whole export. This covers a parameter, a
+declaration directly in a function body, and a `let`, `const` or class directly
+in a block. A `var` or a function in a block also binds outside it, and every
+other form keeps the refusal.
 The gate must hold on two masks, the regex-aware one and a division-only one,
 so a `/` the regex heuristic misreads (`t! / 2`, `a = {} / 2`) cannot hide a
 write. A named import or member of a function export (`const { triple } =
@@ -5299,6 +5334,22 @@ them drops to `weakly_exposed` too (a generic call is not yet resolved as an
 owner call, so it already reads `weakly_exposed`). A key-list change, a
 shorthand or spread member, a computed key and a literal of fewer than two
 fields are outside this multi-value rule.
+
+A constant object is read by key in the same way (#22719). For a changed line
+inside a top-level `const codes = { ... }`, also in a type assertion or
+`Object.freeze(...)`, the keys that lead to the line are known: `x`, then `A`.
+A strong assertion that compares nothing but a read of another key of the same
+literal (`codes.x.B`, `codes['y']`) with a literal passes whatever `A` is, so
+it is no evidence for the change; so is a call of a plain object method
+(`codes.toString()`). A longer expression (`codes.B + limit`) or an expected
+value that is no literal (`toBe(codes.A - 500)`) can hold the changed key and
+keeps its credit. The other key must be written in the literal and its
+value must hold no function, class, `this` or counter (`next++`) and must not
+name the constant,
+because such a value can answer with the changed one. A read of the changed
+key, of an object around it, of the whole constant or through a computed key
+keeps its credit. A constant built by any other call (`make({ ... })`) is not
+read by key: the call can tie its keys together.
 
 A key-level edit of a one-line returned literal follows the same reading
 (#18007): a key added, removed or renamed, or a spread member added, removed

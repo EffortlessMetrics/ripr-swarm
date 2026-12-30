@@ -5066,6 +5066,10 @@ pub(crate) fn module_initializer_observer_relation(
         if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root) {
             return false;
         }
+        if binds_whole_value(import, owner) {
+            return !local_identifier_declared_in_test_body(&test.body_text, &import.local)
+                && expect_actual_references_identifier(&test.body_text, &import.local);
+        }
         if import.namespace {
             return import_of_owner_name_reaches_declaration(&owner.name, owner)
                 && expect_actual_references_member(&test.body_text, &import.local, &owner.name);
@@ -5075,6 +5079,16 @@ pub(crate) fn module_initializer_observer_relation(
             && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
             && expect_actual_references_identifier(&test.body_text, &import.local)
     })
+}
+
+/// Whether the import binds the whole export of the owner's module, and that is
+/// the constant `owner` (#22713): `import codes from`, or `const codes =
+/// require(...)` of a file that ends with `module.exports = codes`.
+fn binds_whole_value(import: &TypeScriptImport, owner: &TypeScriptOwner) -> bool {
+    owner.owner_kind == OwnerKind::ModuleFunction
+        && owner.exported_as_default
+        && import.imported.as_deref() == Some("default")
+        && (!import.namespace || owner.commonjs_default_export)
 }
 
 /// Heuristic reach for a module-level value (`export const stop =
@@ -5110,6 +5124,10 @@ fn module_value_use_relation(
             import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root);
         if (!direct && !import.namespace) || enclosing_scope_shadows(test, &import.local) {
             return false;
+        }
+        if direct && binds_whole_value(import, owner) {
+            return !local_identifier_declared_in_test_body(body, &import.local)
+                && contains_identifier_reference(body, &import.local);
         }
         if import.namespace {
             if !import_of_owner_name_reaches_declaration(&owner.name, owner) {

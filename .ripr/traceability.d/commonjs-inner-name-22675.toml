@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_default_function_tests.rs::an_inner_variable_with_the_name_keeps_the_whole_export",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_default_function_tests.rs::a_write_outside_the_inner_variable_keeps_the_refusal",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_default_function_tests.rs::an_error_of_another_handed_out_function_earns_no_credit",
+  "crates/ripr/src/analysis/language/typescript/enclosing_member/tests.rs::a_function_the_owner_only_hands_out_needs_a_test_that_names_it",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/owners/inner_names.rs",
+  "crates/ripr/src/analysis/language/typescript/enclosing_member.rs",
+]
