@@ -351,6 +351,36 @@ pub fn parse(input: &str) -> Result<u8, ParseError> {
         "assert!(matches!(actual, Err(ParseError::TooLong { .. })), \"expected Err(ParseError::TooLong {{ .. }})\");"
     ));
     assert!(!stub.text.contains("let expected"));
+    // #20742: `ParseError` has no visible `PartialEq`, so the payload is a
+    // fill-in instead of a comparison that may not compile.
+    assert!(
+        stub.text
+            .contains("todo!(\"ripr: the line above checks only the variant; ")
+    );
+    assert!(
+        stub.fill_ins
+            .iter()
+            .any(|label| label.contains("`input.len()`"))
+    );
+
+    // The same owner with a comparable error asserts the payload itself.
+    let comparable = format!("#[derive(Debug, PartialEq)]\n{source}");
+    let seam = seam_at(
+        "src/lib.rs",
+        &comparable,
+        "Err(ParseError::TooLong(input.len()))",
+        SeamKind::ErrorVariant,
+        RequiredDiscriminator::ErrorVariant {
+            variant: "ParseError::TooLong".to_string(),
+        },
+    )?;
+    let stub =
+        rust_test_stub(&seam, None, &comparable, None).map_err(|r| r.reason().to_string())?;
+    assert!(
+        stub.text
+            .contains("assert_eq!(actual, Err(ParseError::TooLong(todo!(")
+    );
+    assert!(!stub.text.contains("matches!"));
     Ok(())
 }
 
