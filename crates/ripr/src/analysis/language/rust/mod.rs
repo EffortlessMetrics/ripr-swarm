@@ -16,6 +16,7 @@
 //! diff, dispatches to this adapter, and applies sort + summary on the
 //! returned findings.
 
+mod asserted_message;
 mod boundary_input;
 mod default_build_view;
 mod dependent_scope;
@@ -2624,8 +2625,14 @@ fn apply_rust_no_static_path_limit(
         {
             apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
             transitive_reach_next_step(finding, &witness, &owner_name);
-        } else {
-            apply_rust_program_limit(finding, probe, index, property_macro_mentions);
+        } else if !apply_rust_program_limit(finding, probe, index, property_macro_mentions) {
+            apply_rust_constant_reader_limit(
+                finding,
+                probe,
+                index,
+                property_macro_mentions,
+                transitive_reach,
+            );
         }
         return;
     }
@@ -2715,15 +2722,84 @@ fn apply_rust_program_limit(
     index: &RustIndex,
     packages: &oracles::PropertyMacroMentionIndex<'_>,
 ) -> bool {
-    if let Some(owner) = owner_name_from_id(&probe.owner, &probe.location.file)
-        // A property macro that names the owner is the nearer test to read.
-        && !packages.mentions(&owner, &probe.location.file)
+    owner_name_from_id(&probe.owner, &probe.location.file)
+        .is_some_and(|owner| apply_rust_program_limit_for(finding, &owner, probe, index, packages))
+}
+
+fn apply_rust_program_limit_for(
+    finding: &mut Finding,
+    owner: &str,
+    probe: &Probe,
+    index: &RustIndex,
+    packages: &oracles::PropertyMacroMentionIndex<'_>,
+) -> bool {
+    // A property macro that names the owner is the nearer test to read.
+    if !packages.mentions(owner, &probe.location.file)
         && let Some(run) = packages.program_run(index, &probe.location.file)
     {
-        program_tests::apply_limit(finding, &owner, run);
+        program_tests::apply_limit(finding, owner, run);
         return true;
     }
     false
+}
+
+/// #22635: a changed constant belongs to no function. A test that reaches a
+/// function of its file that reads it, through callers or by running the
+/// program, is named as for a change inside that function. A test that calls
+/// the reader itself is already related by the classifier.
+fn apply_rust_constant_reader_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    packages: &oracles::PropertyMacroMentionIndex<'_>,
+    transitive_reach: &classify::TransitiveReachIndex<'_>,
+) {
+    if probe.owner.is_some() {
+        return;
+    }
+    let (Some(constant), Some(file)) = (
+        probe.changed_const_name(),
+        packages.indexed_path(&probe.location.file),
+    ) else {
+        return;
+    };
+    let readers = classify::same_file_const_readers(probe, file, index);
+    // The walk follows names, so it finds the callers of any `new`.
+    let has_its_own_name = |reader: &rust_index::FunctionSummary| {
+        index
+            .functions()
+            .iter()
+            .filter(|function| function.name == reader.name)
+            .count()
+            == 1
+    };
+    let witnessed = readers.iter().find_map(|reader| {
+        if !has_its_own_name(reader) {
+            return None;
+        }
+        transitive_reach
+            .transitive_witness(&reader.name)
+            .or_else(|| transitive_reach.deep_transitive_witness(&reader.name))
+            .map(|witness| (*reader, witness))
+    });
+    let reader = if let Some((reader, witness)) = witnessed {
+        apply_rust_transitive_reach_limit(finding, &reader.name, &witness, transitive_reach);
+        transitive_reach_next_step(finding, &witness, &reader.name);
+        reader
+    } else if let Some(reader) = readers.first()
+        && apply_rust_program_limit_for(finding, &reader.name, probe, index, packages)
+    {
+        reader
+    } else {
+        return;
+    };
+    if let Some(step) = finding.recommended_next_step.as_mut() {
+        // Last: renderers read how the step opens.
+        step.push_str(&format!(
+            " `{}` (line {}) reads the changed `{constant}`.",
+            reader.name, reader.start_line
+        ));
+    }
 }
 
 /// Repo-mode post-classify limits shared by [`repo`].
@@ -5002,6 +5078,8 @@ impl RustAdapter {
                         &probe.expression,
                     );
                 }
+                // #22620: the test already checks the error by its message.
+                asserted_message::point_at_the_test(&mut finding, &probe, &index);
                 if let Some(edges) = &dependency_edges {
                     edges.disclose_dependent_test_host(&mut finding, &changed.path);
                 }
