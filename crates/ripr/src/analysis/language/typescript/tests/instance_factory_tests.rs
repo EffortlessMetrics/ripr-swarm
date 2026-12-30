@@ -715,7 +715,7 @@ fn min_finding(label: &str, owner_source: &str, test_source: &str) -> Result<Fin
     let changed = NUM_CHANGED.replace(">=", ">");
     let line = owner_source
         .lines()
-        .position(|line| line.contains(&changed))
+        .position(|line| line.contains(NUM_CHANGED))
         .map(|index| index + 1)
         .ok_or_else(|| format!("{label}: the changed line is missing from the owner"))?;
     let root = ts_unique_tempdir(label)?;
