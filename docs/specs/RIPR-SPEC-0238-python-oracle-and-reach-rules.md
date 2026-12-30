@@ -410,6 +410,14 @@ one changed raise only (#12952); the general class-only table row stays weak.
    another `raise` carries the old text, since one row may reach the changed
    one. A cell that is `None` or computed leaves the assertion unread, and so
    does a test that reads the caught error after the block.
+   A comparison of the caught error after the block
+   (`assert str(error.value) == "text"`, `error.value.args`,
+   `error.value.args[0]`) is read against the error before and after the edit
+   (#22040). A value that both give pins the class only. A value that neither
+   gives belongs to another `raise`. A value that only the old error gives
+   keeps the credit, unless every call in the block is read to end without the
+   changed `raise`. The credit also stays where the test reads the caught
+   error anywhere else, or where the arguments of the `raise` are not read.
    A literal pattern that matches NEITHER message
    cannot pass against the changed raise before or after the edit. The
    related test is taken to pass before the edit, so the exception it

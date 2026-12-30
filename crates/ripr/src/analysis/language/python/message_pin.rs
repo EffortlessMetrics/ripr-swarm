@@ -94,6 +94,7 @@ use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
 
 pub(super) mod argument_raise;
+mod compared_error;
 pub(super) mod local_read;
 pub(super) mod membership;
 mod named_pattern;
@@ -155,6 +156,10 @@ pub(super) fn python_message_pin_gap(
     let mut other_class: Vec<String> = Vec::new();
     let mut unreached: Vec<String> = Vec::new();
     let mut same_message_sibling: Option<bool> = None;
+    let mut compares_text = false;
+    let mut stale_pattern_may_reach = false;
+    let raise_change =
+        local_read::RaiseChange::read(line_text, Some(old_line_text), owner, owner_source, line);
     // `str()` of the changed raise is its one message argument, the raise
     // reaches the owner's caller unwrapped, and no related test rebinds the
     // class. The matches-neither and other-class readings below both need it.
@@ -234,9 +239,48 @@ pub(super) fn python_message_pin_gap(
                 continue;
             }
             // A comparison joined after the `with` (rule 14, `assert
-            // str(exc.value) == "..."`) is a second discriminator this gate
-            // does not evaluate, so it fails open.
-            if assertion
+            // str(exc.value) == "..."`) is a second discriminator. It keeps
+            // the credit unless it is read to say nothing of this raise
+            // (`compared_error.rs`, #22040).
+            if let Some(change) = &raise_change
+                && !translated
+                && let Some(compared) =
+                    compared_error::Compared::read(change, candidate.test, assertion)
+            {
+                let bucket = match compared.holds {
+                    (true, true) if message_is_str() => &mut both,
+                    (false, false) if message_is_str() => &mut neither,
+                    (true, false)
+                        if argument_raise_line
+                            .or_else(|| {
+                                changed_raise_start(
+                                    line_text,
+                                    old_line_text,
+                                    owner,
+                                    owner_source,
+                                    line,
+                                )
+                            })
+                            .zip(owner_source)
+                            .is_some_and(|(raise_line, source)| {
+                                other_raise::block_misses(
+                                    owner, source, raise_line, candidate, assertion, focus,
+                                )
+                            }) =>
+                    {
+                        &mut unreached
+                    }
+                    _ => return None,
+                };
+                compares_text = true;
+                let text = compared.text.to_string();
+                if !bucket.contains(&text) {
+                    bucket.push(text);
+                }
+                if pattern_argument(&assertion.text).is_none() {
+                    continue;
+                }
+            } else if assertion
                 .gate_text
                 .strip_prefix(assertion.text.as_str())
                 .is_some_and(|rest| {
@@ -291,6 +335,11 @@ pub(super) fn python_message_pin_gap(
                 if reaches || named_pattern::from_a_table(candidate.test, assertion) {
                     return None;
                 }
+                stale_pattern_may_reach |= !owner_source.is_some_and(|source| {
+                    other_raise::block_misses(
+                        owner, source, raise_line, candidate, assertion, focus,
+                    )
+                });
                 if !unreached.contains(&pattern) {
                     unreached.push(pattern);
                 }
@@ -327,6 +376,11 @@ pub(super) fn python_message_pin_gap(
     if both.is_empty() && neither.is_empty() && other_class.is_empty() && unreached.is_empty() {
         return None;
     }
+    // Beside a comparison this gate reads as another raise's, a pattern that
+    // fits the old message only may still be the one that notices.
+    if compares_text && stale_pattern_may_reach {
+        return None;
+    }
     let around = |message: &str| {
         if argument_raise_line.is_some() {
             shown_message(message.trim_matches(HOLE))
@@ -350,6 +404,12 @@ pub(super) fn python_message_pin_gap(
     } else {
         "observes a different raise"
     };
+    // A comparison may be among them, and its text may come from a callee.
+    let (check, other_raise) = if compares_text {
+        ("check", "another raise gives")
+    } else {
+        ("pattern", "an unchanged sibling raise carries")
+    };
     let names = |patterns: &[String]| {
         patterns
             .iter()
@@ -360,15 +420,15 @@ pub(super) fn python_message_pin_gap(
     let pattern_reason = match (both.is_empty(), neither.is_empty()) {
         (true, true) => None,
         (false, true) => Some(format!(
-            "every strong related error assertion pins `{new_exception}` with a literal message pattern ({}) that matches the old message {old_message:?} and the new message {new_message:?} alike, so it pins only the exception class",
+            "every strong related error assertion pins `{new_exception}` with a literal message {check} ({}) that matches the old message {old_message:?} and the new message {new_message:?} alike, so it pins only the exception class",
             names(&both)
         )),
         (true, false) => Some(format!(
-            "no strong related error assertion pins this `{new_exception}` message: every literal message pattern ({}) matches neither the old message {old_message:?} nor the new message {new_message:?}{text}, so it {observes}",
+            "no strong related error assertion pins this `{new_exception}` message: every literal message {check} ({}) matches neither the old message {old_message:?} nor the new message {new_message:?}{text}, so it {observes}",
             names(&neither)
         )),
         (false, false) => Some(format!(
-            "no strong related error assertion tells the messages apart: the literal message patterns ({}) match the old message {old_message:?} and the new message {new_message:?} alike, and ({}) match neither{text}, so each pins only the exception class or a different raise",
+            "no strong related error assertion tells the messages apart: the literal message {check}s ({}) match the old message {old_message:?} and the new message {new_message:?} alike, and ({}) match neither{text}, so each pins only the exception class or a different raise",
             names(&both),
             names(&neither)
         )),
@@ -392,7 +452,7 @@ pub(super) fn python_message_pin_gap(
         )
     } else {
         let sibling = format!(
-            "the literal message patterns ({}) match the old message {old_message:?} and reject the new message {new_message:?}, but an unchanged sibling raise carries the old message and static evidence does not place the assertion's owner call at the changed raise",
+            "the literal message {check}s ({}) match the old message {old_message:?} and reject the new message {new_message:?}, but {other_raise} the old message and static evidence does not place the assertion's owner call at the changed raise",
             names(&unreached)
         );
         (

@@ -1,0 +1,88 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_error_text_of_the_other_raise/input
+config: <cwd>/fixtures/python_error_text_of_the_other_raise/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING src/stock.py:5
+  id: probe:src_stock.py:python_preview:v1-565d60b7
+
+Changed
+  after:          raise ValueError("count must be positive")
+
+Change type
+  error handling changed
+  family: error_path
+  delta:  control (changes which code path runs)
+  owner:  python:src/stock.py::reserve
+  gap id (for scripts): gap:python:src/stock.py:reserve:exception_path:error_path:valueerror_count_must_be_positive
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 2 related Python test(s) found for owner `reserve`
+  - infection yes: Changed Python error path can alter raised exception/control behavior: `raise ValueError("count must be positive")`
+  - propagation yes: Changed Python error path propagates through the exception/control boundary
+  - observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches error variant: raise ValueError("count must be positive") (line 5)
+  - related test tests/test_stock.py:14 test_a_count_is_taken uses exact value oracle, not graded against this probe: assert reserve(5, 2) == 3; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/test_stock.py:6 test_a_count_out_of_range_is_refused uses strong exact error variant oracle: pytest.raises(ValueError); misses: no assertion pins `message "count must be positive"`
+
+Weakness
+  - A strong Python oracle reaches `reserve`, but no strong related error assertion is established to discriminate this `ValueError` message edit: the literal message checks (`assert str(error.value) == "invalid count"`) match the old message "invalid count" and reject the new message "count must be positive", but another raise gives the old message and static evidence does not place the assertion's owner call at the changed raise. Call the owner with input that reaches this raise, and assert a message pattern the old message does not satisfy
+
+Next step
+  Python preview: strengthen the existing related test with an exception assertion for the missing check `message "count must be positive"`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:src/stock.py:reserve:exception_path:error_path:valueerror_count_must_be_positive
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: reserve
+  changed behavior: exception_path changed at src/stock.py:5: `raise ValueError("count must be positive")`
+  current test evidence: tests/test_stock.py:6 test_a_count_out_of_range_is_refused currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError)
+  missing discriminator: message "count must be positive"
+  recommended test shape: Strengthen the existing pytest exception assertion for `message "count must be positive"`.
+  suggested assertion: with pytest.raises(<expected exception>): ...
+  suggested file: tests/test_stock.py
+  suggested test: test_a_count_out_of_range_is_refused
+  pytest node: tests/test_stock.py::test_a_count_out_of_range_is_refused
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_error_text_of_the_other_raise/input && python -m pytest tests/test_stock.py::test_a_count_out_of_range_is_refused)
+  verify confidence: high
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_error_text_of_the_other_raise/input --diff <cwd>/fixtures/python_error_text_of_the_other_raise/diff.patch --mode fast probe:src_stock.py:python_preview:v1-565d60b7
+  ripr context --root <cwd>/fixtures/python_error_text_of_the_other_raise/input --diff <cwd>/fixtures/python_error_text_of_the_other_raise/diff.patch --mode fast --at probe:src_stock.py:python_preview:v1-565d60b7
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
