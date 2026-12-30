@@ -387,7 +387,7 @@ impl<'a> Version<'a> {
         if !facts.keeps_builtins(source) {
             return None;
         }
-        let names = steady_names(&program.body, &facts);
+        let mut names = steady_names(&program.body, &facts);
         let declared = names.iter().filter(|(known, _)| *known == name).count();
         let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
         // The changed line must be the owner's own.
@@ -400,6 +400,8 @@ impl<'a> Version<'a> {
         if declared != 1 || span.start > line.end || span.end < line.start {
             return None;
         }
+        // The last entry of a name wins, so the file's own come after.
+        names.splice(0..0, facts.own_builtins());
         let mut run = Run::new();
         let module = run.frame(None, true, names);
         let owner = run.follow_owner(name, module)?;
