@@ -1700,6 +1700,7 @@ fn seam_commit_step_refuses_when_the_run_did_not_analyze_the_dirt() {
         loaded_diff_origin: None,
         head_commit: Some("b".repeat(40)),
         working_tree,
+        ..Default::default()
     };
     let output = |analyzed_revisions, unanalyzed_working_tree| crate::app::CheckOutput {
         value_origins: Default::default(),
@@ -2474,6 +2475,27 @@ fn owner_call_gap_does_not_hide_the_stub_route() {
     assert!(!reason.contains("--kind predicate"), "{reason}");
 }
 
+/// #20589: the refusal itself names the missing test link in plain words, not
+/// by the producer's two codes.
+#[test]
+fn route_not_ready_reason_names_the_missing_test_link_plainly() {
+    use crate::analysis::seams::SeamGripClass;
+    let entry = gate_entry(SeamGripClass::ActivationUnknown, Vec::new());
+    let missing = [
+        "producer-owned test symbol".to_string(),
+        "direct owner relationship".to_string(),
+    ];
+    let root = RefusalRoot::named(Path::new("/repo"));
+    let reason = route_not_ready_reason(&entry, "repair route not ready", &missing, root);
+    assert!(
+        reason.starts_with(
+            "repair route not ready (missing evidence: a test that calls this code directly)"
+        ) && !reason.contains("producer-owned")
+            && !reason.contains("owner relationship"),
+        "{reason}"
+    );
+}
+
 /// #11466: an opaque seam with no related test still names why the path is
 /// unresolved from the reach summary (trait dispatch, macro), without
 /// leaking ripr's own "no gap is reported" tail.
@@ -2827,6 +2849,64 @@ fn module_only_blocker_names_the_return_and_error_stub_routes() -> Result<(), St
     let reason = route_not_ready_reason(&field, "repair route not ready", &missing, root);
     assert!(!reason.contains("--kind return_value"), "{reason}");
     assert!(!reason.contains("--kind error_path"), "{reason}");
+    Ok(())
+}
+
+/// #12257 (`rust_slice_table_try_exit` shape): a test already calls the
+/// owner directly, so an unknown activation stage is a lack of static
+/// evidence, not a missing input. The refusal must say "unconfirmed", must
+/// not claim an input is missing, and must still offer the stub route that
+/// answers the missing boundary value. Eligibility stays fail-closed.
+#[test]
+fn unknown_activation_with_a_direct_call_is_worded_as_unconfirmed() -> Result<(), String> {
+    use crate::analysis::seams::SeamGripClass;
+    let config = crate::config::RiprConfig::default();
+    let policy = AgentBriefPolicy::from_config(&config);
+    let root = Path::new("/repo");
+    let direct = crate::analysis::test_grip_evidence::RelatedTestGrip {
+        assertion_targets_non_function: None,
+        test_name: "it_works".to_string(),
+        file: std::path::PathBuf::from("src/lib.rs"),
+        line: 14,
+        test_target: Some(
+            crate::analysis::test_grip_evidence::TestTargetEvidence::fixture(
+                "it_works",
+                std::path::Path::new("src/lib.rs"),
+                14,
+            ),
+        ),
+        oracle_kind: crate::domain::OracleKind::RelationalCheck,
+        oracle_strength: crate::domain::OracleStrength::Weak,
+        evidence_summary: "relational assertion".to_string(),
+        relation_reason: crate::domain::RelationReason::DirectOwnerCall,
+        relation_confidence: crate::analysis::test_grip_evidence::RelationConfidence::High,
+    };
+    let mut entry = gate_entry(SeamGripClass::ReachableUnrevealed, vec![direct]);
+    entry.evidence.activate = crate::domain::StageEvidence::new(
+        crate::domain::StageState::Unknown,
+        crate::domain::Confidence::Low,
+        "test stage",
+    );
+    assert!(!repair_packet_eligibility(&entry).eligible());
+    let refusal = repair_start_refusal_for_entry(root, &entry, policy)
+        .ok_or("an unknown-activation seam must be refused")?;
+    assert!(
+        refusal
+            .reason
+            .contains("static confirmation that a test input reaches the changed code"),
+        "{}",
+        refusal.reason
+    );
+    assert!(
+        !refusal
+            .reason
+            .contains("a test input that reaches the changed code")
+            && refusal
+                .reason
+                .contains("--kind predicate` for a fill-in skeleton"),
+        "{}",
+        refusal.reason
+    );
     Ok(())
 }
 
@@ -4020,6 +4100,7 @@ fn dirty_origin_requires_captured_revisions_and_resolvable_git() -> Result<(), S
         loaded_diff_origin: None,
         head_commit: Some("b".repeat(40)),
         working_tree: true,
+        ..Default::default()
     };
     let Err(_error) = resolved_dirty_origin(Path::new("."), Some(&revisions)) else {
         return Err("missing origin was accepted".to_string());

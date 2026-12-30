@@ -1,0 +1,10 @@
+# RIPR-SPEC-0201: a base class that calls the changed method (#21252).
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_a_base_class_calls_the_method_when_it_changes_then_the_subclass_test_relates",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_the_subclass_does_not_run_the_base_method_when_its_method_changes_then_unrelated",
+]
+fixtures = [
+  "fixtures/python_method_called_by_base_class",
+]

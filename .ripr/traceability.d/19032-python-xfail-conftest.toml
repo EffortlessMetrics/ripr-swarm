@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/collection_config_tests.rs::conftest_runxfail_only_marks_affected_tables",
+  "crates/ripr/src/analysis/language/python/collection_config_tests.rs::runxfail_in_addopts_marks_an_xfail_table_as_open",
+  "crates/ripr/src/analysis/language/python/collection_config_tests.rs::runxfail_never_turns_a_table_that_misses_the_edit_into_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/collection_config.rs",
+  "crates/ripr/src/analysis/language/python/collection_config/runxfail_option.rs",
+]

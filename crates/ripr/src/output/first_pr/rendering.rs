@@ -9,7 +9,7 @@ use crate::output::markdown::{
     translated_form_claim, unchanged_form_claim,
 };
 use crate::output::start_here_state::{
-    START_HERE_PREVIEW_LIMITED, normalize_start_here_output_state,
+    START_HERE_MANUAL_REVIEW_NEEDED, START_HERE_PREVIEW_LIMITED, normalize_start_here_output_state,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -40,6 +40,7 @@ pub(super) fn render_start_here_markdown_named(command: &str, packet: &Value) ->
         "empty_diff" | "no_action" => {
             render_no_action_markdown(selected, preflight_needs_attention, &mut out);
         }
+        "manual_review" => render_manual_review_markdown(selected, &mut out),
         _ => render_blocked_markdown(selected, &mut out),
     }
 
@@ -85,8 +86,14 @@ pub(super) fn start_here_cli_summary(
     let state = string_path(selected, &["state"]).unwrap_or_else(|| "unknown".to_string());
     let mut out = String::new();
     out.push_str(&format!("Start here: {}\n", display_path(markdown_path)));
-    let manual_review = selected["reason_code"] == "changed_gaps_without_repair_start";
-    let label = if manual_review {
+    let label = if state == "manual_review" {
+        "manual review needed"
+    } else if matches!(
+        selected["reason_code"].as_str(),
+        Some("changed_gaps_without_repair_start" | "source_currentness_unavailable")
+    ) {
+        // Legacy `blocked_artifact` packets and preview currentness limits still
+        // read as manual review on the CLI (#21854, #20681).
         "manual review needed"
     } else {
         cli_state_label(&state)
@@ -188,6 +195,14 @@ pub(super) fn start_here_cli_summary(
                 out.push_str(&format!("Reason: {reason}\n"));
             }
         }
+        "manual_review" => {
+            if let Some(message) = string_path(selected, &["message"]) {
+                out.push_str(&format!("Reason: {message}\n"));
+            }
+            if let Some(command) = string_path(selected, &["next_command"]) {
+                push_recovery_command(&mut out, "Next command", &command);
+            }
+        }
         _ => {
             if let Some(message) = string_path(selected, &["message"]) {
                 out.push_str(&format!("Recovery reason: {message}\n"));
@@ -216,7 +231,9 @@ fn selected_output_state(selected: &Value, state: &str) -> String {
 }
 
 pub(super) fn expected_output_state_for_selected(state: &str, selected: &Value) -> &'static str {
-    if state == "top_gap"
+    if state == "manual_review" {
+        START_HERE_MANUAL_REVIEW_NEEDED
+    } else if state == "top_gap"
         && (string_path(selected, &["language_status"]).as_deref() == Some("preview")
             || selected
                 .get("static_limit_kind")
@@ -239,6 +256,7 @@ fn cli_state_label(state: &str) -> &'static str {
         "timeout" => "timeout partial",
         "empty_diff" => "empty diff",
         "no_action" => "no actionable gap",
+        "manual_review" => "manual review needed",
         "blocked_artifact" => "blocked artifact",
         _ => "blocked artifact",
     }
@@ -293,7 +311,24 @@ fn cli_safe_next_action(state: &str, selected: &Value, preflight_needs_attention
             "no repair action selected; inspect supporting evidence or rerun after relevant changes"
                 .to_string()
         }
+        "manual_review" => {
+            "inspect the changed behavior and its tests with the diff check below".to_string()
+        }
         "blocked_artifact" if selected["reason_code"] == "changed_gaps_without_repair_start" => "inspect the changed behavior and its tests with the diff check below".to_string(),
+        "blocked_artifact" if selected["reason_code"] == "source_currentness_unavailable" => {
+            if string_path(selected, &["next_command"]).is_some() {
+                "read the findings with the check below; first-pr has no repair to hand you"
+                    .to_string()
+            } else {
+                "read the findings by hand; first-pr has no repair to hand you".to_string()
+            }
+        }
+        // The recovery reason below prints the message once.
+        _ if string_path(selected, &["message"]).is_some()
+            && string_path(selected, &["next_command"]).is_some() =>
+        {
+            "run the next command below; the recovery reason says why".to_string()
+        }
         _ => string_path(selected, &["message"]).unwrap_or_else(|| {
             "resolve the blocked start-here state before repair work".to_string()
         }),
@@ -823,6 +858,24 @@ fn render_no_action_markdown(selected: &Value, preflight_needs_attention: bool, 
         .unwrap_or("No repairable PR-local Rust gap was selected.");
     out.push_str(&format!("- Reason: {reason}\n"));
     out.push_str("- Boundary: no actionable gap is not runtime, coverage, or mutation adequacy.\n");
+}
+
+fn render_manual_review_markdown(selected: &Value, out: &mut String) {
+    out.push_str("## Start Here\n\n");
+    out.push_str("- State: `manual_review`\n");
+    out.push_str(&format!(
+        "- Output state: `{}`\n",
+        selected_output_state(selected, "manual_review")
+    ));
+    out.push_str("- Safe next action: inspect the changed behavior and its tests with the diff check below.\n");
+    let message = selected
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("Analysis finished; a person must review the finding before repair work.");
+    out.push_str(&format!("- Reason: {message}\n"));
+    if let Some(command) = selected.get("next_command").and_then(Value::as_str) {
+        push_recovery_command(out, "- Next command", command);
+    }
 }
 
 fn render_blocked_markdown(selected: &Value, out: &mut String) {

@@ -909,6 +909,10 @@ const LONG_LINE_REGRESSIONS: &[(&str, &str, usize, &str)] = &[(
 /// each one ran in seconds once fixed and in minutes before.
 const REGRESSION_DEADLINE: Duration = Duration::from_mins(1);
 
+/// For a case whose growth another test holds and which took over half of
+/// [`REGRESSION_DEADLINE`] on a busy hosted runner: this only ends a hang.
+const HANG_DEADLINE: Duration = Duration::from_mins(5);
+
 const REGRESSION_OLD_LET: &str = "    let a = amount;";
 const REGRESSION_NEW_INITIALIZER: &str = "amount + u64::from(years)";
 
@@ -1055,10 +1059,13 @@ fn else_if_chain_regression_finishes_within_the_deadline() -> Result<(), String>
 /// comment-and-string lexer re-read the body for every match of a name, so
 /// the check took 16 seconds in a release build and minutes in a debug build.
 ///
-/// The diff changes the assignment on line 2 alone. The case must finish in
-/// time with the answer the analysis exists to give: the change is reported
-/// as `exposed` through the test that calls the owner. A refusal, or a run
-/// that skipped the owner's body, would finish in time without that finding.
+/// The lexer's growth is held by `resumed_scan_stays_linear_on_a_long_line`,
+/// which leaves a slow runner far more room than this whole check can.
+///
+/// The diff changes the assignment on line 2 alone. The case must finish with
+/// the answer the analysis exists to give: the change is reported as
+/// `exposed` through the test that calls the owner. A refusal, or a run that
+/// skipped the owner's body, would finish without that finding.
 #[cfg(feature = "lang-python")]
 #[test]
 fn python_long_line_regression_finishes_within_the_deadline() -> Result<(), String> {
@@ -1083,7 +1090,7 @@ fn python_long_line_regression_finishes_within_the_deadline() -> Result<(), Stri
     let artifact = workspace.root.join("artifact.json");
     workspace
         .check_within(
-            REGRESSION_DEADLINE,
+            HANG_DEADLINE,
             &[
                 "--write-artifact".to_string(),
                 artifact.display().to_string(),
@@ -1119,18 +1126,17 @@ fn python_long_line_regression_finishes_within_the_deadline() -> Result<(), Stri
 /// A one-line change beside a large test module (#15185): tests in one
 /// `#[cfg(test)]` module, each calling the changed function. Each test's name
 /// scopes re-read the whole file, so 4,000 tests took 38 seconds in a release
-/// build and several minutes in a debug build. The case keeps 2,000 tests:
-/// 4,000 took 50 of the 60 deadline seconds on a hosted debug runner even
-/// when fixed. The linear-time bound itself is held by
-/// `index_answers_every_test_of_a_large_module_in_linear_time`.
+/// build and several minutes in a debug build. Growth is judged by the text
+/// the run reads, in `cli_smoke::large_test_file_work`; time is not, because
+/// 2,000 tests took 48 of 60 allowed seconds on a busy hosted runner (#21393).
+/// The deadline here only ends a hang.
 ///
-/// The case must finish in time with the answer the analysis exists to give:
+/// The case must finish with the answer the analysis exists to give:
 /// the changed predicate is `weakly_exposed` through the module's tests. A
-/// refusal, or a run that related no tests, would finish in time without that
-/// finding.
+/// refusal, or a run that related no tests, would finish without that finding.
 #[test]
 fn large_test_module_regression_finishes_within_the_deadline() -> Result<(), String> {
-    const TESTS: usize = 2_000;
+    const TESTS: usize = 1_000;
     let mut source = String::from(
         "pub fn price(amount: u64, years: u32) -> u64 {\n    if years > 3 { amount - 10 } else { amount }\n}\n\n#[cfg(test)]\nmod t {\n    use super::*;\n",
     );
@@ -1150,7 +1156,7 @@ fn large_test_module_regression_finishes_within_the_deadline() -> Result<(), Str
     let artifact = workspace.root.join("artifact.json");
     workspace
         .check_within(
-            REGRESSION_DEADLINE,
+            HANG_DEADLINE,
             &[
                 "--write-artifact".to_string(),
                 artifact.display().to_string(),
@@ -1179,6 +1185,66 @@ fn large_test_module_regression_finishes_within_the_deadline() -> Result<(), Str
     if !related {
         return Err(format!(
             "the changed line was not reported with its related tests ({} findings)",
+            findings.len()
+        ));
+    }
+    Ok(())
+}
+
+/// A change beside a large integration test file, whose tests import the owner
+/// and pin its error (#21429). Each assertion parsed and walked the whole test
+/// file several times: the parse memo dropped the file for the assertion's own
+/// short texts. 2,000 tests took over two minutes in a debug build and take 12
+/// seconds when the file is read once.
+#[test]
+fn large_integration_test_file_finishes_within_the_deadline() -> Result<(), String> {
+    const TESTS: usize = 2_000;
+    let library = "#[derive(Debug, PartialEq)]\npub enum E {\n    Minus,\n    Other,\n}\n\npub fn parse(s: &str) -> Result<u32, E> {\n    if s.starts_with('-') {\n        return Err(E::Minus);\n    }\n    if s.len() < 3 {\n        return Err(E::Other);\n    }\n    Ok(1)\n}\n";
+    let mut tests = String::from("use fuzz_subject::{E, parse};\n\nconst S: &str = \"-123\";\n\n");
+    for at in 0..TESTS {
+        tests.push_str(&format!(
+            "#[test]\nfn t{at}() {{\n    let input = S;\n    let got = parse(input);\n    assert_eq!(got, Err(E::Minus));\n}}\n"
+        ));
+    }
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -7,2 +7,5 @@\n pub fn parse(s: &str) -> Result<u32, E> {\n+    if s.starts_with('-') {\n+        return Err(E::Minus);\n+    }\n     if s.len() < 3 {\n";
+    let workspace = Workspace::create(&[
+        ("Cargo.toml", CARGO_TOML.as_bytes()),
+        ("src/lib.rs", library.as_bytes()),
+        ("tests/parse.rs", tests.as_bytes()),
+        ("ripr.toml", languages_toml().as_bytes()),
+        ("fuzz.diff", diff.as_bytes()),
+    ])?;
+    let artifact = workspace.root.join("artifact.json");
+    workspace
+        .check_within(
+            REGRESSION_DEADLINE,
+            &[
+                "--write-artifact".to_string(),
+                artifact.display().to_string(),
+            ],
+        )
+        .map_err(|error| {
+            format!(
+                "large integration test file ({} bytes): {error}",
+                tests.len()
+            )
+        })?
+        .map_err(|error| format!("the check refused the input: {error}"))?;
+    let text = std::fs::read_to_string(&artifact)
+        .map_err(|error| format!("read check artifact failed: {error}"))?;
+    let report: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("check artifact is not JSON: {error}"))?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| "check artifact has no findings array".to_string())?;
+    // Only the resolved imports relate the tests and credit their pin.
+    let credited = findings.iter().any(|finding| {
+        finding["class"].as_str() == Some("exposed")
+            && finding["probe"]["location"]["line"].as_u64() == Some(9)
+    });
+    if !credited {
+        return Err(format!(
+            "the added error was not reported as exposed ({} findings)",
             findings.len()
         ));
     }

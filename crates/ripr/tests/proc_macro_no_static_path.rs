@@ -315,6 +315,7 @@ fn proc_macro_static_unknown_with_a_production_caller_does_not_claim_reach_no() 
 
 #[test]
 fn ordinary_static_unknown_with_a_production_caller_keeps_reach_no() -> Result<(), String> {
+    // No test runs `api`, `outer` or `width`, so the class says so too (#21356).
     let repo = unmodelled_edit(ORDINARY)?;
     let findings = repo.findings()?;
     let unmodelled: Vec<&Finding> = findings
@@ -323,7 +324,7 @@ fn ordinary_static_unknown_with_a_production_caller_keeps_reach_no() -> Result<(
         .collect();
     assert!(
         unmodelled.iter().any(|finding| {
-            finding.class == ExposureClass::StaticUnknown
+            finding.class == ExposureClass::NoStaticPath
                 && finding.ripr.reach.state.as_str() == "no"
         }),
         "premise: an ordinary crate keeps the ruled-out reach: {findings:?}"

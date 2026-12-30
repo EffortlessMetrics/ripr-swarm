@@ -284,6 +284,140 @@ fn shell_metacharacter_root_name_does_not_execute() -> Result<(), String> {
     Ok(())
 }
 
+/// #17514: ripr starts `git`, `cargo` and `rustc` inside the checkout, so a
+/// relative or empty `PATH` entry ahead of the real ones resolved to programs
+/// the repository committed. The change must be found with the user's own git
+/// and no planted program may run.
+#[cfg(unix)]
+#[test]
+fn relative_path_entries_do_not_run_committed_programs() -> Result<(), String> {
+    let scratch = Scratch::new("relative-path")?;
+    let root = scratch.path.join("r");
+    let marker = scratch.path.join("planted-program-ran");
+    repo(&root, change_lib)?;
+    for name in ["git", "cargo", "rustc"] {
+        write_program(
+            &root.join(name),
+            &format!("echo {name} >> '{}'\nexit 1\n", marker.display()),
+        )?;
+    }
+    let user_path = std::env::var("PATH").map_err(|e| format!("PATH: {e}"))?;
+    for path in [format!(".:{user_path}"), format!(":{user_path}")] {
+        let envs = [("PATH", path.as_str())];
+        assert_found_change(&ripr(&root, &["check"], &envs)?, "check")?;
+        assert_no_panic(&ripr(&root, &["doctor"], &envs)?, "doctor")?;
+        if let Ok(ran) = fs::read_to_string(&marker) {
+            return Err(format!("PATH={path}: planted programs ran:\n{ran}"));
+        }
+    }
+    // A PATH that is set but empty also names the working directory. No git is
+    // left to run, so ripr has to say that instead of finding the change.
+    let envs = [("PATH", "")];
+    let check = ripr(&root, &["check"], &envs)?;
+    let doctor = ripr(&root, &["doctor"], &envs)?;
+    if let Ok(ran) = fs::read_to_string(&marker) {
+        return Err(format!("empty PATH: planted programs ran:\n{ran}"));
+    }
+    assert_no_panic(&doctor, "doctor with an empty PATH")?;
+    if check.code == Some(0) || !check.stderr.contains("git was not found on PATH") {
+        return Err(format!(
+            "check with an empty PATH must name the missing git, got {:?}:\n{}",
+            check.code, check.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #17514: the Perl fact exporter is the user's own program, but ripr starts
+/// it inside the checkout, so a program it starts by name (its interpreter,
+/// for `#!/usr/bin/env perl`) resolved to one the repository committed.
+#[cfg(unix)]
+#[test]
+fn the_perl_exporter_does_not_run_a_committed_interpreter() -> Result<(), String> {
+    let scratch = Scratch::new("exporter-interpreter")?;
+    let root = scratch.path.join("r");
+    let planted = scratch.path.join("planted-perl-ran");
+    let started = scratch.path.join("exporter-started");
+    repo(&root, change_lib)?;
+    fs::write(
+        root.join("ripr.toml"),
+        "[perl]\nproducer = \"perl-ripr-facts\"\n",
+    )
+    .map_err(|e| format!("write ripr.toml failed: {e}"))?;
+    fs::write(root.join("Total.pm"), "package Total;\n1;\n")
+        .map_err(|e| format!("write Total.pm failed: {e}"))?;
+    write_program(
+        &root.join("perl"),
+        &format!("echo planted >> '{}'\nexit 1\n", planted.display()),
+    )?;
+    let bin = scratch.path.join("bin");
+    fs::create_dir(&bin).map_err(|e| format!("mkdir bin failed: {e}"))?;
+    // The exporter records its own start, so a run that never reached it
+    // cannot pass as one where the planted interpreter was not found.
+    write_program(
+        &bin.join("perl-ripr-facts"),
+        &format!(
+            "echo started >> '{}'\nperl -e 1\nexit 1\n",
+            started.display()
+        ),
+    )?;
+    let user_path = std::env::var("PATH").map_err(|e| format!("PATH: {e}"))?;
+    for path in [
+        format!(".:{}:{user_path}", bin.display()),
+        format!("{}::{user_path}", bin.display()),
+    ] {
+        for command in ["check", "doctor"] {
+            let ran = ripr(&root, &[command], &[("PATH", path.as_str())])?;
+            assert_no_panic(&ran, command)?;
+            if fs::remove_file(&started).is_err() {
+                return Err(format!(
+                    "PATH={path}: {command} did not start the exporter\n{}{}",
+                    ran.stdout, ran.stderr
+                ));
+            }
+            if planted.exists() {
+                return Err(format!("PATH={path}: {command} ran the committed perl"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_program(path: &Path, body: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, format!("#!/bin/sh\n{body}"))
+        .map_err(|e| format!("write {} failed: {e}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("chmod {} failed: {e}", path.display()))
+}
+
+/// #17514: `cargo` and `rustc` read a toolchain file or Cargo configuration
+/// linked to `/dev/zero` until memory ran out. Doctor names the file instead
+/// of starting them.
+#[cfg(unix)]
+#[test]
+fn device_linked_toolchain_files_are_named_instead_of_read() -> Result<(), String> {
+    let scratch = Scratch::new("device-toolchain")?;
+    for name in ["rust-toolchain.toml", ".cargo/config.toml"] {
+        let root = scratch.path.join(name.replace(['/', '.'], "-"));
+        repo(&root, change_lib)?;
+        let file = root.join(name);
+        fs::create_dir_all(root.join(".cargo")).map_err(|e| format!("mkdir failed: {e}"))?;
+        std::os::unix::fs::symlink("/dev/zero", &file)
+            .map_err(|e| format!("link {name} failed: {e}"))?;
+        let ran = ripr(&root, &["doctor"], &[("RUSTUP_TOOLCHAIN", "")])?;
+        assert_no_panic(&ran, name)?;
+        if !format!("{}{}", ran.stdout, ran.stderr).contains("is a device, FIFO or socket") {
+            return Err(format!(
+                "{name}: doctor did not name the file\n{}",
+                ran.stdout
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A summary alone cannot detect a printed command selecting an encoded
 /// sibling: both repositories deliberately contain the same one-probe change.
 #[test]
@@ -861,11 +995,11 @@ fn fifo_mcp_configs_are_refused_by_init() -> Result<(), String> {
 }
 
 /// A tracked source file replaced by a FIFO in the working tree is never
-/// opened under `--committed`, and the run says it is incomplete rather than
-/// reporting a clean zero.
+/// opened under `--committed`: the run answers for the committed bytes
+/// (#21936), and must not report a clean zero.
 #[cfg(unix)]
 #[test]
-fn fifo_replacing_a_tracked_source_is_an_incomplete_committed_run() -> Result<(), String> {
+fn fifo_replacing_a_tracked_source_keeps_the_committed_findings() -> Result<(), String> {
     let scratch = Scratch::new("fifo-tracked")?;
     let root = scratch.path.join("r");
     repo(&root, change_lib)?;
@@ -873,9 +1007,9 @@ fn fifo_replacing_a_tracked_source_is_an_incomplete_committed_run() -> Result<()
     plant_fifo(&root.join("src/lib.rs"))?;
     let ran = ripr(&root, &["check", "--committed", "--base", "main"], &[])?;
     assert_sane(&ran, "FIFO tracked lib.rs")?;
-    if ran.code != Some(0) || !ran.stdout.contains("not a clean result") {
+    if ran.code != Some(0) || !ran.stdout.contains("Summary: 1 changed behavior checked") {
         return Err(format!(
-            "expected an incomplete, not clean, committed run\n{:?}\n{}\n{}",
+            "expected the findings of the committed bytes\n{:?}\n{}\n{}",
             ran.code, ran.stdout, ran.stderr
         ));
     }
@@ -3204,7 +3338,8 @@ fn control_bytes_in_names_and_config_never_reach_github_output_stderr_or_command
     // The committed-history run names the deleted tracked file in a stderr
     // notice; `--committed` pins that source (#5997 made the dirty tree the
     // default, which no longer reaches the notice).
-    let deleted = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
+    let verbose = ["-v", "check", "--base", "main", "--committed"];
+    let deleted = ripr(&root, &verbose, &[])?;
     assert_sane(&deleted, "check --committed with a deleted hostile file")?;
     if leaks(&deleted.stdout) || leaks(&deleted.stderr) {
         return Err(format!("deleted-file notice leaked\n{:?}", deleted.stderr));
@@ -3494,7 +3629,9 @@ fn assert_unreadable_unchanged_rust_path_is_disclosed(
             eprintln!("permission control unavailable: this user can read a mode-000 path");
             return Ok(());
         }
-        let ran = ripr(&root, &["check", "--base", "main"], &[])?;
+        // The file is new, so only a working-tree run asks for it (#21936).
+        let mode = ["--worktree", "--committed"][usize::from(locked.is_dir())];
+        let ran = ripr(&root, &["check", mode, "--base", "main"], &[])?;
         assert_found_change(&ran, name)?;
         let relative = locked
             .strip_prefix(&root)
@@ -3510,7 +3647,7 @@ fn assert_unreadable_unchanged_rust_path_is_disclosed(
                 ran.stdout, ran.stderr
             ));
         }
-        let json = ripr(&root, &["check", "--base", "main", "--format", "json"], &[])?;
+        let json = ripr(&root, &["check", mode, "--base", "main", "--json"], &[])?;
         for needle in [
             "\"kind\":\"partial_with_limitations\"",
             "\"kind\":\"language_scope_unsupported\"",

@@ -1717,7 +1717,7 @@ fn credited_strong_row_keeps_no_miss_beside_a_weak_row() -> Result<(), String> {
 }
 
 #[test]
-fn helper_owner_call_row_shows_its_assertion_unconfirmed_inside_a_weak_finding()
+fn helper_owner_call_row_shows_its_assertion_unconfirmed_beside_the_caller_limit()
 -> Result<(), String> {
     // The test reaches the helper through its same-module caller: a path
     // exists, and its assertion on the caller's result is shown but never
@@ -1729,7 +1729,7 @@ fn helper_owner_call_row_shows_its_assertion_unconfirmed_inside_a_weak_finding()
         "    if epoch > 0:",
         "    if epoch >= 0:",
     )?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
     assert_eq!(finding.related_tests.len(), 1);
     let row = &finding.related_tests[0];
     assert_eq!(row.miss, Some(RelatedTestMiss::ObservationUnconfirmed));
@@ -1831,6 +1831,7 @@ mod direct {
                 result_selectors: None,
                 unreturned_field_store: false,
                 self_returned_fields: &[],
+                fields_apart: None,
                 unread_store: false,
                 focus: &focus,
                 boundary_fact: None,
@@ -2612,6 +2613,7 @@ mod direct {
                 result_selectors: None,
                 unreturned_field_store: false,
                 self_returned_fields: &[],
+                fields_apart: None,
                 unread_store: false,
                 boundary_fact: Some(&fact),
                 exact_discriminator_fact: None,
@@ -2672,6 +2674,7 @@ mod direct {
                     result_selectors: None,
                     unreturned_field_store: false,
                     self_returned_fields: &[],
+                    fields_apart: None,
                     unread_store: false,
                     focus: &focus,
                     boundary_fact: None,
@@ -2732,6 +2735,7 @@ mod direct {
                 result_selectors: None,
                 unreturned_field_store: false,
                 self_returned_fields: &[],
+                fields_apart: None,
                 unread_store: false,
                 focus: &focus,
                 boundary_fact: None,

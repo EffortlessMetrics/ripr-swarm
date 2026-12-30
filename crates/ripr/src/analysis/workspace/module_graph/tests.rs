@@ -381,6 +381,91 @@ fn another_packages_path_edge_and_unknown_macros_block_the_orphan_verdict() -> R
 }
 
 #[test]
+fn a_non_utf8_file_in_another_package_leaves_the_orphan_verdict() -> Result<(), String> {
+    // #20777: rustc refuses a source file that is not UTF-8, so `b`'s
+    // broken test declares nothing and cannot compile `a`'s `stray.rs`.
+    // Before the fix the escaping scan read it as unreadable and left every
+    // verdict in the workspace unknown.
+    let root = fixture(
+        "non-utf8-elsewhere",
+        &[
+            ("a/Cargo.toml", MANIFEST),
+            ("a/src/lib.rs", ""),
+            ("a/src/stray.rs", ""),
+            ("b/Cargo.toml", MANIFEST),
+            ("b/src/lib.rs", ""),
+            ("b/tests/t.rs", ""),
+        ],
+    )?;
+    let control = evidence_for(&root, &["a/src/stray.rs"]);
+    assert_eq!(
+        control.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("a/src/stray.rs")]),
+        "fixture control: nothing compiles `a/src/stray.rs`"
+    );
+    std::fs::write(root.join("b/tests/t.rs"), b"\xFF\xFE#[path]")
+        .map_err(|error| error.to_string())?;
+    assert!(
+        matches!(
+            read_source(&root, &lexical(&normalize(&root.join("b/tests/t.rs")))),
+            SourceRead::NotUtf8
+        ),
+        "fixture control: `b/tests/t.rs` reads as not UTF-8"
+    );
+    let context = evidence_for(&root, &["a/src/stray.rs"]);
+    assert_eq!(
+        context.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("a/src/stray.rs")]),
+        "a non-UTF-8 file elsewhere declares nothing"
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_head_file_deleted_from_the_worktree_is_scanned_from_head() -> Result<(), String> {
+    // #20777: under a committed-source overlay, `b/src/lib.rs` exists at
+    // `HEAD` but was deleted from the working tree. The listing reads it
+    // from `HEAD` instead of refusing every orphan verdict, so its `HEAD`
+    // text decides: a plain lib leaves `a/src/stray.rs` an orphan, and a
+    // lib that mounts it through `#[path]` keeps it compiled.
+    let root = fixture(
+        "deleted-at-head",
+        &[
+            ("a/Cargo.toml", MANIFEST),
+            ("a/src/lib.rs", ""),
+            ("a/src/stray.rs", ""),
+            ("b/Cargo.toml", MANIFEST),
+        ],
+    )?;
+    let committed = |head_lib: &'static [u8]| {
+        let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+            &root,
+            [("b/src/lib.rs", Some(head_lib))],
+        );
+        assert!(
+            !root.join("b/src/lib.rs").exists(),
+            "fixture control: `b/src/lib.rs` exists only at `HEAD`"
+        );
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            evidence_for(&root, &["a/src/stray.rs"])
+        })
+    };
+    let plain = committed(b"pub fn f() {}\n");
+    assert_eq!(
+        plain.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("a/src/stray.rs")]),
+        "the deleted `HEAD` lib declares nothing"
+    );
+    let mounting = committed(b"#[path = \"../../a/src/stray.rs\"]\nmod stray;\n");
+    assert!(
+        mounting.module_graph_orphans.is_empty(),
+        "the deleted `HEAD` lib compiles `a/src/stray.rs`: {:?}",
+        mounting.module_graph_orphans
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+#[test]
 fn walk_proves_nothing_without_a_readable_production_root() -> Result<(), String> {
     // No `src/lib.rs`, `src/main.rs` or declared root: the tree is
     // unknown, so a loose `src/` file keeps the layout rule.
@@ -691,23 +776,33 @@ fn declarers_in_skipped_dirs_ancestors_and_head_only_manifests_are_asked() -> Re
         context.module_graph_orphans,
         BTreeSet::from([PathBuf::from("b/src/stray.rs"), PathBuf::from("stray.rs")])
     );
-    // A manifest that exists only at `HEAD` is invisible to the listing,
-    // so no verdict is issued.
-    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
-        &root,
-        [(
-            "c/Cargo.toml",
-            Some(b"[package]\nname='c'\nversion='0.1.0'\nedition='2021'\n".as_slice()),
-        )],
-    );
-    let committed =
+    // A manifest that exists only at `HEAD` is listed from `HEAD` (#20777)
+    // and read through the committed-source view: a plain one compiles
+    // neither orphan, and one whose `[lib]` names `b/src/stray.rs` compiles
+    // it.
+    let committed = |manifest: &'static [u8]| {
+        let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+            &root,
+            [("c/Cargo.toml", Some(manifest))],
+        );
         crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
             evidence_for(&root, &candidates)
-        });
+        })
+    };
+    let plain = committed(b"[package]\nname='c'\nversion='0.1.0'\nedition='2021'\n");
+    assert_eq!(
+        plain.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("b/src/stray.rs"), PathBuf::from("stray.rs")])
+    );
+    let declaring = committed(
+        b"[package]\nname='c'\nversion='0.1.0'\nedition='2021'\n[lib]\npath='../b/src/stray.rs'\n",
+    );
     assert!(
-        committed.module_graph_orphans.is_empty(),
-        "{:?}",
-        committed.module_graph_orphans
+        !declaring
+            .module_graph_orphans
+            .contains(Path::new("b/src/stray.rs")),
+        "the `HEAD` manifest compiles `b/src/stray.rs`: {:?}",
+        declaring.module_graph_orphans
     );
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())
 }
@@ -1326,10 +1421,6 @@ fn symlink_identity_keeps_backslash_and_non_utf8_names_apart() -> Result<(), Str
             ("a\\b/notes.txt", ""),
         ],
     )?;
-    let first = root.join(OsStr::from_bytes(b"raw\xff"));
-    let second = root.join(OsStr::from_bytes(b"raw\xfe"));
-    std::fs::create_dir_all(&first).map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(&second).map_err(|error| error.to_string())?;
     let link = |target: &Path| {
         let path = root.join("alias");
         let _ = std::fs::remove_file(&path);
@@ -1339,16 +1430,27 @@ fn symlink_identity_keeps_backslash_and_non_utf8_names_apart() -> Result<(), Str
     let two_components = workspace_symlink_identity(&root);
     link(&root.join("a\\b"))?;
     let one_component = workspace_symlink_identity(&root);
-    link(&first)?;
-    let first_raw = workspace_symlink_identity(&root);
-    link(&second)?;
-    let second_raw = workspace_symlink_identity(&root);
+    // APFS refuses a file name that is not valid UTF-8 (EILSEQ).
+    let raw = if cfg!(target_vendor = "apple") {
+        None
+    } else {
+        let first = root.join(OsStr::from_bytes(b"raw\xff"));
+        let second = root.join(OsStr::from_bytes(b"raw\xfe"));
+        std::fs::create_dir_all(&first).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&second).map_err(|error| error.to_string())?;
+        link(&first)?;
+        let first_raw = workspace_symlink_identity(&root);
+        link(&second)?;
+        Some((first_raw, workspace_symlink_identity(&root)))
+    };
     let _ = std::fs::remove_dir_all(&root);
 
     assert_eq!(two_components.as_deref(), Some("alias\0in\0a/b\0dir"));
     assert_eq!(one_component.as_deref(), Some("alias\0in\0a%5Cb\0dir"));
-    assert_eq!(first_raw.as_deref(), Some("alias\0in\0raw%FF\0dir"));
-    assert_eq!(second_raw.as_deref(), Some("alias\0in\0raw%FE\0dir"));
+    if let Some((first_raw, second_raw)) = raw {
+        assert_eq!(first_raw.as_deref(), Some("alias\0in\0raw%FF\0dir"));
+        assert_eq!(second_raw.as_deref(), Some("alias\0in\0raw%FE\0dir"));
+    }
     Ok(())
 }
 
@@ -1486,4 +1588,64 @@ fn shadowed_tree_walk_reads_nothing_outside_the_workspace() -> Result<(), String
     assert!(boundary.verify().is_err());
     drop(boundary);
     std::fs::remove_dir_all(outer).map_err(|error| error.to_string())
+}
+
+/// jiff #803: a benchmark crate keeps its harness and modules under `src/`.
+/// Its library is empty, so only the `[[bench]]` root compiles the modules.
+#[test]
+fn a_module_only_a_declared_bench_compiles_is_benchmark_code() -> Result<(), String> {
+    const BENCH: &str = "[package]\nname='tree'\nversion='0.1.0'\nedition='2021'\n[lib]\nbench=false\n[[bench]]\nname='tree'\nharness=false\npath='src/bench.rs'\n";
+    let case = |name: &str, files: &[(&str, &str)]| -> Result<(bool, bool), String> {
+        let root = fixture(name, files)?;
+        let date = Path::new("src/date.rs");
+        let mut context = super::super::cargo_targets::context_for_files(&root, [date]);
+        apply_module_graph_evidence(&root, &mut context, [date]);
+        let seeds = super::super::source_role::seeds_diff_probes(date, &context);
+        let orphan = context.module_graph_orphans.contains(date);
+        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+        Ok((seeds, orphan))
+    };
+    let bench = ("src/bench.rs", "mod date;\nfn main() { date::run(); }\n");
+    let date = ("src/date.rs", "pub fn run() -> u8 { 1 }\n");
+    let manifest = ("Cargo.toml", BENCH);
+    let empty = ("src/lib.rs", "// intentionally empty\n");
+    assert_eq!(
+        case("bench-module", &[manifest, empty, bench, date])?,
+        (false, false)
+    );
+    for (name, files) in [
+        // The library compiles the module too.
+        (
+            "bench-shared",
+            vec![manifest, ("src/lib.rs", "pub mod date;\n"), bench, date],
+        ),
+        // The library may compile it through a macro ripr cannot read.
+        (
+            "bench-macro",
+            vec![manifest, ("src/lib.rs", "modules! { date }\n"), bench, date],
+        ),
+        // The build script may be what compiles it.
+        (
+            "bench-build",
+            vec![manifest, empty, bench, date, ("build.rs", "fn main() {}\n")],
+        ),
+        // Another package compiles it as production.
+        (
+            "bench-outside",
+            vec![
+                manifest,
+                empty,
+                bench,
+                date,
+                ("other/Cargo.toml", MANIFEST),
+                (
+                    "other/src/lib.rs",
+                    "#[path = \"../../src/date.rs\"]\npub mod date;\n",
+                ),
+            ],
+        ),
+    ] {
+        assert_eq!(case(name, &files)?, (true, false), "{name}");
+    }
+    Ok(())
 }

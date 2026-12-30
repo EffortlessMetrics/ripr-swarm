@@ -390,7 +390,8 @@ where
             #[cfg(test)]
             injected_worker_panic::fire(injection_owner, file);
             let allocator = Allocator::default();
-            analyze(file, source, &allocator)
+            let source = super::vitest_reexport::with_vitest_imports(file, source);
+            analyze(file, &source, &allocator)
         }));
         leave_inline_parse(depth);
         return result.map_err(|_panic| PARSE_WORKER_FAILED.to_string());
@@ -398,6 +399,8 @@ where
     let owned_file = file.to_path_buf();
     let owned_source = source.to_string();
     let (reply, outcome) = std::sync::mpsc::channel();
+    // The worker outlives this run, so each job brings the run's snapshot.
+    let overlay = crate::analysis::committed_source::current_overlay();
     let job: WorkerJob = Box::new(move |retired: &std::sync::Mutex<bool>| {
         #[cfg(test)]
         let _sink = parse_job_sink::enter(job_sink);
@@ -405,7 +408,11 @@ where
             #[cfg(test)]
             injected_worker_panic::fire(injection_owner, &owned_file);
             let allocator = Allocator::default();
-            analyze(&owned_file, &owned_source, &allocator)
+            crate::analysis::committed_source::with_overlay(overlay, || {
+                let source =
+                    super::vitest_reexport::with_vitest_imports(&owned_file, &owned_source);
+                analyze(&owned_file, &source, &allocator)
+            })
         }));
         if result.is_err() {
             // Retire before replying: the caller's next parse must see this
@@ -566,7 +573,7 @@ fn nesting_budget_refusal_reason(estimated: usize) -> String {
 
 /// `Some(estimated_depth)` when the cheap nesting scan estimates the source
 /// over [`PARSE_NESTING_BUDGET`], else `None`.
-fn nesting_over_budget(source: &str, jsx: bool) -> Option<usize> {
+pub(super) fn nesting_over_budget(source: &str, jsx: bool) -> Option<usize> {
     let estimated = max_expression_nesting_estimate_with(source, jsx);
     (estimated > PARSE_NESTING_BUDGET).then_some(estimated)
 }

@@ -70,6 +70,30 @@ pub(crate) enum FindingsBudgetSource {
     Configured,
 }
 
+/// The build that wrote a `--candidate-tree` artifact, in the same place a gate
+/// decision records its own (#21852). `ripr baseline create --from-check` copies
+/// it, so a later `baseline update` can tell a fixed gap from one whose id
+/// another build spells differently. Only that route reads the build back, so
+/// other runs omit it.
+fn producing_build_json(out: &mut String, output: &CheckOutput) {
+    let candidate_tree_run = output
+        .analysis_outcome
+        .as_ref()
+        .is_some_and(|outcome| outcome.identity.git_candidate_subject.is_some());
+    if !candidate_tree_run {
+        return;
+    }
+    out.push_str("  \"subject\": {\n");
+    field(
+        out,
+        2,
+        "analyzer_version",
+        crate::build_identity::cache_identity(),
+        false,
+    );
+    out.push_str("  },\n");
+}
+
 /// Additive base/head identity for a live-repository diff (RIPR-SPEC-0116
 /// amendment): `base_commit` (and `merge_base_commit` when the diff started
 /// from a different commit) beside the existing `base` ref, and `head` naming
@@ -126,8 +150,8 @@ impl FindingsBoundInfo {
         format!(
             "rendered {} of {} findings within the findings-array byte budget ({setting}); \
              kept the highest-priority findings (candidate-current first, then \
-             reachable_unrevealed, weakly_exposed, no_static_path, the unknown classes, \
-             exposed last, then a recommended next step) in sort order; {}",
+             no_static_path without a named limit, reachable_unrevealed, weakly_exposed, \
+             other no_static_path, the unknown classes, exposed last, then a recommended next step) in sort order; {}",
             self.rendered, self.total, self.omitted
         )
     }
@@ -207,6 +231,7 @@ pub(crate) fn render_with_config(
         &crate::output::path::display_path(&output.root),
         true,
     );
+    producing_build_json(&mut out, output);
     // RIPR-SPEC-0255 (#7536): name the ripr.toml that governed the run so
     // JSON consumers and stderr-discarding CI logs can tell which file
     // applied. Absent exactly when built-in defaults governed.
@@ -630,7 +655,8 @@ pub(crate) fn render_with_config(
     }
     // Additive advisory field: emitted when routed source or test files are
     // untracked in the live repository, on both committed-history and
-    // working-tree reads, since neither read analyzes them (RIPR-SPEC-0112
+    // working-tree reads, since neither read analyzes them as changed code
+    // (a working-tree read still relates their tests, #20437; RIPR-SPEC-0112
     // #5258, RIPR-SPEC-0116 amendment). Absent when the list is empty. This
     // is the machine-readable form of the human/GitHub untracked-files notes;
     // without it a zero-finding JSON report reads as complete while routed
@@ -688,16 +714,10 @@ pub(crate) fn render_with_config(
                 adv.enabled, analyzed
             ));
             field(&mut out, 3, "category", "preview_language_advisory", true);
-            let why_owned;
-            let why: &str = if analyzed {
-                "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
-            } else {
-                why_owned = adv.unaudited_why(&output.language_runs);
-                &why_owned
-            };
+            let why = adv.report_why(&output.language_runs);
             let nested =
                 crate::output::nested_python_preview::disclosure_from_advisory(adv, &output.root);
-            field(&mut out, 3, "why", why, nested.is_some());
+            field(&mut out, 3, "why", &why, nested.is_some());
             if let Some(disclosure) = nested {
                 push_nested_python_preview_fields(&mut out, &disclosure);
             }
@@ -1184,17 +1204,9 @@ fn finding_json_with_config_and_counts(
     // §PR8 (RIPR-SPEC-0088): emit the full work-packet JSON when
     // repair_packet_ready: true. Absent when not actionable (invariant: never
     // emit a partial or implied packet).
-    if let Some(record) = typescript_gap_record_for(finding) {
-        use crate::output::agent_seam_packets::validate_agent_gap_record_packet;
-        if validate_agent_gap_record_packet(&record).is_ok() {
-            json_value_field(
-                out,
-                indent + 1,
-                "typescript_repair_packet",
-                &typescript_repair_packet_json(&record),
-            );
-            out.push_str(",\n");
-        }
+    if let Some(packet) = typescript_repair_packet_value(finding) {
+        json_value_field(out, indent + 1, "typescript_repair_packet", &packet);
+        out.push_str(",\n");
     }
     if let Some(card) = perl_preview_projection_json(finding) {
         json_value_field(out, indent + 1, "perl_preview_card", &card);
@@ -1887,6 +1899,15 @@ fn stage_json(out: &mut String, indent: usize, name: &str, stage: &StageEvidence
         escape(&stage.summary),
         if trailing { "," } else { "" }
     ));
+}
+
+/// The `typescript_repair_packet` of one finding, or `None` unless the shared
+/// validator accepts its `GapRecord`. Check JSON and the LSP diagnostic both
+/// publish this value, so the editor never offers a packet `check` withholds.
+pub(crate) fn typescript_repair_packet_value(finding: &Finding) -> Option<Value> {
+    let record = typescript_gap_record_for(finding)?;
+    crate::output::agent_seam_packets::validate_agent_gap_record_packet(&record).ok()?;
+    Some(typescript_repair_packet_json(&record))
 }
 
 /// Build the `typescript_repair_packet` JSON value for an actionable TypeScript
