@@ -349,6 +349,199 @@ fn a_local_module_can_shadow_the_library_of_a_unit_struct() {
     assert!(reads_other(&index, test_named(&index, "absolute"), &syntax));
 }
 
+fn check_unit_path(items: &str, local: &str, value: &str, other: bool) {
+    let library = format!(
+        "{READ_OWNER}pub struct FLAG;\nimpl FLAG {{ pub fn read(&self, a: u64) -> u64 {{ a + 3 }} }}\n"
+    );
+    let test = format!(
+        "use p::T;\n{items}\n#[test]\nfn probe() {{\n    {local}\n    let t = T::new();\n    let _ = t.read(1);\n    assert_eq!({value}, 4);\n}}\n"
+    );
+    let index = fixture_index(&[("src/lib.rs", &library), ("tests/a.rs", &test)]);
+    assert_eq!(
+        reads_other(
+            &index,
+            test_named(&index, "probe"),
+            &OwnerPinSyntax::default()
+        ),
+        other,
+        "{test}"
+    );
+}
+
+#[test]
+fn a_body_local_type_can_own_the_constant_instead_of_the_library() {
+    for (item, ty) in [
+        ("struct p;", "p"),
+        ("struct r#p;", "p"),
+        ("enum p {}", "p"),
+        ("union p { n: u64 }", "p"),
+        ("struct A; type p = A;", "A"),
+    ] {
+        let local = format!("{item} impl {ty} {{ const FLAG: ::p::T = ::p::T; }}");
+        check_unit_path("", &local, "p::FLAG.read(1)", false);
+        check_unit_path("", &local, "::p::FLAG.read(1)", true);
+    }
+    check_unit_path("", "struct unrelated;", "p::FLAG.read(1)", true);
+    check_unit_path("", "{ struct p; }", "p::FLAG.read(1)", true);
+    let raw = "struct r#p; impl p { const FLAG: ::p::T = ::p::T; }";
+    check_unit_path("", raw, "r#p :: r#FLAG.read(1)", false);
+    check_unit_path("", raw, ":: r#p :: r#FLAG.read(1)", true);
+}
+
+#[test]
+fn a_binding_inside_the_assertion_can_shadow_a_library_unit() {
+    for item in [
+        "struct p; impl p { const FLAG: ::p::T = ::p::T; }",
+        "mod p { pub const FLAG: ::p::T = ::p::T; }",
+    ] {
+        for (path, other) in [("p::FLAG", false), ("::p::FLAG", true)] {
+            check_unit_path("", "", &format!("{{ {item} {path}.read(1) }}"), other);
+        }
+    }
+    check_unit_path("", "", "{ struct unrelated; p::FLAG.read(1) }", true);
+    check_unit_path("", "", "{ { struct p; } p::FLAG.read(1) }", true);
+    check_unit_path(
+        "",
+        "let _ = stringify!({ struct p; });",
+        "p::FLAG.read(1)",
+        true,
+    );
+}
+
+#[test]
+fn a_qualified_receiver_never_loses_its_outer_module() {
+    let outer = "mod outer { pub mod p { pub const FLAG: ::p::T = ::p::T; } }";
+    for path in [
+        "outer::p::FLAG",
+        "outer ::p::FLAG",
+        "outer:: p::FLAG",
+        "outer/*gap*/::p::FLAG",
+        "outer::r#p::FLAG",
+    ] {
+        check_unit_path(outer, "", &format!("{path}.read(1)"), false);
+    }
+}
+
+#[test]
+fn a_library_unit_keeps_its_path_across_trivia_and_raw_identifiers() {
+    for path in [
+        "p ::FLAG",
+        "p:: FLAG",
+        "p/*gap*/::FLAG",
+        "r#p::FLAG",
+        "p::r#FLAG",
+        "r#p :: r#FLAG",
+    ] {
+        for root in ["", "::"] {
+            check_unit_path("", "", &format!("{root}{path}.read(1)"), true);
+        }
+    }
+}
+
+#[test]
+fn a_sibling_block_cannot_bind_an_assertion_receiver() {
+    let local = "struct p; impl p { const FLAG: ::p::T = ::p::T; }";
+    check_unit_path("", &format!("{local} let v = p::FLAG;"), "v.read(1)", false);
+    check_unit_path("", "let v = p::FLAG;", "v.read(1)", true);
+    for sibling in [
+        "{ struct p; impl p { const OTHER: u64 = 1; } let _ = p::OTHER; }",
+        "let _ = stringify!({ struct p; p::OTHER });",
+        "{ struct p; impl p { const FLAG: u64 = 1; } let _ = p::FLAG; }",
+        "{ struct p; impl p { const FLAG: ::p::T = ::p::T; } let _ = p::FLAG; }",
+        "{ struct p; impl p { const FLAG: ::p::T = ::p::T; } let _ = p::FLAG.read(1); }",
+        "let _ = stringify!({ struct p; p::FLAG.read(1) });",
+        "{ struct p; impl p { const FLAG: ::p::T = ::p::T; } let _unused = p::FLAG; }",
+        "{ struct p; impl p { const FLAG: ::p::T = ::p::T; } let _ = &p::FLAG; }",
+    ] {
+        check_unit_path("", sibling, "p::FLAG.read(1)", true);
+    }
+    let lib = format!(
+        "{READ_OWNER}pub struct FLAG; impl FLAG {{ pub fn read(&self, a: u64) -> u64 {{ a + 3 }} }}"
+    );
+    for (opening, closing, other) in [("}", "", true), ("", "}", false)] {
+        let test = format!(
+            "#[test] fn probe() {{ {{ {local} let _unused = p::FLAG; {opening} assert_eq!(p::FLAG.read(1), 4); {closing} }}"
+        );
+        let index = fixture_index(&[("src/lib.rs", &lib), ("tests/a.rs", &test)]);
+        assert_eq!(
+            reads_other(
+                &index,
+                test_named(&index, "probe"),
+                &OwnerPinSyntax::default()
+            ),
+            other,
+            "{test}"
+        );
+    }
+}
+
+#[test]
+fn an_absolute_receiver_can_follow_an_expression_boundary() {
+    let outer = "mod r#if { pub mod p { pub const FLAG: ::p::T = ::p::T; } }";
+    check_unit_path(outer, "", "r#if ::p::FLAG.read(1)", false);
+    for path in ["<T as Trait>::p::FLAG", "Outer::<T>::p::FLAG"] {
+        assert_eq!(
+            super::receiver_expression(&format!("{path}.read(1)"), path.len()),
+            None
+        );
+    }
+    for boundary in ["5 > ", "true => ", "if ", "if 1 < 2 && 5 > "] {
+        let path = format!("{boundary}::p::FLAG");
+        assert_eq!(
+            super::receiver_expression(&format!("{path}.read(1)"), path.len()).as_deref(),
+            Some("::p::FLAG")
+        );
+    }
+    for root in ["", "::"] {
+        let read = format!("{root}p::FLAG.read(1)");
+        for expr in [
+            format!("if 5 > {read} {{ 4 }} else {{ 0 }}"),
+            format!("if 1 < 2 && 5 > {read} {{ 4 }} else {{ 0 }}"),
+            format!("match true {{ true => {read}, false => 0 }}"),
+            format!("if {read} == 4 {{ 4 }} else {{ 0 }}"),
+        ] {
+            check_unit_path("", "", &expr, true);
+        }
+    }
+}
+
+#[test]
+fn a_multiline_sibling_can_share_a_boundary_line_with_an_assertion() {
+    let lib = format!(
+        "{READ_OWNER}pub struct FLAG;\nimpl FLAG {{ pub fn read(&self, a: u64) -> u64 {{ a + 3 }} }}\n"
+    );
+    let block =
+        "{\n    struct p; impl p { const FLAG: ::p::T = ::p::T; }\n    let _unused = p::FLAG;\n}";
+    let assertion = "assert_eq!(p::FLAG.read(1), 4);";
+    for body in [
+        format!("{block} {assertion}"),
+        format!("{assertion} {block};"),
+    ] {
+        let test = format!(
+            "use p::T;\n#[test]\nfn probe() {{\n    let t = T::new();\n    let _ = t.read(1);\n    {body}\n}}\n"
+        );
+        let index = fixture_index(&[("src/lib.rs", &lib), ("tests/a.rs", &test)]);
+        assert!(
+            reads_other(
+                &index,
+                test_named(&index, "probe"),
+                &OwnerPinSyntax::default()
+            ),
+            "{test}"
+        );
+    }
+}
+
+#[test]
+fn a_generic_operand_can_precede_an_absolute_receiver() {
+    for root in ["", "::"] {
+        let value = format!(
+            "if std::convert::identity::<u64>(5) > {root}p::FLAG.read(1) {{ 4 }} else {{ 0 }}"
+        );
+        check_unit_path("", "", &value, true);
+    }
+}
+
 #[test]
 fn same_line_tests_with_identical_assertions_keep_their_own_receivers() {
     let library = format!("{READ_OWNER}{OTHER_READ}");

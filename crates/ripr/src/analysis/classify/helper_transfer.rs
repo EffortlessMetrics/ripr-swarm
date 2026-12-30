@@ -2984,15 +2984,14 @@ pub(in crate::analysis::classify) fn receiver_tuple_field(
     project_receiver_field(&cell, field)
 }
 
-/// The receiver expression ending at the `.` at `dot`: an identifier, or a
+/// The receiver expression ending at the `.` at `dot`: a path, or a
 /// bracketed constructor (`Pool::default()`, `Pool { .. }`) with its type
 /// path. `None` for a field or chained receiver (`a.b.grow(..)`,
 /// `make().grow(..)` is a call head, read as `make()`), which is not read.
 pub(super) fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
     let before = masked[..dot].trim_end();
-    let is_path = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':';
     let last = before.chars().next_back()?;
-    let start = if last == ')' || last == '}' {
+    let head = if last == ')' || last == '}' {
         let (open, close) = if last == ')' { ('(', ')') } else { ('{', '}') };
         let mut depth = 0usize;
         let mut opener = None;
@@ -3007,33 +3006,74 @@ pub(super) fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
                 }
             }
         }
-        let opener = opener?;
-        let head = before[..opener].trim_end();
-        let head_len = head
-            .chars()
-            .rev()
-            .take_while(|ch| is_path(*ch))
-            .map(char::len_utf8)
-            .sum::<usize>();
-        if head_len == 0 {
-            return None;
-        }
-        head.len() - head_len
-    } else if last.is_ascii_alphanumeric() || last == '_' {
-        before.len()
-            - before
-                .chars()
-                .rev()
-                .take_while(|ch| is_path(*ch))
-                .map(char::len_utf8)
-                .sum::<usize>()
+        before[..opener?].trim_end()
     } else {
-        return None;
+        before
     };
+    let start = receiver_path_start(head)?;
     if masked[..start].trim_end().ends_with('.') {
         return None;
     }
     Some(before[start..].to_string())
+}
+
+/// Walk whole path segments. A space or masked comment in `outer ::p::Unit`
+/// must not turn its suffix into an absolute path. Keep the original byte
+/// span so a caller can take the same slice of the unmasked line.
+fn receiver_path_start(mut head: &str) -> Option<usize> {
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
+    let keyword = |text: &str| {
+        let rest = text.trim_end_matches(ident);
+        !rest.ends_with("r#")
+            && matches!(
+                &text[rest.len()..],
+                "return" | "break" | "yield" | "in" | "if" | "while" | "match" | "mut"
+            )
+    };
+    loop {
+        let rest = head.trim_end_matches(ident);
+        if rest.len() == head.len() {
+            return None;
+        }
+        let rest = rest.strip_suffix("r#").unwrap_or(rest);
+        let Some(prefix) = rest.trim_end().strip_suffix("::") else {
+            return Some(rest.len());
+        };
+        head = prefix.trim_end();
+        // A keyword can start an expression; a raw identifier like
+        // `r#if` is a path segment. An arrow or comparison can also
+        // precede an absolute path.
+        if !head.ends_with(ident) || keyword(head) {
+            if let Some(operand) = head.strip_suffix('>')
+                && !operand.ends_with('=')
+                && !closed_receiver_angles(operand)
+            {
+                // Refuse a qualified self type or turbofish. In
+                // `x < y && z > ::p::FLAG` the opening angle follows an
+                // operand, where neither type prefix can begin.
+                let left = strip_trailing_generic_args(head)?;
+                if !left.ends_with(ident)
+                    || keyword(left)
+                    || head[left.len()..].trim_start().starts_with("::")
+                {
+                    return None;
+                }
+            }
+            return Some(prefix.len());
+        }
+    }
+}
+
+/// An earlier complete turbofish in `id::<T>(x) > ::p::FLAG` cannot
+/// qualify the receiver. Leave ambiguous angle groups to the path check.
+fn closed_receiver_angles(mut text: &str) -> bool {
+    while let Some(open) = text.find('<') {
+        let Some(close) = closing_angle(text, open) else {
+            return false;
+        };
+        text = &text[close + 1..];
+    }
+    true
 }
 
 /// The receiver self forms a method hop admits. `&mut self` is refused: the

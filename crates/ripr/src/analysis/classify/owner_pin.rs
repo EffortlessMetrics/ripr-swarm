@@ -23152,13 +23152,17 @@ fn qualified_unit_struct_path(path: &str, test: &TestSummary, index: &RustIndex)
     // not in `::p::Unit` from the extern prelude. Longer paths may name
     // variants such as `chan::Mode::Flag`, never the unit value `Flag`.
     let (root, type_name) = path.trim().rsplit_once("::")?;
-    let (root, type_name) = (root.trim(), type_name.trim());
-    let krate = root.strip_prefix("::").unwrap_or(root);
+    let root = root.trim();
+    let type_name = strip_raw(type_name.trim());
+    let absolute = root.strip_prefix("::");
+    let krate = strip_raw(absolute.unwrap_or(root).trim_start());
     if !type_name.starts_with(|ch: char| ch.is_ascii_uppercase())
         || !(matches!(root, "self" | "crate" | "super") || index.package_names.contains(krate))
     {
         return None;
     }
+    let external = absolute.map(|_| format!("::{krate}"));
+    let root = external.as_deref().unwrap_or(krate);
     factory_receiver::test_path_names_unit_struct(root, type_name, test, index)
         .then(|| type_name.to_string())
 }

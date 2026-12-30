@@ -300,7 +300,7 @@ pub(super) fn crate_path_names_type(
         Some(
             known_crate_path(index, key, || {
                 walk.module_reads_crate_path(krate) == Some(Visible::Everywhere)
-            }) && walk.body_leaves_alone(krate, test),
+            }) && walk.body_leaves_alone(krate, test, unit),
         )
     };
     read().unwrap_or(false)
@@ -527,9 +527,9 @@ impl NameWalk<'_> {
     }
 
     /// Whether nothing in the test's own body may bind the module name `name`:
-    /// no glob import, no module or crate item, no import of it, and no macro
-    /// that takes the place of an item.
-    fn body_leaves_alone(self, name: &str, test: &TestSummary) -> bool {
+    /// no glob import, module or crate item, or import of it. In value
+    /// position a local type may also supply an associated constant.
+    fn body_leaves_alone(self, name: &str, test: &TestSummary, unit: bool) -> bool {
         let Some(items) = self.module_items(self.from) else {
             return false;
         };
@@ -555,13 +555,70 @@ impl NameWalk<'_> {
                     || may_be_rewritten(&item)
                     || import_is_unread(&ast::Item::Use(item));
             }
-            ast::Module::can_cast(node.kind())
-                || ast::ExternCrate::can_cast(node.kind())
-                || (ast::MacroCall::can_cast(node.kind())
-                    && contains_as_whole_word(
-                        &mask_comments_and_strings(&node.text().to_string()),
-                        "use",
-                    ))
+            match ast::Item::cast(node) {
+                Some(ast::Item::Module(_) | ast::Item::ExternCrate(_)) => true,
+                Some(ast::Item::MacroCall(call)) if unit => {
+                    macro_may_bind_root(&call, name, &self.declaration.name)
+                }
+                Some(ast::Item::MacroCall(call)) => contains_as_whole_word(
+                    &mask_comments_and_strings(&call.syntax().text().to_string()),
+                    "use",
+                ),
+                Some(item) => {
+                    unit && type_binds_root(&item, name)
+                        && item.syntax().parent().is_none_or(|scope| {
+                            scope_reads_path(&scope, name, &self.declaration.name)
+                                && !self.independent_block(&scope, test)
+                        })
+                }
+                None => false,
+            }
+        })
+    }
+
+    /// A standalone block with no assertion or outward transfer cannot
+    /// bind a later receiver. Its locals stay in the block, whether dropped,
+    /// borrowed or named. Keep initializers, arguments and ambiguous flow.
+    fn independent_block(self, scope: &SyntaxNode, test: &TestSummary) -> bool {
+        let Some(block) = scope.parent().and_then(ast::BlockExpr::cast) else {
+            return false;
+        };
+        if !block
+            .syntax()
+            .parent()
+            .is_some_and(|node| ast::ExprStmt::can_cast(node.kind()))
+        {
+            return false;
+        }
+        let Some(source) = self.index.source_syntax.get(self.index, &test.file) else {
+            return false;
+        };
+        let span = scope.text_range();
+        let start = source.line(span.start());
+        let end = source.line(span.end());
+        // A statement outside the block can share either boundary line.
+        // Check the spelling inside the braces on those lines only.
+        !test.assertions.iter().any(|oracle| {
+            (start..=end).contains(&oracle.line)
+                && ((start < oracle.line && oracle.line < end)
+                    || oracle.text.lines().next().is_none_or(|first| {
+                        scope
+                            .text()
+                            .to_string()
+                            .contains(first.trim().trim_end_matches(';'))
+                    }))
+        }) && !scope.descendants().any(|node| {
+            ast::MacroCall::can_cast(node.kind())
+                || ast::ReturnExpr::can_cast(node.kind())
+                || ast::BreakExpr::can_cast(node.kind())
+                || ast::YieldExpr::can_cast(node.kind())
+                || ast::TryExpr::can_cast(node.kind())
+                || ast::BinExpr::cast(node).is_some_and(|expr| {
+                    matches!(
+                        expr.op_kind(),
+                        Some(ast::BinaryOp::Assignment { .. }) | None
+                    )
+                })
         })
     }
 
@@ -639,13 +696,8 @@ impl NameWalk<'_> {
                         && contains_as_whole_word(&item.syntax().text().to_string(), name)
                 }
                 ast::Item::Module(item) => named(item.name()) || may_be_rewritten(item),
-                ast::Item::Struct(item) => named(item.name()),
-                ast::Item::Enum(item) => named(item.name()),
-                ast::Item::Union(item) => named(item.name()),
-                ast::Item::Trait(item) => named(item.name()),
-                ast::Item::TypeAlias(item) => named(item.name()),
                 ast::Item::Use(_) => import_is_unread(item) || import_may_be_rewritten(item),
-                _ => false,
+                _ => type_binds_root(item, name),
             });
             let scopes = self.syntax.file_scopes(self.index, place.file)?;
             let scope = scopes.scope_with_stack(place.modules)?;
@@ -1182,6 +1234,78 @@ fn binds_module(uses: &[UsePath], name: &str) -> bool {
             .unwrap_or(path);
         strip_raw(bound.trim()) == name && strip_raw(path.trim()) != name
     })
+}
+
+/// In `p::FLAG`, a local type can supply an associated constant.
+fn type_binds_root(item: &ast::Item, name: &str) -> bool {
+    let ident = match item {
+        ast::Item::Struct(item) => item.name(),
+        ast::Item::Enum(item) => item.name(),
+        ast::Item::Union(item) => item.name(),
+        ast::Item::Trait(item) => item.name(),
+        ast::Item::TypeAlias(item) => item.name(),
+        _ => None,
+    };
+    ident.is_some_and(|it| strip_raw(it.text()) == name)
+}
+
+/// A declaration in a sibling block cannot shadow a path outside that
+/// block. Only look for a complete relative path when the declaration
+/// matches. Neither `::p::FLAG` nor `p::OTHER` reads a local `p::FLAG`.
+fn scope_reads_path(scope: &SyntaxNode, name: &str, leaf: &str) -> bool {
+    let mut colons = 0;
+    let mut after_root = false;
+    scope
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .any(|token| {
+            let word = token.text();
+            // A token tree can keep the two colons as separate tokens.
+            if matches!(word, ":" | "::") {
+                colons += word.len();
+                return false;
+            }
+            let found = after_root && colons == 2 && strip_raw(word) == leaf;
+            after_root = colons < 2 && strip_raw(word) == name;
+            colons = 0;
+            found
+        })
+}
+
+/// A block in an assertion macro is a token tree, not a parsed item list.
+/// Ignore comments and strings, and keep unrelated declarations harmless.
+fn macro_may_bind_root(call: &ast::MacroCall, name: &str, leaf: &str) -> bool {
+    // A discarded stringify! input contributes only token text.
+    if call
+        .path()
+        .and_then(|path| path.as_single_name_ref())
+        .is_some_and(|it| it.text() == "stringify")
+        && call
+            .syntax()
+            .parent()
+            .and_then(|expr| expr.parent())
+            .and_then(ast::LetStmt::cast)
+            .is_some_and(|binding| matches!(binding.pat(), Some(ast::Pat::WildcardPat(_))))
+    {
+        return false;
+    }
+    let mut declaration = false;
+    call.syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .any(|token| {
+            let word = token.text();
+            let binds = word == "use"
+                || (declaration
+                    && strip_raw(word) == name
+                    && token
+                        .parent()
+                        .is_none_or(|scope| scope_reads_path(&scope, name, leaf)));
+            declaration = matches!(word, "mod" | "struct" | "enum" | "union" | "trait" | "type");
+            binds
+        })
 }
 
 fn root_of(node: &SyntaxNode) -> SyntaxNode {
