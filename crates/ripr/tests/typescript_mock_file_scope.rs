@@ -120,8 +120,11 @@ fn has_line(finding: &Value, field: &str, needle: &str) -> bool {
 }
 
 const OWNER_FILE: &str = "packages/a/src/discount.ts";
-const OWNER: &str = "export function applyDiscount(amount: number, threshold: number): number {\n    if (amount >= threshold) {\n        return amount - 10;\n    }\n    return amount;\n}\n";
-const OLD_LINE: (usize, &str) = (2, "    if (amount > threshold) {");
+/// The arm behind the changed condition reads the mocked module, so the mock
+/// bears on the edit. One that does not is lifted before any file is asked
+/// (#21731, `typescript_changed_line_mock.rs`).
+const OWNER: &str = "import { sep } from 'node:path';\n\nexport function applyDiscount(amount: number, threshold: number): number {\n    if (amount >= threshold) {\n        return amount - 10 * sep.length;\n    }\n    return amount;\n}\n";
+const OLD_LINE: (usize, &str) = (4, "    if (amount > threshold) {");
 
 /// A vitest test file in `packages/a/test` with an optional module mock.
 fn test_file(mock: &str, assertion: &str) -> String {
@@ -151,7 +154,7 @@ fn assert_unmocked_alone_is_exposed() -> Result<(), String> {
 }
 
 /// The #17532 repro: the file that asserts the boundary mocks nothing, and
-/// another related file mocks an unrelated module. The other file's mock
+/// another related file mocks a module the owner reads. The other file's mock
 /// cannot reach the boundary test, so no `mocked_module` limit or advice.
 #[test]
 fn a_mock_in_another_test_file_leaves_an_unmocked_exposure_unlimited() -> Result<(), String> {
@@ -167,7 +170,7 @@ fn a_mock_in_another_test_file_leaves_an_unmocked_exposure_unlimited() -> Result
             (
                 "packages/a/test/fs.test.ts",
                 &test_file(
-                    "vi.mock('node:fs');",
+                    "vi.mock('node:path');",
                     "expect(applyDiscount(150, 100)).toBe(140);",
                 ),
             ),
@@ -212,7 +215,7 @@ fn a_mock_in_the_observing_test_file_keeps_the_limit() -> Result<(), String> {
             (
                 "packages/a/test/boundary.test.ts",
                 &test_file(
-                    "vi.mock('node:fs');",
+                    "vi.mock('node:path');",
                     "expect(applyDiscount(100, 100)).toBe(90);",
                 ),
             ),
@@ -234,7 +237,7 @@ fn a_mock_in_the_observing_test_file_keeps_the_limit() -> Result<(), String> {
         has_line(
             &finding,
             "evidence",
-            "static_limit mocked_module: `node:fs`"
+            "static_limit mocked_module: `node:path`"
         ),
         "{finding:#}"
     );
