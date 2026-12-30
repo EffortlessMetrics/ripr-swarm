@@ -12233,6 +12233,8 @@ pub(crate) struct OwnerLineContext<'a> {
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
+    /// A `{` or `}`-only changed line in the owner body (#22006).
+    pub(crate) owner_brace_structure_changed: bool,
     pub(crate) old_owner: OldOwner,
     /// Another workspace file may replace a member of `Math` (#21469).
     pub(crate) math_patched_elsewhere: bool,
@@ -12386,6 +12388,7 @@ pub(crate) fn owner_line_context<'a>(
         result_reading: std::sync::OnceLock::new(),
         deleted_line: None,
         single_owner_replacement: false,
+        owner_brace_structure_changed: false,
         old_owner: OldOwner::Unknown,
         math_patched_elsewhere: false,
         removed_throw_candidates: Vec::new(),
@@ -12694,6 +12697,14 @@ pub(crate) fn classify_resolved_owner(
     let Some(view) = braced else {
         return classify(line_text, old_line_text, owner, ast_shape);
     };
+    // #22153: a built-in throw-class swap with an unchanged guard is read on
+    // the real one-line line so throw-reach and class-pin facts use the paired
+    // old/new text; the braced view keeps the throw line text alone and blocks
+    // `typescript_error_class_pin`.
+    let guard_unchanged =
+        super::probe_shape::inline_guard_condition(line_text).is_some_and(|condition| {
+            old_line_text.and_then(super::probe_shape::inline_guard_condition) == Some(condition)
+        });
     // The AST shape of the one line is the guard's; the statement's own text
     // names its shape.
     let finding = classify(
@@ -12702,19 +12713,55 @@ pub(crate) fn classify_resolved_owner(
         &view.owner,
         None,
     );
-    let unproven_credit = finding
+    let unproven_credit = |finding: Option<&Finding>| {
+        finding.is_some_and(|finding| finding.class == ExposureClass::Exposed)
+            && !super::one_line_guard_throw::entry_is_witnessed(
+                &view,
+                owner,
+                line,
+                line_text,
+                &context.related_candidates,
+                reexport_index,
+                alias_map,
+                workspace_root,
+            )
+    };
+    // Only the braced reading knows that no test enters the guard. There the
+    // class cannot be checked yet, so its answer stands.
+    let entered = finding
         .as_ref()
-        .is_some_and(|finding| finding.class == ExposureClass::Exposed)
-        && !super::one_line_guard_throw::entry_is_witnessed(
-            &view,
-            owner,
-            line,
+        .is_none_or(|finding| finding.ripr.infect.state != StageState::No);
+    if guard_unchanged
+        && entered
+        && ErrorChangeFacts::read(Some(&view.old_statement), &view.statement)
+            .swapped_builtin_class()
+            .is_some()
+    {
+        let swapped = classify(
             line_text,
-            &context.related_candidates,
-            alias_map,
-            workspace_root,
+            old_line_text,
+            owner,
+            Some(TypeScriptProbeShape::new(
+                ProbeFamily::ErrorPath,
+                DeltaKind::Control,
+            )),
         );
-    if unproven_credit {
+        // An earlier `throw` or an unread receiver can satisfy the check, so
+        // credit needs the same witness as the braced reading (#20478).
+        if unproven_credit(swapped.as_ref()) {
+            return classify(line_text, old_line_text, owner, ast_shape);
+        }
+        return swapped;
+    }
+    let unproven_credit = unproven_credit(finding.as_ref());
+    if unproven_credit
+        && !finding.as_ref().is_some_and(|finding| {
+            finding
+                .evidence
+                .iter()
+                .any(|fact| fact.starts_with("typescript_error_class_pin: "))
+        })
+    {
         return classify(line_text, old_line_text, owner, ast_shape);
     }
     // #11034: the condition shares the changed line and does run, so an
@@ -12723,8 +12770,13 @@ pub(crate) fn classify_resolved_owner(
         // No guided repair starts here (RIPR-SPEC-0087): it would rest on the
         // braced rules, so the repaired check can fail on the new code, or
         // earn no credit under `entry_is_witnessed` and never close. The
-        // packet projection refuses on the last fact.
-        if finding.class != ExposureClass::Exposed {
+        // packet projection refuses on the last fact. A built-in throw-class
+        // swap with message-only tests is routed on the one-line line (#22153).
+        let throw_class_swap = finding
+            .evidence
+            .iter()
+            .any(|fact| fact.starts_with("typescript_error_class_pin: "));
+        if finding.class != ExposureClass::Exposed && !throw_class_swap {
             finding.evidence.retain(|fact| {
                 !fact.starts_with("typescript_error_message_pin: ")
                     && !fact.starts_with("typescript_error_class_pin: ")
@@ -12898,7 +12950,11 @@ fn classify_resolved_owner_once(
     let probe_shape = if probe_shape.specific
         && inline_guard_condition(line_text).is_some_and(|condition| {
             old_line_text.and_then(inline_guard_condition) == Some(condition)
-        }) {
+        })
+        // Only `classify_resolved_owner` reads such a line as its `throw`, for
+        // a swapped built-in class (#22153).
+        && probe_shape.family != ProbeFamily::ErrorPath
+    {
         if context.single_line_replacement
             && old_line_text.is_some_and(|old| {
                 inline_array_return_witnessed(
@@ -16558,6 +16614,7 @@ fn classify_resolved_owner_once(
     // sides.
     if error_checked_directly
         && context.single_owner_replacement
+        && !context.owner_brace_structure_changed
         && context.removed_lines_keep_names
         && let Some((old_class, class)) = error_facts.swapped_builtin_class()
         && let Some(sources) = sources
@@ -16570,8 +16627,7 @@ fn classify_resolved_owner_once(
             related_candidates,
             sources,
             &super::throw_reach::ChangedThrow {
-                owner: &owner.name,
-                file,
+                owner,
                 source: owner_source,
                 line,
                 class,
@@ -22138,7 +22194,7 @@ fn message_checks_run_throw(
                 .zip(sources.get(&test.file))
                 .is_some_and(|(call, source)| {
                     super::throw_reach::takes_a_second_check(test, check, source)
-                        && throw.runs_in(call, &test.file, source)
+                        && throw.runs_in(call, test, source)
                 })
         })
 }
