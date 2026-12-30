@@ -574,6 +574,7 @@ test = [
   { name = "test_file_type_call_identity", path = "tests/test_file_type_call_identity.rs", test = false },
   { name = "tested_private_helper_reach_21668", path = "tests/tested_private_helper_reach_21668.rs", test = false },
   { name = "tier_value_flow_13037", path = "tests/tier_value_flow_13037.rs", test = false },
+  { name = "tokio_select_versions_20595", path = "tests/tokio_select_versions_20595.rs", test = false },
   { name = "trait_owner_rival_receiver", path = "tests/trait_owner_rival_receiver.rs", test = false },
   { name = "troubleshooting_guide", path = "tests/troubleshooting_guide.rs", test = false },
   { name = "try_operand_in_test_assertion", path = "tests/try_operand_in_test_assertion.rs", test = false },

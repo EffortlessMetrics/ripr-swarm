@@ -53,6 +53,8 @@ pub(crate) enum Product {
     LocalAssertionPins,
     ModuleDeclarationGate,
     OwnerMatchArms,
+    /// Whole-body `match` layout for arm selection (#20763).
+    OwnerMatchLayout,
     ClosedOwnerRead,
     ExitRecordTypes,
     ScalarReturnExits,
@@ -97,6 +99,7 @@ impl Product {
             Self::LocalAssertionPins => "local_assertion_pins",
             Self::ModuleDeclarationGate => "module_declaration_gate",
             Self::OwnerMatchArms => "owner_match_arms",
+            Self::OwnerMatchLayout => "owner_match_layout",
             Self::ClosedOwnerRead => "closed_owner_read",
             Self::ExitRecordTypes => "exit_record_types",
             Self::ScalarReturnExits => "scalar_return_exits",
