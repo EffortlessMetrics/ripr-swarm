@@ -2,6 +2,8 @@
 use super::*;
 use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
 use serial_test::serial;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[cfg(unix)]
 fn unix_sh_command<I, S>(args: I) -> Command
@@ -1437,8 +1439,9 @@ fn drain_pipe_reader_reports_bounded_edge_states() -> Result<(), String> {
     let (sender, receiver) = mpsc::channel();
     drop(sender);
     let handle = std::thread::spawn(|| {});
+    let stop = Arc::new(AtomicBool::new(false));
     let disconnected = drain_pipe_reader(
-        Some((handle, receiver)),
+        Some((handle, receiver, stop)),
         false,
         Some(Instant::now()),
         "stderr",
@@ -1463,8 +1466,9 @@ fn drain_pipe_reader_reports_bounded_edge_states() -> Result<(), String> {
     let handle = std::thread::spawn(move || {
         let _ = release_receiver.recv();
     });
+    let stop = Arc::new(AtomicBool::new(false));
     let timed_out = drain_pipe_reader(
-        Some((handle, output_receiver)),
+        Some((handle, output_receiver, stop)),
         true,
         Some(Instant::now()),
         "stdout",
@@ -1481,8 +1485,9 @@ fn drain_pipe_reader_reports_bounded_edge_states() -> Result<(), String> {
     let handle = std::thread::spawn(move || {
         let _ = release_receiver.recv();
     });
+    let stop = Arc::new(AtomicBool::new(false));
     let completed = drain_pipe_reader(
-        Some((handle, output_receiver)),
+        Some((handle, output_receiver, stop)),
         false,
         Some(Instant::now()),
         "stderr",
@@ -1666,6 +1671,47 @@ fn clean_exit_with_stdout_holding_descendant_respects_remaining_deadline() -> Re
     if !err.is_git_invocation_timeout() {
         return Err(format!(
             "expected the named git invocation timeout, got: {err}"
+        ));
+    }
+    Ok(())
+}
+
+/// #21635: detached uncapped readers must not keep growing buffers after drain gives up.
+#[test]
+fn pipe_reader_stops_buffering_after_drain_gives_up() -> Result<(), String> {
+    struct Flood {
+        read_calls: Arc<AtomicUsize>,
+    }
+
+    impl std::io::Read for Flood {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.read_calls.fetch_add(1, Ordering::Relaxed);
+            buffer.fill(b'x');
+            Ok(buffer.len())
+        }
+    }
+
+    let read_calls = Arc::new(AtomicUsize::new(0));
+    let reader = spawn_pipe_reader(Flood {
+        read_calls: Arc::clone(&read_calls),
+    });
+    let drain_deadline = Instant::now() + Duration::from_millis(40);
+    let drained = drain_pipe_reader(
+        Some(reader),
+        true,
+        Some(drain_deadline),
+        "stdout",
+        "stop-buffering-test",
+    )?;
+    if !drained.is_empty() {
+        return Err("timed-out drain should return empty output".to_string());
+    }
+    let after_drain = read_calls.load(Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(80));
+    let after_wait = read_calls.load(Ordering::Relaxed);
+    if after_wait > after_drain.saturating_add(2) {
+        return Err(format!(
+            "detached reader kept reading after drain gave up: {after_drain} -> {after_wait}"
         ));
     }
     Ok(())
