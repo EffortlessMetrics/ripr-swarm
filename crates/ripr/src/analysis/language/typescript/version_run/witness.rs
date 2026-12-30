@@ -21,6 +21,8 @@ pub(in crate::analysis::language::typescript) struct Pin {
     pub(in crate::analysis::language::typescript) observed: Observed,
     /// The expected side as written.
     pub(in crate::analysis::language::typescript) expected: String,
+    /// The matcher compares what a promise settles to (`.resolves`).
+    pub(in crate::analysis::language::typescript) settles: bool,
     /// The one-based line of the assertion.
     pub(in crate::analysis::language::typescript) line: usize,
 }
@@ -102,8 +104,17 @@ pub(in crate::analysis::language::typescript) fn change_is_witnessed(
                     && budget::is_left()
                     && new.keeps_shared()
                     && old.keeps_shared()
-                    && test.leaves_alone(&new.run.shared).is_some()
-                    && test.leaves_alone(&old.run.shared).is_some()
+                    && test.leaves_alone(&new.run.shared_in_test).is_some()
+                    && test.leaves_alone(&old.run.shared_in_test).is_some()
+                    && [&new, &old].into_iter().all(|version| {
+                        version.run.nested.iter().all(|(in_test, name)| {
+                            if *in_test {
+                                test.keeps_parts(name)
+                            } else {
+                                version.facts.keeps_parts(name)
+                            }
+                        })
+                    })
                 {
                     return Some(Witness {
                         path: file.path.clone(),
@@ -130,12 +141,18 @@ fn separated<'a>(
     new: &mut Version<'a>,
     allocator: &'a Allocator,
 ) -> Option<Shown> {
-    if !test.runs_with_its_test(pin) {
+    if !test.runs_with_its_test(pin) || test.may_skip() {
         return None;
     }
     let value = |version: &mut Version<'a>| {
         version.run.looped = false;
         let value = test.value(&pin.observed, version, allocator)?;
+        // `.resolves` fails on a plain value, whatever it is.
+        let value = match value {
+            Value::Promise(settled) if pin.settles => (*settled).clone(),
+            _ if pin.settles => return None,
+            value => value,
+        };
         (!version.run.looped).then_some(value)
     };
     let before = value(old)?;
@@ -202,6 +219,16 @@ fn differs(a: &Value<'_>, b: &Value<'_>) -> bool {
 }
 
 impl<'a> test_scope::TestFile<'a> {
+    /// Whether some test or hook of the file takes a way to skip that
+    /// [`leaves`] does not follow.
+    fn may_skip(&self) -> bool {
+        let mut skips = Skips::default();
+        for statement in self.statements() {
+            skips.visit_statement(statement);
+        }
+        skips.found
+    }
+
     /// Whether the assertion is a statement of its test's callback, or of a
     /// plain block in it, with no way out of the callback before it.
     fn runs_with_its_test(&self, pin: &Pin) -> bool {
@@ -213,6 +240,69 @@ impl<'a> test_scope::TestFile<'a> {
                 .line_start(pin.line)
                 .is_some_and(|start| runs(self.statements(), start, true)),
         }
+    }
+}
+
+/// Finds a test or a hook that can be skipped through a name of its own:
+/// `({ skip: bail }) => bail()`, or a hook given the test's context.
+#[derive(Default)]
+struct Skips {
+    found: bool,
+    /// Names a test gives its context.
+    contexts: BTreeSet<String>,
+}
+
+impl Skips {
+    fn is_context(&self, expression: &Expression<'_>) -> bool {
+        matches!(unwrapped(expression), Expression::Identifier(name)
+            if self.contexts.contains(name.name.as_str()))
+    }
+}
+
+impl<'a> Visit<'a> for Skips {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let hook = matches!(&call.callee, Expression::Identifier(name)
+            if matches!(name.name.as_str(), "beforeEach" | "beforeAll" | "before" | "aroundEach"));
+        // A table's callback is given the row, not the context.
+        let test = registers(&call.callee, true)
+            && !matches!(
+                call.callee,
+                Expression::CallExpression(_) | Expression::TaggedTemplateExpression(_)
+            );
+        for argument in &call.arguments {
+            let params = match argument {
+                Argument::ArrowFunctionExpression(arrow) => &arrow.params,
+                Argument::FunctionExpression(function) => &function.params,
+                Argument::Identifier(name) => {
+                    self.found |= hook || self.contexts.contains(name.name.as_str());
+                    continue;
+                }
+                _ => continue,
+            };
+            let first = params.items.first().map(|first| &first.pattern);
+            self.found |= hook && (first.is_some() || params.rest.is_some());
+            match first {
+                Some(BindingPattern::ObjectPattern(context)) if test => {
+                    self.found |= context.rest.is_some()
+                        || context.properties.iter().any(|property| {
+                            property.key.static_name().is_none_or(|name| name == "skip")
+                        });
+                }
+                Some(BindingPattern::BindingIdentifier(context)) if test => {
+                    self.contexts.insert(context.name.to_string());
+                }
+                _ => {}
+            }
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_variable_declarator(&mut self, declared: &VariableDeclarator<'a>) {
+        self.found |= declared
+            .init
+            .as_ref()
+            .is_some_and(|value| self.is_context(value));
+        walk::walk_variable_declarator(self, declared);
     }
 }
 
@@ -260,25 +350,51 @@ fn runs_in(expression: &Expression<'_>, at: u32, from_table: bool) -> bool {
     });
     match callback {
         Some(body) => {
-            (registers(&call.callee) && call.arguments.iter().skip(1).all(keeps_it_running)
+            (registers(&call.callee, from_table)
+                && call.arguments.iter().skip(1).all(keeps_it_running)
                 || from_table && walks_a_table(&call.callee))
                 && runs(&body.statements, at, from_table)
         }
-        None => !registers(&call.callee) && !holds_a_function(call, at),
+        None => !registers(&call.callee, from_table) && !holds_a_function(call, at),
     }
 }
 
 /// Whether `callee` is `it`, `test.each(rows)`, `describe.only` and the like.
-fn registers(callee: &Expression<'_>) -> bool {
+fn registers(callee: &Expression<'_>, from_table: bool) -> bool {
     match callee {
         Expression::Identifier(name) => REGISTRATIONS.contains(&name.name.as_str()),
         Expression::StaticMemberExpression(member) => {
-            RUNNING_MODIFIERS.contains(&member.property.name.as_str()) && registers(&member.object)
+            RUNNING_MODIFIERS.contains(&member.property.name.as_str())
+                && registers(&member.object, from_table)
         }
-        Expression::CallExpression(call) => registers(&call.callee),
-        Expression::TaggedTemplateExpression(tagged) => registers(&tagged.tag),
+        // The rows of a table a test cannot be seen to walk may be none.
+        Expression::CallExpression(call) => {
+            registers(&call.callee, from_table)
+                && (from_table && !is_suite(&call.callee) || has_a_row(call))
+        }
+        Expression::TaggedTemplateExpression(tagged) => registers(&tagged.tag, from_table),
         _ => false,
     }
+}
+
+/// Whether `callee` is `describe` or a modifier of it.
+fn is_suite(callee: &Expression<'_>) -> bool {
+    match callee {
+        Expression::Identifier(name) => {
+            matches!(name.name.as_str(), "describe" | "suite" | "context")
+        }
+        Expression::StaticMemberExpression(member) => is_suite(&member.object),
+        _ => false,
+    }
+}
+
+/// Whether the call `each([1, 2])` is written with a row.
+fn has_a_row(call: &CallExpression<'_>) -> bool {
+    let Some(rows) = call.arguments.first().and_then(Argument::as_expression) else {
+        return false;
+    };
+    matches!(unwrapped(rows), Expression::ArrayExpression(rows)
+        if rows.elements.iter().any(|row| row.is_expression()))
 }
 
 /// Whether `argument`, after the title of a registration, is no option that

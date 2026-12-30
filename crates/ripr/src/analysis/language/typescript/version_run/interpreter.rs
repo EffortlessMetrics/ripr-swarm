@@ -21,11 +21,20 @@ pub(super) enum Binding<'a> {
     Value(Value<'a>),
     /// A `const` whose initializer has not been needed yet.
     Pending(&'a Expression<'a>),
+    /// A name of `const { a } = value` or `const [a] = value`, likewise.
+    Part(&'a Expression<'a>, Place<'a>),
     /// A function declaration.
     Function(&'a Function<'a>),
     /// A name the reader does not follow: an import, a parameter of the test
     /// callback, a `let` something assigns.
     Unread,
+}
+
+/// Where a destructured name takes its value from.
+#[derive(Clone, Copy)]
+pub(super) enum Place<'a> {
+    Member(&'a str),
+    Item(usize),
 }
 
 struct Frame<'a> {
@@ -55,8 +64,25 @@ pub(super) struct Run<'a> {
     pub(super) looped: bool,
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
-    /// Module or test `const`s that hold an array or an object.
+    /// Module `const`s that hold an array or an object.
     pub(super) shared: BTreeSet<&'a str>,
+    /// The same for a test file's; the two files may use one name twice.
+    pub(super) shared_in_test: BTreeSet<&'a str>,
+    /// The scopes around the assertion of a test file.
+    pub(super) test_frames: std::ops::Range<usize>,
+    /// One of them holds another array or object, which other code of the file
+    /// can hand out and a test can then write.
+    pub(super) shared_holds_more: bool,
+    /// The ones that do, and whether a test file declares them.
+    pub(super) nested: BTreeSet<(bool, &'a str)>,
+    /// Where the call stands whose result is awaited or returned at once.
+    settled_call: Option<u32>,
+    /// The call about to run is that one.
+    settles: bool,
+    /// Whether an `await` ran since the innermost loose call began.
+    awaited: bool,
+    /// Those of them that came with a function: calling it may change them.
+    pub(super) alive: BTreeSet<&'a str>,
 }
 
 impl<'a> Run<'a> {
@@ -70,6 +96,14 @@ impl<'a> Run<'a> {
             owner_calls: Vec::new(),
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
+            shared_in_test: BTreeSet::new(),
+            test_frames: 0..0,
+            shared_holds_more: false,
+            alive: BTreeSet::new(),
+            nested: BTreeSet::new(),
+            settled_call: None,
+            settles: false,
+            awaited: false,
         }
     }
 
@@ -126,6 +160,7 @@ impl<'a> Run<'a> {
         };
         let scope = self.frames.get(at)?;
         let lasting = scope.lasting;
+        let mut came_with_function = false;
         let value = match scope.names.get(slot)?.1.clone() {
             Binding::Value(value) => value,
             Binding::Unread => return None,
@@ -137,9 +172,35 @@ impl<'a> Run<'a> {
                 self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Value(value.clone());
                 value
             }
+            // Read anew each time, so that what stood beside it is known.
+            Binding::Part(initializer, place) => {
+                self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Unread;
+                let from = self.value(initializer, at)?;
+                self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Part(initializer, place);
+                came_with_function = from.holds_a_function();
+                match (place, &from) {
+                    (Place::Member(member), _) => self.member(&from, member)?,
+                    (Place::Item(item), Value::Arr(items)) => {
+                        items.get(item).cloned().unwrap_or(Value::Undefined)
+                    }
+                    (Place::Item(_), _) => return None,
+                }
+            }
         };
         if lasting && matches!(value, Value::Arr(_) | Value::Obj(_)) {
-            self.shared.insert(name);
+            let in_test = self.test_frames.contains(&at);
+            if in_test {
+                self.shared_in_test.insert(name);
+            } else {
+                self.shared.insert(name);
+            }
+            if value.holds_a_reference() {
+                self.shared_holds_more = true;
+                self.nested.insert((in_test, name));
+            }
+            if came_with_function || value.holds_a_function() {
+                self.alive.insert(name);
+            }
         }
         Some(value)
     }
@@ -172,6 +233,8 @@ impl<'a> Run<'a> {
         }
         let outer = self.in_owner;
         self.in_owner |= is_owner;
+        let settled = std::mem::take(&mut self.settles);
+        let awaited = std::mem::take(&mut self.awaited);
         let first = self.frames.len();
         let result = self.body(&function, args);
         // What the call leaves to a closure outlives it: a later call that
@@ -181,6 +244,12 @@ impl<'a> Run<'a> {
             frame.lasting = true;
         }
         self.in_owner = outer;
+        // `later(); if (size < 10)`: what follows an `await` in there runs
+        // after the caller's next lines, not before them.
+        if function.is_async && self.awaited && outer && !settled {
+            return None;
+        }
+        self.awaited |= awaited;
         let value = result?;
         Some(
             if function.is_async && !matches!(value, Value::Promise(_)) {
@@ -311,7 +380,10 @@ impl<'a> Run<'a> {
             }
             Statement::ReturnStatement(returned) => {
                 return Some(Flow::Return(match &returned.argument {
-                    Some(argument) => self.value(argument, frame)?,
+                    Some(argument) => {
+                        self.settle(argument);
+                        self.value(argument, frame)?
+                    }
                     None => Value::Undefined,
                 }));
             }
@@ -333,15 +405,20 @@ impl<'a> Run<'a> {
             }
             Statement::ForOfStatement(each) if !each.r#await => {
                 self.looped = true;
-                let items: Vec<Value<'a>> = match self.value(&each.right, frame)? {
+                // JavaScript also visits what the body adds to the list. The
+                // loop keeps hold of it, so such a write ends the reading:
+                // `grow` changes only a list nothing else holds.
+                let items: Rc<Vec<Value<'a>>> = match self.value(&each.right, frame)? {
                     Value::Arr(items) => {
                         budget::spend(items.len())?;
-                        items.to_vec()
+                        items
                     }
-                    Value::Str(letters) => letters
-                        .chars()
-                        .map(|letter| text(letter.to_string()))
-                        .collect::<Option<_>>()?,
+                    Value::Str(letters) => Rc::new(
+                        letters
+                            .chars()
+                            .map(|letter| text(letter.to_string()))
+                            .collect::<Option<_>>()?,
+                    ),
                     _ => return None,
                 };
                 let ForStatementLeft::VariableDeclaration(left) = &each.left else {
@@ -350,9 +427,9 @@ impl<'a> Run<'a> {
                 let [declarator] = left.declarations.as_slice() else {
                     return None;
                 };
-                for item in items {
+                for item in items.iter() {
                     let inner = self.frame(Some(frame), false, Vec::new());
-                    self.bind(&declarator.id, item, inner)?;
+                    self.bind(&declarator.id, item.clone(), inner)?;
                     match self.statement(&each.body, inner)? {
                         Flow::Break => break,
                         Flow::Return(value) => return Some(Flow::Return(value)),
@@ -560,7 +637,10 @@ impl<'a> Run<'a> {
                 }
             }
             Expression::AwaitExpression(awaited) => {
-                Some(match self.value(&awaited.argument, frame)? {
+                self.settle(&awaited.argument);
+                let value = self.value(&awaited.argument, frame)?;
+                self.awaited = true;
+                Some(match value {
                     Value::Promise(value) => (*value).clone(),
                     value => value,
                 })
@@ -601,6 +681,13 @@ impl<'a> Run<'a> {
             }
             _ => None,
         }
+    }
+
+    fn settle(&mut self, argument: &'a Expression<'a>) {
+        self.settled_call = match unwrapped(argument) {
+            Expression::CallExpression(call) => Some(call.span.start),
+            _ => None,
+        };
     }
 
     /// One link of a possibly optional chain.
@@ -689,6 +776,7 @@ impl<'a> Run<'a> {
         call: &'a CallExpression<'a>,
         frame: usize,
     ) -> Option<Option<Value<'a>>> {
+        let settles = self.settled_call.take() == Some(call.span.start);
         let callee = unwrapped(&call.callee);
         let Some(member) = callee.as_member_expression() else {
             let Some(callee) = self.link(callee, frame)? else {
@@ -698,6 +786,7 @@ impl<'a> Run<'a> {
                 return Some(None);
             }
             let args = self.arguments(&call.arguments, frame)?;
+            self.settles = settles;
             return self.call(&callee, args).map(Some);
         };
         let name = match member {
@@ -741,6 +830,7 @@ impl<'a> Run<'a> {
                 if call.optional && method.nullish() {
                     return Some(None);
                 }
+                self.settles = settles;
                 self.call(&method, args)
             }
             _ => None,
@@ -1112,6 +1202,29 @@ fn function_name<'a>(function: &'a Function<'a>, names: &mut Vec<(&'a str, Bindi
     }
 }
 
+/// Where a pattern of one level puts `name`. A default, a rest and a nested
+/// pattern are not followed.
+fn place_of<'a>(pattern: &'a BindingPattern<'a>, name: &str) -> Option<Place<'a>> {
+    let is_it = |pattern: &BindingPattern<'_>| matches!(pattern, BindingPattern::BindingIdentifier(known) if known.name == name);
+    match pattern {
+        BindingPattern::ObjectPattern(object) => object
+            .properties
+            .iter()
+            .find(|property| !property.computed && is_it(&property.value))
+            .and_then(|property| match &property.key {
+                PropertyKey::StaticIdentifier(key) => Some(Place::Member(key.name.as_str())),
+                PropertyKey::StringLiteral(key) => Some(Place::Member(key.value.as_str())),
+                _ => None,
+            }),
+        BindingPattern::ArrayPattern(array) => array
+            .elements
+            .iter()
+            .position(|element| element.as_ref().is_some_and(is_it))
+            .map(Place::Item),
+        _ => None,
+    }
+}
+
 fn declaration_names<'a>(
     declaration: &'a Declaration<'a>,
     names: &mut Vec<(&'a str, Binding<'a>)>,
@@ -1124,6 +1237,12 @@ fn declaration_names<'a>(
                 for name in declarator.id.get_binding_identifiers() {
                     let binding = match &declarator.init {
                         Some(init) if whole && !variables.kind.is_var() => Binding::Pending(init),
+                        Some(init) if !variables.kind.is_var() => {
+                            match place_of(&declarator.id, name.name.as_str()) {
+                                Some(place) => Binding::Part(init, place),
+                                None => Binding::Unread,
+                            }
+                        }
                         _ => Binding::Unread,
                     };
                     names.push((name.name.as_str(), binding));

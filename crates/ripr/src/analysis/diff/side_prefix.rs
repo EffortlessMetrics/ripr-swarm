@@ -120,5 +120,84 @@ impl MnemonicSides {
     }
 }
 
+/// #20919: the sides of a `--no-prefix` section whose real path begins with
+/// `a/` or `b/`. Read as written, that directory is stripped as if it were a
+/// side prefix, and the change lands on a same-named file elsewhere. These
+/// markers are respelled under `a/` and `b/`, so the parser strips the added
+/// prefix and keeps the directory.
+///
+/// Only a header that proves no prefix was written is read: one token twice,
+/// or the two names its rename or copy lines spell. A prefixed header differs
+/// from both, since its sides start `a/` and `b/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct NoPrefixSides {
+    old: String,
+    new: String,
+}
+
+impl NoPrefixSides {
+    /// Read `raw` as a `diff --git` header that repeats one `a/` or `b/` path.
+    pub(super) fn of_header(raw: &str) -> Option<Self> {
+        let marker = raw.trim_end_matches('\r').strip_prefix("diff --git ")?;
+        let middle = marker.len() / 2;
+        if marker.len() % 2 == 0 || marker.as_bytes().get(middle) != Some(&b' ') {
+            return None;
+        }
+        let (old, new) = (marker.get(..middle)?, marker.get(middle + 1..)?);
+        (old == new && opens_like_a_side(old)).then(|| Self {
+            old: old.to_owned(),
+            new: new.to_owned(),
+        })
+    }
+
+    /// Read a rename or copy section: its header is exactly the two names
+    /// after `rename from`/`copy from` and `rename to`/`copy to`.
+    pub(super) fn of_moved(header: &str, old: &str, new: &str) -> Option<Self> {
+        let (old, new) = (old.trim_end_matches('\r'), new.trim_end_matches('\r'));
+        let names = header
+            .trim_end_matches('\r')
+            .strip_prefix("diff --git ")?
+            .strip_prefix(old)?
+            .strip_prefix(' ')?;
+        (names == new && (opens_like_a_side(old) || opens_like_a_side(new))).then(|| Self {
+            old: old.to_owned(),
+            new: new.to_owned(),
+        })
+    }
+
+    /// The old side's name as the header spells it.
+    pub(super) fn old_token(&self) -> &str {
+        &self.old
+    }
+
+    /// A `--- ` or `+++ ` marker of this section with `a/` or `b/` put before
+    /// its name; any other line is returned unchanged.
+    pub(super) fn canonical_marker<'a>(&self, raw: &'a str) -> Cow<'a, str> {
+        for (marker, name, prefix) in [("--- ", &self.old, "a/"), ("+++ ", &self.new, "b/")] {
+            let Some(token) = raw.strip_prefix(marker) else {
+                continue;
+            };
+            let names_this_path = token.strip_prefix(name.as_str()).is_some_and(|tail| {
+                tail.is_empty() || tail.starts_with('\t') || tail.starts_with('\r')
+            });
+            if names_this_path {
+                let lead = usize::from(token.starts_with('"'));
+                return Cow::Owned(format!(
+                    "{marker}{}{prefix}{}",
+                    &token[..lead],
+                    &token[lead..]
+                ));
+            }
+        }
+        Cow::Borrowed(raw)
+    }
+}
+
+/// Whether a path token, quoted or not, starts with `a/` or `b/`.
+fn opens_like_a_side(token: &str) -> bool {
+    let token = token.strip_prefix('"').unwrap_or(token);
+    token.starts_with("a/") || token.starts_with("b/")
+}
+
 #[cfg(test)]
 mod tests;

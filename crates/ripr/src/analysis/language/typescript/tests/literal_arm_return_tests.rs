@@ -350,10 +350,53 @@ fn finding_at(
         .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
 }
 
+/// A suite whose title is template text, which the entered-guard reading of
+/// the tested calls does not see past, so these tests reach the arm rule.
 fn vitest(body: &str) -> String {
+    vitest_titled("`dir`", body)
+}
+
+fn vitest_titled(title: &str, body: &str) -> String {
     format!(
-        "import {{ describe, it, expect }} from 'vitest';\nimport {{ dir }} from '../src/dir';\n\ndescribe('dir', () => {{\n  it('maps', () => {{\n{body}  }});\n}});\n"
+        "import {{ describe, it, expect }} from 'vitest';\nimport {{ dir }} from '../src/dir';\n\ndescribe({title}, () => {{\n  it('maps', () => {{\n{body}  }});\n}});\n"
     )
+}
+
+/// #17885: a suite titled with the owner's name does not hide the tested
+/// calls. `dir(2)` never enters `case 1`, so that arm's line never runs, also
+/// where the arm rule cannot apply because another arm returns the old value.
+#[test]
+fn a_suite_titled_with_the_owner_shows_the_arm_is_never_entered() -> Result<(), String> {
+    for (label, source) in [
+        ("arm-titled", DIR.to_string()),
+        (
+            "arm-titled-duplicate",
+            DIR.replace("return 'other';", "return 'one';"),
+        ),
+    ] {
+        for (input, expected, class) in [
+            (2, "two", ExposureClass::ReachableUnrevealed),
+            (1, "uno", ExposureClass::Exposed),
+        ] {
+            let finding = finding_at(
+                label,
+                &source,
+                4,
+                "      return 'one';",
+                "      return 'uno';",
+                &vitest_titled(
+                    "'dir'",
+                    &format!("    expect(dir({input})).toBe('{expected}');\n"),
+                ),
+            )?;
+            assert_eq!(
+                finding.class, class,
+                "{label} {input}: {:?}",
+                finding.missing
+            );
+        }
+    }
+    Ok(())
 }
 
 /// geolib `getCompassDirection`: the only exact assertion expects another
@@ -502,6 +545,28 @@ fn an_assertion_expecting_the_arms_new_result_keeps_exposed() -> Result<(), Stri
     Ok(())
 }
 
+/// The arm rule left the finding alone. A rule that reads which calls enter
+/// the arm (#21282) may still withdraw the credit of a test that never does.
+fn assert_arm_rule_left(label: &str, finding: &Finding) {
+    assert!(
+        matches!(
+            finding.class,
+            ExposureClass::Exposed | ExposureClass::WeaklyExposed
+        ),
+        "{label}: {:?} {:?}",
+        finding.class,
+        finding.missing
+    );
+    assert!(
+        !finding
+            .missing
+            .iter()
+            .any(|line| line.contains("expect other arms' results")),
+        "{label}: {:?}",
+        finding.missing
+    );
+}
+
 /// The paired truth table when the new literal is shared: `gold` stays 7
 /// while `silver` moves 5 -> 7. `silver` expecting 5 passes on the base
 /// only and `silver` expecting 7 on the candidate only, so both keep
@@ -529,7 +594,6 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
             "    const result = dir('silver');\n    expect(result).toBe(7);\n",
         ),
         ("shared-computed", "    expect(dir(pick())).toBe(7);\n"),
-        ("shared-spread", "    expect(dir(...['gold'])).toBe(7);\n"),
         (
             "shared-double-quote",
             "    expect(dir(\"silver\")).toBe(7);\n",
@@ -537,17 +601,6 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
         (
             "shared-gold-and-silver",
             "    expect(dir('gold')).toBe(7);\n    expect(dir('silver')).toBe(7);\n",
-        ),
-        // A comma inside a block or line comment is not an argument slot: the
-        // argument list stays unreadable, so the shared-result exclusion does
-        // not apply and the verdict is kept.
-        (
-            "shared-comment-comma",
-            "    expect(dir('gold' /* , 'silver' */)).toBe(7);\n",
-        ),
-        (
-            "shared-line-comment-comma",
-            "    expect(dir('gold' // , 'silver'\n    )).toBe(7);\n",
         ),
     ] {
         let finding = run(label, body)?;
@@ -557,6 +610,22 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
             "{label}: {:?}",
             finding.missing
         );
+    }
+    // A spread is no plain argument, and a comma inside a block or line comment
+    // is not an argument slot: the argument list stays unreadable, so the shared-result exclusion does not
+    // apply. `gold` never enters the `silver` arm, which another rule may read.
+    for (label, body) in [
+        ("shared-spread", "    expect(dir(...['gold'])).toBe(7);\n"),
+        (
+            "shared-comment-comma",
+            "    expect(dir('gold' /* , 'silver' */)).toBe(7);\n",
+        ),
+        (
+            "shared-line-comment-comma",
+            "    expect(dir('gold' // , 'silver'\n    )).toBe(7);\n",
+        ),
+    ] {
+        assert_arm_rule_left(label, &run(label, body)?);
     }
     for (label, body) in [
         ("shared-gold", "    expect(dir('gold')).toBe(7);\n"),
@@ -599,8 +668,7 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
         finding.missing
     );
     // A changed `default` arm reads no selecting condition, so a call to
-    // another arm expecting the shared new literal is left to running both
-    // versions: `gold` gives 7 on each.
+    // another arm expecting the shared new literal is not this rule's to judge.
     let finding = finding_at(
         "shared-default-arm",
         PRICE,
@@ -609,12 +677,7 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
         "      return 7;",
         &vitest("    expect(dir('gold')).toBe(7);\n"),
     )?;
-    assert_eq!(
-        finding.class,
-        ExposureClass::WeaklyExposed,
-        "{:?}",
-        finding.missing
-    );
+    assert_arm_rule_left("shared-default-arm", &finding);
     Ok(())
 }
 
@@ -909,10 +972,9 @@ fn an_unreadable_expected_side_keeps_the_verdict() -> Result<(), String> {
 }
 
 /// A duplicated old literal or a computed return elsewhere means another
-/// statement can yield the expected value: the rule does not apply. Running
-/// both versions on `dir(2)` still gives `two` twice.
+/// statement can yield the expected value: the rule does not apply.
 #[test]
-fn a_lookup_that_is_not_all_distinct_literals_is_read_by_running_it() -> Result<(), String> {
+fn a_lookup_that_is_not_all_distinct_literals_keeps_exposed() -> Result<(), String> {
     for (label, source) in [
         (
             "arm-duplicate",
@@ -931,20 +993,7 @@ fn a_lookup_that_is_not_all_distinct_literals_is_read_by_running_it() -> Result<
             "      return 'uno';",
             &vitest("    expect(dir(2)).toBe('two');\n"),
         )?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::WeaklyExposed,
-            "{label}: {:?}",
-            finding.missing
-        );
-        assert!(
-            finding
-                .missing
-                .iter()
-                .any(|line| line.contains("return the same value")),
-            "{label}: {:?}",
-            finding.missing
-        );
+        assert_arm_rule_left(label, &finding);
     }
     Ok(())
 }
@@ -983,6 +1032,6 @@ fn a_catch_bound_undefined_withholds_only_inside_its_clause() -> Result<(), Stri
         "    return 'uno';",
         &test,
     )?;
-    assert_eq!(inside.class, ExposureClass::Exposed);
+    assert_arm_rule_left("arm-catch-bound", &inside);
     Ok(())
 }

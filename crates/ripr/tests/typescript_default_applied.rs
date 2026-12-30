@@ -49,7 +49,7 @@ fn owner_finding(
 ) -> Result<OwnerFinding, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
-        "ripr-ts-added-fallback-{label}-{}-{}",
+        "ripr-ts-default-applied-{label}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -372,10 +372,8 @@ fn an_ambiguous_argument_keeps_infection_unknown() -> Result<(), String> {
     ] {
         assert_decided_by_running(&finding_for(label, body)?, label)?;
     }
-    for (label, body) in [("identifier", "  const k = 3;\n  expect(f(2, k)).toBe(6);")] {
-        let found = finding_for(label, body)?;
-        assert_unknown(&found, label)?;
-    }
+    let found = finding_for("identifier", "  const k = 3;\n  expect(f(2, k)).toBe(6);")?;
+    assert_unknown(&found, "identifier")?;
     Ok(())
 }
 

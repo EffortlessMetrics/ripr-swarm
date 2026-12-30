@@ -123,6 +123,36 @@ fn misread(rows: &[Row], credited: bool) -> Vec<String> {
         .collect()
 }
 
+/// The changed line reads a member of an object inside the argument.
+const NESTED_INPUT: &str = r#"export function f(input: { user: { name: string } }): string {
+  const text = input.user.name.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#;
+
+const TRIMMED: &str = r#"export function f(value: string): string {
+  const text = value.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#;
+
+/// A changed local that the function returns with other members.
+const RETURNED_OBJECT: &str = r#"export function f(list: string[]) {
+  const state = { value: list[@@] };
+  const size = list.length;
+  const next = () => {
+    state.value = list[1];
+  };
+  return { state, size, next };
+}
+"#;
+
 const CREDITED: &[Row] = &[
     Row {
         name: "trim boundary pinned old",
@@ -481,9 +511,634 @@ test("case", () => {
 });
 "#,
     },
+    Row {
+        name: "destructured member",
+        source: RETURNED_OBJECT,
+        old: "1",
+        new: "0",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const { state } = f(["a", "b"]);
+  expect(state.value).toBe("a");
+});
+"#,
+    },
+    Row {
+        name: "renamed member",
+        source: RETURNED_OBJECT,
+        old: "1",
+        new: "0",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const { size, state: s } = f(["a", "b"]);
+  expect(size).toBe(2);
+  expect(s.value).toBe("a");
+});
+"#,
+    },
+    Row {
+        name: "returned object in a local",
+        source: RETURNED_OBJECT,
+        old: "1",
+        new: "0",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const r = f(["a", "b"]);
+  expect(r.state.value).toBe("a");
+});
+"#,
+    },
+    Row {
+        name: "checked before it changes",
+        source: RETURNED_OBJECT,
+        old: "1",
+        new: "0",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const { state, next } = f(["a", "b"]);
+  expect(state.value).toBe("a");
+  next();
+  expect(state.value).toBe("b");
+});
+"#,
+    },
+    Row {
+        name: "destructured items",
+        source: RETURNED_OBJECT,
+        old: "1",
+        new: "0",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const [first] = [f(["a", "b"]).state.value];
+  expect(first).toBe("a");
+});
+"#,
+    },
+    Row {
+        name: "nested input only read",
+        source: NESTED_INPUT,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const input = { user: { name: "abc" } };
+  expect(input.user.name).toBe("abc");
+  expect(f(input)).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "nested constant only read",
+        source: r#"const CFG = { inner: { max: 3 } };
+export function f(value: string): string {
+  const n = value.trim().length;
+  if (n @@ CFG.inner.max) {
+    return "short";
+  }
+  return "long";
+}
+"#,
+        old: r#"<="#,
+        new: r#"<"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "sort by difference",
+        source: r#"export function f(xs: number[]): number[] {
+  const ranked = xs.slice().sort((x, y) => @@);
+  return ranked;
+}
+"#,
+        old: r#"y - x"#,
+        new: r#"x - y"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  expect(f([3, 1, 2])).toEqual([1, 2, 3]);
+});
+"#,
+    },
+    Row {
+        name: "async helper awaited",
+        source: r#"export async function f(n: number): Promise<string> {
+  let size = n;
+  const later = async () => {
+    await null;
+    size = 10;
+  };
+  await later();
+  if (size @@ 10) {
+    return "short";
+  }
+  return "long";
+}
+"#,
+        old: r#"<="#,
+        new: r#"<"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", async () => {
+  expect(await f(3)).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "table with a row",
+        source: TRIMMED,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+it.each(["x"])("t %s", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "settled promise",
+        source: r#"export async function f(value: string): Promise<string> {
+  const text = value.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#,
+        old: "text.length <= 3",
+        new: "text.length < 3",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+test("a", async () => {
+  await expect(f(" abc ")).resolves.toBe("short");
+});
+"#,
+    },
 ];
 
 const KEPT: &[Row] = &[
+    Row {
+        name: "settled plain value",
+        source: TRIMMED,
+        old: "text.length <= 3",
+        new: "text.length < 3",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+test("a", async () => {
+  await expect(f(" abc ")).resolves.toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "nested input through a local",
+        source: NESTED_INPUT,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const input = { user: { name: "abc" } };
+  const user = input.user;
+  user.name = "a";
+  expect(f(input)).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "nested input assigned",
+        source: NESTED_INPUT,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const input = { user: { name: "abc" } };
+  Object.assign(input.user, { name: "a" });
+  expect(f(input)).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "nested input defined",
+        source: NESTED_INPUT,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const input = { user: { name: "abc" } };
+  Object.defineProperty(input.user, "name", { value: "a" });
+  expect(f(input)).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "nested input to a helper",
+        source: NESTED_INPUT,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+const cut = (u: { name: string }) => {
+  u.name = "a";
+};
+test("a", () => {
+  const input = { user: { name: "abc" } };
+  cut(input.user);
+  expect(f(input)).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "nested input in a list",
+        source: NESTED_INPUT,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const input = { user: { name: "abc" } };
+  [input.user].forEach((u) => {
+    u.name = "a";
+  });
+  expect(f(input)).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "nested input by values",
+        source: NESTED_INPUT,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const input = { user: { name: "abc" } };
+  for (const u of Object.values(input)) u.name = "a";
+  expect(f(input)).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "nested constant through a local",
+        source: r#"const CFG = { inner: { max: 3 } };
+const inner = CFG.inner;
+inner.max = 10;
+export function f(value: string): string {
+  const n = value.trim().length;
+  if (n @@ CFG.inner.max) {
+    return "short";
+  }
+  return "long";
+}
+"#,
+        old: r#"<="#,
+        new: r#"<"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "nested constant assigned",
+        source: r#"const CFG = { inner: { max: 3 } };
+Object.assign(CFG.inner, { max: 10 });
+export function f(value: string): string {
+  const n = value.trim().length;
+  if (n @@ CFG.inner.max) {
+    return "short";
+  }
+  return "long";
+}
+"#,
+        old: r#"<="#,
+        new: r#"<"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "nested constant to a helper",
+        source: r#"const CFG = { inner: { max: 3 } };
+const raise = (c: { max: number }) => {
+  c.max = 10;
+};
+raise(CFG.inner);
+export function f(value: string): string {
+  const n = value.trim().length;
+  if (n @@ CFG.inner.max) {
+    return "short";
+  }
+  return "long";
+}
+"#,
+        old: r#"<="#,
+        new: r#"<"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "nested constant in a list",
+        source: r#"const CFG = { inner: { max: 3 } };
+[CFG.inner].forEach((c) => {
+  c.max = 10;
+});
+export function f(value: string): string {
+  const n = value.trim().length;
+  if (n @@ CFG.inner.max) {
+    return "short";
+  }
+  return "long";
+}
+"#,
+        old: r#"<="#,
+        new: r#"<"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "nested constant by values",
+        source: r#"const CFG = { inner: { max: 3 } };
+for (const c of Object.values(CFG)) c.max = 10;
+export function f(value: string): string {
+  const n = value.trim().length;
+  if (n @@ CFG.inner.max) {
+    return "short";
+  }
+  return "long";
+}
+"#,
+        old: r#"<="#,
+        new: r#"<"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "sort without a negative",
+        source: r#"export function f(xs: number[]): number[] {
+  const ranked = xs.slice().sort((x, y) => (@@ ? 1 : 0));
+  return ranked;
+}
+"#,
+        old: r#"x > y"#,
+        new: r#"x < y"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  expect(f([1, 2, 3])).toEqual([1, 2, 3]);
+});
+"#,
+    },
+    Row {
+        name: "sort by a number of a flag",
+        source: r#"export function f(xs: number[]): number[] {
+  const ranked = xs.slice().sort((x, y) => Number(@@));
+  return ranked;
+}
+"#,
+        old: r#"x > y"#,
+        new: r#"x < y"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  expect(f([1, 2, 3])).toEqual([1, 2, 3]);
+});
+"#,
+    },
+    Row {
+        name: "async helper left running",
+        source: r#"export async function f(n: number): Promise<string> {
+  let size = n;
+  const later = async () => {
+    await null;
+    size = 10;
+  };
+  later();
+  if (size @@ 10) {
+    return "short";
+  }
+  return "long";
+}
+"#,
+        old: r#"<="#,
+        new: r#"<"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+test("a", async () => {
+  expect(await f(3)).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "empty table",
+        source: TRIMMED,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+const rows: string[] = [];
+it.each(rows)("t %s", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "table filtered empty",
+        source: TRIMMED,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+const rows = ["x"].filter((row) => row === "y");
+test.each(rows)("t %s", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "empty suite table",
+        source: TRIMMED,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+const rows: string[] = [];
+describe.each(rows)("t %s", () => {
+  it("a", () => {
+    expect(f(" abc ")).toBe("short");
+  });
+});
+"#,
+    },
+    Row {
+        name: "hook skips",
+        source: TRIMMED,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+beforeEach((ctx) => {
+  ctx.skip();
+});
+it("a", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "renamed skip",
+        source: TRIMMED,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+it("a", ({ skip: bail }) => {
+  bail();
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "context handed on",
+        source: TRIMMED,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { beforeEach, describe, expect, it, test } from "vitest";
+import { f } from "./m";
+const stop = (c: { skip: () => void }) => c.skip();
+it("a", (ctx) => {
+  stop(ctx);
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "changed by another test",
+        source: RETURNED_OBJECT,
+        old: "1",
+        new: "0",
+        test: r#"import { beforeAll, expect, test } from "vitest";
+import { f } from "./m";
+const r = f(["a", "b"]);
+test("a", () => {
+  expect(r.state.value).toBe("b");
+});
+beforeAll(() => {
+  r.next();
+});
+"#,
+    },
+    Row {
+        name: "another member",
+        source: RETURNED_OBJECT,
+        old: "1",
+        new: "0",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const { size } = f(["a", "b"]);
+  expect(size).toBe(2);
+});
+"#,
+    },
+    Row {
+        name: "changed by its sibling",
+        source: RETURNED_OBJECT,
+        old: "1",
+        new: "0",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const { state, next } = f(["a", "b"]);
+  next();
+  expect(state.value).toBe("b");
+});
+"#,
+    },
+    Row {
+        name: "changed by its own method",
+        source: RETURNED_OBJECT,
+        old: "1",
+        new: "0",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const r = f(["a", "b"]);
+  r.next();
+  expect(r.state.value).toBe("b");
+});
+"#,
+    },
+    Row {
+        name: "changed inside an expect",
+        source: RETURNED_OBJECT,
+        old: "1",
+        new: "0",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const r = f(["a", "b"]);
+  expect(r.next()).toBe(undefined);
+  expect(r.state.value).toBe("b");
+});
+"#,
+    },
+    Row {
+        name: "changed through another name",
+        source: RETURNED_OBJECT,
+        old: "1",
+        new: "0",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const r = f(["a", "b"]);
+  const go = r.next;
+  go();
+  expect(r.state.value).toBe("b");
+});
+"#,
+    },
+    Row {
+        name: "handed on",
+        source: RETURNED_OBJECT,
+        old: "1",
+        new: "0",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+test("a", () => {
+  const { state, next } = f(["a", "b"]);
+  [1].forEach(next);
+  expect(state.value).toBe("b");
+});
+"#,
+    },
     Row {
         name: "trim off boundary",
         source: r#"export function f(value: string): string {

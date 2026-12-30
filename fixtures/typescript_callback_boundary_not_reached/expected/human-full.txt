@@ -53,12 +53,12 @@ Evidence
   - infection unknown: TypeScript preview adapter does not yet model infection
   - propagation unknown: TypeScript preview adapter does not yet model propagation
   - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
-  - discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: Every related assertion calls `f` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ. For example, `f("a")` gives `"A"` before the change and `"a"` after it
+  - discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: Every related assertion calls `f` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ. For example, `f("a-z")` gives `"a-Z"` before the change and `"a-z"` after it
   - local flow reaches returned value: const last = m.length + offset > all.length; (line 3)
   - related test src/m.test.ts:4 returns the expected value uses strong exact value oracle: expect(...).toBe(...)
 
 Weakness
-  - Every related assertion calls `f` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ. For example, `f("a")` gives `"A"` before the change and `"a"` after it
+  - Every related assertion calls `f` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ. For example, `f("a-z")` gives `"a-Z"` before the change and `"a-z"` after it
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -90,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_callback_boundary_not_reached/input --diff <cwd>/fixtures/typescript_callback_boundary_not_reached/diff.patch --mode fast probe:src_m.ts:typescript_preview:a08ad7a6
   ripr context --root <cwd>/fixtures/typescript_callback_boundary_not_reached/input --diff <cwd>/fixtures/typescript_callback_boundary_not_reached/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:a08ad7a6
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

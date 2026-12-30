@@ -1,6 +1,7 @@
 //! The names an assertion's observed expression can see in its test file.
 
 use super::*;
+use oxc_ast_visit::{Visit, walk};
 
 pub(super) struct TestFile<'a> {
     program: &'a Program<'a>,
@@ -62,7 +63,7 @@ impl<'a> TestFile<'a> {
         let facts = facts::FileFacts::read(program, &readers);
         let replaced = sources.iter().any(|module| facts.mocked.contains(*module))
             || modules.iter().any(|module| !facts.only_reads(module))
-            || file.source.contains(".prototype");
+            || !facts.keeps_builtins(&file.source);
         (!replaced).then(|| Self {
             program,
             path: file.path.clone(),
@@ -93,8 +94,9 @@ impl<'a> TestFile<'a> {
             None => {
                 let names = facts::FileFacts::read(expression, &[]);
                 let known = |name: &str| {
-                    (self.owners.contains(&name) || self.modules.contains(&name))
-                        && self.facts.declared_once(name)
+                    name == "Boolean"
+                        || (self.owners.contains(&name) || self.modules.contains(&name))
+                            && self.facts.declared_once(name)
                 };
                 if !names.referenced().all(known) {
                     return None;
@@ -106,6 +108,7 @@ impl<'a> TestFile<'a> {
             return None;
         };
         let mut frame = None;
+        let mut first = usize::MAX;
         for (depth, mut names) in scopes.into_iter().enumerate() {
             if depth == 0 {
                 for owner in &self.owners {
@@ -117,9 +120,19 @@ impl<'a> TestFile<'a> {
                     names.push((module, Binding::Value(whole)));
                 }
             }
-            frame = Some(version.run.frame(frame, true, names));
+            let opened = version.run.frame(frame, true, names);
+            first = first.min(opened);
+            frame = Some(opened);
         }
-        version.run.value(&expression.expression, frame?)
+        version.run.test_frames = first..frame? + 1;
+        version.run.alive.clear();
+        let value = version.run.value(&expression.expression, frame?)?;
+        // `next(); expect(state.value)`: the call is not run here.
+        let may_differ = !version.run.alive.is_empty()
+            && observed
+                .start
+                .is_some_and(|start| !self.only_checks_before(&version.run.alive, start));
+        (!may_differ).then_some(value)
     }
 
     pub(super) fn statements(&self) -> &'a [Statement<'a>] {
@@ -144,6 +157,29 @@ impl<'a> TestFile<'a> {
             .iter()
             .all(|name| self.facts.only_reads(name))
             .then_some(())
+    }
+
+    /// See [`facts::FileFacts::keeps_parts`].
+    pub(super) fn keeps_parts(&self, name: &str) -> bool {
+        self.modules.contains(&name) || self.facts.keeps_parts(name)
+    }
+
+    /// Whether the code before `at` does nothing with `names`, and with the
+    /// names declared together with them, but look at them in an `expect(..)`.
+    /// For a name another function declares, the whole file counts as before.
+    fn only_checks_before(&self, names: &BTreeSet<&'a str>, at: u32) -> bool {
+        let mut around = Around { at, inner: None };
+        around.visit_program(self.program);
+        let mut uses = Uses {
+            names: names.iter().map(|name| (*name).to_string()).collect(),
+            at,
+            inner: around.inner,
+            limits: BTreeMap::new(),
+            looked_at: BTreeSet::new(),
+            used: false,
+        };
+        uses.visit_program(self.program);
+        !uses.used
     }
 
     fn names(&self, statements: &'a [Statement<'a>]) -> Vec<(&'a str, Binding<'a>)> {
@@ -272,6 +308,72 @@ impl<'a> TestFile<'a> {
                 self.enter_expression(object, at, scopes)
             }
         }
+    }
+}
+
+/// Finds the innermost function around `at`.
+struct Around {
+    at: u32,
+    inner: Option<oxc_span::Span>,
+}
+
+impl<'a> Visit<'a> for Around {
+    fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        if holds(body.span, self.at) {
+            self.inner = Some(body.span);
+            walk::walk_function_body(self, body);
+        }
+    }
+}
+
+struct Uses {
+    names: BTreeSet<String>,
+    at: u32,
+    inner: Option<oxc_span::Span>,
+    /// Up to where a use of each declared name counts.
+    limits: BTreeMap<String, u32>,
+    /// Where names stand that an `expect(..)` only looks at.
+    looked_at: BTreeSet<u32>,
+    used: bool,
+}
+
+impl<'a> Visit<'a> for Uses {
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        let declared = declarator.id.get_binding_identifiers();
+        if declared
+            .iter()
+            .any(|name| self.names.contains(name.name.as_str()))
+        {
+            let is_near = self
+                .inner
+                .is_some_and(|inner| holds(inner, declarator.span.start));
+            let limit = if is_near { self.at } else { u32::MAX };
+            for name in declared {
+                let known = self.limits.entry(name.name.to_string()).or_default();
+                *known = (*known).max(limit);
+            }
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if matches!(&call.callee, Expression::Identifier(name) if name.name == "expect") {
+            for argument in call.arguments.iter().filter_map(Argument::as_expression) {
+                let mut looked = argument;
+                while let Some(member) = looked.as_member_expression() {
+                    looked = member.object();
+                }
+                if let Expression::Identifier(name) = looked {
+                    self.looked_at.insert(name.span.start);
+                }
+            }
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+        let limit = self.limits.get(name.name.as_str()).copied().unwrap_or(0);
+        self.used |= name.span.start < limit && !self.looked_at.contains(&name.span.start);
     }
 }
 

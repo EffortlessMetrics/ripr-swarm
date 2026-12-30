@@ -159,10 +159,11 @@ is a client presentation limit, not missing server evidence.
 
 Compare every executable command with
 `server_capabilities.executeCommandProvider.commands`. Zero unknown command IDs may be
-offered. Current RIPR lenses offer `ripr.refresh` and label the action "Refresh
-saved-workspace analysis" before the cached advisory. Invoke the real built-in lens action
-and record the resulting server request and response. This refresh does not execute tests
-or repair code.
+offered. For a finding with related tests, a client that advertises `window/showDocument` gets a
+lens that runs `ripr.showRelatedTest` (its title ends `open <test>`). A client without it
+gets `ripr.refresh` (the title ends `refresh saved workspace`). Invoke the real built-in
+lens action and record the resulting server request and response. Neither command executes
+tests or repairs code.
 
 The earlier measured rehearsal used informational lenses with an empty command ID and did
 not exercise clicking them; it does not establish the current executable lens journey. VS

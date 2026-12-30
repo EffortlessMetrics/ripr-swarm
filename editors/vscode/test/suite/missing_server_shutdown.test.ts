@@ -72,7 +72,7 @@ function pendingMissingServer(missingResolutions = 1) {
         stop: async () => { stopped += 1; events.push('stop'); }
       };
     },
-    createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+    createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
     readFile: async () => undefined,
     runRipr: async () => '',
     writeClipboard: async () => undefined,

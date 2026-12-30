@@ -219,9 +219,14 @@ fn missing_and_ambiguous_inputs_cannot_select_a_runner() -> Result<(), String> {
             .iter()
             .any(|s| s == "package_manager_ambiguous")
     );
+    // The refusal names the path in its component spelling, which uses the
+    // host separator (`..\\escape.js` on Windows).
     assert_eq!(
         project(&root, &["../escape.js"]),
-        Err("invalid project path \"../escape.js\". Supply a repository-relative file".into())
+        Err(format!(
+            "invalid project path {:?}. Supply a repository-relative file",
+            Path::new("..").join("escape.js")
+        ))
     );
     Ok(())
 }

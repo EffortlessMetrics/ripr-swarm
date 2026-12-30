@@ -8,8 +8,9 @@
 //! the test file imports, an exact matcher with a literal expected side, and
 //! test files that leave the built-ins the reading used alone.
 
-use super::projected_read::source_only_reads_global;
-use super::unseen_change::{CONTENT_MATCHERS, analyzed_source, owner_versions};
+use super::unseen_change::{
+    CONTENT_MATCHERS, analyzed_source, owner_versions, source_only_reads_global,
+};
 use super::*;
 use crate::analysis::language::typescript::version_run::{
     Observed, ObservingFile, Pin, PinnedFile, Witness, change_is_witnessed,
@@ -167,6 +168,7 @@ fn pin(assertion: &TypeScriptAssertion) -> Option<Pin> {
             .expected_value_or_variant
             .clone()
             .or_else(|| assertion.dynamic_expected_text.clone())?,
+        settles: assertion.settles_subject,
         line: assertion.line,
     })
 }

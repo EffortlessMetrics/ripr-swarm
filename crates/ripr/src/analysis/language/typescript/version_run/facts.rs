@@ -21,6 +21,20 @@ const WRITING_METHODS: [&str; 14] = [
     "compile",
 ];
 
+/// Built-in objects whose functions the reader runs as the language has them.
+const BUILTINS: [&str; 10] = [
+    "Array",
+    "Boolean",
+    "JSON",
+    "Math",
+    "Number",
+    "Object",
+    "Reflect",
+    "RegExp",
+    "String",
+    "globalThis",
+];
+
 #[derive(Default)]
 pub(super) struct FileFacts {
     /// Names assigned, updated, deleted from, or changed through a method;
@@ -36,9 +50,13 @@ pub(super) struct FileFacts {
     /// References, and the ones that can only read.
     references: BTreeMap<String, usize>,
     reads: BTreeMap<String, usize>,
+    /// The references that cannot hand out an array or object held inside.
+    inner_reads: BTreeMap<String, usize>,
     /// Functions known not to change or keep an argument.
     readers: Vec<String>,
     in_target: usize,
+    /// See [`FileFacts::keeps_builtins`].
+    hands_on_a_builtin: bool,
 }
 
 impl FileFacts {
@@ -58,9 +76,37 @@ impl FileFacts {
                 == self.reads.get(name).copied().unwrap_or(0)
     }
 
+    /// Whether no line of the file can hold a part of `name` to change it
+    /// there (`const user = input.user; user.name = "a"`): each reference is
+    /// looked at in an `expect(..)`, goes to a function known only to read, or
+    /// is an operand.
+    pub(super) fn keeps_parts(&self, name: &str) -> bool {
+        self.references.get(name).copied().unwrap_or(0)
+            == self.inner_reads.get(name).copied().unwrap_or(0)
+    }
+
     /// Whether `name` has one declaration in the whole file.
     pub(super) fn declared_once(&self, name: &str) -> bool {
         self.declared.get(name) == Some(&1)
+    }
+
+    /// Whether `Boolean` can be anything but the built-in function here.
+    pub(super) fn replaces_boolean(&self) -> bool {
+        self.declared.contains_key("Boolean") || self.written.contains("Boolean")
+    }
+
+    /// Whether the built-in functions are the language's own as far as the file
+    /// shows: it writes to none, declares none again, keeps none under another
+    /// name, reaches no prototype, and imports no local module for its effect
+    /// alone (`import "./setup"`).
+    pub(super) fn keeps_builtins(&self, source: &str) -> bool {
+        !self.hands_on_a_builtin
+            && !BUILTINS
+                .iter()
+                .any(|name| self.written.contains(*name) || self.declared.contains_key(*name))
+            && !["prototype", "getPrototypeOf", "__proto__"]
+                .iter()
+                .any(|name| source.contains(name))
     }
 
     /// The names the file refers to.
@@ -71,6 +117,23 @@ impl FileFacts {
     fn reads(&mut self, expression: &Expression<'_>) {
         if let Expression::Identifier(name) = unwrapped_any(expression) {
             *self.reads.entry(name.name.to_string()).or_default() += 1;
+        }
+    }
+
+    /// `expression`, a name or a member of one, is used up where it stands.
+    fn reads_inside(&mut self, mut expression: &Expression<'_>) {
+        loop {
+            expression = unwrapped_any(expression);
+            match expression {
+                Expression::Identifier(name) => {
+                    *self.inner_reads.entry(name.name.to_string()).or_default() += 1;
+                    return;
+                }
+                other => match other.as_member_expression() {
+                    Some(member) => expression = member.object(),
+                    None => return,
+                },
+            }
         }
     }
 
@@ -126,6 +189,21 @@ impl<'a> Visit<'a> for FileFacts {
         *self.declared.entry(name.name.to_string()).or_default() += 1;
     }
 
+    fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
+        self.hands_on_a_builtin |=
+            import.specifiers.is_none() && is_project_code(&import.source.value);
+        walk::walk_import_declaration(self, import);
+    }
+
+    fn visit_variable_declarator(&mut self, declared: &VariableDeclarator<'a>) {
+        if let Some(value) = &declared.init
+            && let Expression::Identifier(name) = unwrapped_any(value)
+        {
+            self.hands_on_a_builtin |= BUILTINS.contains(&name.name.as_str());
+        }
+        walk::walk_variable_declarator(self, declared);
+    }
+
     fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
         self.in_target += 1;
         walk::walk_assignment_target(self, target);
@@ -164,6 +242,8 @@ impl<'a> Visit<'a> for FileFacts {
         if binary.operator == BinaryOperator::In {
             self.reads(&binary.right);
         }
+        self.reads_inside(&binary.left);
+        self.reads_inside(&binary.right);
         walk::walk_binary_expression(self, binary);
     }
 
@@ -191,10 +271,18 @@ impl<'a> Visit<'a> for FileFacts {
                     | "Array.isArray"
             ) || self.readers.contains(&callee)
         });
+        // `Object.values(input)` hands the parts on; the others do not.
+        let keeps_parts = !matches!(
+            dotted(&call.callee).as_deref(),
+            Some("Object.values" | "Object.entries" | "Object.freeze")
+        );
         if reader {
             for argument in &call.arguments {
                 if let Some(argument) = argument.as_expression() {
                     self.reads(argument);
+                    if keeps_parts {
+                        self.reads_inside(argument);
+                    }
                 }
             }
         } else if let Some(Argument::Identifier(changed)) = call.arguments.first()
@@ -323,7 +411,8 @@ fn is_project_code(module: &str) -> bool {
         && !ASSETS.contains(&extension)
 }
 
-/// The literals written on one line.
+/// The literals written on one line, and after them the ones on the owner's
+/// other lines: a changed default may decide only above a limit written there.
 #[derive(Default)]
 pub(super) struct LineLiterals {
     pub(super) words: Vec<String>,
@@ -334,12 +423,19 @@ pub(super) struct LineLiterals {
 }
 
 impl LineLiterals {
-    pub(super) fn read(program: &Program<'_>, line: &Range<u32>) -> Self {
-        let mut literals = Self {
-            line: line.clone(),
-            ..Self::default()
+    pub(super) fn read(program: &Program<'_>, line: &Range<u32>, owner: Range<u32>) -> Self {
+        let on = |line: Range<u32>| {
+            let mut literals = Self {
+                line,
+                ..Self::default()
+            };
+            literals.visit_program(program);
+            literals
         };
-        literals.visit_program(program);
+        let mut literals = on(line.clone());
+        let others = on(owner);
+        literals.words.extend(others.words);
+        literals.numbers.extend(others.numbers);
         literals
     }
 
@@ -376,7 +472,11 @@ impl<'a> Visit<'a> for LineLiterals {
     }
 
     fn visit_numeric_literal(&mut self, literal: &NumericLiteral<'a>) {
-        if self.holds(literal.span) && self.numbers.len() < 4 {
+        let known = self
+            .numbers
+            .iter()
+            .any(|known| known.total_cmp(&literal.value).is_eq());
+        if self.holds(literal.span) && !known && self.numbers.len() < 6 {
             self.numbers.push(literal.value);
         }
     }

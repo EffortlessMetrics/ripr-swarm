@@ -276,6 +276,38 @@ fn an_unseen_edit_comes_with_a_call_that_tells_the_versions_apart() -> Result<()
     Ok(())
 }
 
+/// An empty list gives an empty list on both versions (#21477).
+#[test]
+fn an_empty_list_is_asked_about_with_items() -> Result<(), String> {
+    let unseen = unseen(
+        "export function f(xs: number[]) {\n  return xs.map((x) => @@);\n}\n",
+        "x * 2",
+        "x * 3",
+        "import { f } from \"./m\";\nit(\"c\", () => { expect(f([])).toEqual([]); });\n",
+        &["f([])"],
+    )
+    .ok_or("the edit was not read as unseen")?;
+    let call = unseen.example.map(|example| example.call);
+    assert_eq!(call.as_deref(), Some("f([2, 3])"));
+    Ok(())
+}
+
+/// The changed number is asked about however often the line repeats another.
+#[test]
+fn a_line_with_many_numbers_is_asked_about_at_the_changed_one() -> Result<(), String> {
+    let unseen = unseen(
+        "export function f(y: number) {\n  return (y % 4 === 0 && y % 100 !== 0) || @@ === 0;\n}\n",
+        "y % 400",
+        "y % 300",
+        "import { f } from \"./m\";\nit(\"c\", () => { expect(f(2024)).toBe(true); });\n",
+        &["f(2024)"],
+    )
+    .ok_or("the edit was not read as unseen")?;
+    let call = unseen.example.map(|example| example.call);
+    assert_eq!(call.as_deref(), Some("f(400)"));
+    Ok(())
+}
+
 #[test]
 fn a_name_the_test_binds_itself_is_not_the_owner() {
     let source = "export function f(n: number) {\n  return @@;\n}\n";
@@ -370,6 +402,43 @@ fn a_fallback_no_input_uses_is_unseen() {
     assert_eq!(read(source, "a ?? 7", "a ?? 8", "f()"), None);
 }
 
+/// `Boolean(..)` reads like `!!(..)`, unless a file gives the name another
+/// meaning (#21991).
+#[test]
+fn a_boolean_call_is_read_like_a_double_negation() {
+    let source = "export function f(n: number) {\n  return @@;\n}\n";
+    let blind = |source: &str, top: &str, observed: &str| {
+        let test = format!(
+            "import {{ f }} from \"./m\";\n{top}it(\"t\", () => {{ expect({observed}).toBe(true); }});\n"
+        );
+        unseen(source, "n + 1", "n * 2", &test, &[observed]).is_some()
+    };
+    assert!(blind(source, "", "!!(f(1) === 2)"));
+    assert!(blind(source, "", "Boolean(f(1) === 2)"));
+    assert!(blind(source, "", "Boolean(f(1) === 2 && f(1) < 3)"));
+    assert!(blind(source, "", "!Boolean(f(1) === 9)"));
+    assert!(!blind(source, "", "Boolean(f(2) === 3)"));
+    assert!(!blind(
+        source,
+        "const Boolean = (v: any) => log(v);\n",
+        "Boolean(f(1) === 2)"
+    ));
+    let own = format!("import {{ Boolean }} from \"./own\";\n{source}");
+    // The test file's `Boolean` is still the built-in; the owner's is not.
+    assert!(blind(&own, "", "Boolean(f(1) === 2)"));
+    let calls_own = own.replace("@@", "Boolean(n) ? @@ : 0");
+    assert!(!blind(&calls_own, "", "!!(f(1) === 2)"));
+    let calls = source.replace("@@", "Boolean(n) ? @@ : 0");
+    assert!(blind(&calls, "", "!!(f(1) === 2)"));
+    // The name in another scope does not stop a check that never calls it.
+    let echo = "function echo(Boolean: any) { return Boolean; }\n";
+    let beside = format!("{echo}{source}");
+    assert!(blind(&beside, "", "!!(f(1) === 2)"));
+    assert!(blind(source, echo, "!!(f(1) === 2)"));
+    assert!(blind(&beside, "", "Boolean(f(1) === 2)"));
+    assert!(!blind(source, echo, "Boolean(f(1) === 2)"));
+}
+
 #[test]
 fn a_change_of_the_sign_of_zero_alone_has_no_example() {
     let source = "export function f(a: number, b: number) {\n  return @@;\n}\n";
@@ -421,6 +490,7 @@ fn witnessed(source: &str, old: &str, new: &str, observed: &str, test: &str) -> 
                     by_content: false,
                 },
                 expected: expected.to_string(),
+                settles: false,
                 line: 3,
             }],
         }],
@@ -641,6 +711,58 @@ fn a_runaway_loop_ends_the_reading() {
 }
 
 #[test]
+fn two_returned_functions_are_not_read_as_a_difference() {
+    let differ = |old: &str, new: &str| {
+        results_differ(
+            OwnerVersions {
+                file: PathBuf::from("m.ts"),
+                name: "f".to_string(),
+                old_source: old.to_string(),
+                new_source: new.to_string(),
+                old_line: 0..old.len() as u32,
+                new_line: 0..new.len() as u32,
+            },
+            &["11".to_string()],
+        )
+    };
+    let source = |operator: &str, value: &str| {
+        format!("export function f(x: number) {{ return x {operator} 10 ? {value} : 0; }}")
+    };
+    let versions = |value: &str| differ(&source(">", value), &source(">=", value));
+    assert_eq!(versions("1"), Some(false));
+    assert_eq!(versions("(() => 1)"), None);
+    // Chai's `equal(0)` passes for `-0`.
+    let signed = differ(&source("===", "-0"), &source(">=", "-0"));
+    assert_eq!(signed, Some(false));
+    assert_eq!(versions("{ run: () => 1 }"), None);
+    assert_eq!(differ(&source("===", "1"), &source(">=", "1")), Some(true));
+    // `toEqual` passes for both results.
+    let arms = |first: &str, second: &str| {
+        let source = |operator: &str| {
+            format!(
+                "export function f(x: number) {{ return x {operator} 11 ? {first} : {second}; }}"
+            )
+        };
+        differ(&source(">"), &source(">="))
+    };
+    assert_eq!(arms("{ a: 1, b: 2 }", "{ b: 2, a: 1 }"), Some(false));
+    assert_eq!(arms("{ a: 1, b: undefined }", "{ a: 1 }"), Some(false));
+    assert_eq!(arms("{ a: 1, b: null }", "{ a: 1 }"), Some(true));
+    assert_eq!(arms("[1, { a: 1 }]", "[1, { a: 2 }]"), Some(true));
+    // Another function of the file can hand out the inner object.
+    let limits = |held: &str, read: &str| {
+        let source = |operator: &str| {
+            format!(
+                "const c = {held}; export function f(x: number) {{ return x {operator} c.{read}; }}"
+            )
+        };
+        differ(&source(">"), &source(">="))
+    };
+    assert_eq!(limits("{ lim: 11 }", "lim"), Some(true));
+    assert_eq!(limits("{ inner: { lim: 11 } }", "inner.lim"), None);
+}
+
+#[test]
 fn each_round_of_a_loop_has_its_own_variable() {
     let source = "export function f(n: number): number[] {\n  const fs: (() => number)[] = [];\n  for (let i = 0; i < n; i++) fs.push(() => i);\n  return fs.map((g) => @@);\n}\n";
     let reads = |new: &str, test: &str| {
@@ -654,4 +776,74 @@ fn each_round_of_a_loop_has_its_own_variable() {
     assert!(!reads("0", "f(2)"));
     // 0 and 1 are their own squares.
     assert!(reads("g() * g()", "f(2)"));
+}
+
+/// JavaScript visits the items the body of `for (const x of list)` adds to
+/// `list`, which the reader does not follow.
+#[test]
+fn a_list_that_grows_while_it_is_walked_is_not_read() {
+    let reads = |start: &str, body: &str, call: &str| {
+        let source = format!(
+            "export function f(n: number): number {{\n  const todo = {start};\n  const seen: number[] = [];\n  let sum = 0;\n  for (const x of todo) {{\n    sum += @@;\n    {body}\n  }}\n  return sum;\n}}\n"
+        );
+        let test = format!(
+            "import {{ f }} from \"./m\";\nit(\"c\", () => {{\n  expect({call}).toBe(0);\n}});\n"
+        );
+        unseen(&source, "x * 2", "x", &test, &[call]).is_some()
+    };
+    for body in [
+        "if (x < 3) todo.push(x + 1);",
+        "if (x < 3) todo.unshift(x + 1);",
+        "if (x < 3) todo.push(...[x + 1]);",
+        "if (x < 3) { const add = () => todo.push(x + 1); add(); }",
+    ] {
+        assert!(!reads("[n]", body, "f(0)"), "{body}");
+    }
+    // Nothing was added, or another list grew: both versions add up to 0.
+    for body in ["if (x > 3) todo.push(x + 1);", "seen.push(x);", ""] {
+        assert!(reads("[n]", body, "f(0)"), "{body}");
+    }
+    // The list may grow again once the loop is over.
+    let source = "export function f(n: number): number {\n  const todo = [n];\n  let sum = 0;\n  for (const x of todo) sum += @@;\n  todo.push(n);\n  return sum + todo.length;\n}\n";
+    let test = "import { f } from \"./m\";\nit(\"c\", () => {\n  expect(f(0)).toBe(2);\n});\n";
+    assert!(unseen(source, "x * 2", "x", test, &["f(0)"]).is_some());
+}
+
+/// A file may replace a built-in function in ways that the text of the owner
+/// and of the assertion does not show.
+#[test]
+fn a_file_that_may_replace_a_builtin_is_not_read() {
+    let reads = |module: &str, test: &str| {
+        let source =
+            format!("{module}export function f(s: string): boolean {{\n  return @@;\n}}\n");
+        let test = format!(
+            "{test}import {{ f }} from \"./m\";\nit(\"c\", () => {{\n  expect(f(\"a\")).toBe(true);\n}});\n"
+        );
+        unseen(
+            &source,
+            "Number.isInteger(s.trim().length) && s.length < 3",
+            "Number.isInteger(s.trim().length) && s.length < 4",
+            &test,
+            &["f(\"a\")"],
+        )
+        .is_some()
+    };
+    assert!(reads("", ""));
+    assert!(reads("import \"node:fs\";\n", "import \"vitest\";\n"));
+    assert!(reads(
+        "const n = Number(\"1\");\n",
+        "const n = [\"1\"].map(Number);\n"
+    ));
+    for text in [
+        "import \"./setup\";\n",
+        "const M = Number;\nM.isInteger = () => false;\n",
+        "namespace Number {\n  export const isInteger = (n: any) => false;\n}\n",
+        "Number.isInteger = () => false;\n",
+        "(String.prototype as any).trim = () => \"\";\n",
+        "(String as any)[\"prototype\"].trim = () => \"\";\n",
+        "Object.getPrototypeOf(\"\").trim = () => \"\";\n",
+    ] {
+        assert!(!reads(text, ""), "module: {text}");
+        assert!(!reads("", text), "test: {text}");
+    }
 }

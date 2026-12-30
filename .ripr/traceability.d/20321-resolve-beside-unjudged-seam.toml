@@ -1,0 +1,16 @@
+# An unjudged seam outside a comment's own function does not hold the comment open (#20321).
+[[extend]]
+id = "RIPR-SPEC-0025"
+tests = [
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::an_unjudged_seam_outside_the_fixed_function_does_not_hold_its_comment",
+  "crates/ripr/src/output/baseline_delta/tests.rs::an_unjudged_seam_elsewhere_releases_only_a_line_in_a_fully_judged_function",
+  "crates/ripr/src/app/agent_brief/bounded/tests.rs::only_changed_functions_without_an_unjudged_seam_are_listed_as_judged",
+  "crates/ripr/src/output/review_comments/tests.rs::review_comments_scope_names_fully_judged_changed_functions",
+  "crates/ripr/tests/generated_review_workflow/main.rs::a_real_run_rewrites_the_inline_comment_beside_an_unjudged_unchanged_function",
+]
+code = [
+  "crates/ripr/src/app/agent_brief.rs",
+  "crates/ripr/src/app/agent_brief/bounded.rs",
+  "crates/ripr/src/output/review_comments/mod.rs",
+  "crates/ripr/src/output/baseline_delta.rs",
+]
