@@ -156,3 +156,37 @@ fn an_uncommitted_gitattributes_edit_cannot_hide_a_committed_change() -> Result<
     );
     Ok(())
 }
+
+/// #20768: a change to generated files only was called an input without file
+/// changes, with advice about a `--diff` path nobody passed.
+#[test]
+fn a_change_to_marked_files_only_is_not_called_an_empty_input() -> Result<(), String> {
+    let check = |attributes: &str| -> Result<(String, String), String> {
+        let repo = TempRepo::create(attributes)?;
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .args(["check", "--base", "HEAD~1", "--root"])
+            .arg(&repo.root)
+            .output()
+            .map_err(|error| error.to_string())?;
+        assert!(output.status.success(), "{output:?}");
+        Ok((
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ))
+    };
+    let (stdout, stderr) = check("src/*.rs linguist-generated\n")?;
+    assert!(!stderr.contains("no parseable file changes"), "{stderr}");
+    assert!(!stderr.contains("--diff"), "{stderr}");
+    for expected in [
+        "2 changed file(s) are marked generated or vendored in .gitattributes",
+        "Safe next action: the changed files named in the scope note above were left out",
+    ] {
+        assert!(stdout.contains(expected), "{expected}: {stdout}");
+    }
+    assert!(!stdout.contains("no changed tracked files"), "{stdout}");
+    // One marked file beside an analyzed one keeps the normal report.
+    let (stdout, _) = check("src/proto.rs linguist-generated\n")?;
+    assert!(stdout.contains("src/price.rs"), "{stdout}");
+    assert!(!stdout.contains("were left out of this check"), "{stdout}");
+    Ok(())
+}
