@@ -890,6 +890,12 @@ fn boundary_evidence_from_test_calls(
         // The loop above kept only the calls that get to the comparison.
         kept_out = kept_off_by(&rows);
     }
+    let kept_out: HashMap<*const CallRow, &condition_reach::Unreached> = rows
+        .iter()
+        .zip(&kept_out)
+        .filter_map(|(row, unreached)| Some((std::ptr::from_ref(row), unreached.as_ref()?)))
+        .collect();
+    let kept_out_by = |row: &CallRow| kept_out.get(&std::ptr::from_ref(row)).copied();
     let mut observed_values: Vec<ValueFact> = rows
         .iter()
         .flat_map(|row| {
@@ -1182,11 +1188,9 @@ fn boundary_evidence_from_test_calls(
     // (#18250). A unit-step walk passes every value up to the bound, so it
     // keeps the equality rule. A discarded call places an input the test does
     // not observe (#18243).
-    let observed_rows: Vec<(&CallRow, Option<&condition_reach::Unreached>)> = rows
+    let observed_rows: Vec<&CallRow> = rows
         .iter()
-        .zip(&kept_out)
-        .filter(|(row, _)| !discarded_call::result_is_unread(row, related_candidates, returns))
-        .map(|(row, unreached)| (row, unreached.as_ref()))
+        .filter(|row| !discarded_call::result_is_unread(row, related_candidates, returns))
         .collect();
     let moved = (!equality_gate && walk.is_none())
         .then(|| {
@@ -1215,8 +1219,8 @@ fn boundary_evidence_from_test_calls(
         .filter(|moved| {
             !moved.same_on_integers()
                 // A call that leaves before the line is no such witness.
-                || observed_rows.iter().any(|(row, unreached)| {
-                    unreached.is_none()
+                || observed_rows.iter().any(|row| {
+                    kept_out_by(row).is_none()
                         && candidates(&moved.variable, row)
                             .iter()
                             .any(|value| moved.splits(value) == Some(true))
@@ -1231,7 +1235,8 @@ fn boundary_evidence_from_test_calls(
         // reader cannot see, the assertion may read that one instead.
         let needs_a_read = below_guards && (gaps || moved.is_reversed());
         let mut kept_off = None;
-        for &(row, unreached) in &observed_rows {
+        for &row in &observed_rows {
+            let unreached = kept_out_by(row);
             let found = candidates(&moved.variable, row);
             unread |= found.is_empty();
             for value in &found {
@@ -1320,8 +1325,8 @@ fn boundary_evidence_from_test_calls(
     // A call that never gets to the guard shows neither of its sides.
     let entering_rows: Vec<&CallRow> = observed_rows
         .iter()
-        .filter(|(_, unreached)| unreached.is_none())
-        .map(|(row, _)| *row)
+        .copied()
+        .filter(|row| kept_out_by(row).is_none())
         .collect();
     // Equality skips a new strict arm (#21929) but enters an old body
     // behind a new inclusive guard (#22074). Both run the old code there.
@@ -1349,11 +1354,10 @@ fn boundary_evidence_from_test_calls(
         // add, unless the way to it already excludes every such input.
         let kept_off = observed_rows
             .first()
-            .and_then(|(row, unreached)| unreached.map(|why| (*row, why)))
+            .and_then(|row| kept_out_by(row).map(|why| (*row, why)))
             .filter(|_| entering_rows.is_empty() && !gaps && setup_side.is_none());
         if let Some((row, why)) = kept_off {
-            let all: Vec<&CallRow> = observed_rows.iter().map(|(row, _)| *row).collect();
-            if let Some(verdict) = read(&all, &mut ObservedCalls::default()) {
+            if let Some(verdict) = read(&observed_rows, &mut ObservedCalls::default()) {
                 let mut evidence = verdict.with_calls(ObservedCalls::default());
                 evidence.activation = BoundaryActivation::Missing;
                 evidence.reason = format!(
@@ -1377,9 +1381,9 @@ fn boundary_evidence_from_test_calls(
             return Some(verdict.with_calls(observed_calls));
         }
     }
-    let mut same_result = false;
     let mut kept_off = None;
-    for (row, unreached) in rows.iter().zip(&kept_out) {
+    let mut same_result = false;
+    for row in &rows {
         // A call whose result no strong assertion reads places an input the
         // test does not observe (#18243). Beside a call the reader cannot
         // see, the strong assertion may read that one instead (#20517).
@@ -1470,12 +1474,12 @@ fn boundary_evidence_from_test_calls(
             true
         };
         if witness
-            && let Some(why) = unreached
+            && let Some(why) = kept_out_by(row)
             && (placed_new.is_some() || placed_old.is_some())
         {
             kept_off.get_or_insert((row, why));
         }
-        let witness = witness && unreached.is_none();
+        let witness = witness && kept_out_by(row).is_none();
         if witness && let Some((left_value, right_value)) = placed_new {
             observed_new = true;
             record(&mut observed_calls, row);
@@ -1535,8 +1539,8 @@ fn boundary_evidence_from_test_calls(
                 && old_line_text.is_some_and(|old| integer_equivalent_rewrite(line_text, old))
         })
         .filter(|step| {
-            !rows.iter().zip(&kept_out).any(|(row, unreached)| {
-                unreached.is_none()
+            !rows.iter().any(|row| {
+                kept_out_by(row).is_none()
                     && candidates(&step.variable, row).iter().any(|value| {
                         literals_equal(value, &step.value) == Some(true)
                             && chained_comparison::has_an_order(value)
