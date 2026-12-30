@@ -15,9 +15,10 @@
 //!
 //! The reader only withholds the changed-token credit, and only when the test
 //! calls the method on the same plain name whose field it asserts. A field
-//! inside a call keeps the credit (`return self.items.pop()` changes it), and
-//! so does a test that stores the method's result back on the object or under
-//! its name (`box.count = box.next()`, `box = box.grown()`).
+//! inside a call keeps the credit (`return self.items.pop()` changes it). So
+//! does any test in which the result may reach the object: stored on it
+//! (`box.count = box.next()`), passed on (`box.apply(box.label())`), changed in
+//! place (`box.label().append(2)`), or handled by code outside the test.
 
 use super::super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::super::related_tests::contains_member_reference;
@@ -104,7 +105,7 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 /// Whether every place where `assertion` spells `field` reads it from an
-/// object the test calls `owner` on, and the test never puts the result there.
+/// object the test calls `owner` on, and the result cannot have reached it.
 pub(super) fn reads_only_the_input(
     assertion: &str,
     field: &str,
@@ -120,7 +121,7 @@ pub(super) fn reads_only_the_input(
             return false;
         };
         if !contains_member_reference(&test.body_text, object, &owner.name)
-            || takes_the_result(&test.body_text, object, field, &owner.name)
+            || !only_checks_the_result(&test.body_text, object, &owner.name)
         {
             return false;
         }
@@ -144,46 +145,140 @@ fn object_before(text: &str) -> Option<&str> {
     .then_some(object)
 }
 
-/// Whether the test may put the method's result on the object or under its
-/// name: it stores to a `field`, binds `object` twice or from the method, or
-/// sets attributes by name. A test that does not parse may do any of these.
-fn takes_the_result(body: &str, object: &str, field: &str, method: &str) -> bool {
+/// Whether every use the test makes of `object` and of the method's result can
+/// be read, so that neither changes a field: the test builds `object` once
+/// from a class, uses it outside its checks only to run the method, and leaves
+/// the result alone or puts it in a name that only checks read.
+fn only_checks_the_result(body: &str, object: &str, method: &str) -> bool {
     let Some((_, statements)) = super::parse_test_function_scope(body) else {
-        return true;
+        return false;
     };
-    let binds_object = |expr: &Expr| {
-        matches!(expr, Expr::Name(name)
-            if name.id.as_str() == object && matches!(name.ctx, ExprContext::Store))
-    };
-    let mut bindings = 0usize;
-    let mut stores = false;
-    visit_exprs_in_statements(&statements, &mut |expr| {
-        bindings += usize::from(binds_object(expr));
-        stores |= match expr {
-            Expr::Attribute(attribute) => {
-                attribute.attr.as_str() == "__dict__"
-                    || attribute.attr.as_str() == field
-                        && matches!(attribute.ctx, ExprContext::Store)
-            }
-            Expr::Name(name) => matches!(name.id.as_str(), "setattr" | "vars"),
-            _ => false,
-        };
-    });
-    if stores || bindings > 1 {
-        return true;
-    }
-    let mut from_the_method = false;
+    let mut all = Uses::default();
+    visit_exprs_in_statements(&statements, &mut |expr| all.record(expr, method));
+    let mut checks = Uses::default();
+    let (mut built, mut runs) = (0usize, 0usize);
+    let mut results: Vec<String> = Vec::new();
     visit_statements(&statements, &mut |statement| {
-        if let Stmt::Assign(assign) = statement
-            && assign.targets.iter().any(binds_object)
-        {
-            walk_expr(&assign.value, &mut |expr| {
-                from_the_method |= matches!(expr, Expr::Attribute(read)
-                    if read.attr.as_str() == method);
-            });
+        let mut check = |expr: &Expr| walk_expr(expr, &mut |expr| checks.record(expr, method));
+        match statement {
+            Stmt::Assert(assert) => {
+                check(&assert.test);
+                if let Some(message) = assert.msg.as_deref() {
+                    check(message);
+                }
+            }
+            Stmt::Expr(alone) if is_unittest_check(&alone.value) => check(&alone.value),
+            Stmt::Expr(alone) => {
+                runs += usize::from(only_runs(&alone.value, object, method));
+            }
+            Stmt::Assign(assign) => {
+                if let [Expr::Name(target)] = assign.targets.as_slice() {
+                    if target.id.as_str() == object {
+                        built += usize::from(builds_from_a_class(&assign.value));
+                    } else if only_runs(&assign.value, object, method) {
+                        runs += 1;
+                        results.push(target.id.to_string());
+                    }
+                }
+            }
+            _ => {}
         }
     });
-    from_the_method
+    built == 1
+        && count(&all.stored, object) == 1
+        && all.method == checks.method + runs
+        && count(&all.loaded, object) == count(&checks.loaded, object) + runs
+        && !checks.runs_on_the_result
+        && results.iter().all(|name| {
+            count(&all.stored, name) == 1
+                && count(&all.loaded, name) == count(&checks.loaded, name)
+                && count(&checks.called_on, name) == 0
+        })
+}
+
+#[derive(Default)]
+struct Uses {
+    /// Reads of an attribute with the method's name, on any object.
+    method: usize,
+    /// Names read and names bound, once per place.
+    loaded: Vec<String>,
+    stored: Vec<String>,
+    /// Names a method is called on.
+    called_on: Vec<String>,
+    /// A method is called on what the method returned (`box.label().pop()`).
+    runs_on_the_result: bool,
+}
+
+impl Uses {
+    fn record(&mut self, expr: &Expr, method: &str) {
+        match expr {
+            Expr::Attribute(attribute) if attribute.attr.as_str() == method => self.method += 1,
+            Expr::Name(name) if matches!(name.ctx, ExprContext::Load) => {
+                self.loaded.push(name.id.to_string());
+            }
+            Expr::Name(name) => self.stored.push(name.id.to_string()),
+            Expr::Call(call) => {
+                if let Expr::Attribute(function) = call.func.as_ref() {
+                    match function.value.as_ref() {
+                        Expr::Name(name) => self.called_on.push(name.id.to_string()),
+                        Expr::Call(inner) => {
+                            self.runs_on_the_result |= matches!(inner.func.as_ref(),
+                                Expr::Attribute(inner) if inner.attr.as_str() == method);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn count(names: &[String], name: &str) -> usize {
+    names.iter().filter(|other| *other == name).count()
+}
+
+/// `box.label(..)`, or `box.label` for a property, with nothing around it and
+/// no second use of `box` or of the method in the arguments.
+fn only_runs(expr: &Expr, object: &str, method: &str) -> bool {
+    let mut uses = Uses::default();
+    let function = match expr {
+        Expr::Call(call) => {
+            let keywords = call.keywords.iter().map(|keyword| &keyword.value);
+            for argument in call.args.iter().chain(keywords) {
+                walk_expr(argument, &mut |expr| uses.record(expr, method));
+            }
+            call.func.as_ref()
+        }
+        other => other,
+    };
+    uses.method == 0
+        && count(&uses.loaded, object) == 0
+        && matches!(function, Expr::Attribute(attribute)
+            if attribute.attr.as_str() == method
+                && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == object))
+}
+
+/// `Box(..)` or `lib.Box(..)`. A helper such as `make()` may run the method.
+fn builds_from_a_class(expr: &Expr) -> bool {
+    let Expr::Call(call) = expr else {
+        return false;
+    };
+    let name = match call.func.as_ref() {
+        Expr::Name(name) => name.id.as_str(),
+        Expr::Attribute(attribute) => attribute.attr.as_str(),
+        _ => return false,
+    };
+    name.trim_start_matches('_')
+        .starts_with(|ch: char| ch.is_uppercase())
+}
+
+/// `self.assertEqual(..)` and its siblings.
+fn is_unittest_check(expr: &Expr) -> bool {
+    matches!(expr, Expr::Call(call)
+        if matches!(call.func.as_ref(), Expr::Attribute(attribute)
+            if attribute.attr.as_str().starts_with("assert")
+                && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "self")))
 }
 
 #[cfg(test)]

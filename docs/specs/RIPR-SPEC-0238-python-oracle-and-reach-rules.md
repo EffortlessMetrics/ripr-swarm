@@ -1734,9 +1734,13 @@ credit when the test calls the method on that same `box`: it holds whatever the
 method returns. The reader covers `self.x` and `cls.x` under operators,
 comparisons, conditions, tuples, lists and f-strings. A field inside a call or a
 subscript keeps the credit, because the call may change it. So does a field of
-another object (`other = box.label()`, `other.spec`), and a test that stores the
-result back (`box.spec = box.label()`, `box = box.label()`) or binds the name
-twice.
+another object (`other = box.label()`, `other.spec`). The credit is withheld only
+where the result cannot reach the object: the test builds the object once from a
+class, uses it outside its checks only to run the method, and leaves the result
+alone or puts it in a name that only checks read. A test that stores the result
+(`box.spec = box.label()`), passes it on (`box.apply(box.label())`), changes it in
+place (`box.label().append(2)`), or gets the object from a helper or fixture keeps
+the credit.
 
 No branch credits a changed constructor argument from a field it does not
 decide (#21283). When the changed line is `ctx = Context("server")` or

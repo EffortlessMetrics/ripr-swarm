@@ -8,9 +8,9 @@ const OLD: &str = "        return 0";
 /// `Box.label` changed from `return 0` to `line`, with the body of one test.
 fn check(line: &str, test: &str, credited: bool) -> Result<(), String> {
     let source = format!(
-        "class Box:\n    def __init__(self, spec, kind=\"k\"):\n        self.spec = spec\n        self.kind = kind\n\n    def label(self):\n        {line}\n\n\nclass Wide(Box):\n    def label(self):\n        return \"wide\"\n"
+        "class Box:\n    def __init__(self, spec, kind=\"k\"):\n        self.spec = spec\n        self.kind = kind\n\n    def label(self):\n        {line}\n\n    def apply(self, value):\n        self.spec = value\n\n    def refresh(self):\n        self.spec = self.label()\n        return self\n\n\nclass Wide(Box):\n    def label(self):\n        return \"wide\"\n\n\ndef refreshed():\n    return Box(\"a\").refresh()\n"
     );
-    let test = format!("from pkg.box import Box, Wide\n\n\ndef test_box():\n{test}");
+    let test = format!("from pkg.box import Box, Wide, refreshed\n\n\ndef test_box():\n{test}");
     let finding = classify(
         &[
             ("pkg/__init__.py", ""),
@@ -69,6 +69,42 @@ fn a_check_of_the_result_keeps_its_credit() -> Result<(), String> {
         (
             "return self.spec + \"!\"",
             "    box = Box(\"a\")\n    out = box.label()\n    setattr(box, \"spec\", out)\n    assert box.spec == \"a!\"\n",
+        ),
+        (
+            "return self.spec + \"!\"",
+            "    box = Box(\"a\")\n    box.apply(box.label())\n    assert box.spec == \"a!\"\n",
+        ),
+        (
+            "return self.spec + \"!\"",
+            "    box = Box(\"a\")\n    v = box.label()\n    box.apply(v)\n    assert box.spec == \"a!\"\n",
+        ),
+        (
+            "return self.spec + \"!\"",
+            "    box = Box(\"a\")\n    box.label()\n    box.refresh()\n    assert box.spec == \"a!\"\n",
+        ),
+        (
+            "return self.spec + \"!\"",
+            "    box = Box(\"a\")\n    same = box\n    same.spec = box.label()\n    assert box.spec == \"a!\"\n",
+        ),
+        (
+            "return self.spec + \"!\"",
+            "    box = Box(Box(\"a\").label())\n    box.label()\n    assert box.spec == \"a!\"\n",
+        ),
+        (
+            "return self.spec + \"!\"",
+            "    box = refreshed()\n    box.label()\n    assert box.spec == \"a!\"\n",
+        ),
+        (
+            "return self.spec",
+            "    box = Box([1])\n    box.label().append(2)\n    assert box.spec == [1, 2]\n",
+        ),
+        (
+            "return self.spec",
+            "    box = Box([1])\n    out = box.label()\n    out += [2]\n    assert box.spec == [1, 2]\n",
+        ),
+        (
+            "return self.spec",
+            "    box = Box([1])\n    out = box.label()\n    out[0] = 9\n    assert box.spec == [9]\n",
         ),
         (
             "return Box(self.spec + \"!\")",
