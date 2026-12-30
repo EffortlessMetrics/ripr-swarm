@@ -545,10 +545,6 @@ fn a_filled_in_value_that_may_raise_or_be_returned_is_no_witness() -> Result<(),
 fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), String> {
     for (name, setup) in [
         ("not None", &["if xs is not None:", "    xs = []"][..]),
-        (
-            "an empty list is replaced",
-            &["if not xs:", "    xs = [1]"][..],
-        ),
         ("or with an item", &["xs = xs or [1]"][..]),
         ("and", &["xs = xs and []"][..]),
         ("another test", &["if ready is None:", "    xs = []"][..]),
@@ -572,6 +568,11 @@ fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), Str
         let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
         assert_eq!(class(&found), "weakly_exposed", "{name}");
     }
+    // Replacing an empty list leaves the five items alone, and running the
+    // function on them shows it: the edit changes this call's result (#21980).
+    let setup = ["if not xs:", "    xs = [1]"];
+    let found = edited(&setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
+    assert_eq!(class(&found), "exposed", "an empty list is replaced");
     Ok(())
 }
 
