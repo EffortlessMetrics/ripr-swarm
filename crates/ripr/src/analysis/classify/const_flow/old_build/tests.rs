@@ -25,28 +25,22 @@ fn a_body_or_visibility_edit_changes_no_route() {
 }
 
 #[test]
-fn a_moved_cargo_lib_path_counts_as_a_redirect() {
-    assert!(super::cargo_lib_root_moved(
-        "[lib]\npath = \"src/old.rs\"\n",
-        "[lib]\npath = \"src/lib.rs\"\n"
-    ));
-    assert!(!super::cargo_lib_root_moved(
-        "[lib]\npath = \"src/lib.rs\"\n",
-        "[lib]\npath = \"src/lib.rs\"\n"
-    ));
-    assert!(super::cargo_lib_root_moved(
-        "[lib]\nname = \"fx\"\ncrate-type = [\"rlib\"]\npath = \"src/old.rs\"\n",
-        "[lib]\nname = \"fx\"\ncrate-type = [\"rlib\"]\npath = \"src/lib.rs\"\n"
-    ));
-    let package = "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n";
-    assert!(!super::cargo_lib_root_moved(
-        &format!("{package}[lib]\npath = \"src/lib.rs\"\n"),
-        &format!("{package}[lib]\npath = \"src/lib.rs\" # still default\n"),
-    ));
-    assert!(!super::cargo_lib_root_moved(
-        &format!("{package}[lib]\npath = \"src/lib.rs\"\n"),
-        &format!("{package}[lib]\nname = \"fx\"\n"),
-    ));
+fn a_library_starts_where_its_manifest_says() {
+    let package = "[package]\nname = \"fx\"\n";
+    let root = |rest: &str| super::library_root(&format!("{package}{rest}"));
+    let default = Some("src/lib.rs".to_string());
+    assert_eq!(root(""), default);
+    assert_eq!(root("[lib]\nname = \"fx\"\n"), default);
+    assert_eq!(
+        root("[lib]\npath = \"src/old.rs\"\n"),
+        Some("src/old.rs".to_string())
+    );
+    // A manifest the diff adds was empty before, and a workspace has none.
+    assert_eq!(super::library_root(""), None);
+    assert_eq!(
+        super::library_root("[workspace]\nmembers = [\"a\"]\n"),
+        None
+    );
 }
 
 #[test]

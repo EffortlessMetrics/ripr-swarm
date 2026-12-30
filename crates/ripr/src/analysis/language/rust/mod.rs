@@ -3672,8 +3672,8 @@ impl RustAdapter {
         single_file_patch: bool,
         diff_coverage: &DiffCoverage,
         // Every file of the diff, those the run sets aside included, or `None`
-        // when some Rust code in it is unread. Read for import replay and
-        // changed-constant admission.
+        // when some Rust code in it is unread. Read to know where a
+        // test's imports led before.
         every_changed_file: &dyn Fn() -> Option<Vec<ChangedFile>>,
         deleted_paths: &[PathBuf],
         enabled_languages: &[LanguageId],
@@ -4577,13 +4577,10 @@ impl RustAdapter {
                     diff_coverage.every_source_edit,
                     &diff_coverage.renames,
                 ))
-                .with_changed_consts({
-                    let read_every_changed_file = every_changed_file;
+                .with_changed_consts(
                     classify::ChangedConsts::from_changed_files(&analyzable_changed_files)
-                        .with_old_build(&options.root, read_every_changed_file, || {
-                            deleted_paths.to_vec()
-                        })
-                })
+                        .with_old_build(&options.root, every_changed_file, deleted_paths),
+                )
                 // #14852: every changed file, generated ones included, since
                 // a removed binding anywhere may have rebound `vec`.
                 .with_base_may_rebind_trusted_macros(classify::base_side_may_rebind_trusted_macros(

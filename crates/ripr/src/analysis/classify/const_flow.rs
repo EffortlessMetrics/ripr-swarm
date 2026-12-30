@@ -104,19 +104,17 @@ impl ChangedConsts {
     }
 
     /// Keep the diff of the project at `root`, for the question where a test's
-    /// names led before it. Only a changed constant asks it. `files` gives
-    /// every file of the diff, not only those the run analyzes, or `None` when
-    /// they are not all known; then no test's names are taken to lead as before.
+    /// names led before it. `files` gives every file of the diff, not only
+    /// those the run analyzes, or `None` when they are not all known; then no
+    /// test's names are taken to lead to a constant's reader as before, and none
+    /// is said to have led elsewhere. `deleted` names the files that are gone.
     pub(in crate::analysis) fn with_old_build(
         mut self,
         root: &std::path::Path,
         files: impl FnOnce() -> Option<Vec<ChangedFile>>,
-        deleted_paths: impl FnOnce() -> Vec<std::path::PathBuf>,
+        deleted: &[std::path::PathBuf],
     ) -> Self {
-        if let Some(files) = files() {
-            self.before =
-                old_build::OldBuild::with_deleted_paths(root, Some(files), deleted_paths());
-        }
+        self.before = old_build::OldBuild::new(root, files(), deleted.to_vec());
         self
     }
 
@@ -132,9 +130,16 @@ impl ChangedConsts {
         self.before.prime(&constants, index);
     }
 
-    /// Whether the diff moved a test's import or module path (#22119).
-    pub(in crate::analysis) fn import_redirect_active(&self) -> bool {
-        self.before.redirect_active()
+    /// Whether a call of `test` that reaches `owner` now led to another item
+    /// before the diff (#22119).
+    pub(in crate::analysis) fn turns_test_to(
+        &self,
+        test: &TestSummary,
+        owner: &FunctionSummary,
+        index: &crate::analysis::facts::RustIndex,
+        syntax: &super::OwnerPinSyntax,
+    ) -> bool {
+        self.before.turns_to(test, owner, index, syntax)
     }
 
     /// Whether the names `test` calls `readers` by led to them before the

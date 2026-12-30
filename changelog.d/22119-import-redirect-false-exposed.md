@@ -1,3 +1,2 @@
 <!-- section: Fixed -->
-
-- Rust findings no longer read `exposed` on a changed function when the same diff also redirects the test's import, `#[path]`, `Cargo.toml` `[lib] path`, or a deleted module file (#22119).
+- Rust: a test no longer counts as noticing a changed function when the same diff turned its call to that function. With `pub use self::tw::scale;` rewritten to `pub use self::rates::scale;`, a dropped `#[path]` or a `[lib] path` that now names another file, the test ran other code before, so its result says nothing about the edit (#22119).

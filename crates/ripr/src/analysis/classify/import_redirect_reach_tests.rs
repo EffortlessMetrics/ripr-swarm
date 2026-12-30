@@ -501,3 +501,39 @@ fn method_scale_without_deleted_module_matches_deleted_module_control() -> Resul
     );
     Ok(())
 }
+
+/// A manifest that the diff adds moves no library root (#22119).
+#[test]
+fn a_crate_the_diff_adds_keeps_the_reach_of_its_tests() -> Result<(), String> {
+    let root = temp_root("added-crate")?;
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n".to_string(),
+        ),
+        ("src/lib.rs", rates_body(5)),
+        (
+            "tests/t.rs",
+            "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n"
+                .to_string(),
+        ),
+    ];
+    let mut diff = String::new();
+    for (path, text) in &files {
+        write(&root, path, text)?;
+        diff.push_str(&format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n",
+            text.lines().count()
+        ));
+        for line in text.lines() {
+            diff.push_str(&format!("+{line}\n"));
+        }
+    }
+    let output = findings(&root, &diff)?;
+    let finding = output
+        .iter()
+        .find(|finding| finding.probe.location.line == 2)
+        .ok_or_else(|| "expected a finding on src/lib.rs line 2".to_string())?;
+    assert_ne!(finding.class, ExposureClass::NoStaticPath);
+    Ok(())
+}

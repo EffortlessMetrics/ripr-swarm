@@ -513,14 +513,17 @@ fn classify_with_owner(
             generic_dispatch_only_reach = true;
         }
     }
-    if let Some(owner) = owner_fn
-        && candidate_index.changed_consts().import_redirect_active()
-    {
+    // #22119: a test whose import the diff turned to this function ran another
+    // one before, so its result says nothing about the edit.
+    if let Some(owner) = owner_fn {
         related_tests.retain(|(test, reason)| {
             !reason.establishes_reach(true)
-                || candidate_index
-                    .changed_consts()
-                    .led_to_readers(test, &[owner], index)
+                || !candidate_index.changed_consts().turns_test_to(
+                    test,
+                    owner,
+                    index,
+                    candidate_index.owner_pin_syntax(),
+                )
         });
     }
     // #9871: a changed constant has no owner function, so the finder had no

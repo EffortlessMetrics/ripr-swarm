@@ -215,24 +215,10 @@ pub(in crate::analysis) fn test_calls_the_readers(
     })
 }
 
-pub(in crate::analysis) fn reader_call_prefixes_in_test(
-    test: &TestSummary,
-    name: &str,
-) -> Option<Vec<Option<String>>> {
-    let mut prefixes = call_prefixes(&test.body, name)?;
-    for oracle in &test.assertions {
-        if mentions_call(&oracle.text, name) {
-            let more = call_prefixes(&oracle.text, name)?;
-            prefixes.extend(more);
-        }
-    }
-    Some(prefixes)
-}
-
 /// The path before each `name(` in `text`: `Some("demo")` for
 /// `demo::name(..)`, `None` for a bare call. No answer for a path written with
 /// a space or a comment in it.
-fn call_prefixes(text: &str, name: &str) -> Option<Vec<Option<String>>> {
+pub(super) fn call_prefixes(text: &str, name: &str) -> Option<Vec<Option<String>>> {
     let in_path = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':';
     let masked = mask_comments_and_strings(text);
     let mut prefixes = Vec::new();
@@ -246,9 +232,6 @@ fn call_prefixes(text: &str, name: &str) -> Option<Vec<Option<String>>> {
             return None;
         }
         if prefix.is_empty() {
-            if masked.get(..at).is_some_and(|before| before.ends_with('.')) {
-                continue;
-            }
             prefixes.push(None);
         } else if let Some(path) = prefix.strip_suffix("::") {
             prefixes.push(Some(path.to_string()));
