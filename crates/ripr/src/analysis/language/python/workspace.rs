@@ -1,8 +1,5 @@
 use super::source_utils::normalized_path;
 use super::{LanguageAdapter, PythonAdapter, PythonOwner};
-use crate::analysis::language::first_test::{
-    PythonWorkspaceWalkStats, note_python_pruned_directory, note_python_symlink,
-};
 use crate::config::{is_detectable_generated_python_path, is_python_excluded_dir_everywhere};
 use std::{
     ops::RangeInclusive,
@@ -58,13 +55,11 @@ pub(super) fn collect_workspace_python_files_with_handwritten(
     excluded_file_patterns: &[String],
 ) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let mut walk_stats = PythonWorkspaceWalkStats::default();
     visit_workspace_with_handwritten(
         root,
         root,
         handwritten,
         excluded_file_patterns,
-        &mut walk_stats,
         &mut |file| out.push(file),
     );
     out.sort();
@@ -78,11 +73,9 @@ pub(super) fn visit_workspace_with_handwritten(
     dir: &Path,
     handwritten: &[String],
     excluded_file_patterns: &[String],
-    walk_stats: &mut PythonWorkspaceWalkStats,
     sink: &mut dyn FnMut(PathBuf),
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        walk_stats.unlisted_entries = walk_stats.unlisted_entries.saturating_add(1);
         return;
     };
     for entry in entries.flatten() {
@@ -100,29 +93,18 @@ pub(super) fn visit_workspace_with_handwritten(
         if is_python_excluded_dir_everywhere(name)
             && !crate::config::declared_python_handwritten_under(handwritten, &relative)
         {
-            if python_pruned_boundary_may_hold_indexed_tests(name) {
-                note_python_pruned_directory(walk_stats, &path);
-            }
             continue;
         }
         let file_type = match entry.file_type() {
             Ok(file_type) => file_type,
-            Err(_) => {
-                walk_stats.unlisted_entries = walk_stats.unlisted_entries.saturating_add(1);
-                continue;
-            }
+            Err(_) => continue,
         };
-        if file_type.is_symlink() {
-            note_python_symlink(walk_stats, &path);
-            continue;
-        }
         if file_type.is_dir() {
             visit_workspace_with_handwritten(
                 root,
                 &path,
                 handwritten,
                 excluded_file_patterns,
-                walk_stats,
                 sink,
             );
         } else if file_type.is_file() {
@@ -144,11 +126,4 @@ pub(super) fn visit_workspace_with_handwritten(
 
 pub(super) fn line_is_in_ranges(line: usize, ranges: &[RangeInclusive<usize>]) -> bool {
     ranges.iter().any(|range| range.contains(&line))
-}
-
-/// Pruned directory names whose skipped trees may still hold project tests
-/// (#21966). Repository metadata such as `.git` is excluded from discovery
-/// but must not count as an inconclusive skip.
-fn python_pruned_boundary_may_hold_indexed_tests(name: &str) -> bool {
-    matches!(name, "vendor" | "env" | "venv" | ".venv" | "build" | "dist")
 }

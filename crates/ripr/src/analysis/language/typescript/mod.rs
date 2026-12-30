@@ -3141,16 +3141,12 @@ impl TypeScriptAdapter {
         }
         // A project without tests has none to inspect: ask for a first one.
         if all_tests.is_empty()
+            && workspace_walk_complete
             && read_limits.is_empty()
             && read_failures.is_empty()
             && parse_limits.is_empty()
             && !workspace_files.iter().any(|file| is_test_file(file))
-            && super::first_test::typescript_workspace_admits_no_tests_message(
-                workspace_walk_complete,
-                excluded_file_patterns,
-                source_cache.values().map(String::as_str),
-                &options.root,
-            )
+            && !super::first_test::sources_may_hold_tests(source_cache.values().map(String::as_str))
         {
             super::first_test::ask_for_first_test(
                 &mut findings,
