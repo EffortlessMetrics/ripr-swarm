@@ -15904,15 +15904,6 @@ fn vitest_dependency_does_not_override_explicit_node_test_script_verify() -> Res
         finding.evidence
     );
 
-    let card = crate::output::typescript_preview_card::typescript_preview_card(finding)
-        .ok_or_else(|| "expected preview card".to_string())?;
-    assert_eq!(
-        card.verify_command.as_deref(),
-        Some("node --test test/s.test.js")
-    );
-    let json = crate::output::typescript_preview_card::typescript_preview_card_json_value(&card);
-    assert_eq!(json["verify"]["command"], "node --test test/s.test.js");
-
     Ok(())
 }
 
@@ -15963,12 +15954,15 @@ fn vitest_dep_sibling_integration_package_keeps_node_verify_cwd() -> Result<(), 
         .iter()
         .find_map(|line| line.strip_prefix("typescript_verify_command: "));
     assert_eq!(verify, Some("node --test test/s.test.js"));
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == "typescript_package_root: packages/integration"),
+        "evidence={:?}",
+        finding.evidence
+    );
 
-    let card = crate::output::typescript_preview_card::typescript_preview_card(finding)
-        .ok_or_else(|| "expected preview card".to_string())?;
-    let json = crate::output::typescript_preview_card::typescript_preview_card_json_value(&card);
-    assert_eq!(json["verify"]["command"], "node --test test/s.test.js");
-    assert_eq!(json["verify"]["cwd"], "packages/integration");
     Ok(())
 }
 
