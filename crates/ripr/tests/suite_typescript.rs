@@ -26,6 +26,8 @@ mod typescript_added_alternative;
 mod typescript_added_fallback;
 #[path = "typescript_added_guard.rs"]
 mod typescript_added_guard;
+#[path = "typescript_added_operand.rs"]
+mod typescript_added_operand;
 #[path = "typescript_added_term_early_exit.rs"]
 mod typescript_added_term_early_exit;
 #[path = "typescript_alias_scan_nesting_budget.rs"]
