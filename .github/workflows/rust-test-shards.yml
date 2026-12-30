@@ -438,7 +438,11 @@ jobs:
 
       - name: Required Rust tests (shard ${{ matrix.shard }} of 2)
         id: rust-test-shard
-        timeout-minutes: 40
+        # A hang guard, not a speed limit. The first queue runs divided by kind
+        # of target ran shard 2's tests in 27 to 36 minutes on 2026-12-30, with
+        # the runner's speed as the main difference. A test that hangs at the end
+        # of the slowest run is named by nextest after 20 more (#20418).
+        timeout-minutes: 60
         run: |
           set -o pipefail
           mkdir -p target/nextest/ci
