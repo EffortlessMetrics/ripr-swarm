@@ -922,17 +922,18 @@ fn classify_stub_choices(
 }
 
 /// One finding's route through the same batched completion `ripr check`
-/// uses; `stub_route_seam_choice` is the production caller.
+/// uses; `stub_route_mcp_projection` is the production caller.
 fn stub_route_for_finding(
     root: &Path,
     config: &RiprConfig,
     finding: &Finding,
+    changed: Option<&ChangedLineIndex>,
     seam_index: &mut Option<analysis::FileSeamIndex>,
 ) -> Option<StubRoute> {
     let plan = PendingStubRoute {
         finding_id: finding.id.clone(),
         hidden: false,
-        decision: plan_stub_decision(root, config, finding, None, false, seam_index)?,
+        decision: plan_stub_decision(root, config, finding, changed, false, seam_index)?,
     };
     finish_stub_routes(root, config, vec![plan], |file, ids| {
         classify_stub_choices(root, config, file, ids)
@@ -1045,16 +1046,26 @@ pub(crate) enum StubRouteSeamChoice {
     Unrunnable,
 }
 
-/// The selector a finding's stub route must use, from the same route
-/// decision `ripr check` renders under the loaded configuration. Only an
-/// ambiguous `--at` line changes the location form: `SeamStub` names the
-/// validated seam, and every other outcome on an ambiguous line is
-/// unrunnable rather than a command that refuses.
-pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRouteSeamChoice {
-    let config = crate::config::load_for_root(root).unwrap_or_default();
-    let mut index = None;
-    match stub_route_for_finding(root, &config, finding, &mut index).map(|route| route.decision) {
-        Some(StubRouteDecision::SeamStub { seam_id, .. }) => StubRouteSeamChoice::SeamId(seam_id),
+fn stub_route_decision_was(decision: &StubRouteDecision) -> Option<String> {
+    match decision {
+        StubRouteDecision::Stub { was, .. } | StubRouteDecision::SeamStub { was, .. } => {
+            was.clone()
+        }
+        _ => None,
+    }
+}
+
+fn stub_route_seam_choice_from_decision(
+    root: &Path,
+    config: &RiprConfig,
+    finding: &Finding,
+    decision: Option<&StubRouteDecision>,
+    seam_index: &mut Option<analysis::FileSeamIndex>,
+) -> StubRouteSeamChoice {
+    match decision {
+        Some(StubRouteDecision::SeamStub { seam_id, .. }) => {
+            StubRouteSeamChoice::SeamId(seam_id.clone())
+        }
         Some(StubRouteDecision::Ambiguous { .. } | StubRouteDecision::Withheld { .. }) => {
             StubRouteSeamChoice::Unrunnable
         }
@@ -1071,11 +1082,11 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
                 matches!(
                     resolve_at_location(
                         root,
-                        &config,
+                        config,
                         &file,
                         line,
                         Some(kind),
-                        &mut index,
+                        seam_index,
                         OldCondition::Unstated,
                     ),
                     Err(TestStubError::Ambiguous { .. })
@@ -1088,6 +1099,51 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
             }
         }
     }
+}
+
+/// The route decision `ripr check` would print for one finding (#22115).
+#[cfg(test)]
+pub(crate) fn stub_route_decision_for_finding(
+    root: &Path,
+    finding: &Finding,
+    changed: Option<&ChangedLineIndex>,
+) -> Option<StubRouteDecision> {
+    let config = crate::config::load_for_root(root).unwrap_or_default();
+    let mut index = None;
+    stub_route_for_finding(root, &config, finding, changed, &mut index).map(|route| route.decision)
+}
+
+/// The selector and `--was` value MCP reads from the same route
+/// `ripr check` renders (#22115).
+pub(crate) fn stub_route_mcp_projection(
+    root: &Path,
+    finding: &Finding,
+    changed: Option<&ChangedLineIndex>,
+) -> (StubRouteSeamChoice, Option<String>) {
+    let config = crate::config::load_for_root(root).unwrap_or_default();
+    let mut index = None;
+    // One seam on the line: the shape of the changed file alone names the
+    // threshold `--was` states. The whole route classifies the package, so
+    // only an ambiguous line, whose seam it picks, pays for that.
+    if let Some((file, line, kind)) = stub_route_location(finding, root) {
+        let old = OldCondition::of_finding(root, finding, changed);
+        match resolve_at_location(root, &config, &file, line, Some(kind), &mut index, old) {
+            Ok(resolution) => {
+                let was = resolution
+                    .outcome
+                    .ok()
+                    .and_then(|stub| stub.replaced_condition);
+                return (StubRouteSeamChoice::Location, was);
+            }
+            Err(TestStubError::Ambiguous { .. }) => {}
+            Err(_) => return (StubRouteSeamChoice::Location, None),
+        }
+    }
+    let route = stub_route_for_finding(root, &config, finding, changed, &mut index);
+    let decision = route.as_ref().map(|route| &route.decision);
+    let was = decision.and_then(stub_route_decision_was);
+    let choice = stub_route_seam_choice_from_decision(root, &config, finding, decision, &mut index);
+    (choice, was)
 }
 
 /// The route decision for one finding, from the resolver
@@ -1247,7 +1303,8 @@ fn const_consumer_route(
     seam_index: &mut Option<analysis::FileSeamIndex>,
     old: OldCondition<'_>,
 ) -> Option<StubRouteDecision> {
-    let source = std::fs::read_to_string(root.join(file)).ok()?;
+    let raw = std::fs::read_to_string(root.join(file)).ok()?;
+    let source = analysis::rust_source_text(raw.as_bytes()).text;
     let lines = source.lines().collect::<Vec<_>>();
     let code = code_lines_of(&source);
     // Test modules (the parser's governed `cfg(test)` inventory) are never
@@ -2023,17 +2080,25 @@ fn resolve_at(
             )
         })
         .collect::<Vec<_>>();
-    let noun = match kind {
-        Some(kind) => format!("{} {noun}", kind.family),
-        None => noun.to_string(),
-    };
     let nearest = if listed.is_empty() {
         "none".to_string()
     } else {
         listed.join(", ")
     };
+    let missing = match kind {
+        Some(kind) => format!(
+            "no {} {noun} is in the function at {file}:{line}",
+            kind.family
+        ),
+        // These candidates are the whole-code gaps. `ripr check` also judges
+        // changed lines that hold no such spot (#15278), so "no gap is here"
+        // would deny a finding it just printed for this line.
+        None => format!(
+            "no gap ripr can stub is in the function at {file}:{line}; `ripr check` can still report a changed line there, and its next step then says how to test it"
+        ),
+    };
     Err(TestStubError::NotFound(format!(
-        "no {noun} is in the function at {file}:{line}; nearest: {nearest}"
+        "{missing}; nearest: {nearest}"
     )))
 }
 

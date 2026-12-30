@@ -1268,7 +1268,7 @@ fn path_from_nearest_manifest(
         if !dir.starts_with(workspace_root) {
             return None;
         }
-        if dir.join("Cargo.toml").is_file() {
+        if crate::analysis::committed_source::is_file_at(&dir.join("Cargo.toml")) {
             let relative = path_components(full.strip_prefix(&dir).ok()?);
             return Some((dir, relative));
         }

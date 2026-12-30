@@ -19,7 +19,13 @@ fn handed_back(marks: &str, calc: &str, may_rebind: bool) -> bool {
     ]
     .into();
     let mut owners = extract_owners(file, calc);
-    mark_returned_functions(&mut owners, file, &sources, &|_, _| may_rebind);
+    mark_returned_functions(
+        &mut owners,
+        file,
+        &sources,
+        &|_, _| may_rebind,
+        &Default::default(),
+    );
     owners
         .iter()
         .any(|owner| owner.name == "price" && !owner.returned_by_decorators.is_empty())
@@ -131,7 +137,13 @@ fn a_mark_that_other_code_acts_on_keeps_the_limit() {
         ]
         .into();
         let mut owners = extract_owners(file, CALC);
-        mark_returned_functions(&mut owners, file, &sources, &|_, _| false);
+        mark_returned_functions(
+            &mut owners,
+            file,
+            &sources,
+            &|_, _| false,
+            &Default::default(),
+        );
         owners
             .iter()
             .flat_map(|owner| &owner.returned_by_decorators)

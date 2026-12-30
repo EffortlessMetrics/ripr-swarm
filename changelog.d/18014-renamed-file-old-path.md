@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A finding on removed code in a renamed file now says which file its old line is in: check output, `human-full`, the editor hover and the MCP brief print the old path beside the old line, and check JSON, the context packet and the MCP gap document carry it as an optional `base_file`. The path is given only when the diff itself states the rename; output for files that kept their path is unchanged (#18014).
