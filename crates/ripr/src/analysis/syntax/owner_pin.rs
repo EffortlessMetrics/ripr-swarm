@@ -8881,7 +8881,8 @@ fn sole_return_guard(function: &ast::Fn) -> Option<String> {
 }
 
 /// Whether `call` is `<operand>.unwrap()` or `<operand>.expect(..)` and all of
-/// its statement.
+/// its statement. An operand that runs statements of its own, as in
+/// `spawn(|| assert_eq!(..)).join().unwrap();`, is left to their own reading.
 fn is_unwrap_statement(call: &ast::MethodCallExpr) -> bool {
     call.name_ref()
         .is_some_and(|name| matches!(name.text(), "unwrap" | "expect"))
@@ -8890,6 +8891,15 @@ fn is_unwrap_statement(call: &ast::MethodCallExpr) -> bool {
             .parent()
             .and_then(ast::ExprStmt::cast)
             .is_some_and(|statement| statement.semicolon_token().is_some())
+        && !call.syntax().descendants().any(|node| {
+            ast::ClosureExpr::can_cast(node.kind())
+                || ast::BlockExpr::can_cast(node.kind())
+                || ast::MacroCall::cast(node).is_some_and(|inner| {
+                    !inner.path().is_some_and(|path| {
+                        matches!(path.syntax().text().to_string().as_str(), "format" | "vec")
+                    })
+                })
+        })
 }
 
 /// The condition of `if <condition> { return Err(..); .. }` with no `else`:

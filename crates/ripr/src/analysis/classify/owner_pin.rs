@@ -10624,19 +10624,21 @@ impl OwnerReturnPin {
                 .edited_tests
                 .contains(&(test.file.clone(), test.start_line))
         });
-        if self.constant_body().is_some_and(|body| {
-            // `let expected = ""; assert_eq!(expected, owner(..))`.
-            let bound = receiver_let_bindings(test, expected).and_then(|bindings| {
-                match bindings.as_slice() {
+        // `let expected = ""; assert_eq!(expected, owner(..))`.
+        let written = || {
+            receiver_let_bindings(test, expected)
+                .and_then(|bindings| match bindings.as_slice() {
                     [binding] => binding.trim().strip_prefix('='),
                     _ => None,
-                }
-            });
+                })
+                .unwrap_or(expected)
+        };
+        if self.constant_body().is_some_and(|body| {
             !edited
                 && body.hides_change(
                     call_text,
                     unwrapped,
-                    bound.unwrap_or(expected),
+                    written(),
                     self.pointer_return_change.as_ref(),
                 )
         }) {
@@ -10644,10 +10646,12 @@ impl OwnerReturnPin {
         }
         // #22844: `save(x)` to `save(x)?; Ok(())` succeeds on both versions.
         if !edited
-            && self
-                .guard_operands
-                .as_ref()
-                .is_some_and(|change| change.old_failed_there == Some(false))
+            && self.guard_operands.as_ref().is_some_and(|change| {
+                change.old_failed_there == Some(false)
+                    && change.unit_success.is_some_and(|success| {
+                        [success.expected(), "()"].contains(&written().trim())
+                    })
+            })
         {
             return false;
         }
