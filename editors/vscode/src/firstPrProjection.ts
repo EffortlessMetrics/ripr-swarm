@@ -442,7 +442,16 @@ const FIRST_PR_PACKET_SELECTED_STATES = new Set([
   ...FIRST_PR_PACKET_NO_ACTION_STATES
 ]);
 
-export function firstPrCommandIsSafe(command: string, redirectRoots: readonly string[]): boolean {
+// A finding that needs a person is read with `ripr check`. The editor shows
+// that command only as the next step of a manual-review packet, so no other
+// packet field admits it.
+const FIRST_PR_MANUAL_REVIEW_COMMAND_PREFIXES: readonly string[] = ['ripr check'];
+
+export function firstPrCommandIsSafe(
+  command: string,
+  redirectRoots: readonly string[],
+  extraPrefixes: readonly string[] = []
+): boolean {
   const windowsQuoting = isWindowsHost();
   if (hasUnsafeShellMetacharacter(command, windowsQuoting)) {
     return false;
@@ -457,7 +466,7 @@ export function firstPrCommandIsSafe(command: string, redirectRoots: readonly st
   return normalized !== ''
     && !testRunnerCommandLeavesScope(normalized)
     && redirectStaysInWorkspace(normalized, redirectRoots, windowsQuoting)
-    && FIRST_PR_SAFE_COMMAND_PREFIXES.some((prefix) =>
+    && [...FIRST_PR_SAFE_COMMAND_PREFIXES, ...extraPrefixes].some((prefix) =>
       normalized === prefix || normalized.startsWith(`${prefix} `)
     );
 }
@@ -591,9 +600,15 @@ export function validateFirstPrPacket(
       detail: 'first-pr packet selected state is not supported by this editor'
     };
   }
+  const nextCommand = stringField(selected, 'next_command');
+  const nextCommandPrefixes = selectedState === FIRST_PR_PACKET_MANUAL_REVIEW_STATE
+    ? FIRST_PR_MANUAL_REVIEW_COMMAND_PREFIXES
+    : [];
   const commands = objectField(packet, 'commands');
   for (const command of stringValues(commands)) {
-    if (!firstPrCommandIsSafe(command, redirectRoots)) {
+    // `commands.next` repeats the selected next command.
+    const prefixes = command === nextCommand ? nextCommandPrefixes : [];
+    if (!firstPrCommandIsSafe(command, redirectRoots, prefixes)) {
       return {
         ...base,
         state: 'unsafeCommand',
@@ -605,10 +620,13 @@ export function validateFirstPrPacket(
     stringField(selected, 'agent_packet_command'),
     stringField(selected, 'verify_command'),
     stringField(selected, 'receipt_command'),
-    stringField(selected, 'next_command'),
     stringField(selected, 'regeneration_command')
   ].filter((value): value is string => value !== undefined);
-  if (selectedCommands.some((command) => !firstPrCommandIsSafe(command, redirectRoots))) {
+  if (
+    selectedCommands.some((command) => !firstPrCommandIsSafe(command, redirectRoots)) ||
+    (nextCommand !== undefined
+      && !firstPrCommandIsSafe(nextCommand, redirectRoots, nextCommandPrefixes))
+  ) {
     return {
       ...base,
       state: 'unsafeCommand',
@@ -714,7 +732,7 @@ export function validateFirstPrPacket(
       ...common,
       state: 'manualReview',
       detail: stringField(selected, 'message'),
-      nextCommand: stringField(selected, 'next_command')
+      nextCommand
     };
   }
   if (status === 'blocked') {

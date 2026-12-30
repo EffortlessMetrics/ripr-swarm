@@ -4047,6 +4047,41 @@ suite('Extension Smoke', () => {
     }));
     assert.strictEqual(mismatchedManualReview.state, 'malformed');
 
+    // `ripr check` is admitted as the next step of a manual-review packet only.
+    const reviewCommand = 'ripr check --root . --base origin/main --format human-full';
+    const manualSelected = manualReviewPacket().selected as Record<string, unknown>;
+    const misplacedReviewCommands: Record<string, unknown>[] = [
+      {
+        status: 'blocked',
+        selected: { state: 'blocked_artifact', next_command: reviewCommand },
+        commands: { next: reviewCommand }
+      },
+      {
+        ...manualReviewPacket(),
+        selected: { ...manualSelected, verify_command: reviewCommand }
+      },
+      {
+        ...manualReviewPacket(),
+        commands: { next: reviewCommand, regenerate: 'ripr check --root elsewhere' }
+      },
+      {
+        ...manualReviewPacket(),
+        selected: { ...manualSelected, next_command: `${reviewCommand} && rm -rf .` },
+        commands: {}
+      },
+      {
+        ...manualReviewPacket(),
+        selected: { ...manualSelected, next_command: 'ripr checkout' },
+        commands: {}
+      }
+    ];
+    for (const packet of misplacedReviewCommands) {
+      const refused = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+        'target/ripr/reports/start-here.json': firstPrPacket(packet)
+      }));
+      assert.strictEqual(refused.state, 'unsafeCommand', JSON.stringify(packet));
+    }
+
     const malformed = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
       'target/ripr/reports/start-here.json': '{not-json'
     }));
