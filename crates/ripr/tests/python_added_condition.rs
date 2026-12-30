@@ -182,9 +182,9 @@ fn an_added_condition_around_old_code_or_with_an_else_arm_keeps_the_verdict() ->
 {
     let old = "def f(values, limit=0):\n    values = values[:2]\n    return sum(values)\n";
     let new = "def f(values, limit=0):\n    if limit > 2:\n        values = values[:2]\n    return sum(values)\n";
-    credited(old, new, &["assert f([1, 2, 3]) == 6"])?;
+    credited(old, new, &["assert f([1, 2, 3], 2) == 6"])?;
     let new = "def f(values, limit=0):\n    if limit > 2:\n        return -1\n    else:\n        values = values[:2]\n    return sum(values)\n";
-    credited(OLD, new, &["assert f([1, 2, 3]) == 3"])
+    credited(OLD, new, &["assert f([1, 2, 3], 2) == 3"])
 }
 
 /// An owner that calls itself can pass an input no test spells.
@@ -368,7 +368,9 @@ fn a_following_name_that_starts_with_else_is_no_arm() -> Result<(), String> {
 /// The header runs for every call; what is missing is an input that makes it true.
 #[test]
 fn the_header_message_does_not_say_the_line_is_unexecuted() -> Result<(), String> {
-    let finding = class_of(OLD, NEW, "if ", &["assert f([1, 2, 3]) == 6"])?;
+    // An ordering comparison may name the missing input instead.
+    let new = NEW.replace("limit > 2", "limit == 3");
+    let finding = class_of(OLD, &new, "if ", &["assert f([1, 2, 3]) == 6"])?;
     let missing = finding["missing"].to_string();
     if missing.contains("unexecuted") || !missing.contains("satisfies the added condition") {
         return Err(format!("the header line runs: {finding}"));
