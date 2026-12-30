@@ -144,9 +144,10 @@ pub(super) struct Inline(String);
 
 impl Inline {
     /// The value for prose outside a code span. It comes from a report file, so
-    /// it renders as text: no link, emphasis or tag.
+    /// it renders as text: no link, emphasis or tag. A lone backtick is escaped
+    /// too, since the value stands inside a longer line.
     pub(super) fn bare(&self) -> String {
-        inline_prose_literal(&self.0)
+        inline_prose_literal(&self.0.replace('`', "\\`"))
     }
 }
 
