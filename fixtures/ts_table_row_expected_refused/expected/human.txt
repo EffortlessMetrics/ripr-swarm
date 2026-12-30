@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/ts_table_row_expected_refused/input
 config: <cwd>/fixtures/ts_table_row_expected_refused/input/ripr.toml
 
-Summary: 10 changed behaviors checked: 0 appear noticed by tests, 7 partly noticed, 0 reached but not noticed, 0 no test path, 3 unclear. 10 found, 0 suppressed by your settings
+Summary: 10 changed behaviors checked: 7 partly noticed, 3 unclear
 
 Changed file(s) by language: typescript = 10
 
@@ -50,23 +50,19 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/ts_table_row_expected_refused/input --diff <cwd>/fixtures/ts_table_row_expected_refused/diff.patch --mode fast probe:src_aliasedKeys.ts:typescript_preview:8dec6447
   ripr context --root <cwd>/fixtures/ts_table_row_expected_refused/input --diff <cwd>/fixtures/ts_table_row_expected_refused/diff.patch --mode fast --at probe:src_aliasedKeys.ts:typescript_preview:8dec6447
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (ripr cannot tell whether the test at `tests/aliasedKeys.test.ts:10` covers this change: its `.toBe(...)` compares against a variable or computed value, not a literal); whether a test notices this change is not established, so check it by hand as the Next step above says before adding or strengthening a test, then rerun `ripr check`
+  no repair start offered: see the Safe next action above for why and what to do
 
 Hidden:
   9 lower-priority finding(s) omitted from default human output (TypeScript preview: 9).
-    - src/derivedTable.ts:2 (unknown: static analysis limited); kind: predicate; reason: Related tests reach `derivedTable` only through a registration under a condition static analysis cannot evaluate (a platform or environment guard); whether they run, and what they…
-    - src/exportedTable.ts:2 (unknown: static analysis limited); kind: predicate; reason: Related tests reach `exportedTable` only through a registration under a condition static analysis cannot evaluate (a platform or environment guard); whether they run, and what…
-    - src/identifierCell.ts:2 (weak); kind: predicate; reason: Related tests reach `identifierCell` with a strong oracle, but no strong assertion observes a `identifierCell(...)` call at the changed predicate boundary `points == 1000`; inputs…
-    - src/letTable.ts:2 (unknown: static analysis limited); kind: predicate; reason: Related tests reach `letTable` only through a registration under a condition static analysis cannot evaluate (a platform or environment guard); whether they run, and what they…
-    - src/missingKey.ts:2 (weak); kind: predicate; reason: Related tests reach `missingKey` with a strong oracle, but no strong assertion observes a `missingKey(...)` call at the changed predicate boundary `points == 1000`; inputs on one…
-    - src/mutatedContainer.ts:2 (weak); kind: predicate; reason: Related tests reach `mutatedContainer` with a strong oracle, but no strong assertion observes a `mutatedContainer(...)` call at the changed predicate boundary…
-    - src/offBoundary.ts:2 (weak); kind: predicate; reason: Related tests reach `offBoundary` with a strong oracle, but no strong assertion observes a `offBoundary(...)` call at the changed predicate boundary `points == 1000`; inputs on…
-    - src/pushedTable.ts:2 (weak); kind: predicate; reason: Related tests reach `pushedTable` with a strong oracle, but no strong assertion observes a `pushedTable(...)` call at the changed predicate boundary `points == 1000`; inputs on…
-    - src/titleMutation.ts:2 (weak); kind: predicate; reason: Related tests reach `titleMutation` with a strong oracle, but no strong assertion observes a `titleMutation(...)` call at the changed predicate boundary `point.points == 1000`;…
+    - src/identifierCell.ts:2 (weak)
+    - src/missingKey.ts:2 (weak)
+    - src/mutatedContainer.ts:2 (weak)
+    - src/offBoundary.ts:2 (weak)
+    - src/pushedTable.ts:2 (weak)
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
+  Not listed: 1 more possible gap, 3 ripr could not judge
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
-    unknown: static analysis limited = reading the code was not enough for ripr to judge (analysis limited, not a verdict)
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
 
-Note: 10 TypeScript files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 10 TypeScript files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

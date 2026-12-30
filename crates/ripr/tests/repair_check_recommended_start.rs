@@ -999,13 +999,14 @@ fn a_weak_read_of_a_written_field_starts_the_repair_check_recommends() -> Result
         &weak,
         "static_unknown",
     )?;
-    // Skipped tests never run the read.
-    for (label, attr) in [
-        ("writeignored", "#[ignore]"),
-        ("writepanics", "#[should_panic]"),
+    // `cargo test` never runs an ignored test, so it reads as no assertion.
+    // The read of a `should_panic` test may be the panic it expects.
+    for (label, attr, class) in [
+        ("writeignored", "#[ignore]", "reachable_unrevealed"),
+        ("writepanics", "#[should_panic]", "static_unknown"),
     ] {
         let skipped = weak.replace("#[test]", &format!("#[test]\n{attr}"));
-        assert_no_write_start(label, WRITE_BASE, &changed, &skipped, "static_unknown")?;
+        assert_no_write_start(label, WRITE_BASE, &changed, &skipped, class)?;
     }
     Ok(())
 }

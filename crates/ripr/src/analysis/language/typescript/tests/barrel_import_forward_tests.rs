@@ -73,7 +73,11 @@ fn finding(label: &str, files: &[(&str, &str)], test: &str) -> Result<Finding, S
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/discount.ts", &[(line, CHANGED)])],
+        &[replaced_line(
+            "src/discount.ts",
+            "    if (amount >= threshold) {",
+            (line, CHANGED),
+        )],
     )?;
     let _ = std::fs::remove_dir_all(&root);
     result
@@ -116,7 +120,7 @@ fn assert_no_static_path(label: &str, files: &[(&str, &str)], test: &str) -> Res
         "{label}: no path is established, related: {:?}",
         finding.related_tests
     );
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    assert!(finds_no_call(&finding), "{label}: {:?}", finding.class);
     Ok(())
 }
 
