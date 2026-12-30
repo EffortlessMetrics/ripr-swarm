@@ -23,6 +23,9 @@
 //! - an `if` whose arm throws: a test that compares a result never entered it;
 //! - a `case` whose label no related test names, in any spelling
 //!   (`v.isoTime()` names `"iso_time"`);
+//! - a line no test has to run: it is in an arm, it holds its own arm, an
+//!   earlier `return` already gives the expected literal, or it is in a loop and
+//!   the test passes nothing to loop over;
 //! - a test that checks anything but the owner's own result.
 
 use super::*;
@@ -58,6 +61,9 @@ pub(super) fn whole_result_check(
         return None;
     }
     let repeats = runs_whenever_called(&masked, offset)?;
+    if holds_its_own_arm(&masked, offset) {
+        return None;
+    }
     let eligible = || {
         candidates
             .iter()
@@ -85,9 +91,14 @@ pub(super) fn whole_result_check(
                     && assertion
                         .expected_value_or_variant
                         .as_deref()
-                        .is_none_or(|expected| !says_little(expected, repeats))
+                        .is_none_or(|expected| {
+                            !says_little(expected, repeats)
+                                && !may_leave_earlier(source, &masked, offset, expected)
+                        })
                     && ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)
-                        .is_some()
+                        .is_some_and(|arguments| {
+                            !repeats || arguments.iter().any(|argument| holds_elements(argument))
+                        })
             })
             .map(|assertion| WholeResultCheck {
                 test_name: test.name.clone(),
@@ -400,6 +411,107 @@ fn runs_whenever_called(masked: &str, offset: usize) -> Option<bool> {
                     .any(|word| matches!(word, "for" | "while" | "do" | "function"))
         })
     })
+}
+
+/// Whether line `offset` is an `if` with its arm on the same line
+/// (`if (isBig(x)) total = 0;`): the condition runs, but no test has to enter
+/// the arm.
+fn holds_its_own_arm(masked: &str, offset: usize) -> bool {
+    let Some(condition) = masked.lines().nth(offset).and_then(if_condition) else {
+        return false;
+    };
+    let mut depth = 1usize;
+    let arm = condition.char_indices().find_map(|(at, ch)| {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then(|| condition.get(at + 1..))?
+    });
+    arm.is_some_and(|arm| !matches!(arm.trim(), "" | "{"))
+}
+
+/// Whether a `return` before line `offset` gives just what the test expects
+/// (`if (isEmpty(x)) return 'few';` and `toBe('few')`): the test may have left
+/// there and never run the line. A `return` in a callback does not leave the
+/// owner, and what a computed one gives is not known.
+fn may_leave_earlier(source: &str, masked: &str, offset: usize, expected: &str) -> bool {
+    let end: usize = masked
+        .split_inclusive('\n')
+        .take(offset)
+        .map(str::len)
+        .sum();
+    let Some(before) = masked.get(..end) else {
+        return false;
+    };
+    let mut open: Vec<bool> = Vec::new();
+    let mut from = 0usize;
+    for (at, ch) in before.char_indices() {
+        match ch {
+            '{' => {
+                let header = before.get(from..at).unwrap_or_default().trim_end();
+                let is_callback = header.ends_with("=>")
+                    || header
+                        .split(|ch| !is_word(ch))
+                        .any(|word| word == "function");
+                open.push(is_callback && !open.is_empty());
+                from = at + 1;
+            }
+            '}' => {
+                open.pop();
+                from = at + 1;
+            }
+            ';' => from = at + 1,
+            'r' if !open.contains(&true) && is_return_at(before, at) => {
+                let value = at + "return".len();
+                let stop = masked
+                    .get(value..)
+                    .and_then(|rest| rest.find([';', '\n', '}']))
+                    .map_or(masked.len(), |found| value + found);
+                let returned = source.get(value..stop).unwrap_or_default().trim();
+                if is_same_value(returned, expected) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn is_return_at(text: &str, at: usize) -> bool {
+    text.get(at..)
+        .and_then(|rest| rest.strip_prefix("return"))
+        .is_some_and(|rest| !rest.starts_with(is_word))
+        && !text
+            .get(..at)
+            .is_some_and(|before| before.ends_with(|ch: char| is_word(ch) || ch == '.'))
+}
+
+/// Whether two texts are the same literal, whatever quotes and spaces they use.
+fn is_same_value(returned: &str, expected: &str) -> bool {
+    let plain = |text: &str| -> String {
+        text.chars()
+            .filter(|ch| !ch.is_whitespace())
+            .map(|ch| if matches!(ch, '"' | '`') { '\'' } else { ch })
+            .collect()
+    };
+    plain(returned) == plain(expected)
+}
+
+/// Whether `argument` is a list or a text with something in it, so that a loop
+/// over it runs.
+fn holds_elements(argument: &str) -> bool {
+    let argument = argument.trim();
+    [('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\''), ('`', '`')]
+        .iter()
+        .any(|(open, close)| {
+            argument
+                .strip_prefix(*open)
+                .and_then(|rest| rest.strip_suffix(*close))
+                .is_some_and(|inside| !inside.trim().is_empty())
+        })
 }
 
 /// Whether line `offset` of the owner opens an `if` whose arm has a `throw`
