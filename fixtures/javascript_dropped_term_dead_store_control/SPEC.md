@@ -29,10 +29,10 @@ ripr check \
 
 ## Then
 
-The adapter reads the change as one added additive term `b`, folds it to
-`5` for the tested call, and keeps the finding `weakly_exposed`: the changed
-line is not the returned expression, so the non-zero term is not shown to
-reach the asserted value.
+The adapter reads the line as it reads it inside `function wrap(a, b) {`: a
+local whose value it cannot tie to the returned expression (#22779). The
+finding stays `weakly_exposed`, and it asks the reader to check by hand
+whether the test notices the change. The non-zero term earns no credit.
 
 Expected classes (checked by `check-fixture-contracts`):
 

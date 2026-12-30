@@ -157,12 +157,11 @@ fn line_text_reads_an_assigned_function_header_as_a_declaration() {
     }
 }
 
-/// Control: a body declaration under an assigned function keeps the field
-/// reading the whole assignment gave it before #17788, so its exact-oracle
-/// credit is unchanged; only the header lines read as a declaration.
+/// A body declaration under an assigned function writes no field (#22779).
+/// The comparison of both versions credits it: `f(2)` was 7 and is 9.
 #[test]
-fn body_declaration_under_an_assigned_function_keeps_its_reading() -> Result<(), String> {
-    let test = "const f = require('../src/k.js');\n\ntest('computes', () => {\n  expect(f(2)).toBe(7);\n});\n";
+fn body_declaration_under_an_assigned_function_reads_as_in_a_declared_one() -> Result<(), String> {
+    let test = "const f = require('../src/k.js');\n\ntest('computes', () => {\n  expect(f(2)).toBe(9);\n});\n";
     for header in [
         "module.exports = function f(x) {",
         "module.exports = (x) => {",
@@ -176,7 +175,7 @@ fn body_declaration_under_an_assigned_function_keeps_its_reading() -> Result<(),
             "  const y = x * 4;",
             test,
         )?;
-        assert_eq!(
+        assert_ne!(
             finding.probe.family,
             ProbeFamily::FieldConstruction,
             "{header}"
@@ -207,7 +206,7 @@ fn chained_default_header_keeps_the_owners_and_body_shapes() -> Result<(), Strin
     assert_eq!(facts.phase_two.probe_shape_for_line(1), None);
     assert_eq!(
         facts.phase_two.probe_shape_for_line(2).map(|s| &s.family),
-        Some(&ProbeFamily::FieldConstruction)
+        None
     );
     assert_eq!(
         facts.phase_two.probe_shape_for_line(3).map(|s| &s.family),

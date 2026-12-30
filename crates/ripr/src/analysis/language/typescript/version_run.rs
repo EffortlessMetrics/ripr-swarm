@@ -22,15 +22,17 @@
 //! read, and they return different values (#22276).
 
 use super::*;
-use interpreter::{Binding, Run, declared_names, unwrapped};
+use interpreter::{Binding, Call, Run, declared_names, unwrapped};
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use values::{Value, text};
 
+mod assigned;
 mod budget;
 mod facts;
+mod held;
 mod interpreter;
 mod test_scope;
 #[cfg(test)]
@@ -64,11 +66,16 @@ pub(super) struct ObservingFile {
     pub(super) source: String,
     /// Names the owner's module is imported under as a whole.
     pub(super) receivers: Vec<String>,
+    /// Names the owner is imported under as the whole of its module.
+    pub(super) defaults: Vec<String>,
     pub(super) observed: Vec<Observed>,
 }
 
 /// Every assertion passes or fails alike on both versions.
 pub(super) struct Unseen {
+    /// The function inside the owner that holds the changed text, as a caller
+    /// reaches it, when only its own calls tell the versions apart (#22824).
+    pub(super) called: Option<String>,
     /// A call on which the versions differ, with both results.
     pub(super) example: Option<Example>,
 }
@@ -97,21 +104,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
     let source = owner.new_source.clone();
     parse_on_worker(&path, &source, move |path, _, allocator| {
         budget::start();
-        let old = Version::read(
-            path,
-            &owner.old_source,
-            &owner.name,
-            &owner.old_line,
-            allocator,
-        )?;
-        let new = Version::read(
-            path,
-            &owner.new_source,
-            &owner.name,
-            &owner.new_line,
-            allocator,
-        )?;
-        let (mut old, mut new) = (old, new);
+        let (mut old, mut new) = both_versions(path, &owner, allocator)?;
         for file in &files {
             let test = test_scope::TestFile::read(file, &owner.name, allocator)?;
             for observed in &file.observed {
@@ -123,14 +116,39 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             }
             test.leaves_alone(&new.run.shared)?;
         }
-        if new.run.owner_calls.is_empty() || !new.keeps_shared() || !old.keeps_shared() {
+        if new.run.owner_calls.is_empty() && new.run.held_calls.is_empty()
+            || !new.keeps_shared()
+            || !old.keeps_shared()
+        {
             return None;
         }
-        let example = separating_call(&mut old, &mut new)?;
-        if !budget::is_left() {
-            return None;
-        }
-        Some(Unseen { example })
+        let calls = [
+            old.run.owner_calls.clone(),
+            new.run.owner_calls.clone(),
+            old.run.held_calls.clone(),
+            new.run.held_calls.clone(),
+        ];
+        let [old_owner, new_owner, old_held, new_held] = calls;
+        let name = new.name;
+        let unseen = match separating_call(&mut old, &mut new, name, (&old_owner, &new_owner)) {
+            Some(example) => Unseen {
+                called: None,
+                example,
+            },
+            None => {
+                let label = new.held_label.clone()?;
+                let example = separating_call(&mut old, &mut new, &label, (&old_held, &new_held))
+                    .or_else(|| {
+                    separating_owner_input(&mut old, &mut new, &label, &new_owner, &new_held)
+                        .map(Some)
+                })?;
+                Unseen {
+                    called: Some(label),
+                    example,
+                }
+            }
+        };
+        budget::is_left().then_some(unseen)
     })
     .ok()
     .flatten()
@@ -298,11 +316,8 @@ fn judged_results<T: Send + 'static>(
         budget::start();
         let mut results = Vec::new();
         let mut wanted = None;
-        for (source, line) in [
-            (&owner.old_source, &owner.old_line),
-            (&owner.new_source, &owner.new_line),
-        ] {
-            let mut version = Version::read(path, source, &owner.name, line, allocator)?;
+        let (old, new) = both_versions(path, &owner, allocator)?;
+        for mut version in [old, new] {
             let nameless = version.run.frame(None, true, Vec::new());
             let mut input = Vec::new();
             for text in &written {
@@ -343,6 +358,35 @@ pub(super) fn keeps_builtin_boolean(path: &Path, source: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// The old and the new version of the owner's file.
+fn both_versions<'a>(
+    path: &Path,
+    owner: &OwnerVersions,
+    allocator: &'a Allocator,
+) -> Option<(Version<'a>, Version<'a>)> {
+    let line = |source: &'_ str, line: &Range<u32>| -> Option<Vec<u8>> {
+        Some(source.get(line.start as usize..line.end as usize)?.into())
+    };
+    let old = line(&owner.old_source, &owner.old_line)?;
+    let new = line(&owner.new_source, &owner.new_line)?;
+    let shorter = old.len().min(new.len());
+    let same =
+        |pairs: &mut dyn Iterator<Item = (&u8, &u8)>| pairs.take_while(|(a, b)| a == b).count();
+    let head = same(&mut old.iter().zip(&new));
+    let tail = same(&mut old.iter().rev().zip(new.iter().rev())).min(shorter - head);
+    let (head, tail) = (u32::try_from(head).ok()?, u32::try_from(tail).ok()?);
+    let read = |source: &str, line: &Range<u32>| {
+        let changed = line.start + head..line.end - tail;
+        Version::read(path, source, &owner.name, line, &changed, allocator)
+    };
+    let old = read(&owner.old_source, &owner.old_line)?;
+    let mut new = read(&owner.new_source, &owner.new_line)?;
+    if old.held_label != new.held_label {
+        new.held_label = None;
+    }
+    Some((old, new))
+}
+
 /// One version of the owner's file, ready to run.
 struct Version<'a> {
     run: Run<'a>,
@@ -351,6 +395,11 @@ struct Version<'a> {
     facts: facts::FileFacts,
     /// Literals on the changed line, for the probe inputs.
     literals: facts::LineLiterals,
+    /// Literals of the whole owner, for a line that only runs past a
+    /// condition written elsewhere in it (#22779).
+    owner_literals: facts::LineLiterals,
+    /// The name of [`Run::held`] as a caller reaches it.
+    held_label: Option<String>,
 }
 
 impl<'a> Version<'a> {
@@ -359,6 +408,7 @@ impl<'a> Version<'a> {
         source: &str,
         name: &str,
         line: &Range<u32>,
+        changed: &Range<u32>,
         allocator: &'a Allocator,
     ) -> Option<Self> {
         let program = parsed(path, source, allocator)?;
@@ -366,8 +416,13 @@ impl<'a> Version<'a> {
         let facts = facts::FileFacts::read(program, &[]);
         let mut names = steady_names(&program.body, &facts);
         facts.hide_replaced_boolean(&mut names);
-        let declared = names.iter().filter(|(known, _)| *known == name).count();
-        let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
+        let mut known_as = name;
+        if !names.iter().any(|(known, _)| *known == name) {
+            known_as = assigned::ASSIGNED;
+            names.push((known_as, assigned::assigned_function(program, name)?));
+        }
+        let declared = names.iter().filter(|(known, _)| *known == known_as).count();
+        let (_, binding) = names.iter().find(|(known, _)| *known == known_as)?;
         // The changed line must be the owner's own.
         let span = match binding {
             Binding::Function(function) => function.span,
@@ -378,14 +433,18 @@ impl<'a> Version<'a> {
         if declared != 1 || span.start > line.end || span.end < line.start {
             return None;
         }
+        let held = held::held_function(binding, name, changed, &facts);
         let mut run = Run::new();
+        run.held = held.as_ref().map(|held| held.body);
         let module = run.frame(None, true, names);
-        let owner = run.follow_owner(name, module)?;
+        let owner = run.follow_owner(known_as, module)?;
         Some(Self {
             run,
             owner,
             name,
             literals: facts::LineLiterals::read(program, line),
+            owner_literals: facts::LineLiterals::read(program, &(span.start..span.end)),
+            held_label: held.map(|held| held.label),
             facts,
         })
     }
@@ -393,10 +452,12 @@ impl<'a> Version<'a> {
     /// Whether every array or object constant the run read is private to the
     /// file and only read there.
     fn keeps_shared(&self) -> bool {
-        self.run
-            .shared
-            .iter()
-            .all(|name| self.facts.only_reads(name) && !self.facts.exported.contains(*name))
+        self.run.shared.iter().all(|name| {
+            self.facts.only_reads(name)
+                    // The tests' own use of an owner that is an object is
+                    // judged in their files.
+                    && (*name == self.name || !self.facts.exported.contains(*name))
+        })
     }
 }
 
@@ -427,33 +488,131 @@ fn steady_names<'a>(
 /// A call near a tested one on which the two versions return different
 /// values. The outer `None` means that no such call was found; the example is
 /// absent when it cannot be written down briefly.
-fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<Option<Example>> {
-    const TESTED_CALLS: usize = 6;
-    const PROBES: usize = 600;
-    let mut tested: Vec<Vec<Value<'a>>> = Vec::new();
-    for call in &new.run.owner_calls {
-        let known = tested.iter().any(|known| {
-            known.len() == call.len() && known.iter().zip(call).all(|(a, b)| a.same(b))
-        });
-        if !known && tested.len() < TESTED_CALLS {
-            tested.push(call.clone());
-        }
-    }
+fn separating_call<'a>(
+    old: &mut Version<'a>,
+    new: &mut Version<'a>,
+    name: &str,
+    calls: (&[Call<'a>], &[Call<'a>]),
+) -> Option<Option<Example>> {
     let mut words = old.literals.words.clone();
     words.extend(new.literals.words.iter().cloned());
     let mut numbers = old.literals.numbers.clone();
     numbers.extend(&new.literals.numbers);
+    if let Some(found) = separating_call_near(old, new, name, calls, &words, &numbers) {
+        return Some(found);
+    }
+    let line = (words.len(), numbers.len());
+    for word in &new.owner_literals.words {
+        if !words.contains(word) {
+            words.push(word.clone());
+        }
+    }
+    for number in &new.owner_literals.numbers {
+        if !numbers.contains(number) {
+            numbers.push(*number);
+        }
+    }
+    if (words.len(), numbers.len()) == line {
+        return None;
+    }
+    separating_call_near(old, new, name, calls, &words, &numbers)
+}
+
+/// A call of the held function that separates the versions once the owner is
+/// called with another argument: `scale(0)(5)` becomes `scale(1)(5)`.
+fn separating_owner_input<'a>(
+    old: &mut Version<'a>,
+    new: &mut Version<'a>,
+    label: &str,
+    owner_calls: &[Call<'a>],
+    held_calls: &[Call<'a>],
+) -> Option<Example> {
+    const CALLS: usize = 6;
+    let numbers = new.literals.numbers.clone();
+    let words = new.literals.words.clone();
+    for (_, given) in owner_calls.iter().take(CALLS) {
+        for (at, value) in given.iter().enumerate() {
+            for moved in near(value, &words, &numbers) {
+                let mut input = given.clone();
+                *input.get_mut(at)? = moved;
+                let handed = |version: &mut Version<'a>| {
+                    let owner = version.owner.clone();
+                    let made = version.run.call(&owner, input.clone())?;
+                    version.run.held_in(&made)
+                };
+                let (Some(before), Some(after)) = (handed(old), handed(new)) else {
+                    continue;
+                };
+                for (_, call) in held_calls.iter().take(CALLS) {
+                    let (Some(before), Some(after)) = (
+                        old.run.call(&before, call.clone()),
+                        new.run.call(&after, call.clone()),
+                    ) else {
+                        continue;
+                    };
+                    if before.same(&after) || before.holds_function() || after.holds_function() {
+                        continue;
+                    }
+                    let list = |values: &[Value<'a>]| -> Option<String> {
+                        let written: Option<Vec<_>> = values.iter().map(Value::written).collect();
+                        Some(written?.join(", "))
+                    };
+                    let example = || {
+                        let made = label.replacen("..", &list(&input)?, 1);
+                        Some(Example {
+                            call: format!("{made}({})", list(call)?),
+                            before: before.written()?,
+                            after: after.written()?,
+                        })
+                    };
+                    if let Some(example) = example()
+                        && label.contains("(..)")
+                        && example.before != example.after
+                    {
+                        return Some(example);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// [`separating_call`] with these literals beside the tested arguments.
+fn separating_call_near<'a>(
+    old: &mut Version<'a>,
+    new: &mut Version<'a>,
+    name: &str,
+    calls: (&[Call<'a>], &[Call<'a>]),
+    words: &[String],
+    numbers: &[f64],
+) -> Option<Option<Example>> {
+    const TESTED_CALLS: usize = 6;
+    const PROBES: usize = 600;
+    // Each version calls its own function: pair them by their order.
+    if calls.0.len() != calls.1.len() {
+        return None;
+    }
+    let mut tested: Vec<(&Value<'a>, &Value<'a>, &Vec<Value<'a>>)> = Vec::new();
+    for ((before, _), (after, call)) in calls.0.iter().zip(calls.1) {
+        let known = tested.iter().any(|(_, _, known)| {
+            known.len() == call.len() && known.iter().zip(call).all(|(a, b)| a.same(b))
+        });
+        if !known && tested.len() < TESTED_CALLS {
+            tested.push((before, after, call));
+        }
+    }
     let mut probes = 0;
     let mut unwritten = false;
-    for call in tested {
+    for (before, after, call) in tested {
         let axes: Vec<Vec<Value<'a>>> = call
             .iter()
-            .map(|value| near(value, &words, &numbers))
+            .map(|value| near(value, words, numbers))
             .collect();
         // One argument moved at a time, then two.
         let mut inputs: Vec<Vec<Value<'a>>> = Vec::new();
         if old.literals.fallback || new.literals.fallback {
-            inputs.extend(without_a_value(&call));
+            inputs.extend(without_a_value(call));
         }
         for (at, axis) in axes.iter().enumerate() {
             for value in axis {
@@ -481,14 +640,14 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             if probes > PROBES {
                 return unwritten.then_some(None);
             }
-            let (before, after) = (old.owner.clone(), new.owner.clone());
             let (Some(before), Some(after)) = (
-                old.run.call(&before, input.clone()),
-                new.run.call(&after, input.clone()),
+                old.run.call(before, input.clone()),
+                new.run.call(after, input.clone()),
             ) else {
                 continue;
             };
-            if before.same(&after) {
+            // Two functions never compare as the same.
+            if before.same(&after) || before.holds_function() || after.holds_function() {
                 continue;
             }
             let written: Option<Vec<String>> = input.iter().map(Value::written).collect();
@@ -500,7 +659,7 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
                     continue;
                 }
                 return Some(Some(Example {
-                    call: format!("{}({})", new.name, written.join(", ")),
+                    call: format!("{name}({})", written.join(", ")),
                     before,
                     after,
                 }));

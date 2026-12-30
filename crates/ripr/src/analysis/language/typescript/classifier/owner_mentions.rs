@@ -17,6 +17,7 @@ use super::{
 
 mod callers;
 pub(in super::super) use callers::CallerText;
+pub(super) use callers::{Given, HandedOn};
 
 /// Calls that take the owner as a title and run nothing with it.
 const TITLE_CALLS: [&str; 3] = ["describe", "suite", "context"];
@@ -624,7 +625,36 @@ pub(super) fn identifier_offsets(code: &str, name: &str) -> Vec<usize> {
         .collect()
 }
 
-/// The byte ranges of the import statements of masked `code`.
+/// Whether the line `statement` only names a module: `const f =
+/// require("./m");`, with the path masked. `require("./m")(5)` and
+/// `require("./m").f` take something from it.
+fn names_a_required_module(statement: &str) -> bool {
+    let Some((keyword, rest)) = statement.split_once(' ') else {
+        return false;
+    };
+    let Some((name, value)) = rest.split_once('=') else {
+        return false;
+    };
+    let name = name.trim();
+    matches!(keyword, "const" | "let" | "var")
+        && first_word(name).is_some_and(|word| word == name)
+        && value
+            .trim_start()
+            .strip_prefix("require")
+            .and_then(|call| call.trim_start().strip_prefix('('))
+            .and_then(|call| {
+                call.trim_end()
+                    .trim_end_matches(';')
+                    .trim_end()
+                    .strip_suffix(')')
+            })
+            .is_some_and(|path| {
+                !path.contains(|c: char| c.is_alphanumeric() || matches!(c, '(' | ')' | ',' | '+'))
+            })
+}
+
+/// The byte ranges of the import statements of masked `code`, a `require` of a
+/// whole module included.
 fn import_spans(code: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut open: Option<usize> = None;
@@ -637,6 +667,9 @@ fn import_spans(code: &str) -> Vec<(usize, usize)> {
             .strip_prefix("import")
             .is_some_and(|rest| rest.starts_with([' ', '{', '*', '\n']));
         if !is_import {
+            if names_a_required_module(statement) {
+                spans.push((start, at));
+            }
             open = None;
         } else if !statement.contains('{') || statement.contains('}') {
             spans.push((start, at));
@@ -733,6 +766,10 @@ fn held(code: &str, start: usize, end: usize) -> Held {
         } else {
             Held::Nowhere
         };
+    }
+    // `const { f: g } = lib` binds `g`; its uses are read under that name.
+    if after.starts_with([',', '}']) && before.ends_with(':') && in_declared_pattern(before) {
+        return Held::Dropped;
     }
     if TITLE_CALLS.iter().any(|call| {
         before

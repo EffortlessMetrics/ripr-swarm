@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_held_function.rs|Command::new|1|typescript-preview|#22824: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to compare functions held by objects and factories; no shell, network, or user-repository mutation.

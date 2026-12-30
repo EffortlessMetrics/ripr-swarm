@@ -1,0 +1,10 @@
+# Registers functions held by an object or a factory (#22824) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/version_run/held.rs",
+]
+tests = [
+  "crates/ripr/tests/typescript_held_function.rs::a_same_result_earns_no_credit_through_an_object_or_a_factory",
+  "crates/ripr/tests/typescript_held_function.rs::a_test_that_notices_the_change_keeps_its_credit",
+]

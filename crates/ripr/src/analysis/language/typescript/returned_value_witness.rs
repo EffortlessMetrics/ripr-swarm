@@ -215,6 +215,15 @@ fn separating_pins_and_first_observer(
                 alias_map,
                 workspace_root,
             ));
+            // #22743: so does a function required or imported as the whole
+            // module.
+            aliases.extend(super::related_tests::default_import_locals(
+                test,
+                owner,
+                alias_map,
+                workspace_root,
+                true,
+            ));
             names.extend(ts_owner_call_names(
                 candidate,
                 owner,

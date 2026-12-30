@@ -6,7 +6,7 @@
 //! to module state) is `None`, and the caller keeps its verdict.
 
 use super::budget;
-use super::values::{Func, Value, text};
+use super::values::{Func, TEXT_LIMIT, Value, text};
 use oxc_ast::ast::*;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -39,6 +39,9 @@ enum Flow<'a> {
     Return(Value<'a>),
 }
 
+/// A function that was called, and its arguments.
+pub(super) type Call<'a> = (Value<'a>, Vec<Value<'a>>);
+
 pub(super) struct Run<'a> {
     frames: Vec<Frame<'a>>,
     nesting: usize,
@@ -46,7 +49,11 @@ pub(super) struct Run<'a> {
     /// recorded.
     owner: Option<&'a FunctionBody<'a>>,
     in_owner: bool,
-    pub(super) owner_calls: Vec<Vec<Value<'a>>>,
+    pub(super) owner_calls: Vec<Call<'a>>,
+    /// The body of the function inside the owner that holds the changed text,
+    /// and the calls of it (#22824).
+    pub(super) held: Option<*const ()>,
+    pub(super) held_calls: Vec<Call<'a>>,
     /// Module or test `const`s that hold an array or an object.
     pub(super) shared: BTreeSet<&'a str>,
     /// One of them holds another array or object, which other code of the file
@@ -62,6 +69,8 @@ impl<'a> Run<'a> {
             owner: None,
             in_owner: false,
             owner_calls: Vec::new(),
+            held: None,
+            held_calls: Vec::new(),
             shared: BTreeSet::new(),
             shared_holds_more: false,
         }
@@ -85,11 +94,26 @@ impl<'a> Run<'a> {
     /// its calls.
     pub(super) fn follow_owner(&mut self, name: &'a str, frame: usize) -> Option<Value<'a>> {
         let owner = self.read(name, frame)?;
-        let Value::Func(function) = &owner else {
-            return None;
-        };
-        self.owner = Some(function.body);
+        match &owner {
+            Value::Func(function) => self.owner = Some(function.body),
+            Value::Obj(_) if self.held.is_some() => {}
+            _ => return None,
+        }
         Some(owner)
+    }
+
+    /// The function [`Run::held`] in what the owner returned, or in the owner.
+    pub(super) fn held_in(&self, value: &Value<'a>) -> Option<Value<'a>> {
+        match value {
+            Value::Func(function) => {
+                std::ptr::addr_eq(self.held?, function.body).then(|| value.clone())
+            }
+            Value::Obj(members) => {
+                budget::spend_names(members.len())?;
+                members.iter().find_map(|(_, member)| self.held_in(member))
+            }
+            _ => None,
+        }
     }
 
     fn find(&self, name: &str, frame: usize) -> Option<(usize, usize)> {
@@ -137,7 +161,7 @@ impl<'a> Run<'a> {
 
     pub(super) fn function(&self, function: &'a Function<'a>, frame: usize) -> Option<Value<'a>> {
         if function.generator || function.r#async {
-            return None;
+            return Some(Value::Closed);
         }
         Some(Value::Func(Rc::new(Func {
             params: &function.params,
@@ -157,7 +181,15 @@ impl<'a> Run<'a> {
             .owner
             .is_some_and(|owner| std::ptr::eq(owner, function.body));
         if is_owner && !self.in_owner {
-            self.owner_calls.push(args.clone());
+            self.owner_calls.push((callee.clone(), args.clone()));
+        }
+        // One called while it runs is part of the call around it, but the
+        // owner runs only to hand it out.
+        if self
+            .held
+            .is_some_and(|held| std::ptr::addr_eq(held, function.body))
+        {
+            self.held_calls.push((callee.clone(), args.clone()));
         }
         let outer = self.in_owner;
         self.in_owner |= is_owner;
@@ -318,6 +350,19 @@ impl<'a> Run<'a> {
             Expression::TSTypeAssertion(inner) => self.value(&inner.expression, frame),
             Expression::NumericLiteral(literal) => Some(Value::Num(literal.value)),
             Expression::StringLiteral(literal) => text(literal.value.as_str()),
+            Expression::TemplateLiteral(template) => {
+                let mut whole = String::new();
+                for (at, quasi) in template.quasis.iter().enumerate() {
+                    whole.push_str(quasi.value.cooked.as_ref()?.as_str());
+                    if let Some(part) = template.expressions.get(at) {
+                        whole.push_str(&self.value(part, frame)?.to_text()?);
+                    }
+                    if whole.len() > TEXT_LIMIT {
+                        return None;
+                    }
+                }
+                text(whole)
+            }
             Expression::BooleanLiteral(literal) => Some(Value::Bool(literal.value)),
             Expression::NullLiteral(_) => Some(Value::Null),
             Expression::Identifier(name) => self.read(name.name.as_str(), frame),
@@ -330,14 +375,13 @@ impl<'a> Run<'a> {
                 Value::array(items)
             }
             Expression::ObjectExpression(object) => self.object(object, frame),
-            Expression::ArrowFunctionExpression(arrow) if !arrow.r#async => {
-                Some(Value::Func(Rc::new(Func {
-                    params: &arrow.params,
-                    body: &arrow.body,
-                    expression: arrow.expression,
-                    frame,
-                })))
-            }
+            Expression::ArrowFunctionExpression(arrow) if arrow.r#async => Some(Value::Closed),
+            Expression::ArrowFunctionExpression(arrow) => Some(Value::Func(Rc::new(Func {
+                params: &arrow.params,
+                body: &arrow.body,
+                expression: arrow.expression,
+                frame,
+            }))),
             // A named function expression can also call itself by that name.
             Expression::FunctionExpression(function) if function.id.is_none() => {
                 self.function(function, frame)
