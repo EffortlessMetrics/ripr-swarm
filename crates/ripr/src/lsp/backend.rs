@@ -3230,11 +3230,15 @@ impl Backend {
             let Some(kind) = self.file_event_workspace_input_kind(event) else {
                 continue;
             };
-            // Package-led JavaScript detection reads only presence, so a
-            // content-only edit of `package.json` or a source file is no
-            // input at all (not even a config reload).
-            if kind == WorkspaceInputKind::JavascriptPackagePresence
-                && event.typ == tower_lsp_server::ls_types::FileChangeType::CHANGED
+            // Package-led JavaScript and nested Python package detection read
+            // only presence, so a content-only edit of `package.json`, a
+            // nested `pyproject.toml` or a source file is no input at all
+            // (not even a config reload).
+            if matches!(
+                kind,
+                WorkspaceInputKind::JavascriptPackagePresence
+                    | WorkspaceInputKind::PythonPackagePresence
+            ) && event.typ == tower_lsp_server::ls_types::FileChangeType::CHANGED
             {
                 continue;
             }
@@ -4387,6 +4391,9 @@ enum WorkspaceInputKind {
     /// detectable-file events because watched-file globs cannot express
     /// directory presence.
     PythonSourcePresence,
+    /// Marker file of a Python package below the root, which turns Python on
+    /// by default (#22769). Presence-only: the detector never reads it.
+    PythonPackagePresence,
     /// Canonical root `tsconfig.json`/`jsconfig.json`: the TypeScript
     /// no-config detection marker class.
     TypescriptProjectMarker,
@@ -4409,6 +4416,7 @@ impl WorkspaceInputKind {
             self,
             Self::PythonProjectMarker
                 | Self::PythonSourcePresence
+                | Self::PythonPackagePresence
                 | Self::TypescriptProjectMarker
                 | Self::TypescriptSourcePresence
                 | Self::JavascriptPackagePresence
@@ -4475,6 +4483,11 @@ fn workspace_input_kind(root: &Path, path: &Path) -> Option<WorkspaceInputKind> 
     }
     if path_is_detectable_package_source(root, path) {
         return Some(WorkspaceInputKind::JavascriptPackagePresence);
+    }
+    if root_relative_components(root, path)
+        .is_some_and(|relative| crate::config::is_nested_python_detection_input(&relative))
+    {
+        return Some(WorkspaceInputKind::PythonPackagePresence);
     }
     nested_package_input_kind(root, path)
 }
@@ -4648,8 +4661,9 @@ fn root_relative_components_on(
 /// Cargo inputs remain recursive for workspace members. The diagnostics
 /// inputs (root gap ledger, root `.git/HEAD`) and the Python inputs
 /// are root-scoped — root marker presence and detectable `.py` source at the
-/// root or below root `src`/`tests`/`test` drive configuration reloads. Python in
-/// arbitrary child trees is not a detection input and stays unwatched.
+/// root or below root `src`/`tests`/`test` drive configuration reloads. So does
+/// the marker file of a Python package up to three directories down (#22769).
+/// Other Python in child trees is not a detection input and stays unwatched.
 pub(super) fn workspace_input_path_is_relevant(root: &Path, path: &Path) -> bool {
     workspace_input_kind(root, path).is_some()
 }
@@ -4767,6 +4781,7 @@ fn event_may_change_detection_unclassified(root: &Path, path: &Path, typ: FileCh
         && workspace_input_kind(root, path).is_none()
         && TYPESCRIPT_PROJECT_MARKERS
             .iter()
+            .chain(crate::config::NESTED_PYTHON_PACKAGE_MARKERS)
             .copied()
             .chain(["index.ts", "index.js"])
             .any(|inside| reloads(&path.join(inside)))
@@ -4887,6 +4902,8 @@ fn git_ref_path_matches(watched: &super::git_ref_watch::RefWatchPath, path: &Pat
 mod flat_python_watch_tests;
 #[cfg(test)]
 mod git_ref_watch_tests;
+#[cfg(test)]
+mod nested_python_watch_tests;
 mod python_doctest_watch;
 
 #[cfg(test)]
