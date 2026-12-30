@@ -31,13 +31,15 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:b5f631cc
   Changed behavior: if (v > 11) {
   Missing check (1 of 2): No exact assertion on `f` is shown to distinguish the two conditions. For example, `v == 11` gives different results
   Related test: test/f.test.ts:3 above both limits (the preview adapter could not confirm that this assertion observes the changed behavior)
   To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
     check `v == 11`; the repair packet is complete (advisory: `ripr context --at <finding-id>`
-    prints it; `ripr repair` covers Rust files only)
+    prints it; when `ripr check` prints a `ripr agent repair` start, that start runs it; `ripr
+    repair` covers Rust files only)
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     - reach yes: 1 related test(s) found for owner `f`
     - infection unknown: TypeScript preview adapter does not yet model infection
