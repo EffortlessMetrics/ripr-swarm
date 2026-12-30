@@ -29,7 +29,9 @@ mod proof_harness;
 mod repo;
 mod trait_value_tests;
 
-pub(crate) use probe_shape::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
+pub(crate) use probe_shape::{
+    producer_gap_names_seam_shape, rust_check_gap_behavioral_identity, rust_gap_id_for_seam_shape,
+};
 pub(crate) use probes::{
     changed_let_binding, mask_rust_char_literals, mask_rust_comments,
     mask_rust_comments_and_strings,

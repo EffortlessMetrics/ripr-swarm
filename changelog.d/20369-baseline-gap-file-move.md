@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `baseline-check` keeps reviewed canonical gaps when their source file moves without a behavior change, using path-free owner identity and relocatable `gap:rust:` matching (#20369).

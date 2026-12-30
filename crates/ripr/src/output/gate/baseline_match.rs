@@ -6,9 +6,10 @@
 //! identity of a baselined one is new (#20365).
 
 use super::model::GateCandidate;
+use crate::analysis::canonical_gap::baseline_gap_identity_aliases;
 use crate::output::baseline_delta::{canonical_gap_id_from_value, canonical_identity_divergence};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct BaselineIndex {
@@ -33,7 +34,9 @@ impl BaselineEntry {
     }
 
     fn shares_selector_with(&self, candidate: &GateCandidate) -> bool {
-        candidate_ids(candidate).any(|id| self.selectors.contains(id))
+        candidate_ids(candidate)
+            .into_iter()
+            .any(|id| self.selectors.iter().any(|selector| selector == id))
     }
 }
 
@@ -104,20 +107,26 @@ struct CanonicalGroup {
     candidates: Vec<usize>,
 }
 
-fn canonical_groups<'a>(
+fn canonical_groups(
     candidates: &[GateCandidate],
-    baseline: &'a BaselineIndex,
-) -> BTreeMap<&'a str, CanonicalGroup> {
-    let mut groups = BTreeMap::<&str, CanonicalGroup>::new();
+    baseline: &BaselineIndex,
+) -> BTreeMap<String, CanonicalGroup> {
+    let mut groups = BTreeMap::<String, CanonicalGroup>::new();
     for (slot, entry) in baseline.entries.iter().enumerate() {
         if let Some(id) = entry.canonical_gap_id.as_deref() {
-            groups.entry(id).or_default().entries.push(slot);
+            for alias in baseline_gap_identity_aliases(id) {
+                groups.entry(alias).or_default().entries.push(slot);
+            }
         }
     }
     for (index, candidate) in candidates.iter().enumerate() {
-        for id in candidate_ids(candidate).collect::<BTreeSet<_>>() {
-            if let Some(group) = groups.get_mut(id.as_str()) {
-                group.candidates.push(index);
+        for id in candidate_ids(candidate) {
+            for alias in baseline_gap_identity_aliases(id) {
+                if let Some(group) = groups.get_mut(&alias)
+                    && !group.candidates.contains(&index)
+                {
+                    group.candidates.push(index);
+                }
             }
         }
     }
@@ -239,7 +248,8 @@ impl<'a> PositionIndex<'a> {
             entry.canonical_gap_id.is_none() || candidate.canonical_gap_id.is_none()
         };
         let at_position = candidate_ids(candidate)
-            .filter_map(|id| self.selectors.get(id.as_str()))
+            .into_iter()
+            .filter_map(|id| self.selectors.get(id))
             .flatten()
             .copied()
             .collect::<Vec<_>>();
@@ -254,10 +264,7 @@ impl<'a> PositionIndex<'a> {
         }
         named.unwrap_or_else(|| {
             let divergence = at_position.iter().find_map(|entry| {
-                canonical_identity_divergence(
-                    entry.canonical_gap_id.as_deref(),
-                    candidate.canonical_gap_id.as_deref(),
-                )
+                canonical_identity_divergence_recorded(entry.canonical_gap_id.as_deref(), candidate)
             });
             BaselineMatch::New(match divergence {
                 Some(divergence) => NewGap::ChangedSinceReview { divergence },
@@ -270,15 +277,36 @@ impl<'a> PositionIndex<'a> {
 /// Every id that can name this candidate. `check_gap_id` is the id `ripr check`
 /// prints for the same gap, which `ripr baseline create --from-check` records
 /// (#20363).
-fn candidate_ids(candidate: &GateCandidate) -> impl Iterator<Item = &String> {
-    candidate
+fn candidate_ids(candidate: &GateCandidate) -> Vec<&str> {
+    [
+        candidate.canonical_gap_id.as_deref(),
+        candidate.check_gap_id.as_deref(),
+        candidate.gap_id.as_deref(),
+        candidate.seam_id.as_deref(),
+        Some(candidate.source_id.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|id| !id.is_empty())
+    .collect()
+}
+
+fn canonical_identity_divergence_recorded(
+    baseline: Option<&str>,
+    candidate: &GateCandidate,
+) -> Option<String> {
+    let baseline = baseline?;
+    let current = candidate
         .canonical_gap_id
+        .as_deref()
+        .or(candidate.check_gap_id.as_deref())?;
+    if baseline_gap_identity_aliases(baseline)
         .iter()
-        .chain(&candidate.check_gap_id)
-        .chain(&candidate.gap_id)
-        .chain(&candidate.seam_id)
-        .chain(std::iter::once(&candidate.source_id))
-        .filter(|id| !id.is_empty())
+        .any(|alias| baseline_gap_identity_aliases(current).contains(alias))
+    {
+        return None;
+    }
+    canonical_identity_divergence(Some(baseline), Some(current))
 }
 
 pub(super) fn baseline_index_from_value(value: &Value) -> BaselineIndex {

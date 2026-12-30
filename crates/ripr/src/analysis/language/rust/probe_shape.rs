@@ -93,6 +93,14 @@ fn mint_rust_gap_id(
     ))
 }
 
+/// Readable `gap:rust:` id with the file segment removed so baseline joins
+/// survive a file move (#20369).
+pub(crate) fn rust_check_gap_behavioral_identity(id: &str) -> Option<String> {
+    let rest = id.strip_prefix("gap:rust:")?;
+    let (_file, tail) = rest.split_once(':')?;
+    (!tail.is_empty()).then(|| format!("gap:rust:{tail}"))
+}
+
 /// The probe family a seam kind is produced from, when it has one.
 fn probe_family_for_seam_kind(seam_kind: SeamKind) -> Option<ProbeFamily> {
     const FAMILIES: [ProbeFamily; 7] = [

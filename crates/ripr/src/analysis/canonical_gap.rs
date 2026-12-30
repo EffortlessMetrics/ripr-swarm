@@ -6,9 +6,12 @@
 //! discriminate, while leaving line numbers as locators.
 
 use super::ClassifiedSeam;
-use super::language::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
+use super::language::{
+    producer_gap_names_seam_shape, rust_check_gap_behavioral_identity, rust_gap_id_for_seam_shape,
+};
 use super::seams::{RequiredDiscriminator, SeamId, SeamKind};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 pub(crate) const CANONICAL_GAP_REASON: &str =
     "same owner, seam kind, flow sink, missing discriminator, and assertion shape";
@@ -59,12 +62,13 @@ pub(crate) fn canonical_gap_identity(entry: &ClassifiedSeam) -> Option<Canonical
     }
 
     let owner = entry.seam.owner().to_string();
+    let identity_owner = owner_for_canonical_identity(entry.seam.file(), &owner);
     let seam_kind = entry.seam.kind().as_str().to_string();
     let flow_sink = entry.seam.expected_sink().as_str().to_string();
     let missing_discriminator = missing_discriminator_key(entry);
     let assertion_shape = assertion_shape_kind_for(entry.seam.kind()).to_string();
     let id = compute_canonical_gap_id([
-        owner.as_str(),
+        identity_owner.as_str(),
         seam_kind.as_str(),
         flow_sink.as_str(),
         missing_discriminator.as_str(),
@@ -390,6 +394,43 @@ fn assertion_shape_kind_for(kind: SeamKind) -> &'static str {
         SeamKind::MatchArm => "match_result",
         SeamKind::CallPresence => "call_expectation",
     }
+}
+
+/// Owner token for canonical gap identity: strip a file-qualified prefix so a
+/// pure file move keeps the same behavioral debt key (issues #20369,
+/// RIPR-SPEC-0014).
+fn owner_for_canonical_identity(file: &Path, owner: &str) -> String {
+    let normalized = owner.replace('\\', "/");
+    let stable_file = crate::analysis::stable_path_text(file);
+    let located = file.to_string_lossy().replace('\\', "/");
+    let tail = [stable_file.as_str(), located.as_str()]
+        .into_iter()
+        .find_map(|prefix| normalized.strip_prefix(&format!("{prefix}::")));
+    match tail {
+        Some(tail) if !tail.is_empty() && !owner_carries_disambiguation_suffix(tail) => {
+            tail.to_string()
+        }
+        _ => normalized,
+    }
+}
+
+/// Extra stable identity spellings baseline comparison may join on.
+pub(crate) fn baseline_gap_identity_aliases(id: &str) -> Vec<String> {
+    let mut aliases = vec![id.to_string()];
+    if let Some(alias) = rust_check_gap_behavioral_identity(id)
+        && alias != id
+    {
+        aliases.push(alias);
+    }
+    aliases
+}
+
+fn owner_carries_disambiguation_suffix(owner: &str) -> bool {
+    let Some((base, suffix)) = owner.rsplit_once('#') else {
+        return false;
+    };
+    let digits = suffix.strip_prefix('L').unwrap_or(suffix);
+    !base.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn compute_canonical_gap_id<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {

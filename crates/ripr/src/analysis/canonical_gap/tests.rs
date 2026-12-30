@@ -15,6 +15,51 @@ fn classified_gap(owner: &str, line: usize, missing: &str) -> ClassifiedSeam {
     classified_gap_with_expression(owner, line, "amount >= threshold", missing)
 }
 
+fn classified_gap_with_file(
+    file: &str,
+    owner: &str,
+    line: usize,
+    expression: &str,
+    missing: &str,
+) -> ClassifiedSeam {
+    let seam = RepoSeam::new(
+        file,
+        owner,
+        SeamKind::PredicateBoundary,
+        line * 10,
+        line,
+        expression,
+        RequiredDiscriminator::BoundaryValue {
+            description: "distance > 10".to_string(),
+        },
+        ExpectedSink::ReturnValue,
+    );
+    let evidence = TestGripEvidence {
+        seam_id: seam.id().clone(),
+        related_tests: Vec::new(),
+        reach: stage(StageState::Yes),
+        unresolved_reach_limit: None,
+        activate: stage(StageState::Yes),
+        propagate: stage(StageState::Yes),
+        observe: stage(StageState::Yes),
+        discriminate: stage(StageState::Weak),
+        observed_values: Vec::new(),
+        missing_discriminators: vec![MissingDiscriminatorFact::equality_spelled(
+            missing.to_string(),
+            "missing equality boundary".to_string(),
+            None,
+        )],
+        new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
+        statically_contradicted_related_tests: 0,
+    };
+    ClassifiedSeam {
+        seam,
+        evidence,
+        class: SeamGripClass::WeaklyGripped,
+    }
+}
+
 fn classified_gap_with_expression(
     owner: &str,
     line: usize,
@@ -108,6 +153,70 @@ fn canonical_gap_id_is_stable_across_line_movement() -> Result<(), String> {
     assert_eq!(before_gap.owner, "pricing::discounted_total");
     assert_eq!(before_gap.flow_sink, "return_value");
     assert_eq!(before_gap.assertion_shape, "exact_return_value");
+    Ok(())
+}
+
+#[test]
+fn canonical_gap_id_survives_a_file_move_for_file_qualified_owners() -> Result<(), String> {
+    let before = classified_gap_with_file(
+        "src/lib.rs",
+        "src/lib.rs::clip_distance",
+        88,
+        "distance > 10",
+        "10 (equality boundary)",
+    );
+    let after = classified_gap_with_file(
+        "src/metrics.rs",
+        "src/metrics.rs::clip_distance",
+        1377,
+        "distance > 10",
+        "10 (equality boundary)",
+    );
+    assert_ne!(before.seam.id(), after.seam.id());
+    let before_gap =
+        canonical_gap_identity(&before).ok_or_else(|| "missing before gap".to_string())?;
+    let after_gap =
+        canonical_gap_identity(&after).ok_or_else(|| "missing after gap".to_string())?;
+    assert_eq!(before_gap.id, after_gap.id);
+    assert_eq!(before_gap.owner, "src/lib.rs::clip_distance");
+    assert_eq!(after_gap.owner, "src/metrics.rs::clip_distance");
+    Ok(())
+}
+
+#[test]
+fn canonical_gap_id_changes_when_a_moved_file_gains_a_new_gap() -> Result<(), String> {
+    let reviewed = classified_gap_with_file(
+        "src/lib.rs",
+        "src/lib.rs::clip_distance",
+        5,
+        "distance > 10",
+        "10 (equality boundary)",
+    );
+    let added = classified_gap_with_file(
+        "src/metrics.rs",
+        "src/metrics.rs::clip_distance",
+        8,
+        "distance < 10",
+        "-10 (equality boundary)",
+    );
+    let reviewed_gap =
+        canonical_gap_identity(&reviewed).ok_or_else(|| "missing reviewed gap".to_string())?;
+    let added_gap =
+        canonical_gap_identity(&added).ok_or_else(|| "missing added gap".to_string())?;
+    assert_ne!(reviewed_gap.id, added_gap.id);
+    Ok(())
+}
+
+#[test]
+fn baseline_gap_identity_aliases_add_a_file_free_rust_check_gap_id() -> Result<(), String> {
+    let file_bound = "gap:rust:src/lib.rs:clip_distance:predicate_boundary:predicate:10";
+    let aliases = baseline_gap_identity_aliases(file_bound);
+    assert!(aliases.iter().any(|alias| alias == file_bound));
+    assert!(
+        aliases
+            .iter()
+            .any(|alias| alias == "gap:rust:clip_distance:predicate_boundary:predicate:10")
+    );
     Ok(())
 }
 
