@@ -2,7 +2,8 @@
 use super::{
     build_package_invisible_declaration_scan, compose_index_source_roles,
     invisible_declaration_source_reads_reset, invisible_declaration_source_reads_take,
-    invisible_declaration_stem_searches_reset, invisible_declaration_stem_searches_take,
+    invisible_declaration_source_traversals_reset,
+    invisible_declaration_source_traversals_take, invisible_declaration_stem_probes_take,
     module_may_be_declared_invisibly_reference,
 };
 use crate::analysis::facts::build_index;
@@ -354,19 +355,24 @@ fn many_undeclared_src_files_scan_once_with_matching_results() -> Result<(), Str
     }
     let mut index = build_index(&root, &files).map_err(|error| error.to_string())?;
     invisible_declaration_source_reads_reset();
-    invisible_declaration_stem_searches_reset();
+    invisible_declaration_source_traversals_reset();
     compose_index_source_roles(&mut index, &root);
     let source_reads = invisible_declaration_source_reads_take();
-    let stem_searches = invisible_declaration_stem_searches_take();
+    let source_traversals = invisible_declaration_source_traversals_take();
+    let stem_probes = invisible_declaration_stem_probes_take();
     assert_eq!(
         source_reads,
         FILE_COUNT + 2,
         "one invisible-declaration read per indexed package source and build.rs, without double-reading indexed build.rs ({source_reads} reads)"
     );
     assert_eq!(
-        stem_searches,
-        FILE_COUNT * (FILE_COUNT + 2),
-        "one stem search per unlinked candidate stem per source read ({stem_searches} searches)"
+        source_traversals,
+        FILE_COUNT + 2,
+        "one mod-site pass per source read ({source_traversals} traversals)"
+    );
+    assert_eq!(
+        stem_probes, 0,
+        "undeclared orphans should not probe stems when sources contain no mod sites ({stem_probes} probes)"
     );
     for file_index in 0..FILE_COUNT {
         let candidate = PathBuf::from(format!("src/m{file_index}.rs"));

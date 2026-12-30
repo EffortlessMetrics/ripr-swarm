@@ -1168,10 +1168,11 @@ fn files_outside_module_tree(
                 .as_ref()
                 .is_some_and(|targets| !targets.contains(file))
             {
-                let stems = stems_for_package(&package_direct_src_stems, &package_dir);
                 let scan = invisible_declaration_scans
-                    .entry(package_dir.clone())
+                    .entry(normalized_package_dir(&package_dir))
                     .or_insert_with(|| {
+                        let stems =
+                            stems_for_package(&package_direct_src_stems, &package_dir);
                         build_package_invisible_declaration_scan(
                             index,
                             workspace_root,
@@ -1237,7 +1238,8 @@ fn conditional_module_targets(index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
 #[cfg(test)]
 thread_local! {
     static INVISIBLE_DECLARATION_SOURCE_READS: Cell<usize> = const { Cell::new(0) };
-    static INVISIBLE_DECLARATION_STEM_SEARCHES: Cell<usize> = const { Cell::new(0) };
+    static INVISIBLE_DECLARATION_SOURCE_TRAVERSALS: Cell<usize> = const { Cell::new(0) };
+    static INVISIBLE_DECLARATION_STEM_PROBES: Cell<usize> = const { Cell::new(0) };
 }
 
 /// One pass over a package's indexed sources and `build.rs` for invisible
@@ -1294,29 +1296,58 @@ fn mod_declaration_boundary_ok(text: &str, declaration_end: usize) -> bool {
         .is_some_and(|next| next.is_alphanumeric() || next == '_')
 }
 
-/// Mentioned direct `src/*.rs` candidate stems in one source text, using the
-/// reference `match_indices("mod {stem}")` advance rule per stem.
+fn group_stems_by_byte_len<'a>(
+    stems: &'a BTreeSet<String>,
+) -> BTreeMap<usize, Vec<&'a str>> {
+    let mut buckets = BTreeMap::new();
+    for stem in stems {
+        buckets
+            .entry(stem.len())
+            .or_insert_with(Vec::new)
+            .push(stem.as_str());
+    }
+    buckets
+}
+
+/// Mentioned direct `src/*.rs` candidate stems in one source text: one `mod `
+/// pass, length-indexed byte checks, and per-stem next-eligible offsets after
+/// each full `mod {stem}` attempt (matching the reference advance rule).
 fn mentioned_candidate_stems_in_text(
     text: &str,
-    candidate_stems: &BTreeSet<String>,
+    stems_by_byte_len: &BTreeMap<usize, Vec<&str>>,
     out: &mut BTreeSet<String>,
 ) {
-    for stem in candidate_stems {
-        #[cfg(test)]
-        INVISIBLE_DECLARATION_STEM_SEARCHES.with(|count| count.set(count.get() + 1));
-        let declaration = format!("mod {stem}");
-        let mut search_from = 0;
-        while search_from < text.len() {
-            let slice = &text[search_from..];
-            let Some((rel, _)) = slice.match_indices(&declaration).next() else {
-                break;
+    #[cfg(test)]
+    INVISIBLE_DECLARATION_SOURCE_TRAVERSALS.with(|count| count.set(count.get() + 1));
+    if stems_by_byte_len.is_empty() {
+        return;
+    }
+    let mut next_eligible: BTreeMap<&str, usize> = BTreeMap::new();
+    for (at, _) in text.match_indices("mod ") {
+        let payload_start = at + 4;
+        if payload_start > text.len() {
+            continue;
+        }
+        let payload_tail = &text[payload_start..];
+        for (&byte_len, stems) in stems_by_byte_len {
+            let Some((payload, _)) = payload_tail.split_at_checked(byte_len) else {
+                continue;
             };
-            let at = search_from + rel;
-            let declaration_end = at + declaration.len();
-            if mod_declaration_boundary_ok(text, declaration_end) {
-                out.insert(stem.clone());
+            for stem in stems {
+                if stem.as_bytes() != payload.as_bytes() {
+                    continue;
+                }
+                if at < next_eligible.get(stem).copied().unwrap_or(0) {
+                    continue;
+                }
+                #[cfg(test)]
+                INVISIBLE_DECLARATION_STEM_PROBES.with(|count| count.set(count.get() + 1));
+                let declaration_end = payload_start + byte_len;
+                if mod_declaration_boundary_ok(text, declaration_end) {
+                    out.insert((*stem).to_owned());
+                }
+                next_eligible.insert(stem, declaration_end);
             }
-            search_from = declaration_end;
         }
     }
 }
@@ -1345,13 +1376,23 @@ pub(super) fn invisible_declaration_source_reads_take() -> usize {
 }
 
 #[cfg(test)]
-pub(super) fn invisible_declaration_stem_searches_reset() {
-    INVISIBLE_DECLARATION_STEM_SEARCHES.with(|count| count.set(0));
+pub(super) fn invisible_declaration_source_traversals_reset() {
+    INVISIBLE_DECLARATION_SOURCE_TRAVERSALS.with(|count| count.set(0));
+    INVISIBLE_DECLARATION_STEM_PROBES.with(|count| count.set(0));
 }
 
 #[cfg(test)]
-pub(super) fn invisible_declaration_stem_searches_take() -> usize {
-    INVISIBLE_DECLARATION_STEM_SEARCHES.with(|count| {
+pub(super) fn invisible_declaration_source_traversals_take() -> usize {
+    INVISIBLE_DECLARATION_SOURCE_TRAVERSALS.with(|count| {
+        let value = count.get();
+        count.set(0);
+        value
+    })
+}
+
+#[cfg(test)]
+pub(super) fn invisible_declaration_stem_probes_take() -> usize {
+    INVISIBLE_DECLARATION_STEM_PROBES.with(|count| {
         let value = count.get();
         count.set(0);
         value
@@ -1395,11 +1436,13 @@ fn build_package_invisible_declaration_scan(
     } else {
         candidate_stems.clone()
     };
-    let build_rs = package_dir.join("build.rs");
+    let stems_by_byte_len = group_stems_by_byte_len(&candidate_stems);
+    let package_prefix = normalized_package_dir(package_dir);
+    let build_rs = package_prefix.join("build.rs");
     let mut sources: Vec<PathBuf> = index
         .files
         .keys()
-        .filter(|candidate| candidate.starts_with(package_dir))
+        .filter(|candidate| candidate.starts_with(&package_prefix))
         .cloned()
         .collect();
     if !sources.iter().any(|path| path == &build_rs) {
@@ -1418,7 +1461,7 @@ fn build_package_invisible_declaration_scan(
                 }
                 mentioned_candidate_stems_in_text(
                     &text,
-                    &candidate_stems,
+                    &stems_by_byte_len,
                     &mut scan.mentioned_candidate_stems,
                 );
             }
