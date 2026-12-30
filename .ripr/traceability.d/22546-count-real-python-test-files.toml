@@ -1,0 +1,9 @@
+# The unlinked Python tests note counts files named as tests (#22546).
+[[extend]]
+id = "RIPR-SPEC-0090"
+tests = [
+  "crates/ripr/src/analysis/workspace/discover/tests.rs::discover_python_test_files_does_not_count_a_corpus_below_tests",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/discover.rs",
+]

@@ -301,7 +301,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     {
         report.no_default_base = Some(analysis::no_default_base_step(
             &root,
-            Some(output::doctor::DOCTOR_TOOL_TIMEOUT),
+            crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
         ));
     }
     check_doctor_cancelled()?;

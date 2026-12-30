@@ -167,7 +167,7 @@ fn python_test_note_preserves_literal_backslashes_on_unix() -> Result<(), Box<dy
             .unlinked_python_tests
             .as_ref()
             .ok_or("human output must record the Python tests")?;
-        assert_eq!(python.count, 2);
+        assert_eq!(python.count, 1, "helper b.py is not named as a test");
         assert!(!python.at_least);
         // The named test wins over helper b.py, independent of readdir order.
         let rendered = crate::app::render_check(&output, &format)?;

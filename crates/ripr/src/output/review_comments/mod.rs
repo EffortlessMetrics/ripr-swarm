@@ -38,8 +38,8 @@ pub(crate) use suppression::{
 };
 
 pub(crate) use placement::{
-    displaced_seam_location, displaced_seam_prefix, normalize_path_text, placement_for,
-    placement_json,
+    displaced_seam_location, displaced_seam_prefix, is_test_like_path, normalize_path_text,
+    placement_for, placement_json,
 };
 pub(crate) use render::display_paths;
 
@@ -579,6 +579,16 @@ fn render_gap_record_review_comments_json_bound(
     ordered_suppressed.sort_by_key(|(slot, _)| *slot);
     suppressed.extend(ordered_suppressed.into_iter().map(|(_, item)| item));
 
+    let mut scope_json = analysis_scope_json(&analysis_scope);
+    let cap_omitted = suppressed
+        .iter()
+        .filter(|item| item.get("reason").and_then(Value::as_str) == Some("summary_cap"))
+        .count() as u64;
+    scope_json["cap_omitted_seams"] = json!(cap_omitted);
+    if cap_omitted > 0 {
+        scope_json["cap_omitted_seams_may_include_changed_lines"] = json!(true);
+    }
+
     let value = json!({
         "schema_version": REVIEW_COMMENTS_SCHEMA_VERSION,
         "tool": "ripr",
@@ -590,7 +600,7 @@ fn render_gap_record_review_comments_json_bound(
         "inputs": {
             "gap_ledger": gap_ledger_path
         },
-        "analysis_scope": analysis_scope_json(&analysis_scope),
+        "analysis_scope": scope_json,
         "rendering_limits": {
             "max_inline_comments": DEFAULT_REVIEW_MAX_INLINE_COMMENTS,
             "max_summary_items": DEFAULT_REVIEW_MAX_SUMMARY_ITEMS,
