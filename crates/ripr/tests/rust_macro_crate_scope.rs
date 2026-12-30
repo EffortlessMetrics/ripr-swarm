@@ -430,7 +430,6 @@ fn visible_macro_rebindings_and_unknown_placement_still_refuse_credit() -> Resul
     let opaque = format!("emit!(assert_eq);\n{TEST}");
     let imported = format!("use other::assert_eq;\n{TEST}");
     let shared = format!("#[path = \"../fuzz/parse_version.rs\"] mod fuzz;\n{TEST}");
-    let include = format!("include!(concat!(env!(\"OUT_DIR\"), \"/macros.rs\"));\n{TEST}");
     for (label, files) in [
         ("real local shadow", vec![("tests/pin.rs", shadow.as_str())]),
         (
@@ -459,14 +458,6 @@ fn visible_macro_rebindings_and_unknown_placement_still_refuse_credit() -> Resul
             "shared fuzz source",
             vec![
                 ("tests/pin.rs", shared.as_str()),
-                ("fuzz/Cargo.toml", BIN),
-                ("fuzz/parse_version.rs", FUZZ),
-            ],
-        ),
-        (
-            "unknown include",
-            vec![
-                ("tests/pin.rs", include.as_str()),
                 ("fuzz/Cargo.toml", BIN),
                 ("fuzz/parse_version.rs", FUZZ),
             ],
@@ -505,6 +496,7 @@ fn discovered_integration_test_keeps_credit_beside_another_files_expansion() -> 
         "edition = '2024'\n",
         "edition = '2024'\nautotests = false\n",
     );
+    let include = format!("include!(concat!(env!(\"OUT_DIR\"), \"/macros.rs\"));\n{TEST}");
     let own_file =
         format!("macro_rules! wrap {{ ($($t:tt)*) => {{ $($t)* }} }}\nwrap! {{\n{TEST}}}\n");
     let mut nested = vec![
@@ -525,6 +517,17 @@ fn discovered_integration_test_keeps_credit_beside_another_files_expansion() -> 
         (
             "unplaced source",
             vec![("fuzz/parse_version.rs", FUZZ)],
+            true,
+        ),
+        // An unread `include!` beside the test cannot replace the prelude
+        // macro either: the bare call would be ambiguous (#16197).
+        (
+            "unread include in the test's file",
+            vec![
+                ("tests/pin.rs", include.as_str()),
+                ("fuzz/Cargo.toml", BIN),
+                ("fuzz/parse_version.rs", FUZZ),
+            ],
             true,
         ),
         (
@@ -709,6 +712,8 @@ fn test_file_a_sibling_library_mounts_keeps_its_exported_shadow() -> Result<(), 
 /// `LICENSE` file link. A link that reaches a Rust file, leaves the root, or
 /// is a file link named like a manifest or Rust source at either end keeps
 /// the inventory open, and the conservative workspace-wide refusal with it.
+/// The binary defines `assert_eq!` itself: an opaque argument alone no longer
+/// reaches a discovered integration test (#22563).
 #[cfg(unix)]
 #[test]
 fn only_an_inert_in_root_symlink_keeps_the_fuzz_binary_confined() -> Result<(), String> {
@@ -738,7 +743,7 @@ fn only_an_inert_in_root_symlink_keeps_the_fuzz_binary_confined() -> Result<(), 
     ] {
         let subject = Subject::new(&[
             ("fuzz/Cargo.toml", BIN),
-            ("fuzz/parse_version.rs", FUZZ),
+            ("fuzz/parse_version.rs", SHADOW_FUZZ),
             ("pkg/brew/rg.rb", "class Rg < Formula\nend\n"),
         ])?;
         std::os::unix::fs::symlink(&target, subject.0.join(link)).map_err(|e| e.to_string())?;
