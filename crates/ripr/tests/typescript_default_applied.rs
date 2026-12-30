@@ -142,11 +142,14 @@ fn finding_for(label: &str, test_body: &str) -> Result<OwnerFinding, String> {
 }
 
 fn assert_unknown(found: &OwnerFinding, label: &str) -> Result<(), String> {
-    if found.class != "infection_unknown" || found.text.contains("default_applied") {
-        return Err(format!(
-            "{label}: expected infection_unknown: {}",
-            found.text
-        ));
+    assert_not_applied(found, label, "infection_unknown")
+}
+
+/// The calls do not show that the default applies. A test that notices the
+/// edit is credited for that alone (#22921).
+fn assert_not_applied(found: &OwnerFinding, label: &str, class: &str) -> Result<(), String> {
+    if found.class != class || found.text.contains("default_applied") {
+        return Err(format!("{label}: expected {class}: {}", found.text));
     }
     Ok(())
 }
@@ -337,17 +340,26 @@ fn a_call_that_passes_the_argument_is_not_credited_for_the_default() -> Result<(
 
 #[test]
 fn an_ambiguous_argument_keeps_infection_unknown() -> Result<(), String> {
-    for (label, body) in [
-        ("undefined", "  expect(f(2, undefined)).toBe(8);"),
-        ("identifier", "  const k = 3;\n  expect(f(2, k)).toBe(6);"),
-        ("spread", "  const a = [2];\n  expect(f(...a)).toBe(8);"),
+    for (label, body, class) in [
+        ("undefined", "  expect(f(2, undefined)).toBe(8);", "exposed"),
+        (
+            "identifier",
+            "  const k = 3;\n  expect(f(2, k)).toBe(6);",
+            "infection_unknown",
+        ),
+        (
+            "spread",
+            "  const a = [2];\n  expect(f(...a)).toBe(8);",
+            "exposed",
+        ),
         (
             "mixed",
             "  expect(f(2)).toBe(8);\n  expect(f(2, 3)).toBe(6);",
+            "exposed",
         ),
     ] {
         let found = finding_for(label, body)?;
-        assert_unknown(&found, label)?;
+        assert_not_applied(&found, label, class)?;
     }
     Ok(())
 }
@@ -668,7 +680,7 @@ fn an_owner_export_alias_is_counted_but_another_export_is_not() -> Result<(), St
     ];
     for (label, exports, call) in aliased {
         let found = run(label, exports, "multiply", call)?;
-        assert_unknown(&found, label)?;
+        assert_not_applied(&found, label, "exposed")?;
     }
     Ok(())
 }
@@ -683,23 +695,27 @@ fn an_argument_that_may_throw_keeps_infection_unknown() -> Result<(), String> {
         (
             "throwing-call-argument",
             "  const boom = (): number => {\n    throw new Error('stop');\n  };\n  expect(() => f(boom())).toThrow('stop');",
+            "infection_unknown",
         ),
         (
             "member-argument",
             "  const box = { v: 2 };\n  expect(f(box.v)).toBe(8);",
+            "exposed",
         ),
         (
             "new-argument",
             "  expect(f(new Number(2) as unknown as number)).toBe(8);",
+            "infection_unknown",
         ),
         (
             "computed-key-object-argument",
             "  const k = (): string => 'v';\n  expect(f({ [k()]: 2 } as unknown as number)).toBeNaN();",
+            "infection_unknown",
         ),
     ];
-    for (label, body) in refused {
+    for (label, body, class) in refused {
         let found = finding_for(label, body)?;
-        assert_unknown(&found, label)?;
+        assert_not_applied(&found, label, class)?;
     }
     let credited = [
         ("negated-literal-argument", "  expect(f(-2)).toBe(-8);"),
@@ -782,12 +798,14 @@ fn an_earlier_parameter_that_may_throw_keeps_infection_unknown() -> Result<(), S
             credited_wrongly.push(label);
             continue;
         }
-        // No infection credit of any kind, and the class never rises to
-        // exposed. These owners return `n` directly, so the ladder reads
+        // No infection credit of any kind. The class rises to exposed only for
+        // a call that is known to return the new default (#22921). These owners return `n` directly, so the ladder reads
         // weakly_exposed with no infection line once the credit is withheld;
         // the credited controls below carry `typescript_infection: yes` on
         // the same owner shape.
-        if found.text.contains("typescript_infection: yes") || found.class == "exposed" {
+        let returns = matches!(label, "array-earlier" | "call-earlier-default");
+        if found.text.contains("typescript_infection: yes") || (found.class == "exposed") != returns
+        {
             return Err(format!(
                 "{label}: a withheld credit must leave no infection credit: {}",
                 found.text

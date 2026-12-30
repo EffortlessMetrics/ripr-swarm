@@ -21,6 +21,7 @@ use super::{
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
+use crate::analysis::language::typescript::replaced_builtins::may_replace_a_builtin;
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
     BeforeEdit, Load, MAX_ASSERTIONS, Observed, ObservingFile, OwnerVersions, ReturnsExpected,
@@ -513,6 +514,7 @@ pub(super) fn ts_test_that_notices(
                 if REPLACES_CODE
                     .iter()
                     .any(|word| !identifier_offsets(&code, word).is_empty())
+                    || may_replace_a_builtin(&source)
                 {
                     skipped.push(&test.file);
                     continue;

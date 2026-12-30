@@ -285,7 +285,7 @@ fn a_test_that_cannot_tell_the_versions_apart_earns_nothing() -> Result<(), Stri
 
 /// A test can catch the second edit of the line and miss the comparison.
 #[test]
-fn a_line_with_a_second_edit_earns_nothing_for_its_comparison() -> Result<(), String> {
+fn a_line_with_a_second_edit_is_judged_as_a_whole() -> Result<(), String> {
     for (old, new, arguments, expected) in [
         (
             "return value + 1 >= min ? 120 : 0;",
@@ -334,10 +334,19 @@ fn a_line_with_a_second_edit_earns_nothing_for_its_comparison() -> Result<(), St
         let source = |line: &str| {
             format!("export function ok(value: number, min: number) {{\n  {line}\n}}\n")
         };
+        // The assertion holds on the changed line alone (#22921).
         assert_eq!(
             class(&source(old), &source(new), arguments, expected)?,
-            "weakly_exposed",
+            "exposed",
             "{new} at {arguments}"
+        );
+        // A test file that changes the matchers is not run; the comparison by
+        // itself earns nothing for the second edit.
+        let assertion = format!("expect.extend({{}}); expect(ok({arguments})).toBe({expected});");
+        assert_eq!(
+            class_of_test(&source(old), &source(new), &assertion)?,
+            "weakly_exposed",
+            "{new} at {arguments}, comparison only"
         );
     }
     Ok(())
