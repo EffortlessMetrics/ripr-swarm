@@ -10,6 +10,7 @@ use super::callee_patch::callee_only_patch;
 use super::caplog_text::{PythonLogEvidence, substitute_caplog_aliases};
 use super::cli_subcommand::CliSubcommand;
 use super::collection_config::{COLLECT_IGNORE, UNEVALUATED_CONFTEST};
+use super::conditional_defs::ConditionalDefinition;
 use super::effect_alignment::ChangedEffect;
 use super::fixtures::{inert_tool_fixture, literal_owner_instance_fixture};
 use super::forwarding_decorator::is_forwarding_decorator;
@@ -280,6 +281,7 @@ pub(super) fn static_limit_for_focused_change(
                 candidate.relation,
                 PythonRelationKind::ApiClientRouteCall
                     | PythonRelationKind::ApiClientRouteUnidentifiedApp
+                    | PythonRelationKind::DjangoViewRequest
             )
         })
     {
@@ -312,6 +314,28 @@ pub(super) fn static_limit_for_focused_change(
             ),
             missing: format!(
                 "Static limit `missing_import_graph`: related test `{}` calls the route of `{}` through a request client whose application the Python preview adapter does not resolve (a fixture it cannot read, a factory-built app, an app defined in the test or a router included elsewhere); it does not build an import graph through them. Build the client over the application the route is registered on, or inspect which application the test exercises.",
+                candidate.test.qualified_name, owner.qualified_name
+            ),
+        });
+    }
+    // A Django test client request runs the view (#22527), but what the
+    // response shows of the change is not read, so neither a gap nor a credit
+    // is claimed.
+    if !related_candidates
+        .iter()
+        .any(|candidate| candidate.relation.uses_oracle())
+        && let Some(candidate) = related_candidates
+            .iter()
+            .find(|candidate| candidate.relation == PythonRelationKind::DjangoViewRequest)
+    {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::MissingImportGraph,
+            evidence: format!(
+                "static_limit missing_import_graph: `{}` requests the URL of `{}`, and the response is not compared with the change",
+                candidate.test.qualified_name, owner.qualified_name
+            ),
+            missing: format!(
+                "Static limit `missing_import_graph`: related test `{}` requests a URL that leads to `{}` through Django's test client; the Python preview adapter does not read what the response shows of the changed line. Check that a request in this test reaches the changed line and that an assertion on the response, or on what the view stored, would fail if the line were wrong.",
                 candidate.test.qualified_name, owner.qualified_name
             ),
         });
@@ -964,6 +988,9 @@ struct Literal {
     in_field: bool,
     /// Open braces of that field (a dict or set literal nests).
     field_depth: usize,
+    /// Byte offset of this literal's opening quote in the prefix, so a later
+    /// same-quote in a field can reuse the opening pairing rule (#20753).
+    open_at: usize,
 }
 
 /// What one step of the prefix scanner did.
@@ -1046,6 +1073,15 @@ fn prefix_step(
     let bytes = prefix.as_bytes();
     let at = *index;
     let byte = bytes[at];
+    // A later quote can make an already-entered single-line f-string's
+    // pairing rule hide: the 3.12 same-quote nest (#9230), a closer that a
+    // fresh opening-quote query would refuse (`f"{'{'}{x}"`, #14195), or the
+    // f-string's own quote nested inside another string. `{x}` fields are
+    // not quotes, so the issue's long f-string still pays this once, at its
+    // closer (#20753).
+    if (byte == b'\'' || byte == b'"') && stack_single_line_fstring_is_ambiguous(prefix, stack) {
+        return PrefixStep::HidesRest;
+    }
     let in_code = stack.last().is_none_or(|literal| literal.in_field);
     if in_code {
         if byte == b'#' {
@@ -1060,19 +1096,16 @@ fn prefix_step(
             // A single-line f-string whose quote pairing cannot be followed
             // (3.12 same-quote nesting in a field, a newline in a field)
             // hides what follows: a miss, never an invented call (#9230).
+            // An incomplete prefix that is not yet ambiguous still enters
+            // the literal: later `{x}` fields of `f"{x}{x}..."` are settled
+            // one character at a time instead of re-scanning the opening
+            // quote on every growing prefix (#20753).
             if !triple && formatted {
                 let mut chars = prefix[at..].chars();
-                let mut ran_out = false;
-                let ambiguous = single_line_fstring_is_ambiguous(std::iter::from_fn(|| {
-                    let next = chars.next();
-                    ran_out |= next.is_none();
-                    next
-                }));
+                let ambiguous =
+                    single_line_fstring_is_ambiguous(std::iter::from_fn(|| chars.next()));
                 if ambiguous {
                     return PrefixStep::HidesRest;
-                }
-                if settled_only && ran_out {
-                    return PrefixStep::LeansOnEnd;
                 }
             }
             stack.push(Literal {
@@ -1081,6 +1114,7 @@ fn prefix_step(
                 formatted,
                 in_field: false,
                 field_depth: 0,
+                open_at: at,
             });
             *index += if triple { 3 } else { 1 };
             return PrefixStep::Advanced;
@@ -1178,6 +1212,26 @@ fn ends_with_f_prefix(before: &str) -> bool {
             ),
             (None, Some('f')) | (Some('r'), Some('f')) | (Some('f'), Some('r'))
         )
+}
+
+/// The opening pairing rule for any single-line f-string still on `stack`.
+/// A later quote is hidden when a fresh query of this prefix would have
+/// refused that f-string at its opening quote.
+fn stack_single_line_fstring_is_ambiguous(prefix: &str, stack: &[Literal]) -> bool {
+    stack.iter().any(|literal| {
+        literal.formatted && !literal.triple && prefix_fstring_is_ambiguous(prefix, literal.open_at)
+    })
+}
+
+/// The opening pairing rule for the single-line f-string that starts at
+/// `open_at` in `prefix`. Used when a later step would hide the rest so a
+/// resumed scan matches a fresh query of the same prefix.
+fn prefix_fstring_is_ambiguous(prefix: &str, open_at: usize) -> bool {
+    let Some(rest) = prefix.get(open_at..) else {
+        return true;
+    };
+    let mut chars = rest.chars();
+    single_line_fstring_is_ambiguous(std::iter::from_fn(|| chars.next()))
 }
 
 /// Whether the single-line f-string literal that starts at the first character
@@ -2816,6 +2870,28 @@ pub(super) fn caller_chain_cut_limit(
         missing: format!(
             "Static limit `python_transitive_reach_unresolved`: ripr related no test to `{}` or to any caller it followed, but its chain of callers goes further than ripr follows ({MAX_HELPER_CALLER_DEPTH} calls deep, {MAX_HELPER_CALLERS} callers); a test may reach it through a caller past that bound, so ripr does not read this edit as having no test path.",
             owner.name
+        ),
+    })
+}
+
+/// A definition a module-level `if` or `try` binds, where ripr cannot show it
+/// is the one that runs (#20409). No test evidence is graded against it.
+pub(super) fn conditional_definition_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {
+    let reason = match &owner.conditional {
+        ConditionalDefinition::Unestablished { name } => format!(
+            "which definition of `{name}` runs is not established (another binding, a runtime condition or a rebind can replace it)"
+        ),
+        ConditionalDefinition::MayBeMissing { name } => format!(
+            "`{name}` is defined only when its module-level `if` or `try` runs that far, and no test that would credit the edit is shown to fail when `{name}` is missing"
+        ),
+        _ => return None,
+    };
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::UnsupportedSyntax,
+        evidence: format!("static_limit unsupported_syntax: {reason}"),
+        missing: format!(
+            "Static limit `unsupported_syntax`: the changed line is in `{}`, and {reason}, so ripr does not grade a test against this edit.",
+            owner.qualified_name
         ),
     })
 }
