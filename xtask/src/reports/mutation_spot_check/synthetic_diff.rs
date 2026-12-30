@@ -21,7 +21,8 @@
 //! `reachable_unrevealed` or `no_static_path` verdict claims none;
 //! `weakly_exposed` and the unknown classes make no claim one mutant settles.
 //! Everything else is counted under an explicit exclusion reason, so
-//! `canonical_precise` plus the exclusions equals the mutant count.
+//! `canonical_precise` plus the exclusions equals the mutant count. The
+//! separate best-class table also sees the classes of ambiguous joins.
 //!
 //! The receipt labels these repos `agreement_method: "synthetic_diff_verdict"`
 //! and keeps them out of the Rust span-join aggregates.
@@ -66,7 +67,7 @@ const OVER_CAP: &str = "over_mutant_cap";
 const CHECK_FAILED: &str = "ripr_check_failed";
 const ANALYSIS_INCOMPLETE: &str = "analysis_incomplete";
 const NO_FINDING: &str = "no_finding_on_mutated_lines";
-const AMBIGUOUS_VERDICT: &str = "ambiguous_verdict";
+pub(super) const AMBIGUOUS_VERDICT: &str = "ambiguous_verdict";
 const SYNTHETIC_SEAM_KIND: &str = "diff_probe";
 pub(crate) const RECORDED_DIFF_MISSING: &str = "recorded_diff_missing";
 
@@ -90,7 +91,7 @@ pub(crate) struct LanguageProfile {
 
 pub(crate) const TYPESCRIPT: LanguageProfile = LanguageProfile {
     language: "typescript",
-    extensions: &["ts", "tsx", "mts", "cts"],
+    extensions: &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"],
     skip_dirs: &[],
     requires_recorded_diff: false,
 };
@@ -274,7 +275,8 @@ pub(crate) enum Verdict {
     },
     NoFinding,
     /// Several findings with different classifications or owners.
-    Ambiguous,
+    /// Retain the best known class solely for the diagnostic table.
+    Ambiguous(Option<&'static str>),
     /// The analysis did not complete, so no verdict is read.
     Incomplete,
     /// ripr named a limitation that explains the empty result (for example
@@ -341,16 +343,6 @@ pub(crate) fn read_verdict(
     if !complete {
         return Verdict::Incomplete;
     }
-    // TypeScript and Python name the owner on the probe; the Rust adapter names
-    // it on the canonical gap. Two findings on the line with no owner at all
-    // cannot be told apart, so they fail closed as ambiguous.
-    if matched.len() > 1
-        && matched
-            .iter()
-            .any(|finding| finding_owner(finding).is_empty())
-    {
-        return Verdict::Ambiguous;
-    }
     let verdicts: BTreeSet<(&str, &str)> = matched
         .iter()
         .map(|finding| {
@@ -363,10 +355,9 @@ pub(crate) fn read_verdict(
             )
         })
         .collect();
-    let mut distinct = verdicts.into_iter();
-    match (distinct.next(), distinct.next()) {
-        (Some((token, owner)), None) if !token.is_empty() => {
-            let has_transitive_reach_limit = matched.iter().any(|finding| {
+    let limited = |token: &str| {
+        token == "no_static_path"
+            && matched.iter().any(|finding| {
                 finding.get("static_limit_kind").and_then(Value::as_str)
                     == Some("python_transitive_reach_unresolved")
                     || (language == "python"
@@ -376,8 +367,16 @@ pub(crate) fn read_verdict(
                             .into_iter()
                             .flatten()
                             .any(|reason| reason.as_str() == Some("transitive_reach_unresolved")))
-            });
-            if token == "no_static_path" && has_transitive_reach_limit {
+            })
+    };
+    // Even one distinct pair is ambiguous when several findings lack an
+    // owner. Without it we cannot establish that they refer to the same probe.
+    let mut distinct = verdicts.iter().copied();
+    match (distinct.next(), distinct.next()) {
+        (Some((token, owner)), None)
+            if !token.is_empty() && (matched.len() == 1 || !owner.is_empty()) =>
+        {
+            if limited(token) {
                 // The producer explicitly could not trace a bounded method
                 // path, so this is an honest unknown, not evidence that a
                 // caught mutant lacked a discriminator.
@@ -394,7 +393,13 @@ pub(crate) fn read_verdict(
                 }
             }
         }
-        _ => Verdict::Ambiguous,
+        _ => {
+            let best = super::best_class::ORDER
+                .iter()
+                .copied()
+                .find(|candidate| verdicts.iter().any(|(class, _)| class == candidate));
+            Verdict::Ambiguous(best.filter(|class| !limited(class)))
+        }
     }
 }
 
@@ -523,6 +528,7 @@ fn record(
         ),
         operator_token: "not_applicable",
         verdict_token: token.to_string(),
+        ambiguous_best_class: None,
         genre: mutant.genre.clone(),
     }
 }
@@ -636,7 +642,10 @@ pub(crate) fn score_mutants(
                         Some((&token, &owner, expression)),
                     ),
                     Verdict::NoFinding => excluded(NO_FINDING),
-                    Verdict::Ambiguous => excluded(AMBIGUOUS_VERDICT),
+                    Verdict::Ambiguous(best) => Record {
+                        ambiguous_best_class: best,
+                        ..excluded(AMBIGUOUS_VERDICT)
+                    },
                     Verdict::Incomplete => excluded(ANALYSIS_INCOMPLETE),
                     Verdict::Limited(reason) => excluded(reason),
                 },
@@ -889,6 +898,7 @@ pub(crate) fn spot_check_synthetic_repo(repo: &SyntheticRepo<'_>) -> Result<Repo
         mutant_set_sha256: mutant_set_sha256(sources),
         metrics: json!({"mutants_total": mutants_total}),
         records: scored.records,
+        feature_disabled: None,
         pilot: Err("ripr pilot is not run for synthetic-diff repos".to_string()),
         synthetic: Some(json!({
             "agreement_method": AGREEMENT_METHOD,
@@ -1213,7 +1223,7 @@ mod tests {
         let distinct = rust_check_json(&[("exposed", 2, Some("f")), ("exposed", 3, Some("g"))]);
         assert_eq!(
             read_verdict(&distinct, "src/lib.rs", 2, 3, "rust"),
-            Verdict::Ambiguous
+            Verdict::Ambiguous(Some("exposed"))
         );
         let one = rust_check_json(&[("exposed", 2, Some("f"))]);
         assert!(matches!(
@@ -1223,7 +1233,7 @@ mod tests {
         let unowned = rust_check_json(&[("exposed", 2, None), ("exposed", 3, None)]);
         assert_eq!(
             read_verdict(&unowned, "src/lib.rs", 2, 3, "rust"),
-            Verdict::Ambiguous
+            Verdict::Ambiguous(Some("exposed"))
         );
     }
 
@@ -1239,7 +1249,7 @@ mod tests {
         );
         assert_eq!(
             read_verdict(&mixed, "a.ts", 2, 3, "typescript"),
-            Verdict::Ambiguous
+            Verdict::Ambiguous(Some("exposed"))
         );
         let owners = check_json(
             &[("exposed", "a.ts", 2, "o1"), ("exposed", "a.ts", 3, "o2")],
@@ -1248,7 +1258,7 @@ mod tests {
         );
         assert_eq!(
             read_verdict(&owners, "a.ts", 2, 3, "typescript"),
-            Verdict::Ambiguous
+            Verdict::Ambiguous(Some("exposed"))
         );
         let same = check_json(
             &[("exposed", "a.ts", 2, "o"), ("exposed", "a.ts", 3, "o")],
@@ -1292,6 +1302,21 @@ mod tests {
         assert_eq!(
             read_verdict(&by_kind, "a.py", 2, 2, "python"),
             Verdict::Limited("python_transitive_reach_unresolved")
+        );
+        // Different owners keep the strict ambiguity. The alternative reading
+        // must still respect the explicit limit on no_static_path.
+        by_kind["findings"] = json!([
+            by_kind["findings"][0],
+            {"classification":"no_static_path", "probe":{"file":"a.py","line":2,"owner":"other"}}
+        ]);
+        assert_eq!(
+            read_verdict(&by_kind, "a.py", 2, 2, "python"),
+            Verdict::Ambiguous(None)
+        );
+        by_kind["findings"][1]["classification"] = json!("exposed");
+        assert_eq!(
+            read_verdict(&by_kind, "a.py", 2, 2, "python"),
+            Verdict::Ambiguous(Some("exposed"))
         );
 
         let mut by_stop_reason = check_json(&[("no_static_path", "a.py", 2, "o")], true, None);
@@ -1534,6 +1559,66 @@ mod tests {
         assert_eq!(by_id("1")?.verdict_token, "exposed");
         assert_eq!(by_id("10")?.verdict_token, "reachable_unrevealed");
         assert_eq!(by_id("10")?.join_method, AGREEMENT_METHOD);
+        Ok(())
+    }
+
+    /// A Stryker run over a plain JavaScript package names `.js`, `.jsx`,
+    /// `.mjs` and `.cjs` sources. The TypeScript adapter analyzes that whole
+    /// family, so the profile scores them too instead of reading every
+    /// mutant as `non_target_language_file` (#20296).
+    #[test]
+    fn javascript_sources_are_scored_by_the_typescript_profile() -> Result<(), String> {
+        let paths = ["index.js", "lib/view.jsx", "lib/esm.mjs", "lib/common.cjs"];
+        let mut sources: Vec<MutationSource> = paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                source(
+                    path,
+                    SOURCE,
+                    vec![mutant(
+                        &index.to_string(),
+                        (2, 6),
+                        (2, 15),
+                        "qty > 10",
+                        "caught",
+                    )],
+                )
+            })
+            .collect();
+        sources.push(source(
+            "lib/data.json",
+            SOURCE,
+            vec![mutant("json", (2, 6), (2, 15), "qty > 10", "caught")],
+        ));
+        let read = |_: &str| Some(SOURCE.to_string());
+        let mut checked = Vec::new();
+        let mut run = |file: &str, _: &SyntheticEdit| -> Result<Value, CheckError> {
+            checked.push(file.to_string());
+            Ok(check_json(
+                &[("exposed", file, 2, "typescript:discount")],
+                true,
+                None,
+            ))
+        };
+        let scored = score_mutants(&TYPESCRIPT, &sources, &read, &mut run, 10)?;
+        assert_eq!(checked, paths);
+        assert_eq!((scored.eligible, scored.selected), (4, 4));
+        let dispositions: Vec<&str> = scored
+            .records
+            .iter()
+            .map(|record| record.disposition.as_str())
+            .collect();
+        assert_eq!(
+            dispositions,
+            [
+                CANONICAL_PRECISE,
+                CANONICAL_PRECISE,
+                CANONICAL_PRECISE,
+                CANONICAL_PRECISE,
+                NON_SOURCE_FILE
+            ]
+        );
         Ok(())
     }
 

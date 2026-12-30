@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a package whose manifest lists `@types/node` and no test runner no longer gets `node --test <file>` as the verify command for a test that never names `node:test`. In a workspace whose root owns Vitest, that command failed at startup with a missing-module error, and ripr printed it at high confidence. The runner now reads as unresolved there, `scripts.test` stays the route when it can run one file, and a test that imports `node:test` keeps its command (#20823).

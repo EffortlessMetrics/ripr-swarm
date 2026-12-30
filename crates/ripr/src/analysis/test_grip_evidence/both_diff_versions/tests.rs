@@ -160,7 +160,8 @@ fn candidate_first_answer_equals_the_row_by_row_reading_of_both_versions() -> Re
                     before,
                     after,
                     BaselineOwner::ProbeLineSwapped,
-                    &index
+                    &index,
+                    |_| true
                 ),
                 expected,
                 "{before:?} -> {after:?} in\n{}",
@@ -194,7 +195,8 @@ fn a_test_that_passes_on_the_candidate_never_reads_the_baseline_body() -> Result
         Some("x + 2"),
         Some("x + 1"),
         BaselineOwner::ProbeLineSwapped,
-        &index
+        &index,
+        |_| true
     ));
     assert_eq!(reads() - start, 1, "only the candidate body is read");
     // The replaced reading also read the baseline body.

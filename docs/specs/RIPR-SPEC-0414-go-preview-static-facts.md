@@ -359,10 +359,16 @@ shared vocabulary cannot express the stop:
 | `go_test_variant_ambiguous` | Internal (`package foo`) and external (`package foo_test`) tests in one package directory share the selected runtime name, so `-json` events cannot be attributed to either variant |
 | `go_test_runner_unavailable` | The selected analysis target has no established compatible test runner or execution wrapper; it is emitted with native/foreign target identity so those remain distinct capability states |
 
-Shared output metadata in RIPR-SPEC-0026 lists `go` as an allowed `language`
-value but does not yet list these tokens. A later additive schema change
-(#5535) extends the shared vocabulary with them before the adapter emits them;
-until then this spec is the normative contract for the tokens only.
+The shared output contract admits these tokens before a Go producer emits them.
+Use `go_module_graph_unresolved` for module or workspace membership and
+dependency identity. An unresolved source import in an identified package uses
+`missing_import_graph`. Use `go_interface_dispatch` or `go_function_value`
+when the call is known to use that Go construct. A dynamic call whose
+mechanism is unknown stays `dynamic_dispatch`. A project helper wrapping
+`t.Fatal` that stays opaque uses `opaque_custom_assertion_helper`. A go-cmp
+comparison with custom or unresolved options, a reachable `Equal` method, or an
+unresolved compared type uses `go_custom_cmp_options`. A comparison form
+outside the modeled syntax uses `unsupported_syntax`.
 
 ### Capability and authority boundary
 
@@ -655,7 +661,11 @@ limitation and a partial result. It never yields a clean empty result.
 
 ## Test Mapping
 
-Planned proof (not in this docs slice):
+`crates/ripr-contract/src/static_limit_wire_tests.rs` pins the admitted tokens,
+wire bytes, description predicates and strict rejection of aliases.
+`crates/ripr/src/lsp/gap_artifacts/tests.rs` exercises strict artifact reading.
+
+Planned producer proof:
 
 - `crates/ripr/src/analysis/language/go/tests.rs` pins each acceptance example;
 - `fixtures/go-preview-static-facts/` golden check output (#5536);
@@ -664,7 +674,10 @@ Planned proof (not in this docs slice):
 
 ## Implementation Mapping
 
-Planned (not in this docs slice):
+`crates/ripr-contract/src/domain/language.rs` owns the public limitation
+vocabulary and descriptions.
+
+Planned production paths:
 
 - `crates/ripr/src/analysis/language/go/` for fact extraction (#5535, #5537-#5540);
 - `crates/ripr/src/config/` for `[languages]` and build contexts;
