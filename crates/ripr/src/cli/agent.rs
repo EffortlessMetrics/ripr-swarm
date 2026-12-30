@@ -54,6 +54,9 @@ pub(super) struct AgentBriefOptions {
     pub(super) working_set: AgentBriefWorkingSet,
     pub(super) json: bool,
     pub(super) max_seams: usize,
+    /// Write the document here instead of stdout; a relative path resolves
+    /// against the root (#20525).
+    pub(super) out: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +68,9 @@ pub(super) struct AgentPacketOptions {
     pub(super) gap_ledger: Option<PathBuf>,
     pub(super) gap_id: Option<String>,
     pub(super) json: bool,
+    /// Write the document here instead of stdout; a relative path resolves
+    /// against the root (#20525).
+    pub(super) out: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +94,8 @@ pub(super) struct AgentStubOptions {
     /// `--root` was typed, so the root is used as given (#8767).
     pub(super) root_explicit: bool,
     pub(super) selector: crate::app::test_stub::TestStubSelector,
+    /// `--was`: the condition the changed comparison replaced (#21814).
+    pub(super) was: Option<String>,
     /// Apply the stub to the working tree instead of only printing it.
     pub(super) write: bool,
     pub(super) json: bool,
@@ -104,6 +112,9 @@ pub(super) struct AgentVerifyOptions {
     /// must close between two `check-findings-json` snapshots.
     pub(super) gap_id: Option<String>,
     pub(super) json: bool,
+    /// Write the document here instead of stdout; a relative path resolves
+    /// against the root (#20525).
+    pub(super) out: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -891,11 +902,31 @@ pub(super) fn parse_agent_start_options(args: &[String]) -> Result<AgentStartOpt
     })
 }
 
+/// The one `--out PATH` value of `agent brief`, `agent packet` and `agent
+/// verify`. An empty path would otherwise resolve to the root directory.
+fn parse_agent_document_out(
+    args: &[String],
+    index: usize,
+    repeated: bool,
+    command: &str,
+) -> Result<PathBuf, String> {
+    refuse_repeated_flag(repeated, command, "--out")?;
+    let value = expect_value(args, index, "--out")?;
+    if value.trim().is_empty() {
+        return Err(crate::cli::usage_refusal::empty_value(
+            "--out",
+            &format!("{command} --out requires a non-empty path; pass a value right after --out"),
+        ));
+    }
+    Ok(PathBuf::from(value))
+}
+
 pub(super) fn parse_agent_brief_options(args: &[String]) -> Result<AgentBriefOptions, String> {
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut working_set: Option<WorkingSetCandidate> = None;
     let mut json = false;
+    let mut out: Option<PathBuf> = None;
     let mut line_ranges = false;
     let mut max_seams = DEFAULT_AGENT_BRIEF_MAX_SEAMS;
     let mut max_seams_explicit = false;
@@ -945,6 +976,15 @@ pub(super) fn parse_agent_brief_options(args: &[String]) -> Result<AgentBriefOpt
                 )?;
             }
             "--json" => json = true,
+            "--out" => {
+                i += 1;
+                out = Some(parse_agent_document_out(
+                    args,
+                    i,
+                    out.is_some(),
+                    "agent brief",
+                )?);
+            }
             "--line-ranges" => line_ranges = true,
             "--max-seams" => {
                 refuse_repeated_flag(max_seams_explicit, "agent brief", "--max-seams")?;
@@ -987,6 +1027,7 @@ pub(super) fn parse_agent_brief_options(args: &[String]) -> Result<AgentBriefOpt
         working_set,
         json,
         max_seams,
+        out,
     })
 }
 
@@ -997,6 +1038,7 @@ pub(super) fn parse_agent_packet_options(args: &[String]) -> Result<AgentPacketO
     let mut gap_ledger: Option<PathBuf> = None;
     let mut gap_id: Option<String> = None;
     let mut json = false;
+    let mut out: Option<PathBuf> = None;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -1049,6 +1091,15 @@ pub(super) fn parse_agent_packet_options(args: &[String]) -> Result<AgentPacketO
                 gap_id = Some(value.to_string());
             }
             "--json" => json = true,
+            "--out" => {
+                i += 1;
+                out = Some(parse_agent_document_out(
+                    args,
+                    i,
+                    out.is_some(),
+                    "agent packet",
+                )?);
+            }
             other => return Err(unknown_argument("agent packet", other)),
         }
         i += 1;
@@ -1098,6 +1149,7 @@ pub(super) fn parse_agent_packet_options(args: &[String]) -> Result<AgentPacketO
         gap_ledger,
         gap_id,
         json,
+        out,
     })
 }
 
@@ -1168,6 +1220,7 @@ pub(super) fn parse_agent_stub_options(args: &[String]) -> Result<AgentStubOptio
     let mut root_explicit = false;
     let mut selector: Option<TestStubSelector> = None;
     let mut kind: Option<String> = None;
+    let mut was: Option<String> = None;
     let mut write = false;
     let mut json = false;
 
@@ -1191,6 +1244,19 @@ pub(super) fn parse_agent_stub_options(args: &[String]) -> Result<AgentStubOptio
                     return Err("agent stub takes --kind once".to_string());
                 }
                 kind = Some(expect_value(args, i, "--kind")?.to_string());
+            }
+            "--was" => {
+                i += 1;
+                if was.is_some() {
+                    return Err("agent stub takes --was once".to_string());
+                }
+                let value = expect_value(args, i, "--was")?.trim();
+                if !crate::analysis::test_stub::is_condition(value) {
+                    return Err(format!(
+                        "--was expects the old Rust condition, such as 'value >= 10', or `false` when the change added the condition, got {value:?}"
+                    ));
+                }
+                was = Some(value.to_string());
             }
             "--seam-id" | "--at" => {
                 let flag = args[i].clone();
@@ -1230,10 +1296,21 @@ pub(super) fn parse_agent_stub_options(args: &[String]) -> Result<AgentStubOptio
         Some(kind) => selector.with_kind(&kind)?,
         None => selector,
     };
+    if was.is_some()
+        && let TestStubSelector::At {
+            kind: Some(kind), ..
+        } = &selector
+        && kind != "predicate"
+    {
+        return Err(format!(
+            "--was names the old side of a changed condition, so it takes --kind predicate, not {kind}"
+        ));
+    }
     Ok(AgentStubOptions {
         root,
         root_explicit,
         selector,
+        was,
         write,
         json,
     })
@@ -1246,6 +1323,7 @@ pub(super) fn parse_agent_verify_options(args: &[String]) -> Result<AgentVerifyO
     let mut after: Option<PathBuf> = None;
     let mut gap_id: Option<String> = None;
     let mut json = false;
+    let mut out: Option<PathBuf> = None;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -1284,6 +1362,15 @@ pub(super) fn parse_agent_verify_options(args: &[String]) -> Result<AgentVerifyO
                 gap_id = Some(value.to_string());
             }
             "--json" => json = true,
+            "--out" => {
+                i += 1;
+                out = Some(parse_agent_document_out(
+                    args,
+                    i,
+                    out.is_some(),
+                    "agent verify",
+                )?);
+            }
             other => return Err(unknown_argument("agent verify", other)),
         }
         i += 1;
@@ -1304,6 +1391,7 @@ pub(super) fn parse_agent_verify_options(args: &[String]) -> Result<AgentVerifyO
         after,
         gap_id,
         json,
+        out,
     })
 }
 

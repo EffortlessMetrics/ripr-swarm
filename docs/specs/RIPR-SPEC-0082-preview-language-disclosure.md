@@ -124,6 +124,10 @@ language on the shared analysis outcome (#4372):
 - `recovery`: `retry`, naming up to three skipped paths ("Not analyzed by the
   <Language> preview adapter: <paths>. ...")
 
+Long paths shorten the listing, ending in `…`, so that the whole recovery stays
+within the 512-character limit. They never remove the instruction or fail the
+run (#20741).
+
 This is the same shape the Rust adapter uses for skipped generated Rust files.
 The outcome therefore becomes `partial_with_limitations` (analysis incomplete),
 so an excluded-only diff is never a silently complete result. When the
@@ -138,8 +142,11 @@ marker (`Cargo.toml`, `package.json`, `tsconfig.json`, `jsconfig.json` or their
 sources), whose subdirectories (at most three levels, skipping environment,
 cache, build and hidden directories) hold a `pyproject.toml`, `setup.py`,
 `setup.cfg` or `pytest.ini` is a Python monorepo root (#13618). `doctor` then
-detects Python, so a Rust-only manifest check is out of scope. The not-enabled
-Python advisory carries the package list as the typed `nested_packages` field,
+detects Python, so a Rust-only manifest check is out of scope. Unless an
+`enabled` list says otherwise, such a root also turns the Python adapter on, so
+`ripr check` at the top reads every package and its tests together, and
+`ripr first-pr` accepts the same root (#20828). When the list leaves Python
+out, the not-enabled Python advisory carries the package list as the typed `nested_packages` field,
 and the human note suggests `ripr check --root <package>` for the package that
 contains a changed file, as an absolute, shell-quoted path. That run reads
 only the chosen package's tests, so the note says the other packages' tests are
@@ -208,6 +215,20 @@ transcript remains observational evidence, not proof that all controls ran.
 Outside GitHub Actions, absent GitHub identifiers use a unique fixture filename,
 including in other CI environments; this does not create a GitHub artifact receipt.
 
+### Unparsed unchanged test files
+
+A test file outside the diff that the Python or TypeScript/JavaScript parser
+refuses contributes no tests (#21360). When its text calls the owner of a
+classified finding (`fee(` or `.fee(`, not a `def` or `function`
+declaration), the adapter emits one `language_scope_unsupported` limitation,
+detail prefix `unchanged_test_file_unparsed`, naming the file and the
+parser's reason; the outcome becomes `partial_with_limitations`. A broken test
+file that calls no finding's owner, and a broken production file outside the
+diff, change nothing. Classes and exit codes do not change. This mirrors the
+Rust `rust_lexical_test_index_partial` rule. The call check is textual: it can
+name a file whose call belongs to a different function of the same name, which
+only costs completeness, never a credit.
+
 ### Three honesty cases
 
 When a diff returns `limited_partial_scope`, enabled Python and
@@ -221,8 +242,8 @@ outcome, advisory exit status and gate ineligibility are unchanged.
 
 1. **Adapter ENABLED + completed + preview files in scope** (`enabled == true`,
    no matching non-success `language_runs` entry) — the adapter ran to
-   completion; an empty result is advisory and may be incomplete, not a
-   Rust-grade clean result.
+   completion; an empty result is advisory and may be incomplete, not an
+   all-clear.
 2. **Adapter ENABLED + non-success + preview files in scope** (`enabled ==
    true`, matching non-success `language_runs` entry) — the adapter was
    configured and available but did not complete; the files are explicitly
@@ -248,14 +269,21 @@ When any advisory is present, a `Note:` line is appended after the findings
 Enabled case:
 
 ```
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is NOT a clean Rust-grade result.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is not an all-clear.
 ```
 
 Not-enabled (default) case:
 
 ```
-Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.
+Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 ```
+
+When no `languages.enabled` list is set, project detection made the choice, and
+one paragraph after the note says so (#17738): it names the project files and
+source directories detection looks for at the root, read from the lists
+detection itself uses, and that it found none. Beside a root `Cargo.toml` the
+`package.json` clause names only `src/`, as detection does. An explicit list
+prints no such paragraph: the edit below the note already names the list.
 
 The note names the language by its display name (`TypeScript`,
 `JavaScript`, `Python`, `Perl`, owned by `LanguageId::display_name`) and
@@ -391,6 +419,8 @@ line as printed, runs `ripr config validate`, and reruns the check),
 
 ## Test Mapping
 
+- `crates/ripr/tests/python_nested_packages_default_on.rs::packages_below_a_bare_root_are_read_together`
+- `crates/ripr/tests/python_nested_packages_default_on.rs::a_claimed_root_or_an_explicit_list_keeps_python_off`
 - `crates/ripr/tests/python_nested_packages_root_hint.rs::the_single_package_root_hint_says_sibling_package_tests_are_not_read`
 - `crates/ripr/tests/python_nested_packages_root_hint.rs::changes_in_two_packages_name_both_and_offer_no_single_root`
 - `crates/ripr/tests/preview_language_diff_reads_no_rust.rs::json_agent_and_pilot_agree_on_single_nested_package_root`

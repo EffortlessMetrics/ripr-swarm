@@ -46,24 +46,36 @@ impl Drop for Scratch {
     }
 }
 
-/// The `run:` body of the production `Resolve queued PR` step, de-indented.
+/// Run the production clock first and pass its output to the real resolver.
 fn resolve_shell(source: &str) -> Result<String, String> {
+    let clock = step_shell(source, "Start native admission clock")?;
+    let resolver = step_shell(source, "Resolve queued PR")?;
+    Ok(format!(
+        r#"clock=$(GITHUB_OUTPUT=/dev/stdout
+{clock}
+)
+export QUEUE_RESOLUTION_DEADLINE="${{clock#deadline=}}"
+{resolver}"#
+    ))
+}
+
+fn step_shell(source: &str, name: &str) -> Result<String, String> {
     let (_, rest) = source
-        .split_once("      - name: Resolve queued PR\n")
-        .ok_or("missing actual Resolve queued PR step")?;
+        .split_once(&format!("      - name: {name}\n"))
+        .ok_or_else(|| format!("missing {name} step"))?;
     let (step, _) = rest
-        .split_once("\n      - name:")
-        .ok_or("missing step after Resolve queued PR")?;
+        .split_once("\n      - ")
+        .ok_or_else(|| format!("missing step after {name}"))?;
     let (_, body) = step
         .split_once("        run: |\n")
-        .ok_or("missing Resolve queued PR shell")?;
+        .ok_or_else(|| format!("missing {name} shell"))?;
     body.lines()
         .map(|line| {
             if line.is_empty() {
                 Ok("")
             } else {
                 line.strip_prefix("          ")
-                    .ok_or("unexpected Resolve queued PR shell nesting")
+                    .ok_or("unexpected queue admission shell nesting")
             }
         })
         .collect::<Result<Vec<_>, _>>()
@@ -448,6 +460,28 @@ fn queued_squash_of_a_different_head_is_refused_even_when_it_predates_the_queue_
 }
 
 #[test]
+fn a_successful_fetch_cannot_admit_a_still_shallow_checkout() -> Result<(), String> {
+    let world = World::new()?;
+    let run = honest(&world, &world.head, &world.base)?;
+    let shell = resolve_shell(&workflow()?)?;
+    // Let the real transfer and ancestry checks succeed. Git still reports a
+    // shallow checkout, so a zero exit alone must never authorize admission.
+    let stub = r#"
+git() {
+  if [[ "$*" == "rev-parse --is-shallow-repository" ]]; then
+    echo true
+    return 0
+  fi
+  command git "$@"
+}
+export -f git
+"#;
+    let outcome = run_resolve(&world, &format!("{stub}\n{shell}"), &run)?;
+    assert_refused(&outcome, "queue history remains shallow");
+    Ok(())
+}
+
+#[test]
 fn queued_commit_with_extra_content_is_refused() -> Result<(), String> {
     let world = World::new()?;
     let shell = resolve_shell(&workflow()?)?;
@@ -643,5 +677,54 @@ fn same_tree_on_the_wrong_parent_is_refused_after_fetching_the_event_base() -> R
         &world.scratch.0.join("clone"),
         &["cat-file", "-e", &format!("{}^{{commit}}", world.base)],
     )?;
+    Ok(())
+}
+
+/// #17438: one hung download ended a group's admission and stopped every group
+/// behind it. A `git` whose first fetch fails must not decide the group.
+#[test]
+fn a_failed_download_is_tried_again_before_the_group_is_refused() -> Result<(), String> {
+    let world = World::new()?;
+    let shell = resolve_shell(&workflow()?)?;
+    let run = honest(&world, &world.head, &world.head)?;
+    let bin = world.scratch.0.join("bin");
+    fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+    let real = git(&world.work, &["--exec-path"])?;
+    let shim = bin.join("git");
+    for (failures, accepted) in [(2, true), (3, false)] {
+        let left = world.scratch.0.join("failures-left");
+        fs::write(&left, format!("{failures}\n")).map_err(|e| e.to_string())?;
+        fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nleft=$(cat '{left}')\nif [ \"$1\" = fetch ] && [ \"$left\" -gt 0 ]; then echo $((left - 1)) > '{left}'; echo 'Operation too slow' >&2; exit 128; fi\nexec '{real}/git' \"$@\"\n",
+                left = left.display()
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        let outcome = run_resolve(&world, &shell, &run)?;
+        assert_eq!(outcome.accepted, accepted, "{failures}: {}", outcome.log);
+        assert!(outcome.log.contains("try 2 of 3"), "{}", outcome.log);
+    }
+    Ok(())
+}
+
+/// Every merge-run workflow ends a silent git connection instead of waiting on it.
+#[test]
+fn merge_run_workflows_give_up_on_a_silent_git_connection() -> Result<(), String> {
+    for name in ["routed-rust.yml", "rust-gates.yml", "rust-test-shards.yml"] {
+        let source = fs::read_to_string(root().join(".github/workflows").join(name))
+            .map_err(|e| e.to_string())?;
+        let header = source.split_once("\njobs:\n").ok_or("missing jobs")?.0;
+        assert!(
+            header.contains("\n  GIT_HTTP_LOW_SPEED_LIMIT: '1'\n"),
+            "{name}"
+        );
+        assert!(
+            header.contains("\n  GIT_HTTP_LOW_SPEED_TIME: '30'\n"),
+            "{name}"
+        );
+    }
     Ok(())
 }

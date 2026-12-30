@@ -602,3 +602,86 @@ fn renamed_and_default_destructured_imports_of_a_function_export_do_not_reach_it
     exposed_with_control("cjs-alias-control-inline", NAMED_FUNCTION)?;
     exposed_with_control("cjs-alias-control-declared", DECLARED)
 }
+
+const INLINE_OWN_ARGUMENTS: &str =
+    "module.exports = function (x) {\n  var count = arguments.length;\n  return x * 3;\n};\n";
+const DECLARED_OWN_ARGUMENTS: &str = "function triple(x) {\n  var count = arguments.length;\n  return x * 3;\n}\n\nmodule.exports = triple;\n";
+
+/// #20506 (jshttp/http-errors): `arguments` inside a non-arrow function is
+/// that function's own object, so it does not make `module.exports`
+/// unknowable, and a call handed `module.exports` cannot replace it.
+#[test]
+fn own_arguments_and_exports_passed_to_a_call_keep_the_whole_export() -> Result<(), String> {
+    for (form, head) in [
+        ("inline", INLINE_OWN_ARGUMENTS),
+        ("declared", DECLARED_OWN_ARGUMENTS),
+    ] {
+        exposed_with_control(&format!("cjs-own-arguments-{form}"), head)?;
+        for (name, tail) in [
+            (
+                "nested-arrow",
+                "function all() { return [1].map(() => arguments.length); }\n",
+            ),
+            (
+                "forwarded",
+                "function later() { return keep.apply(this, arguments); }\nfunction keep() {}\n",
+            ),
+            (
+                "exports-argument",
+                "function decorate(target, n) { target.extra = n; }\ndecorate(module.exports, 1);\n",
+            ),
+            (
+                "exports-argument-and-member",
+                "function decorate(target, n) { target.extra = n; }\ndecorate(module.exports, module.exports.length);\n",
+            ),
+        ] {
+            exposed_with_control(
+                &format!("cjs-own-arguments-{form}-{name}"),
+                &format!("{head}{tail}"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The refusals beside #20506 stay: the wrapper's own `arguments` (module
+/// level, or an arrow there), the sloppy `callee`/`caller` walk back to it,
+/// and every use of the module object that is not a call argument.
+#[test]
+fn wrapper_arguments_and_other_module_reads_still_refuse() -> Result<(), String> {
+    for (name, tail) in [
+        ("module-level-arguments", "arguments[2].exports = 0;\n"),
+        (
+            "module-level-arrow",
+            "const wrapper = () => arguments[2];\nwrapper().exports = 0;\n",
+        ),
+        (
+            "callee-caller-walk",
+            "function walk() { arguments.callee.caller.arguments[2].exports = 0; }\nwalk();\n",
+        ),
+        (
+            "caller-walk",
+            "function walk() { walk.caller.arguments[2].exports = 0; }\nwalk();\n",
+        ),
+        (
+            "module-argument",
+            "function swap(m) { m.exports = 0; }\nswap(module);\n",
+        ),
+        ("exports-destructuring-target", "[module.exports] = [0];\n"),
+        (
+            "exports-constructor-argument",
+            "function Box(v) {}\nnew Box(module.exports);\n",
+        ),
+        ("exports-alias", "const out = module.exports;\n"),
+    ] {
+        for (form, head) in [
+            ("inline", INLINE_OWN_ARGUMENTS),
+            ("declared", DECLARED_OWN_ARGUMENTS),
+        ] {
+            let source = format!("{head}{tail}");
+            assert!(!marks(&source).is_empty(), "owner extracted: {form}-{name}");
+            refused(&format!("cjs-own-arguments-{form}-{name}"), &source)?;
+        }
+    }
+    Ok(())
+}

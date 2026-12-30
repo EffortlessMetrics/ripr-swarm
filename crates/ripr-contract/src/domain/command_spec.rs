@@ -82,14 +82,18 @@ fn unittest_module_for_path(path: &str) -> Option<String> {
 /// Windows hosts the quote is double quotes — the common denominator of cmd
 /// and PowerShell for literal text — but both shells still expand some bytes
 /// inside double quotes (PowerShell: `$()`, `$var`, and backtick escapes;
-/// cmd: `%VAR%`). A token carrying any of those bytes gets no paste-ready
+/// cmd: `%VAR%`), and PowerShell reads the typographic quotes U+201C-U+201E
+/// as a closing double quote. A token carrying any of those bytes gets no paste-ready
 /// command at all: the verify route stays silent rather than emitting a
 /// command whose paste executes the file name. An embedded `"` in a
 /// quotable token is doubled per the PowerShell grammar; cmd has no
 /// representation for an embedded quote, which stays a documented limit.
 /// Stored node ids and test-file paths stay the raw spelling; only the
 /// command text is quoted. This does not run the command.
-fn shell_quote_file_arg_for_host(file_str: &str, windows: bool) -> Option<String> {
+///
+/// The TypeScript verify route quotes its test-file argument here too
+/// (#20657), so both preview languages follow one rule per host.
+pub fn shell_quote_file_arg_for_host(file_str: &str, windows: bool) -> Option<String> {
     let in_safe_class = |c: char| {
         c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-') || (windows && c == ':')
     };
@@ -97,7 +101,9 @@ fn shell_quote_file_arg_for_host(file_str: &str, windows: bool) -> Option<String
         return Some(file_str.to_string());
     }
     if windows {
-        if file_str.contains(['$', '`', '%']) {
+        // PowerShell also closes a double-quoted string at U+201C-U+201E,
+        // which NTFS allows in a file name.
+        if file_str.contains(['$', '`', '%', '\u{201c}', '\u{201d}', '\u{201e}']) {
             return None;
         }
         return Some(format!("\"{}\"", file_str.replace('"', "\"\"")));

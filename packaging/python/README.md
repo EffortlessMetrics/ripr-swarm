@@ -108,6 +108,7 @@ the installation failure and rerun pip with the same tool interpreter. A bare
 - Packaging does not change language activation, analysis behavior, output
   schemas, or the product's advisory claim boundary.
 
-Source, documentation, and issue tracking remain under the
-[`EffortlessMetrics/ripr`](https://github.com/EffortlessMetrics/ripr)
-repository.
+Report problems in
+[GitHub issues](https://github.com/EffortlessMetrics/ripr-swarm/issues), where
+ripr is developed. Released source and documentation are in
+[`EffortlessMetrics/ripr`](https://github.com/EffortlessMetrics/ripr).
