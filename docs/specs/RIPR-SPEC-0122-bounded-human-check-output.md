@@ -730,6 +730,9 @@ line resolves to the same seam with no substitution note; otherwise no route
 is printed. For `--kind return_value` only, a finding line with no
 return-value gap gets a direct stub for that line's return probe or a named
 refusal instead of substituting the nearest return-value gap (#8444 item 2).
+A line that holds only the text of a command-line help setter (clap's `help`,
+`long_help`, `about` and the like) refuses as `help_text` (#22540): the text
+appears in the printed help, not in a value worth comparing.
 A changed constant routed through a consuming function follows the
 same rule for the consumer's seam line (#8444). Side-effect, call-deletion,
 field-construction, and static-unknown families never get the block, because

@@ -1783,7 +1783,11 @@ fn return_value_direct_at_probe_line(
         ExpectedSink::ReturnValue,
         &crlf_pairs,
     );
-    let outcome = rust_test_stub(&seam, None, source, Some(root));
+    let outcome = if analysis::line_is_help_text(source, line) {
+        Err(TestStubRefusal::HelpText)
+    } else {
+        rust_test_stub(&seam, None, source, Some(root))
+    };
     Some(TestStubResolution {
         seam_id: seam.id().as_str().to_string(),
         owner: seam.owner().to_string(),
