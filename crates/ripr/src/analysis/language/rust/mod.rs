@@ -23,6 +23,7 @@ pub(crate) mod oracles;
 mod partial_scope_narrow;
 mod partial_test_tier;
 mod probe_shape;
+mod probe_tasks;
 pub(crate) mod probes;
 mod program_tests;
 mod proof_harness;
@@ -4733,7 +4734,7 @@ impl RustAdapter {
                             .map(|_| ClassifiedProbe::Panicked)
                             .collect()
                     } else {
-                        seeded_probes.par_iter().map(classify_one).collect()
+                        probe_tasks::classify_each(&seeded_probes, classify_one)
                     }
                 })
             });
