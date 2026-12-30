@@ -19660,6 +19660,10 @@ fn preview_diagnostic_keeps_a_template_literal_in_the_missing_check() {
             "Python preview (advisory): missing check `raises ValueError matching \"Use `n`. It must be `>= 0`; stop\"`: strengthen the existing related test with an exception assertion.",
         ),
         (
+            "Python preview: strengthen the existing related test with an exception assertion for the missing check `raises ValueError matching \"stop`; no actionable repair packet here\"`.",
+            "Python preview (advisory): missing check `raises ValueError matching \"stop`; no actionable repair packet here\"`: strengthen the existing related test with an exception assertion.",
+        ),
+        (
             "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == \"z`; w`. q\" + k`; no actionable repair packet is emitted yet.",
             "TypeScript preview (advisory): missing check `return value == \"z`; w`. q\" + k`: add or strengthen a focused assertion; no actionable repair packet is emitted yet.",
         ),

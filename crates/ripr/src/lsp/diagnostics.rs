@@ -1324,7 +1324,7 @@ impl AnalysisPendingRecovery {
             }
             Self::AnalysisRunning => "Results replace this marker when it finishes.",
             Self::FixConfiguration => {
-                "Fix the workspace configuration, usually `ripr.toml`, and save it; `ripr doctor` names the error. Analysis is paused until the configuration is valid."
+                "Fix the workspace configuration, usually `ripr.toml`, and save it; `ripr doctor` names the error. Analysis is paused until the configuration is valid. If this notice stays after the save, run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
             }
             Self::RootBlocked("refresh") => {
                 "Run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze the workspace."
@@ -5536,15 +5536,17 @@ fn lsp_message(finding: &Finding) -> String {
 /// Problems row shows about 80 characters, which ended before the check.
 ///
 /// The check quotes source text, which can hold a backtick before any
-/// punctuation. Only the producers' own endings close it: the refusal every
-/// TypeScript step ends with, or the backtick and full stop that end a Python
-/// step. A step with neither is left as it is.
+/// punctuation. Only the producers' own endings close it: the backtick and
+/// full stop that end a Python step, whose check may quote the refusal, or the
+/// refusal every TypeScript step ends with. A step with neither is left as it
+/// is.
 fn missing_check_first(step: &str) -> std::borrow::Cow<'_, str> {
     const LINK: &str = " for the missing check `";
     let split = step.split_once(LINK).and_then(|(action, tail)| {
         let end = tail
-            .rfind("`; no actionable repair packet")
-            .or_else(|| tail.strip_suffix("`.").map(str::len))?;
+            .strip_suffix("`.")
+            .map(str::len)
+            .or_else(|| tail.rfind("`; no actionable repair packet"))?;
         let (check, rest) = (&tail[..end], &tail[end + 1..]);
         (!action.is_empty() && !check.is_empty()).then_some((action, check, rest))
     });

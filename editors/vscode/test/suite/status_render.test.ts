@@ -78,6 +78,11 @@ suite('Passive stale status presentation (#5319)', () => {
         assert.ok((status.detail ?? '').includes('not an all-clear'), status.detail);
       }
     }
+    // The payload is only shallowly validated.
+    for (const components of [{}, [null]]) {
+      const status = statusForRunStatus('full', { outcomeKind: 'no_scope', components: components as never });
+      assert.strictEqual(status.kind, 'analysisNothingToCheck', JSON.stringify(components));
+    }
     assert.strictEqual(statusText('analysisNothingToCheck'), '$(dash) ripr: nothing to check');
     assert.strictEqual(statusBarColors('analysisNothingToCheck'), undefined);
     assert.strictEqual(canProjectFirstUsefulAction('analysisNothingToCheck'), false);

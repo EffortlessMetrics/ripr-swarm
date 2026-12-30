@@ -4578,7 +4578,7 @@ suite('Extension Smoke', () => {
       const statusOutput = await showStatusReport(context);
       assertReportIncludes(statusOutput, [
         'Saved gap report: the report lists nothing to repair (target/ripr/reports/actionable-gaps.json)',
-        'This file: no file is open',
+        'This file: no file from this folder is open',
         'Receipt state: missing',
         'Next safe command: ripr actionable gap queue has no actionable gap; no current repair packet is available.'
       ]);

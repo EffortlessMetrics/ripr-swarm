@@ -4653,8 +4653,8 @@ function presentRunStatus(
   if (
     (runStatus === 'seams_deferred' || runStatus === 'full')
     && EMPTY_SCOPE_OUTCOME_KINDS.has(input.outcomeKind ?? '')
-    && !(runStatus === 'full' && input.components?.some(
-      (component) => component.component === 'seam_inventory' && component.state === 'complete'
+    && !(runStatus === 'full' && Array.isArray(input.components) && input.components.some(
+      (component) => component?.component === 'seam_inventory' && component.state === 'complete'
     ))
     && validUnavailableLanguages(input.unavailableLanguages).length === 0
   ) {

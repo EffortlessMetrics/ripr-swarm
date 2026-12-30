@@ -91,7 +91,7 @@ export function actionableGapQueueCanBecomeStale(state: RiprActionableGapQueueSt
 const NO_REPAIR_REASON: Record<Exclude<RiprActionableGapQueueState, 'topActionableGap'>, string> = {
   noAction: 'the report lists nothing to repair',
   reportOnly: 'the report lists gaps to read, none ready to repair',
-  staticLimitOnly: 'every gap in the report hits a static analysis limit',
+  staticLimitOnly: 'the report has no gap ready to repair, and some hit a static analysis limit',
   blocked: 'the report is blocked',
   missing: 'there is no saved report',
   malformed: 'the report cannot be read',
@@ -117,7 +117,7 @@ export function currentFileActionableState(
   activeRelativePath: string | undefined
 ): string {
   if (!activeRelativePath) {
-    return 'no file is open';
+    return 'no file from this folder is open';
   }
   if (queue.state !== 'topActionableGap') {
     return `no repair offered, because ${NO_REPAIR_REASON[queue.state]} (${activeRelativePath})`;
