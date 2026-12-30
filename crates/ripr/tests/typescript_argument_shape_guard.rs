@@ -383,11 +383,6 @@ fn a_for_of_body_some_call_may_run_keeps_credit() -> Result<(), String> {
             "  expect(f(undefined)).toBe(2);",
         ),
         (
-            "a text argument is not read as an array",
-            untyped.as_str(),
-            "  expect(f(\"\")).toBe(0);",
-        ),
-        (
             "a rest parameter holds the argument list, not the argument",
             rest.as_str(),
             "  expect(f([])).toBe(0);",
@@ -401,11 +396,18 @@ fn a_for_of_body_some_call_may_run_keeps_credit() -> Result<(), String> {
         let (before, after) = loop_edit(source);
         assert_eq!(class(before, &after, body)?, "exposed", "{name}");
     }
-    // This rule does not read a braceless loop. Running both versions does:
-    // an empty array gives 0 before and after the edit (#20427).
-    let (before, after) = loop_edit(braceless.as_str());
-    let verdict = class(before, &after, "  expect(f([])).toBe(0);")?;
-    assert_eq!(verdict, "weakly_exposed");
+    // This rule reads neither a braceless loop nor a text as an array. Running
+    // both versions does: each gives 0 before and after the edit (#20427,
+    // #20887).
+    for (source, argument) in [(&braceless, "[]"), (&untyped, "\"\"")] {
+        let (before, after) = loop_edit(source.as_str());
+        let body = format!("  expect(f({argument})).toBe(0);");
+        assert_eq!(
+            class(before, &after, &body)?,
+            "weakly_exposed",
+            "{argument}"
+        );
+    }
     Ok(())
 }
 
@@ -510,11 +512,6 @@ fn another_use_of_a_property_named_owner_keeps_credit() -> Result<(), String> {
             aliased.as_str(),
             "  expect(price({ price: 4 })).toBe(4);",
         ),
-        (
-            "a call through the member is not a property read",
-            called.as_str(),
-            "  expect(price({ price: () => 4 })).toBe(4);",
-        ),
     ] {
         let (before, after) = price_edit(source);
         assert_eq!(
@@ -523,6 +520,11 @@ fn another_use_of_a_property_named_owner_keeps_credit() -> Result<(), String> {
             "{name}"
         );
     }
+    // This rule does not read a call through the member. Running both versions
+    // does: no call passes null, so each gives 4 (#20887).
+    let (before, after) = price_edit(called.as_str());
+    let body = "  expect(price({ price: () => 4 })).toBe(4);";
+    assert_eq!(class_of("price", before, &after, body)?, "weakly_exposed");
     Ok(())
 }
 
