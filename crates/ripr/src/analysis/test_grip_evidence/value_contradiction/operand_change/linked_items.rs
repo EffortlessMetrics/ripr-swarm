@@ -230,7 +230,7 @@ impl<'a, 'b> SourceRoot<'a, 'b> {
     }
 
     /// The module `path` names from the top of the owner's file.
-    fn from_here(&self, path: &[String], tree: &ast::SourceFile) -> Option<Vec<String>> {
+    fn named_from_here(&self, path: &[String], tree: &ast::SourceFile) -> Option<Vec<String>> {
         let first = path.first()?;
         let mut module = match first.as_str() {
             "crate" => Vec::new(),
@@ -279,7 +279,7 @@ impl<'a, 'b> SourceRoot<'a, 'b> {
             .into_iter()
             .filter_map(|(path, name)| {
                 Some(Import {
-                    module: self.from_here(&path, tree)?,
+                    module: self.named_from_here(&path, tree)?,
                     name,
                 })
             })

@@ -246,7 +246,7 @@ fn ask_the_related_tests(
             rebind_a_read_name: &|_| false,
             returned_value_change: true,
             old_owner,
-            owner_source: owner_source(context, owner, old_owner.as_deref()),
+            owner_source: owner_source(context, owner, old_owner),
             owner_file_changed_lines: context.owner_file_changed_lines.as_deref(),
         },
     })
