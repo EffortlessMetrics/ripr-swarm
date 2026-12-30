@@ -13,7 +13,7 @@ fn module(test_body: &str) -> String {
 }
 
 fn admission_pair(source: &str, assert_line_prefix: &str) -> Result<(bool, bool), String> {
-    let index = super::index(&[(LIB, &source)]);
+    let index = super::index(&[(LIB, source)]);
     let test = index
         .tests()
         .iter()
