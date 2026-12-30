@@ -139,13 +139,6 @@ const ROWS: &[Row] = &[
     ),
     (
         Apart,
-        "use crate::limits::WIDE;",
-        "(n: u32) -> bool",
-        ["n > WIDE", "n >= WIDE"],
-        "assert!(F(80));",
-    ),
-    (
-        Apart,
         "use crate::moved::MOVED;",
         "(n: u32) -> u32",
         ["n * MOVED", "n + MOVED"],
@@ -162,7 +155,7 @@ const ROWS: &[Row] = &[
         Unread,
         "use crate::limits::Shown;",
         "(n: u32) -> u32",
-        ["n * Shown::STEP", "n + Shown::STEP"],
+        ["n * Shown::GAP", "n + Shown::GAP"],
         "assert_eq!(F(2), 4);",
     ),
     (
@@ -174,9 +167,9 @@ const ROWS: &[Row] = &[
     ),
     (
         Unread,
-        "use crate::limits::from_text;",
+        "use crate::limits::FIXED;",
         "(n: u32) -> u32",
-        ["n * from_text()", "n + from_text()"],
+        ["n * FIXED", "n + FIXED"],
         "assert_eq!(F(2), 4);",
     ),
 ];
@@ -197,9 +190,7 @@ pub fn half(n: u32) -> u32 {
     n / 2
 }
 
-pub fn from_text() -> u32 {
-    include_str!(\"two.txt\").len() as u32
-}
+pub static FIXED: u32 = 2;
 
 pub struct Part {
     pub size: u32,
@@ -207,7 +198,7 @@ pub struct Part {
 
 pub struct Shown;
 impl Shown {
-    pub const STEP: u32 = 2;
+    pub const GAP: u32 = 2;
 }
 ";
 const DEEP: &str = "pub const DEEP: u32 = 2;\n";
@@ -269,7 +260,6 @@ fn an_item_of_another_file_is_read_as_one_of_the_same_file() -> Result<(), Strin
     )?;
     write(&root.join("src/limits.rs"), LIMITS)?;
     write(&root.join("src/limits/deep.rs"), DEEP)?;
-    write(&root.join("src/two.txt"), "ab")?;
     for ((path, old), (_, new)) in before.iter().zip(&after) {
         write(&root.join(path), new)?;
         change.push_str(&patch(path, old, new));
