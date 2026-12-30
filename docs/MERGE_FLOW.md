@@ -254,6 +254,8 @@ Enqueue authorizes automatic landing if proof succeeds; it is not a neutral
 request for tests. All expected source changes and material review dispositions
 belong before it. The owner still handles ejection, new findings and final
 readback. No resident polling worker is needed while native CI owns the wait.
+After the enqueue readback, do not watch the queue run; read the landing in a
+[spaced snapshot](agent-context/remote-wait-discipline.md#bounded-rechecks).
 
 ### Focused tests before enqueue
 
@@ -274,8 +276,53 @@ a standalone suite member.
 If local proof does not fit or you need another platform, the manual
 `Focused Tests` workflow (`focused-tests.yml`) is available on the pushed
 branch. Neither route is a required admission check on H (#17709). Full
-qualification on G remains authoritative. This example requests only the hosted
-library leg for the same area on the current branch.
+qualification on G remains authoritative.
+
+The `ripr` lib test does not build in a 15 GB cloud session container, and its
+strict Clippy unit does not fit there either, so a change can otherwise reach
+the merge queue with its unit tests and lints never run. A failure there ejects
+the entry and rebuilds every entry behind it. Between 2026-12-17 and 2026-12-24,
+67 of about 80 pull requests that broke a queue group had run no hosted check
+first (#19956). Before the final review and before applying `merge-ready`, run
+the pre-queue check on the pushed branch with the manual `Focused Tests`
+workflow (`focused-tests.yml`). One command, no inputs:
+
+```bash
+gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
+  -f ref=<branch>
+```
+
+The default filter is `touched`. It reads the paths the branch changed since its
+merge base with `main` and selects from them (`cargo policy focused-selection`):
+
+| The branch changes | The run executes |
+| --- | --- |
+| `crates/ripr/**` outside `tests/`, `crates/ripr-contract/**` (which adds that crate's own unit tests), `fixtures/**`, `tests/fixtures/**`, `schemas/**`, `ripr.toml.example`, `.github/actions/**`, or `crates/ripr/tests/{fixtures,data,lsp_lifecycle}/**` | every `ripr` library unit test |
+| `crates/ripr/tests/<name>.rs` or `crates/ripr/tests/<name>/**`, where `<name>.rs` or `<name>/main.rs` is a test target | that integration test binary only |
+| `xtask/**` | every `xtask` test (and every `repo-policy` test for `xtask/src/policy/**`, which that package also compiles) |
+| `tools/repo-policy/**` | every `repo-policy` test |
+| `.github/**`, `policy/**`, `.config/**` or other `tools/**` | every `xtask` and `repo-policy` test |
+| root `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `.cargo/**` | every library, `xtask` and `repo-policy` test (no integration test binary) |
+
+With `touched`, the `Focused checks` job also runs `cargo fmt --check`, the
+queue's three Clippy commands and, when `crates/ripr/**` outside `tests/`,
+`crates/ripr-contract/**`, `fixtures/**`, `tests/fixtures/**` or a workspace
+input from the last table row changed, `cargo xtask goldens check-with-fixtures`.
+Each of
+those steps runs even when an earlier one failed, so one dispatch reports every
+class. The checks job took about 12 minutes on its first hosted run (cold,
+without goldens), and every `ripr` library unit test takes about 17. What `touched` does not run: an existing integration test or `xtask`
+test that a library change breaks, tests that embed a changed file outside the
+table (`docs/**`, `AGENTS.md`, `CLAUDE.md`, `packaging/**`, `metrics/**`,
+`benchmarks/**`, `editors/**`),
+a change under shared test support (`crates/ripr/tests/common`, `support`,
+`fixtures`, `data`, or a directory another test file mounts; the selection step
+warns and prints those paths as `unmapped`), doctests, the repository policy
+gates of `precommit`, the verdict and honesty corpora, the editor suite, and
+anything that depends on entries queued ahead. It checks the branch head as pushed, so merge `main`
+first when the branch is behind. Widen with an explicit filterset when the
+change calls for it; this example requests only the hosted library leg for the
+same LSP area on the pushed branch:
 
 ```bash
 gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
@@ -283,16 +330,22 @@ gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-test
   -f 'inputs[filter]=test(/lsp::/)'
 ```
 
-`packages` is a space-separated list of workspace packages (default `ripr`), and
-`filter` is a nextest filterset (default `all()`). The run has two jobs: `lib`
+`packages` is a space-separated list of workspace packages (default `ripr`; not
+read by `touched`), and `filter` is `touched` or a nextest filterset (`all()`
+runs every test of the packages and costs about as much as the queue's own two
+shards). `checks` is `auto` (the checks job runs with `touched` only), `yes` or
+`no`. The test run has two jobs: `lib`
 builds only the library unit tests and runs the filter's `kind(lib)` tests, and
 `other` builds every target and runs the rest. One job for both stopped fitting
 its time limit (#19693). When a filter can match on one side only, add
 `-f 'inputs[legs]=lib'` or `-f 'inputs[legs]=other'` to skip the other build;
 the `lib` job skips a named package that has no library target, such as
 `xtask`, and with `legs=lib` fails when none is left (#19774). A filter that matches no test
-in any job fails the `Focused tests result` job rather than passing, and that
-job is the one verdict to cite. A change to path handling, line endings,
+in any job fails the `Focused tests result` job rather than passing (`touched`
+may select no test, for a prose-only branch, and only warns when a selected
+binary holds no test under the default features), and that job is the one verdict to
+cite: it also fails when the checks job failed. Record the run link and its
+`head_sha` in the pull request. A change to path handling, line endings,
 process control or a `cfg`-gated branch can run the same selection on a native
 host with `-f 'inputs[runner]=windows-latest'` or
 `-f 'inputs[runner]=macos-latest'` (#5427). Those builds are cold, and a
@@ -396,7 +449,10 @@ exact reviewed head immediately before issuing it:
    successfully on that head. Queued, running, missing or earlier-head results
    do not count.
 2. The final `REVIEW_READY` marker review for that head is posted and admits
-   (see [review marker](#review-marker-read-by-admission)). A source-only
+   (see [review marker](#review-marker-read-by-admission)). While review creation
+   is throttled, the description line
+   `Source review: REVIEW_READY <40-hex head>` meets this condition instead
+   ([rules](#review-marker-while-review-creation-is-throttled)). A source-only
    `SOURCE_REVIEW_READY` attestation admits qualification but is not the final
    review, so it does not satisfy this condition.
 3. The head is unchanged since that review, the PR has no conflict, and no
@@ -591,8 +647,8 @@ and it parses review bodies
   `REPAIR_REQUIRED`; fenced text is scanned for any state token. A state word
   quoted inside ordinary prose is narration and is not read, but the boundary
   is the grammar in `CI.md`, not intuition. The reliable form is an inspection
-  record in prose without those tokens, with any structured record in a
-  Conversation comment.
+  record in prose without those tokens, with any structured record in the PR's
+  one [record comment](agent-context/remote-wait-discipline.md#few-writes-and-stop-when-throttled).
 - Every agent session posts as the same login, and admission reads the latest
   substantive review per login. A later substantive review supersedes an
   earlier admitting one on the same head even when it is positive-intent
@@ -600,8 +656,10 @@ and it parses review bodies
   REVIEW_READY`: neither is an accepted first-line carrier, and the verdict's
   non-`APPROVE` value is a negative statement rather than neutral prose. Empty or
   recognized chatter and a malformed-marker body scored neutral add no
-  statement; any other substantive body does, fail-closed. Post follow-up
-  evidence as a Conversation comment, or post a plain marker review after it.
+  statement; any other substantive body does, fail-closed. Add follow-up
+  evidence by editing the record comment, not by posting another review. If a
+  later review has already superseded the marker and the conclusion still holds,
+  post one fresh plain marker review.
   When readiness is withdrawn, use the machine-read negative `review-pr` exit
   truthful to the result: `REPAIR_REQUIRED` for a defect or
   `REVIEW_INCOMPLETE` for missing evidence. Do not invent markers such as
@@ -656,6 +714,42 @@ head. A refused queue constituent is different: the entry is ejected, relabellin
 does not start a merge-group run, and the PR is enqueued again after the review
 is repaired and the current PR Result is confirmed (see
 [qualification recovery](agent-context/convergence-runbook.md)).
+
+### Review marker while review creation is throttled
+
+When GitHub refuses the marker review because the account is creating content too
+fast, switch at the first refusal. First read the PR's reviews back, because the
+refused call can still have landed. Then edit the PR description to carry exactly
+one line, at column zero and outside code fences and HTML comments:
+
+```text
+Source review: REVIEW_READY <40-hex head>
+```
+
+The same admission script accepts this line for the label request, for each queue
+constituent and at the Result recheck
+([CI source-review semantics](CI.md#merge-queue-request-cutover)). It changes
+where the conclusion is stated, not what must be true:
+
+- Write `REVIEW_READY` only after the final published-head review. Before that,
+  an earned source-only conclusion uses `SOURCE_REVIEW_READY` on the same line,
+  which admits qualification but does not meet the enqueue condition.
+- Give the full lowercase head SHA. A push makes the line stale; rewrite it only
+  after the new head is reviewed.
+- Keep `disposition:` and `VERDICT:` fields and state-token table cells out of the
+  description. With any of them the line attests nothing. Write what was
+  inspected as prose.
+- The line does not clear a trusted reviewer's negative review on that head. That
+  needs a later ready review or approval from the same login, so in that case wait
+  for the limit to end.
+- The line works only for a same-repository PR whose author is an owner, member
+  or collaborator.
+- To withdraw readiness, remove the line, then record the negative result.
+
+Edit the description from its current text so that no other field is lost, read it
+back, and run the check above before labelling or enqueueing. When reviews can be
+posted again, use the native review for the next head. Do not post one only to
+repeat a line that already admits.
 
 ### Result refused at the eligibility recheck
 
