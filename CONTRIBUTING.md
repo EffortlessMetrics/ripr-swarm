@@ -198,9 +198,12 @@ node editors/vscode/test/developerSetup.cjs --json
 The activation helper also accepts an installed exact release or `stable`; it
 records the exact resolved compiler and carries it into child and fixture
 directories. It does not install a toolchain. Keep conflicting explicit compiler
-selectors visible and resolve them deliberately. The checkout-local `target`
-directory is still needed for the forced linker temporary paths in
-`.cargo/config.toml`, even with a separate `CARGO_TARGET_DIR`.
+selectors visible and resolve them deliberately. For each unset `TEMP`, `TMP`
+or `TMPDIR`, `.cargo/config.toml` falls back to checkout-local `target/`.
+Prepared temp paths supplied by the caller take precedence. A separate
+`CARGO_TARGET_DIR` does not select linker scratch: use the
+[managed build setup](docs/TESTING.md#focused-local-iteration) to
+prepare and select all three temp paths on the intended build volume.
 
 The source Node command needs no npm packages or RIPR/xtask build. Its human
 view omits `--json`; `npm run setup:check -- --json` from `editors/vscode` is
@@ -219,7 +222,7 @@ The report derives requirements from the existing owners:
 | LLVM and Nextest | `.github/workflows/rust-gates.yml` and the selected compiler's sysroot. The current Nextest install input has no version pin; record the actual `cargo nextest --version` result during verification. |
 | Editor host/version and network | The locked `@vscode/test-electron` downloader owns VS Code version selection, cache and update/download redirects. A network permission or proxy/CA setting is not a successful download. |
 | Native editor dependencies/display | A real host smoke below establishes that the selected host starts with the current native libraries and display. Provision these in the environment before verification. |
-| Output locations | `.cargo/config.toml`, `CARGO_TARGET_DIR`, `RIPR_TEST_ARTIFACT_ROOT` and the existing editor runner; the report observes access without creating directories or claiming a full-build resource budget. |
+| Output locations | `.cargo/config.toml`, `CARGO_TARGET_DIR`, `TEMP`/`TMP`/`TMPDIR`, `RIPR_TEST_ARTIFACT_ROOT` and the existing editor runner; the report observes access without creating directories or claiming a full-build resource budget. Full verification also resolves Cargo's effective target and intermediate directories before compiling. |
 
 ### Explicit setup verification
 
@@ -302,9 +305,15 @@ stable. Only the helper's eight activation fields are returned to the coordinato
 and merged into its child environment. The parent shell is unchanged.
 
 Before broad Cargo work, the preset checks source/runtime/dependency facts and
-writable work paths, observes actual tool versions, runs the small selected-compiler
-real-profile control, then invokes `setup:verify-editor`. It next runs `cargo policy
-preflight`, `cargo xtask ci-full`, one `npm run test:e2e`, and `npm run package`.
+writable work paths and observes actual tool versions. Before its first compilation,
+the selected Cargo resolves the final and intermediate build directories through
+offline, locked metadata. The preset checks that metadata belongs to this checkout,
+prepares and probes both directories, and records available bytes for each distinct
+physical directory. Invalid metadata or an unusable directory stops validation.
+These observations do not establish a quota or that the full-build resource budget
+fits. It then runs the small selected-compiler real-profile control and invokes
+`setup:verify-editor`. It next runs `cargo policy preflight`, `cargo xtask ci-full`,
+one `npm run test:e2e`, and `npm run package`.
 Cargo work is serial. The canonical editor owner performs its normal server
 build/archive checks and required TypeScript compile, so a separate `npm run
 compile` is unnecessary; packaging uses those compiled outputs. Its later fresh
@@ -326,9 +335,11 @@ Each explicit attempt first invalidates only
 selected), then writes a new bounded result and a unique `setup-full-*` evidence
 directory. Completed stage logs and the separate early/canonical host receipts
 survive a later failure. Stage transcripts merge stdout and stderr through a
-fixed literal-argv capture wrapper; activation metadata uses a separate
-allowlisted channel and is not retained wholesale. Logs are capped at 64 KiB per
-stage; failures retain a redacted error summary and the terminal output tail so
+fixed literal-argv capture wrapper. Activation and Cargo metadata use stdout
+separate from stderr; successful calls retain only their selected fields.
+Activation transfers its eight allowlisted fields; Cargo metadata contributes
+the validated build paths. Logs are capped at 64 KiB per stage; failures retain a
+redacted error summary and the terminal output tail so
 build progress cannot displace the useful native error. Each native command has
 a 16 MiB output cap, and the result is capped at
 128 KiB. The attempt deadline defaults to two hours; use `--timeout-ms N` for an
@@ -562,10 +573,11 @@ Use an already built `ripr doctor --profile source-build --root . --json` for th
 existing typed setup diagnosis. Activation is compiler selection, not a second
 doctor or a passing build/test result.
 
-Create the checkout's `target/` even when `CARGO_TARGET_DIR` points elsewhere:
-`.cargo/config.toml` redirects temporary files there. Keep a candidate's target
-directory stable and serialize Cargo writers sharing it or a constrained host;
-an earlier warm cache does not prove a later cold link will fit.
+Prepare each effective `TEMP`, `TMP` and `TMPDIR` before Cargo work. A caller's
+supplied path takes precedence; unset variables use the checkout's `target/`
+fallback independently of `CARGO_TARGET_DIR`. Keep a candidate's target directory
+stable and serialize Cargo writers sharing it or a constrained host; an earlier
+warm cache does not prove a later cold link will fit.
 
 After restoration, repeat activation and the required capability probes in the
 new task. Record the actual compiler identity, native command results, and
@@ -656,6 +668,10 @@ Each PR should include:
   [changelog.d/README.md](changelog.d/README.md), and the sections in
   [Changelog policy](docs/CHANGELOG_POLICY.md)
 - traceability from spec to tests to code for behavior changes
+
+Place new tests, helpers, table rows and bookkeeping entries so that two
+independent PRs do not edit the same lines:
+[Placing a change so independent PRs do not conflict](docs/agent-context/conflict-free-placement.md).
 
 ## Scoped Evidence-Heavy PRs
 
@@ -778,6 +794,39 @@ Long-running Codex Goals campaigns should follow
 [Codex Goals](docs/CODEX_GOALS.md), [Implementation campaigns](docs/IMPLEMENTATION_CAMPAIGNS.md),
 and the [Scoped PR contract](docs/SCOPED_PR_CONTRACT.md).
 
+## Getting a PR merged
+
+`main` lands through the merge queue with squash. To merge:
+
+1. Keep both claim lines from the PR template in the body, with real values:
+   `Governing issue or accepted claim: #N` and
+   `Acceptance delta (one sentence): ...`.
+2. Mark the PR Ready. Let the bot reviewers finish and resolve every review
+   thread, bot threads included: an unresolved thread fails the request. Then
+   post a `COMMENT` review on the current head whose first line is exactly
+   `SOURCE_REVIEW_READY` or `REVIEW_READY`, with no later line that states a
+   disposition ([review marker](docs/MERGE_FLOW.md#review-marker-read-by-admission)).
+   Admission counts it only from a repository owner, member or collaborator.
+3. Apply the `merge-ready` label. This requests `Ripr Rust Small Result`;
+   marking Ready does not. After a push, post a new review for the new head,
+   then remove and re-apply the label.
+4. When that check is green and a `REVIEW_READY` review is posted for the same
+   head, add the PR to the merge queue. The queue qualifies the merged result
+   and squashes it.
+
+The PR branch must be in `EffortlessMetrics/ripr-swarm`. You can open a pull
+request from a fork and have it reviewed, but it cannot pass
+`Ripr Rust Small Result`, whoever applies the label. To land that work, ask a
+maintainer to put the commits on a branch in this repository and open the PR
+from there. If your branch is here but you cannot label or enqueue, ask a
+maintainer to do steps 2 to 4.
+
+A PR that is not docs-only may change at most 160 files and 3,700 lines
+(additions plus deletions), not counting declared generated files. Docs-only is
+decided by `routed-rust.yml`; a change to `CHANGELOG.md`, a Cargo manifest or
+`docs/OUTPUT_SCHEMA.md`, for example, is not docs-only. See
+[merge flow](docs/MERGE_FLOW.md) for the full procedure and its exceptions.
+
 ## Required Rust Gates
 
 For one complete local review and package pass, run `cargo xtask ci-full`. It
@@ -811,7 +860,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo doc --workspace --no-deps
 cargo package -p ripr --list
-cargo publish -p ripr --dry-run
+cargo xtask publish-dry-run
 cargo xtask check-static-language
 cargo xtask check-no-panic-family
 cargo xtask check-file-policy

@@ -1,0 +1,33 @@
+{
+  "id": "rust_predicate_async_wrapper_masked_stream_count",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_predicate_async_wrapper_masked_stream_count",
+  "vector": "predicate_assertion_counts_the_items_of_a_stream_around_the_owner_call",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_oracle",
+      "kind": "exact_value",
+      "strength": "weak"
+    }
+  ]
+}

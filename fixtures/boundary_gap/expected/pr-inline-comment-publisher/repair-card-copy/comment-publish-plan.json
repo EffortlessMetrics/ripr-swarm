@@ -47,7 +47,7 @@
         "side": "RIGHT",
         "mode": "gap_record_anchor"
       },
-      "body": "### ripr gap: missing boundary assertion\n\nChanged behavior:\n`amount == discount_threshold`\n\nWhy this matters:\nA related test reaches this code, but no equality-boundary assertion was found.\n\nRepair route:\nadd boundary assertion\n\nRepair:\nAdd an exact assertion for `amount == discount_threshold`.\n\nVerify:\n`cargo xtask fixtures boundary_gap`",
+      "body": "### ripr gap: missing boundary assertion\n\nChanged behavior:\n`amount == discount_threshold`\n\nWhy this matters:\nA related test reaches this code, but no equality-boundary assertion was found.\n\nRepair route:\nadd boundary assertion\n\nRepair:\nAdd an exact assertion for `amount == discount_threshold`.\n\nTest to add:\n- Test file: `tests/pricing.rs`\n\nVerify:\n`cargo xtask fixtures boundary_gap`",
       "existing_comment_id": null,
       "skip_reason": null,
       "blocked_reason": null
