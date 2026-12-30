@@ -10,12 +10,14 @@
 //! other than plain or tuple names, a block-shaped initializer, a binding
 //! with no later read, or an owner that does not parse cleanly keeps the
 //! probe. So does an initializer that changes something else (`c.fetch_add(2,
-//! ..)`, `v.drain(..n)`): no read of the binding shows that change. A read on
-//! the line of another such binding counts as covered: that binding's own reads
-//! are the classified ones.
+//! ..)`, `v.drain(..n)`, a workspace function that may do so): no read of the
+//! binding shows that change. So does one that chooses between values
+//! (`unwrap_or(9)`, `min(limit)`, `||`): a read shows only the value that the
+//! test's input gives. A read on the line of another such binding counts as
+//! covered: that binding's own reads are the classified ones.
 
 use crate::analysis::classify::call_name_changes_state;
-use crate::analysis::rust_index::FunctionSummary;
+use crate::analysis::rust_index::{FunctionSummary, RustIndex};
 use ra_ap_syntax::{
     AstNode, SyntaxKind, ast,
     ast::{HasArgList, HasName},
@@ -33,6 +35,7 @@ pub(super) fn owner_tree(owner: &FunctionSummary) -> Option<ast::SourceFile> {
 /// of `owner`, whose body is `tree`, all of whose bound names are read only on
 /// `classified` lines.
 pub(super) fn binding_read_only_on_classified_lines(
+    index: &RustIndex,
     owner: &FunctionSummary,
     tree: &ast::SourceFile,
     line: usize,
@@ -71,6 +74,7 @@ pub(super) fn binding_read_only_on_classified_lines(
             )
         })
         || changes_other_state(&initializer)
+        || chooses_between_values(&initializer)
     {
         return false;
     }
@@ -119,13 +123,108 @@ pub(super) fn binding_read_only_on_classified_lines(
             read_lines.insert(at);
         }
     }
-    !read_lines.is_empty()
+    !read_lines.is_empty() && !calls_a_changing_workspace_function(index, &initializer)
+}
+
+/// Whether `initializer` picks one of several values. A read of the binding
+/// pins the picked one; the changed one may be the other.
+fn chooses_between_values(initializer: &ast::Expr) -> bool {
+    let chooses = |name: Option<ast::NameRef>| {
+        name.is_some_and(|name| {
+            matches!(
+                name.text().as_ref(),
+                "unwrap_or"
+                    | "unwrap_or_else"
+                    | "unwrap_or_default"
+                    | "map_or"
+                    | "map_or_else"
+                    | "or"
+                    | "or_else"
+                    | "min"
+                    | "max"
+                    | "clamp"
+            )
+        })
+    };
+    initializer.syntax().descendants().any(|node| {
+        if let Some(binary) = ast::BinExpr::cast(node.clone()) {
+            return matches!(binary.op_kind(), Some(ast::BinaryOp::LogicOp(_)));
+        }
+        if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+            return chooses(call.name_ref());
+        }
+        ast::CallExpr::cast(node).is_some_and(|call| chooses(called_name(&call)))
+    })
+}
+
+/// The last name of a called path: `max` in `std::cmp::max(a, b)`.
+fn called_name(call: &ast::CallExpr) -> Option<ast::NameRef> {
+    let ast::Expr::PathExpr(callee) = call.expr()? else {
+        return None;
+    };
+    callee.path()?.segment()?.name_ref()
+}
+
+/// Whether `initializer` calls a workspace function by a name whose function
+/// may change something: a method with `&mut self`, or a free function whose
+/// body calls anything, invokes a macro or holds an `unsafe` block. Calls are
+/// matched by name alone, which only keeps a probe.
+fn calls_a_changing_workspace_function(index: &RustIndex, initializer: &ast::Expr) -> bool {
+    let mut methods = BTreeSet::new();
+    let mut functions = BTreeSet::new();
+    for node in initializer.syntax().descendants() {
+        if let Some(name) = ast::MethodCallExpr::cast(node.clone()).and_then(|call| call.name_ref())
+        {
+            methods.insert(name.text().to_string());
+        } else if let Some(name) = ast::CallExpr::cast(node).and_then(|call| called_name(&call)) {
+            functions.insert(name.text().to_string());
+        }
+    }
+    if methods.is_empty() && functions.is_empty() {
+        return false;
+    }
+    index.functions().iter().any(|function| {
+        let (method, called) = (
+            methods.contains(&function.name),
+            functions.contains(&function.name),
+        );
+        (method || called)
+            && owner_tree(function)
+                .and_then(|tree| tree.syntax().descendants().find_map(ast::Fn::cast))
+                .is_none_or(|item| {
+                    let mutable_receiver = item
+                        .param_list()
+                        .and_then(|list| list.self_param())
+                        .is_some_and(|receiver| {
+                            receiver.amp_token().is_some() && receiver.mut_token().is_some()
+                        });
+                    mutable_receiver || (called && may_change_state(&item))
+                })
+    })
+}
+
+/// Whether the body of `item` holds a call, a macro or an `unsafe` block. A
+/// tuple struct or variant built by its name (`Some(value)`) is no call.
+fn may_change_state(item: &ast::Fn) -> bool {
+    let Some(body) = item.body() else {
+        return true;
+    };
+    body.syntax().descendants().any(|node| match node.kind() {
+        SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::MACRO_CALL => true,
+        SyntaxKind::BLOCK_EXPR => {
+            ast::BlockExpr::cast(node).is_some_and(|block| block.unsafe_token().is_some())
+        }
+        SyntaxKind::CALL_EXPR => ast::CallExpr::cast(node)
+            .and_then(|call| called_name(&call))
+            .is_none_or(|name| !name.text().starts_with(char::is_uppercase)),
+        _ => false,
+    })
 }
 
 /// Whether evaluating `initializer` can change something besides the binding:
 /// an assignment, a `&mut` borrow, a `&mut` parameter passed on by name, or a
-/// call whose name changes a collection, shared state or an iterator. A
-/// workspace method that writes through `&mut self` is not recognized.
+/// call whose name changes a collection, shared state or an iterator.
+/// Workspace functions are read by [`calls_a_changing_workspace_function`].
 fn changes_other_state(initializer: &ast::Expr) -> bool {
     let arguments = |list: Option<ast::ArgList>| -> Vec<ast::Expr> {
         list.map(|list| list.args().collect()).unwrap_or_default()

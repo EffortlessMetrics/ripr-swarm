@@ -1341,6 +1341,7 @@ pub(crate) fn probes_for_file_with_relations(
                         .as_ref()
                         .is_some_and(|tree| {
                             super::folded_binding::binding_read_only_on_classified_lines(
+                                index,
                                 owner,
                                 tree,
                                 line,

@@ -190,7 +190,20 @@ fn an_initializer_that_changes_something_else_keeps_the_finding() -> Result<(), 
         ("v: &mut Vec<u32>", "v.iter().count() as u32", false),
         ("v: &Mutex<Vec<u32>>", "v.lock().map_or(0, |v| v[0])", true),
         ("v: &mut u32", "std::mem::replace(v, 7)", true),
-        ("v: &mut u32", "std::cmp::max(*v, 7)", false),
+        ("v: &mut u32", "std::cmp::max(*v, 7)", true),
+        ("v: &mut u32", "*v * 7", false),
+        // The state behind a method of the workspace.
+        ("s: &mut S", "s.bump(2)", true),
+        ("s: &mut S", "s.peek(2)", false),
+        ("s: &mut S", "S::bump(s, 2)", true),
+        // A function that sets a `thread_local`, and one built from plain
+        // parts.
+        ("_v: u32", "note(2)", true),
+        ("v: u32", "wrapped(v).0", false),
+        // The tested input may take the other value.
+        ("v: &str", "v.parse::<u32>().unwrap_or(9)", true),
+        ("v: Option<u32>", "v.or(Some(9)).map_or(0, |v| v)", true),
+        ("v: u32", "v.clamp(1, 9)", true),
         ("v: &mut Vec<u32>", "std::mem::take(v).len() as u32", true),
         ("v: &mut Option<u32>", "v.take().unwrap_or(1)", true),
         ("v: &[u32]", "v.iter().take(2).sum::<u32>()", false),
@@ -202,11 +215,11 @@ fn an_initializer_that_changes_something_else_keeps_the_finding() -> Result<(), 
             "v.next().unwrap_or(1)",
             true,
         ),
-        ("v: &[u32]", "v.iter().next().map_or(0, |x| *x)", false),
+        ("v: &[u32]", "*v.iter().next().expect(\"one\")", false),
     ] {
         let source = |tail: &str| {
             format!(
-                "use std::sync::Mutex;\nuse std::sync::atomic::{{AtomicU32, Ordering}};\n\nfn step(v: &mut u32) -> u32 {{\n    *v += 1;\n    7\n}}\n\nfn same(v: u32) -> u32 {{\n    v\n}}\n\npub fn read({parameters}) -> u32 {{\n{tail}}}\n"
+                "use std::sync::Mutex;\nuse std::sync::atomic::{{AtomicU32, Ordering}};\n\nfn step(v: &mut u32) -> u32 {{\n    *v += 1;\n    7\n}}\n\nfn same(v: u32) -> u32 {{\n    v\n}}\n\npub struct W(u32);\n\nfn wrapped(v: u32) -> W {{\n    W(v)\n}}\n\nthread_local! {{\n    static LAST: std::cell::Cell<u32> = const {{ std::cell::Cell::new(0) }};\n}}\n\nfn note(v: u32) -> u32 {{\n    LAST.with(|last| last.set(v));\n    7\n}}\n\npub struct S {{\n    n: u32,\n}}\n\nimpl S {{\n    pub fn bump(&mut self, by: u32) -> u32 {{\n        self.n += by;\n        7\n    }}\n\n    pub fn peek(&self, by: u32) -> u32 {{\n        self.n + by\n    }}\n}}\n\npub fn read({parameters}) -> u32 {{\n{tail}}}\n"
             )
         };
         let old = "    0\n";
