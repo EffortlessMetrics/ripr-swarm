@@ -233,7 +233,7 @@ fn some_code_is_not_indexed(index: &RustIndex) -> bool {
 }
 
 /// Whether a test that is not among the related ones may run `owner` through a
-/// function that calls it.
+/// function that calls it, or an example of the documentation may.
 fn another_file_may_run(owner: &FunctionSummary, context: &ProbeContext<'_>) -> bool {
     let read: BTreeSet<&PathBuf> = context
         .related_tests
@@ -241,7 +241,13 @@ fn another_file_may_run(owner: &FunctionSummary, context: &ProbeContext<'_>) -> 
         .map(|(test, _)| &test.file)
         .chain([&owner.file])
         .collect();
-    crate::analysis::test_grip_evidence::runs_from_another_file(owner, &read, context.index)
+    let tests: Vec<&TestSummary> = context
+        .related_tests
+        .iter()
+        .map(|(test, _)| *test)
+        .collect();
+    crate::analysis::test_grip_evidence::an_unread_example_runs(owner, &tests, context.index)
+        || crate::analysis::test_grip_evidence::runs_from_another_file(owner, &read, context.index)
 }
 
 /// Whether a value either version builds may run a destructor of the workspace,

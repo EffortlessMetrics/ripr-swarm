@@ -109,7 +109,9 @@ impl<'a> RelatedTests<'a> {
                     || operands.iter().any(|operand| {
                         reading
                             .may_hold_call(operand.binding.as_deref().unwrap_or(&operand.text), 0)
-                    });
+                    })
+                    // `format!("{end:?}")` reads a local that no operand spells.
+                    || captured_names(&assertion.text).any(|name| reading.may_hold_call(name, 0));
                 let Some((receiver, body)) = both else {
                     if (holds_call || reading.call_tokens(&test.body) > 0)
                         && !judge(Seen::unread(strong, false), Some(reading))
@@ -460,11 +462,39 @@ fn spells(token: &SyntaxToken, name: &str) -> bool {
     if token.kind() == SyntaxKind::IDENT {
         return token.text() == name;
     }
-    token.text().split('{').skip(1).any(|after| {
-        after
-            .strip_prefix(name)
-            .is_some_and(|rest| rest.starts_with([':', '}', '$']))
+    captured_names(token.text()).any(|captured| captured == name)
+}
+
+/// The names that the format texts of `text` capture.
+fn captured_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split('{').skip(1).filter_map(|after| {
+        let end = after.find([':', '}', '$'])?;
+        Some(&after[..end]).filter(|name| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|letter| letter.is_alphanumeric() || letter == '_')
+        })
     })
+}
+
+/// The method through which the standard library calls the trait function
+/// `name`: `Seed(5).into()` runs a `from`.
+fn runs_through(name: &str) -> Option<&'static str> {
+    match name {
+        "from" => Some("into"),
+        "try_from" => Some("try_into"),
+        "from_str" => Some("parse"),
+        "from_iter" => Some("collect"),
+        _ => None,
+    }
+}
+
+/// Whether `token` is a method called on a string literal.
+fn follows_a_text(token: &SyntaxToken) -> bool {
+    std::iter::successors(token.prev_token(), SyntaxToken::prev_token)
+        .find(|before| !before.kind().is_trivia() && before.kind() != SyntaxKind::DOT)
+        .is_some_and(|before| before.kind() == SyntaxKind::STRING)
 }
 
 /// Whether `body` calls `name` under more than one path (`f(..)`, `m::f(..)`).
@@ -542,6 +572,7 @@ fn run_by_another_name(
     sources: &[&str],
 ) -> bool {
     let mut mentions: Vec<Mention> = Vec::new();
+    let stand_in = runs_through(&owner.name);
     for source in sources {
         let Some(parse) = parse_clean_source_file_memoized(source) else {
             return true;
@@ -584,6 +615,14 @@ fn run_by_another_name(
                     let is_test = function
                         .attrs()
                         .any(|attribute| attribute.syntax().text().to_string().contains("test"));
+                    // No test names a `from` that `.into()` runs. A text is
+                    // made into a `String` by the library's own.
+                    if is_test
+                        && stand_in.is_some_and(|name| token.text() == name)
+                        && !(token.text() == "into" && follows_a_text(&token))
+                    {
+                        return true;
+                    }
                     let is_implicit = function
                         .syntax()
                         .ancestors()
