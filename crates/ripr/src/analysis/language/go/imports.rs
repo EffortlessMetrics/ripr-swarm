@@ -196,8 +196,10 @@ impl<'a, Id> FileImports<'a, Id> {
                 (Alias::Default, Target::External) if row.path.as_deref() == Some("testing") => {
                     "testing"
                 }
+                // An unknown default name withholds only this binding: Go
+                // rejects a file that declares one name twice in its file
+                // block, so it cannot rebind a sibling in code that compiles.
                 (Alias::Default, _) => {
-                    self.names_complete = false;
                     self.limitations
                         .push(Limitation::UnknownDefaultName(row.span.clone()));
                     continue;

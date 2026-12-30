@@ -113,18 +113,32 @@ fn blank_dot_and_same_spelling_packages_do_not_supply_a_testing_binding() -> Res
 }
 
 #[test]
-fn unknown_external_default_can_collide_even_with_an_explicit_alias() -> Result<(), Limit> {
-    let unknown =
-        collect("package p\nimport (\n tt \"testing\"\n \"outside.test/testing/v2\"\n)\n")?;
-    assert!(
+fn unknown_default_name_withholds_only_its_own_binding() -> Result<(), Limit> {
+    let unknown = collect(
+        "package p\nimport (\n tt \"testing\"\n \"testing\"\n \"outside.test/testing/v2\"\n \"fmt\"\n \"local.test/m/redirected\"\n)\n",
+    )?;
+    assert_eq!(
         unknown
             .limitations
             .iter()
-            .any(|l| matches!(l, Limitation::UnknownDefaultName(_)))
+            .filter(|l| matches!(l, Limitation::UnknownDefaultName(_)))
+            .count(),
+        3
     );
-    for name in ["testing", "tt", "v2"] {
-        assert!(unknown.registered(name).is_none());
+    for name in ["testing", "tt"] {
+        assert_eq!(
+            unknown.registered(name).and_then(|r| r.path.as_deref()),
+            Some("testing"),
+            "{name}"
+        );
     }
+    for absent in ["v2", "fmt", "redirected"] {
+        assert!(unknown.registered(absent).is_none(), "{absent}");
+    }
+    // A dot import beside them still refuses exported names.
+    let dotted =
+        collect("package p\nimport (\n T \"testing\"\n . \"other.test/exported\"\n \"fmt\"\n)\n")?;
+    assert!(dotted.registered("T").is_none());
     let explicit = collect("package p\nimport v \"outside.test/testing/v2\"\n")?;
     assert_eq!(
         explicit.registered("v").and_then(|r| r.path.as_deref()),
@@ -341,5 +355,82 @@ fn statements_in_a_file_header_do_not_authorize_package_registration() -> Result
                 .any(|l| matches!(l, Limitation::MalformedSyntax(_)))
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_path_that_only_ends_in_testing_is_not_the_testing_package() -> Result<(), Limit> {
+    let facts = collect("package p\nimport \"other.test/x/testing\"\n")?;
+    assert_eq!(facts.rows[0].target, Target::External);
+    assert!(facts.registered("testing").is_none());
+    Ok(())
+}
+
+#[test]
+fn damaged_or_misordered_files_register_nothing() -> Result<(), Limit> {
+    for source in [
+        "package p\nimport tt \"testing\"\nfunc broken(",
+        "package p\nvar N = 1\nimport tt \"testing\"\n",
+        "import tt \"testing\"\n",
+    ] {
+        let facts = collect(source)?;
+        assert_eq!(facts.rows.len(), 1, "{source}");
+        assert!(facts.registered("tt").is_none(), "{source}");
+        assert!(
+            facts
+                .limitations
+                .iter()
+                .any(|l| matches!(l, Limitation::MalformedSyntax(_))),
+            "{source}"
+        );
+    }
+    // With no import to trip over, the missing package clause is still recorded.
+    let headless = collect("// no package clause\n")?;
+    assert!(
+        matches!(headless.limitations[..], [Limitation::MalformedSyntax(_)]),
+        "{headless:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_repository_name_that_cannot_be_imported_stays_unresolved() -> Result<(), Limit> {
+    let source = "package p\nimport \"local.test/m/cmd\"\n";
+    for declared_name in ["main", "not-a-name"] {
+        let facts = GoAdapter::imports(
+            "p.go",
+            Some(ProjectFile {
+                file: "p.go",
+                captured_source: source,
+                package: &1,
+                revision: "graph-a",
+            }),
+            source,
+            |_| Target::Repository {
+                id: &30,
+                declared_name,
+            },
+            || false,
+        )?;
+        assert_eq!(facts.rows[0].target, Target::Unresolved, "{declared_name}");
+        assert!(facts.registered(declared_name).is_none(), "{declared_name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn cgo_is_unsupported_and_raw_paths_drop_carriage_returns() -> Result<(), Limit> {
+    let cgo = collect("package p\nimport \"C\"\n")?;
+    assert_eq!(cgo.rows[0].path, None);
+    assert!(
+        cgo.limitations
+            .iter()
+            .any(|l| matches!(l, Limitation::UnsupportedPath(_)))
+    );
+    let raw = collect("package p\nimport tt `test\ring`\n")?;
+    assert_eq!(
+        raw.registered("tt").and_then(|r| r.path.as_deref()),
+        Some("testing")
+    );
     Ok(())
 }
