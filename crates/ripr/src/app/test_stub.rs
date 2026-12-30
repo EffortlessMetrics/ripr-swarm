@@ -1064,29 +1064,16 @@ pub(crate) fn stub_selector_is_off_target(
     .is_ok_and(|resolution| resolution.at_off_target)
 }
 
-/// What the seam a [`StubRouteSeamChoice::Line`] command stubs is to the
-/// finding's line, the distinction `ripr agent stub` draws (#11978).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StubRouteTarget {
-    /// The seam's span contains the finding's line: it is that line's gap.
-    OnTarget,
-    /// Another line's gap, such as a changed constant's consumer.
-    OtherLine,
-}
-
 /// How a finding's MCP stub route command selects its seam.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StubRouteSeamChoice {
     /// `--at FILE:LINE --kind FAMILY` picks one seam.
     Location,
     /// `--at` must name `line` and `kind`, the ones `ripr check` prints, not
-    /// the finding's own (#11978). A changed constant's consumer differs in
-    /// both: its own family, `static_unknown`, is not a `--kind` value.
-    Line {
-        line: usize,
-        kind: &'static str,
-        target: StubRouteTarget,
-    },
+    /// the finding's own (#11978): the gap is another line's. A changed
+    /// constant's consumer differs in both: its own family,
+    /// `static_unknown`, is not a `--kind` value.
+    Line { line: usize, kind: &'static str },
     /// `--at` would refuse as ambiguous; exactly one seam on the line produces
     /// a stub (`StubRouteDecision::SeamStub`, the route `ripr check` renders),
     /// so the command names `--seam-id ID`.
@@ -1111,11 +1098,9 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
     // `agent stub` rejects (#11978).
     if finding.probe.changed_const_name().is_some() {
         return match decision {
-            Some(StubRouteDecision::Stub { line, kind, .. }) => StubRouteSeamChoice::Line {
-                line,
-                kind,
-                target: StubRouteTarget::OtherLine,
-            },
+            Some(StubRouteDecision::Stub { line, kind, .. }) => {
+                StubRouteSeamChoice::Line { line, kind }
+            }
             _ => StubRouteSeamChoice::Unrunnable,
         };
     }
@@ -1142,14 +1127,13 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
                 &mut index,
                 OldCondition::Unstated,
             );
-            let own_seam_line = match &own {
+            match &own {
                 Err(TestStubError::Ambiguous { .. }) => return StubRouteSeamChoice::Unrunnable,
                 Ok(resolution) if resolution.at_off_target => {
                     return StubRouteSeamChoice::Unrunnable;
                 }
-                Ok(resolution) => Some(resolution.seam_line),
-                Err(_) => None,
-            };
+                _ => {}
+            }
             match decision {
                 Some(StubRouteDecision::Stub {
                     line,
@@ -1158,11 +1142,6 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
                 }) if line != at => StubRouteSeamChoice::Line {
                     line,
                     kind: stub_kind,
-                    target: if own_seam_line == Some(line) {
-                        StubRouteTarget::OnTarget
-                    } else {
-                        StubRouteTarget::OtherLine
-                    },
                 },
                 _ => StubRouteSeamChoice::Location,
             }
@@ -2060,7 +2039,7 @@ fn resolve_at(
                 "note: {file}:{line} has no stubbable gap; this stub is for the nearest one in `{}`, {file}:{seam_line}",
                 resolution.owner
             ));
-            resolution.at_off_target = !contains_named_line(&candidate);
+            resolution.at_off_target = true;
         }
         // An exact predicate selector has enough evidence to explain why its
         // input cannot distinguish the operators. A different line's stub

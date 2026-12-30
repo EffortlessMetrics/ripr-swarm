@@ -359,8 +359,8 @@ fn stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line() -> Resu
 }
 
 /// #11978: a finding line that resolves only to another line's gap gets no MCP
-/// command; a line inside a multi-line condition, and a changed constant's
-/// consumer, name their line and say which of the two it is.
+/// command; a line inside a multi-line condition is that condition's own, and a
+/// changed constant names its consumer's line.
 #[cfg(feature = "lang-rust")]
 #[test]
 fn stub_route_seam_choice_fails_closed_off_target() -> Result<(), String> {
@@ -400,11 +400,7 @@ fn stub_route_seam_choice_fails_closed_off_target() -> Result<(), String> {
     contained.probe.location.line = 3;
     assert_eq!(
         stub_route_seam_choice(&root, &contained),
-        StubRouteSeamChoice::Line {
-            line: 2,
-            kind: "predicate",
-            target: StubRouteTarget::OnTarget
-        }
+        StubRouteSeamChoice::Location
     );
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
 
@@ -413,11 +409,10 @@ fn stub_route_seam_choice_fails_closed_off_target() -> Result<(), String> {
         "pub const LIMIT: u32 = 10;\n\npub fn over(x: u32) -> bool {\n    x > LIMIT\n}\n",
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const LIMIT: u32 = 9;\n+pub const LIMIT: u32 = 10;\n",
     )?;
-    let StubRouteSeamChoice::Line { line, kind, target } = stub_route_seam_choice(&root, &constant)
-    else {
+    let StubRouteSeamChoice::Line { line, kind } = stub_route_seam_choice(&root, &constant) else {
         return Err("a changed constant routes to its consumer's line".to_string());
     };
-    assert_eq!((line, target), (4, StubRouteTarget::OtherLine));
+    assert_eq!(line, 4);
     // The consumer's kind, never the constant's own `static_unknown`, and one
     // the `--kind` flag accepts.
     TestStubSelector::parse_at(&format!("src/lib.rs:{line}"))?.with_kind(kind)?;
