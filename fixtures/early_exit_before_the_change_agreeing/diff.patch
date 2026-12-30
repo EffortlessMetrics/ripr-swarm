@@ -1,0 +1,11 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,6 +1,6 @@
+ use std::num::ParseIntError;
+ 
+ pub fn padded(text: &str) -> Result<u32, ParseIntError> {
+     let n: u32 = text.trim().parse()?;
+-    Ok(n * 2)
++    Ok(n + 2)
+ }

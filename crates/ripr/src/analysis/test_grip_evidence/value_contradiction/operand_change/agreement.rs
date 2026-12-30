@@ -759,7 +759,8 @@ impl Seeds {
                 continue;
             };
             // Numbers for a text that is parsed.
-            if source.contains("parse") || source.contains("from_str_radix") {
+            let is_parsed = source.contains("parse") || source.contains("from_str_radix");
+            if is_parsed {
                 for number in ["1", "12", "10", "-3", "300"] {
                     keep(&mut seeds.texts, number.to_string());
                 }
@@ -784,12 +785,12 @@ impl Seeds {
                     }
                 } else if let Some(letter) = ast::Char::cast(token.clone()) {
                     if let Ok(letter) = letter.value() {
-                        keep_cut(&mut seeds.texts, &letter.to_string());
+                        keep_cut(&mut seeds.texts, &letter.to_string(), is_parsed);
                     }
                 } else if let Some(text) = ast::String::cast(token)
                     && let Ok(text) = text.value()
                 {
-                    keep_cut(&mut seeds.texts, &text);
+                    keep_cut(&mut seeds.texts, &text, is_parsed);
                     keep(&mut seeds.texts, text.into_owned());
                 }
             }
@@ -835,9 +836,13 @@ impl Seeds {
 }
 
 /// A text that `mark` cuts in three, and one with it at both ends, when it is
-/// one or two signs.
-fn keep_cut(kept: &mut Vec<String>, mark: &str) {
+/// one or two signs. Where the parts are parsed, numbers stand between the marks.
+fn keep_cut(kept: &mut Vec<String>, mark: &str, is_parsed: bool) {
     if (1..=2).contains(&mark.len()) && mark.chars().all(|sign| sign.is_ascii_punctuation()) {
+        if is_parsed {
+            keep(kept, format!("3{mark}4"));
+            keep(kept, format!("5{mark}3{mark}4"));
+        }
         keep(kept, format!("a{mark}b{mark}c"));
         keep(kept, format!("{mark}a{mark}"));
     }

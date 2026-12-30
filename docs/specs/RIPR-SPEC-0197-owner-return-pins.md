@@ -7807,6 +7807,15 @@ and has no value for one beyond. What depends on the limits of the type (`checke
 tried in seconds, milliseconds and nanoseconds. A type of that name from another crate
 is built by calls that are not read, so its tests keep their credit.
 
+### Early exits and values taken one by one (#22892)
+
+The run on both versions follows `?` and `return` out of an expression. An error that
+`?` may turn into another type is held as that error, which is one value for one
+error. `text.parse()` gives the type that the `let`, the `?` and the signature around
+it settle; where they do not, it is not read. `next()` on a local iterator and `pop()`
+take their value out before the rest of the statement is read. A call that may be
+skipped, in a closure, a branch or the right side of `&&`, is not read.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

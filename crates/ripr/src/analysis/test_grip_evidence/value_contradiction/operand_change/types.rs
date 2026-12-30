@@ -480,7 +480,12 @@ pub(super) fn bounded(
 ) -> Declared {
     let mut is_text = false;
     let mut object = None;
+    let mut items = None;
     for bound in bounds.flat_map(|list| list.bounds()) {
+        if let Some(of) = super::early_exits::item_of(&bound) {
+            items = Some(Declared::List(Box::new(Declared::read(&of, named))));
+            continue;
+        }
         let text: String = bound
             .syntax()
             .text()
@@ -499,7 +504,13 @@ pub(super) fn bounded(
             },
         }
     }
-    if let Some(object) = object {
+    if let Some(items) = items {
+        if is_text || object.is_some() {
+            Declared::Other
+        } else {
+            items
+        }
+    } else if let Some(object) = object {
         if is_text { Declared::Other } else { object }
     } else if is_text {
         Declared::Text

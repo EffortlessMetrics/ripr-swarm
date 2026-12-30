@@ -14,6 +14,7 @@
 //! owner's value unread.
 
 use super::agreement::{Seeds, combinations};
+use super::early_exits::take_out;
 use super::float::{Float, Width};
 use super::formatting::formatted;
 use super::patterns::{Bound, with};
@@ -745,7 +746,8 @@ fn run(
     names: &mut BTreeMap<String, Operand>,
 ) -> Option<Exit> {
     let mut hidden = Vec::new();
-    let exit = run_statements(reading, version, block, names, &mut hidden)?;
+    let exit = run_statements(reading, version, block, names, &mut hidden)
+        .or_else(|| reading.exits.left().map(Exit::Returned))?;
     for (name, outer) in hidden.into_iter().rev() {
         match outer {
             Some(outer) => names.insert(name, outer),
@@ -785,6 +787,7 @@ fn run_statements(
         }
     }
     for statement in statements.statements() {
+        reading.exits.clear();
         if is_attributed(statement.syntax()) {
             return None;
         }
@@ -804,6 +807,7 @@ fn run_statements(
                     }
                     continue;
                 }
+                take_out(reading, &given, names);
                 let value = reading.eval(&given, version, Scope::Owner(names), 0)?;
                 let value = match binding.ty() {
                     Some(ty) => {
@@ -835,6 +839,7 @@ fn run_statements(
             ast::Stmt::Item(_) => {}
         }
     }
+    reading.exits.clear();
     match statements.tail_expr() {
         Some(tail) => end(reading, version, &tail, names),
         None => Some(Exit::Through),
@@ -848,6 +853,12 @@ fn end(
     expr: &ast::Expr,
     names: &mut BTreeMap<String, Operand>,
 ) -> Option<Exit> {
+    // `stack.pop();` on its own is a write.
+    if !matches!(expr, ast::Expr::MethodCallExpr(call)
+        if call.name_ref().is_some_and(|name| name.text() == "pop"))
+    {
+        take_out(reading, expr, names);
+    }
     if let Some(written) = write(reading, version, expr, names) {
         return written.then_some(Exit::Through);
     }
@@ -859,6 +870,7 @@ fn end(
         ast::Expr::BlockExpr(block) => run(reading, version, block, names),
         ast::Expr::IfExpr(branch) => {
             let mut bound = Bound::new();
+            take_out(reading, &branch.condition()?, names);
             let scope = Scope::Owner(names);
             if reading.holds(&branch.condition()?, version, scope, 0, &mut bound)? {
                 let block = ast::Expr::BlockExpr(branch.then_branch()?);
@@ -873,6 +885,7 @@ fn end(
             }
         }
         ast::Expr::MatchExpr(choice) => {
+            take_out(reading, &choice.expr()?, names);
             let value = eval(&choice.expr()?, names)?;
             let (chosen, bound) =
                 reading.arm_for(choice, &value, version, Scope::Owner(names), 0)?;
@@ -907,6 +920,7 @@ fn end(
         ast::Expr::WhileExpr(turns) if turns.label().is_none() => {
             for _ in 0..MAX_TURNS {
                 let mut bound = Bound::new();
+                take_out(reading, &turns.condition()?, names);
                 let scope = Scope::Owner(names);
                 if !reading.holds(&turns.condition()?, version, scope, 0, &mut bound)? {
                     return Some(Exit::Through);
@@ -991,6 +1005,7 @@ pub(super) fn block_value(
     let mut inner = names.clone();
     match run(reading, version, block, &mut inner)? {
         Exit::Tail(value) if inner == *names => Some(value),
+        Exit::Returned(value) if inner == *names => reading.exits.leave(value),
         _ => None,
     }
 }
@@ -1534,6 +1549,15 @@ pub(super) fn container_method(
                 _ => text.trim_end(),
             })))
         }
+        // The rest of `text.chars()`: no vector has this method.
+        ("as_str", Operand::Vector(letters), []) => letters
+            .iter()
+            .map(|letter| match letter {
+                Operand::Text(letter) => Some(letter.as_str()),
+                _ => None,
+            })
+            .collect::<Option<String>>()
+            .map(Operand::Text),
         ("chars", Operand::Text(text), []) => Some(Operand::Vector(
             text.chars()
                 .map(|letter| Operand::Text(letter.into()))

@@ -43,6 +43,7 @@ mod cases;
 mod closures;
 mod constants;
 mod durations;
+mod early_exits;
 mod file_functions;
 mod float;
 mod formatting;
@@ -61,6 +62,7 @@ pub(in crate::analysis) use agreement::{
 use body_owner::{BodyOwner, Declared};
 pub(in crate::analysis) use cases::TestCases;
 use constants::Constants;
+use early_exits::Exits;
 use file_functions::{Calls, FileFunctions};
 use float::Float;
 pub(in crate::analysis) use linked_items::CrateFiles;
@@ -587,6 +589,7 @@ struct Reading<'a> {
     /// The structs and enums of the owner's file.
     types: Rc<Types>,
     calls: Calls,
+    exits: Exits,
 }
 
 impl<'a> Reading<'a> {
@@ -628,6 +631,7 @@ impl<'a> Reading<'a> {
             test_body: test.body.as_str(),
             assertion: oracle_text.trim(),
             initializers: RefCell::default(),
+            exits: Exits::default(),
             helper_ignores_argument: files.helper_ignores_argument,
             constants: Rc::default(),
             types: files.types(),
@@ -1011,6 +1015,12 @@ impl Reading<'_> {
                 let (chosen, bound) = self.arm_for(matched, &value, version, scope, depth)?;
                 self.eval_with(&chosen, version, scope, depth, &bound)
             }
+            ast::Expr::TryExpr(question) if early_exits::may_leave(self, scope) => {
+                early_exits::tried(self, question, eval(question.expr())?)
+            }
+            ast::Expr::ReturnExpr(returned) if early_exits::may_leave(self, scope) => {
+                self.exits.leave(eval(returned.expr())?)
+            }
             ast::Expr::TupleExpr(tuple) => tuple
                 .fields()
                 .map(|field| eval(Some(field)))
@@ -1052,10 +1062,16 @@ impl Reading<'_> {
                 element(eval(index.base())?, usize::try_from(value).ok()?)
             }
             ast::Expr::MethodCallExpr(call) => {
+                if let (Scope::Owner(_), Some(value)) = (scope, self.exits.taken(call)) {
+                    return Some(value);
+                }
                 let name = call.name_ref()?;
                 // `.sum::<u64>()`: any other method's type argument may
                 // choose what it does.
                 let chosen = match call.generic_arg_list() {
+                    None if name.text() == "parse" && early_exits::may_leave(self, scope) => {
+                        early_exits::parse_target(call)
+                    }
                     None => None,
                     Some(list)
                         if matches!(name.text(), "sum" | "product" | "collect" | "parse") =>
@@ -1074,7 +1090,7 @@ impl Reading<'_> {
                 // A slice has no such method, so a crate trait answers there.
                 if matches!(receiver, Operand::Vector(_) | Operand::List(_))
                     && body_owner::only_iterators_have(name.text())
-                    && !body_owner::is_iterator_call(&call.receiver()?)
+                    && !early_exits::is_iterator(&call.receiver()?)
                 {
                     return None;
                 }

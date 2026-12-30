@@ -1,8 +1,9 @@
 //! #21660, #21662, #21671, #21686, #21788, #21789, #21819, #21900, #21946, #22839,
-//! #22869: an exact check kept `exposed` where both versions return one value as
+//! #22869, #22892: an exact check kept `exposed` where both versions return one value as
 //! soon as the changed function took an enum, an array, a `Box`, a trait object, a
 //! 128-bit number, a `Duration` or a type parameter, looped, asserted, called a
-//! method of its type, or declared a constant or a function of its own.
+//! method of its type, left early with `?`, or declared a constant or a function of
+//! its own.
 //!
 //! Each row is one changed line (`«old|new»`) with two tests. `cargo test` ran
 //! both on both versions when the table was written: the first test passes on
@@ -862,6 +863,113 @@ pub fn F(left: Pair, right: Pair) -> i32 {
 }",
         "assert_eq!(F(Some(Duration::from_secs(1))), Duration::from_secs(2));",
         "assert_eq!(F(None), Duration::from_secs(1));",
+    ),
+    // Early exits and values taken one by one (#22892).
+    (
+        "",
+        "pub fn F(text: &str) -> Result<i32, std::num::ParseIntError> {
+    let n: i32 = text.trim().parse()?;
+    Ok(n «*|+» 2)
+}",
+        "assert_eq!(F(\"2\").unwrap(), 4);",
+        "assert_eq!(F(\"3\").unwrap(), 5);",
+    ),
+    (
+        "",
+        "pub fn F(text: &str) -> Result<i32, Box<dyn std::error::Error>> {
+    let n = text.parse::<i32>()?;
+    if n < 0 {
+        return Err(\"below\".into());
+    }
+    Ok(n «*|+» 2)
+}",
+        "assert_eq!(F(\"2\").unwrap(), 4);",
+        "assert_eq!(F(\"3\").unwrap(), 5);",
+    ),
+    (
+        "",
+        "pub fn F(text: &str) -> i32 {
+    let n: i32 = text.parse().unwrap_or(1);
+    n «*|+» 2
+}",
+        "assert_eq!(F(\"2\"), 4);",
+        "assert_eq!(F(\"x\"), 3);",
+    ),
+    (
+        "",
+        "pub fn F(a: Option<i32>) -> Option<i32> {
+    let n = a?;
+    Some(n «*|+» 2)
+}",
+        "assert_eq!(F(Some(2)), Some(4));",
+        "assert_eq!(F(Some(3)), Some(5));",
+    ),
+    (
+        "",
+        "pub fn F(all: &[i32]) -> Option<i32> {
+    Some(all.first()? «*|+» 2)
+}",
+        "assert_eq!(F(&[2]), Some(4));",
+        "assert_eq!(F(&[3]), Some(5));",
+    ),
+    (
+        "fn small(n: i32) -> Result<i32, String> {
+    if n > 9 { Err(\"big\".to_string()) } else { Ok(n) }
+}",
+        "pub fn F(n: i32) -> Result<i32, String> {
+    small(n)?;
+    Ok(small(n + 1)? «*|+» 2)
+}",
+        "assert_eq!(F(1), Ok(4));",
+        "assert_eq!(F(2), Ok(5));",
+    ),
+    (
+        "",
+        "pub fn F(text: &str) -> Result<i32, String> {
+    let n: i32 = text.parse().map_err(|_| \"bad\".to_string())?;
+    Ok(n «*|+» 2)
+}",
+        "assert_eq!(F(\"2\"), Ok(4));",
+        "assert_eq!(F(\"3\"), Ok(5));",
+    ),
+    (
+        "",
+        "pub fn F(text: &str) -> Option<i32> {
+    let mut parts = text.split(':');
+    let hours: i32 = parts.next()?.parse().ok()?;
+    let minutes: i32 = parts.next()?.parse().ok()?;
+    Some(hours * 60 «+|-» minutes)
+}",
+        "assert_eq!(F(\"1:0\"), Some(60));",
+        "assert_eq!(F(\"1:5\"), Some(55));",
+    ),
+    (
+        "",
+        "pub fn F(mut stack: Vec<i32>) -> i32 {
+    let mut sum = 0;
+    while let Some(top) = stack.pop() {
+        sum += top;
+    }
+    sum «*|+» 2
+}",
+        "assert_eq!(F(vec![2]), 4);",
+        "assert_eq!(F(vec![2, 1]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(all: impl Iterator<Item = i32>) -> i32 {
+    all.sum::<i32>() «*|+» 2
+}",
+        "assert_eq!(F(vec![1, 1].into_iter()), 4);",
+        "assert_eq!(F(vec![1, 2].into_iter()), 5);",
+    ),
+    (
+        "",
+        "pub fn F(all: impl IntoIterator<Item = i32>) -> i32 {
+    all.into_iter().sum::<i32>() «*|+» 2
+}",
+        "assert_eq!(F([1, 1]), 4);",
+        "assert_eq!(F([1, 2]), 5);",
     ),
 ];
 

@@ -79,7 +79,10 @@ impl Applied {
                 }
                 let mut names = names.clone();
                 names.extend(bound);
-                reading.eval(body, version, Scope::Owner(&names), depth + 1)
+                // `?` and `return` leave the closure, not the function.
+                reading
+                    .eval(body, version, Scope::Owner(&names), depth + 1)
+                    .or_else(|| reading.exits.left())
             }
             Self::Named(path) => {
                 if let Some(value) = standard_constructor(path, given) {
