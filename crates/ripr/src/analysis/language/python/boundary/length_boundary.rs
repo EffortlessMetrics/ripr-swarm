@@ -1195,6 +1195,9 @@ fn passes_none(row: &CallRow, parameter: &str) -> bool {
 /// count, a plain string literal's character count, or for `None`, passed or
 /// the default, the length the owner fills in.
 fn row_length(row: &CallRow, guard: &LengthGuard) -> Option<usize> {
+    if row.text.contains(super::PARAMETRIZE_ROW_MARKER) {
+        return None;
+    }
     if let Some(length) = row.lengths.get(&guard.parameter) {
         return Some(*length);
     }

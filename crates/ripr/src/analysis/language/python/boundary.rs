@@ -3141,11 +3141,11 @@ fn candidate_call_rows(
                             );
                             row.call_start = call_start;
                             for (parameter, argname) in &measured {
-                                row.lengths.extend(
-                                    case.get(argname)
-                                        .and_then(|value| length_boundary::display_length(value))
-                                        .map(|length| (parameter.clone(), length)),
-                                );
+                                if let Some(value) = case.get(argname)
+                                    && let Some(length) = empty_collection_length(value)
+                                {
+                                    row.lengths.insert(parameter.clone(), length);
+                                }
                             }
                             row
                         }));
@@ -3420,10 +3420,11 @@ fn bind_call_arguments(
             dict_keys.insert(name.clone(), keys);
             dict_displays.insert(name.clone(), value.trim().to_string());
         }
-        if let Some(length) =
-            length_boundary::display_length(value).or_else(|| empty_collection_length(value))
-        {
-            lengths.insert(name.clone(), length);
+        if empty_collection_length(value) == Some(0) {
+            lengths.insert(name.clone(), 0);
+            if literal_elements(value).is_none() {
+                elements.insert(name.clone(), Vec::new());
+            }
         }
         if let Some(literals) = literal_elements(value) {
             elements.insert(name, literals);
@@ -3432,9 +3433,6 @@ fn bind_call_arguments(
         }) {
             lengths.insert(name.clone(), 0);
             elements.insert(name, Vec::new());
-        } else if empty_collection_length(value) == Some(0) {
-            lengths.insert(name.clone(), 0);
-            elements.insert(name.clone(), Vec::new());
         } else if let Some(value) = literal_value(value)
             .or_else(|| super::integer_expression::folded_integer(value))
             .or_else(|| imported_constant_value(owner, constants, test, value))
@@ -3722,16 +3720,14 @@ fn bind_literal_argument_fields(
             dict_keys.insert(parameter.to_string(), keys);
             dict_displays.insert(parameter.to_string(), value.trim().to_string());
         }
-        if let Some(length) =
-            length_boundary::display_length(value).or_else(|| empty_collection_length(value))
-        {
-            lengths.insert(parameter.to_string(), length);
+        if empty_collection_length(value) == Some(0) {
+            lengths.insert(parameter.to_string(), 0);
+            if literal_elements(value).is_none() {
+                elements.insert(parameter.to_string(), Vec::new());
+            }
         }
         if let Some(literals) = literal_elements(value) {
             elements.insert(parameter.to_string(), literals);
-        } else if empty_collection_length(value) == Some(0) {
-            lengths.insert(parameter.to_string(), 0);
-            elements.insert(parameter.to_string(), Vec::new());
         }
     }
     if let Some(value) =

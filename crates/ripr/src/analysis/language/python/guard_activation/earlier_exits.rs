@@ -742,12 +742,15 @@ fn push_match_exit(node: &ast::StmtMatch, source: &str, offset: usize, found: &m
         .iter()
         .map(|case| {
             let range = std::ops::Range::<usize>::from(case.pattern.range());
+            let pattern_line =
+                line_index_of(source, usize::from(case.pattern.range().start())).saturating_add(1);
             let body_first = case
                 .body
                 .first()
                 .map(|stmt| line_index_of(source, usize::from(stmt.range().start())))
-                .unwrap_or(0)
+                .unwrap_or(pattern_line)
                 .saturating_add(1);
+            let case_first = pattern_line.min(body_first);
             let body_last = case
                 .body
                 .last()
@@ -761,7 +764,7 @@ fn push_match_exit(node: &ast::StmtMatch, source: &str, offset: usize, found: &m
                     .as_ref()
                     .and_then(|guard| slice(guard).map(|text| text.to_string())),
                 block_leaves(&case.body),
-                body_first,
+                case_first,
                 body_last,
             )
         })
@@ -849,6 +852,20 @@ impl EarlierExit {
                             && changed_line >= *body_first
                             && changed_line <= *body_last
                     })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the changed line sits in this `match` (case header or body).
+    /// Passage through that same `match` is not an earlier exit that must be
+    /// proved before the edit can run.
+    pub(super) fn match_encloses_changed_line(&self, changed_line: usize) -> bool {
+        match &self.kind {
+            ExitKind::Match { cases, .. } => {
+                cases.iter().any(|(_, _, _, _, case_first, body_last)| {
+                    changed_line >= *case_first && changed_line <= *body_last
+                })
             }
             _ => false,
         }

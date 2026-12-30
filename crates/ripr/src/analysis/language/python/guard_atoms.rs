@@ -29,7 +29,9 @@
 
 use super::PythonOwner;
 use super::arm_activation::{ScalarKind, builtin_names_intact, scalar_kind};
-use super::boundary::{CallRow, canonical_decimal, literal_elements, resolve_operand};
+use super::boundary::{
+    CallRow, PARAMETRIZE_ROW_MARKER, canonical_decimal, literal_elements, resolve_operand,
+};
 use super::guard_activation::{
     compare_literal_values, condition_holds, conjunct_can_rebind, keyword_outside_quotes,
     parameter_rebound_before,
@@ -193,10 +195,16 @@ pub(super) fn row_subject(
         constants,
         owner_source,
     };
-    if reader.stable(name)
-        && let Some(elements) = reader.elements(name)
-    {
-        return Some(RowSubject::Sequence(elements.clone()));
+    if reader.stable(name) && !row.bindings.contains_key(name) {
+        if let Some(elements) = row.elements.get(name) {
+            // Parametrize case rows bind the decorator literals for `match`/`for`
+            // passage; guard `len(NAME)` still refuses them in [`Reader::elements`].
+            let readable =
+                row.text.contains(PARAMETRIZE_ROW_MARKER) || !reader.container_may_change(name);
+            if readable {
+                return Some(RowSubject::Sequence(elements.clone()));
+            }
+        }
     }
     if reader.stable(name)
         && let Some(display) = row.dict_displays.get(name)
@@ -319,9 +327,12 @@ impl Reader<'_> {
         if self.row.bindings.contains_key(name) {
             return None;
         }
+        // A parametrized container is one object the test body may grow or
+        // shrink before the call, so only a display the call spells is read.
+        if self.row.text.contains(PARAMETRIZE_ROW_MARKER) {
+            return None;
+        }
         let elements = self.row.elements.get(name)?;
-        // Parametrize rows record container displays only when the test body
-        // is shown not to mutate that argument before the call (#21452).
         (!self.container_may_change(name)).then_some(elements)
     }
 
