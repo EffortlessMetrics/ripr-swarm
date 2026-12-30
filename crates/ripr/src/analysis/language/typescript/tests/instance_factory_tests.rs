@@ -741,6 +741,21 @@ fn min_finding(label: &str, owner_source: &str, test_source: &str) -> Result<Fin
 }
 
 #[test]
+fn yup_style_create_prototype_alias_still_relates_with_statements_after_wire() -> Result<(), String>
+{
+    let owner =
+        format!("{NUM_FACTORY}create.prototype = Num.prototype;\nexport const schemaMeta = 1;\n");
+    let finding = min_finding("yup-prototype-read-trailing", &owner, NUM_TEST)?;
+    assert!(
+        !finding.related_tests.is_empty(),
+        "factory receiver relates when only later exports follow the wire"
+    );
+    assert_eq!(finding.ripr.reach.state, StageState::Yes);
+    assert_ne!(finding.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
+#[test]
 fn yup_style_create_prototype_alias_still_relates() -> Result<(), String> {
     let owner = format!("{NUM_FACTORY}create.prototype = Num.prototype;\n");
     let finding = min_finding("yup-prototype-read", &owner, NUM_TEST)?;

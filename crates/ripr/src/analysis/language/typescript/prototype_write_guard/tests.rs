@@ -408,6 +408,8 @@ fn same_file_class_prototype_allowlisted_reads_are_not_mutations() {
     use super::same_file_class_prototype_may_be_mutated as mutated;
     for src in [
         "class Num { min() {} }\nfunction create() { return new Num(); }\ncreate.prototype = Num.prototype;\n",
+        "class Num { min() {} }\nfunction create() { return new Num(); }\ncreate.prototype = Num.prototype;\nexport const other = 1;\n",
+        "class Num { min() {} }\nfunction create() { return new Num(); }\ncreate.prototype = Num.prototype\nexport function later() {}\n",
         "class Num { min() {} }\nother.prototype = Num.prototype;\n",
         "class Num { min() {} }\nObject.create(Num.prototype);\n",
         "class Num { min() {} }\nimport assert from 'node:assert';\nassert.strictEqual(Num.prototype, p);\n",
@@ -462,6 +464,9 @@ fn same_file_class_prototype_disallowed_mentions_still_mutate() {
             "class Num {{ min(n) {{ return n * 2; }} }}\nconst nest = {{ inner: {{ ref: Num.prototype }} }}; Object.values(nest)[0].ref.min = {patched};\n"
         ),
         "class Num { min() {} }\nother.prototype = Num.prototype;\nother.prototype.min = () => true;\n",
+        "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype; (create.prototype as any).min = () => true;\n",
+        "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype;\n(create.prototype as any).min = () => true;\n",
+        "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype export const other = 1;\n",
     ] {
         assert!(mutated(src, "Num"), "{src}");
     }
