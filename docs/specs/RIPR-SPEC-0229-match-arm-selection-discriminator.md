@@ -1274,7 +1274,13 @@ Closed form. Outside it the finding keeps its ordinary reading:
   called `tests` as they are now, and must end at the type that
   this `from_str` belonged to, or at a name that is certainly not there or private:
   such a test did not build before. A path that the Names rule cannot follow gives no
-  answer. `T::from_str` is not read when any other function of that name
+  answer. When a file moves, the old module reads its re-exports at the old
+  path, undoing any edits made during the move (#22397). For example, if
+  `facade/mod.rs` moves away and another file becomes `facade.rs`, the
+  assertion may have parsed a different type before. A move between those
+  two spellings of the same module preserves its name. An unreadable old
+  source gives no answer for a path through it.
+  `T::from_str` is not read when any other function of that name
   belongs to a type or a trait, or may come from a macro or an `include!`.
 - The refusals of the section above for rebound `Some`, `Ok` and `Err`, for removed
   lines that may have bound the call, and for assertions that may not run hold
@@ -1294,6 +1300,6 @@ function in another file that the diff turns into a variant, a constant named by
 pattern that the diff removes from another file, a type name that another library
 path in `Cargo.toml` gave to another type before, one that the diff gives to
 another type through an import in a test module that is neither `#[cfg(test)]` nor
-called `tests`, or through a re-export in an ungated module called `tests`, or by
-renaming one source file away and another into its place, a trait of a dependency that answers for text, a lowercase constant that a glob import
-takes from a dependency, and an `==` that the diff changes in another file.
+called `tests`, or through a re-export in an ungated module called `tests`,
+a trait of a dependency that answers for text, a lowercase constant that a glob
+import takes from a dependency, and an `==` that the diff changes in another file.

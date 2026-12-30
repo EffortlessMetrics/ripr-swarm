@@ -1,0 +1,23 @@
+{
+  "id": "typescript_joined_guard",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_joined_guard",
+  "vector": "missing_both_guarded_returns_cannot_credit_a_deleted_header",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "infection_unknown"
+    }
+  ]
+}

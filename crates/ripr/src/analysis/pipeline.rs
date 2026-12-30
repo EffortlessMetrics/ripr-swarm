@@ -459,8 +459,7 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
     })
 }
 
-/// Build the committed-content overlay for a committed-history diff and
-/// disclose the dirty paths it cannot place back into discovery.
+/// Build the committed-content overlay for a committed-history diff.
 fn committed_history_overlay(
     options: &AnalysisOptions,
 ) -> Result<Option<std::sync::Arc<committed_source::CommittedSourceOverlay>>, CoreError> {
@@ -470,11 +469,6 @@ fn committed_history_overlay(
     if crate::stderr_diagnostics()
         && let Some(message) =
             committed_dirty_disclosure(&overlay.dirty_paths().collect::<Vec<_>>())
-    {
-        eprintln!("{}", terminal_safe(message));
-    }
-    if let Some(message) =
-        committed_paths_missing_disclosure(&overlay.committed_paths_missing_on_disk())
     {
         eprintln!("{}", terminal_safe(message));
     }
@@ -491,31 +485,6 @@ fn committed_dirty_disclosure(dirty: &[&str]) -> Option<String> {
             dirty.join(", ")
         )
     })
-}
-
-/// Tracked files that exist at HEAD but were deleted from the working tree
-/// cannot be discovered by the working-tree walk; name them so the
-/// committed-history result is not read as covering them.
-fn committed_paths_missing_disclosure(paths: &[String]) -> Option<String> {
-    const MAX_NAMED_PATHS: usize = 3;
-    if paths.is_empty() {
-        return None;
-    }
-    let mut named = paths
-        .iter()
-        .take(MAX_NAMED_PATHS)
-        .map(|path| crate::terminal_text::prose_path_text(path))
-        .collect::<Vec<_>>();
-    if paths.len() > MAX_NAMED_PATHS {
-        named.push(format!("{} more", paths.len() - MAX_NAMED_PATHS));
-    }
-    Some(format!(
-        "ripr: {} tracked file(s) exist at HEAD but are deleted in the working tree ({}); \
-         the committed-history analysis could not discover them. Restore them or commit the \
-         deletion, then re-run.",
-        paths.len(),
-        named.join(", ")
-    ))
 }
 
 pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(

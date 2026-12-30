@@ -221,8 +221,9 @@ claim-essential source proof or a material finding prevents that source
 judgment. Missing hosted evidence prevents merge readiness, not publication to
 obtain that evidence. Follow the provider's source-attestation procedure and
 the [installed review marker](MERGE_FLOW.md#review-marker-read-by-admission);
-keep evidence-only follow-ups in Conversation comments so they do not replace
-the current native review carrier.
+keep evidence-only follow-ups in the PR's one
+[record comment](agent-context/remote-wait-discipline.md#few-writes-and-stop-when-throttled)
+so they do not replace the current native review carrier.
 On the author's own PR, use a `COMMENT` review with explicit disposition; the
 platform's author-review constraint is not approval.
 
@@ -396,6 +397,9 @@ feeds: human output prints `Next repair: ripr agent repair --root <root>
 admitted `allowed_edit_surface`, and — when the stub's placement differs from
 that surface — a `placement_divergence` naming both files. The `next_repair`
 block was introduced in schema `0.3` (#8727) and is retained in schema `0.4`.
+It is absent once the stub is in its file, because the repair starts from the
+committed test file (#20912): start the repair before `--write`, or finish the
+stub by hand.
 `--at --kind` retains shape selection and ambiguity checks, then reuses the
 exact classified gap entry when available for placement and the divergence
 write guard. No route is invented when the packet cannot be established. A

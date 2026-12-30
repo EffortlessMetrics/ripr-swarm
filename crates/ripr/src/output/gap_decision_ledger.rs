@@ -2493,7 +2493,7 @@ fn gap_record_from_typescript_not_delegatable_finding(
     // and no-path findings must not be reframed as analyzer limitations.
     if !matches!(
         string_at(finding, &["classification"]),
-        Some("weakly_exposed" | "static_unknown")
+        Some("weakly_exposed" | "static_unknown" | "infection_unknown")
     ) || string_at(actionability, &["gap_state"]) == Some("already_observed")
     {
         return None;
