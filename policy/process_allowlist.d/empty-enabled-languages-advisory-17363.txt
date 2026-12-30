@@ -1,0 +1,2 @@
+crates/ripr/tests/empty_enabled_languages_advisory.rs|Command::new|1|config-doctor-tests|#17363: one helper runs `git init/add/commit` and the built CLI `ripr config validate` and `ripr doctor` inside an isolated temporary project to prove an empty `[languages] enabled` list is disclosed. No shell, network, descendants, or user-repository mutation.
+crates/ripr/tests/empty_enabled_languages_advisory.rs|use std::process::Command|1|config-doctor-tests|#17363: the import for that single spawn site, kept beside the row above.

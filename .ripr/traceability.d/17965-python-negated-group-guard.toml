@@ -1,0 +1,12 @@
+# RIPR-SPEC-0260: `not` over a comparison or a parenthesized operand (#17965).
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/negated_guard_tests.rs::a_negated_condition_no_input_satisfies_does_not_credit",
+  "crates/ripr/src/analysis/language/python/negated_guard_tests.rs::an_input_that_satisfies_the_negated_condition_keeps_credit",
+  "crates/ripr/src/analysis/language/python/negated_guard_tests.rs::an_operand_the_reader_cannot_evaluate_keeps_credit",
+]
+fixtures = [
+  "fixtures/python_guard_negated_group_false_weakly_exposed",
+  "fixtures/python_guard_negated_group_true_control",
+]

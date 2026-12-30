@@ -15,9 +15,18 @@ const TOOLCHAIN_FILE_NAMES: [&str; 2] = ["rust-toolchain.toml", "rust-toolchain"
 /// rustup ignores toolchain files when this is set.
 const RUSTUP_TOOLCHAIN_ENV: &str = "RUSTUP_TOOLCHAIN";
 
-/// The toolchain file whose `path` rustup would execute for a process started
-/// in `root`, or `None` when the Rust toolchain is safe to spawn there.
+/// Cargo reads these at every directory from the working directory upward.
+const CARGO_CONFIG_NAMES: [&str; 2] = [".cargo/config.toml", ".cargo/config"];
+
+/// The file that makes the Rust toolchain unsafe to spawn in `root`, or `None`
+/// when it is safe: a toolchain file whose `path` rustup would execute, or a
+/// toolchain or Cargo configuration file that is a device, FIFO or socket.
+/// `cargo` and `rustc` read those without a bound, so a committed link to
+/// `/dev/zero` would grow the child until memory runs out (#17514).
 pub(crate) fn repository_toolchain_path_pin(root: &Path) -> Option<PathBuf> {
+    if let Some(file) = nearest_special_config(root, &CARGO_CONFIG_NAMES) {
+        return Some(file);
+    }
     if std::env::var_os(RUSTUP_TOOLCHAIN_ENV).is_some_and(|value| !value.is_empty()) {
         return None;
     }
@@ -32,7 +41,7 @@ fn nearest_toolchain_path_pin(root: &Path) -> Option<PathBuf> {
         let files: Vec<PathBuf> = TOOLCHAIN_FILE_NAMES
             .iter()
             .map(|name| directory.join(name))
-            .filter(|file| file.is_file())
+            .filter(|file| file.is_file() || is_special_file(file))
             .collect();
         if files.is_empty() {
             continue;
@@ -44,10 +53,29 @@ fn nearest_toolchain_path_pin(root: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The first of `names` at or above `root` that is not a regular file.
+fn nearest_special_config(root: &Path, names: &[&str]) -> Option<PathBuf> {
+    let start = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    start
+        .ancestors()
+        .flat_map(|directory| names.iter().map(|name| directory.join(name)))
+        .find(|file| is_special_file(file))
+}
+
+/// Whether `file` exists and is a device, FIFO or socket, links followed. A
+/// link to `/dev/null` is an ordinary way to switch a file off and reads as
+/// empty, so it is not one.
+fn is_special_file(file: &Path) -> bool {
+    std::fs::metadata(file).is_ok_and(|metadata| !metadata.is_file() && !metadata.is_dir())
+        && std::fs::canonicalize(file).map_or(true, |real| real != Path::new("/dev/null"))
+}
+
 /// Fail closed: an unreadable file, or a legacy one-line file that looks like
 /// a path rather than a channel name, is treated as a path pin.
 fn names_toolchain_path(file: &Path) -> bool {
-    let Ok(text) = crate::bounded_input::read_metadata_toml(file) else {
+    use crate::bounded_input::{MAX_METADATA_TOML_BYTES, read_metadata_toml_with_limit};
+    // rustup obeys the file on disk, whatever `HEAD` holds (#21936).
+    let Ok(text) = read_metadata_toml_with_limit(file, MAX_METADATA_TOML_BYTES) else {
         return true;
     };
     match toml::from_str::<toml::Value>(&text) {
@@ -61,6 +89,13 @@ fn names_toolchain_path(file: &Path) -> bool {
 
 /// The refusal ripr reports instead of running the toolchain.
 pub(crate) fn toolchain_path_pin_refusal(file: &Path) -> String {
+    if is_special_file(file) {
+        return format!(
+            "not run: {} is a device, FIFO or socket, which cargo and rustc would read without \
+             a limit; replace it with a regular file",
+            file.display()
+        );
+    }
     format!(
         "not run: {} selects a toolchain by `path`, which would execute a program the \
          repository chooses; set {RUSTUP_TOOLCHAIN_ENV} to use your own toolchain here",

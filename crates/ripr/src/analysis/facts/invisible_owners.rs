@@ -204,13 +204,6 @@ impl<'index> InvisibleOwners<'index> {
     fn package_owners(&mut self, package: &Path) -> Option<PackageOwners> {
         let index = self.index;
         let root = self.workspace_root;
-        let missing = committed_source::committed_workspace_paths_missing_on_disk(root);
-        if missing
-            .iter()
-            .any(|path| Path::new(path).starts_with(package))
-        {
-            return None;
-        }
         if self.indexed_by_package.is_none() {
             let mut grouped: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
             for file in index.files.keys() {
@@ -370,7 +363,7 @@ fn hidden_entries(workspace_root: &Path, package: &Path) -> Option<Vec<(PathBuf,
     let mut hidden = Vec::new();
     let mut stack = vec![(package.to_path_buf(), 0usize)];
     while let Some((directory, depth)) = stack.pop() {
-        for entry in std::fs::read_dir(workspace_root.join(&directory)).ok()? {
+        for entry in committed_source::read_dir_at(&workspace_root.join(&directory)).ok()? {
             let entry = entry.ok()?;
             let name = entry.file_name().into_string().ok()?;
             let kind = entry.file_type().ok()?;
@@ -480,13 +473,13 @@ fn hidden_leaf_is_inert(workspace_root: &Path, package: &Path, target: &Path) ->
     let mut cursor = package.to_path_buf();
     for component in below.components() {
         cursor.push(component);
-        let regular = std::fs::symlink_metadata(workspace_root.join(&cursor)).is_ok_and(|meta| {
-            if cursor == target {
-                meta.is_file()
-            } else {
-                meta.is_dir()
-            }
-        });
+        let path = workspace_root.join(&cursor);
+        let regular = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if cursor == target => meta.is_file(),
+            Ok(meta) => meta.is_dir(),
+            Err(_) if cursor == target => committed_source::is_file_at(&path),
+            Err(_) => committed_source::is_dir_at(&path),
+        };
         if !regular {
             return false;
         }

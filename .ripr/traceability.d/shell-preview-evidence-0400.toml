@@ -1,5 +1,5 @@
 # Registers the shell preview evidence contract (#5723). Implementation evidence
-# is intentionally deferred to #5724–#5734; this behavior tracks the spec doc and
+# is intentionally deferred to #5724–#5732, #5943–#5954; this behavior tracks the spec doc and
 # doc/spec index gates only.
 [[behavior]]
 id = "RIPR-SPEC-0400"

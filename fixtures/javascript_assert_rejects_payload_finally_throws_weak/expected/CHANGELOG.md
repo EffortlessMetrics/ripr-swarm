@@ -38,3 +38,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_assert_rejects_payload_finally_throws_weak (4)
+
+Reason:
+RIPR-SPEC-0243: the observation says the exact assertion checks a callback that does not call the edited function, and confidence reads the observation as unconfirmed (#6594)
+
+Command:
+`cargo xtask goldens bless javascript_assert_rejects_payload_finally_throws_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

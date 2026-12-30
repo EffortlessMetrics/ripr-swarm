@@ -46,6 +46,7 @@ fn inputs<'a>(
         defaults,
         options: &[],
         arguments,
+        test_file: Path::new("f.test.ts"),
     }
 }
 
@@ -102,6 +103,7 @@ fn a_defaulted_parameter_is_not_assumed_undefined() {
         defaults: &defaults,
         options: &[],
         arguments: &call,
+        test_file: Path::new("f.test.ts"),
     };
     assert!(!call_excludes_arm(&inputs, &arms));
 }
@@ -126,6 +128,7 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
             defaults: &defaults,
             options: &[],
             arguments: &arguments,
+            test_file: Path::new("f.test.ts"),
         };
         let arms = vec![GuardCondition {
             text: guard.to_string(),
@@ -153,6 +156,7 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
             defaults: &defaults,
             options: &[],
             arguments: &arguments,
+            test_file: Path::new("f.test.ts"),
         };
         let arms = vec![GuardCondition {
             text: guard.to_string(),
@@ -167,6 +171,16 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
 
 /// Like `excludes` for a plain `(x)` parameter list.
 fn excludes_plain(source: &str, line: usize, text: &str, arguments: &[&str]) -> bool {
+    excludes_plain_in("f.test.ts", source, line, text, arguments)
+}
+
+fn excludes_plain_in(
+    file: &str,
+    source: &str,
+    line: usize,
+    text: &str,
+    arguments: &[&str],
+) -> bool {
     let params = vec!["x".to_string()];
     let Some(defaults) = parameter_defaults(source, &params) else {
         return false;
@@ -181,6 +195,7 @@ fn excludes_plain(source: &str, line: usize, text: &str, arguments: &[&str]) -> 
         defaults: &defaults,
         options: &[],
         arguments: &arguments,
+        test_file: Path::new(file),
     };
     call_excludes_arm(&call, &arms)
 }
@@ -323,6 +338,7 @@ fn spread_undefined_default_precedence_and_crlf_never_exclude() {
         defaults: &defaulted,
         options: &[],
         arguments: &explicit,
+        test_file: Path::new("f.test.ts"),
     };
     assert!(!call_excludes_arm(&call, &arms));
     // Precedence and ternaries are unreadable.
@@ -340,6 +356,7 @@ fn spread_undefined_default_precedence_and_crlf_never_exclude() {
             defaults: &d,
             options: &[],
             arguments: &arguments,
+            test_file: Path::new("f.test.ts"),
         };
         assert!(
             !call_excludes_arm(
@@ -403,6 +420,111 @@ fn only_framework_and_owner_calls_are_readable() {
 }
 
 #[test]
+fn a_string_test_on_a_literal_argument_is_read() {
+    // #20152: `startsWith` / `endsWith` / `includes` with a literal needle on a
+    // parameter bound to a literal string. `Some(true)` means the call
+    // provably leaves the guarded arm closed.
+    let params = vec!["input".to_string(), "other".to_string()];
+    let excluded = |condition: &str, arguments: &[&str]| {
+        let source = format!(
+            "function f(input: string, other: string) {{\n  if ({condition}) {{\n    return input;\n  }}\n}}\n"
+        );
+        let defaults = parameter_defaults(&source, &params).unwrap_or_default();
+        let arguments: Vec<String> = arguments.iter().map(|a| (*a).to_string()).collect();
+        let arms = enclosing_conditions(&source, 1, 3, "    return input;").unwrap_or_default();
+        assert_eq!(arms.len(), 1, "{condition}");
+        call_excludes_arm(
+            &CallInputs {
+                owner_source: &source,
+                params: &params,
+                defaults: &defaults,
+                options: &[],
+                arguments: &arguments,
+                test_file: Path::new("f.test.ts"),
+            },
+            &arms,
+        )
+    };
+    let http = ["\"http://a.com\"", "\"\""];
+    let data = ["\"data:x\"", "\"\""];
+    for (condition, closed, open) in [
+        ("input.startsWith(\"data:\")", http, data),
+        ("input.startsWith('data:')", http, data),
+        ("input.endsWith(\":x\")", http, data),
+        ("input.includes(\"ta:\")", http, data),
+        ("!input.startsWith(\"http\")", http, data),
+        ("input.startsWith(\"data:\") === true", http, data),
+        (
+            "input.startsWith(\"data:\") || input.startsWith(\"blob:\")",
+            http,
+            data,
+        ),
+        // One false conjunct closes the arm whatever the other holds.
+        ("input.startsWith(\"data:\") && isOk(other)", http, data),
+    ] {
+        assert!(excluded(condition, &closed), "{condition}");
+        assert!(!excluded(condition, &open), "{condition}");
+    }
+    // Nothing here is provably closed, so the verdict is left alone.
+    for condition in [
+        "input.startsWith(\"data:\", 5)",
+        "input.startsWith(other)",
+        "input.includes(1)",
+        "input.startsWith(`${other}:`)",
+        "input.startsWith(\"\\x64ata:\")",
+        "input.startsWith(\"data\" + \":\")",
+        "input?.startsWith(\"data:\")",
+        "input!.startsWith(\"data:\")",
+        "input.toLowerCase().startsWith(\"data:\")",
+        "input.startsWith(\"data:\").valueOf()",
+        "input.indexOf(\"data:\") === 0",
+        "/^data:/.test(input)",
+        "isData(input)",
+        "other.value.startsWith(\"data:\")",
+        "input.startsWith(\"data:\") || isOk(other)",
+    ] {
+        assert!(!excluded(condition, &http), "{condition}");
+    }
+    // Arguments the reader cannot bind to a string.
+    for argument in [
+        "url",
+        "`${scheme}://a`",
+        "\"http\" + \"://a\"",
+        "\"\\x64ata:x\"",
+        "[\"http://a\"]",
+        "null",
+        "7",
+        "...args",
+    ] {
+        assert!(
+            !excluded("input.startsWith(\"data:\")", &[argument, "\"\""]),
+            "{argument}"
+        );
+    }
+}
+
+#[test]
+fn a_string_test_on_a_rewritten_parameter_is_not_read() {
+    let source = "function f(input: string) {\n  input += \",\";\n  if (input.endsWith(\",\")) {\n    return input;\n  }\n}\n";
+    let params = vec!["input".to_string()];
+    let defaults = parameter_defaults(source, &params).unwrap_or_default();
+    let arms = enclosing_conditions(source, 1, 4, "    return input;").unwrap_or_default();
+    assert_eq!(arms.len(), 1);
+    let arguments = vec!["\"a\"".to_string()];
+    assert!(!call_excludes_arm(
+        &CallInputs {
+            owner_source: source,
+            params: &params,
+            defaults: &defaults,
+            options: &[],
+            arguments: &arguments,
+            test_file: Path::new("f.test.ts"),
+        },
+        &arms,
+    ));
+}
+
+#[test]
 fn comparison_boundaries_precedence_nullish_and_octal() {
     let params = vec!["a".to_string()];
     let defaults = vec![false];
@@ -415,6 +537,7 @@ fn comparison_boundaries_precedence_nullish_and_octal() {
             defaults: &defaults,
             options: &[],
             arguments: &arguments,
+            test_file: Path::new("f.test.ts"),
         };
         call_excludes_arm(
             &call,
@@ -532,6 +655,7 @@ fn deeply_nested_conditions_give_up() {
         defaults: &defaults,
         options: &[],
         arguments: &arguments,
+        test_file: Path::new("f.test.ts"),
     };
     assert!(!call_excludes_arm(
         &call,
@@ -660,8 +784,99 @@ fn excludes(source: &str, line: usize, text: &str, arguments: &[&str]) -> bool {
         defaults: &shapes.defaults,
         options: &shapes.options,
         arguments: &arguments,
+        test_file: Path::new("f.test.ts"),
     };
     call_excludes_arm(&call, &arms)
+}
+
+/// #21149: code written without semicolons reads the same conditions.
+#[test]
+fn semicolon_free_statements_read_the_same_conditions() {
+    let conditions = |source: &str, line: usize, text: &str| {
+        enclosing_conditions(source, 1, line, text)
+            .map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>())
+    };
+    let sources = [
+        SOURCE,
+        "function run(qty, coupon) {\n  let total = qty * 10;\n  if (coupon === 'HALF')\n    total = total / 3;\n  return total;\n}\n",
+        "function run(qty, coupon) {\n  let total = qty * 10;\n  log(qty);\n  if (coupon === 'HALF') {\n    total = 1;\n  } else if (qty > 100)\n    total = 2;\n  else\n    total = 3;\n  return total;\n}\n",
+        "function run(a, b) {\n  const names = [a, b];\n  const text = 'x';\n  if (a &&\n    b) {\n    a = 1;\n  }\n  return a;\n}\n",
+        "function run(qty, s) {\n  let total = qty * 10;\n  if (s === 'H' && qty > 1) {\n    log(total);\n    total = total / 2;\n  }\n  return total;\n}\n",
+        "function run(items, flag) {\n  let n = 0;\n  for (const item of items) {\n    n += item;\n  }\n  if (flag) {\n    n = 0;\n  }\n  return n;\n}\n",
+        // A braced arm that ends in a return after another statement.
+        "function run(a, skip) {\n  let t = 0;\n  if (skip) {\n    log(skip);\n    return 0;\n  }\n  if (a === 1) {\n    t = 2;\n  }\n  return t;\n}\n",
+        // An early return and a loop that is a braceless arm's body.
+        "function run(xs, skip) {\n  let t = 0;\n  if (skip) return 0;\n  if (xs.length > 0)\n    for (const x of xs) {\n      t += x;\n    }\n  return t;\n}\n",
+        "function run(a, skip) {\n  let t = 0;\n  log(a);\n  if (skip) return 0;\n  if (a === 1) {\n    t = 2;\n  }\n  return t;\n}\n",
+    ];
+    let mut guarded = 0;
+    for source in sources {
+        let bare = source.replace(";\n", "\n");
+        assert_ne!(bare, source);
+        for (index, line) in source.lines().enumerate() {
+            let with = conditions(source, index + 1, line);
+            let without = conditions(&bare, index + 1, line.trim_end_matches(';'));
+            assert_eq!(without, with, "line {} of {source}", index + 1);
+            guarded += usize::from(with.is_some());
+        }
+    }
+    assert!(guarded >= 10, "{guarded} guarded lines compared");
+}
+
+/// #21149: a line break ends a statement only where the text before it is
+/// complete; anything else keeps the whole segment, which reads no condition.
+#[test]
+fn a_line_break_that_leaves_a_statement_open_reads_nothing() {
+    let conditions = |source: &str, line: usize, text: &str| {
+        enclosing_conditions(source, 1, line, text)
+            .map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>())
+    };
+    for open in [
+        "if (a)",
+        "for (const x of xs)",
+        "while (a)",
+        "do",
+        "x = a +",
+        "x = a,",
+        "return",
+        "const f = () =>",
+        "x = /re/",
+        "(a, b)",
+        "i++",
+    ] {
+        let source = format!(
+            "function run(a, b, xs, x, i) {{\n  {open}\n  if (b === 1) {{\n    a = 1\n  }}\n  return a\n}}\n"
+        );
+        assert_eq!(conditions(&source, 4, "a = 1"), None, "{open}");
+    }
+    // Complete statements before the head: a name, a call, a member call, a
+    // literal, an index, and a member named like a keyword.
+    for closed in [
+        "let t = a",
+        "log(a)",
+        "a.b.c(1, (2))",
+        "const s = 'x'",
+        "const s = `x`",
+        "const y = xs[0]",
+        "const y = a.in",
+        "if (a) log(a)",
+    ] {
+        let source = format!(
+            "function run(a, b, xs, x, i) {{\n  {closed}\n  if (b === 1) {{\n    a = 1\n  }}\n  return a\n}}\n"
+        );
+        assert_eq!(
+            conditions(&source, 4, "a = 1"),
+            Some(vec!["b === 1".to_string()]),
+            "{closed}"
+        );
+    }
+    // Inside a switch clause the statements still share a segment, so the
+    // inner guard is left out and only the clause is read.
+    let clause = "function run(m, b) {\n  switch (m) {\n    case 'a':\n      foo()\n      if (b) {\n        bar()\n      }\n  }\n}\n";
+    assert_eq!(
+        conditions(clause, 6, "bar()"),
+        Some(vec!["m === 'a'".to_string()])
+    );
 }
 
 #[test]
@@ -953,6 +1168,7 @@ fn a_parameter_named_like_a_literal_word_never_excludes() {
             defaults: &defaults,
             options: &[],
             arguments: &arguments,
+            test_file: Path::new("f.test.ts"),
         };
         let arms = vec![GuardCondition {
             text: format!("{name} !== 0"),
@@ -972,6 +1188,7 @@ fn a_parameter_named_like_a_literal_word_never_excludes() {
         defaults: &defaults,
         options: &[],
         arguments: &arguments,
+        test_file: Path::new("f.test.ts"),
     };
     let arms = vec![GuardCondition {
         text: "b !== 1".to_string(),
@@ -1040,6 +1257,7 @@ fn a_braced_loop_under_a_braceless_if_reads_both_conditions() {
                 defaults: &defaults,
                 options: &[],
                 arguments: &arguments,
+                test_file: Path::new("f.test.ts"),
             };
             assert_eq!(
                 call_excludes_arm(&call, &conditions),
@@ -1116,4 +1334,154 @@ fn only_a_plain_member_read_off_a_parameter_is_blanked() {
             "{text}"
         );
     }
+}
+
+/// #18637: an array literal whose commas the splitter cannot place takes its
+/// length from the parser, so a length guard on it reads the real count.
+#[test]
+fn an_array_length_counts_elements_and_not_commas() {
+    let source = "function f(x) {\n  if (x.length > 2) {\n    a();\n  } else {\n    b();\n  }\n}\n";
+    // (argument, then arm excluded, else arm excluded). A counted array
+    // excludes exactly one arm; an unread one excludes neither. A plain
+    // comma split miscounts the generic, regex, comment, escaped quote and
+    // nested template rows.
+    let rows = [
+        ("[1, 2]", true, false),
+        ("['a,b', 2]", true, false),
+        ("[[1, 2, 3], 4]", true, false),
+        ("[f(1, 2), 4]", true, false),
+        ("[{ a: 1, b: 2 }, 4]", true, false),
+        ("[]", true, false),
+        ("[1, 2, 3]", false, true),
+        ("[new Map<string, number>(), 1]", true, false),
+        ("[new Map<string, number>(), 1, 2]", false, true),
+        ("[/,/, 1]", true, false),
+        ("[/'/, 1]", true, false),
+        ("[/,/, 1, 2]", false, true),
+        ("[a / b, c / d]", true, false),
+        ("[1 /* , */, 2]", true, false),
+        ("[1, // one, two\n 2]", true, false),
+        ("['a\\',b', 'c']", true, false),
+        ("['a\\',b', 'c', 2]", false, true),
+        ("[`${`a,b`}`, 2]", true, false),
+        ("[<T,>(x: T) => x, 1]", true, false),
+        ("[await ready, new Set<string>(), 'a\\n']", false, true),
+        ("[...a, /,/]", false, false),
+        ("[/,/, , 2]", false, false),
+        ("[/,/, 1", false, false),
+        ("[...a, 2]", false, false),
+        ("[1, , 2]", false, false),
+    ];
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter_map(|(argument, then_arm, else_arm)| {
+            let read = (
+                excludes_plain(source, 3, "a();", &[argument]),
+                excludes_plain(source, 5, "b();", &[argument]),
+            );
+            (read != (*then_arm, *else_arm)).then(|| format!("{argument}: {read:?}"))
+        })
+        .collect();
+    assert_eq!(wrong, Vec::<String>::new());
+    // The file decides what `<` opens: a type argument list in TypeScript, a
+    // comparison in JavaScript, an element in JSX.
+    for (file, argument, then_arm, else_arm) in [
+        ("f.test.ts", "[make<a, b>(c), 1]", true, false),
+        ("f.test.js", "[make<a, b>(c), 1]", false, true),
+        ("f.test.tsx", "[<li>a, b</li>, <br />]", true, false),
+        ("f.test.ts", "[<li>a, b</li>, <br />]", false, false),
+    ] {
+        assert_eq!(
+            (
+                excludes_plain_in(file, source, 3, "a();", &[argument]),
+                excludes_plain_in(file, source, 5, "b();", &[argument]),
+            ),
+            (then_arm, else_arm),
+            "{argument} in {file}"
+        );
+    }
+}
+
+/// #18637: a template literal holding a raw CRLF is one character shorter
+/// in JS than its source text, so it is not a readable literal.
+#[test]
+fn a_template_literal_holding_a_carriage_return_is_not_read() {
+    assert_eq!(parse_literal("`a\nb`"), Some(Lit::Str("a\nb".to_string())));
+    assert_eq!(parse_literal("`a\r\nb`"), None);
+    // `a\nb` has length 3, so `x.length > 3` is closed; counting the
+    // CRLF spelling as 4 would wrongly close the `else` arm instead.
+    let source = "function f(x) {\n  if (x.length > 3) {\n    a();\n  } else {\n    b();\n  }\n}\n";
+    assert!(excludes_plain(source, 3, "a();", &["`a\nb`"]));
+    assert!(!excludes_plain(source, 5, "b();", &["`a\nb`"]));
+    assert!(!excludes_plain(source, 3, "a();", &["`a\r\nb`"]));
+    assert!(!excludes_plain(source, 5, "b();", &["`a\r\nb`"]));
+}
+
+/// #18637: the throw after `if (n !== 0) return n;` is read through the
+/// prior exit's condition, which the line needs false.
+#[test]
+fn a_throw_after_a_nonzero_return_reads_the_prior_exit() {
+    let source = "function f(x) {\n  if (x !== 0) return x;\n  throw new Error('zero');\n}\n";
+    let conditions = enclosing_conditions(source, 1, 3, "throw new Error('zero');");
+    let read = conditions.as_ref().map(|conditions| {
+        conditions
+            .iter()
+            .map(|condition| (condition.display(), condition.early_exit))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(read, Some(vec![("!(x !== 0)".to_string(), true)]));
+    // A nonzero call returns before the throw; a zero call reaches it.
+    assert!(excludes_plain(
+        source,
+        3,
+        "throw new Error('zero');",
+        &["5"]
+    ));
+    assert!(!excludes_plain(
+        source,
+        3,
+        "throw new Error('zero');",
+        &["0"]
+    ));
+}
+
+#[test]
+fn string_index_reads_one_known_utf16_code_unit_of_a_stable_argument() {
+    for (index, argument, excluded) in [
+        ("0", "'NO'", true),
+        ("0", "'HALF'", false),
+        ("1", "'éH'", false),
+        ("2", "'😀N'", true),
+        ("2", "'😀H'", false),
+        ("1", "'😀H'", false),
+        ("0", "''", false),
+        ("1", "'N'", false),
+        ("0", "['N']", false),
+        ("0", "{ 0: 'N' }", false),
+        ("0", "other", false),
+        ("0", r"'\x4e'", false),
+        ("0", "`${name}`", false),
+        ("00", "'NO'", false),
+        ("+0", "'NO'", false),
+        ("i", "'NO'", false),
+        ("0 + 1", "'NO'", false),
+        ("0", "'NO' + 'N'", false),
+    ] {
+        let source =
+            format!("function f(x) {{\n  if (x[{index}] === 'H') {{\n    a();\n  }}\n}}\n");
+        assert_eq!(
+            excludes_plain(&source, 3, "a();", &[argument]),
+            excluded,
+            "x[{index}] with {argument}"
+        );
+    }
+    let rebound = "function f(x) {\n  x = 'HALF';\n  if (x[0] === 'H') {\n    a();\n  }\n}\n";
+    assert!(!excludes_plain(rebound, 4, "a();", &["'NO'"]));
+}
+
+#[test]
+fn a_mapped_arguments_write_can_replace_the_string_before_the_guard() {
+    let source =
+        "function f(x) {\n  arguments[0] = 'HALF';\n  if (x[0] === 'H') {\n    a();\n  }\n}\n";
+    assert!(!excludes_plain(source, 4, "a();", &["'NO'"]));
 }

@@ -1,0 +1,14 @@
+# Registers the #20316 branch-chosen returned-list selectors under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_branch_returned_lists.rs::a_read_the_returned_lists_share_does_not_observe_the_condition",
+  "crates/ripr/tests/python_branch_returned_lists.rs::an_owner_body_the_reading_cannot_follow_keeps_its_verdict",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/chosen_return_lists.rs",
+]
+fixtures = [
+  "fixtures/python_branch_returned_lists_length_read",
+  "fixtures/python_branch_returned_lists_differing_index_control",
+]

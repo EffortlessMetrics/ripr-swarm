@@ -554,6 +554,31 @@ fn a_tail_if_else_chain_reads_as_guards_and_a_tail() {
     }
 }
 
+#[test]
+fn an_error_payload_must_agree_here_and_differ_in_the_same_reachable_variant() {
+    for (guard, old, input, agrees) in [
+        ("count > 50", "count - 58", 60, true),
+        ("count > 50", "count - 58", 61, false),
+        ("count > 50", "count - 58", 40, false),
+        ("count == 60", "count - 58", 60, false),
+        ("count > 50", "1 + 1", 60, false),
+        ("count > 50", "count.count_ones() - 2", 60, false),
+    ] {
+        let arm = format!("    if {guard} {{ Err(OrderError::TooMany(2)) }} else {{ Ok(count) }}");
+        let owner = format!("fn check(count: u32) -> Result<u32, OrderError> {{\n{arm}\n}}");
+        let before = arm.replace("TooMany(2)", &format!("TooMany({old})"));
+        let change =
+            ClosedChange::selected_err(&owner, "check", 1, &before, "OrderError", "TooMany");
+        assert_eq!(
+            change.is_some_and(
+                |change| change.selected_err_agrees_at("check", &format!("check({input})"))
+            ),
+            agrees,
+            "{guard}, {old}, {input}"
+        );
+    }
+}
+
 /// #19190: the old field line reads through the old `let`, not the new one.
 #[test]
 fn an_old_field_line_reads_through_the_old_let() -> Result<(), String> {
@@ -672,6 +697,26 @@ fn an_overflow_outside_the_parameter_type_is_unread() {
         "    a - b",
     );
     assert!(wide.is_none_or(|change| !change.provably_unpinned("s", "s(1, 2)", "77")));
+}
+
+/// #19602: `*` vs `+` on `Money(a.0 … b.0)` agrees on `plus(2, 2)`.
+#[test]
+fn tuple_mul_to_plus_agrees_on_literal_operands() {
+    let after = "pub fn plus(a: Money, b: Money) -> Money {\n    Money(a.0 * b.0)\n}";
+    let before = "pub fn plus(a: Money, b: Money) -> Money {\n    Money(a.0 + b.0)\n}";
+    let tuple = super::TupleOwner {
+        type_name: "Money",
+        inner: "i64",
+        self_is_type: false,
+    };
+    let closed = super::ClosedChange::read_tuple_versions(after, before, "plus", &tuple);
+    assert!(
+        closed.as_ref().is_some_and(|closed| {
+            closed.versions_agree("plus", "plus(2, 2)") && closed.versions_differ_somewhere()
+        }),
+        "closed subset must read both versions and separate somewhere"
+    );
+    assert!(super::lower_tuple_call("plus(Money(2), Money(2))", "plus", "Money").is_some());
 }
 
 /// #19572: whole-old-owner proof succeeds for an honest earlier-`let` change.
