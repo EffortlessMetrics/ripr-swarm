@@ -21282,6 +21282,8 @@ information location points to the exact oracle source line only when the
 producer supplied a matching assertion fact; otherwise it points to the
 producer's test target. The human-facing related-information message uses the
 explicit `Fix site:` role so clients do not confuse it with the changed code.
+When a static limit means there is no repair step, the message and the hover
+name the test as a `Related test`; the witness still carries `fix_site`.
 
 Diagnostic shape:
 

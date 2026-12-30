@@ -1597,7 +1597,11 @@ impl TypeScriptAdapter {
                         vitest_lines.insert(relative.clone(), lines);
                     }
                 }
-                all_tests.extend(tests);
+                // #21818: `tsd` and Vitest type tests are compiled, never run,
+                // so no change to what the code does can fail one.
+                if !runner_test_exclude::is_type_test_file(relative) {
+                    all_tests.extend(tests);
+                }
             } else {
                 // #10071/#10044: owners came out of the same single parse as
                 // the parse check; the process-lifetime cache lets an LSP
