@@ -243,8 +243,6 @@ fn a_check_inside_the_tests_own_helper_is_followed() -> Check {
         // unittest's own checks.
         (unittest("self.assertFalse(first_is_low([0]))"), true),
         (unittest("self.assertFalse(first_is_low([7]))"), false),
-        // Without a comparison, only an answer of `True` or `False` counts.
-        (unittest("self.assertFalse([first_is_low([0])])"), false),
         (unittest("self.assertIs(first_is_low([0]), False)"), true),
         (
             unittest("with self.assertRaises(IndexError):\n            first_is_low([])"),
@@ -356,22 +354,45 @@ fn a_src_layout_and_reflection_that_only_reads_keep_the_reading() -> Check {
 }
 
 #[test]
-fn a_check_without_a_value_counts_only_for_true_and_false() -> Check {
-    // Both tests fail after the edit, but `assert f(x)` names no value: the
-    // honesty corpus keeps the truthy and the raising answer weak.
-    let bare = "def test_f():\n    x = 1\n    assert f(x)\n";
-    for (source, edit, wanted) in [
-        ("def f(x):\n    return x > <EDIT>\n", ("0", "1"), true),
-        ("def f(x):\n    return x * <EDIT>\n", ("2", "0"), false),
+fn a_check_that_names_no_value_stays_weak() -> Check {
+    // `assert is_priority(amount)` is weak by design
+    // (`python_broad_boolean_assertion`), though each test fails on one side.
+    for (source, edit, check, wanted) in [
+        (
+            "def f(x):\n    return x > <EDIT>\n",
+            ("0", "1"),
+            "f(x)",
+            false,
+        ),
+        (
+            "def f(x):\n    return x > <EDIT>\n",
+            ("0", "1"),
+            "not not f(x)",
+            false,
+        ),
+        (
+            "def f(x):\n    return x * <EDIT>\n",
+            ("2", "0"),
+            "f(x)",
+            false,
+        ),
+        (
+            "def f(x):\n    return x * <EDIT>\n",
+            ("2", "0"),
+            "f(x) == 2",
+            true,
+        ),
         (
             "def f(x):\n    if x > <EDIT>:\n        raise ValueError(\"high\")\n    return True\n",
             ("1", "0"),
+            "f(x)",
             false,
         ),
     ] {
-        let class = class_of(source, edit, "f", bare, &[])?;
+        let test = format!("def test_f():\n    x = 1\n    assert {check}\n");
+        let class = class_of(source, edit, "f", &test, &[])?;
         if (class == ExposureClass::Exposed) != wanted {
-            return Err(format!("{class:?} for\n{source}"));
+            return Err(format!("{class:?} for {check} on\n{source}"));
         }
     }
     Ok(())

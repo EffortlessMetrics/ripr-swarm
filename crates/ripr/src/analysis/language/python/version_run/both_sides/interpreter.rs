@@ -860,20 +860,14 @@ impl<'a> Run<'a> {
         read(truthy(&item))
     }
 
-    /// What a test asserts of `expr`. A check that names no expected value
-    /// (`assert to_bool("on")`) pins `True` only where the code answers
-    /// `True` or `False`: any other value, and an exception on the way, is
-    /// left to the rules that call such a check weak.
+    /// Whether what a test asserts holds. A check that names no value
+    /// (`assert is_priority(amount)`) is weak by design, whatever this run
+    /// sees: where it fails or raises, the older rules decide.
     fn asserted(&mut self, expr: &Expr, frame: &mut Frame<'_>, depth: usize) -> Step<bool> {
-        match expr {
-            Expr::UnaryOp(not) if matches!(not.op, ast::UnaryOp::Not) => self
-                .asserted(&not.operand, frame, depth)
-                .map(|truth| !truth),
-            Expr::Compare(_) => self.truth(expr, frame, depth),
-            _ => match self.evaluate(expr, frame, depth) {
-                Ok(Item::Plain(Value::Bool(truth))) => Ok(truth),
-                _ => Err(Stop::Unread),
-            },
+        match self.truth(expr, frame, depth) {
+            Ok(true) => Ok(true),
+            decided if names_a_value(expr) => decided,
+            _ => Err(Stop::Unread),
         }
     }
 
@@ -1135,20 +1129,20 @@ impl<'a> Run<'a> {
         if let Callee::Check(_) = callee {
             self.current = Some(place);
         }
+        let weak_check = matches!(callee, Callee::Check("assertTrue" | "assertFalse"))
+            && !call.args.iter().all(names_a_value);
         let mut arguments = Vec::new();
-        let mut unread = call.args.as_slice();
-        if let (Callee::Check("assertTrue" | "assertFalse"), [checked]) = (&callee, unread) {
-            let truth = self.asserted(checked, frame, depth)?;
-            arguments.push((None, Item::Plain(Value::Bool(truth))));
-            unread = &[];
-        }
-        for argument in unread {
+        for argument in &call.args {
             if let Expr::Starred(starred) = argument {
                 let items = self.iterate(&starred.value, frame, depth)?;
                 arguments.extend(items.into_iter().map(|item| (None, item)));
                 continue;
             }
-            arguments.push((None, self.evaluate(argument, frame, depth)?));
+            let value = match self.evaluate(argument, frame, depth) {
+                Err(_) if weak_check => return Err(Stop::Unread),
+                value => value?,
+            };
+            arguments.push((None, value));
         }
         for keyword in &call.keywords {
             let name = read(keyword.arg.as_deref())?;
@@ -1202,6 +1196,9 @@ impl<'a> Run<'a> {
             Callee::Builtin(name) => builtin(name, positional(arguments)?),
             Callee::Check(name) => {
                 if !read(unittest_holds(name, &positional(arguments)?))? {
+                    if weak_check {
+                        return Err(Stop::Unread);
+                    }
                     self.current = Some(place);
                     return raised("AssertionError");
                 }
@@ -1369,6 +1366,16 @@ fn bounded(value: Value) -> Step<Item> {
         _ => 0,
     };
     read((length <= MAX_LENGTH).then_some(Item::Plain(value)))
+}
+
+/// Whether an asserted expression compares with a value, in every operand.
+fn names_a_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::Compare(_) => true,
+        Expr::UnaryOp(not) => matches!(not.op, ast::UnaryOp::Not) && names_a_value(&not.operand),
+        Expr::BoolOp(all) => all.values.iter().all(names_a_value),
+        _ => false,
+    }
 }
 
 fn truthy(item: &Item) -> Option<bool> {
