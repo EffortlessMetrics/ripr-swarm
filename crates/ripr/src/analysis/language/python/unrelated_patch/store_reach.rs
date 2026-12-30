@@ -28,23 +28,29 @@ pub(in super::super) struct StoreReach<'a> {
     owner: &'a PythonOwner,
     modules: Vec<String>,
     /// Set when the owner runs only code of its own file and that file
-    /// imports nothing that could use a stored library module.
+    /// imports nothing that could use a stored library module, before and
+    /// after the edit: a store can hide what the old version called.
     own_file: Option<OwnFile>,
     /// The names that the owner and the definitions of its file it names
-    /// mention. `None` when it can reach any name.
+    /// mention, before or after the edit. `None` when it can reach any name.
     names: Option<BTreeSet<String>>,
-    /// The file's imports, at any depth, that `names` can use.
+    /// The imports of both versions of the file, at any depth, that `names`
+    /// can use.
     imports: Vec<PythonImport>,
 }
 
 impl<'a> StoreReach<'a> {
-    pub(in super::super) fn of(owner: &'a PythonOwner, source: &str) -> Self {
+    pub(in super::super) fn of(
+        owner: &'a PythonOwner,
+        source: &str,
+        old_source: Option<&str>,
+    ) -> Self {
         let mut reach = Self {
             owner,
             modules: owner_module_paths(&owner.file),
             own_file: None,
             names: None,
-            imports: owner.imports.clone(),
+            imports: owner.imports.to_vec(),
         };
         if source.is_empty() {
             return reach;
@@ -52,10 +58,25 @@ impl<'a> StoreReach<'a> {
         let Ok(Mod::Module(module)) = parse_module_result(&owner.file, source) else {
             return reach;
         };
-        reach.own_file = OwnFile::read(owner, &module.body)
-            .filter(|_| loud_imports(&module.body).is_some_and(|loud| loud.is_empty()));
-        reach.names = reached_names(owner, source, &module.body);
+        let quiet = |body: &[Stmt]| loud_imports(body).is_some_and(|loud| loud.is_empty());
         reach.imports = with_own_imports(&[], &module.body).into_owned();
+        // What only the old version used can still be replaced: the edit then
+        // hides behind the store.
+        if let Some(old_source) = old_source
+            && let Ok(Mod::Module(old)) = parse_module_result(&owner.file, old_source)
+        {
+            if quiet(&module.body) && quiet(&old.body) {
+                reach.own_file = OwnFile::read(owner, &module.body, &old.body);
+            }
+            // An owner that the edit adds or renames ran nothing before it.
+            reach.names = reached_names(owner, source, &module.body)
+                .filter(|names| !names.is_empty())
+                .zip(reached_names(owner, old_source, &old.body))
+                .map(|(names, old)| &names | &old);
+            reach
+                .imports
+                .extend(with_own_imports(&[], &old.body).into_owned());
+        }
         reach.imports.retain(|import| {
             import.alias == "*"
                 || reach.names.as_ref().is_none_or(|names| {
@@ -186,8 +207,9 @@ fn import_meets(
 }
 
 /// The names in the text of the owner and, through them, of the top-level
-/// definitions and assignments of its file. `None` when the owner is not
-/// found there or looks names up at run time.
+/// definitions and assignments of its file. Empty when the owner is not found
+/// there, `None` when it looks names up at run time or the file may bind it
+/// in a way this does not read.
 fn reached_names(owner: &PythonOwner, source: &str, body: &[Stmt]) -> Option<BTreeSet<String>> {
     let mut bound: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for stmt in body {
@@ -211,7 +233,15 @@ fn reached_names(owner: &PythonOwner, source: &str, body: &[Stmt]) -> Option<BTr
     }
     let mut pending = vec![owner.qualified_name.split('.').next()?.to_string()];
     if !bound.contains_key(&pending[0]) {
-        return None;
+        // The file may still have had one: imported, or set at run time.
+        let had_one = with_own_imports(&[], body)
+            .iter()
+            .any(|import| import.alias == "*" || import.alias == pending[0])
+            || REBINDING_BUILTINS
+                .iter()
+                .chain(&["__getattr__", "__dict__", "modules"])
+                .any(|name| mentions_identifier(source, name));
+        return (!had_one).then(BTreeSet::new);
     }
     let mut names: BTreeSet<String> = BTreeSet::new();
     while let Some(name) = pending.pop() {

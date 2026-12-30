@@ -108,6 +108,110 @@ fn other_edits_are_not_a_constant_change() {
     );
 }
 
+/// The operator change as read when `answer` runs both versions.
+fn beside(old: &str, new: &str, answer: &dyn Fn(i64) -> Option<bool>) -> Option<TsChangedConstant> {
+    let family = ProbeFamily::Predicate;
+    let new_text = typescript_changed_boundary_text(Path::new("src/a.ts"), &family, Some(old), new);
+    typescript_changed_operator(Some(old), new, &new_text, &|_, input| answer(input))
+}
+
+fn at(input: i64, finished: bool) -> Option<TsChangedConstant> {
+    Some(TsChangedConstant::Discriminated {
+        boundary_text: format!("x == {input}"),
+        witness_literals: Vec::new(),
+        fact_value: finished.then_some(input),
+        strictness: false,
+    })
+}
+
+/// #22276: a side is named exactly where the two operators differ beside the
+/// value and agree at it, checked against the operators themselves.
+#[test]
+fn an_operator_change_that_agrees_at_the_value_names_a_side() {
+    type Answer = fn(i64) -> bool;
+    let operators: [(&str, Answer); 6] = [
+        ("===", |x| x == 10),
+        ("!==", |x| x != 10),
+        ("<", |x| x < 10),
+        ("<=", |x| x <= 10),
+        (">", |x| x > 10),
+        (">=", |x| x >= 10),
+    ];
+    let mut agreeing = 0;
+    for (old, was) in operators {
+        for (new, is) in operators {
+            if old == new {
+                continue;
+            }
+            let read = |answer: &dyn Fn(i64) -> Option<bool>| {
+                beside(
+                    &format!("  if (x {old} 10) {{"),
+                    &format!("  if (x {new} 10) {{"),
+                    answer,
+                )
+            };
+            if was(10) != is(10) {
+                assert_eq!(read(&|_| None), None, "{old} {new}");
+                continue;
+            }
+            agreeing += 1;
+            let first = if was(11) != is(11) { 11 } else { 9 };
+            // Both versions run, neither runs, and no input changes the result.
+            assert_eq!(
+                read(&|x| Some(was(x) != is(x))),
+                at(first, true),
+                "{old} {new}"
+            );
+            assert_eq!(read(&|_| None), at(first, false), "{old} {new}");
+            assert_eq!(
+                read(&|_| Some(false)),
+                Some(TsChangedConstant::Underived),
+                "{old} {new}"
+            );
+        }
+    }
+    assert_eq!(agreeing, 12);
+    // A guard that takes 11 away leaves 9.
+    assert_eq!(
+        beside("  if (x < 10) {", "  if (x > 10) {", &|x| Some(x < 10)),
+        at(9, true)
+    );
+}
+
+#[test]
+fn an_operator_change_names_only_what_a_call_can_carry() {
+    let unread = |old: &str, new: &str| beside(old, new, &|_| None);
+    // A constant on the left reads mirrored.
+    assert_eq!(
+        unread("  if (10 === x) {", "  if (10 >= x) {"),
+        at(9, false)
+    );
+    assert_eq!(
+        unread("  if (xs.length === 0) {", "  if (xs.length >= 0) {")
+            .map(|change| change.boundary_text().to_string()),
+        Some("xs.length == 1".to_string())
+    );
+    for (old, new) in [
+        ("  if (xs.length === 0) {", "  if (xs.length <= 0) {"),
+        ("  if (x === limit) {", "  if (x >= limit) {"),
+        ("  if (s === 'a') {", "  if (s >= 'a') {"),
+        ("  if (x === 1.5) {", "  if (x >= 1.5) {"),
+    ] {
+        assert_eq!(
+            unread(old, new),
+            Some(TsChangedConstant::Underived),
+            "{new}"
+        );
+    }
+    for (old, new) in [
+        ("  if (x == 10) {", "  if (x === 10) {"),
+        ("  if (x === 10) return 1;", "  if (x >= 10) return 2;"),
+        ("  if (x === 10) {", "  if (x >= 11) {"),
+    ] {
+        assert_eq!(unread(old, new), None, "{new}");
+    }
+}
+
 #[test]
 fn unordered_ordering_constant_withholds_the_boundary() {
     assert_eq!(
@@ -306,6 +410,7 @@ fn a_strictness_input_must_be_able_to_decide() {
             3,
             &line,
             &text,
+            None,
             change.strictness_inputs()?,
         )?;
         Some(edit.inputs().join(" "))

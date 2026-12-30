@@ -34,10 +34,11 @@
 //! `setup.cfg` `[tool:pytest]`). Later files in that directory are ignored.
 //! An unreadable or unparsable candidate, or `addopts` that rewrite the
 //! config file (`-c`, `--rootdir`, `--config-file`), falls back to unioning
-//! every present file so this pass only over-withholds. Every selected (or
-//! unioned) config on a test file's directory chain still counts, because a
-//! static read cannot know the invocation `rootdir`, and a test is excluded
-//! when any of them excludes it.
+//! every present file so this pass only over-withholds. Path-relative options
+//! (`testpaths`, `norecursedirs`, `python_files`, and `addopts` ignores) are
+//! read from the nearest pytest inifile at or above the test file, relative to
+//! that directory. Conftest rules on the directory chain stay conservative
+//! because a static read cannot know the invocation `rootdir`.
 //!
 //! With no `python_files` option, a module must have a name a runner selects by
 //! default, or be named by another file that can run it (`NamedModules::loads`,
@@ -51,8 +52,9 @@
 use super::collection_item_filter::{self, ItemFilter};
 use super::collection_item_keywords::{Carriers, may_add_keyword, project_module};
 use super::source_facts::parse_module_result;
-use super::test_activation::{DeclarationSite, collection_control};
+use super::test_activation::{DeclarationSite, collection_control, collection_control_with_detail};
 use super::{PythonFramework, PythonTest};
+use crate::analysis::committed_source::{committed_text_at, is_file_at};
 use crate::analysis::path_glob::{path_glob_matches, segment_glob_matches};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::{Mode, Tok, lexer::lex};
@@ -133,6 +135,7 @@ pub(super) fn apply_collection_config(
             found.retain(|(_, rules)| !rules.is_empty());
             found
         });
+        let nearest_config = nearest_config_on_chain(chain);
         if test.constant_rebinding.builtin_monkeypatch
             && chain
                 .iter()
@@ -152,15 +155,13 @@ pub(super) fn apply_collection_config(
         }
         test.warning_may_fail = chain.iter().any(|(_, rules)| rules.warning_may_fail());
         let file_reason = *file_reasons.entry(collected.clone()).or_insert_with(|| {
-            chain
-                .iter()
-                .find_map(|(dir, rules)| rules.file_exclusion(&relative_to(&collected, dir)))
+            chain.iter().find_map(|(dir, rules)| {
+                let apply_ini = nearest_config.is_some_and(|(nearest, _)| nearest == dir);
+                rules.file_exclusion(&relative_to(&collected, dir), apply_ini)
+            })
         });
-        let configured = file_reason.or_else(|| {
-            chain
-                .iter()
-                .find_map(|(_, rules)| rules.test_exclusion(test))
-        });
+        let configured = file_reason
+            .or_else(|| nearest_config.and_then(|(_, rules)| rules.test_exclusion(test)));
         // A configured exclusion says more than the module's name does.
         let reason = configured.or_else(|| {
             (!test.doctest_example
@@ -176,16 +177,83 @@ pub(super) fn apply_collection_config(
                 .any(|(dir, filter)| session.may_remove(dir, filter, test, &mut dirs))
                 .then_some(collection_item_filter::CONTROL)
         });
-        if let Some(reason) = reason
-            && !test
+        if let Some(reason) = reason {
+            let control = match nested_config_verify_detail(root, nearest_config, reason) {
+                Some(detail) => {
+                    collection_control_with_detail(reason, DeclarationSite::Module, detail)
+                }
+                None => collection_control(reason, DeclarationSite::Module),
+            };
+            if !test
                 .activation_controls
                 .iter()
-                .any(|control| control == &collection_control(reason, DeclarationSite::Module))
-        {
-            test.activation_controls
-                .push(collection_control(reason, DeclarationSite::Module));
+                .any(|existing| existing == &control)
+            {
+                test.activation_controls.push(control);
+            }
         }
     }
+}
+
+/// The nearest directory on `chain` (closest to the test file first) that
+/// carries pytest configuration.
+fn nearest_config_on_chain(
+    chain: &[(PathBuf, Arc<DirRules>)],
+) -> Option<&(PathBuf, Arc<DirRules>)> {
+    chain.iter().find(|(_, rules)| rules.has_inifile)
+}
+
+/// When a collection control comes from a nested project's pytest config,
+/// name that config directory so verification does not run at the workspace
+/// root by mistake (#21908).
+fn nested_config_verify_detail(
+    root: &Path,
+    nearest_config: Option<&(PathBuf, Arc<DirRules>)>,
+    reason: &'static str,
+) -> Option<String> {
+    if reason == COLLECT_IGNORE
+        || reason == UNEVALUATED_CONFTEST
+        || reason == super::collection_item_filter::CONTROL
+    {
+        return None;
+    }
+    if !reason.starts_with("pytest.collection(") {
+        return None;
+    }
+    let (config_dir, _) = nearest_config?;
+    let config_rel = relative_to(config_dir, root);
+    if config_rel.is_empty() {
+        return None;
+    }
+    let config_file = selected_inifile_path(root, config_dir)?;
+    Some(format!(
+        "Run `python -m pytest --collect-only -q` from `{config_rel}` (see `{config_file}`). For ripr, use `ripr check --root {config_rel}`. If the test is missing, check the collection settings or add a test that pytest collects."
+    ))
+}
+
+/// The workspace-relative path of the pytest inifile pytest would read in
+/// `config_dir`, when exactly one candidate is selected.
+fn selected_inifile_path(root: &Path, config_dir: &Path) -> Option<String> {
+    let dir = relative_to(config_dir, root);
+    match select_directory_inifile(root, config_dir) {
+        ConfigCandidate::Selected(_) => {}
+        ConfigCandidate::Absent | ConfigCandidate::Unsure => return None,
+    }
+    for (name, format) in CONFIG_FILES {
+        let path = config_dir.join(name);
+        let Source::Text(text) = read_source(root, &path) else {
+            continue;
+        };
+        if matches!(format.consider(name, &text), ConfigCandidate::Absent) {
+            continue;
+        }
+        return Some(if dir.is_empty() {
+            name.to_string()
+        } else {
+            format!("{dir}/{name}")
+        });
+    }
+    None
 }
 
 /// Which tests a conftest's session item filter can remove.
@@ -352,11 +420,14 @@ fn module_name_selected(
     if (stem == "__init__" || (stem.starts_with("test") && importable)) && unittest_class() {
         return true;
     }
-    let mut sections = chain
-        .iter()
-        .flat_map(|(_, rules)| &rules.configs)
-        .peekable();
-    sections.peek().is_some() && sections.all(|section| section.python_files.is_some())
+    let Some((_, rules)) = nearest_config_on_chain(chain) else {
+        return false;
+    };
+    !rules.configs.is_empty()
+        && rules
+            .configs
+            .iter()
+            .all(|section| section.python_files.is_some())
 }
 
 fn file_stem(file: &Path) -> &str {
@@ -549,6 +620,13 @@ enum Source {
 
 fn read_source(root: &Path, relative: &Path) -> Source {
     let full = root.join(relative);
+    if let Some(committed) = committed_text_at(&full, MAX_CONFIG_BYTES) {
+        return match committed {
+            Ok(text) => Source::Text(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Source::Missing,
+            Err(_) => Source::Unreadable,
+        };
+    }
     match std::fs::metadata(&full) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Source::Missing,
         Err(_) => Source::Unreadable,
@@ -563,6 +641,9 @@ fn read_source(root: &Path, relative: &Path) -> Source {
 struct DirRules {
     conftest: Option<ConftestRules>,
     configs: Vec<IniRules>,
+    /// Whether pytest would read an inifile in this directory, including an
+    /// empty `pytest.ini` that sets no options (#21908 review).
+    has_inifile: bool,
 }
 
 impl DirRules {
@@ -572,14 +653,18 @@ impl DirRules {
             Source::Unreadable => Some(ConftestRules::unevaluated()),
             Source::Text(text) => Some(ConftestRules::parse(&text)),
         };
+        let (has_inifile, configs) = directory_inifile(root, dir);
         Self {
             conftest,
-            configs: read_directory_configs(root, dir),
+            configs,
+            has_inifile,
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.configs.is_empty() && self.conftest.as_ref().is_none_or(ConftestRules::is_inert)
+        !self.has_inifile
+            && self.configs.is_empty()
+            && self.conftest.as_ref().is_none_or(ConftestRules::is_inert)
     }
 
     fn warning_may_fail(&self) -> bool {
@@ -593,14 +678,18 @@ impl DirRules {
             || self.configs.iter().any(IniRules::may_run_xfail)
     }
 
-    fn file_exclusion(&self, relative: &str) -> Option<&'static str> {
+    fn file_exclusion(&self, relative: &str, apply_ini_rules: bool) -> Option<&'static str> {
         self.conftest
             .as_ref()
             .and_then(|rules| rules.exclusion(relative))
             .or_else(|| {
-                self.configs
-                    .iter()
-                    .find_map(|rules| rules.file_exclusion(relative))
+                if apply_ini_rules {
+                    self.configs
+                        .iter()
+                        .find_map(|rules| rules.file_exclusion(relative))
+                } else {
+                    None
+                }
             })
     }
 
@@ -951,11 +1040,11 @@ fn inifile_matches_by_presence(name: &str) -> bool {
     )
 }
 
-fn read_directory_configs(root: &Path, dir: &Path) -> Vec<IniRules> {
+fn directory_inifile(root: &Path, dir: &Path) -> (bool, Vec<IniRules>) {
     match select_directory_inifile(root, dir) {
-        ConfigCandidate::Selected(configs) => configs,
-        ConfigCandidate::Absent => Vec::new(),
-        ConfigCandidate::Unsure => union_directory_configs(root, dir),
+        ConfigCandidate::Absent => (false, Vec::new()),
+        ConfigCandidate::Unsure => (true, union_directory_configs(root, dir)),
+        ConfigCandidate::Selected(configs) => (true, configs),
     }
 }
 
@@ -989,7 +1078,7 @@ pub(super) fn library_import_roots(root: &Path, test_dir: &Path) -> Option<Vec<P
     let mut roots = vec![root.to_owned(), root.join("src")];
     let module_dir = test_dir
         .ancestors()
-        .find(|dir| !root.join(dir).join("__init__.py").is_file());
+        .find(|dir| !is_file_at(&root.join(dir).join("__init__.py")));
     if let Some(dir) = module_dir {
         roots.push(root.join(dir));
     }

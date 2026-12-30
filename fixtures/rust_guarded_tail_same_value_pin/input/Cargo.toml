@@ -1,0 +1,8 @@
+[package]
+name = "rust_guarded_tail_same_value_pin_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "rust_guarded_tail_same_value_pin_fixture"
+path = "src/lib.rs"

@@ -685,6 +685,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "cap_omitted_seams_may_include_changed_lines": {
+          "description": "Present only when cap_omitted_seams is nonzero (#17806). When true, a dropped seam may be placed on a changed line; when false, the cap cannot have hidden a blocking changed-line candidate.",
+          "type": "boolean"
+        },
         "omitted_by_policy": {
           "description": "Working-set seams dropped by policy (configured off, static limitation, not agent-visible); 0 when none. Same absence semantics as cap_omitted_seams.",
           "type": "integer",
@@ -777,6 +781,15 @@
         },
         "config_excluded_files": {
           "description": "Changed Rust files that `[languages.rust] generated_file_patterns` in ripr.toml left out, so nothing was judged for them (#21216). Present only when at least one such file exists.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "gitattributes_excluded_files": {
+          "description": "Changed files `.gitattributes` marks `linguist-generated` or `linguist-vendored`, so nothing was judged for them (#21941). Present only when at least one such file exists.",
           "type": "array",
           "minItems": 1,
           "items": {

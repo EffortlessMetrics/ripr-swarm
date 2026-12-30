@@ -258,6 +258,43 @@ fn a_fallback_no_input_uses_is_unseen() {
     assert_eq!(read(source, "a ?? 7", "a ?? 8", "f()"), None);
 }
 
+/// `Boolean(..)` reads like `!!(..)`, unless a file gives the name another
+/// meaning (#21991).
+#[test]
+fn a_boolean_call_is_read_like_a_double_negation() {
+    let source = "export function f(n: number) {\n  return @@;\n}\n";
+    let blind = |source: &str, top: &str, observed: &str| {
+        let test = format!(
+            "import {{ f }} from \"./m\";\n{top}it(\"t\", () => {{ expect({observed}).toBe(true); }});\n"
+        );
+        unseen(source, "n + 1", "n * 2", &test, &[observed]).is_some()
+    };
+    assert!(blind(source, "", "!!(f(1) === 2)"));
+    assert!(blind(source, "", "Boolean(f(1) === 2)"));
+    assert!(blind(source, "", "Boolean(f(1) === 2 && f(1) < 3)"));
+    assert!(blind(source, "", "!Boolean(f(1) === 9)"));
+    assert!(!blind(source, "", "Boolean(f(2) === 3)"));
+    assert!(!blind(
+        source,
+        "const Boolean = (v: any) => log(v);\n",
+        "Boolean(f(1) === 2)"
+    ));
+    let own = format!("import {{ Boolean }} from \"./own\";\n{source}");
+    // The test file's `Boolean` is still the built-in; the owner's is not.
+    assert!(blind(&own, "", "Boolean(f(1) === 2)"));
+    let calls_own = own.replace("@@", "Boolean(n) ? @@ : 0");
+    assert!(!blind(&calls_own, "", "!!(f(1) === 2)"));
+    let calls = source.replace("@@", "Boolean(n) ? @@ : 0");
+    assert!(blind(&calls, "", "!!(f(1) === 2)"));
+    // The name in another scope does not stop a check that never calls it.
+    let echo = "function echo(Boolean: any) { return Boolean; }\n";
+    let beside = format!("{echo}{source}");
+    assert!(blind(&beside, "", "!!(f(1) === 2)"));
+    assert!(blind(source, echo, "!!(f(1) === 2)"));
+    assert!(blind(&beside, "", "Boolean(f(1) === 2)"));
+    assert!(!blind(source, echo, "Boolean(f(1) === 2)"));
+}
+
 #[test]
 fn a_change_of_the_sign_of_zero_alone_has_no_example() {
     let source = "export function f(a: number, b: number) {\n  return @@;\n}\n";
@@ -325,4 +362,56 @@ fn a_runaway_call_ends_the_reading() {
         }
         assert!(quickest.as_secs() < 1, "{name}: {quickest:?}");
     }
+}
+
+#[test]
+fn two_returned_functions_are_not_read_as_a_difference() {
+    let differ = |old: &str, new: &str| {
+        results_differ(
+            OwnerVersions {
+                file: PathBuf::from("m.ts"),
+                name: "f".to_string(),
+                old_source: old.to_string(),
+                new_source: new.to_string(),
+                old_line: 0..old.len() as u32,
+                new_line: 0..new.len() as u32,
+            },
+            &["11".to_string()],
+        )
+    };
+    let source = |operator: &str, value: &str| {
+        format!("export function f(x: number) {{ return x {operator} 10 ? {value} : 0; }}")
+    };
+    let versions = |value: &str| differ(&source(">", value), &source(">=", value));
+    assert_eq!(versions("1"), Some(false));
+    assert_eq!(versions("(() => 1)"), None);
+    // Chai's `equal(0)` passes for `-0`.
+    let signed = differ(&source("===", "-0"), &source(">=", "-0"));
+    assert_eq!(signed, Some(false));
+    assert_eq!(versions("{ run: () => 1 }"), None);
+    assert_eq!(differ(&source("===", "1"), &source(">=", "1")), Some(true));
+    // `toEqual` passes for both results.
+    let arms = |first: &str, second: &str| {
+        let source = |operator: &str| {
+            format!(
+                "export function f(x: number) {{ return x {operator} 11 ? {first} : {second}; }}"
+            )
+        };
+        differ(&source(">"), &source(">="))
+    };
+    assert_eq!(arms("{ a: 1, b: 2 }", "{ b: 2, a: 1 }"), Some(false));
+    assert_eq!(arms("{ a: 1, b: undefined }", "{ a: 1 }"), Some(false));
+    assert_eq!(arms("{ a: 1, b: null }", "{ a: 1 }"), Some(true));
+    assert_eq!(arms("[1, { a: 1 }]", "[1, { a: 2 }]"), Some(true));
+    // Another function of the file can hand out the inner object.
+    let limits = |held: &str, read: &str| {
+        let source = |operator: &str| {
+            format!(
+                "const c = {held}; export function f(x: number) {{ return x {operator} c.{read}; }}"
+            )
+        };
+        differ(&source(">"), &source(">="))
+    };
+    assert_eq!(limits("{ lim: 11 }", "lim"), Some(true));
+    assert_eq!(limits("{ inner: { lim: 11 } }", "inner.lim"), None);
 }

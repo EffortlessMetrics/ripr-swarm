@@ -134,6 +134,19 @@ type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 pub(super) type ReboundIntegerUseByOwner =
     BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>;
 
+/// #21901: the macro names the workspace defines, read once per
+/// index. See `owner_pin::single_exit_unwrap::macro_made_name`.
+#[derive(Debug, Default)]
+pub(super) struct MacroDefinitions {
+    /// Every name a `macro_rules!` defines.
+    pub(super) defined: BTreeSet<String>,
+    /// Some macro may define macros `defined` does not list.
+    pub(super) defines_macros: bool,
+    /// Some file holds `#[macro_use] extern crate`, other than of the
+    /// standard crates.
+    pub(super) macro_use_crate: bool,
+}
+
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per
 /// analysis run (the CLI diff pass, an MCP refresh, an LSP analysis), so a
 /// memo held here lives exactly one run and can never outlive the sources it
@@ -168,8 +181,9 @@ pub(crate) struct CallIdentityMemos {
     identities: Mutex<SharedIdentities>,
     /// #19134: whether any indexed file rebinds a prelude derive name (or a
     /// `std`/`core`/`alloc` root), and whether any holds a glob import rooted
-    /// outside those roots and the crate itself. One workspace pass per index.
-    entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool)>,
+    /// outside those roots and the workspace; then the names that
+    /// `workspace_glob_roots` gives. One workspace pass per index.
+    entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool, BTreeSet<String>)>,
     /// #22068: what the reading of untouched parts asks of the workspace.
     pub(super) part_read_workspace:
         std::sync::OnceLock<super::untouched_part_read::PartReadWorkspace>,
@@ -278,6 +292,8 @@ pub(crate) struct CallIdentityMemos {
     /// #5334: every name some `type NAME` item (alias or associated type)
     /// declares, read once per index for the sole-std-`FromStr` reading.
     type_alias_names: std::sync::OnceLock<std::collections::BTreeSet<String>>,
+    /// #21901: see [`MacroDefinitions`].
+    macro_definitions: std::sync::OnceLock<MacroDefinitions>,
     /// #11613: see [`super::owner_pin::names_after_type_or_as`].
     pub(super) names_after_type_or_as: std::sync::OnceLock<std::collections::BTreeSet<String>>,
     /// Per-key boolean answers that are pure functions of the index sources
@@ -690,6 +706,14 @@ impl CallIdentityMemos {
         compute: impl FnOnce() -> bool,
     ) -> bool {
         *self.memo_flags.get_or_build(&key, compute)
+    }
+
+    /// The memoized macro definitions of #21901, built by `build` on first use.
+    pub(super) fn macro_definitions(
+        &self,
+        build: impl FnOnce() -> MacroDefinitions,
+    ) -> &MacroDefinitions {
+        self.macro_definitions.get_or_init(build)
     }
 
     /// The memoized type-name declaration counts, built by `build` on first use.
@@ -3353,9 +3377,10 @@ struct EntryMacroBindings {
     /// std root to something this scan cannot show is std's own item, or a
     /// `#[macro_use] extern crate` of a non-std crate may inject one.
     rebinds: bool,
-    /// A glob import rooted outside std and the crate (`use dep::*`).
+    /// A glob import rooted outside std and the workspace (`use dep::*`).
     external_glob: bool,
-    /// A glob import rooted at `crate`, `self` or `super`.
+    /// A glob import rooted at `crate`, `self`, `super`, a module declared
+    /// beside the import or the root package.
     internal_glob: bool,
 }
 
@@ -3403,7 +3428,39 @@ fn collect_use_leaves(
     out.push((segments, tree.star_token().is_some(), rename));
 }
 
-fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings {
+/// Whether the module that holds `item` declares a module named `root`.
+fn declares_module_beside(item: &ra_ap_syntax::ast::Use, root: &str) -> bool {
+    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+    item.syntax()
+        .parent()
+        .into_iter()
+        .flat_map(|list| list.children())
+        .filter_map(ast::Module::cast)
+        .filter_map(|module| module.name())
+        .any(|name| name.text().trim_start_matches("r#") == root)
+}
+
+/// The names a `use` path may start with to reach the package the root manifest
+/// names, none when a file of the workspace may define derives.
+fn workspace_glob_roots(index: &RustIndex) -> BTreeSet<String> {
+    let writes_derives = index
+        .files()
+        .iter()
+        .any(|(_, facts)| facts.data().source.contains("proc_macro_derive"));
+    if writes_derives {
+        return BTreeSet::new();
+    }
+    index
+        .package_names
+        .iter()
+        .map(|name| name.replace('-', "_"))
+        .collect()
+}
+
+fn entry_macro_bindings(
+    source: &ra_ap_syntax::SyntaxNode,
+    packages: &BTreeSet<String>,
+) -> EntryMacroBindings {
     use ra_ap_syntax::{AstNode, ast, ast::HasAttrs, ast::HasName};
     let mut found = EntryMacroBindings::default();
     for node in source.descendants() {
@@ -3452,7 +3509,10 @@ fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings
                 let std_rooted = DERIVE_ROOTS.contains(&root);
                 if glob {
                     if std_rooted {
-                    } else if matches!(root, "crate" | "self" | "super") {
+                    } else if matches!(root, "crate" | "self" | "super")
+                        || packages.contains(root)
+                        || declares_module_beside(&item, root)
+                    {
                         found.internal_glob = true;
                     } else {
                         found.external_glob = true;
@@ -3489,11 +3549,15 @@ fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings
 
 /// Whether `derive` and the builtin derive names read in `source` are std's
 /// own macros: no indexed file rebinds one of them (or a std root), `source`
-/// holds no glob import of a foreign crate, and a `crate`/`self`/`super` glob
-/// in `source` cannot relay a foreign glob from another file. A file with no
-/// syntax tree refuses.
-fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::SyntaxNode) -> bool {
-    let (workspace_rebinds, workspace_external_glob) = *index
+/// holds no glob import of a foreign crate, and a glob of the workspace's own
+/// in `source` has no foreign glob in an indexed file to relay. A file with no
+/// syntax tree refuses. A derive that a glob brings in unseen does not compile:
+/// its name is ambiguous with the standard one (E0659).
+pub(super) fn entry_prelude_macros_are_std(
+    index: &RustIndex,
+    source: &ra_ap_syntax::SyntaxNode,
+) -> bool {
+    let (workspace_rebinds, workspace_external_glob, packages) = index
         .call_identity_memos
         .entry_prelude_macro_shape
         .get_or_init(|| {
@@ -3520,6 +3584,7 @@ fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::Syntax
                 None => true,
             };
             let mut external_glob = false;
+            let packages = workspace_glob_roots(index);
             for (file, _) in index.files().iter() {
                 let found = index
                     .source_syntax
@@ -3527,7 +3592,7 @@ fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::Syntax
                     .and_then(|snapshot| snapshot.tree())
                     .map(|tree| {
                         use ra_ap_syntax::AstNode;
-                        entry_macro_bindings(tree.syntax())
+                        entry_macro_bindings(tree.syntax(), &packages)
                     });
                 match found {
                     Some(found) => {
@@ -3537,13 +3602,13 @@ fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::Syntax
                     None => rebinds = true,
                 }
             }
-            (rebinds, external_glob)
+            (rebinds, external_glob, packages)
         });
-    if workspace_rebinds {
+    if *workspace_rebinds {
         return false;
     }
-    let local = entry_macro_bindings(source);
-    !local.external_glob && (!local.internal_glob || !workspace_external_glob)
+    let local = entry_macro_bindings(source, packages);
+    !local.external_glob && (!local.internal_glob || !*workspace_external_glob)
 }
 
 /// A syntactic data declaration cannot establish an import's kind if a cfg,
@@ -4056,17 +4121,22 @@ pub(super) fn source_may_splice_items(source: &str, item_position_macros: bool) 
     source_may_splice_items_in(source, item_position_macros, false)
 }
 
-/// [`source_may_splice_items`] for a test target file. With
-/// `native_host_build` (a plain `cargo test` builds the target for the host,
-/// #17399), a macro definition or call that a native host build does not
-/// compile (`#[cfg(target_family = "wasm")]
-/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
-pub(super) fn source_may_splice_items_in(
+fn source_may_splice_flags_discriminator(
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> usize {
+    (usize::from(item_position_macros)) | (usize::from(native_host_build) << 1)
+}
+
+/// The syntax-tree scan behind [`source_may_splice_items_in`].
+fn source_may_splice_items_compute(
     source: &str,
     item_position_macros: bool,
     native_host_build: bool,
 ) -> bool {
     use ra_ap_syntax::{AstNode, ast};
+    #[cfg(test)]
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.set(walks.get() + 1));
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
         return true;
     };
@@ -4098,6 +4168,43 @@ pub(super) fn source_may_splice_items_in(
                         || ast::MacroItems::can_cast(parent.kind())
                 })
     })
+}
+
+/// [`source_may_splice_items`] for a test target file. With
+/// `native_host_build` (a plain `cargo test` builds the target for the host,
+/// #17399), a macro definition or call that a native host build does not
+/// compile (`#[cfg(target_family = "wasm")]
+/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
+pub(super) fn source_may_splice_items_in(
+    source: &str,
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> bool {
+    let discriminator =
+        source_may_splice_flags_discriminator(item_position_macros, native_host_build);
+    crate::analysis::syntax::run_memo::memoize(
+        crate::analysis::syntax::run_memo::Product::SourceMaySpliceItems,
+        discriminator,
+        source,
+        || source_may_splice_items_compute(source, item_position_macros, native_host_build),
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whole-file walks [`source_may_splice_items_compute`] ran on this thread.
+    static SOURCE_MAY_SPLICE_ITEM_WALKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::analysis) fn source_may_splice_item_walks_for_test() -> usize {
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.get())
+}
+
+#[cfg(test)]
+pub(in crate::analysis) fn reset_source_may_splice_item_walks_for_test() {
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.set(0));
 }
 
 /// Whether every segment of the entry's definition module path is bound by
@@ -7383,11 +7490,9 @@ pub(in crate::analysis) fn test_calls_only_a_local_binding(
         return false;
     }
     // A generated test is read from its expanded body, so it reads as its
-    // hand-written twin does; an expansion that declares its own items may
-    // import the name and keeps the earlier reading.
+    // hand-written twin does, `for gate in ..` included (#21380).
     let generated_body = match test.generated.as_ref() {
         None => None,
-        Some(origin) if origin.body_declares_items => return false,
         Some(_) => match index.source_syntax.parse_fragment(&test.body) {
             Some(parse) => Some(parse.tree()),
             None => return false,
@@ -8750,6 +8855,9 @@ fn qualifier_before(head: &str) -> Option<Vec<String>> {
     segments.reverse();
     Some(segments)
 }
+
+#[cfg(test)]
+mod source_may_splice_tests;
 
 #[cfg(test)]
 mod tests;

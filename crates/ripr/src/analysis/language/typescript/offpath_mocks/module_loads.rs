@@ -12,6 +12,7 @@ use super::super::discovery::is_test_file;
 use super::super::returned_member_effect::is_test_library;
 use super::super::types::TypeScriptTest;
 use super::*;
+use crate::analysis::committed_source::read_dir_at;
 use std::borrow::Cow;
 
 /// Imports that a bundler turns into a value, never into code of the project.
@@ -40,8 +41,13 @@ const MAX_ENTRIES: usize = 200_000;
 /// An import that does not resolve is followed to every module whose path ends
 /// with it. In a project with auto-imports, a name counts as an import of each
 /// module that exports it, and a component's tag as an import of its file.
+///
+/// For a static method of the class `owner_name`, `true` also when a module
+/// that the class's file loads may load it back: it could put another function
+/// in the method's place.
 pub(crate) fn module_loaded_by_other_tests(
     (owner_module, owner_name): (&str, &str),
+    is_method: bool,
     all_tests: &[TypeScriptTest],
     read_files: &HashSet<&Path>,
     inputs: &ModuleGraphInputs<'_>,
@@ -62,6 +68,13 @@ pub(crate) fn module_loaded_by_other_tests(
         .map(normalized_module_path)
         .chain(project.setup_files().map(str::to_string))
         .collect();
+    if is_method {
+        // A mock under `__mocks__` stands in for a module the class loads.
+        seen.extend(project.in_folder("__mocks__").map(str::to_string));
+        if !seen.insert(owner_module.to_string()) {
+            return true;
+        }
+    }
     // A related test may still use a wrapper of the owner it does not import.
     for file in read_files {
         let text = project.texts.get(&normalized_module_path(file));
@@ -85,12 +98,15 @@ pub(crate) fn module_loaded_by_other_tests(
             return true;
         };
         if has_computed_import(source) && !imports_listed_paths(source)
-            || words(source).any(|word| word == owner_name)
+            || !(is_method && module == owner_module)
+                && words(source).any(|word| word == owner_name)
         {
             return true;
         }
         let imported = imported_modules(source);
         let mut next = [globbed, auto].concat();
+        // A file does not import its own names.
+        next.retain(|next| *next != module);
         for specifier in import_specifiers(source).into_iter().chain(loaded.clone()) {
             let path = specifier.split(['?', '#']).next().unwrap_or_default();
             let is_asset = Path::new(path)
@@ -489,7 +505,7 @@ fn component_files(root: &Path) -> Option<Vec<PathBuf>> {
     let mut folders = vec![PathBuf::new()];
     let mut entries = 0;
     while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(root.join(&folder)).ok()? {
+        for entry in read_dir_at(&root.join(&folder)).ok()? {
             let entry = entry.ok()?;
             entries += 1;
             if entries > MAX_ENTRIES {

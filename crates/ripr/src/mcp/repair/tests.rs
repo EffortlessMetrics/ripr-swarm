@@ -736,7 +736,7 @@ fn tombstone_eviction_drops_oldest_first_and_reads_fail_closed() -> Result<(), S
 
 fn unique_test_dir(name: &str) -> Result<PathBuf, String> {
     let suffix = crate::testing::unique_temp_suffix();
-    Ok(std::env::temp_dir().join(format!("ripr-mcp-repair-{name}-{suffix}")))
+    Ok(crate::testing::fixture_temp_dir().join(format!("ripr-mcp-repair-{name}-{suffix}")))
 }
 
 #[test]
