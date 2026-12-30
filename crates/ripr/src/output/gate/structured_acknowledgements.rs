@@ -45,6 +45,44 @@ pub(crate) struct StructuredAcknowledgementLedger {
     pub(crate) records: Vec<StructuredAcknowledgementRecord>,
 }
 
+impl StructuredAcknowledgementLedger {
+    /// Rows that name the blocking gap `canonical` but were passed over because
+    /// their `seam_id` or `repository` does not match, one sentence each
+    /// (#21201). Expired and used-up rows already have a limitation.
+    pub(crate) fn rows_not_applied(
+        &self,
+        canonical: &str,
+        seam_id: Option<&str>,
+        gate_root: &str,
+    ) -> Vec<String> {
+        self.records
+            .iter()
+            .filter(|record| record.canonical_gap_id == canonical)
+            .filter_map(|record| {
+                let mismatch = if let Some(expected) = record.seam_id.as_deref()
+                    && seam_id != Some(expected)
+                {
+                    format!(
+                        "its `seam_id` is `{expected}` and the gap's is `{}`",
+                        seam_id.unwrap_or("unknown")
+                    )
+                } else if let Some(repository) = record.repository.as_deref()
+                    && normalize_root_for_comparison(repository)
+                        != normalize_root_for_comparison(gate_root)
+                {
+                    format!("its `repository` is `{repository}` and the gate root is `{gate_root}`")
+                } else {
+                    return None;
+                };
+                Some(format!(
+                    "acknowledgement `{}` names the blocking gap `{canonical}` but was not applied: {mismatch}",
+                    record.acknowledgement_id
+                ))
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct AppliedStructuredAcknowledgement {
     pub(crate) acknowledgement_id: String,

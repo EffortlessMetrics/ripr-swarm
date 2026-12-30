@@ -205,7 +205,7 @@ except `expires_at`. Optional fields are:
 | `seam_id` | The row matches only a candidate with this seam id as well. |
 | `expires_at` | The row stops applying after this date (UTC). Without it the row does not expire. |
 | `max_matches` | How many candidates the row may acknowledge in one run. Defaults to `1`; `0` is rejected. |
-| `review_after` | Recorded on the decision. The gate does not enforce it. |
+| `review_after` | Recorded on the decision. From this date on (UTC) the row still applies and the report warns that it is due for review. |
 | `repository` | The row matches only when this equals the `--root` value, compared as path text. |
 
 The ledger header may also set `root`, compared with `--root` the same way.
@@ -218,6 +218,8 @@ every row that matches a candidate is expired or has used up `max_matches`, the
 candidate stays `blocking` even with the label, and its policy carries
 `acknowledgement_limitation`. A row that does not match because of `seam_id` or
 `repository` does not have that effect, so the label still waives the candidate.
+When the candidate stays `blocking`, a warning names that row and the field that
+did not match.
 
 A missing or malformed ledger, a duplicate `acknowledgement_id`, an unknown key,
 or a header `root` that does not match is a `config_error`; the gate does not
