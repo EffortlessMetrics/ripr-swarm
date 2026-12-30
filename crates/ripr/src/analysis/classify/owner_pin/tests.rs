@@ -8000,6 +8000,7 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         assert_eq!(refusal(&admitted), None, "{admitted}");
     }
     let zero = conditional("a `for` loop, which may run zero times");
+    let mut otherwise = Vec::new();
     for refused in [
         // May be empty, or its length is not visible.
         format!("let cases: [(u32, u32); 0] = [];\nfor (x, want) in cases {{ {pin} }}"),
@@ -8015,7 +8016,6 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("for (x, want) in vec![(4, 12); 0] {{ {pin} }}"),
         format!("for (x, want) in vec![#[cfg(any())] (4, 12)] {{ {pin} }}"),
         format!("for (x, want) in vec![(4, exit(1))] {{ {pin} }}"),
-        format!("for (x, want) in rows![(4, 12)] {{ {pin} }}"),
         format!("let cases = &[(4, 12)][1..];\nfor (x, want) in cases {{ {pin} }}"),
         format!("let cases = [(4, 12)];\nfor (x, want) in &cases[1..] {{ {pin} }}"),
         format!(
@@ -8056,8 +8056,14 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("for (x, want) in &mut [(4, 12)] {{ {pin} }}"),
         format!("'rows: for (x, want) in [(4, 12)] {{ {pin} }}"),
     ] {
-        assert_eq!(refusal(&refused), zero, "{refused}");
+        let found = refusal(&refused);
+        if found != zero {
+            otherwise.push((refused, found));
+        }
     }
+    assert!(otherwise.is_empty(), "{otherwise:#?}");
+    // A macro other than `vec!` may write any rows.
+    assert!(refusal(&format!("for (x, want) in rows![(4, 12)] {{ {pin} }}")).is_some());
     assert_eq!(
         refusal(&format!(
             "for (x, want) in [(4, 12), (0, 0)] {{ if x == 0 {{ continue; }} {pin} }}"
