@@ -5223,6 +5223,18 @@ file has the same limit. This is a recorded limit. The rows are in
   arguments are judged as before
   (`a_wrapped_macro_use_extern_crate_stays_in_its_crate`,
   `a_wrapped_extern_crate_leaves_other_members_credited`).
+- An opaque macro argument that spells a core-prelude assertion, or an unread
+  `include!`, refuses only a test that may be compiled inside that expansion
+  (#16197): rustc rejects the bare call anywhere else as ambiguous (E0659). A
+  test in another file is outside it when ordinary module declarations compile
+  the file from a library root whose unit tests `cargo test` runs, or from a
+  `tests/<name>.rs` or `tests/<name>/main.rs` root Cargo discovers and runs
+  (#22563). A target the manifest switches off or does not discover, and a test
+  in the macro call's own file, stay refused, and so does a test crate with
+  `#[macro_use] extern crate` of the exporting crate, where rustc reports no
+  ambiguity
+  (`discovered_integration_test_keeps_credit_beside_another_files_expansion`,
+  `integration_test_that_takes_the_holding_crates_macros_loses_credit`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does
