@@ -4946,7 +4946,9 @@ In the test it follows locals, module constants and tables. A `let` that the
 test assigns more than once holds what the last assignment above the
 assertion gave it. The tables are `for..of`,
 `for..in`, `forEach` and `it.each`: they run the assertion once for each row,
-and every row must give the same value on both versions. A helper that the test
+and every row must give the same value on both versions. The expected value
+may be a name the row binds, and a cell may be a list or an object
+(#21502, #21538). A helper that the test
 imports by a relative path runs with the version under test. An assertion
 under an `if`, or below `if (..) return`, counts as run unless the condition
 can be read and keeps it from running on that version. A call of
