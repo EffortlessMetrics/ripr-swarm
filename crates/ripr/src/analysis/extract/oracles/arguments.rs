@@ -106,6 +106,24 @@ pub(super) enum AssertionComparison {
 
 /// The outermost (earliest) equality or boolean assertion macro in `line`,
 /// including the `debug_` and `prop_` spellings.
+/// Whether the earliest assertion macro on `line` is `ensure!`, so boolean
+/// `assert!` concrete-equality promotion must not apply to the whole line.
+pub(super) fn outermost_assertion_macro_is_ensure(line: &str) -> bool {
+    let masked = mask_comments_and_strings(line);
+    let Some(ensure_offset) =
+        macro_invocation_arguments_at(line, &masked, "ensure!").map(|(offset, _)| offset)
+    else {
+        return false;
+    };
+    let boolean_before = ["assert!", "debug_assert!", "prop_assert!"]
+        .iter()
+        .filter_map(|name| {
+            macro_invocation_arguments_at(line, &masked, name).map(|(offset, _)| offset)
+        })
+        .min();
+    boolean_before.is_none_or(|offset| ensure_offset < offset)
+}
+
 pub(super) fn assertion_comparison(line: &str) -> Option<AssertionComparison> {
     let masked = mask_comments_and_strings(line);
     [

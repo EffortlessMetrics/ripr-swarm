@@ -5,7 +5,10 @@ use super::arguments::{
     assertion_oracle_text, complete_block_body, delimited_contents_at, discarded_matcher_scrutinee,
     parenthesized_contents, starts_discarded_matcher_computation,
 };
-use super::classify::{classify_assertion, classify_assertion_with, without_unfilled_expected};
+use super::classify::{
+    classify_assertion, classify_assertion_with, classify_err_return_guard_twin,
+    without_unfilled_expected,
+};
 use super::pattern_admission::LazyDecls;
 use super::patterns::{
     ExpectErrForm, contains_macro_invocation, contains_named_enum_variant, has_argument_tokens,
@@ -2246,7 +2249,8 @@ pub(crate) fn terminal_err_return_guard_oracle(
         return None;
     }
     let twin = err_return_guard_assertion(statement)?;
-    let classification = without_unfilled_expected(classify_assertion(&twin), &twin, placeholders);
+    let classification =
+        without_unfilled_expected(classify_err_return_guard_twin(&twin), &twin, placeholders);
     let observed_tokens = extract_identifier_tokens(condition);
     Some(OracleFact {
         line: line_number,
@@ -2272,7 +2276,7 @@ where
     let equivalent_assertion = err_return_guard_assertion(trimmed)?;
     // #14882: lowered like the assertion twin it stands for (#14810).
     let classification = without_unfilled_expected(
-        classify_assertion(&equivalent_assertion),
+        classify_err_return_guard_twin(&equivalent_assertion),
         &equivalent_assertion,
         placeholders,
     );

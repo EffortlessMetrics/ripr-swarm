@@ -2,6 +2,7 @@ use super::arguments::{
     AssertionComparison, assertion_comparison, assertion_oracle_text,
     boolean_assertion_macro_condition, comparable_expression, custom_assertion_arguments,
     equality_assertion_arguments, is_complete_macro_invocation, operand_is_literal_only,
+    outermost_assertion_macro_is_ensure,
 };
 use super::pattern_admission::{is_unpinned_pattern, some_matches_pins_a_value};
 use crate::analysis::classify::{error_constructor_call_paths, rust_string_literals};
@@ -1510,10 +1511,19 @@ pub(super) fn is_exact_value_assertion(line: &str) -> bool {
 /// side is syntactically concrete (literal, `None`, or a named enum variant
 /// path). `assert!(f(5) == other_fn(5))` and `assert!(f(5) == expected)` stay
 /// relational: both sides may move with the change.
-fn boolean_assertion_with_concrete_equality(line: &str) -> bool {
+///
+/// Only real `assert!` / `debug_assert!` / `prop_assert!` invocations qualify:
+/// `ensure!` must not pick up this promotion. The outermost macro is chosen
+/// by offset (like [`super::arguments::assertion_comparison`]), not the
+/// `debug_assert!`-before-`assert!` name order of
+/// [`super::arguments::boolean_assertion_macro_condition`].
+pub(super) fn boolean_assertion_with_concrete_equality(line: &str) -> bool {
     let Some(AssertionComparison::Condition(condition)) = assertion_comparison(line) else {
         return false;
     };
+    if outermost_assertion_macro_is_ensure(line) {
+        return false;
+    }
     if split_top_level_conjuncts(&condition).len() != 1 {
         return false;
     }

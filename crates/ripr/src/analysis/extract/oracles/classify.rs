@@ -47,6 +47,28 @@ pub(crate) fn classify_assertion(line: &str) -> OracleClassification {
     classify_assertion_against(line, &LocalDecls::default())
 }
 
+/// Classify the synthetic `assert!` twin of a terminal Err-return guard
+/// (#3284). Guard twins keep the pre-#20467 reading for bare `assert!(lhs ==
+/// concrete)` so harness guards do not masquerade as strong exact-value
+/// assertions in repair guidance (#20467, `owner_return_pin_err_guard`).
+pub(crate) fn classify_err_return_guard_twin(line: &str) -> OracleClassification {
+    downgrade_concrete_bang_guard_twin(classify_assertion(line), line)
+}
+
+fn downgrade_concrete_bang_guard_twin(
+    classification: OracleClassification,
+    twin: &str,
+) -> OracleClassification {
+    if classification.kind == OracleKind::ExactValue
+        && classification.strength == OracleStrength::Strong
+        && super::patterns::boolean_assertion_with_concrete_equality(twin)
+    {
+        RELATION
+    } else {
+        classification
+    }
+}
+
 /// RIPR-SPEC-0231 rule 3 (#6737): classify `line` using `struct` / `enum`
 /// declarations from the same source. A unique local `struct Cfg` or
 /// single-variant `enum Only { Value }` shows `Cfg { .. }` and `Only::Value`

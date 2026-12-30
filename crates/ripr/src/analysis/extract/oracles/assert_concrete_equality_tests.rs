@@ -50,5 +50,15 @@ fn assert_bang_enum_variant_equality_is_exact_value() -> Result<(), String> {
     ] {
         require_classification(text, weak.0.clone(), weak.1.clone())?;
     }
+    require_classification(
+        "assert!(it.size_hint().1 == Some(3));",
+        OracleKind::ExactValue,
+        OracleStrength::Strong,
+    )?;
+    require_classification(
+        "assert!(weight(4) == 12);",
+        OracleKind::ExactValue,
+        OracleStrength::Strong,
+    )?;
     Ok(())
 }
