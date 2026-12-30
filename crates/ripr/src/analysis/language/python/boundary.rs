@@ -78,11 +78,6 @@ mod one_sided_raise;
 
 pub(super) mod inserted_guard;
 
-/// The [`CallRow::dict_keys`] entry holding the keywords a call passes beyond
-/// the named parameters, spelled as string literals: the keys of the owner's
-/// `**kwargs` (#20684). No parameter can carry this name.
-pub(super) const CAPTURED_KEYWORDS: &str = "**";
-
 /// One strong related call to the owner with the literal value each bound
 /// parameter takes (an explicit argument or a literal default).
 pub(super) struct PythonOwnerCallValues {
@@ -3410,6 +3405,11 @@ fn call_line_text(body: &str, offset: usize, call_len: usize) -> String {
         }
     )
 }
+
+/// The [`CallRow::dict_keys`] entry holding the keywords a call passes beyond
+/// the named parameters, spelled as string literals: the keys of the owner's
+/// `**kwargs` (#20684). No parameter can carry this name.
+pub(super) const CAPTURED_KEYWORDS: &str = "**";
 
 /// Bind a call's literal arguments to owner parameters. Positional arguments
 /// bind in declaration order after `skip` implicit receivers; keyword
