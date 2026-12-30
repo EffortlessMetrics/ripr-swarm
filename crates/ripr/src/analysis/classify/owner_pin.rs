@@ -16353,6 +16353,19 @@ fn error_enum_admits_variant_pin(
         && derived_fields_compare_by_value(qualifier, index)
 }
 
+/// #20467: whether `before` and `after` are two declared variants of the enum
+/// `name`, which the owner's file names as itself, and its `==` is a derived
+/// one that tells them apart.
+pub(in crate::analysis) fn declared_variants_compare_by_value(
+    name: &str,
+    before: &str,
+    after: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    error_enum_admits_variant_pin(name, before, &[after.to_string()], owner, index)
+}
+
 /// #7063: whether the owner's file names the one workspace declaration of
 /// `qualifier` (no import or alias rebinds it) and brings none of its
 /// variants in by `use`.

@@ -73,8 +73,14 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// changed line, and a name in the test's own input then confirms nothing.
     pub(in crate::analysis) changed_line_reach: LineReach,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #21902: this assertion compares the owner's returned type by a
+    /// hand-written `eq` that may take the old and the new value for one
+    /// (`returned_equality`), so it confirms nothing about the change.
+    pub(in crate::analysis) returned_equality_decides:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #19602: agreeing literal operands on an operator call withhold both
-    /// the owner pin and constructor-name token confirmation (rule 6).
+    /// the owner pin and constructor-name token confirmation (rule 6). So does
+    /// a compared call that provably returns off the changed line (#21796).
     pub(in crate::analysis) agreeing_tuple_token_withhold:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls
@@ -340,6 +346,7 @@ fn reveal_evidence_closed_constant(
             owner_is_free_function: false,
             changed_line_reach: LineReach::Always,
             owner_return_pin: &|_, _| false,
+            returned_equality_decides: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
@@ -413,6 +420,7 @@ fn reveal_evidence_with_exit(
             owner_is_free_function: false,
             changed_line_reach: LineReach::Always,
             owner_return_pin: &|_, _| false,
+            returned_equality_decides: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
@@ -504,6 +512,7 @@ fn reveal_evidence_proximity_reach_pinning(
             owner_is_free_function: false,
             changed_line_reach: LineReach::Always,
             owner_return_pin: &|_, _| false,
+            returned_equality_decides: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
@@ -741,6 +750,12 @@ pub(in crate::analysis) fn reveal_outcome(
             Confidence::Medium,
             PROXIMITY_TOKEN_CONFIRMATION_WITHHELD,
         )
+    } else if analysis.strongest_returned_equality {
+        StageEvidence::new(
+            StageState::Weak,
+            Confidence::Medium,
+            RETURNED_EQUALITY_UNREAD,
+        )
     } else if analysis.strongest_owner_value_masked {
         StageEvidence::new(StageState::Weak, Confidence::Medium, OWNER_VALUE_MASKED)
     } else {
@@ -790,6 +805,10 @@ pub(in crate::analysis) const HELPER_VALUE_REACH_ONLY_NEXT_STEP: &str = "Check w
 /// function but its compared value does not carry the call's result.
 const OWNER_VALUE_MASKED: &str = "Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)";
 
+/// #21902: the wording when the assertion compares the returned type by its
+/// hand-written `eq`.
+const RETURNED_EQUALITY_UNREAD: &str = "Discriminator unconfirmed: the related assertion compares the returned value with a hand-written `PartialEq` that may treat the old and new values as equal, so it cannot tell the changed behavior apart; match the value with `matches!` or compare the changed field directly (observation_unverified)";
+
 /// #18943: the wording when a same-file test's assertion shares a name (a
 /// crate constant) with the changed return expression but calls nothing that
 /// reaches the function.
@@ -828,6 +847,8 @@ struct RevealAssertionAnalysis {
     /// #14206: the selected oracle is an assertion that calls the owner and
     /// discards or masks the call's value before comparing.
     strongest_owner_value_masked: bool,
+    /// #21902: the masking is the returned type's hand-written `eq`.
+    strongest_returned_equality: bool,
     /// #5334: the selected oracle is in a test connected to the change only
     /// through a helper-built value.
     strongest_reach_only: bool,
@@ -5222,6 +5243,7 @@ fn analyze_related_assertions(
     // #14206: the selected oracle calls the owner but cannot observe the
     // call's value, so the summary can say that.
     let mut strongest_owner_value_masked = false;
+    let mut strongest_returned_equality = false;
     // When any related test is tied to the owner by a call, helper chain,
     // assertion affinity or seam callee, reach comes from that test.
     // Same-file and same-module relations do not count: `reach.rs` treats
@@ -6367,6 +6389,10 @@ fn analyze_related_assertions(
                     // #20712: any family, when both sides read one value
                     // the owner built.
                     || (return_admission.asserted_operand_collapses_change)(test, assertion);
+                let returned_equality_decides =
+                    (return_admission.returned_equality_decides)(test, assertion);
+                // Graded like a masked value; only the wording differs.
+                let owner_value_masked = owner_value_masked || returned_equality_decides;
                 // #19097: the whole-object effect observer must refuse what
                 // the field-collection read refuses: a compared side the
                 // owner may have written through a helper inside a struct
@@ -6578,6 +6604,7 @@ fn analyze_related_assertions(
                     strongest_proximity_only = is_proximity_only(*reason);
                     strongest_observation_confirmed = observation_confirmed;
                     strongest_owner_value_masked = owner_value_masked;
+                    strongest_returned_equality = returned_equality_decides;
                     strongest_reach_only = reach_only;
                 }
                 matched_any = true;
@@ -6661,6 +6688,7 @@ fn analyze_related_assertions(
         proximity_confirmation_withheld,
         proximity_token_withheld: proximity_token_named_expression,
         strongest_owner_value_masked,
+        strongest_returned_equality,
         strongest_reach_only,
         override_defeated,
     }
