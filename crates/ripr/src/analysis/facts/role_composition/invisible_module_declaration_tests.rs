@@ -2,6 +2,7 @@
 use super::{
     build_package_invisible_declaration_scan, compose_index_source_roles,
     invisible_declaration_source_reads_reset, invisible_declaration_source_reads_take,
+    invisible_declaration_text_passes_reset, invisible_declaration_text_passes_take,
     module_may_be_declared_invisibly_reference,
 };
 use crate::analysis::facts::build_index;
@@ -171,21 +172,64 @@ fn unicode_mod_stem_matches_reference() -> Result<(), String> {
         write(
             &root,
             "src/lib.rs",
-            &format!("#[cfg(test)]\n#[path = \".\"]\nmod outer {{\n    mod {stem};\n}}\n"),
+            &format!(
+                "#[cfg(test)]\n#[path = \".\"]\nmod outer {{\n    #[path = \"{stem}.rs\"]\n    mod {stem} {{\n        #[test]\n        fn nested() {{ assert!(true); }}\n    }}\n}}\n",
+            ),
         )?,
-        write(
-            &root,
-            &module_file,
-            "#[test]\nfn nested() { assert!(true); }\n",
-        )?,
+        write(&root, "src/stray.rs", "pub fn stray() -> i32 {{ 1 }}\n")?,
+        write(&root, &module_file, "pub fn placeholder() -> i32 {{ 0 }}\n")?,
     ];
     let index = build_index(&root, &files).map_err(|error| error.to_string())?;
     assert_scan_matches_reference(&index, &root, &package_dir(), Path::new(&module_file))?;
+    assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/stray.rs"))?;
     let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
     assert!(
         scan.may_hide_declaration(Path::new(&module_file)),
         "combining-mark module stem must not be truncated away from mod mentions"
     );
+    assert!(
+        !scan.may_hide_declaration(Path::new("src/stray.rs")),
+        "stray sibling must stay visible to invisible-declaration doubt"
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn mod_mod_m_mention_matches_reference() -> Result<(), String> {
+    let root = temp_dir("mod-mod-m")?;
+    write_manifest(&root)?;
+    let files = vec![
+        write(&root, "src/lib.rs", "// mod mod m\npub fn root() {}\n")?,
+        write(&root, "src/m.rs", "pub fn f() -> i32 { 1 }\n")?,
+    ];
+    let index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/m.rs"))?;
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn combining_mark_mod_mentions_short_and_full_stems() -> Result<(), String> {
+    let stem = "x\u{0338}";
+    let root = temp_dir("combining-mark-stems")?;
+    write_manifest(&root)?;
+    let files = vec![
+        write(&root, "src/lib.rs", &format!("mod {stem};\n"))?,
+        write(&root, "src/x.rs", "pub fn short() -> i32 {{ 1 }}\n")?,
+        write(
+            &root,
+            &format!("src/{stem}.rs"),
+            "pub fn full() -> i32 {{ 2 }}\n",
+        )?,
+    ];
+    let index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    for candidate in ["src/x.rs", &format!("src/{stem}.rs")] {
+        assert_scan_matches_reference(&index, &root, &package_dir(), Path::new(candidate))?;
+    }
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    assert!(scan.may_hide_declaration(Path::new("src/x.rs")));
+    assert!(scan.may_hide_declaration(Path::new(&format!("src/{stem}.rs"))));
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
@@ -235,12 +279,19 @@ fn many_undeclared_src_files_scan_once_with_matching_results() -> Result<(), Str
     }
     let mut index = build_index(&root, &files).map_err(|error| error.to_string())?;
     invisible_declaration_source_reads_reset();
+    invisible_declaration_text_passes_reset();
     compose_index_source_roles(&mut index, &root);
     let source_reads = invisible_declaration_source_reads_take();
+    let text_passes = invisible_declaration_text_passes_take();
     assert_eq!(
         source_reads,
         FILE_COUNT + 2,
         "one invisible-declaration read per indexed package source and build.rs, without double-reading indexed build.rs ({source_reads} reads)"
+    );
+    assert_eq!(
+        text_passes,
+        FILE_COUNT + 2,
+        "each read source is scanned for mod mentions at most once ({text_passes} passes)"
     );
     for file_index in 0..FILE_COUNT {
         let candidate = PathBuf::from(format!("src/m{file_index}.rs"));

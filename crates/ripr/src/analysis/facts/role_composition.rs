@@ -1212,6 +1212,8 @@ fn conditional_module_targets(index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
 
 #[cfg(test)]
 static INVISIBLE_DECLARATION_SOURCE_READS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static INVISIBLE_DECLARATION_TEXT_PASSES: AtomicUsize = AtomicUsize::new(0);
 
 /// One pass over a package's indexed sources and `build.rs` for invisible
 /// `mod` declarations (#20765).
@@ -1245,32 +1247,51 @@ fn mod_declaration_boundary_ok(text: &str, declaration_end: usize) -> bool {
         .is_some_and(|next| next.is_alphanumeric() || next == '_')
 }
 
-/// Every `mod <stem>` mention with the same literal Unicode and trailing
-/// boundary rules as [`module_may_be_declared_invisibly_reference`].
-fn collect_invisible_mod_stems_from_text(text: &str, out: &mut BTreeSet<String>) {
-    for (at, _) in text.match_indices("mod ") {
-        if at > 0 {
-            if let Some(before) = text[..at].chars().next_back() {
-                if before.is_alphanumeric() || before == '_' {
-                    continue;
-                }
+fn invisible_mod_keyword_boundary_ok(text: &str, at: usize) -> bool {
+    if at > 0 {
+        if let Some(before) = text[..at].chars().next_back() {
+            if before.is_alphanumeric() || before == '_' {
+                return false;
             }
+        }
+    }
+    true
+}
+
+/// Every `mod <stem>` mention accepted by
+/// [`module_may_be_declared_invisibly_reference`]'s `match_indices` check.
+fn collect_invisible_mod_stems_from_text(text: &str, out: &mut BTreeSet<String>) {
+    #[cfg(test)]
+    INVISIBLE_DECLARATION_TEXT_PASSES.fetch_add(1, Ordering::SeqCst);
+    let mut candidate_stems = BTreeSet::new();
+    for (at, _) in text.match_indices("mod ") {
+        if !invisible_mod_keyword_boundary_ok(text, at) {
+            continue;
         }
         let stem_start = at + 4;
         if stem_start >= text.len() {
             continue;
         }
         let rest = &text[stem_start..];
-        let stem: String = rest
-            .chars()
-            .take_while(|ch| *ch == '_' || unicode_ident::is_xid_continue(*ch))
-            .collect();
-        if stem.is_empty() {
-            continue;
+        let mut stem = String::new();
+        for ch in rest.chars() {
+            if stem.is_empty() {
+                if !(ch == '_' || unicode_ident::is_xid_start(ch)) {
+                    break;
+                }
+            } else if !(ch == '_' || unicode_ident::is_xid_continue(ch)) {
+                break;
+            }
+            stem.push(ch);
+            candidate_stems.insert(stem.clone());
         }
-        let stem_byte_len: usize = stem.chars().map(char::len_utf8).sum();
-        let declaration_end = stem_start + stem_byte_len;
-        if mod_declaration_boundary_ok(text, declaration_end) {
+    }
+    for stem in candidate_stems {
+        let declaration = format!("mod {stem}");
+        if text
+            .match_indices(&declaration)
+            .any(|(at, _)| mod_declaration_boundary_ok(text, at + declaration.len()))
+        {
             out.insert(stem);
         }
     }
@@ -1293,6 +1314,16 @@ pub(super) fn invisible_declaration_source_reads_reset() {
 #[cfg(test)]
 pub(super) fn invisible_declaration_source_reads_take() -> usize {
     INVISIBLE_DECLARATION_SOURCE_READS.swap(0, Ordering::SeqCst)
+}
+
+#[cfg(test)]
+pub(super) fn invisible_declaration_text_passes_reset() {
+    INVISIBLE_DECLARATION_TEXT_PASSES.store(0, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+pub(super) fn invisible_declaration_text_passes_take() -> usize {
+    INVISIBLE_DECLARATION_TEXT_PASSES.swap(0, Ordering::SeqCst)
 }
 
 fn build_package_invisible_declaration_scan(
