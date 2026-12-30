@@ -99,7 +99,6 @@ pub(super) mod membership;
 mod named_pattern;
 pub(super) mod other_raise;
 mod owner_run;
-mod pattern;
 mod several_arguments;
 
 /// Why a message-only change to a `raise` is not discriminated.
@@ -1976,6 +1975,8 @@ fn pattern_is_literal(pattern: &str) -> bool {
         )
     })
 }
+
+mod pattern;
 
 #[cfg(test)]
 mod tests;
