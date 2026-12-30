@@ -137,6 +137,38 @@ pub struct S {
 
 ";
 
+/// The first owner has a caller in `src/room.rs`, the second has none.
+const CALLED_ELSEWHERE: &[Row] = &[
+    (
+        Apart,
+        "(n: usize) -> Vec<u8>",
+        "@",
+        ["Vec::with_capacity(n)", "Vec::with_capacity(n + 1)"],
+        "assert_eq!(F(4), Vec::<u8>::new());",
+    ),
+    (
+        Alike,
+        "(n: usize) -> Vec<u8>",
+        "@",
+        ["Vec::with_capacity(n)", "Vec::with_capacity(n + 1)"],
+        "assert_eq!(F(4), Vec::<u8>::new());",
+    ),
+];
+
+/// Its test fails on the old version, where the capacity is 20.
+const ROOM: &str = "pub fn room(n: usize) -> usize {
+    crate::owner_0(n).capacity()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn room_for_one_more() {
+        assert_eq!(super::room(20), 21);
+    }
+}
+";
+
 fn library(types: &str, rows: &[Row], version: usize) -> String {
     let mut source = String::from(types);
     for (index, (_, signature, body, change, _)) in rows.iter().enumerate() {
@@ -194,6 +226,11 @@ fn a_vec_of_another_module_keeps_its_credit() -> Result<(), String> {
     check("glob-vec", "mod ring;\nuse ring::*;\n\n", OWN_VEC)
 }
 
+#[test]
+fn a_caller_whose_capacity_is_tested_elsewhere_keeps_the_credit() -> Result<(), String> {
+    check("caller", "pub mod room;\n\n", CALLED_ELSEWHERE)
+}
+
 fn check(name: &str, types: &str, rows: &[Row]) -> Result<(), String> {
     let root = std::env::temp_dir().join(format!("ripr-{name}-21272-{}", std::process::id()));
     let (before, after) = (library(types, rows, 0), library(types, rows, 1));
@@ -202,6 +239,9 @@ fn check(name: &str, types: &str, rows: &[Row]) -> Result<(), String> {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )?;
     write(&root.join("src/ring.rs"), RING)?;
+    if types.contains("mod room;") {
+        write(&root.join("src/room.rs"), ROOM)?;
+    }
     write(&root.join("src/lib.rs"), &after)?;
     write(&root.join("change.patch"), &patch(&before, &after))?;
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
