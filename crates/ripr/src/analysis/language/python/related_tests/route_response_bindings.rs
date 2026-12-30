@@ -76,7 +76,7 @@ pub(in super::super) fn identified_route_response_names(
 /// rebinding the bound-once count misses cannot pose as the route call.
 fn name_only_read_through(body: &str, name: &str) -> bool {
     let chars: Vec<char> = body.chars().collect();
-    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let name_chars: Vec<char> = name.chars().collect();
     let mut assignments = 0usize;
     let mut at = 0;

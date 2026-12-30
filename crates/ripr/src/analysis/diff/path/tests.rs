@@ -1102,3 +1102,13 @@ fn a_rename_header_must_name_exactly_the_metadata_pair() {
         assert!(!matches(header, old, new), "{header}");
     }
 }
+
+#[test]
+fn relative_paths_in_diff_git_header_reads_quoted_binary_patch_paths() -> Result<(), String> {
+    let header = "diff --git \"a/src/blob.rs\" \"b/src/blob.rs\"";
+    let (old, new) = relative_paths_in_diff_git_header(header)
+        .ok_or("quoted diff --git header must decode both sides".to_string())?;
+    assert_eq!(old, Path::new("src/blob.rs"));
+    assert_eq!(new, Path::new("src/blob.rs"));
+    Ok(())
+}
