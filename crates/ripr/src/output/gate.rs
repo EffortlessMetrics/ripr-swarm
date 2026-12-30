@@ -53,6 +53,10 @@ pub(crate) const UNPARSED_BLOCK_WARNING: &str = "gate mode calibrated-gate block
 /// missing from the working tree the analysis read (#17231).
 pub(crate) const ABSENT_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while a changed file is absent from the working tree: no seam was judged for it, so the absence of a gate candidate is not evidence that the change is tested; check out the file, or run in a mode that does not block on unjudged changes";
 
+/// The warning that marks a calibrated-gate block caused by guidance that was
+/// read from files other than the head commit's (#21184).
+pub(crate) const HEAD_UNBOUND_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the PR guidance was not shown to be read from the head commit: a gap in that commit can be missing from it, so the listed decisions are not evidence that the change is tested; check out the head commit with no uncommitted changes to tracked files and rerun, or run in a mode that does not block on unjudged changes";
+
 /// The warning that marks a calibrated-gate block caused by the review cap
 /// dropping seams that a card would place on a changed line (#21204).
 pub(crate) const CAP_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the review cap may have left seams in the changed code out of the gate input: no decision was made for the omitted seams, so the listed decisions are not evidence that the whole change is tested; split the change so each diff touches fewer functions, or run in a mode that does not block on unjudged changes";
@@ -226,9 +230,16 @@ pub(crate) fn build_gate_decision_report_for(
     // #19107: a receipt that is not bound to its head commit is disclosed
     // here, which also keeps the status off `pass`: a clean result read from
     // other files is not a clean result for that commit.
+    // #21184: in calibrated-gate it also blocks, by the rule for a changed file
+    // nobody judged. The other modes keep the warning.
+    let mut head_unbound_blocking = 0usize;
     if let Some(producer) = producer_subject_from_pr_guidance(&pr_guidance)
         && let Some(limitation) = producer.worktree_limitation
     {
+        if input.mode == GateMode::CalibratedGate {
+            head_unbound_blocking = 1;
+            warnings.push(HEAD_UNBOUND_BLOCK_WARNING.to_string());
+        }
         warnings.push(limitation.warning(&producer.head_sha));
     }
     let causal_subject = causal_delta_subject(&input.root, &pr_guidance);
@@ -565,7 +576,7 @@ pub(crate) fn build_gate_decision_report_for(
         &warnings,
         &config_errors,
         input.mode,
-        exception_blocking + unjudged_blocking,
+        exception_blocking + unjudged_blocking + head_unbound_blocking,
     )
     .to_string();
     Ok(GateDecisionReport {
