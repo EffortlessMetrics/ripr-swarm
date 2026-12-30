@@ -1,5 +1,5 @@
 //! #20467: end-to-end `check_workspace` must not grade promoted
-//! `assert!(score(..) == literal)` above its `assert_eq!` twin in conditional
+//! `assert!(owner(..) == literal)` above its `assert_eq!` twin in conditional
 //! or dead contexts.
 
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
@@ -12,6 +12,14 @@ const SCORE_AFTER: &str = "pub fn score(n: u32) -> u32 {
 
 const SCORE_BEFORE: &str = "pub fn score(n: u32) -> u32 {
     if n > 0 { n - 11 } else { 0 }
+}";
+
+const F_AFTER: &str = "pub fn f(n: i32) -> i32 {
+    if n >= 100 { n - 10 } else { n }
+}";
+
+const F_BEFORE: &str = "pub fn f(n: i32) -> i32 {
+    if n >= 101 { n - 10 } else { n }
 }";
 
 fn lib(function: &str, assertions: &str) -> String {
@@ -93,20 +101,6 @@ impl TempRepo {
         .map(|output| output.findings)
         .map_err(|error| error.to_string())
     }
-
-    fn score_return_class(&self) -> Result<ExposureClass, String> {
-        let findings = self.findings()?;
-        let mut on_line = findings.iter().filter(|finding| {
-            finding.probe.family == ProbeFamily::ReturnValue
-                && finding.probe.expression.contains("n - 10")
-        });
-        match (on_line.next(), on_line.next()) {
-            (Some(finding), None) => Ok(finding.class.clone()),
-            other => Err(format!(
-                "premise: one return_value finding on line 3 for `n - 10`, got {other:?} in {findings:?}"
-            )),
-        }
-    }
 }
 
 impl Drop for TempRepo {
@@ -124,49 +118,92 @@ edition = "2024"
 path = "src/lib.rs"
 "#;
 
-fn score_return_class(assertions: &str) -> Result<ExposureClass, String> {
-    TempRepo::create(
-        &lib(SCORE_AFTER, assertions),
-        &fn_diff(SCORE_BEFORE, SCORE_AFTER),
+fn class_for_diff(
+    after_fn: &str,
+    before_fn: &str,
+    assertions: &str,
+    family: ProbeFamily,
+    expression_needle: &str,
+) -> Result<ExposureClass, String> {
+    let findings = TempRepo::create(
+        &lib(after_fn, assertions),
+        &fn_diff(before_fn, after_fn),
     )?
-    .score_return_class()
+    .findings()?;
+    let mut on_probe = findings.iter().filter(|finding| {
+        finding.probe.family == family && finding.probe.expression.contains(expression_needle)
+    });
+    match (on_probe.next(), on_probe.next()) {
+        (Some(finding), None) => Ok(finding.class.clone()),
+        other => Err(format!(
+            "premise: one {family:?} finding for `{expression_needle}`, got {other:?} in {findings:?}"
+        )),
+    }
 }
 
-fn assert_matches_twin(bang: &str, twin: &str, label: &str) -> Result<(), String> {
-    let twin_class = score_return_class(twin)?;
-    let bang_class = score_return_class(bang)?;
-    assert_eq!(
-        bang_class, twin_class,
-        "{label}: assert!(==) must match assert_eq! twin\nbang: {bang}\ntwin: {twin}"
-    );
+fn score_return_class(assertions: &str) -> Result<ExposureClass, String> {
+    class_for_diff(
+        SCORE_AFTER,
+        SCORE_BEFORE,
+        assertions,
+        ProbeFamily::ReturnValue,
+        "n - 10",
+    )
+}
+
+fn f_predicate_class(assertions: &str) -> Result<ExposureClass, String> {
+    class_for_diff(
+        F_AFTER,
+        F_BEFORE,
+        assertions,
+        ProbeFamily::Predicate,
+        "n >= 100",
+    )
+}
+
+fn assert_matches_twin(
+    bang: &str,
+    twin: &str,
+    label: &str,
+    class: fn(&str) -> Result<ExposureClass, String>,
+) -> Result<(), String> {
+    assert_eq!(class(bang)?, class(twin)?, "{label}: twins must match\nbang: {bang}\ntwin: {twin}");
     Ok(())
 }
 
-/// Steven #22335 review: these three shapes must stay at or below their twins.
+/// Branch-value change: already matched twins before #20467; guards regressions.
 #[test]
-fn concrete_bang_conditional_workspace_matches_assert_eq_twin() -> Result<(), String> {
+fn concrete_bang_conditional_workspace_branch_value_matches_assert_eq_twin() -> Result<(), String> {
     let env_if_bang = "if std::env::var(\"NOPE_A\").is_ok() { assert!(score(100) == 90); }";
     let env_if_eq = "if std::env::var(\"NOPE_A\").is_ok() { assert_eq!(score(100), 90); }";
-    assert_matches_twin(env_if_bang, env_if_eq, "env_if")?;
+    assert_matches_twin(env_if_bang, env_if_eq, "env_if", score_return_class)?;
 
     let match_bang = "match 1 { 2 => { assert!(score(100) == 90); } _ => {} }";
     let match_eq = "match 1 { 2 => { assert_eq!(score(100), 90); } _ => {} }";
-    assert_matches_twin(match_bang, match_eq, "match_arm")?;
+    assert_matches_twin(match_bang, match_eq, "match_arm", score_return_class)?;
 
     let if_false_bang = "if false { assert!(score(100) == 90); }";
     let if_false_eq = "if false { assert_eq!(score(100), 90); }";
-    assert_matches_twin(if_false_bang, if_false_eq, "if_false")?;
+    assert_matches_twin(if_false_bang, if_false_eq, "if_false", score_return_class)?;
 
     Ok(())
 }
 
+/// Condition change (#22335): promoted bang must follow `assert_eq!` skipped-block refusal.
 #[test]
-fn concrete_bang_conditional_workspace_twin_is_reachable_unrevealed() -> Result<(), String> {
-    let twin = "if std::env::var(\"NOPE_A\").is_ok() { assert_eq!(score(100), 90); }";
+fn concrete_bang_skipped_block_condition_change_matches_assert_eq_twin() -> Result<(), String> {
+    let env_if_bang = "if std::env::var(\"NOPE_A\").is_ok() { assert!(f(100) == 90); }";
+    let env_if_eq = "if std::env::var(\"NOPE_A\").is_ok() { assert_eq!(f(100), 90); }";
+    assert_matches_twin(env_if_bang, env_if_eq, "env_if", f_predicate_class)?;
+
+    let match_bang = "match 1 { 2 => { assert!(f(100) == 90); } _ => {} }";
+    let match_eq = "match 1 { 2 => { assert_eq!(f(100), 90); } _ => {} }";
+    assert_matches_twin(match_bang, match_eq, "match_arm", f_predicate_class)?;
+
     assert_eq!(
-        score_return_class(twin)?,
+        f_predicate_class(env_if_eq)?,
         ExposureClass::ReachableUnrevealed,
-        "control: assert_eq! twin"
+        "control twin on changed condition"
     );
     Ok(())
 }

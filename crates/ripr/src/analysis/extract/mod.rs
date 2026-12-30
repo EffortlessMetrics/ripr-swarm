@@ -29,7 +29,8 @@ pub(crate) use mask::{
 pub(crate) use oracles::{
     BoolLocals, LazyDecls, OracleClassification, OracleTextShape, PlaceholderScope,
     assertion_compared_operands, assertion_compares_only_literals, assertion_oracle_text,
-    assertion_reads_placeholder, classify_assertion, classify_assertion_with,
+    assertion_reads_placeholder, boolean_assertion_with_concrete_equality, classify_assertion,
+    classify_assertion_with,
     complete_macro_arguments, equality_assertion_arguments, err_return_guard_oracles,
     err_return_guard_twin, extract_assertions, extract_assertions_in, extract_line_scanned_oracles,
     guarded_result_match_scan_with_shadow_authority, has_oracle_text_shape,

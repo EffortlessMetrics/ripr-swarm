@@ -1636,7 +1636,10 @@ impl OwnerPinSyntax {
         // outside the return-value context.
         let bare_predicate = family == ProbeFamily::Predicate
             && !matches_context
-            && matches!(outer.as_deref(), Some("assert" | "debug_assert"));
+            && matches!(outer.as_deref(), Some("assert" | "debug_assert"))
+            // #20467: promoted `assert!(lhs == concrete)` reads like `assert_eq!`
+            // for skipped blocks, not like a bare bool `assert!`.
+            && !crate::analysis::extract::boolean_assertion_with_concrete_equality(&assertion.text);
         // #5429: a match arm's equality has already been reduced to its
         // macro-identity refusals (`assertion_family_refusal`), so any refusal
         // left withholds credit.
