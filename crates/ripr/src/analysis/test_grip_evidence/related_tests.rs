@@ -627,6 +627,16 @@ fn match_direct_owner_name_calls(
             if !owner.inherent_owner.is_some_and(|function| {
                 inherent_owner_call_resolves(indexed.test, function, context.index)
             }) {
+                // #15359 / #4760: a same-named call on a sibling impl (for
+                // example `Window<Silver>` beside `Window<Gold>`) still
+                // relates weakly when the receiver does not establish this owner.
+                insert_related_candidate(
+                    candidates,
+                    context,
+                    prefix,
+                    *test_index,
+                    RelationReason::WeakTokenSubstring,
+                );
                 continue;
             }
         } else if owner.same_name_count > 1
