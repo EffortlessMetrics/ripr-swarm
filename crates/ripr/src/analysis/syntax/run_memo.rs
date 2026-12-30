@@ -63,6 +63,9 @@ pub(crate) enum Product {
     /// Not a syntax product: the workspace `cargo metadata` probe, keyed by
     /// the workspace root (#18102).
     CargoMetadataProbe,
+    /// Workspace discovery walk-prune rules (`git status` ignored prefixes),
+    /// keyed by the workspace root (#20757).
+    WalkPruneRules,
 }
 
 impl Product {
@@ -102,6 +105,7 @@ impl Product {
             Self::ModuleStaticsByFn => "module_statics_by_fn",
             Self::LibraryModulePaths => "library_module_paths",
             Self::CargoMetadataProbe => "cargo_metadata_probe",
+            Self::WalkPruneRules => "walk_prune_rules",
         }
     }
 }
@@ -171,6 +175,11 @@ pub(crate) fn enter() -> RunMemoScope {
     RunMemoScope(())
 }
 
+/// Whether the current thread is inside at least one [`enter`] scope.
+pub(crate) fn scope_active() -> bool {
+    MEMO.with(|memo| memo.borrow().depth > 0)
+}
+
 impl Drop for RunMemoScope {
     fn drop(&mut self) {
         MEMO.with(|memo| {
@@ -178,6 +187,8 @@ impl Drop for RunMemoScope {
             memo.depth = memo.depth.saturating_sub(1);
             if memo.depth == 0 {
                 memo.entries.clear();
+                crate::analysis::committed_source::clear_ignored_directory_prefix_command_cache();
+                crate::analysis::workspace::clear_command_walk_prune_cache();
             }
         });
     }

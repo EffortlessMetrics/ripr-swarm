@@ -24,7 +24,7 @@
 
 use crate::core_error::CoreError;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -444,6 +444,90 @@ pub(crate) fn any_snapshot_input_differs(root: &Path) -> bool {
 /// always did.
 pub(crate) fn tracked_snapshot_files(root: &Path) -> Option<HashSet<String>> {
     tracked_files_matching(root, |path| path.ends_with(".snap"))
+}
+
+#[derive(Clone)]
+enum IgnoredDirectoryPrefixCacheEntry {
+    Known(Vec<String>),
+    Unavailable,
+}
+
+thread_local! {
+    static IGNORED_DIRECTORY_PREFIX_CACHE: RefCell<HashMap<PathBuf, IgnoredDirectoryPrefixCacheEntry>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Drop cached ignored-prefix answers for the current thread.
+pub(crate) fn clear_ignored_directory_prefix_command_cache() {
+    IGNORED_DIRECTORY_PREFIX_CACHE.with(|cache| cache.borrow_mut().clear());
+}
+
+/// Git-ignored directory prefixes under `root`, root-relative and
+/// `/`-separated, from one `git status` call. `None` when the repository
+/// cannot answer (no repository, inherited selector, unavailable Git): the
+/// workspace walk keeps legacy behavior. `Some` with an empty vector means
+/// no ignored directories were reported.
+///
+/// The first answer per workspace root on this thread is retained for the
+/// rest of the command, including an unavailable result, so later walks do
+/// not repeat the same `git status` call (#20757).
+pub(crate) fn git_ignored_directory_prefixes(root: &Path) -> Option<Vec<String>> {
+    if crate::git::inherited_repository_selector().is_some() {
+        return None;
+    }
+    let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    if crate::analysis::syntax::run_memo::scope_active() {
+        return git_ignored_directory_prefixes_uncached(&root);
+    }
+    if let Some(entry) =
+        IGNORED_DIRECTORY_PREFIX_CACHE.with(|cache| cache.borrow().get(&root).cloned())
+    {
+        return match entry {
+            IgnoredDirectoryPrefixCacheEntry::Known(directories) => Some(directories),
+            IgnoredDirectoryPrefixCacheEntry::Unavailable => None,
+        };
+    }
+    let answer = git_ignored_directory_prefixes_uncached(&root);
+    let entry = match &answer {
+        Some(directories) => IgnoredDirectoryPrefixCacheEntry::Known(directories.clone()),
+        None => IgnoredDirectoryPrefixCacheEntry::Unavailable,
+    };
+    IGNORED_DIRECTORY_PREFIX_CACHE.with(|cache| cache.borrow_mut().insert(root, entry));
+    answer
+}
+
+fn git_ignored_directory_prefixes_uncached(root: &Path) -> Option<Vec<String>> {
+    let deadline = crate::app::env_or_default_git_timeout(std::env::var("RIPR_GIT_TIMEOUT"))
+        .ok()
+        .flatten();
+    let status = git_bytes(
+        root,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--",
+            ".",
+        ],
+        deadline,
+    )
+    .ok()?;
+    let records = parse_porcelain_z(&status).ok()?;
+    let prefix = String::from_utf8(
+        git_bytes(root, &["rev-parse", "--show-prefix"], deadline)
+            .ok()?,
+    )
+    .ok()?;
+    let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let directories: Vec<String> = records
+        .ignored_directories
+        .into_iter()
+        .filter_map(|path| path.strip_prefix(prefix).map(str::to_string))
+        .filter(|path| !path.is_empty())
+        .collect();
+    Some(directories)
 }
 
 /// Untracked, gitignored paths under `root` (#17559), root-relative and

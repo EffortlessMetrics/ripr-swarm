@@ -10,6 +10,8 @@ use crate::config::language_detection::is_skipped_walk_dir_name;
 use std::path::{Path, PathBuf};
 
 mod unreadable;
+mod walk_prune;
+pub(crate) use walk_prune::clear_command_walk_prune_cache;
 pub(crate) use unreadable::refuse_unreadable_dir_over_changed_path;
 
 const DEFAULT_IGNORED_DIRS: &[&str] = &[
@@ -313,7 +315,15 @@ pub(crate) fn discover_rust_files_tolerating_unreadable(
     let mut out = Vec::new();
     let mut unreadable = Vec::new();
     let adapter = RustAdapter;
-    visit(root, root, &adapter, &mut out, &mut unreadable)?;
+    let prune = walk_prune::WalkPrune::shared(root);
+    visit(
+        root,
+        root,
+        &adapter,
+        &mut out,
+        &mut unreadable,
+        prune.as_ref(),
+    )?;
     out.sort();
     unreadable.sort();
     Ok((out, unreadable))
@@ -433,8 +443,11 @@ pub(crate) fn limitations_for_unreadable_unchanged_paths(
 /// vendor, example and generated files are counted, so a result is a presence
 /// signal and may include non-production files (fail-closed).
 pub(crate) fn discover_preview_language_files(root: &Path) -> Vec<(LanguageId, PathBuf)> {
-    let mut out = discover_routed_language_files(root);
+    let prune = walk_prune::WalkPrune::shared(root);
+    let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
+    visit_classified(root, root, &mut out, &route, false, prune.as_ref());
     out.retain(|(language, _)| *language != LanguageId::Rust);
+    out.sort_by(|a, b| a.1.cmp(&b.1));
     out
 }
 
@@ -446,8 +459,9 @@ pub(crate) fn discover_preview_language_files(root: &Path) -> Vec<(LanguageId, P
 /// files (Rust included) are counted, so the Rust count is a presence signal
 /// that may include non-production files (fail-closed).
 pub(crate) fn discover_routed_language_files(root: &Path) -> Vec<(LanguageId, PathBuf)> {
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
-    visit_classified(root, root, &mut out, &route, false);
+    visit_classified(root, root, &mut out, &route, false, prune.as_ref());
     out.sort_by(|a, b| a.1.cmp(&b.1));
     out
 }
@@ -531,6 +545,7 @@ pub(crate) fn discover_python_test_files(
     let mut count = 0usize;
     let mut example: Option<PathBuf> = None;
     let mut visited = 0usize;
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut stack = vec![root.to_path_buf()];
     let mut capped = false;
     'walk: while let Some(dir) = stack.pop() {
@@ -559,7 +574,11 @@ pub(crate) fn discover_python_test_files(
             };
             if kind.is_dir() {
                 let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if !DEFAULT_IGNORED_DIRS.contains(&name) && !PYTHON_VENDOR_DIRS.contains(&name) {
+                let relative = path.strip_prefix(root).unwrap_or(&path);
+                if !DEFAULT_IGNORED_DIRS.contains(&name)
+                    && !PYTHON_VENDOR_DIRS.contains(&name)
+                    && !prune.skip_directory(relative, &path)
+                {
                     stack.push(path);
                 }
             } else if kind.is_file() {
@@ -604,6 +623,7 @@ pub(crate) fn discover_unanalyzed_source_files_bounded(
     root: &Path,
     max_entries: usize,
 ) -> (Vec<(&'static str, PathBuf)>, bool) {
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
     let mut budget = EntryBudget::new(max_entries);
     visit_bounded(
@@ -613,6 +633,7 @@ pub(crate) fn discover_unanalyzed_source_files_bounded(
         &unanalyzed_source_language,
         &|_| false,
         &mut budget,
+        prune.as_ref(),
     );
     out.sort_by(|a, b| a.1.cmp(&b.1));
     (out, budget.partial)
@@ -627,6 +648,7 @@ pub(crate) fn discover_preview_language_files_bounded(
     root: &Path,
     max_entries: usize,
 ) -> Vec<(LanguageId, PathBuf)> {
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
     let mut budget = EntryBudget::new(max_entries);
     visit_bounded(
@@ -636,6 +658,7 @@ pub(crate) fn discover_preview_language_files_bounded(
         &route,
         &is_skipped_walk_dir_name,
         &mut budget,
+        prune.as_ref(),
     );
     out.retain(|(language, _)| *language != LanguageId::Rust);
     out.sort_by(|a, b| a.1.cmp(&b.1));
@@ -669,6 +692,7 @@ fn visit_bounded<T>(
     classify: &dyn Fn(&Path) -> Option<T>,
     skip_dir: &dyn Fn(&str) -> bool,
     budget: &mut EntryBudget,
+    prune: &walk_prune::WalkPrune,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -688,13 +712,15 @@ fn visit_bounded<T>(
         let path = entry.path();
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            let relative = path.strip_prefix(root).unwrap_or(&path);
             if DEFAULT_IGNORED_DIRS.contains(&name)
                 || skip_dir(name)
                 || is_vendored_dir(&path, name)
+                || prune.skip_directory(relative, &path)
             {
                 continue;
             }
-            visit_bounded(root, &path, out, classify, skip_dir, budget);
+            visit_bounded(root, &path, out, classify, skip_dir, budget, prune);
         } else if let Some(class) = classify(&path) {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             out.push((class, relative));
@@ -712,6 +738,7 @@ fn visit_bounded<T>(
 /// Rust or preview-language file there still counts, as routed discovery
 /// still reads it.
 pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
+    let prune = walk_prune::WalkPrune::shared(root);
     fn inspectable(path: &Path, in_vendored: bool) -> bool {
         RustAdapter.accepts_path(path)
             || route(path).is_some_and(|language| {
@@ -725,7 +752,7 @@ pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
             })
             || (!in_vendored && unanalyzed_source_language(path).is_some())
     }
-    fn walk(dir: &Path, in_vendored: bool) -> bool {
+    fn walk(root: &Path, dir: &Path, in_vendored: bool, prune: &walk_prune::WalkPrune) -> bool {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return false;
         };
@@ -739,8 +766,15 @@ pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
             };
             if kind.is_dir() {
                 let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let relative = path.strip_prefix(root).unwrap_or(&path);
                 if !DEFAULT_IGNORED_DIRS.contains(&name)
-                    && walk(&path, in_vendored || is_vendored_dir(&path, name))
+                    && !prune.skip_directory(relative, &path)
+                    && walk(
+                        root,
+                        &path,
+                        in_vendored || is_vendored_dir(&path, name),
+                        prune,
+                    )
                 {
                     return true;
                 }
@@ -750,7 +784,7 @@ pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
         }
         false
     }
-    walk(root, false)
+    walk(root, root, false, prune.as_ref())
 }
 
 fn visit_classified<T>(
@@ -759,6 +793,7 @@ fn visit_classified<T>(
     out: &mut Vec<(T, PathBuf)>,
     classify: &dyn Fn(&Path) -> Option<T>,
     skip_vendored: bool,
+    prune: &walk_prune::WalkPrune,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -773,12 +808,14 @@ fn visit_classified<T>(
         let path = entry.path();
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            let relative = path.strip_prefix(root).unwrap_or(&path);
             if DEFAULT_IGNORED_DIRS.contains(&name)
                 || (skip_vendored && is_vendored_dir(&path, name))
+                || prune.skip_directory(relative, &path)
             {
                 continue;
             }
-            visit_classified(root, &path, out, classify, skip_vendored);
+            visit_classified(root, &path, out, classify, skip_vendored, prune);
         } else if let Some(class) = classify(&path) {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             out.push((class, relative));
@@ -792,6 +829,7 @@ fn visit(
     adapter: &RustAdapter,
     out: &mut Vec<PathBuf>,
     unreadable: &mut Vec<UnreadableDir>,
+    prune: &walk_prune::WalkPrune,
 ) -> Result<(), String> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -828,10 +866,11 @@ fn visit(
         // regular files are sources, as in the Python and TypeScript reads.
         let file_type = entry.file_type().ok();
         if file_type.is_some_and(|kind| kind.is_dir()) {
-            if DEFAULT_IGNORED_DIRS.contains(&name) {
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            if DEFAULT_IGNORED_DIRS.contains(&name) || prune.skip_directory(relative, &path) {
                 continue;
             }
-            visit(root, &path, adapter, out, unreadable)?;
+            visit(root, &path, adapter, out, unreadable, prune)?;
         } else if file_type.is_some_and(|kind| kind.is_file()) && adapter.accepts_path(&path) {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             out.push(relative);
@@ -842,3 +881,7 @@ fn visit(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "discover/walk_prune_tests.rs"]
+mod walk_prune_tests;
