@@ -2026,6 +2026,7 @@ suite('Extension Smoke', () => {
     { mode: 'gap-elsewhere', title: 'prefers the finding on the cursor line over a gap record on another line (#23060)' },
     { mode: 'gap-on-line', title: 'keeps a gap record on the cursor line ahead of the finding (#23060)' },
     { mode: 'gap-elsewhere-deferred', title: 'falls back to the nearest gap record when the cursor-line finding has no start (#23060)' },
+    { mode: 'gap-elsewhere-ts', title: 'copies the repair instructions of the cursor-line finding ahead of a gap record on another line (#23060)' },
   ]) {
     test(`startCurrentRepair ${title}`, async function (this: Mocha.Context) {
       skipUnlessTrustedTestHost(this);
@@ -2116,10 +2117,27 @@ suite('Extension Smoke', () => {
               return action;
             };
             // Another finding's copy action is listed first.
-            return [
+            const offered = [
               inspect('probe:other:1:predicate', 'another finding context'),
               inspect('probe:near:1:predicate', 'settings fallback context'),
             ];
+            if (mode === 'gap-elsewhere-ts') {
+              const instructions = new vscode.CodeAction(
+                'Copy TypeScript repair instructions',
+                vscode.CodeActionKind.QuickFix
+              );
+              instructions.command = {
+                title: 'Copy TypeScript repair instructions',
+                command: 'ripr.copyContext',
+                arguments: [{
+                  label: 'typescript_repair_packet',
+                  finding_id: 'probe:near:1:predicate',
+                  packet: 'cursor finding repair instructions',
+                }],
+              };
+              offered.push(instructions);
+            }
+            return offered;
           },
         }));
 
@@ -2153,7 +2171,25 @@ suite('Extension Smoke', () => {
             context.infoMessages.join(' | ')
           );
           assert.ok(!context.infoMessages.includes(refusal), context.infoMessages.join(' | '));
+        } else if (mode === 'gap-elsewhere-ts') {
+          // The finding's instructions are its start: nothing is asked of
+          // the server about the gap two lines below, and no test opens.
+          assert.strictEqual(active, uri.toString(), 'the source editor stays active');
+          assert.strictEqual(
+            await waitForClipboardText((text) => text === 'cursor finding repair instructions'),
+            'cursor finding repair instructions'
+          );
+          assert.deepStrictEqual(context.client.requests, []);
+          assert.ok(!context.infoMessages.includes(refusal), context.infoMessages.join(' | '));
         } else {
+          if (mode === 'gap-elsewhere-deferred') {
+            // The finding was asked first and had no start; the refusal
+            // shown is the one read for the gap record's own range.
+            const askedLines = context.client.requests
+              .filter((request) => request.method === 'textDocument/codeAction')
+              .map((request) => (request.params as { range: { start: { line: number } } }).range.start.line);
+            assert.deepStrictEqual(askedLines, [0, 2]);
+          }
           assert.strictEqual(active, uri.toString(), 'the source editor stays active');
           assert.ok(context.infoMessages.includes(refusal), context.infoMessages.join(' | '));
           assert.ok(

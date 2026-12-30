@@ -498,8 +498,9 @@ instead: set `ripr.diagnosticProfile` to
 of the file does not take the command away from a finding on the cursor
 line: that finding's own start (its TypeScript repair instructions, or the
 fix-site test above) is tried first, and the nearest gap or spot is used
-only when the finding has none. A gap or spot on the cursor line keeps
-priority (#23060). If only refresh/setup actions are available and the
+only when the finding has none or its fix-site test could not be opened
+(the command then acts on that gap or spot instead of naming the setting).
+A gap or spot on the cursor line keeps priority (#23060). If only refresh/setup actions are available and the
 server names no reason, the command reports that no current bounded repair
 action is available.
 
