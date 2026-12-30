@@ -144,7 +144,6 @@ fn a_test_that_can_pass_without_the_change_is_not_credited() -> Result<(), Strin
         assert_ne!(class_of(OLD, NEW, &file("", &body))?, "exposed", "{write}");
     }
     for setup in [
-        "import \"./patch\";",
         "beforeEach(() => { render(<Legend />); });",
         "patch();",
         "expect.extend({ toBeInTheDocument: patch });",

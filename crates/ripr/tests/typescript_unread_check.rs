@@ -313,12 +313,17 @@ fn an_unread_check_needs_the_component_on_the_page() -> Result<(), String> {
             "weakly_exposed",
         ),
         (
+            // Worked out on both versions, here and in the next row: the button is there either way.
             "  render(<Pick id={4} />);\n  expect(screen.getByRole('button')).toBeInTheDocument();",
+            "weakly_exposed",
+        ),
+        (
+            "  render(<Pick id={4} />);\n  expect(screen.getByRole('button')).toBeSorted();",
             "static_unknown",
         ),
         (
             "  const { getByRole } = render(<Pick id={4} />);\n  expect(getByRole('button')).toBeTruthy();",
-            "static_unknown",
+            "weakly_exposed",
         ),
         (
             "  const props = { id: 4, onPick: vi.fn() };\n  render(<Pick {...props} />);\n  expect(props.onPick).toHaveBeenCalledWith(4);",
@@ -368,7 +373,8 @@ fn a_missed_boundary_stays_a_gap_when_the_function_returns_text() -> Result<(), 
 fn a_query_for_the_changed_text_is_not_an_unread_check() -> Result<(), String> {
     for (query, class) in [
         ("getByText('9+')", "weakly_exposed"),
-        ("getByText('3')", "static_unknown"),
+        // Worked out on both versions: `3` is on the page either way.
+        ("getByText('3')", "weakly_exposed"),
         ("getByText(/9/)", "static_unknown"),
     ] {
         let test = format!(
