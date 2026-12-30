@@ -12,6 +12,9 @@
 //!
 //! - streams the child's stdout and stderr to the job log as they arrive and
 //!   tees them into the log file the summarizer reads;
+//! - terminates every emitted line, breaking the line after a PowerShell
+//!   CLIXML document, so a child that writes serialized records without a
+//!   trailing newline cannot glue the next result row onto it (#20633);
 //! - enforces its own deadline and terminates the whole process tree (a Job
 //!   Object on Windows) rather than trusting the step timeout;
 //! - names every test libtest reported as running for over 60 seconds and not
@@ -299,6 +302,7 @@ impl Output {
     fn handle(&mut self, slow: &mut SlowTests, tail: &mut VecDeque<String>, chunk: Chunk) {
         match chunk {
             Chunk::Line(line) => {
+                let line = terminate_relayed_line(&line);
                 self.emit(&line);
                 let text = String::from_utf8_lossy(&line);
                 slow.observe(&text);
@@ -310,6 +314,59 @@ impl Output {
             Chunk::ReadFault(what) => self.fault(what),
         }
     }
+}
+
+/// The CLIXML document terminator. Windows PowerShell ends every serialized
+/// error/progress burst on a redirected stream with it and does NOT follow it
+/// with a newline (#20633), so whatever the next writer emits lands on the
+/// same line: three result rows per nightly sample were glued onto `</Objs>`
+/// and the summarizer refused both runs as incomplete evidence.
+const CLIXML_DOCUMENT_TERMINATOR: &[u8] = b"</Objs>";
+/// The CLIXML document opener. A terminator only bounds a document when this
+/// opener appears earlier in the same chunk: the reader splits at newlines and
+/// neither string contains one, so a real document's opener and terminator
+/// always share a chunk, while ordinary prose that merely quotes `</Objs>`
+/// stays byte-for-byte.
+const CLIXML_DOCUMENT_OPENER: &[u8] = b"<Objs";
+
+/// Terminate one relayed chunk so the shared log never carries a glued or
+/// unterminated line. The relay breaks the line after every CLIXML document
+/// terminator that opened a document in this chunk and gives an unterminated
+/// final chunk (the pipe's EOF partial) its newline; anything that already
+/// ends with a newline passes through byte-for-byte. Only bytes after an
+/// ASCII terminator boundary move, so a multi-byte character is never split.
+fn terminate_relayed_line(line: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(line.len() + 16);
+    let mut rest = line;
+    while let Some(terminator) = find_bytes(rest, CLIXML_DOCUMENT_TERMINATOR) {
+        let end = terminator + CLIXML_DOCUMENT_TERMINATOR.len();
+        if find_bytes(&rest[..terminator], CLIXML_DOCUMENT_OPENER).is_none() {
+            // A terminator without an opener in this chunk is ordinary text:
+            // relay it byte-for-byte and keep scanning after it.
+            out.extend_from_slice(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        out.extend_from_slice(&rest[..end]);
+        if rest
+            .get(end)
+            .is_some_and(|next| *next != b'\n' && *next != b'\r')
+        {
+            out.push(b'\n');
+        }
+        rest = &rest[end..];
+    }
+    out.extend_from_slice(rest);
+    if out.last() != Some(&b'\n') {
+        out.push(b'\n');
+    }
+    out
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 fn execute(options: &Options, out: Box<dyn Write + Send>) -> Result<Outcome, String> {
@@ -896,6 +953,114 @@ mod windows_advisory_run_tests {
         output.handle(&mut slow, &mut tail, Chunk::Line(b"ok\n".to_vec()));
         output.handle(&mut slow, &mut tail, Chunk::ReadFault("boom".to_string()));
         assert_eq!(output.faults, vec!["boom".to_string()]);
+        Ok(())
+    }
+
+    /// The chunk shape that cost the nightly three result rows per sample
+    /// (#20633): a PowerShell child writes its CLIXML document into the shared
+    /// pipe without a trailing newline, and the next libtest row completes the
+    /// read, so the row is glued onto the document and a line-anchored parser
+    /// loses it.
+    fn clixml_blob() -> String {
+        concat!(
+            "<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">",
+            "<Obj S=\"progress\" RefId=\"0\"><MS><I64 N=\"SourceId\">1</I64>",
+            "<PR N=\"Record\"><AV>Preparing modules for first use.</AV></PR></MS></Obj></Objs>",
+        )
+        .to_string()
+    }
+
+    fn relay_lines(name: &str, chunks: &[&str]) -> Result<String, String> {
+        let dir = scratch(name)?;
+        let mut output = Output {
+            log: File::create(dir.join("run.log")).map_err(|err| err.to_string())?,
+            sink: Sink::start(Box::new(Shared::default())),
+            faults: Vec::new(),
+        };
+        let mut slow = SlowTests::default();
+        let mut tail = VecDeque::new();
+        for chunk in chunks {
+            output.handle(&mut slow, &mut tail, Chunk::Line(chunk.as_bytes().to_vec()));
+        }
+        std::fs::read_to_string(dir.join("run.log")).map_err(|err| err.to_string())
+    }
+
+    #[test]
+    fn a_clixml_document_ends_its_line_so_the_following_result_row_survives() -> Result<(), String>
+    {
+        let chunk = format!(
+            "{}test output::path::tests::sentinel_row ... ok\n",
+            clixml_blob()
+        );
+        assert!(
+            chunk.contains("</Objs>test "),
+            "the witness chunk must be the glued shape: {chunk}"
+        );
+        let log = relay_lines("clixml-row", &[chunk.as_str()])?;
+        assert!(
+            log.contains("</Objs>\ntest output::path::tests::sentinel_row ... ok\n"),
+            "the result row must start on its own line: {log}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_clixml_document_ends_its_line_so_the_next_target_header_survives() -> Result<(), String> {
+        let header =
+            "     Running unittests src\\lib.rs (target\\debug\\deps\\ripr-0000000000000001.exe)\n";
+        let chunk = format!("{}{header}", clixml_blob());
+        let log = relay_lines("clixml-header", &[chunk.as_str()])?;
+        assert!(
+            log.contains("</Objs>\n     Running unittests"),
+            "the target header must start on its own line: {log}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_relay_never_leaves_an_emitted_line_unterminated() -> Result<(), String> {
+        // A CLIXML document at the end of the pipe arrives as an EOF partial
+        // with no newline at all, and so does any other trailing prose.
+        let document = format!("#< CLIXML\n{}", clixml_blob());
+        let log = relay_lines(
+            "unterminated",
+            &[document.as_str(), "partial trailing prose"],
+        )?;
+        assert!(
+            log.ends_with("</Objs>\npartial trailing prose\n"),
+            "every emitted chunk must end with a newline: {log}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn clean_newline_terminated_chunks_pass_through_byte_for_byte() -> Result<(), String> {
+        let log = relay_lines(
+            "passthrough",
+            &[
+                "test a::b ... ok\n",
+                "#< CLIXML\n",
+                &format!("{}\n", clixml_blob()),
+                "     Running unittests src\\lib.rs (ripr-0000000000000001.exe)\n",
+            ],
+        )?;
+        assert_eq!(
+            log,
+            format!(
+                "test a::b ... ok\n#< CLIXML\n{}\n     Running unittests src\\lib.rs (ripr-0000000000000001.exe)\n",
+                clixml_blob()
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_prose_quoting_the_terminator_passes_through_byte_for_byte() -> Result<(), String> {
+        // A child may print the literal terminator without any CLIXML document
+        // on the line; without an opener in the chunk it is ordinary text and
+        // must be relayed unchanged.
+        let log = relay_lines("prose-quoting", &["diagnostic: </Objs>suffix\n"])?;
+        assert_eq!(log, "diagnostic: </Objs>suffix\n");
         Ok(())
     }
 

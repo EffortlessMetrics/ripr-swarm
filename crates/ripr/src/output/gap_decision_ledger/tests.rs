@@ -1870,7 +1870,7 @@ fn python_agent_packet_alignment_pairs_fail_closed() -> Result<(), String> {
             Some(reason),
             false,
             false,
-            false,
+            None,
         )
         .0
         {
@@ -1893,7 +1893,7 @@ fn python_agent_packet_alignment_pairs_fail_closed() -> Result<(), String> {
         orthogonal.1,
         true,
         false,
-        false,
+        None,
     ) != (
         true,
         "python_unread_owner_result_field_with_bounded_repair_route",
@@ -1910,7 +1910,7 @@ fn python_agent_packet_alignment_pairs_fail_closed() -> Result<(), String> {
         orthogonal.1,
         false,
         true,
-        false,
+        None,
     ) != (
         true,
         "python_len_only_append_effect_with_bounded_repair_route",
@@ -1949,7 +1949,7 @@ fn python_agent_packet_alignment_pairs_fail_closed() -> Result<(), String> {
                 reason,
                 unread,
                 false,
-                false,
+                None,
             )
             .0
             {
@@ -1980,7 +1980,7 @@ fn python_agent_packet_alignment_pairs_fail_closed() -> Result<(), String> {
                 Some(reason),
                 unread,
                 true,
-                false,
+                None,
             )
             .0
             {
@@ -2014,17 +2014,30 @@ fn python_new_error_test_opens_one_reason_for_the_named_test() {
     };
     for alignment in [Some("orthogonal"), Some("unknown")] {
         assert_eq!(
-            eligibility(alignment, "no_family_relevant_assertion", true, true),
+            eligibility(
+                alignment,
+                "no_family_relevant_assertion",
+                true,
+                Some(PYTHON_NEW_ERROR_TEST)
+            ),
             (true, PYTHON_NEW_ERROR_TEST)
         );
-        assert!(!eligibility(alignment, "no_family_relevant_assertion", true, false).0);
-        assert!(!eligibility(alignment, "no_family_relevant_assertion", false, true).0);
+        assert!(!eligibility(alignment, "no_family_relevant_assertion", true, None).0);
+        assert!(
+            !eligibility(
+                alignment,
+                "no_family_relevant_assertion",
+                false,
+                Some(PYTHON_NEW_ERROR_TEST)
+            )
+            .0
+        );
         assert!(
             !eligibility(
                 alignment,
                 "other_behavior_assertion_passed_over",
                 true,
-                true
+                Some(PYTHON_NEW_ERROR_TEST)
             )
             .0
         );
@@ -2033,20 +2046,20 @@ fn python_new_error_test_opens_one_reason_for_the_named_test() {
                 alignment,
                 "strong_oracle_observes_different_sink",
                 true,
-                true
+                Some(PYTHON_NEW_ERROR_TEST)
             )
             .0
         );
     }
 
     let adds = |action: &str, family: &str, evidence: &[&str]| {
-        python_card_adds_new_error_test(
+        python_card_adds_new_test(
             &serde_json::json!({"probe": {"family": family}, "evidence": evidence}),
             &serde_json::json!({
                 "repair_action": action,
                 "suggested_location": {"test_name": "test_area"}
             }),
-        )
+        ) == Some(PYTHON_NEW_ERROR_TEST)
     };
     let named = "suggested_new_test_beside: test_area";
     assert!(adds("add_new_test", "error_path", &[named]));
@@ -2062,6 +2075,68 @@ fn python_new_error_test_opens_one_reason_for_the_named_test() {
         "error_path",
         &[named, nested_on_windows]
     ));
+}
+
+/// #21206: the first test of a new function opens its own reason, only for the
+/// pair a finding without any related test carries.
+#[test]
+fn python_first_test_of_a_new_function_opens_its_own_reason() {
+    let eligibility = |alignment, reason, new_test| {
+        python_agent_packet_eligibility(
+            "repairable",
+            true,
+            true,
+            true,
+            "actionable",
+            Some(alignment),
+            Some(reason),
+            false,
+            false,
+            new_test,
+        )
+    };
+    let first = Some(PYTHON_NEW_FUNCTION_TEST);
+    assert_eq!(
+        eligibility("unknown", "no_strong_oracle", first),
+        (true, PYTHON_NEW_FUNCTION_TEST)
+    );
+    assert!(!eligibility("orthogonal", "strong_oracle_observes_different_sink", first).0);
+    assert!(!eligibility("unknown", "no_family_relevant_assertion", first).0);
+
+    let reason = |family: &str, evidence: &[&str]| {
+        python_card_adds_new_test(
+            &serde_json::json!({"probe": {"family": family}, "evidence": evidence}),
+            &serde_json::json!({
+                "repair_action": "add_new_test",
+                "suggested_location": {"test_name": "test_area"}
+            }),
+        )
+    };
+    let beside = "suggested_new_test_beside: test_area";
+    let new = "new_function_without_test: share";
+    assert_eq!(reason("return_value", &[beside, new]), first);
+    assert_eq!(reason("return_value", &[new]), None);
+    assert_eq!(reason("error_path", &[beside, new]), None);
+
+    // Refused on Windows, it opens no other reason either.
+    let windows = format!("{}packages/shop", crate::domain::WINDOWS_PYTEST_PROJECT_CWD);
+    assert_eq!(reason("return_value", &[beside, new, &windows]), None);
+    let alignment = |action: &str, evidence: &[&str]| {
+        let finding = serde_json::json!({
+            "oracle_alignment": "unknown",
+            "probe": {"family": "return_value"},
+            "evidence": evidence
+        });
+        let card = serde_json::json!({
+            "repair_action": action,
+            "suggested_location": {"test_name": "test_area"}
+        });
+        python_card_oracle_alignment(&finding, &card).map(str::to_string)
+    };
+    let known = Some("unknown".to_string());
+    assert_eq!(alignment("add_new_test", &[beside, new]), known);
+    assert_eq!(alignment("add_new_test", &[beside, new, &windows]), None);
+    assert_eq!(alignment("strengthen_existing_test", &[&windows]), known);
 }
 
 #[test]
@@ -2277,7 +2352,8 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                     *observed.entry((name.clone(), FamilySelection)).or_default() += 1;
                     // #22006: only a new test beside the related one starts here.
                     if eligible
-                        != python_card_adds_new_error_test(finding, &finding["python_repair_card"])
+                        != python_card_adds_new_test(finding, &finding["python_repair_card"])
+                            .is_some()
                     {
                         return Err(format!(
                             "no-family-relevant fixture eligibility is {eligible}: {name}"
@@ -2738,12 +2814,17 @@ fn check_output_typescript_fail_closed_packet_becomes_non_delegatable_static_lim
 
 #[test]
 fn check_output_typescript_family_unknown_preserves_advisory_limit() -> Result<(), String> {
-    for language in ["typescript", "javascript"] {
+    for (language, class) in [
+        ("typescript", "static_unknown"),
+        ("javascript", "static_unknown"),
+        ("typescript", "infection_unknown"),
+        ("javascript", "infection_unknown"),
+    ] {
         let mut value: Value = serde_json::from_str(&typescript_fail_closed_packet_check_output())
             .map_err(|error| error.to_string())?;
         let finding = &mut value["findings"][0];
         finding["language"] = Value::from(language);
-        finding["classification"] = Value::from("static_unknown");
+        finding["classification"] = Value::from(class);
         finding["preview_actionability"]["gap_state"] = Value::from("unknown");
         let reason = finding["preview_actionability"]["why_not_actionable"].clone();
         let report = check_output_ledger(value.to_string());

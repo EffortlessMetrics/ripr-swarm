@@ -432,7 +432,7 @@ impl Names<'_> {
 
     fn has_file(&self, file: &Path) -> bool {
         match self.old_sources.and_then(|old| old.get(file)) {
-            Some(source) => source.is_some(),
+            Some(source) => source.existed(),
             None => self.index.files().get(file).is_some(),
         }
     }
@@ -460,7 +460,7 @@ impl Names<'_> {
 
     fn items_of(&self, file: &Path) -> Option<SyntaxNode> {
         if let Some(source) = self.old_sources.and_then(|old| old.get(file)) {
-            let parse = parse_clean_source_file(source.as_ref()?)?;
+            let parse = parse_clean_source_file(source.text()?)?;
             return Some(parse.tree().syntax().clone());
         }
         if find_file_facts(self.index, file)?.used_lexical_fallback {
