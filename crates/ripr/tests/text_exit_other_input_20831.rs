@@ -132,7 +132,7 @@ fn library(changed: bool) -> String {
 }
 
 fn tests() -> String {
-    let mut source = String::from("use app::*;\n");
+    let mut source = String::from("//- tests/rows.rs\nuse app::*;\n");
     for (index, (.., test)) in ROWS.iter().enumerate() {
         let test = test.replace("F(", &format!("owner_{index}("));
         source.push_str(&format!("\n#[test]\nfn row_{index}() {{\n    {test}\n}}\n"));
@@ -161,7 +161,8 @@ fn patch(before: &str, after: &str) -> String {
     patch
 }
 
-/// The classes of the changed returned values of each owner, by its number.
+/// The classes of the changed returned values of each owner, by its number. Each
+/// file of `tests` starts with `//- ` and its path.
 fn classes(name: &str, before: &str, after: &str, tests: &str) -> Result<Vec<Vec<String>>, String> {
     let root = std::env::temp_dir().join(format!("ripr-{name}-20831-{}", std::process::id()));
     write(
@@ -169,7 +170,10 @@ fn classes(name: &str, before: &str, after: &str, tests: &str) -> Result<Vec<Vec
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )?;
     write(&root.join("src/lib.rs"), after)?;
-    write(&root.join("tests/rows.rs"), tests)?;
+    for file in tests.split("//- ").skip(1) {
+        let (path, text) = file.split_once('\n').ok_or("a file without a text")?;
+        write(&root.join(path), text)?;
+    }
     write(&root.join("change.patch"), &patch(before, after))?;
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(["check", "--root"])
@@ -245,7 +249,7 @@ fn a_rewrite_and_a_change_another_test_notices_keep_their_credit() -> Result<(),
         source
     };
     let mut tests = String::from(
-        "use app::*;\nuse app::owner_4 as renamed;\n\nfn pins(n: u64) {\n    assert_eq!(owner_3(n), \"0sec\");\n}\n",
+        "//- tests/rows.rs\nuse app::*;\nuse app::owner_4 as renamed;\n\nfn pins(n: u64) {\n    assert_eq!(owner_3(n), \"0sec\");\n}\n",
     );
     for (index, body) in [
         "assert_eq!(owner_0(4), \"8\");",
@@ -288,5 +292,117 @@ fn a_rewrite_and_a_change_another_test_notices_keep_their_credit() -> Result<(),
         found[2..].iter().all(|classes| classes == &exposed),
         "a change another test notices: {found:?}"
     );
+    Ok(())
+}
+
+/// What stands beside an owner in `src/lib.rs`, and the other files. A test in
+/// `tests/t.rs` names the owner, `owner_0(2)`, and passes on both versions.
+type Caller = (Reading, &'static str, &'static str);
+
+const CALLERS: &[Caller] = &[
+    // The caller stands beside the owner, its test in a file of its own.
+    (
+        Apart,
+        "pub fn total(n: u32) -> u32 { owner_0(n) + 1 }\n",
+        "//- tests/u.rs\nuse app::total;\n#[test]\nfn u() { assert_eq!(total(3), 6); }\n",
+    ),
+    // Both stand elsewhere.
+    (
+        Apart,
+        "pub mod sums;\n",
+        "//- src/sums.rs\npub fn total(n: u32) -> u32 { crate::owner_0(n) + 1 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn u() { assert_eq!(super::total(3), 6); }\n}\n",
+    ),
+    // Two callers in two files.
+    (
+        Apart,
+        "pub mod sums;\npub mod bill;\n",
+        "//- src/sums.rs\npub fn total(n: u32) -> u32 { crate::owner_0(n) + 1 }\n//- src/bill.rs\npub fn due(n: u32) -> u32 { crate::sums::total(n) * 2 }\n//- tests/u.rs\nuse app::bill::due;\n#[test]\nfn u() { assert_eq!(due(3), 12); }\n",
+    ),
+    // The import renames the caller.
+    (
+        Apart,
+        "pub mod sums;\n",
+        "//- src/sums.rs\npub fn total(n: u32) -> u32 { crate::owner_0(n) + 1 }\n//- tests/u.rs\nuse app::sums::total as sum;\n#[test]\nfn u() { assert_eq!(sum(3), 6); }\n",
+    ),
+    // A method runs the owner.
+    (
+        Apart,
+        "pub mod cart;\n",
+        "//- src/cart.rs\npub struct Cart(pub u32);\nimpl Cart {\n    pub fn total(&self) -> u32 { crate::owner_0(self.0) }\n}\n//- tests/u.rs\nuse app::cart::Cart;\n#[test]\nfn u() { assert_eq!(Cart(3).total(), 5); }\n",
+    ),
+    // An operator runs the owner.
+    (
+        Apart,
+        "pub mod cart;\n",
+        "//- src/cart.rs\npub struct Cart(pub u32);\nimpl std::ops::Neg for Cart {\n    type Output = u32;\n    fn neg(self) -> u32 { crate::owner_0(self.0) }\n}\n//- tests/u.rs\nuse app::cart::Cart;\n#[test]\nfn u() { assert_eq!(-Cart(3), 5); }\n",
+    ),
+    // A constant holds the owner.
+    (
+        Apart,
+        "pub mod table;\n",
+        "//- src/table.rs\npub const PAD: fn(u32) -> u32 = crate::owner_0;\n//- tests/u.rs\nuse app::table::PAD;\n#[test]\nfn u() { assert_eq!(PAD(3), 5); }\n",
+    ),
+    // Nothing else runs the owner.
+    (Alike, "", ""),
+    // Another function has a test of its own.
+    (
+        Alike,
+        "pub mod sums;\n",
+        "//- src/sums.rs\npub fn total(n: u32) -> u32 { n + 1 }\n//- tests/u.rs\nuse app::sums::total;\n#[test]\nfn u() { assert_eq!(total(3), 4); }\n",
+    ),
+    // A caller no test runs.
+    (
+        Alike,
+        "pub mod sums;\n",
+        "//- src/sums.rs\npub fn total(n: u32) -> u32 { crate::owner_0(n) + 1 }\n",
+    ),
+    // The name is a parameter, a local and a field there.
+    (
+        Alike,
+        "pub mod view;\n",
+        "//- src/view.rs\npub struct View { pub owner_0: u32 }\npub fn width(owner_0: u32) -> u32 { owner_0 + 1 }\npub fn area(view: &View) -> u32 {\n    let owner_0 = view.owner_0;\n    owner_0 * 3\n}\n//- tests/u.rs\nuse app::view::{width, area, View};\n#[test]\nfn u() {\n    assert_eq!(width(3), 4);\n    assert_eq!(area(&View { owner_0: 2 }), 6);\n}\n",
+    ),
+    // A check of this name runs the owner in a file that no test of it is in.
+    (
+        Alike,
+        "pub mod sums;\n",
+        "//- src/sums.rs\npub fn total(n: u32) -> u32 { n + 1 }\n//- tests/checked.rs\nuse app::owner_0;\nfn check(n: u32, want: u32) { assert_eq!(owner_0(n), want); }\n//- tests/u.rs\nuse app::sums::total;\nfn check(n: u32, want: u32) { assert_eq!(total(n), want); }\n#[test]\nfn u() { check(3, 4); }\n",
+    ),
+    // A module below the file of a private caller tests it.
+    (
+        Apart,
+        "pub mod sums;\n",
+        "//- src/sums.rs\nfn total(n: u32) -> u32 { crate::owner_0(n) + 1 }\npub fn twice(n: u32) -> u32 { n + n }\n#[cfg(test)]\nmod tests;\n//- src/sums/tests.rs\n#[test]\nfn u() { assert_eq!(super::total(3), 6); }\n",
+    ),
+];
+
+/// #20956: a test of another function that runs the owner may fail on the old
+/// version, wherever the two stand. A file that only spells the owner's name
+/// for a parameter, a local or a field runs nothing.
+#[test]
+fn a_test_of_a_caller_in_another_file_keeps_the_credit() -> Result<(), String> {
+    let mut wrong = Vec::new();
+    for (index, (reading, beside, files)) in CALLERS.iter().enumerate() {
+        let source = |change: &str| {
+            format!("pub fn owner_0(n: u32) -> u32 {{\n    return n {change} 2;\n}}\n{beside}")
+        };
+        let tests = format!(
+            "//- tests/t.rs\nuse app::owner_0;\n#[test]\nfn t() {{ assert_eq!(owner_0(2), 4); }}\n{files}"
+        );
+        let found = classes(
+            &format!("caller-{index}"),
+            &source("*"),
+            &source("+"),
+            &tests,
+        )?;
+        let expected = match reading {
+            Alike => "weakly_exposed",
+            Apart => "exposed",
+        };
+        if found != [[expected]] {
+            wrong.push(format!("caller {index}: {found:?}, expected {expected}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
