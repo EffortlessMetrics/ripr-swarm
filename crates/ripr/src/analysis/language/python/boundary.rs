@@ -890,7 +890,7 @@ fn boundary_evidence_from_test_calls(
         // The loop above kept only the calls that get to the comparison.
         kept_out = kept_off_by(&rows);
     }
-    let kept_out: HashMap<*const CallRow, &condition_reach::Unreached> = rows
+    let kept_out: std::collections::HashMap<*const CallRow, &condition_reach::Unreached> = rows
         .iter()
         .zip(&kept_out)
         .filter_map(|(row, unreached)| Some((std::ptr::from_ref(row), unreached.as_ref()?)))
