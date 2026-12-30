@@ -1401,7 +1401,8 @@ For a fixed boolean expectation, regrade these actual expressions.
   member keys, optional calls and `window` or `globalThis` qualification.
   This is a shape rule. It assumes the named builtins and can also
   weaken a conversion of a boolean owner. A bare boolean owner call
-  still keeps its grade.
+  still keeps its grade, and RIPR-SPEC-0247 rule 5 gives the credit back
+  to `!` on a call to an owner declared `boolean` (#21991).
 - `String(x).startsWith(...)`, `String(x).includes(...)` and a regex
   literal's `test(...)` read smoke. A hit on an anchored plain literal
   regex such as `/^2$/` pins the complete string and keeps its grade; a
@@ -7255,7 +7256,13 @@ keys); do not take the next number.
   tell the versions apart: `a && b` to `a || b` or `a && true`, and `n > 0` to
   `n >= 0`, keep every `true`. Both conditions must only read, the result must
   be `true` or `false` itself (a called function must return nothing else),
-  and a clause the old result does not settle refuses. An edit that settles
+  and a clause the old result does not settle refuses. So does a return inside
+  the block of a `try`: the old condition may have thrown for a tested input,
+  and the `catch` returned the expected boolean (#21989). It does not refuse
+  when every judged call passes a string literal and the old expression cannot
+  throw for a string: the `catch` never ran. A return changed to a literal
+  gives the value the `catch` returned, and is judged as outside a `try`; a
+  test that checks what else the `catch` did is a known miss. An edit that settles
   both results, or only reorders or regroups the clauses, changes nothing and
   keeps its reading, and so does a line any other rule already speaks about.
   So does an edit whose two results are already worked out at a checked input

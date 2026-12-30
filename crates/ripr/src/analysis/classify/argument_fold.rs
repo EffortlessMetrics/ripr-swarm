@@ -286,7 +286,7 @@ fn block_chain(masked: &str, at: usize) -> Vec<(usize, bool)> {
         match ch {
             '{' => {
                 let module = masked[header_start..offset]
-                    .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                    .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                     .any(|word| word == "mod");
                 open.push((offset, module));
                 header_start = offset + 1;
@@ -342,7 +342,7 @@ pub(super) fn folded_argument(
     let text = argument.trim();
     if text.is_empty()
         || !text.chars().all(|ch| {
-            ch.is_ascii_alphanumeric()
+            crate::analysis::name_letter::is_settled_name_letter(ch)
                 || ch == '_'
                 || ch.is_whitespace()
                 || matches!(ch, '+' | '-' | '*' | '/' | '%' | '(' | ')')
@@ -355,13 +355,13 @@ pub(super) fn folded_argument(
     let mut resolved = false;
     let mut rest = text;
     while let Some(ch) = rest.chars().next() {
-        if !(ch.is_ascii_alphanumeric() || ch == '_') {
+        if !(crate::analysis::is_name_letter(ch) || ch == '_') {
             expression.push(ch);
             rest = &rest[ch.len_utf8()..];
             continue;
         }
         let end = rest
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .unwrap_or(rest.len());
         let (token, after) = rest.split_at(end);
         rest = after;
@@ -432,7 +432,7 @@ pub(super) fn folded_hop_argument(
     let text = argument.trim();
     if text.is_empty()
         || !text.chars().all(|ch| {
-            ch.is_ascii_alphanumeric()
+            crate::analysis::name_letter::is_settled_name_letter(ch)
                 || ch == '_'
                 || ch.is_whitespace()
                 || matches!(ch, '+' | '-' | '*' | '/' | '%' | '(' | ')')
@@ -445,13 +445,13 @@ pub(super) fn folded_hop_argument(
     let mut named = false;
     let mut rest = text;
     while let Some(ch) = rest.chars().next() {
-        if !(ch.is_ascii_alphanumeric() || ch == '_') {
+        if !(crate::analysis::is_name_letter(ch) || ch == '_') {
             expression.push(ch);
             rest = &rest[ch.len_utf8()..];
             continue;
         }
         let end = rest
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .unwrap_or(rest.len());
         let (token, after) = rest.split_at(end);
         rest = after;
@@ -523,7 +523,7 @@ fn file_imports(source: &str, name: &str) -> bool {
         let line = line.trim_start();
         (line.starts_with("use ") || line.starts_with("pub use "))
             && line
-                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .any(|word| word == name)
     })
 }
@@ -534,7 +534,7 @@ fn declaration_offsets(masked: &str, keyword: &str, name: &str) -> Vec<usize> {
     masked
         .match_indices(format!("{keyword} {name}").as_str())
         .filter_map(|(at, _)| {
-            let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+            let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
             let before = masked[..at].chars().next_back();
             let after = masked[at + width..].chars().next();
             (before.is_none_or(|ch| !word(ch)) && after.is_none_or(|ch| !word(ch))).then_some(at)
@@ -553,7 +553,7 @@ fn declared_in_associated_block(masked: &str, at: usize) -> bool {
                 let header = &masked[header_start..offset];
                 open.push(
                     header
-                        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                         .any(|word| matches!(word, "impl" | "trait")),
                 );
                 header_start = offset + 1;
