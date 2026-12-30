@@ -557,6 +557,44 @@ fn an_expression_has_the_value_javascript_gives_it() {
 }
 
 #[test]
+fn a_bit_operator_works_on_32_bits() {
+    for (expression, expected) in [
+        ("1 << 2", "4"),
+        ("1 << 31", "-2147483648"),
+        ("1 << 32", "1"),
+        ("1 << -1", "-2147483648"),
+        ("-9 >> 1", "-5"),
+        ("-9 >>> 28", "15"),
+        ("-1 >>> 0", "4294967295"),
+        ("5.9 | 0", "5"),
+        ("-5.9 | 0", "-5"),
+        ("4294967297 | 0", "1"),
+        ("2147483648 | 0", "-2147483648"),
+        ("-2147483649 | 0", "2147483647"),
+        ("1e21 | 0", "-559939584"),
+        ("NaN | 0", "0"),
+        ("Infinity | 1", "1"),
+        (r#""6" & 3"#, "2"),
+        ("6 ^ 3", "5"),
+        ("true | 4", "5"),
+        ("~5", "-6"),
+        ("~~-3.7", "-3"),
+        ("~NaN", "-1"),
+        ("null | 2", "2"),
+        (
+            "((h) => { h ^= 7; h <<= 3; h >>>= 1; return h; })(-9)",
+            "2147483584",
+        ),
+        (
+            r#"[..."abc"].reduce((h, c) => ((h << 5) - h + c.charCodeAt(0)) | 0, 0)"#,
+            "96354",
+        ),
+    ] {
+        assert_eq!(read(expression).as_deref(), Some(expected), "{expression}");
+    }
+}
+
+#[test]
 fn an_expression_outside_the_model_is_not_read() {
     let cases = [
         "Date.now()",
@@ -584,7 +622,9 @@ fn an_expression_outside_the_model_is_not_read() {
         "(function f() { return f; })()",
         "((n) => { while (true) { n = n + 1; } })(0)",
         "((f) => f(f))((f) => f(f))",
-        "1 << 2",
+        "1n << 2n",
+        "1n | 1",
+        "~1n",
         "parseInt(\"0x1f\", 16)",
         "parseInt(\"1\", 1)",
         "\"1\" == 1",

@@ -1302,7 +1302,11 @@ impl<'a> Run<'a> {
             UnaryOperator::UnaryPlus => Value::Num(operand.to_number()?),
             UnaryOperator::Typeof => text(operand.kind())?,
             UnaryOperator::Void => Value::Undefined,
-            UnaryOperator::BitwiseNot | UnaryOperator::Delete => return None,
+            UnaryOperator::BitwiseNot => match operand {
+                Value::Big(_) => return None,
+                operand => Value::Num(f64::from(!whole_32(operand.to_number()?))),
+            },
+            UnaryOperator::Delete => return None,
         })
     }
 
@@ -1631,6 +1635,42 @@ fn binary_value<'a>(
             }
             _ => return None,
         },
+        Op::BitwiseOR
+        | Op::BitwiseXOR
+        | Op::BitwiseAnd
+        | Op::ShiftLeft
+        | Op::ShiftRight
+        | Op::ShiftRightZeroFill => {
+            if matches!((left, right), (Value::Big(_), _) | (_, Value::Big(_))) {
+                return None;
+            }
+            let (a, b) = numbers()?;
+            Value::Num(of_bits(operator, whole_32(a), whole_32(b))?)
+        }
+    })
+}
+
+/// The number as the 32 bits a bit operator works on: the fraction goes, and
+/// what is too large wraps around.
+fn whole_32(number: f64) -> i32 {
+    if number.is_finite() {
+        (number.trunc() % 4_294_967_296.0) as i64 as i32
+    } else {
+        0
+    }
+}
+
+fn of_bits(operator: BinaryOperator, a: i32, b: i32) -> Option<f64> {
+    use BinaryOperator as Op;
+    // Only the last five bits of the distance count.
+    let by = b & 31;
+    Some(match operator {
+        Op::BitwiseOR => f64::from(a | b),
+        Op::BitwiseXOR => f64::from(a ^ b),
+        Op::BitwiseAnd => f64::from(a & b),
+        Op::ShiftLeft => f64::from((i64::from(a) << by) as i32),
+        Op::ShiftRight => f64::from(a >> by),
+        Op::ShiftRightZeroFill => ((i64::from(a) & 0xffff_ffff) >> by) as f64,
         _ => return None,
     })
 }
