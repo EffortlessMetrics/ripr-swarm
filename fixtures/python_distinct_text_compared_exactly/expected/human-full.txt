@@ -57,4 +57,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_distinct_text_compared_exactly/input --diff <cwd>/fixtures/python_distinct_text_compared_exactly/diff.patch --mode fast probe:app_names.py:python_preview:v1-3f7ba189
   ripr context --root <cwd>/fixtures/python_distinct_text_compared_exactly/input --diff <cwd>/fixtures/python_distinct_text_compared_exactly/diff.patch --mode fast --at probe:app_names.py:python_preview:v1-3f7ba189
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
