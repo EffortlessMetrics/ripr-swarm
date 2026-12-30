@@ -150,6 +150,7 @@ pub(in crate::analysis) use activation::{
     repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
     repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
     returned_comparison_view, signature_parameters, test_binds_owner_type,
+    threshold_move_separating_input,
 };
 pub(in crate::analysis) use activation::{
     UnreadItems, missing_guard_entry_discriminator, mounts_path_module,

@@ -11,6 +11,7 @@
 //! actionability flip is fail-closed and every ineligible state carries a
 //! typed reason.
 
+use super::classify::threshold_move_separating_input;
 pub(crate) use super::new_test_target::NewTestTargetAdmission;
 use super::seam_classification::ClassifiedSeam;
 use super::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind};
@@ -647,6 +648,64 @@ fn new_limit_from_missing_reason(reason: &str) -> Option<i128> {
     let inner = &reason[open + 1..close];
     let (_, value) = inner.rsplit_once(" = ")?;
     value.trim().parse().ok()
+}
+
+fn named_constant_boundary_token(value: &str) -> Option<&str> {
+    let trimmed = value.strip_suffix(" (equality boundary)")?;
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+pub(crate) fn substitute_named_constant_limit(expression: &str, name: &str, limit: i128) -> String {
+    let mut out = String::new();
+    let mut rest = expression;
+    while let Some(idx) = rest.find(name) {
+        let (before, after_name) = rest.split_at(idx);
+        let after = &after_name[name.len()..];
+        let valid_start = before
+            .chars()
+            .last()
+            .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+        let valid_end = after
+            .chars()
+            .next()
+            .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+        if valid_start && valid_end {
+            out.push_str(before);
+            out.push_str(&limit.to_string());
+            rest = after;
+        } else {
+            out.push_str(before);
+            out.push_str(name);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A separating owner input for a weak-oracle route on a changed const limit,
+/// when the only missing discriminator is that constant's equality boundary.
+pub(crate) fn named_constant_limit_weak_oracle_input(
+    entry: &ClassifiedSeam,
+) -> Option<(String, i128)> {
+    if boundary_weak_oracle_related_test(entry, true).is_none() {
+        return None;
+    }
+    let fact = entry.evidence.missing_discriminators.first()?;
+    let name = named_constant_boundary_token(&fact.value)?;
+    let new = new_limit_from_missing_reason(&fact.reason)?;
+    let expression = entry.seam.expression().trim();
+    for old in [new.saturating_sub(1), new.saturating_add(1)] {
+        if old == new {
+            continue;
+        }
+        let before = substitute_named_constant_limit(expression, name, old);
+        let after = substitute_named_constant_limit(expression, name, new);
+        if let Some((param, input)) = threshold_move_separating_input(&before, &after) {
+            return Some((param, input));
+        }
+    }
+    None
 }
 
 /// Whether the weak discriminate stage is the owner-value-masked reading

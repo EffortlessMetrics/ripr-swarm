@@ -15551,6 +15551,14 @@ mod receiver_boundary;
 
 mod moved_threshold;
 
+/// Names the left operand and a separating input for two literal-threshold
+/// comparisons of the same shape (#22282 weak-oracle guidance).
+pub(crate) fn threshold_move_separating_input(before: &str, after: &str) -> Option<(String, i128)> {
+    let moved = moved_threshold::ThresholdMove::read(before, after)?;
+    let input = moved.separating_input()?;
+    Some((moved.left, input))
+}
+
 #[cfg(test)]
 mod moved_threshold_tests;
 

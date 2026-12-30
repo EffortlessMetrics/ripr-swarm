@@ -210,10 +210,48 @@ fn weak_existing_test_route_stays_weak_oracle_not_stub_command() -> Result<(), S
             assert!(guidance.contains("equality boundary"));
             assert!(guidance.contains("weak_at_boundary"));
             assert!(guidance.contains("tests/weak.rs"));
+            assert!(
+                guidance.contains("`qty = 11`"),
+                "strict > limit must name a separating input, not only the boundary value 10: {guidance}"
+            );
             Ok(())
         }
         other => Err(format!("expected weak-oracle route, got {other:?}")),
     }
+}
+
+#[test]
+fn descending_limit_ge_routes_to_predicate_with_separating_input() -> Result<(), String> {
+    let source =
+        "const MAX: i64 = 10;\npub fn f(v: i64) -> i64 {\n    if v >= MAX { 1 } else { 2 }\n}\n";
+    let root = scratch_stub_crate("max-descend", source)?;
+    let decision = selected_route(
+        &root,
+        &const_diff("const MAX: i64 = 11;", "const MAX: i64 = 10;"),
+    )?;
+    expect_predicate_with_was(&decision, "v >= 11")?;
+    let config = RiprConfig::default();
+    let resolution = resolve_at_location(
+        &root,
+        &config,
+        "src/lib.rs",
+        3,
+        Some("predicate"),
+        &mut None,
+        OldCondition::Stated("v >= 11"),
+    )
+    .map_err(|error| format!("{error:?}"))?;
+    let stub = resolution
+        .outcome
+        .map_err(|refusal| refusal.reason().to_string())?;
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stub.derived_inputs,
+        vec!["v = 10".to_string()],
+        "a lowered inclusive limit must suggest the old threshold literal, not the new one that matches both versions"
+    );
+    assert_ne!(holds_ge(10, 11), holds_ge(10, 10));
+    Ok(())
 }
 
 #[test]

@@ -525,10 +525,11 @@ fn rust_test_stub_for_target(
             inputs,
         )
     };
-    let mut replaced_condition = None;
-    let body = match was.and_then(|was| {
+    let compared = was.and_then(|was| {
         separating::compare(seam, &signature, source, was).map(|compared| (was, compared))
-    }) {
+    });
+    let mut replaced_condition = None;
+    let mut body = match compared.as_ref() {
         None => body_for(SeamInputs::Boundary { replaces: false })?,
         Some((_, separating::Comparison::Same)) => return Err(TestStubRefusal::SameCondition),
         Some((was, separating::Comparison::Differ(choices))) => {
@@ -544,7 +545,7 @@ fn rust_test_stub_for_target(
             // Two inputs are tried at a few values only, so none of them
             // passing the other operands proves nothing.
             let mut pair_decided = false;
-            for choice in &choices {
+            for choice in choices {
                 let chosen_inputs = match choice {
                     Some(separation) => separation.inputs.clone(),
                     None => Some(boundary_inputs(seam, &signature))
@@ -584,6 +585,12 @@ fn rust_test_stub_for_target(
             chosen?
         }
     };
+    if replaced_condition.is_none()
+        && let Some((was, separating::Comparison::Differ(_))) = compared.as_ref()
+    {
+        replaced_condition = Some(was.to_string());
+    }
+    prefer_separating_derived_inputs(&mut body, compared.as_ref(), seam, source);
     // #8891: a second run for the same seam recomputes byte-identical text.
     // When the name collision is that earlier stub, the CLI reports "already
     // written" instead of suffixing a `_2` duplicate; a different test that
@@ -1752,6 +1759,85 @@ fn inputs_text(inputs: &[(String, String)]) -> String {
 /// Concrete boundary inputs from a single comparison over integer
 /// parameters. `x OP 10` sets `x = 10`; `a OP b` sets both to `100`; `x OP
 /// LIMIT` sets `x = LIMIT`. Anything else stays a `todo!()`.
+/// When `--was` established a separating input but the stub body took the new
+/// boundary (`v = LIMIT` instead of a literal that tells the versions apart),
+/// keep the separating hint in `derived_inputs` (#22282).
+fn prefer_separating_derived_inputs(
+    body: &mut StubBody,
+    compared: Option<&(&str, separating::Comparison)>,
+    seam: &RepoSeam,
+    source: &str,
+) {
+    let Some((was, separating::Comparison::Differ(choices))) = compared else {
+        return;
+    };
+    let mut hints = choices
+        .iter()
+        .find_map(|choice| choice.as_ref())
+        .map(|separation| separation.inputs.clone())
+        .unwrap_or_default();
+    if hints.is_empty() {
+        let new = seam.expression().trim();
+        let new = new.strip_prefix("if ").unwrap_or(new).trim();
+        let literal =
+            comparison_with_file_const_limits(new, source).unwrap_or_else(|| new.to_string());
+        if let Some((binding, value)) =
+            super::classify::threshold_move_separating_input(was, &literal)
+        {
+            hints.push((binding, value.to_string()));
+        }
+    }
+    for (binding, value) in &hints {
+        let hint = format!("{binding} = {value}");
+        if body
+            .derived_inputs
+            .iter()
+            .any(|derived| derived.starts_with(&format!("{binding} = ")))
+            && !body.derived_inputs.contains(&hint)
+        {
+            body.derived_inputs
+                .retain(|derived| !derived.starts_with(&format!("{binding} = ")));
+            body.derived_inputs.push(hint);
+        }
+    }
+}
+
+fn comparison_with_file_const_limits(expression: &str, source: &str) -> Option<String> {
+    let comparison = single_comparison(expression)?;
+    let name = [comparison.lhs.as_str(), comparison.rhs.as_str()]
+        .into_iter()
+        .find(|operand| {
+            let ident = operand.trim();
+            ident
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_uppercase() || ch == '_')
+                && ident
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        })?;
+    let limit = file_const_plain_integer(source, name.trim())?;
+    Some(super::repair_route::substitute_named_constant_limit(
+        expression,
+        name.trim(),
+        limit,
+    ))
+}
+
+fn file_const_plain_integer(source: &str, name: &str) -> Option<i128> {
+    let parse = parse_clean_source_file(source)?;
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Const::cast)
+        .find(|item| item.name().is_some_and(|id| id.text() == name))
+        .and_then(|item| {
+            let body = item.body()?.syntax().text().to_string();
+            body.trim().replace('_', "").parse().ok()
+        })
+}
+
 fn boundary_inputs(seam: &RepoSeam, signature: &OwnerSignature) -> Vec<(String, String)> {
     if seam.kind() != SeamKind::PredicateBoundary {
         return Vec::new();

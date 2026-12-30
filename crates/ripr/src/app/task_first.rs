@@ -864,7 +864,7 @@ const OWNER_VALUE_MASKED_WEAK_ORACLE_STEP: &str = "A related test already reache
 /// Wording when the only missing discriminator is a named const's equality
 /// boundary: repeating the same boundary input cannot separate revisions
 /// (#22282).
-const NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP: &str = "A related test already reaches the boundary input, but ripr grades its assertion as a weak check for this const limit equality boundary; add or adjust a call with an input on the changed side of the limit (for example the new threshold value), then assert the owner result, so the old and changed behavior differ.";
+const NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP: &str = "A related test already reaches the boundary input, but ripr grades its assertion as a weak check for this const limit equality boundary; add or adjust a call with an input that separates the old and changed behavior, then assert the owner result exactly, so the two versions differ.";
 
 /// `check`'s boundary-observed weak-oracle wording (the one domain constant)
 /// followed by the existing related test, when the seam is in that case
@@ -880,6 +880,16 @@ pub(crate) fn weak_oracle_guidance(entry: &crate::analysis::ClassifiedSeam) -> O
     } else if crate::analysis::repair_route::boundary_weak_oracle_related_test(entry, true)
         .is_some()
     {
+        if let Some((param, value)) =
+            crate::analysis::repair_route::named_constant_limit_weak_oracle_input(entry)
+        {
+            return Some(format!(
+                "{NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP} For this change, ripr expects an input such as `{param} = {value}` to separate the two versions. Related test: {}:{} {}",
+                crate::analysis::stable_path_text(&test.file),
+                test.line,
+                test.test_name
+            ));
+        }
         NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP
     } else {
         crate::domain::BOUNDARY_OBSERVED_WEAK_ORACLE_NEXT_STEP
