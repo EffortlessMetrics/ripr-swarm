@@ -6397,6 +6397,17 @@ keys); do not take the next number.
   advice names only input classes that change the result (not an empty
   operand when the fallback is `''`) and, when the owner writes the operand
   first, names that write instead of suggesting an input.
+  A related test that names no such class still witnesses the edit when it
+  shows the difference itself (#22621): the edit replaces one line, a strict
+  comparison of the whole owner call (or of the local that holds it) with a
+  written primitive runs unconditionally in the test, and running that call on
+  both versions gives the expected value on the new version alone.
+  `s === "a"` to `s === "a" || s === "c"` is so witnessed by
+  `expect(f("c")).toBe(true)`, and not by `f("a")` or `f("abc")`. A call that
+  the version reader does not run to its end, or that returns a promise, is no
+  such witness. This reading counts `undefined`, `NaN` and an omitted argument
+  for what the call receives, unless the test file binds such a global name. `crates/ripr/tests/typescript_added_operand.rs` holds the rows,
+  each run with Vitest on both versions.
   `crates/ripr/tests/typescript_added_fallback.rs` runs the binary over the
   issue shape, each credited input class and its withheld twin, the operator
   and owner-form variants, the unreadable-literal, numeric-key, `NaN` and

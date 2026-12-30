@@ -630,6 +630,7 @@ test = [
   { name = "typescript_added_alternative", path = "tests/typescript_added_alternative.rs", test = false },
   { name = "typescript_added_fallback", path = "tests/typescript_added_fallback.rs", test = false },
   { name = "typescript_added_guard", path = "tests/typescript_added_guard.rs", test = false },
+  { name = "typescript_added_operand", path = "tests/typescript_added_operand.rs", test = false },
   { name = "typescript_added_term_early_exit", path = "tests/typescript_added_term_early_exit.rs", test = false },
   { name = "typescript_alias_scan_nesting_budget", path = "tests/typescript_alias_scan_nesting_budget.rs", test = false },
   { name = "typescript_argument_boundary", path = "tests/typescript_argument_boundary.rs", test = false },
