@@ -1,0 +1,11 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,7 +7,7 @@ pub enum Kind {
+ pub fn weight(k: &Kind) -> u32 {
+     match *k {
+         Kind::Alpha => 1,
+-        Kind::Beta => 2,
++        Kind::Beta => 5,
+         _ => 3,
+     }
+ }

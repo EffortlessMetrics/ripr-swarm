@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::name_letter"))]
-use super::{is_name_byte_at, is_name_letter, starts_value_name};
+use super::{folds_to_itself, is_name_byte_at, is_name_letter, starts_value_name};
 
 #[test]
 fn letters_digits_and_accents_of_every_script_continue_a_name() {
@@ -45,4 +45,27 @@ fn a_byte_answers_for_its_whole_character() {
     }
     assert!(!is_name_byte_at(text.as_bytes(), text.len()));
     assert!(!is_name_byte_at(b"\xc3", 0));
+}
+
+#[test]
+fn only_letters_that_python_keeps_fold_to_themselves() {
+    for name in [
+        "price",
+        "größe",
+        "naïve_x",
+        "имя",
+        "値段",
+        "Ωmega",
+        "ひらがな",
+        "이름",
+    ] {
+        assert!(name.chars().all(folds_to_itself), "{name}");
+    }
+    // Fullwidth, the Kelvin sign, a ligature, the long s, a separate accent, a
+    // fullwidth low line, a letter-like symbol and a conjoining jamo.
+    for ch in [
+        'ｋ', '\u{212A}', 'ﬁ', 'ſ', '\u{0301}', '＿', '𝓀', '\u{0132}', '\u{11A8}', '\u{3099}',
+    ] {
+        assert!(!folds_to_itself(ch), "{ch:?}");
+    }
 }

@@ -258,7 +258,7 @@ pub(super) fn term_facts(
         .collect();
     let statement_unreadable: Vec<bool> = statement_texts
         .iter()
-        .map(|text| code_holds_non_ascii(text) || code_reader_stops_short(text))
+        .map(|text| code_may_fold_a_name(text) || code_reader_stops_short(text))
         .collect();
     let first_mention_lines = parameters
         .iter()
@@ -268,7 +268,7 @@ pub(super) fn term_facts(
             // in code may spell the parameter under such a normalization or a
             // confusable, so abstain for that parameter; non-ASCII string
             // data or comment text cannot name it.
-            if !parameter.name.is_ascii() {
+            if !parameter.name.chars().all(crate::analysis::folds_to_itself) {
                 return None;
             }
             let mut first = None;
@@ -384,14 +384,14 @@ fn code_mentions(text: &str, token: &str) -> bool {
     code_mention_count(text, token) > 0
 }
 
-/// Whether `text` holds a non-ASCII character outside strings and comments:
-/// such a character may spell an identifier in code, and Python may
+/// Whether `text` holds a character outside strings and comments that does not
+/// fold to itself: it may spell an identifier in code, and Python may
 /// normalize it onto another name (`K` is `K`), so a raw-text scan cannot
 /// safely read past it (#16221).
-fn code_holds_non_ascii(text: &str) -> bool {
+fn code_may_fold_a_name(text: &str) -> bool {
     let mut hidden = PythonHiddenCode::new(text);
     text.char_indices()
-        .any(|(offset, ch)| !ch.is_ascii() && !hidden.hides(offset))
+        .any(|(offset, ch)| !crate::analysis::folds_to_itself(ch) && !hidden.hides(offset))
 }
 
 /// Whether `text` holds a single-line f-string whose quote pairing cannot be
@@ -406,7 +406,7 @@ fn code_reader_stops_short(text: &str) -> bool {
 
 /// How many times `text` holds `token` as code (see `code_mentions`).
 pub(super) fn code_mention_count(text: &str, token: &str) -> usize {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let word = token.chars().all(is_word);
     let mut hidden = PythonHiddenCode::new(text);
     text.match_indices(token)
@@ -533,31 +533,29 @@ fn changed_call_term<'a>(old_line: &'a str, new_line: &'a str) -> Option<CallTer
     let before = longer.get(..prefix)?.trim_end();
     let after = longer.get(prefix + middle.len()..)?.trim_start();
     let last_word = before
-        .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .rsplit(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .next()
         .unwrap_or_default();
-    let operand_ends = before
-        .chars()
-        .last()
-        .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '"' | '\''))
-        && !matches!(
-            last_word,
-            "return"
-                | "yield"
-                | "in"
-                | "is"
-                | "and"
-                | "or"
-                | "not"
-                | "if"
-                | "else"
-                | "lambda"
-                | "await"
-                | "raise"
-                | "assert"
-                | "del"
-                | "except"
-        );
+    let operand_ends = before.chars().last().is_some_and(|ch| {
+        crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ')' | ']' | '"' | '\'')
+    }) && !matches!(
+        last_word,
+        "return"
+            | "yield"
+            | "in"
+            | "is"
+            | "and"
+            | "or"
+            | "not"
+            | "if"
+            | "else"
+            | "lambda"
+            | "await"
+            | "raise"
+            | "assert"
+            | "del"
+            | "except"
+    );
     // At the end of the line the expression must end too: an open bracket or
     // a `\` continuation can carry a `* 2` on the next line.
     let line_ends_expression =
@@ -572,7 +570,11 @@ fn changed_call_term<'a>(old_line: &'a str, new_line: &'a str) -> Option<CallTer
     let call = term.strip_prefix(['+', '-'])?.trim_start();
     let open = call.find('(')?;
     let callee = &call[..open];
-    if callee.is_empty() || !callee.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
+    if callee.is_empty()
+        || !callee
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+    {
         return None;
     }
     let arguments = call[open + 1..].strip_suffix(')')?;
@@ -1042,7 +1044,7 @@ fn return_line_is_value_expression(line: &str) -> bool {
         return false;
     }
     let ident_len = rest
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '.'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'))
         .unwrap_or(rest.len());
     ident_len == 0 || !rest[ident_len..].trim_start().starts_with('(')
 }

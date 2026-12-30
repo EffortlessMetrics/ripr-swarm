@@ -444,7 +444,7 @@ fn find_triple_open(code: &str) -> Option<(char, usize)> {
 }
 
 fn read_framework_evidence_prefix(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
+    let file = crate::bounded_input::open_repository_file(path).ok()?;
     let mut buf = Vec::new();
     file.take(PYTHON_FRAMEWORK_EVIDENCE_PREFIX_BYTES + 1)
         .read_to_end(&mut buf)
@@ -2403,7 +2403,7 @@ fn is_plain_decorator(text: &str) -> bool {
         && !head.ends_with('.')
         && head
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '.');
     if !plain_head {
         return false;
     }
@@ -2456,8 +2456,9 @@ fn is_typing_import_line(line: &str) -> bool {
     let module_import = ["import typing", "import typing_extensions"]
         .iter()
         .any(|prefix| {
-            line.strip_prefix(prefix)
-                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+            line.strip_prefix(prefix).is_some_and(|rest| {
+                !rest.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
+            })
         });
     (line.starts_with("from typing import")
         || line.starts_with("from typing_extensions import")
@@ -2505,7 +2506,7 @@ fn contains_word(line: &str, word: &str) -> bool {
     line.match_indices(word).any(|(start, _)| {
         let before = line[..start].chars().next_back();
         let after = line[start + word.len()..].chars().next();
-        let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+        let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
         !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
     })
 }
