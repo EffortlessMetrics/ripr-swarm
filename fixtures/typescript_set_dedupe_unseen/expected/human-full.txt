@@ -39,7 +39,7 @@ Preview actionability
   category: complete_repair_packet
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == list.slice()` in the related test, shaped like `expect(f([2, 1])).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == list.slice()` in the related test, shaped like `expect(f([2, 1])).toEqual(expected)`
   raw evidence: src/m.ts:2 (typescript_preview_probe) source=probe:src_m.ts:typescript_preview:222b0fe9 owner=f
 
 Static exposure
@@ -72,7 +72,7 @@ TypeScript preview card (advisory)
   verify: npx --no-install vitest run src/m.test.ts
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == list.slice()` in the related test, shaped like `expect(f([2, 1])).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == list.slice()` in the related test, shaped like `expect(f([2, 1])).toEqual(expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -82,7 +82,7 @@ TypeScript repair packet (advisory)
   canonical gap: gap:typescript:typescript_preview:222b0fe9
   source: f at src/m.ts:2
   related test: src/m.test.ts::keeps the order
-  oracle: expect(f([2, 1])).toBe(expected)
+  oracle: expect(f([2, 1])).toEqual(expected)
   edit surface: src/m.test.ts
   verify: npx --no-install vitest run src/m.test.ts
   receipt: ripr receipt write --gap gap:typescript:typescript_preview:222b0fe9 --verify-command 'npx --no-install vitest run src/m.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A222b0fe9.json'
@@ -102,4 +102,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_set_dedupe_unseen/input --diff <cwd>/fixtures/typescript_set_dedupe_unseen/diff.patch --mode fast probe:src_m.ts:typescript_preview:222b0fe9
   ripr context --root <cwd>/fixtures/typescript_set_dedupe_unseen/input --diff <cwd>/fixtures/typescript_set_dedupe_unseen/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:222b0fe9
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
