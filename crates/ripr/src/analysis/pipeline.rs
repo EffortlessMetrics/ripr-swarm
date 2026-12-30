@@ -406,6 +406,7 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
     // cannot ride the scope destructor through an early error return.
     let probe_base = loaded.effective_base.clone();
     let loaded_base_commit = loaded.resolved_base_commit.clone();
+    let loaded_head_commit = loaded.resolved_head_commit.clone();
     let probe_token = cancellation::current_token();
     std::thread::scope(|scope| {
         let probes = probe_base.as_deref().map(|base| {
@@ -424,6 +425,7 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
                         options.git_timeout,
                         loaded_base_commit.as_deref(),
                         None,
+                        loaded_head_commit.as_deref(),
                     )
                 })
             })
@@ -454,6 +456,7 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
             drop_never_analyzed_untracked_paths(&mut result, language_config);
         }
         result.analyzed_revisions = analyzed_revisions;
+        diff::merge_head_commit_naming_limitation(&mut result)?;
         bind_effective_base(&mut result, loaded.effective_base)?;
         Ok(result)
     })
@@ -567,6 +570,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
     // through an early error return.
     let probe_base = loaded.effective_base.clone();
     let loaded_base_commit = loaded.resolved_base_commit.clone();
+    let loaded_head_commit = loaded.resolved_head_commit.clone();
     let loaded_merge_base = loaded.merge_base_origin.clone();
     let probe_token = cancellation::current_token();
     // #7716 review: capture THIS invocation's test observer on the invoking
@@ -604,6 +608,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
                         options.git_timeout,
                         loaded_base_commit.as_deref(),
                         loaded_merge_base.as_deref(),
+                        loaded_head_commit.as_deref(),
                     )
                 });
                 (excluded, analyzed)
@@ -638,6 +643,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
         result.ignored_source_paths = ignored;
         drop_never_analyzed_untracked_paths(&mut result, language_config);
         result.analyzed_revisions = analyzed;
+        diff::merge_head_commit_naming_limitation(&mut result)?;
         bind_effective_base(&mut result, loaded.effective_base)?;
         Ok(result)
     })
