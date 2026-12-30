@@ -14,6 +14,7 @@ tests = [
   "crates/ripr/src/output/typescript_preview_card/tests.rs::typescript_preview_card_smoke_error_path_avoids_value_equality_shape",
   "crates/ripr/src/output/typescript_preview_card/tests.rs::typescript_preview_card_handled_error_path_encourages_return_value_equality",
   "crates/ripr/src/output/typescript_preview_card/tests.rs::typescript_preview_card_exposed_error_path_suggests_no_extra_assertion",
+  "crates/ripr/src/output/typescript_preview_card/tests.rs::typescript_preview_card_error_path_keeps_the_advice_of_an_error_check",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/oracle/throws_advice.rs::error_path_recommendation",

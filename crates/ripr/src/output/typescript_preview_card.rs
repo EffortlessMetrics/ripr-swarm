@@ -370,10 +370,25 @@ fn suggested_assertion_shape(
             .to_string();
     }
 
-    if matches!(finding.probe.family, ProbeFamily::ErrorPath) {
-        if finding.class == ExposureClass::Exposed {
-            return "Related evidence already discriminates the changed error-path behavior; no additional assertion shape is suggested.".to_string();
-        }
+    let is_error_path = matches!(finding.probe.family, ProbeFamily::ErrorPath);
+    if is_error_path
+        && finding.class == ExposureClass::Exposed
+        && !matches!(oracle_kind, Some(OracleKind::ExactErrorVariant))
+    {
+        return "Related evidence already discriminates the changed error-path behavior; no additional assertion shape is suggested.".to_string();
+    }
+    // A test that already checks for an error, or a mock, keeps the shape that
+    // names what its own check lacks (#17576).
+    if is_error_path
+        && !matches!(
+            oracle_kind,
+            Some(
+                OracleKind::BroadError
+                    | OracleKind::ExactErrorVariant
+                    | OracleKind::MockExpectation
+            )
+        )
+    {
         let handled = finding
             .recommended_next_step
             .as_deref()
@@ -392,6 +407,9 @@ fn suggested_assertion_shape(
             }
             Some(OracleKind::SmokeOnly) => {
                 "Add a throw, rejection, or caller-observable assertion for the changed error path rather than escalating with a value equality check.".to_string()
+            }
+            _ if handled => {
+                "Add an exact-value assertion on the return value or other effect that reaches the caller.".to_string()
             }
             _ => "Add an exact error payload or variant assertion for the changed error path."
                 .to_string(),
