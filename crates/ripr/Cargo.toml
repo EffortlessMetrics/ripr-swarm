@@ -586,6 +586,7 @@ test = [
   { name = "terminal_styling_inert", path = "tests/terminal_styling_inert.rs", test = false },
   { name = "test_file_macro_crate_path", path = "tests/test_file_macro_crate_path.rs", test = false },
   { name = "test_file_type_call_identity", path = "tests/test_file_type_call_identity.rs", test = false },
+  { name = "test_that_tells_versions_apart", path = "tests/test_that_tells_versions_apart.rs", test = false },
   { name = "tested_private_helper_reach_21668", path = "tests/tested_private_helper_reach_21668.rs", test = false },
   { name = "text_exit_other_input_20831", path = "tests/text_exit_other_input_20831.rs", test = false },
   { name = "text_format_21438", path = "tests/text_format_21438.rs", test = false },

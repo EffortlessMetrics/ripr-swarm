@@ -80,6 +80,8 @@ mod terminal_styling_inert;
 mod test_file_macro_crate_path;
 #[path = "test_file_type_call_identity.rs"]
 mod test_file_type_call_identity;
+#[path = "test_that_tells_versions_apart.rs"]
+mod test_that_tells_versions_apart;
 #[path = "tested_private_helper_reach_21668.rs"]
 mod tested_private_helper_reach_21668;
 #[path = "text_exit_other_input_20831.rs"]

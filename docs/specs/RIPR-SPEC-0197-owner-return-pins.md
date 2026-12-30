@@ -7859,6 +7859,34 @@ it settle; where they do not, it is not read. `next()` on a local iterator and `
 take their value out before the rest of the statement is read. A call that may be
 skipped, in a closure, a branch or the right side of `&&`, is not read.
 
+### A test that tells the versions apart (#23021)
+
+The run on both versions also gives credit. When no rule has credited a finding, and its
+line is all that changed in the function, an assertion that holds on one version and
+fails on the other is what notices the change. The finding reads `exposed` and names it.
+It may hold on the new version, or be one that held before the change and now fails.
+
+All of these hold, or the finding keeps its class:
+
+- the assertion is an `assert_eq!`, or an `assert!` that orders no two values;
+- both sides are read on both versions, and one of them has a single value;
+- no value is a constant ripr has not followed, a float that may round otherwise, or of a
+  type that does not derive `PartialEq`;
+- the assertion runs: it is a statement of the test, or of a table row or check that
+  the reading has written out, nothing before it leaves the test, and neither the test
+  nor a module around it may be compiled out;
+- `assert_eq!` and the names the values use are those of the standard library, and the
+  call can only be one of the changed function: no `cfg`, module, import or trait, on
+  either version, may lead it elsewhere;
+- no other assertion of the test that ripr reads fails on the version on which this one
+  holds, since the test would then fail on both;
+- every file of the workspace is indexed.
+
+A moved limit is not credited this way. A test far from the new limit may tell the
+versions apart and still miss a wrong operator, so the boundary rules decide. A changed
+condition is credited when nothing on its line is ordered, or when only `>` and `>=`, or
+`<` and `<=`, are swapped: such versions differ at the limit alone.
+
 ### A return before the changed condition (#22965)
 
 A test at the boundary of a changed condition shows nothing when the function has

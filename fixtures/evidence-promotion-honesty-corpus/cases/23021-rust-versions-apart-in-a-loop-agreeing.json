@@ -1,0 +1,25 @@
+{
+  "id": "23021-rust-versions-apart-in-a-loop-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/versions_apart_in_a_loop_agreeing",
+  "vector": "an_assertion_that_holds_on_both_versions",
+  "control": "must_stay_static_unknown",
+  "probe_family": "static_unknown",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,7 +1,7 @@
+ pub fn rest(n: i32) -> i32 {
+     let mut left = n;
+     for step in 0..3 {
+-        left += step;
++        left -= step;
+     }
+     left
+ }
