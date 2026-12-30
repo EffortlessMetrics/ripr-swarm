@@ -28,7 +28,7 @@ pub(super) fn unique_command_test_dir(label: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!(
+    crate::testing::fixture_temp_dir().join(format!(
         "ripr-command-{label}-{}-{stamp}",
         std::process::id()
     ))
@@ -1227,8 +1227,6 @@ fn policy_history_command_writes_reports() -> Result<(), String> {
         &current.display().to_string(),
         "--history",
         &history.display().to_string(),
-        "--commit",
-        "HEAD",
         "--pr-number",
         "123",
         "--out",
@@ -1301,8 +1299,6 @@ fn policy_history_out_jsonl_is_opt_in_and_feeds_non_null_trend() -> Result<(), S
         "history",
         "--current",
         &current.display().to_string(),
-        "--commit",
-        "HEAD",
         "--pr-number",
         "1",
         "--out",
@@ -1337,8 +1333,6 @@ fn policy_history_out_jsonl_is_opt_in_and_feeds_non_null_trend() -> Result<(), S
         &current.display().to_string(),
         "--history",
         &jsonl.display().to_string(),
-        "--commit",
-        "HEAD",
         "--pr-number",
         "2",
         "--out",

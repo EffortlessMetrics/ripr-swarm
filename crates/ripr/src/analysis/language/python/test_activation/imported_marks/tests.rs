@@ -1,0 +1,88 @@
+use super::super::super::owners_tests::extract_tests;
+use super::super::{activation_control, never_runs};
+use super::*;
+
+const SKIP: &str = "import pytest\nneeds = pytest.mark.skip(reason='off')\n";
+fn read(header: &str, files: &[(&str, &str)]) -> PythonTest {
+    let path = Path::new("tests/test_price.py");
+    let source = format!("{header}\ndef test_price():\n    assert price(2) == 6\n");
+    let mut sources = HashMap::from([(path.to_owned(), source.clone())]);
+    sources.extend(files.iter().map(|(p, s)| (PathBuf::from(p), s.to_string())));
+    let mut tests = extract_tests(path, &source);
+    apply_imported_marks(&mut tests, &sources);
+    assert_eq!(tests.len(), 1);
+    tests.remove(0)
+}
+
+#[test]
+fn a_direct_import_of_a_workspace_skip_leaves_collection_conditional() {
+    for (path, module) in [
+        ("flags.py", "flags"),
+        ("tests/conftest.py", "conftest"),
+        ("checks/flags.py", "checks.flags"),
+        ("src/flags.py", "flags"),
+    ] {
+        let test = read(
+            &format!("from {module} import needs as required\n@required"),
+            &[(path, SKIP)],
+        );
+        assert!(
+            activation_control(&test)
+                .is_some_and(|name| name.starts_with("imported pytest.mark.skip from ")),
+            "{path}"
+        );
+        assert_eq!(never_runs(&test), None);
+    }
+}
+
+#[test]
+fn ambiguous_imports_rebinding_and_inactive_marks_keep_credit() {
+    let header = "from flags import needs\n@needs";
+    for provider in [
+        "import pytest\nneeds = pytest.mark.skipif(False, reason='no')\n",
+        "import pytest\npytest = other\nneeds = pytest.mark.skip\n",
+        "import pytest\nneeds = pytest.mark.slow\n",
+        "import pytest\nneeds = pytest.mark.skip\nneeds = pytest.mark.slow\n",
+    ] {
+        assert_eq!(
+            activation_control(&read(header, &[("flags.py", provider)])),
+            None
+        );
+    }
+    assert_eq!(
+        activation_control(&read(
+            header,
+            &[("flags.py", SKIP), ("tests/flags.py", SKIP)]
+        )),
+        None
+    );
+    assert_eq!(
+        activation_control(&read(
+            "from flags import needs\nneeds = lambda fn: fn\n@needs",
+            &[("flags.py", SKIP)]
+        )),
+        None
+    );
+}
+
+#[test]
+fn imported_noop_and_forwarding_decorators_have_different_activation() {
+    let stub = "def disabled(fn):\n    def replacement():\n        pass\n    return replacement\n";
+    let header = "from helpers import disabled as off\n@off";
+    let test = read(header, &[("helpers.py", stub)]);
+    assert_eq!(
+        activation_control(&test),
+        Some("imported decorator returning a no-op function from helpers")
+    );
+    assert_eq!(never_runs(&test), None);
+    let live = stub.replace("pass", "return fn()");
+    assert_eq!(
+        activation_control(&read(header, &[("helpers.py", &live)])),
+        None
+    );
+    let stacked = format!("{header}\n@other");
+    assert_eq!(
+        activation_control(&read(&stacked, &[("helpers.py", stub)])),
+        None
+    );
+}

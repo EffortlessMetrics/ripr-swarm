@@ -272,6 +272,57 @@ fn agent_verify_missing_snapshot_is_plain_words() -> Result<(), String> {
 }
 
 #[test]
+fn agent_verify_missing_root_is_plain_words() -> Result<(), String> {
+    let dir = fixture("input-err-verify-root")?;
+    let root = dir.join("absent").display().to_string();
+    let output = run_ripr(&[
+        "agent", "verify", "--root", &root, "--before", "a.json", "--after", "b.json", "--json",
+    ]);
+    let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("agent verify root ")
+            && stderr
+                .contains("cannot be resolved (not found); pass an existing directory as --root"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("canonicalize"), "{stderr}");
+    assert_plain(&stderr);
+    Ok(())
+}
+
+#[test]
+fn agent_brief_diff_under_a_file_is_plain_words() -> Result<(), String> {
+    let dir = fixture("input-err-brief-diff")?;
+    write(&dir.join("notes.txt"), b"not a directory")?;
+    let root = dir.display().to_string();
+    let diff = dir
+        .join("notes.txt")
+        .join("change.patch")
+        .display()
+        .to_string();
+    let output = run_ripr(&["agent", "brief", "--root", &root, "--diff", &diff, "--json"]);
+    let stderr = stderr_of(&output);
+    // A path through a regular file is `ENOTDIR` on Unix and `ERROR_PATH_NOT_FOUND`
+    // on Windows, which reads as `NotFound`. The reader words each failure the way
+    // the host reports it (#9851), never as a raw errno (#19665).
+    let reason = if cfg!(windows) {
+        "not found"
+    } else {
+        "Not a directory"
+    };
+    assert!(
+        stderr.contains("failed to read agent brief --diff file ")
+            && stderr.contains(&format!(
+                "change.patch: {reason}; pass the path of an existing unified diff file"
+            )),
+        "{stderr}"
+    );
+    assert_plain(&stderr);
+    Ok(())
+}
+
+#[test]
 fn feedback_export_into_a_file_is_plain_words() -> Result<(), String> {
     let dir = fixture("input-err-feedback-out")?;
     let blocker = dir.join("x.txt");
