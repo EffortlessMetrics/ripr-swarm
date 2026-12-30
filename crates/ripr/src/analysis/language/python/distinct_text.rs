@@ -27,6 +27,7 @@ use super::bool_oracle::count_bindings;
 use super::expr_full_name;
 use super::module_constants::assigned_attribute_names;
 use super::source_facts::parse_module_result;
+use super::static_limits::test_has_mocked_module;
 use super::{PythonAssertion, PythonTest};
 use rustpython_parser::ast::{self, CmpOp, Constant, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::{Mode, StringKind, Tok, lexer::lex};
@@ -106,8 +107,17 @@ const STOPPING_NAMES: [&str; 9] = [
 ];
 
 /// Names that hand a test its own arguments, or compare equal to anything.
-const REFUSED_TEST_NAMES: [&str; 8] = [
-    "locals", "vars", "eval", "exec", "request", "inspect", "fail", "ANY",
+const REFUSED_TEST_NAMES: [&str; 10] = [
+    "locals",
+    "vars",
+    "eval",
+    "exec",
+    "request",
+    "inspect",
+    "fail",
+    "ANY",
+    "__contains__",
+    "__eq__",
 ];
 
 /// Attributes that hold the text a program wrote: of `capsys`, `caplog`,
@@ -874,11 +884,22 @@ fn pinned_in(
         if !runs_to_the_end(&test.file, source, &function, &read, sources, tests, memo) {
             return None;
         }
+        // A mock told what to answer (`fake.out.__contains__.return_value = True`)
+        // answers for any text.
+        if sources
+            .iter()
+            .any(|(_, source)| source.contains("__contains__.") || source.contains("__eq__."))
+        {
+            return None;
+        }
         // `str(...)` cannot answer `==` for itself; another value can when
-        // some class of the workspace defines the comparison.
-        let text_only = sources.iter().any(|(_, source)| {
-            source.contains("def __eq__") || source.contains("def __contains__")
-        });
+        // some class of the workspace defines the comparison, and so can a
+        // mock.
+        let text_only = test_has_mocked_module(test)
+            || test.constant_rebinding.fixture_substitution
+            || sources.iter().any(|(_, source)| {
+                source.contains("def __eq__") || source.contains("def __contains__")
+            });
         let assertion_line = pinning_assertion(text, source, &function, &read.literals, text_only)?;
         test.assertions
             .iter()

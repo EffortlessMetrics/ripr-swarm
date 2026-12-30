@@ -978,7 +978,9 @@ a runtime skip outside its other tests. When a class of the workspace defines
 output of a run (`.out`, `.err`, `.output`, `.stdout`, `.stderr`, `.text`). The
 test's file must import from the package that holds the changed file, or one of
 its tests must reach the function: a test of a command line calls no function
-by name. A file that is
+by name. A test that replaces names (`monkeypatch.setattr`, `mock.patch`) is
+read too, with such a compared value: no replacement holds the text, so none
+can have supplied it. A file that is
 not Python and holds the text in or below the folder of the test or of the
 changed file refuses the reading too. Texts that come from other data files or
 from installed packages are not checked, nor is code that rewrites the new text back

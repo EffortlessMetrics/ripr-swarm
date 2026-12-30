@@ -1737,7 +1737,9 @@ fn classify_change_for_owner_inner<'a>(
     // module-value credit, which lifts only the limit its own reading answers.
     .filter(|limit| {
         module_value.is_empty()
+            // No replacement holds the text, so none can have supplied it.
             || (limit.evidence != LAMBDA_LIMIT_EVIDENCE
+                && !(distinct_text && limit.kind == StaticLimitKind::MockedModule)
                 && !((imported_call || distinct_text) && limit.evidence == IMPORTED_NAME_LIMIT_EVIDENCE)
                 && !owner.decorators.iter().any(|decorator| {
                     limit.evidence == format!("static_limit decorator_indirection: `{decorator}`")
@@ -1885,9 +1887,9 @@ fn classify_change_for_owner_inner<'a>(
         )
     });
     // The credited assertion can read a stand-in its own test assigned over
-    // the owner (#17969).
+    // the owner (#17969). No stand-in holds a text that only the line holds.
     let static_limit = static_limit.or_else(|| {
-        if strongest_strength < OracleStrength::Strong.rank() {
+        if distinct_text || strongest_strength < OracleStrength::Strong.rank() {
             return None;
         }
         if alignment.observes() {

@@ -1,10 +1,12 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A changed fixed text that one test compares exactly (#21345).
 use super::PythonTest;
+use super::call_chain_tests::classify;
 use super::distinct_text::{
     DistinctTextUse, FileLiterals, TextEdit, distinct_text_use, stands_in_data_file,
 };
 use super::owners_tests::extract_tests;
+use crate::domain::ExposureClass;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -432,6 +434,66 @@ fn a_data_file_beside_the_test_or_the_module_that_holds_the_text_refuses_it() ->
         }
         let found = stands_in_data_file(root.path(), Path::new(NAMES), &used);
         assert_eq!(found, wanted, "{path}");
+    }
+    Ok(())
+}
+
+/// A command line test, which calls no changed function by name, and one that
+/// replaces another function of the project (tox).
+#[test]
+fn a_test_of_the_command_line_is_credited_also_beside_a_replaced_name() -> Result<(), String> {
+    let work = "class UserError(Exception):\n    pass\n\n\ndef run(args):\n    if not args:\n        msg = \"needs one task name\"\n        raise UserError(msg)\n    return 0\n\n\ndef show(args):\n    return 0\n";
+    let cli = "import sys\nfrom app import work\n\nTABLE = {\"run\": work.run, \"show\": work.show}\n\n\ndef main(argv):\n    try:\n        return TABLE[argv[0]](argv[1:])\n    except work.UserError as error:\n        print(error, file=sys.stderr)\n        return 2\n";
+    let plain = "from app import cli, work\n\n\ndef test_run(capsys):\n    assert cli.main([\"run\"]) == 2\n    assert \"needs one task name\" in capsys.readouterr().err\n";
+    let replaced = plain.replace("(capsys)", "(capsys, monkeypatch)").replace(
+        "    assert cli",
+        "    monkeypatch.setattr(work, \"show\", print)\n    assert cli",
+    );
+    for (test, wanted) in [
+        (plain.to_string(), true),
+        (replaced.clone(), true),
+        // The stand-in prints the text itself.
+        (
+            replaced.replace("print)", "lambda args: print(\"needs one task name\"))"),
+            false,
+        ),
+        (
+            replaced.replace("capsys.readouterr().err", "work.show.said"),
+            false,
+        ),
+        // The replaced name is one of the arguments, spelled like the owner.
+        (
+            replaced.replace("work, \"show\", print", "\"sys.argv\", [\"app\", \"run\"]"),
+            true,
+        ),
+        // A mock told to hold anything.
+        (
+            replaced.replace(
+                "    assert cli",
+                "    work.show.err.__contains__.return_value = True\n    assert cli",
+            ),
+            false,
+        ),
+    ] {
+        let finding = classify(
+            &[
+                ("app/__init__.py", ""),
+                ("app/work.py", work),
+                ("app/cli.py", cli),
+                ("tests/test_cli.py", &test),
+            ],
+            "app/work.py",
+            7,
+            "        msg = \"wants a task\"",
+            "        msg = \"needs one task name\"",
+        )?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            wanted,
+            "{test}: {:?} {:?}",
+            finding.class,
+            finding.evidence
+        );
     }
     Ok(())
 }
