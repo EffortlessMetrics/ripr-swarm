@@ -32,6 +32,13 @@ use std::sync::Arc;
 /// headroom the probe-classification pool gets.
 const DECLARING_READ_STACK_BYTES: usize = 16 * 1024 * 1024;
 
+/// Which side of a changed file is read for touched declarations.
+#[derive(Clone, Copy)]
+enum ChangedSide {
+    New,
+    Old,
+}
+
 /// How many files outside the index are read for their gates (#15037).
 const OMITTED_GATE_SOURCE_BUDGET: usize = 64;
 
@@ -1125,25 +1132,29 @@ impl ModuleDeclarations {
     /// (a parse and tree walk recurse over source nesting) when `parallel`
     /// and more than one file is given.
     fn read_declaring_parts(declaring: &[(&Path, &str)], parallel: bool) -> Vec<Self> {
-        if parallel && declaring.len() > 1 {
+        Self::read_parts(declaring, parallel, |(file, source)| {
+            Self::read_declaring_file(file, source)
+        })
+    }
+
+    /// The part `read` gives for each of `files`, in input order, read on a
+    /// worker pool when `parallel` and more than one file is given.
+    fn read_parts<T: Sync>(
+        files: &[T],
+        parallel: bool,
+        read: impl Fn(&T) -> Self + Sync,
+    ) -> Vec<Self> {
+        if parallel && files.len() > 1 {
             let pool = rayon::ThreadPoolBuilder::new()
                 .stack_size(DECLARING_READ_STACK_BYTES)
                 .thread_name(|worker| format!("ripr-modread-{worker}"))
                 .build();
             if let Ok(pool) = pool {
                 use rayon::prelude::*;
-                return pool.install(|| {
-                    declaring
-                        .par_iter()
-                        .map(|(file, source)| Self::read_declaring_file(file, source))
-                        .collect()
-                });
+                return pool.install(|| files.par_iter().map(&read).collect());
             }
         }
-        declaring
-            .iter()
-            .map(|(file, source)| Self::read_declaring_file(file, source))
-            .collect()
+        files.iter().map(read).collect()
     }
 
     /// The reading of one declaring file alone.
@@ -1200,8 +1211,46 @@ impl ModuleDeclarations {
         reading
     }
 
-    /// Fold the reading of one declaring file into this one.
-    fn merge_declaring(&mut self, part: Self) {
+    /// The declarations and gates one side of a changed file holds on its
+    /// changed lines. The old side is rebuilt from the diff here, so a large
+    /// diff rebuilds it on a worker too.
+    fn read_changed_side(changed: &ChangedFile, new_source: &str, side: ChangedSide) -> Self {
+        let mut reading = Self::default();
+        match side {
+            ChangedSide::New => {
+                let added = changed.added_lines.iter().map(|line| line.line).collect();
+                reading.note_touched(&changed.path, new_source, &added, DiffSide::Added);
+            }
+            ChangedSide::Old => {
+                let old_source = super::reconstruct_old_source(new_source, changed);
+                // The tests of a diff run against its old code as they are now.
+                if !is_test_file(&changed.path) {
+                    reading.old_sources.insert(
+                        changed.path.clone(),
+                        match old_source.as_deref() {
+                            None => OldSource::Unread,
+                            Some("") => OldSource::Absent,
+                            Some(text) => OldSource::Text(Arc::from(text)),
+                        },
+                    );
+                }
+                if changed.removed_lines.is_empty() {
+                    return reading;
+                }
+                if let Some(old_source) = old_source {
+                    let removed = changed.removed_lines.iter().map(|line| line.line).collect();
+                    reading.note_touched(&changed.path, &old_source, &removed, DiffSide::Removed);
+                } else {
+                    reading.unreadable = true;
+                }
+            }
+        }
+        reading
+    }
+
+    /// Fold the reading of one file, or of one side of a changed file, into
+    /// this one.
+    fn merge_part(&mut self, part: Self) {
         let Self {
             gated,
             gated_names,
@@ -1234,10 +1283,11 @@ impl ModuleDeclarations {
             binds_sysroot,
             changed_binds_sysroot,
             unreadable,
-            // Only a changed file has an old side.
-            old_sources: _,
+            old_sources,
+            // Set only once every file is read.
             ambiguous_rename: _,
         } = part;
+        self.old_sources.extend(old_sources);
         self.gated.extend(gated);
         self.gated_names.extend(gated_names);
         self.gated_files.extend(gated_files);
@@ -1299,8 +1349,8 @@ impl ModuleDeclarations {
         Self::read_with(declaring_files, changed_files, omitted, true)
     }
 
-    /// [`Self::read_with_omitted`], with the declaring files read on a worker
-    /// pool only when `parallel`. The reading is the same either way.
+    /// [`Self::read_with_omitted`], with the files read on a worker pool only
+    /// when `parallel`. The reading is the same either way.
     fn read_with<'a>(
         declaring_files: impl IntoIterator<Item = (&'a Path, &'a str)>,
         changed_files: impl IntoIterator<Item = (&'a ChangedFile, Option<&'a str>)>,
@@ -1310,7 +1360,7 @@ impl ModuleDeclarations {
         let declaring: Vec<(&Path, &str)> = declaring_files.into_iter().collect();
         let mut reading = Self::default();
         for part in Self::read_declaring_parts(&declaring, parallel) {
-            reading.merge_declaring(part);
+            reading.merge_part(part);
         }
         let omitted_files: Vec<(&Path, &str)> = omitted
             .sources
@@ -1320,9 +1370,12 @@ impl ModuleDeclarations {
         for mut part in Self::read_declaring_parts(&omitted_files, parallel) {
             part.declared.clear();
             part.modules.clear();
-            reading.merge_declaring(part);
+            reading.merge_part(part);
         }
         reading.unreadable |= omitted.incomplete;
+        // Each side with changed lines is parsed whole, and what it adds is a
+        // union like the declaring files' (#13577).
+        let mut sides = Vec::new();
         for (changed, new_source) in changed_files {
             if changed
                 .path
@@ -1338,30 +1391,19 @@ impl ModuleDeclarations {
                 reading.unreadable = true;
                 continue;
             };
-            let added: BTreeSet<usize> = changed.added_lines.iter().map(|line| line.line).collect();
-            reading.note_touched(&changed.path, new_source, &added, DiffSide::Added);
-            let old_source = super::reconstruct_old_source(new_source, changed);
-            // The tests of a diff run against its old code as they are now.
-            if !is_test_file(&changed.path) {
-                reading.old_sources.insert(
-                    changed.path.clone(),
-                    match old_source.as_deref() {
-                        None => OldSource::Unread,
-                        Some("") => OldSource::Absent,
-                        Some(text) => OldSource::Text(Arc::from(text)),
-                    },
-                );
+            if !changed.added_lines.is_empty() {
+                sides.push((changed, new_source, ChangedSide::New));
             }
-            if changed.removed_lines.is_empty() {
-                continue;
+            // The old text is kept for a pure addition too; only a test file
+            // with nothing removed has nothing to read on this side.
+            if !changed.removed_lines.is_empty() || !is_test_file(&changed.path) {
+                sides.push((changed, new_source, ChangedSide::Old));
             }
-            let Some(old_source) = old_source else {
-                reading.unreadable = true;
-                continue;
-            };
-            let removed: BTreeSet<usize> =
-                changed.removed_lines.iter().map(|line| line.line).collect();
-            reading.note_touched(&changed.path, &old_source, &removed, DiffSide::Removed);
+        }
+        for part in Self::read_parts(&sides, parallel, |&(changed, source, side)| {
+            Self::read_changed_side(changed, source, side)
+        }) {
+            reading.merge_part(part);
         }
         // With a user macro named `concat` anywhere, a bare `concat!` in an
         // `include!` may expand to any path, so such an `include!` reaches

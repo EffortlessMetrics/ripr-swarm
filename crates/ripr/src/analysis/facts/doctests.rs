@@ -172,6 +172,9 @@ pub(super) fn register_doctests(index: &mut RustIndex) {
     // indexed collect keeps file order, so the merge below sees what the
     // serial walk produced. Only files that hold a fence are dispatched.
     let token = crate::analysis::cancellation::current_token();
+    // The pool's threads do not see the caller's committed-source overlay,
+    // under which the manifests are read.
+    let overlay = crate::analysis::committed_source::current_overlay();
     let per_file: Vec<FileDoctests> = {
         let shared: &RustIndex = index;
         let fenced: Vec<(&PathBuf, &Arc<str>)> = shared
@@ -184,7 +187,9 @@ pub(super) fn register_doctests(index: &mut RustIndex) {
             .par_iter()
             .map(|(path, source)| {
                 crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
-                    file_doctests(shared, path, source)
+                    crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                        file_doctests(shared, path, source)
+                    })
                 })
             })
             .collect()

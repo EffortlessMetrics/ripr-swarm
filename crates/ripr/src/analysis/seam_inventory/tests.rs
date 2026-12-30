@@ -4504,6 +4504,70 @@ fn streaming_collect_fails_closed_on_unreadable_file() -> Result<(), String> {
     }
 }
 
+/// The pooled corpus read must equal the serial fold it replaced (#13577):
+/// same aggregate hash, same observations, and digests paired with their own
+/// file. Every file's bytes differ, and sizes fall as paths rise, so a result
+/// taken in completion order folds to a different hash.
+#[test]
+fn pooled_corpus_read_equals_the_serial_fold() -> Result<(), String> {
+    let root = make_tempdir("pooled-corpus-read")?;
+    let mut files = Vec::new();
+    for index in 0..64usize {
+        let path = PathBuf::from(format!("src/m{index:02}.rs"));
+        let body = format!("pub fn f{index}() {{}}\n").repeat((64 - index) * 40);
+        write_file(&root.join(&path), &body)?;
+        files.push(path);
+    }
+    let mut builder = FilesContentHashBuilder::new();
+    let mut consumed = crate::analysis::consumed_source::ConsumedRustSources::default();
+    for path in &files {
+        let bytes = std::fs::read(root.join(path)).map_err(|error| error.to_string())?;
+        builder.push(path, &bytes);
+        consumed.record(path, Some(&bytes));
+    }
+    let serial_hash = builder.finish();
+
+    let config = RiprConfig::default();
+    let state = collect_workspace_state_from_files(
+        &root,
+        workspace_key_inputs(&root, &config),
+        files.clone(),
+    )?;
+    if state.files_content_hash != serial_hash {
+        return Err("the pooled read must fold to the serial hash".to_string());
+    }
+    for path in &files {
+        if consumed.digest(path).is_none() || state.consumed.digest(path) != consumed.digest(path) {
+            return Err(format!(
+                "{} is not observed as its own bytes",
+                path.display()
+            ));
+        }
+    }
+    state.verify_corpus_unchanged()?;
+
+    // Swapping two files' bytes keeps the set of digests and moves only which
+    // path holds which, so an unordered pairing would miss it.
+    let first = std::fs::read(root.join(&files[0])).map_err(|error| error.to_string())?;
+    let last = std::fs::read(root.join(&files[63])).map_err(|error| error.to_string())?;
+    std::fs::write(root.join(&files[0]), &last).map_err(|error| error.to_string())?;
+    std::fs::write(root.join(&files[63]), &first).map_err(|error| error.to_string())?;
+    if state.verify_corpus_unchanged().is_ok() {
+        return Err("swapped file contents must read as a changed corpus".to_string());
+    }
+
+    // With several unreadable files, the first in path order is named.
+    for index in [50usize, 7, 33] {
+        std::fs::remove_file(root.join(&files[index])).map_err(|error| error.to_string())?;
+    }
+    match state.verify_corpus_unchanged() {
+        Err(error) if error.contains("m07.rs") => {}
+        other => return Err(format!("expected the m07.rs read failure, got {other:?}")),
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
 #[test]
 fn cache_store_status_label_is_trace_safe() {
     let skip_reason = format!(
