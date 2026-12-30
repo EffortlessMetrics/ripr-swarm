@@ -270,6 +270,7 @@ pub(crate) fn escape_id_controls(text: &str) -> String {
 /// that already spells such an escape (`a%0Ab`) has its `%` escaped too, so no
 /// two paths share the text. Any other `%` stays, also in `a%20b`, which no
 /// escape here writes: its id is the one saved reports and clients hold.
+#[cfg(any(feature = "lang-python", feature = "lang-perl"))]
 pub(crate) fn escape_id_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for (at, ch) in path.char_indices() {

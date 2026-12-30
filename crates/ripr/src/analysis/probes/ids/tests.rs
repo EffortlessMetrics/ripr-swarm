@@ -253,6 +253,7 @@ fn control_characters_in_a_path_stay_inside_the_id_token() {
 }
 
 /// Two files never share the path part of an id (review of #21121).
+#[cfg(any(feature = "lang-python", feature = "lang-perl"))]
 #[test]
 fn a_file_name_that_spells_an_escape_keeps_its_own_id_text() {
     assert_eq!(escape_id_path("src/a\nb.py"), "src/a%0Ab.py");

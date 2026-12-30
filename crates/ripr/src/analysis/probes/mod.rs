@@ -45,12 +45,14 @@ pub(crate) use diff::resolve_probe_source_currentness;
 pub(crate) use diff::same_connectives;
 pub(crate) use expectations::{expected_sinks, required_oracles};
 pub(crate) use function_tail::realigned as realign_function_ends;
+#[cfg(any(feature = "lang-python", feature = "lang-perl"))]
+pub(crate) use ids::escape_id_path;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use ids::normalize_expression;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 pub(crate) use ids::{collision_ordinals, collision_rank_key};
 pub(crate) use ids::{
-    escape_id_controls, escape_id_path, fingerprint_probe_id, legacy_whole_line_diff_probe_id,
+    escape_id_controls, fingerprint_probe_id, legacy_whole_line_diff_probe_id,
     normalize_rust_expression, sanitize_path,
 };
 pub(crate) use lexical::{
