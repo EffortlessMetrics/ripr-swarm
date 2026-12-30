@@ -1,4 +1,4 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::syntax::owner_pin"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::{AssertionContextRefusal, TRUSTED_MACRO_NAMES, has_escape};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::ast::{self, AstNode};
