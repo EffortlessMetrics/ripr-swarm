@@ -105,6 +105,8 @@ pub(crate) mod seams;
 mod sort;
 #[cfg(test)]
 mod source_role_corpus;
+/// Diff-scoped Rust workspace discovery/index progress and boundaries (#21570).
+pub(crate) mod workspace_prep_progress;
 pub(crate) use ripr_contract::analysis::source_text;
 pub(crate) mod stale_raised_type_pin;
 mod submodule_worktree_note;
