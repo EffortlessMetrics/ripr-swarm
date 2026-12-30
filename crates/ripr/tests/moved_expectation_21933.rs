@@ -117,6 +117,27 @@ pub fn chk(n: i32) -> Result<i32, &'static str> {\n    if n > 10 {\n        retu
 const MSG_NEW: &str = "pub const MSG: &str = \"too large\";\n\
 pub fn chk(n: i32) -> Result<i32, &'static str> {\n    if n >= 10 {\n        return Err(MSG);\n    }\n    Ok(n)\n}\n";
 
+const DISPLAY_OLD: &str = "#[derive(Debug, PartialEq)]\npub enum E { Low }\n\
+impl std::fmt::Display for E {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        write!(f, \"low\")\n    }\n}\n\
+pub fn check(n: i32) -> Result<i32, E> {\n    if n > 5 {\n        return Err(E::Low);\n    }\n    Ok(n)\n}\n";
+
+const DISPLAY_NEW: &str = "#[derive(Debug, PartialEq)]\npub enum E { Low }\n\
+impl std::fmt::Display for E {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        write!(f, \"LOW\")\n    }\n}\n\
+pub fn check(n: i32) -> Result<i32, E> {\n    if n >= 5 {\n        return Err(E::Low);\n    }\n    Ok(n)\n}\n";
+
+#[test]
+fn display_impl_with_boundary_error_check_stays_exposed() -> Result<(), String> {
+    assert_eq!(
+        predicate_class(
+            DISPLAY_OLD,
+            DISPLAY_NEW,
+            &test_body("assert_eq!(check(5), Err(E::Low));")
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
 #[test]
 fn unrelated_from_impl_with_boundary_error_check_stays_exposed() -> Result<(), String> {
     assert_eq!(

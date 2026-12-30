@@ -122,7 +122,7 @@ impl MovedDeclarations {
     }
 
     /// Whether the diff changes an `impl` that can alter `==` on `ty`
-    /// (`PartialEq`, `Eq`, `Debug`, `Display`).
+    /// (`PartialEq`, `Eq`).
     fn equality_impl_moved(&self, ty: &str) -> bool {
         self.keys.iter().any(|key| {
             matches!(key, Key::Implements(implemented, trait_path) if implemented == ty && equality_affecting_trait(trait_path))
@@ -138,7 +138,7 @@ fn equality_affecting_trait(trait_path: &str) -> bool {
         .rsplit("::")
         .next()
         .unwrap_or(without_generics.as_str());
-    matches!(name, "PartialEq" | "Eq" | "Debug" | "Display")
+    matches!(name, "PartialEq" | "Eq")
 }
 
 /// Stable `Implements` key for equality traits: `PartialEq`, not `std::cmp::PartialEq`.

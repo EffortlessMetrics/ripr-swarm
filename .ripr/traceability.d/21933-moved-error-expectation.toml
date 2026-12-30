@@ -2,6 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0035"
 tests = [
+  "crates/ripr/tests/moved_expectation_21933.rs::display_impl_with_boundary_error_check_stays_exposed",
   "crates/ripr/tests/moved_expectation_21933.rs::unrelated_from_impl_with_boundary_error_check_stays_exposed",
   "crates/ripr/tests/moved_expectation_21933.rs::message_const_with_ok_err_flip_at_boundary_stays_exposed",
   "crates/ripr/tests/moved_expectation_21933.rs::declaration_only_partial_eq_stays_below_exposed",
