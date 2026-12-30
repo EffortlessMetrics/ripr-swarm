@@ -1620,6 +1620,7 @@ pub(super) fn collect_tests_from_statements(
                     direct_parametrized,
                     unsettled_indirect,
                     parametrize_argnames,
+                    file_watches_messages: false,
                     parametrized: is_parametrized(&function.decorator_list)
                         || super::parametrize::applies_parametrize(
                             &function.decorator_list,
@@ -1641,7 +1642,6 @@ pub(super) fn collect_tests_from_statements(
                     ),
                     taken_exit,
                     warning_may_fail: false,
-                    file_watches_messages: false,
                 });
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1818,6 +1818,7 @@ pub(super) fn collect_tests_from_statements(
                     direct_parametrized,
                     unsettled_indirect,
                     parametrize_argnames,
+                    file_watches_messages: false,
                     parametrized: is_parametrized(&function.decorator_list)
                         || super::parametrize::applies_parametrize(
                             &function.decorator_list,
@@ -1839,7 +1840,6 @@ pub(super) fn collect_tests_from_statements(
                     ),
                     taken_exit,
                     warning_may_fail: false,
-                    file_watches_messages: false,
                 });
             }
             Stmt::ClassDef(class) if local_classes.is_last_definition(class) => {

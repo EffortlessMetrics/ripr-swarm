@@ -315,6 +315,7 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         fixture_defs: Vec::new(),
         value_helpers: Vec::new(),
         replacing_helpers: Vec::new(),
+        file_watches_messages: false,
         parametrized: false,
         simple_literal_parametrize: false,
         direct_parametrized: Vec::new(),
@@ -329,7 +330,6 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
-        file_watches_messages: false,
         collected_from: None,
         doctest_example: false,
     }

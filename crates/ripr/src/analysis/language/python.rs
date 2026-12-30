@@ -1083,6 +1083,11 @@ struct PythonTest {
     /// receiver it is handed. Read only by the bound-receiver guard.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     replacing_helpers: Vec<String>,
+    /// Code of the test's file outside its tests (a `setUp`, a fixture, a
+    /// helper, a `pytestmark`) may see a warning or a log record. Filled by
+    /// the workspace pass (`message_call.rs`); `false` until then.
+    #[serde(skip)]
+    file_watches_messages: bool,
     parametrized: bool,
     /// The original single parametrization is a plain two-argument literal call.
     simple_literal_parametrize: bool,
@@ -1136,11 +1141,6 @@ struct PythonTest {
     /// pass (`collection_config.rs`); `false` until then.
     #[serde(skip)]
     warning_may_fail: bool,
-    /// Code of the test's file outside its tests (a `setUp`, a fixture, a
-    /// helper, a `pytestmark`) may see a warning or a log record. Filled by
-    /// the workspace pass (`message_call.rs`); `false` until then.
-    #[serde(skip)]
-    file_watches_messages: bool,
 }
 
 impl PythonTest {
