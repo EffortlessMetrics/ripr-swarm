@@ -687,14 +687,16 @@ fn decorator_finding(tests: &str) -> Result<Finding, String> {
     )
 }
 
-/// #17437, cachetools `cached.decorator.wrapper`: the changed wrapper is two
-/// functions deep, and tests relate only to the outer factory.
+/// #17437 / #21866: `cached.decorator.wrapper` is three functions deep. Inline
+/// `cached(store)(...)` relates the test to the nested factory `decorator`;
+/// the innermost `wrapper` change still names that middle factory in the
+/// enclosing-factory limitation.
 #[test]
-fn decorator_wrapper_two_deep_names_the_outer_factory() -> Result<(), String> {
+fn decorator_wrapper_two_deep_names_the_middle_factory() -> Result<(), String> {
     let finding = decorator_finding(
         "from src.deco import cached\n\ndef test_cached():\n    store = {}\n    double = cached(store)(lambda x: x * 2)\n    assert double(2) == 4\n    assert store == {(2,): 4}\n",
     )?;
-    assert_enclosing_factory_limit(&finding, "cached");
+    assert_enclosing_factory_limit(&finding, "decorator");
     Ok(())
 }
 
