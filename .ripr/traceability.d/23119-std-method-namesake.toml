@@ -1,0 +1,13 @@
+# A standard method of the changed method's name is no call of it (#23119).
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/tests/local_namesake_of_the_owner.rs::a_standard_method_of_the_changed_name_is_no_call_of_it",
+  "crates/ripr/tests/local_namesake_of_the_owner.rs::a_function_that_runs_the_changed_method_keeps_the_credit",
+  "crates/ripr/src/analysis/classify/transitive_reach/std_namesake/tests.rs::a_call_on_a_standard_value_is_a_namesake",
+  "crates/ripr/src/analysis/classify/transitive_reach/std_namesake/tests.rs::a_receiver_that_may_be_the_owner_keeps_the_path",
+  "crates/ripr/src/analysis/classify/transitive_reach/std_namesake/tests.rs::a_workspace_type_or_method_of_a_standard_name_keeps_the_path",
+]
+code = [
+  "crates/ripr/src/analysis/classify/transitive_reach/std_namesake.rs",
+]

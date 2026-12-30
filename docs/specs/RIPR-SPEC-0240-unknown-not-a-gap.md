@@ -229,6 +229,17 @@ not keep that test's exact assertion credited. A real cargo-mutants mutant on
 bytesize (`size * EB` to `size + EB`) survived while that credit read
 `exposed`.
 
+The name walk follows bare method names, so a standard method of the changed
+method's name can look like a call of it (#23119). For an inherent method,
+a function is no caller when each mention of the name in its body is a method
+call on a standard value: the result of a listed standard method
+(`items.iter().cloned()`) that no workspace function shares a name with, or a
+parameter of a standard type (`text.len()` for a `text: &str`) that the body
+does not bind again. Any other receiver keeps the path. This only withholds
+the credit of a same-file/module test beside a reaching test; related tests and
+named limits do not change. `nom`'s `Error::cloned` read `exposed` through a
+function that clones an iterator, while its own test checks nothing.
+
 For a changed Rust field assignment, the producer may also account for uses
 of the owner itself (#16213). In a dependency-closed, single-source library with
 no opaque expansion, a unique inherent method can have every use accounted

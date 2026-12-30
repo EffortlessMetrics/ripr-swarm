@@ -1956,6 +1956,8 @@ impl ClassifiedProbeEvidence {
         // (#6778). Keep this owner walk local to the probe; unused proximity
         // gates still do not build the graph.
         let owner_reach = std::cell::OnceCell::new();
+        // #23119: the same walk without callers of a standard namesake.
+        let past_std_namesakes = std::cell::OnceCell::new();
         let pushed_path = std::cell::OnceCell::<Option<String>>::new();
         let assigned_path = std::cell::OnceCell::<Option<String>>::new();
         let written_field = std::cell::OnceCell::new();
@@ -2809,6 +2811,12 @@ impl ClassifiedProbeEvidence {
                         let reach =
                             owner_reach.get_or_init(|| proximity_reach.owner_reach(&owner.name));
                         reach.test_may_reach(test)
+                            && past_std_namesakes
+                                .get_or_init(|| {
+                                    proximity_reach.owner_reach_past_std_namesakes(owner)
+                                })
+                                .as_ref()
+                                .is_none_or(|reach| reach.test_may_reach(test))
                             && !(owner.file == test.file
                                 && crate::analysis::classify::field_assignment_target(
                                     &context.probe.expression,
@@ -2822,6 +2830,12 @@ impl ClassifiedProbeEvidence {
                         owner_reach
                             .get_or_init(|| proximity_reach.owner_reach(&owner.name))
                             .test_calls_owner_reaching(test)
+                            && past_std_namesakes
+                                .get_or_init(|| {
+                                    proximity_reach.owner_reach_past_std_namesakes(owner)
+                                })
+                                .as_ref()
+                                .is_none_or(|reach| reach.test_calls_owner_reaching(test))
                     })
                 },
                 assertion_pins_other_function: &|test, assertion| {
