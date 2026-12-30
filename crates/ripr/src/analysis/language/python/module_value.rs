@@ -1400,10 +1400,11 @@ impl CompiledPackageShadowProbe {
     }
 
     fn cached_file_exactly(&mut self, path: &Path) -> bool {
-        if matches!(self.file_exactly.get(path), Some(&true)) {
-            return true;
+        if let Some(&cached) = self.file_exactly.get(path) {
+            return cached;
         }
-        let present = match self.leaf_listed_exactly_cached(path) {
+        let listed = self.leaf_listed_exactly_cached(path);
+        let present = match listed {
             Some(false) => false,
             Some(true) => self.path_is_file(path),
             None => {
@@ -1411,17 +1412,24 @@ impl CompiledPackageShadowProbe {
                 is_file_exactly(path)
             }
         };
-        if present {
-            self.file_exactly.insert(path.to_path_buf(), true);
+        match listed {
+            Some(true) => {
+                self.file_exactly.insert(path.to_path_buf(), present);
+            }
+            None if present => {
+                self.file_exactly.insert(path.to_path_buf(), true);
+            }
+            _ => {}
         }
         present
     }
 
     fn cached_dir_exactly(&mut self, path: &Path) -> bool {
-        if matches!(self.dir_exactly.get(path), Some(&true)) {
-            return true;
+        if let Some(&cached) = self.dir_exactly.get(path) {
+            return cached;
         }
-        let present = match self.leaf_listed_exactly_cached(path) {
+        let listed = self.leaf_listed_exactly_cached(path);
+        let present = match listed {
             Some(false) => false,
             Some(true) => self.path_is_dir(path),
             None => {
@@ -1429,8 +1437,14 @@ impl CompiledPackageShadowProbe {
                 is_dir_exactly(path)
             }
         };
-        if present {
-            self.dir_exactly.insert(path.to_path_buf(), true);
+        match listed {
+            Some(true) => {
+                self.dir_exactly.insert(path.to_path_buf(), present);
+            }
+            None if present => {
+                self.dir_exactly.insert(path.to_path_buf(), true);
+            }
+            _ => {}
         }
         present
     }

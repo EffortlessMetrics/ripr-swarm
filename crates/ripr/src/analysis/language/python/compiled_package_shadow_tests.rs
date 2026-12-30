@@ -3,7 +3,39 @@
 
 use super::module_value;
 use std::collections::BTreeSet;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
+
+/// Exclusive checkout-local fixture root for one test (#20760).
+///
+/// Avoids fixed paths under the process temp directory that `remove_dir_all`
+/// could delete out from under unrelated harness state.
+struct FixtureRoot(PathBuf);
+
+impl FixtureRoot {
+    fn new(label: &str) -> Result<Self, String> {
+        let root = crate::testing::checkout_temp_dir().join(format!(
+            "ripr-cpp-shadow-{label}-{}",
+            crate::testing::unique_temp_suffix()
+        ));
+        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        Ok(Self(root))
+    }
+}
+
+impl Deref for FixtureRoot {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for FixtureRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 fn write_file(path: &Path, contents: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
@@ -46,8 +78,7 @@ fn nested_packages(root: &Path, depth: usize) -> Result<(PathBuf, Vec<PathBuf>),
 
 #[test]
 fn sourceless_pyc_under_test_root_shadows_the_module() -> Result<(), String> {
-    let root = std::env::temp_dir().join("ripr-cpp-shadow-pyc");
-    let _ = std::fs::remove_dir_all(&root);
+    let root = FixtureRoot::new("pyc")?;
     write_file(&root.join("tests/reach/ledger.pyc"), "fake")?;
     write_file(&root.join("reach/ledger.py"), "VALUE = 1\n")?;
     let sources = [
@@ -59,14 +90,12 @@ fn sourceless_pyc_under_test_root_shadows_the_module() -> Result<(), String> {
         shadowed,
         "ledger.pyc on an import root should shadow ledger.py"
     );
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn sibling_module_py_shadows_a_nested_package_module() -> Result<(), String> {
-    let root = std::env::temp_dir().join("ripr-cpp-shadow-sibling");
-    let _ = std::fs::remove_dir_all(&root);
+    let root = FixtureRoot::new("sibling")?;
     write_file(&root.join("tests/shapes.py"), "def load():\n    return 0\n")?;
     write_file(&root.join("shapes/rates/table.py"), "VALUE = 1\n")?;
     write_file(&root.join("shapes/__init__.py"), "")?;
@@ -82,14 +111,12 @@ fn sibling_module_py_shadows_a_nested_package_module() -> Result<(), String> {
         shadowed,
         "tests/shapes.py on an import root should shadow shapes.rates.table"
     );
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn compiled_extension_in_parent_shadows_the_next_component() -> Result<(), String> {
-    let root = std::env::temp_dir().join("ripr-cpp-shadow-so");
-    let _ = std::fs::remove_dir_all(&root);
+    let root = FixtureRoot::new("so")?;
     write_file(&root.join("pkg/inner.so"), "")?;
     write_file(&root.join("pkg/inner/deep.py"), "VALUE = 1\n")?;
     let sources = [Path::new("pkg/inner.so"), Path::new("pkg/inner/deep.py")];
@@ -98,14 +125,12 @@ fn compiled_extension_in_parent_shadows_the_next_component() -> Result<(), Strin
         shadowed,
         "pkg/inner.so should shadow the pkg.inner package path to deep.py"
     );
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn deep_nested_packages_without_competitors_stay_unshadowed() -> Result<(), String> {
-    let root = std::env::temp_dir().join("ripr-cpp-shadow-deep-clean");
-    let _ = std::fs::remove_dir_all(&root);
+    let root = FixtureRoot::new("deep-clean")?;
     let (module, sources): (PathBuf, Vec<PathBuf>) = nested_packages(&root, 12)?;
     let source_refs: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
     let (shadowed, _) = shadow(&root, &source_refs, module.as_path())?;
@@ -113,7 +138,6 @@ fn deep_nested_packages_without_competitors_stay_unshadowed() -> Result<(), Stri
         !shadowed,
         "a deep package chain without competing imports should not shadow itself"
     );
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -123,8 +147,7 @@ fn a_non_utf8_directory_entry_shadows_conservatively() -> Result<(), String> {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
-    let root = std::env::temp_dir().join("ripr-cpp-shadow-non-utf8");
-    let _ = std::fs::remove_dir_all(&root);
+    let root = FixtureRoot::new("non-utf8")?;
     write_file(&root.join("pkg/m.py"), "VALUE = 1\n")?;
     let non_utf8 = OsStr::from_bytes(b"\xFF\xfe.dat");
     std::fs::write(root.join("pkg").join(non_utf8), b"x").map_err(|error| error.to_string())?;
@@ -136,14 +159,12 @@ fn a_non_utf8_directory_entry_shadows_conservatively() -> Result<(), String> {
         "a non-UTF-8 directory entry makes compiled_entry unreadable (#9226)"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn wide_multi_file_workspace_retains_bounded_positive_path_cache() -> Result<(), String> {
-    let root = std::env::temp_dir().join("ripr-cpp-shadow-wide");
-    let _ = std::fs::remove_dir_all(&root);
+    let root = FixtureRoot::new("wide")?;
     let file_count = 48usize;
     let mut sources = Vec::new();
     for index in 0..file_count {
@@ -178,16 +199,15 @@ fn wide_multi_file_workspace_retains_bounded_positive_path_cache() -> Result<(),
         probe.directory_listing_cache_len()
     );
 
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn eighty_nested_packages_finish_with_linear_directory_probes() -> Result<(), String> {
-    let root = std::env::temp_dir().join("ripr-cpp-shadow-deep-80");
-    let _ = std::fs::remove_dir_all(&root);
+    let root = FixtureRoot::new("deep-80")?;
     let depth = 80;
     let (module, sources) = nested_packages(&root, depth)?;
+    write_file(&root.join(module.with_file_name("p")), "ordinary file")?;
     let source_refs: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
     let roots = import_roots(&source_refs);
 
@@ -232,6 +252,5 @@ fn eighty_nested_packages_finish_with_linear_directory_probes() -> Result<(), St
         "a warm rerun must not repeat path.is_file/is_dir metadata probes"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
