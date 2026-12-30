@@ -21,6 +21,7 @@
 
 use super::extraction_cache::{self, FileFacts, TestExtraction};
 use super::tsconfig::TsAliasMap;
+use crate::analysis::committed_source::with_overlay;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -142,12 +143,14 @@ pub(super) fn derive_window(
         return Prefetched::default();
     }
     let next = AtomicUsize::new(0);
+    let overlay = crate::analysis::committed_source::current_overlay();
     let results: Mutex<Prefetched> = Mutex::new(Prefetched::default());
     std::thread::scope(|scope| {
+        let mut spawned = Vec::with_capacity(workers);
         for _ in 0..workers {
             // A refused spawn only narrows the pool: claimed work is never
             // lost, because claims happen inside the running threads.
-            let _spawned = std::thread::Builder::new()
+            let worker = std::thread::Builder::new()
                 .name("ripr-ts-prefetch".to_string())
                 .spawn_scoped(scope, || {
                     loop {
@@ -159,10 +162,19 @@ pub(super) fn derive_window(
                         // loop then derives it serially, exactly as before.
                         let _derived =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                derive(request, workspace_root, alias_map, &results);
+                                with_overlay(overlay.clone(), || {
+                                    derive(request, workspace_root, alias_map, &results);
+                                });
                             }));
                     }
                 });
+            spawned.extend(worker);
+        }
+        // The scope waits for the workers anyway. Joining also keeps their
+        // handles from being dropped, which would detach threads that may be
+        // exiting: glibc can crash there (#17818).
+        for worker in spawned {
+            let _ = worker.join();
         }
     });
     results.into_inner().unwrap_or_default()

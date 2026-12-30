@@ -21,7 +21,11 @@ fn refresh_failure_drops_uncovered_save_digest_before_failure_log_is_sent() -> R
         let uri = "file:///workspace/src/lib.rs"
             .parse::<Uri>()
             .map_err(|err| format!("uri: {err}"))?;
-        backend.record_saved_content_digest_and_advance(&uri, "d".to_string());
+        RefreshOrchestrator::record_saved_content_digest_and_advance(
+            backend,
+            &uri,
+            "d".to_string(),
+        );
         if !backend.saved_content_digest_matches(&uri, "d") {
             return Err("precondition: digest recorded".to_string());
         }
@@ -59,9 +63,8 @@ fn refresh_failure_drops_uncovered_save_digest_before_failure_log_is_sent() -> R
         // dropped the digest before reaching it.
         let report = backend.report_refresh_failure_after(
             &request,
-            "forced failure".to_string(),
+            "forced failure".to_string().into(),
             Duration::from_millis(1),
-            AnalysisFailureKind::AnalysisError,
         );
         if tokio::time::timeout(pending, report).await.is_ok() {
             return Err("expected the failure log send to stay pending".to_string());
@@ -92,7 +95,11 @@ fn dropped_refresh_guard_invalidates_only_uncovered_save_digests() -> Result<(),
         let (covered_uri, uncovered_uri) = (uri_of("covered")?, uri_of("uncovered")?);
 
         // `covered` is saved and then covered by a published snapshot.
-        backend.record_saved_content_digest_and_advance(&covered_uri, "c".to_string());
+        RefreshOrchestrator::record_saved_content_digest_and_advance(
+            backend,
+            &covered_uri,
+            "c".to_string(),
+        );
         let first = backend.refresh.scheduler.request(
             PathBuf::from("/workspace"),
             LspAnalysisConfig::default(),
@@ -107,7 +114,11 @@ fn dropped_refresh_guard_invalidates_only_uncovered_save_digests() -> Result<(),
         let first = first.as_ref().clone();
         backend.record_health_outcome(&first, RefreshAttemptOutcome::Published);
         // `uncovered` is saved afterwards; the still-active refresh is aborted.
-        backend.record_saved_content_digest_and_advance(&uncovered_uri, "u".to_string());
+        RefreshOrchestrator::record_saved_content_digest_and_advance(
+            backend,
+            &uncovered_uri,
+            "u".to_string(),
+        );
         let held =
             |backend: &Backend| -> Vec<Uri> { backend.quarantine.saved_content_digest_uris() };
         if held(backend).len() != 2 {
@@ -329,6 +340,63 @@ fn deadline_expiry_drops_refresh_with_named_outcome_and_one_progress_end() -> Re
             return Err(format!(
                 "scheduler must be idle after the dropped attempt, got {next:?}"
             ));
+        }
+        Ok(())
+    })
+}
+
+/// A client can cancel `ripr.refresh` while its first status is still being
+/// sent. The scheduler must be free afterwards, or every later refresh waits
+/// behind an attempt that never runs.
+#[test]
+fn a_refresh_dropped_before_its_first_status_is_sent_frees_the_scheduler() -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        let request = |revision| {
+            backend.refresh.scheduler.request(
+                PathBuf::from("/workspace"),
+                LspAnalysisConfig::default(),
+                revision,
+                0,
+                RefreshScope::Interactive,
+                RefreshReason::DidSave,
+            )
+        };
+        let decision = request(1);
+        if !matches!(decision, RefreshDecision::Start(_)) {
+            return Err(format!("expected Start decision, got {decision:?}"));
+        }
+
+        // Fill the client channel without draining it, so the status send
+        // stays pending.
+        let pending = Duration::from_millis(50);
+        let mut saturated = false;
+        for _ in 0..64 {
+            let send = backend
+                .client
+                .log_message(tower_lsp_server::ls_types::MessageType::INFO, "fill");
+            if tokio::time::timeout(pending, send).await.is_err() {
+                saturated = true;
+                break;
+            }
+        }
+        if !saturated {
+            return Err("precondition: client channel never backed up".to_string());
+        }
+        // The timeout drops the refresh, as `$/cancelRequest` does.
+        let drive = backend.refresh.drive(backend, decision);
+        if tokio::time::timeout(pending, drive).await.is_ok() {
+            return Err("precondition: the refresh must still be waiting".to_string());
+        }
+
+        let next = request(2);
+        if !matches!(next, RefreshDecision::Start(_)) {
+            return Err(format!("the next refresh must start, got {next:?}"));
         }
         Ok(())
     })

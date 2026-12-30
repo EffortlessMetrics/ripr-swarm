@@ -4728,12 +4728,17 @@ fn since_previous_names_each_kind_of_movement_and_caps_lists() -> Result<(), Str
         class: class.to_string(),
         related_tests_total: related,
         static_limitation: limit.map(str::to_string),
+        line: 1,
+        finding_id: String::new(),
     };
     let digest = |id: &str, base: Option<&str>, items: Vec<(String, ItemDigest)>| SnapshotDigest {
         snapshot_id: id.to_string(),
         base: base.map(str::to_string),
         source: RefreshSource::Committed,
-        items: items.into_iter().collect(),
+        items: items
+            .into_iter()
+            .map(|(id, item)| (id, vec![item]))
+            .collect(),
     };
     let before = vec![
         ("gone".to_string(), item("weakly_exposed", Some(1), None)),
@@ -4791,5 +4796,257 @@ fn since_previous_names_each_kind_of_movement_and_caps_lists() -> Result<(), Str
             .contains("different base"),
         "{cross}"
     );
+    Ok(())
+}
+
+fn shared_member(finding: &str, line: u64, class: &str) -> ItemDigest {
+    ItemDigest {
+        class: class.to_string(),
+        related_tests_total: Some(1),
+        static_limitation: None,
+        line,
+        finding_id: finding.to_string(),
+    }
+}
+
+fn shared_digest(snapshot: &str, members: Vec<ItemDigest>) -> SnapshotDigest {
+    SnapshotDigest {
+        snapshot_id: snapshot.to_string(),
+        base: None,
+        source: RefreshSource::Committed,
+        items: [("shared".to_string(), members)].into_iter().collect(),
+    }
+}
+
+/// #20431: members of one shared canonical id are counted one by one. Alike
+/// members can be paired whatever their count; a moved line is not a change.
+#[test]
+fn since_previous_counts_each_member_of_a_shared_id() {
+    let two = shared_digest(
+        "a",
+        vec![
+            shared_member("f", 3, "weakly_exposed"),
+            shared_member("f.2", 6, "weakly_exposed"),
+        ],
+    );
+
+    let same = since_previous_digests(&two, &two);
+    assert_eq!(same["unchanged"], 2, "{same}");
+    assert_eq!(same["added_total"], 0, "{same}");
+    assert_eq!(same["removed_total"], 0, "{same}");
+
+    // The first goes away and the survivor takes its finding id.
+    let one = shared_digest("b", vec![shared_member("f", 6, "weakly_exposed")]);
+    let removed = since_previous_digests(&two, &one);
+    assert_eq!(removed["removed"], json!(["shared"]), "{removed}");
+    assert_eq!(removed["class_changed_total"], 0, "{removed}");
+    assert_eq!(removed["unchanged"], 1, "{removed}");
+    // The member on the surviving line is the kept one.
+    let added = since_previous_digests(&one, &two);
+    assert_eq!(added["added"], json!(["f"]), "{added}");
+    assert_eq!(added["unchanged"], 1, "{added}");
+
+    let moved = shared_digest(
+        "c",
+        vec![
+            shared_member("f", 6, "weakly_exposed"),
+            shared_member("f.2", 9, "weakly_exposed"),
+        ],
+    );
+    let shifted = since_previous_digests(&two, &moved);
+    assert_eq!(shifted["class_changed_total"], 0, "{shifted}");
+    assert_eq!(shifted["unchanged"], 2, "{shifted}");
+}
+
+/// #20431: two members that swap classes are two class changes, never two
+/// unchanged items.
+#[test]
+fn since_previous_reports_a_class_swap_between_shared_members() {
+    let before = shared_digest(
+        "a",
+        vec![
+            shared_member("f", 3, "weakly_exposed"),
+            shared_member("f.2", 6, "exposed"),
+        ],
+    );
+    let swapped = shared_digest(
+        "b",
+        vec![
+            shared_member("f", 3, "exposed"),
+            shared_member("f.2", 6, "weakly_exposed"),
+        ],
+    );
+    let since = since_previous_digests(&before, &swapped);
+    assert_eq!(
+        since["class_changed"],
+        json!([
+            { "canonical_id": "shared", "finding_id": "f", "before": "weakly_exposed", "after": "exposed" },
+            { "canonical_id": "shared", "finding_id": "f.2", "before": "exposed", "after": "weakly_exposed" },
+        ]),
+        "{since}"
+    );
+    assert_eq!(since["unchanged"], 0, "{since}");
+}
+
+/// #20431: when the count changes and the members differ, which one remains
+/// is not known, so a regressed survivor is never counted as unchanged, on
+/// either line.
+#[test]
+fn since_previous_never_hides_a_regression_when_a_shared_group_shrinks() {
+    let two = shared_digest(
+        "a",
+        vec![
+            shared_member("f", 3, "weakly_exposed"),
+            shared_member("f.2", 6, "exposed"),
+        ],
+    );
+    for line in [3, 6] {
+        let one = shared_digest("b", vec![shared_member("f", line, "weakly_exposed")]);
+        let since = since_previous_digests(&two, &one);
+        assert_eq!(since["unchanged"], 0, "{since}");
+        assert_eq!(since["removed"], json!(["shared", "shared"]), "{since}");
+        assert_eq!(since["added"], json!(["shared"]), "{since}");
+        let grown = since_previous_digests(&one, &two);
+        assert_eq!(grown["unchanged"], 0, "{grown}");
+        assert_eq!(grown["removed"], json!(["shared"]), "{grown}");
+        assert_eq!(grown["added"], json!(["f", "f.2"]), "{grown}");
+    }
+}
+
+#[test]
+fn seam_inventory_gather_failure_source_moved_only_for_mid_analysis_drift() -> Result<(), String> {
+    assert!(
+        super::super::repair_card::inventory_gather_failure_source_moved(&AttemptFailure::new(
+            CODE_ANALYSIS_FAILED,
+            "the seam inventory authority failed during refresh: workspace Rust sources under /tmp changed during analysis; retry the run",
+            "retry",
+        ))
+    );
+    assert!(
+        !super::super::repair_card::inventory_gather_failure_source_moved(&AttemptFailure::new(
+            CODE_ANALYSIS_FAILED,
+            "the analyzed repository head could not be resolved: missing ref",
+            "retry",
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn inventory_authority_failure_keeps_source_moved_when_detail_is_truncated() -> Result<(), String> {
+    let root = std::iter::repeat_n("abcdefgh/".to_string(), 60).collect::<String>();
+    let error = format!(
+        "workspace Rust sources under {root}{} changed during analysis; retry the run",
+        "x".repeat(100)
+    );
+    let failure = super::super::repair_card::inventory_authority_attempt_failure(&error);
+    if failure
+        .detail
+        .contains(super::super::repair_card::SEAM_INVENTORY_CHANGED_DURING_ANALYSIS)
+    {
+        return Err("test root must be long enough to truncate the marker from detail".to_string());
+    }
+    if !super::super::repair_card::inventory_gather_failure_source_moved(&failure) {
+        return Err(format!(
+            "source movement must survive detail truncation: {}",
+            failure.detail
+        ));
+    }
+    Ok(())
+}
+
+/// #21862: an inventory failure because source moved during the inventory read
+/// is the same mid-refresh move family as #17764 for freshness and gap reads.
+#[test]
+fn worktree_snapshot_with_inventory_mid_change_is_not_fresh_and_refuses_gap() -> Result<(), String>
+{
+    use std::sync::Arc;
+
+    let mut equal = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
+    equal.findings.push(gaps::test_finding()?);
+    let reason = "the seam inventory could not be gathered (analysis_failed): the seam inventory authority failed during refresh: workspace Rust sources under /repo changed during analysis; retry the run";
+    let admission = super::super::repair_admission::SeamAdmission::withheld(
+        &equal.findings,
+        super::super::repair_admission::SEAM_WORKTREE_SOURCE,
+        &worktree_card_withheld_detail(reason),
+    );
+    let snapshot = Snapshot::from_output_with_custody(
+        &equal,
+        Some("root:sha256:test"),
+        &admission,
+        RefreshSource::Worktree,
+        SourceCustody::NotEstablished {
+            reason: reason.to_string(),
+            source_moved: true,
+        },
+    )
+    .map_err(|failure| failure.detail)?;
+    let canonical_id = snapshot
+        .items
+        .first()
+        .map(|item| item.canonical_id.clone())
+        .ok_or("expected one item")?;
+    let session = WorkspaceSession {
+        last_good: Some(Arc::new(snapshot)),
+        desired_source: RefreshSource::Worktree,
+        desired_source_defaulted: false,
+        ..Default::default()
+    };
+    let refresh = refresh_document(&session);
+    if refresh["fresh_for_working_tree"] != json!(false) {
+        return Err(format!(
+            "an inventory mid-change snapshot is not fresh: {refresh}"
+        ));
+    }
+    let scope = refresh["scope"]
+        .as_object()
+        .ok_or_else(|| format!("scope must disclose withheld custody: {refresh}"))?;
+    if scope.get("consumed_source_commitment") != Some(&json!("not_established")) {
+        return Err(format!("commitment must be withheld: {refresh}"));
+    }
+    let refusal = session
+        .require_item_sources_unchanged(Some(Path::new(".")), &canonical_id, None, "gap evidence")
+        .err()
+        .ok_or("gap evidence must refuse a mid-move snapshot")?;
+    if refusal.code != CODE_STALE_SNAPSHOT {
+        return Err(format!(
+            "expected stale_snapshot, got {}: {}",
+            refusal.code, refusal.detail
+        ));
+    }
+    Ok(())
+}
+
+/// Control for #21862: established producer custody stays fresh at refresh.
+#[test]
+fn established_worktree_snapshot_refresh_is_fresh() -> Result<(), String> {
+    use std::sync::Arc;
+
+    let mut equal = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
+    equal.findings.push(gaps::test_finding()?);
+    let admission = super::super::repair_admission::SeamAdmission::withheld(
+        &equal.findings,
+        super::super::repair_admission::SEAM_WORKTREE_SOURCE,
+        "control: established custody",
+    );
+    let snapshot = Snapshot::from_output_with_custody(
+        &equal,
+        Some("root:sha256:test"),
+        &admission,
+        RefreshSource::Worktree,
+        SourceCustody::Established {
+            commitment: "sha256:established".to_string(),
+        },
+    )
+    .map_err(|failure| failure.detail)?;
+    let session = WorkspaceSession {
+        last_good: Some(Arc::new(snapshot)),
+        desired_source: RefreshSource::Worktree,
+        desired_source_defaulted: false,
+        ..Default::default()
+    };
+    if refresh_document(&session)["fresh_for_working_tree"] != json!(true) {
+        return Err("established worktree custody must stay fresh".to_string());
+    }
     Ok(())
 }

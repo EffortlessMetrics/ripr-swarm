@@ -141,8 +141,15 @@ fn packets_for(label: &str, scope: &[&str]) -> Result<Vec<(String, Value)>, Stri
             .ok_or_else(|| format!("{label}: a check finding has no id"))?;
         let mut args = vec!["context", "--json", "--at", id];
         args.extend_from_slice(scope);
-        let packet = ripr_json(&args)?;
+        // One run serves both readings: the parsed packet and the bytes the
+        // compact form is compared with.
         let pretty = ripr_stdout(&args)?;
+        let packet: Value = serde_json::from_slice(&pretty).map_err(|error| {
+            format!(
+                "ripr {args:?} JSON did not parse: {error}\nstdout:\n{}",
+                String::from_utf8_lossy(&pretty)
+            )
+        })?;
         let mut compact_args = vec!["context", "--format", "json-compact", "--at", id];
         compact_args.extend_from_slice(scope);
         let compact = ripr_stdout(&compact_args)?;
@@ -564,6 +571,27 @@ fn published_context_schema_admits_base_line_of_removed_code() -> Result<(), Str
     below_one["base_line"] = json!(0);
     match conforms(&below_one, &schema, "a base_line of zero") {
         Ok(()) => Err("the schema accepted a base_line of zero".to_string()),
+        Err(_) => Ok(()),
+    }
+}
+
+/// A removed-code packet in a renamed file also carries `base_file` (#18014);
+/// the schema declares it as text and refuses an empty path.
+#[test]
+fn published_context_schema_admits_base_file_of_a_renamed_file() -> Result<(), String> {
+    let schema = published_schema::read(CONTEXT_SCHEMA)?;
+    let packets = fixture_packets()?;
+    let mut renamed = packets
+        .iter()
+        .find(|(_, packet)| packet["source_currentness"] == "base_deleted")
+        .map(|(_, packet)| packet.clone())
+        .ok_or("no packet is base_deleted")?;
+    renamed["base_line"] = json!(3);
+    renamed["base_file"] = json!("src/old.rs");
+    conforms(&renamed, &schema, "a removed-code packet with base_file")?;
+    renamed["base_file"] = json!("");
+    match conforms(&renamed, &schema, "an empty base_file") {
+        Ok(()) => Err("the schema accepted an empty base_file".to_string()),
         Err(_) => Ok(()),
     }
 }

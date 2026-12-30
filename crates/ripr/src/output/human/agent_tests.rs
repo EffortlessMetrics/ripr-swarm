@@ -67,6 +67,7 @@ pub(super) fn finding(id: &str, class: ExposureClass, line: usize) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -876,7 +877,7 @@ fn open_limited_findings_over_the_cap_report_the_omitted_count() {
         "{text}"
     );
     assert!(
-        text.contains("\n+2 more open findings not shown; `--format json` lists all\n"),
+        text.contains("\n+2 more open findings not shown: src/lib.rs:15-16\n"),
         "{text}"
     );
 }
@@ -948,7 +949,7 @@ fn all_limited_records_cap_over_the_floor_and_count_the_rest() {
         "{text}"
     );
     assert!(
-        text.contains("\n+2 more limited findings not shown; `--format json` lists all\n"),
+        text.contains("\n+2 more limited findings not shown: src/lib.rs:15-16\n"),
         "{text}"
     );
     assert!(text.contains("\nlimits=no_static_path:7\n"), "{text}");
@@ -1284,7 +1285,10 @@ fn gap_lines_are_bounded_and_the_rest_is_counted_explicitly() {
         "{text}"
     );
     assert!(text.contains(" gaps=7 "), "{text}");
-    assert!(text.contains("\n+2 more gaps not shown;"), "{text}");
+    assert!(
+        text.contains("\n+2 more gaps not shown: src/lib.rs:6-7\n"),
+        "{text}"
+    );
     assert_eq!(
         text.matches("\nt1=").count(),
         1,
@@ -1698,6 +1702,69 @@ fn explain_agent_undiscriminated_gap_carries_owner_and_before_and_skips_context(
     assert!(!text.contains("next="), "{text}");
 }
 
+/// `missing=-` alone gives an agent nothing to write. The record carries the
+/// step default `check` output prints for the same finding.
+#[test]
+fn explain_agent_rust_gap_without_a_value_says_which_test_to_write() {
+    let mut gap = undiscriminated_gap();
+    gap.probe.family = ProbeFamily::CallDeletion;
+    let text = explained(&gap);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines.contains(&"advice=Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output)"),
+        "{text}"
+    );
+    assert!(!text.contains("not_credited="), "{text}");
+    // A gap with a value to assert names it on the record instead.
+    assert!(!explained(&weak_gap("probe:a", 2)).contains("advice="));
+    // No test-writing step where default output offers none.
+    let mut deleted = undiscriminated_gap();
+    deleted.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+    assert!(!explained(&deleted).contains("advice="));
+}
+
+#[test]
+fn explain_agent_typescript_gap_carries_its_missing_check_beside_the_value() {
+    let mut gap = preview_weak_gap("probe:a", 2);
+    gap.language = Some(crate::domain::LanguageId::TypeScript);
+    gap.probe.location.file = "src/round.ts".into();
+    gap.missing = vec!["Add a case whose input changes the prefix.".to_string()];
+    let text = explained(&gap);
+    assert!(text.contains("|missing=pct == 50|"), "{text}");
+    assert!(
+        text.contains("\nadvice=Add a case whose input changes the prefix\n"),
+        "{text}"
+    );
+
+    // ripr did not follow the related tests, so it cannot say what they miss.
+    gap.evidence.push(format!(
+        "{}line_shape_unrecognised",
+        crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+    ));
+    let text = explained(&gap);
+    assert!(
+        text.contains("cannot tell whether an existing test"),
+        "{text}"
+    );
+    assert!(!text.contains("advice="), "{text}");
+}
+
+/// The reader wrote an assertion ripr could not use: the record says which one
+/// and why, as `Not credited` does in human output.
+#[test]
+fn explain_agent_names_the_assertion_it_did_not_credit() {
+    let mut gap = undiscriminated_gap();
+    gap.evidence.push(format!(
+        "{}`assert_eq!(f(1), 2)` sits after a `break`",
+        crate::domain::ASSERTION_NOT_CREDITED_PREFIX
+    ));
+    assert!(
+        explained(&gap).contains("\nnot_credited=`assert_eq!(f(1), 2)` sits after a `break`\n"),
+        "{}",
+        explained(&gap)
+    );
+}
+
 #[test]
 fn explain_agent_keeps_context_pointer_when_the_packet_holds_more() {
     // A concrete missing discriminator: its reason and observed inputs live
@@ -1961,6 +2028,93 @@ fn explain_agent_preview_weak_gap_keeps_the_discriminator_and_test_open() {
     );
 }
 
+/// #20570: when ripr could not follow the existing tests, both agent surfaces
+/// say so and send the agent to those tests. With no `missing=` value the row is
+/// a limit, not a counted gap, so the documented loop ends in a report instead
+/// of a new test; with one, it stays counted and the look comes first.
+#[test]
+fn unfollowed_existing_tests_are_a_limit_to_read_not_a_gap_to_write_for() {
+    let untied = format!(
+        "{}line_shape_unrecognised",
+        crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+    );
+    let mut unread = preview_weak_gap("probe:a", 2);
+    unread.activation.missing_discriminators.clear();
+    // Control: the same finding without the producer's marker stays a gap.
+    let control = rendered(&output(vec![unread.clone()]));
+    assert!(control.contains(" unconfirmed_gaps=1 "), "{control}");
+    assert!(!control.contains("could not follow"), "{control}");
+
+    let mut helper = unread.clone();
+    helper.missing = vec![format!(
+        "the related tests {} (for example `test_a`)",
+        crate::domain::PYTHON_HELPER_ONLY_REACH_MARKER
+    )];
+    unread.evidence.push(untied.clone());
+    for finding in [unread, helper] {
+        let check = rendered(&output(vec![finding.clone()]));
+        assert!(!check.contains("unconfirmed_gaps="), "{check}");
+        assert!(check.contains(" weakly_exposed=1"), "{check}");
+        assert!(check.contains("limits=weakly_exposed:1"), "{check}");
+        for text in [check, explained(&finding)] {
+            assert!(
+                text.contains("\nstop=ripr could not follow the existing tests to this change"),
+                "{text}"
+            );
+            assert!(text.contains("add a test only if none checks"), "{text}");
+        }
+    }
+
+    let mut with_value = preview_weak_gap("probe:a", 2);
+    with_value.evidence.push(untied);
+    let check = rendered(&output(vec![with_value.clone()]));
+    assert!(check.contains(" unconfirmed_gaps=1 "), "{check}");
+    assert!(
+        check.contains("check the related tests for the missing= input before adding a test"),
+        "{check}"
+    );
+    let explain = explained(&with_value);
+    assert!(explain.contains("|missing=pct == 50|"), "{explain}");
+    assert!(
+        explain.contains("cannot tell whether an existing test already covers this change"),
+        "{explain}"
+    );
+    assert!(!explain.contains("asserts too weakly"), "{explain}");
+}
+
+/// #22151: a strong Python assertion ripr read but could not judge is unread
+/// for the human wording, yet stays a counted gap here: some are real gaps.
+#[test]
+fn an_unconfirmed_python_assertion_stays_an_unconfirmed_gap() {
+    use crate::output::gap_vocabulary::{
+        ADD_TEST_BY_HAND, CHECK_EXISTING_TESTS_FIRST, INSPECT_BOUNDARY_INPUTS,
+        existing_check_unread, python_manual_step,
+    };
+    let mut finding = preview_weak_gap("probe:a", 2);
+    finding.activation.missing_discriminators.clear();
+    assert!(!existing_check_unread(&finding));
+    assert_eq!(
+        python_manual_step(&finding.missing, ADD_TEST_BY_HAND),
+        ADD_TEST_BY_HAND
+    );
+    finding.missing = vec![format!(
+        "A strong Python oracle reaches `a`, but {}.",
+        crate::domain::PYTHON_UNCONFIRMED_ORACLE_MARKER
+    )];
+    assert!(existing_check_unread(&finding));
+    assert_eq!(
+        python_manual_step(&finding.missing, ADD_TEST_BY_HAND),
+        CHECK_EXISTING_TESTS_FIRST
+    );
+    assert_eq!(
+        python_manual_step(&finding.missing, INSPECT_BOUNDARY_INPUTS),
+        INSPECT_BOUNDARY_INPUTS
+    );
+    let check = rendered(&output(vec![finding]));
+    assert!(check.contains(" unconfirmed_gaps=1 "), "{check}");
+    assert!(!check.contains("this is not a gap"), "{check}");
+}
+
 #[test]
 fn explain_agent_preview_controls_stay_closed_without_established_evidence() {
     // No producer-recorded discriminator: still the honest stop.
@@ -2134,7 +2288,29 @@ fn preview_limited_records_with_discriminators_cap_and_count_the_rest() {
         "{text}"
     );
     assert!(
-        text.contains("\n+2 more limited findings not shown; `--format json` lists all\n"),
+        text.contains("\n+2 more unconfirmed gaps not shown: src/lib.rs:15-16\n"),
+        "{text}"
+    );
+}
+
+/// #21275: hidden unconfirmed gaps, which the header counts, are not lumped
+/// with the hidden findings ripr could not judge at all.
+#[test]
+fn hidden_unconfirmed_gaps_are_named_apart_from_other_limited_findings() {
+    let mut findings: Vec<Finding> = (0..MIN_GAP_LINES + 1)
+        .map(|index| preview_weak_gap(&format!("probe:pv{index}"), 10 + index))
+        .collect();
+    let mut unreached = preview_weak_gap("probe:none", 40);
+    unreached.class = ExposureClass::NoStaticPath;
+    unreached.activation.missing_discriminators.clear();
+    findings.push(unreached);
+    let text = rendered(&output(findings));
+    assert!(text.contains(" unconfirmed_gaps=6 "), "{text}");
+    assert!(
+        text.contains(
+            "\n+1 more unconfirmed gaps not shown: src/lib.rs:15\n\
+             +1 more limited findings not shown: src/lib.rs:40\n"
+        ),
         "{text}"
     );
 }
@@ -2573,7 +2749,10 @@ fn a_larger_diff_prints_more_gap_lines_and_counts_the_rest() {
     assert_eq!(budget, MAX_GAP_LINES);
     assert_eq!(text.matches("\nweakly_exposed|").count(), budget, "{text}");
     assert!(text.contains(" gaps=40 "), "{text}");
-    assert!(text.contains("\n+30 more gaps not shown;"), "{text}");
+    assert!(
+        text.contains("\n+30 more gaps not shown: src/lib.rs:11-40\n"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -2614,7 +2793,7 @@ fn the_open_path_stays_at_the_floor_however_many_findings() {
         "{text}"
     );
     assert!(
-        text.contains("\n+7 more open findings not shown;"),
+        text.contains("\n+7 more open findings not shown: src/lib.rs:15-21\n"),
         "{text}"
     );
 }
@@ -3491,6 +3670,25 @@ fn unreached_no_path_agent_and_human_surfaces_keep_the_co_located_test_route() {
     assert!(!note.contains("tracing limitation"), "{note}");
 }
 
+/// #21046: an owner tested from another language keeps its producer's step on
+/// both agent surfaces, not the generic same-language test route.
+#[test]
+fn cross_language_owner_agent_surfaces_keep_the_producer_step() {
+    let mut exposed_owner = unreached_no_path("probe:ffi", 7);
+    exposed_owner.static_limit_kind =
+        Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved);
+    exposed_owner.recommended_next_step =
+        Some("Verify the external oracle rather than adding a same-language test.".to_string());
+    let expected = "stop=Verify the external oracle rather than adding a same-language test; static advisory, not runtime proof";
+    for text in [
+        rendered(&output(vec![exposed_owner.clone()])),
+        explained(&exposed_owner),
+    ] {
+        assert!(text.lines().any(|line| line == expected), "{text}");
+        assert!(!text.contains("co-located test"), "{text}");
+    }
+}
+
 /// #18998: when the producer names a direct test that ripr can read, the Note
 /// keeps the test route. Saying tests cannot close the limit would contradict
 /// the finding's own next step.
@@ -3524,6 +3722,45 @@ fn mixed_no_path_note_keeps_the_test_route_and_names_the_analyzer_limit() {
         note.contains("if none does, add co-located tests that observe the changed behavior; where a finding's next step says tests through the public API cannot close its limitation, add a test only for an independently confirmed gap."),
         "{note}"
     );
+}
+
+/// #20570: a finding the producer refused to report as a gap names the existing
+/// assertion to check first. Both agent `stop=` lines carry that step instead
+/// of the co-located-test route, which had an agent write a second test. The
+/// typed stop reason decides, never the wording.
+#[test]
+fn unreported_gap_agent_stops_carry_the_producers_check_first_step() {
+    let step = "ripr could not read whether the assertions in `encodes` run as the standard `assert_eq!`, so it does not report a gap. Check that one of them compares the changed value; add a test only if none does.";
+    let mut withheld = trace_limited_infection_unknown("probe:withheld", 7);
+    withheld.class = ExposureClass::StaticUnknown;
+    withheld.static_limit_kind = Some(StaticLimitKind::RustAssertionContextUnresolved);
+    withheld.recommended_next_step = Some(step.to_string());
+    withheld.stop_reasons = vec![crate::domain::StopReason::GapEvidenceUnresolved];
+    let stops = |finding: &Finding| -> Vec<String> {
+        [rendered(&output(vec![finding.clone()])), explained(finding)]
+            .iter()
+            .map(|text| {
+                text.lines()
+                    .find(|line| line.starts_with("stop="))
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    };
+    let expected = format!(
+        "stop={}; static advisory, not runtime proof",
+        step.trim_end_matches('.')
+    );
+    assert_eq!(stops(&withheld), vec![expected.clone(), expected]);
+
+    let mut control = withheld.clone();
+    control.stop_reasons.clear();
+    for stop in stops(&control) {
+        assert!(
+            stop.contains("the documented route is a co-located test"),
+            "{stop}"
+        );
+    }
 }
 
 /// An incomplete run still names the explain drill-in for the finding the

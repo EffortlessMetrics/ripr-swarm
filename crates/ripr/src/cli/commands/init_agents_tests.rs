@@ -44,7 +44,7 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
         "DONE",
         "STOP and report",
         "verify is refused with no gap row: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND",
         // #17745: listed unconfirmed rows are gaps, the existing suite runs
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
@@ -60,6 +60,51 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
         !AGENT_BLOCK.contains("with `gaps=0`") && !AGENT_BLOCK.contains("Analyzer limit"),
         "a STOP rule keyed on gaps=0 or human-only wording came back (#17745)"
     );
+}
+
+/// #20247: the block asks for the value the change is meant to produce and
+/// says to stop when the code returns something else. "What the changed code
+/// does now" had an agent copy a wrong boundary into a passing test, and the
+/// only guard was another test failing, which is unlikely on the lines ripr
+/// reports: no test appears to check them.
+#[test]
+fn block_asks_for_the_intended_value_and_stops_on_a_mismatch() {
+    for needle in [
+        "pinning what the change is meant to do",
+        "not copied from a run",
+        "does not intend, or another test fails, STOP and report it",
+        "STOP and report it",
+        "do not pin it",
+    ] {
+        assert!(AGENT_BLOCK.contains(needle), "block lost {needle:?}");
+    }
+    assert!(
+        !AGENT_BLOCK.contains("does now"),
+        "the block asks for whatever the changed code returns again"
+    );
+    for languages in [
+        AgentLanguages {
+            rust: false,
+            python: true,
+            ..AgentLanguages::RUST
+        },
+        AgentLanguages {
+            rust: false,
+            typescript: true,
+            ..AgentLanguages::RUST
+        },
+    ] {
+        let block = languages.block();
+        for needle in [
+            "Pin what the change is meant to do",
+            "not copied from a run",
+            "returns a value the change does not intend",
+            "STOP and report it, do not pin it",
+        ] {
+            assert!(block.contains(needle), "preview block lost {needle:?}");
+        }
+        assert!(!block.contains("does now"), "{block}");
+    }
 }
 
 #[test]
@@ -203,6 +248,41 @@ const TYPESCRIPT: AgentLanguages = AgentLanguages {
     typescript_not_enabled: false,
 };
 const ALL_ENABLED: [LanguageId; 3] = [LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript];
+const RUST_AND_PYTHON: [LanguageId; 2] = [LanguageId::Rust, LanguageId::Python];
+
+fn write_nested_mixed_repo(root: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(root.join("crates/core/src")).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(root.join("python")).map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("crates/core/Cargo.toml"),
+        "[package]\nname = \"core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("crates/core/src/lib.rs"),
+        "pub fn answer() -> i32 { 42 }\n",
+    )
+    .map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("python/pyproject.toml"),
+        "[project]\nname = \"py\"\n",
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn assert_mixed_rust_and_python(languages: AgentLanguages) {
+    assert!(
+        languages.rust && languages.python,
+        "expected mixed: {languages:?}"
+    );
+    let block = languages.block();
+    assert!(block.starts_with(AGENT_BLOCK), "{block}");
+    assert!(block.contains("pytest -k"), "{block}");
+    let front = languages.cursor_frontmatter();
+    assert!(front.contains("Rust/Python behavior"), "{front}");
+    assert!(front.contains("\"**/*.rs\", \"**/*.py\""), "{front}");
+}
 
 fn assert_compact_verification(block: &str) {
     let (before_verify, verify) = block.split_once("4. VERIFY").unwrap_or(("", ""));
@@ -344,14 +424,17 @@ fn python_block_names_pytest_and_does_not_promise_guided_repair() {
         "a missing `verify=` line",
         "empty scope, no changed behavior, partial analysis",
         "verify is refused with no gap row: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND",
         // #17745: listed unconfirmed rows are gaps, the existing suite runs
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
         "`unanalyzed=`: `git add -N` a file only if your change needs it",
         "Never force-add ignored generated files.",
         "the change may be unintended",
-        "after 3 exact-assert tests",
+        "after one more exact-assert test, or after your third `ripr check`",
+        // #20723: agents ran 3 to 5 checks; tests first and a stated run budget cut that to 2.
+        "2 `ripr check` runs in total is normal, 3 is the limit",
+        "DETAIL  Optional, most gaps do not need it.",
         "exits 2 or 3",
         "same root, `--base` and `--worktree` on the saved source",
     ] {
@@ -441,6 +524,71 @@ fn detect_reads_the_root_markers() -> Result<(), String> {
         AgentLanguages::detect(&root, &ALL_ENABLED),
     )?;
     assert!(planned.body.contains("**/*.py"), "{}", planned.body);
+    Ok(())
+}
+
+/// #21849: nested `crates/*/Cargo.toml` plus a Python package must keep the Rust
+/// agent loop when `ripr check` analyzes both, without a root manifest or `ripr.toml`.
+#[test]
+fn detect_keeps_rust_for_nested_crate_with_python() -> Result<(), String> {
+    let root = temp_root("nested-mixed")?;
+    write_nested_mixed_repo(&root)?;
+    assert_mixed_rust_and_python(AgentLanguages::detect(&root, &RUST_AND_PYTHON));
+    Ok(())
+}
+
+/// #21849: an explicit `ripr.toml` that enables Rust and Python must not fall
+/// back to Python-only notes when shallow markers miss the nested crate.
+#[test]
+fn detect_keeps_rust_for_configured_mixed_nested_repo() -> Result<(), String> {
+    let root = temp_root("configured-mixed")?;
+    write_nested_mixed_repo(&root)?;
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\", \"python\"]\n",
+    )
+    .map_err(|err| err.to_string())?;
+    assert_mixed_rust_and_python(AgentLanguages::detect(&root, &RUST_AND_PYTHON));
+    Ok(())
+}
+
+#[test]
+fn detect_python_only_repo_stays_python_only() -> Result<(), String> {
+    let root = temp_root("python-only")?;
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"solo\"\n")
+        .map_err(|err| err.to_string())?;
+    let languages = AgentLanguages::detect(&root, &RUST_AND_PYTHON);
+    assert_eq!(languages, PYTHON);
+    assert!(languages.block().contains("(Python, preview)"));
+    assert!(!languages.block().starts_with(AGENT_BLOCK));
+    Ok(())
+}
+
+#[test]
+fn detect_python_only_ignores_generated_rust_under_build() -> Result<(), String> {
+    let root = temp_root("python-build-rs")?;
+    std::fs::create_dir_all(root.join("build")).map_err(|err| err.to_string())?;
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"solo\"\n")
+        .map_err(|err| err.to_string())?;
+    std::fs::write(root.join("build/bindings.rs"), "fn main() {}\n")
+        .map_err(|err| err.to_string())?;
+    let languages = AgentLanguages::detect(&root, &RUST_AND_PYTHON);
+    assert_eq!(languages, PYTHON, "build/*.rs must not restore Rust notes");
+    Ok(())
+}
+
+#[test]
+fn detect_rust_only_nested_crate_stays_rust() -> Result<(), String> {
+    let root = temp_root("rust-nested")?;
+    std::fs::create_dir_all(root.join("crates/core")).map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("crates/core/Cargo.toml"),
+        "[package]\nname = \"core\"\n",
+    )
+    .map_err(|err| err.to_string())?;
+    let languages = AgentLanguages::detect(&root, &[LanguageId::Rust]);
+    assert_eq!(languages, AgentLanguages::RUST);
+    assert_eq!(languages.block(), AGENT_BLOCK);
     Ok(())
 }
 
@@ -670,4 +818,56 @@ fn parse_accepts_each_target_all_and_dedups() -> Result<(), String> {
         .ok_or("unknown target must be refused")?;
     assert!(err.contains("copilot") && err.contains("cursor"), "{err}");
     Ok(())
+}
+
+/// #20570: on ten well-tested projects the existing tests already failed on
+/// every seeded edit, yet the block had the agent write a test before it ran
+/// them. Every variant runs the suite before the loop starts.
+#[test]
+fn every_block_runs_the_existing_tests_before_the_loop() {
+    for block in [
+        AGENT_BLOCK.to_string(),
+        AgentLanguages {
+            rust: false,
+            python: true,
+            ..AgentLanguages::RUST
+        }
+        .block(),
+        AgentLanguages {
+            rust: false,
+            typescript: true,
+            ..AgentLanguages::RUST
+        }
+        .block(),
+    ] {
+        let before_loop = block.split("Loop (max").next().unwrap_or("");
+        assert!(
+            before_loop.contains("on the change first: a test that fails already notices it"),
+            "{block}"
+        );
+    }
+    // A mixed project keeps the Rust block, whose step runs only `cargo test`;
+    // the preview note names its own tests.
+    for mixed in [
+        AgentLanguages {
+            python: true,
+            ..AgentLanguages::RUST
+        },
+        AgentLanguages {
+            typescript: true,
+            ..AgentLanguages::RUST
+        },
+    ] {
+        let block = mixed.block();
+        let note = block
+            .split("Python/TypeScript files here are a preview")
+            .nth(1)
+            .unwrap_or("");
+        assert!(
+            note.contains(
+                "run the Python/TypeScript tests on the change too: a test that fails already"
+            ),
+            "{block}"
+        );
+    }
 }

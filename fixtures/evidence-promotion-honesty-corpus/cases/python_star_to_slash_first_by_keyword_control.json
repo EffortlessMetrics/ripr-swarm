@@ -1,0 +1,20 @@
+{
+  "id": "python_star_to_slash_first_by_keyword_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_star_to_slash_first_by_keyword_control",
+  "vector": "control: a call that the header with a slash refuses",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

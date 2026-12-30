@@ -28,8 +28,21 @@ fn validate_root_repeats_beyond_two_identical_values_are_absorbed() {
         vec!["--root", "a", "--root", "a", "--root", "a"],
     ] {
         let parsed = parse_validate_root(&args(&repeated));
-        assert_eq!(parsed, Ok(PathBuf::from("a")), "args: {repeated:?}");
+        assert_eq!(parsed, Ok((PathBuf::from("a"), true)), "args: {repeated:?}");
     }
+}
+
+#[test]
+fn validate_without_root_is_implicit_so_the_workspace_root_is_resolved() {
+    // #20508: only an untyped root may widen to the workspace root.
+    assert_eq!(
+        parse_validate_root(&args(&[])),
+        Ok((PathBuf::from("."), false))
+    );
+    assert_eq!(
+        parse_validate_root(&args(&["--root", "."])),
+        Ok((PathBuf::from("."), true))
+    );
 }
 
 #[test]

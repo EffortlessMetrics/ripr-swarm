@@ -75,7 +75,8 @@
 //!   macro-defined real one; #17761: a gated statement's own calls and
 //!   assertions are not credited, its ungated statements still are), it is not `async`
 //!   and holds no closure or `async` block (an assertion there may never
-//!   run), no `use` item or nested `fn` in its body, binds no name it also calls (a `let`
+//!   run), no `use` item in its body, no nested `fn` other than an inert one
+//!   (#20607, [`nested_fns_are_inert`]), binds no name it also calls (a `let`
 //!   closure over the owner's name), and does not share a line with the
 //!   test;
 //! - one hop: the helper's calls and parser-backed assertions are added
@@ -148,12 +149,12 @@
 use super::{FunctionFact, FunctionSourceRole, OracleFact, RustIndex, TestFact};
 use crate::analysis::syntax::{
     ForwardedCallbackParam, InvokedCallbackParam, LendableNames, ModuleItemScopes,
-    call_making_closure_positions, cfg_gated_statement_lines, closure_argument_positions,
-    closure_argument_positions_many, forwarded_callback_params, invoked_callback_params,
-    invoked_callback_params_many, lendable_names, macro_call_columns, module_item_scopes,
+    ModuleStaticsByFn, awaited_wherever_named, call_making_closure_positions,
+    cfg_gated_statement_lines, closure_argument_positions, closure_argument_positions_many,
+    forwarded_callback_params, invoked_callback_params, invoked_callback_params_many,
+    lendable_names, macro_call_columns, module_item_scopes, module_statics_by_fn,
     opaque_callable_param_names, param_never_mentioned, parser_oracles_for_function,
     parser_oracles_for_functions_many, passes_call_making_closure, passes_call_making_closure_many,
-    visible_module_static_names,
 };
 use crate::analysis::workspace::{CargoHarnessVerdict, ManifestInventory};
 use rayon::prelude::*;
@@ -252,6 +253,9 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
         (PathBuf, usize, String),
         Option<Vec<ForwardedCallbackParam>>,
     > = BTreeMap::new();
+    // Per file, the statics each of its functions sees: one parse serves every
+    // test that asks, and the run memo serves the run's later index builds.
+    let mut module_statics: BTreeMap<PathBuf, Option<ModuleStaticsByFn>> = BTreeMap::new();
     let mut forwarded_limits: BTreeMap<(PathBuf, usize, String), ForwardedCallbackLimit> =
         BTreeMap::new();
     prefetch_helper_products(
@@ -304,7 +308,7 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
             let mut forward_target: Option<(&FunctionFact, InvokedCallbackParam)> = None;
             let mut unestablished_callee: Option<String> = None;
             let mut opaque_calls = false;
-            if !helper_body_is_plain(scopes, &helper_key, helper, &[]) {
+            if !helper_runs_plain_in(scopes, &helper_key, helper, test) {
                 let invoked = helper_callbacks
                     .entry((test.file.clone(), helper.start_line, helper.name.clone()))
                     .or_insert_with(|| invoked_callback_params(&helper.body))
@@ -367,7 +371,11 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                 // receive no call-making closure and are ordinary values.
                 // #17761: the forwarding statement may be cfg-gated, so a
                 // helper with any cfg attribute forwards nothing creditable.
-                if scopes.fns_with_cfg.contains(&helper_key) {
+                // #20539: an awaited `async` helper is admitted on the plain
+                // reading alone, so it forwards nothing creditable either.
+                if scopes.fns_with_cfg.contains(&helper_key)
+                    || scopes.fns_with_deferred_code.contains(&helper_key)
+                {
                     continue;
                 }
                 let Some(closure_position) = call_making_closure_positions(&test.body, &call.name)
@@ -456,13 +464,17 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                     .filter(|call| !callback_names.contains(&call.name))
                     .map(|call| call.name.clone())
                     .collect();
-                let module_statics = index.files().get(&test.file).and_then(|facts| {
-                    visible_module_static_names(&facts.source, helper.start_line, &helper.name)
+                let visible_statics = index.files().get(&test.file).and_then(|facts| {
+                    module_statics
+                        .entry(test.file.clone())
+                        .or_insert_with(|| module_statics_by_fn(&facts.source))
+                        .as_ref()?
+                        .visible_to(helper.start_line, &helper.name)
                 });
                 assertions
                     .into_iter()
                     .filter(|assertion| {
-                        let Some(statics) = module_statics.as_ref() else {
+                        let Some(statics) = visible_statics else {
                             return false;
                         };
                         reads_only_lendable(&assertion.text, &names)
@@ -486,13 +498,19 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
             .flatten();
             let mut assertions = role_admitted_assertions(helper, assertions);
             let helper_gated = cfg_gated_lines(scopes, &helper_key, helper);
-            assertions.retain(|assertion| !on_gated_line(&helper_gated, assertion.line));
+            assertions.retain(|assertion| {
+                !on_gated_line(&helper_gated, assertion.line)
+                    && !checks_nested_fn(helper, assertion)
+            });
             let mut reach_only_calls: Option<Vec<super::CallFact>> = None;
             if assertions.is_empty()
                 && let Some((mut capped, mut receiver_calls)) = reach_only
             {
                 // A cfg-gated line lends nothing on this route either.
-                capped.retain(|assertion| !on_gated_line(&helper_gated, assertion.line));
+                capped.retain(|assertion| {
+                    !on_gated_line(&helper_gated, assertion.line)
+                        && !checks_nested_fn(helper, assertion)
+                });
                 receiver_calls.retain(|call| !on_gated_line(&helper_gated, call.line));
                 if !capped.is_empty() && !receiver_calls.is_empty() {
                     assertions = capped;
@@ -547,8 +565,7 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                 continue;
             }
             credited_helpers.push(&helper.name);
-            // Idempotent credit (#8547): a reused index has already been
-            // through this pass once, so a helper fact already on the test
+            // Idempotent credit (#8547): a helper fact already on the test
             // must not be appended again. The helper's calls sit on the
             // helper's lines, outside the test's span, so an exact fact
             // already present can only be this credit.
@@ -563,8 +580,9 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                     .collect(),
             };
             for call in lent_calls.into_iter().chain(target_calls) {
-                // The callback parameter's own call names no function.
-                if callback_names.contains(&call.name) {
+                // The callback parameter's own call names no function, and a
+                // nested `fn` is the helper's own (#20607).
+                if callback_names.contains(&call.name) || names_nested_fn(helper, &call) {
                     continue;
                 }
                 if !credited.calls.contains(&call) {
@@ -723,7 +741,7 @@ fn prefetch_helper_products(
             ) else {
                 continue;
             };
-            if helper_body_is_plain(scopes, &helper_key, helper, &[]) {
+            if helper_runs_plain_in(scopes, &helper_key, helper, test) {
                 plain_calls.insert((test.body.as_str(), call.name.as_str()));
                 plain_helpers.insert((helper.body.as_str(), helper.start_line));
             } else {
@@ -1250,7 +1268,7 @@ fn path_from_nearest_manifest(
         if !dir.starts_with(workspace_root) {
             return None;
         }
-        if dir.join("Cargo.toml").is_file() {
+        if crate::analysis::committed_source::is_file_at(&dir.join("Cargo.toml")) {
             let relative = path_components(full.strip_prefix(&dir).ok()?);
             return Some((dir, relative));
         }
@@ -1375,9 +1393,9 @@ fn on_gated_line(gated: &[(usize, usize)], line: usize) -> bool {
 /// attribute in it other than on a whole statement (#17761; a cfg-disabled
 /// helper can stand beside a macro-defined real one, but a gated statement
 /// only drops its own calls and assertions), not `async` and no closure or `async` block in
-/// its body (their assertions may never run), no `use` item or nested `fn`
-/// in its body, and
-/// no name it binds (a `let` closure, a parameter) that it also calls,
+/// its body (their assertions may never run), no `use` item in its body, no
+/// nested `fn` other than an inert one on the plain route (#20607), and no
+/// name it binds (a `let` closure, a parameter) that it also calls,
 /// since any of these can shadow the owner the credited call names.
 ///
 /// `callbacks` names closure parameters the caller already proved are plain,
@@ -1391,17 +1409,47 @@ fn helper_body_is_plain(
     // #17761: a gated statement is excused only on the plain route; with a
     // closure parameter the invoking or forwarding statement may be the
     // gated one, so the callback routes keep the whole-helper refusal.
+    !scopes.fns_with_deferred_code.contains(helper_key)
+        && helper_body_is_plain_when_run(scopes, helper_key, helper, callbacks)
+}
+
+/// [`helper_body_is_plain`] for the plain route of one `test`, which also
+/// admits an `async fn` helper the test awaits wherever it names it
+/// (#20539): the helper's future is polled to completion on the spot, so
+/// its assertion runs as a plain helper's does. The callback routes keep
+/// the refusal, since they order a closure invocation this reading does not.
+fn helper_runs_plain_in(
+    scopes: &ModuleItemScopes,
+    helper_key: &(usize, String),
+    helper: &FunctionFact,
+    test: &TestFact,
+) -> bool {
+    helper_body_is_plain_when_run(scopes, helper_key, helper, &[])
+        && (!scopes.fns_with_deferred_code.contains(helper_key)
+            || awaited_wherever_named(&test.body, &helper.body, &helper.name))
+}
+
+/// Every [`helper_body_is_plain`] condition except deferred code.
+fn helper_body_is_plain_when_run(
+    scopes: &ModuleItemScopes,
+    helper_key: &(usize, String),
+    helper: &FunctionFact,
+    callbacks: &[String],
+) -> bool {
     (!scopes.fns_with_cfg.contains(helper_key)
         || (callbacks.is_empty() && cfg_is_statement_only(helper)))
         && !scopes.fns_with_local_use.contains(helper_key)
-        && !scopes.fns_with_deferred_code.contains(helper_key)
-        && helper.nested_fn_names.is_empty()
         && scopes.bound_names.get(helper_key).is_some_and(|bound| {
-            !helper
-                .calls
-                .iter()
-                .any(|call| bound.contains(&call.name) && !callbacks.contains(&call.name))
+            // A nested `fn` is a bound name too; its calls are never lent.
+            !helper.calls.iter().any(|call| {
+                bound.contains(&call.name)
+                    && !callbacks.contains(&call.name)
+                    && !names_nested_fn(helper, call)
+            })
         })
+        // Last, because only this check parses the helper.
+        && (helper.nested_fn_names.is_empty()
+            || (callbacks.is_empty() && nested_fns_are_inert(helper)))
 }
 
 /// #9478: the helper's called parameters, when every name the helper both
@@ -1520,10 +1568,12 @@ fn spans_overlap(helper: &FunctionFact, test: &TestFact) -> bool {
 }
 
 mod assertion_macros;
+mod nested_fn;
 pub(super) use assertion_macros::credit_same_file_assertion_macros;
 pub(crate) use assertion_macros::{
     expanded_assertion_view, imported_forwarding_calls, unread_bound_assertion_macro,
 };
+use nested_fn::{checks_nested_fn, names_nested_fn, nested_fns_are_inert};
 
 #[cfg(test)]
 mod tests;

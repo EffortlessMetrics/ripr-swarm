@@ -46,6 +46,8 @@ fn analysis_options(root: PathBuf) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -225,6 +227,7 @@ fn price_finding(related_file: Option<&str>) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 

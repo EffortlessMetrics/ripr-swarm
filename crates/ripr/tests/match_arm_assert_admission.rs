@@ -11,7 +11,7 @@ impl Drop for Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn analyze_output(definition: &str, body: &str) -> Result<CheckOutput, String> {
+fn scratch() -> Result<Scratch, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let root = Scratch(std::env::temp_dir().join(format!(
         "ripr-matcharm-admission-{}-{}",
@@ -19,6 +19,10 @@ fn analyze_output(definition: &str, body: &str) -> Result<CheckOutput, String> {
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
     )));
     std::fs::create_dir_all(root.0.join("src")).map_err(|e| e.to_string())?;
+    Ok(root)
+}
+fn analyze_output(definition: &str, body: &str) -> Result<CheckOutput, String> {
+    let root = scratch()?;
     for (path, text) in [
         (
             "Cargo.toml",
@@ -56,6 +60,98 @@ fn analyze_output(definition: &str, body: &str) -> Result<CheckOutput, String> {
         .collect();
     assert_eq!(findings.len(), 1, "{output:?}");
     Ok(output)
+}
+
+/// The repository grip and the changed-arm finding must agree about which
+/// equality actually compares the price. All sources share the same arm edit.
+#[test]
+fn a_rebound_equality_supplies_no_match_arm_discriminator() -> Result<(), String> {
+    const REBOUND: &str =
+        include_str!("../../../fixtures/rust_match_arm_rebound_assert_eq/input/src/lib.rs");
+    const STANDARD: &str = include_str!(
+        "../../../fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/unselected-match-arm/src/lib.rs"
+    );
+    const LATE: &str = include_str!(
+        "../../../fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/late-assert-eq-definition-match-arms/src/lib.rs"
+    );
+    const LARGE_CALL: &str = "assert_eq!(price_cents(Size::Large), 500)";
+    let mixed = REBOUND.replace(LARGE_CALL, &format!("::std::{LARGE_CALL}"));
+    for (case, source, compared) in [
+        ("rebound", REBOUND, false),
+        ("standard", STANDARD, true),
+        ("late definition", LATE, true),
+        ("one genuine equality", mixed.as_str(), true),
+    ] {
+        let root = scratch()?;
+        let patch = root.0.join("change.diff");
+        std::fs::write(root.0.join("src/lib.rs"), source).map_err(|e| e.to_string())?;
+        std::fs::write(
+            root.0.join("Cargo.toml"),
+            include_str!("../../../fixtures/rust_match_arm_rebound_assert_eq/input/Cargo.toml"),
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::write(
+            &patch,
+            include_str!("../../../fixtures/rust_match_arm_rebound_assert_eq/diff.patch"),
+        )
+        .map_err(|e| e.to_string())?;
+        let output = check_workspace(CheckInput {
+            root: root.0.clone(),
+            diff_file: Some(patch),
+            mode: Mode::Draft,
+            format: OutputFormat::Json,
+            ..CheckInput::default()
+        })?;
+        let [arm] = output.findings.as_slice() else {
+            return Err(format!(
+                "{case}: expected one changed arm, got {:?}",
+                output.findings
+            ));
+        };
+        assert_eq!(arm.probe.family, ProbeFamily::MatchArm, "{case}");
+        assert_eq!(arm.probe.expression, "Size::Large =>", "{case}");
+        assert_eq!(
+            arm.class == ExposureClass::Exposed,
+            compared,
+            "{case}: {arm:?}"
+        );
+        assert_eq!(
+            arm.ripr.reveal.discriminate.state.as_str() == "yes",
+            compared,
+            "{case}"
+        );
+        if !compared {
+            let text = render_check(&output, &OutputFormat::Human)?;
+            assert!(text.contains("Not credited: `assert_eq!`"), "{text}");
+            assert!(text.contains("defines a macro named `assert_eq`"), "{text}");
+        }
+        let format = OutputFormat::RepoExposureJson;
+        let inventory = ripr::app::repo_seam_inventory_input(CheckInput {
+            root: root.0.clone(),
+            mode: Mode::Draft,
+            format,
+            ..CheckInput::default()
+        });
+        let document: serde_json::Value =
+            serde_json::from_str(&render_check(&inventory, &format)?).map_err(|e| e.to_string())?;
+        let seams = document["seams"].as_array().ok_or("missing seams")?;
+        let arms: Vec<_> = seams
+            .iter()
+            .filter(|seam| seam["kind"] == "match_arm" && seam["expression"] == "Size::Large =>")
+            .collect();
+        let [arm] = arms.as_slice() else {
+            return Err(format!(
+                "{case}: expected one repository seam, got {arms:?}"
+            ));
+        };
+        let grip = if compared {
+            "strongly_gripped"
+        } else {
+            "discrimination_unknown"
+        };
+        assert_eq!(arm["grip_class"], grip, "{case}: {arm}");
+    }
+    Ok(())
 }
 fn analyze(definition: &str, body: &str) -> Result<Finding, String> {
     analyze_output(definition, body)?

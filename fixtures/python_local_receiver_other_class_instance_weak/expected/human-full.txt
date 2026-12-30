@@ -48,10 +48,10 @@ Evidence
   - related test tests/test_ver.py:9 test_bump_pre_empty_token uses strong exact value oracle: assert v.bump_pre("") == expected; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `bump_pre`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `bump_pre`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_bump_pre_empty_token` (tests/test_ver.py:9); if it still passes, check that a test runs `bump_pre`, and add an assertion that fails when the line is wrong
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_local_receiver_other_class_instance_weak/input --diff <cwd>/fixtures/python_local_receiver_other_class_instance_weak/diff.patch --mode fast probe:src_ver.py:python_preview:29cea518
   ripr context --root <cwd>/fixtures/python_local_receiver_other_class_instance_weak/input --diff <cwd>/fixtures/python_local_receiver_other_class_instance_weak/diff.patch --mode fast --at probe:src_ver.py:python_preview:29cea518
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -6,6 +6,7 @@ use crate::analysis_outcome::{
     AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
     AnalysisStage,
 };
+use crate::config::language_detection::is_skipped_walk_dir_name;
 use std::path::{Path, PathBuf};
 
 mod unreadable;
@@ -236,6 +237,12 @@ fn raw_suffix_below_root(root: &Path, relative: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn is_regular_source_below_root(root: &Path, relative: &Path) -> bool {
+    // A committed-history run asks about `HEAD`, which holds a file the
+    // working tree deleted (#21936).
+    if let Some(present) = crate::analysis::committed_source::file_presence_at(&root.join(relative))
+    {
+        return present;
+    }
     // The selected root may itself be an alias. Below that boundary, match
     // discovery's no-follow semantics for both directory and source entries.
     // Inspecting only the leaf would still follow a symlinked parent directory.
@@ -326,9 +333,12 @@ pub(crate) fn split_unreadable_unchanged_files(
     files: Vec<PathBuf>,
     keep: &std::collections::BTreeSet<PathBuf>,
 ) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    files
-        .into_iter()
-        .partition(|file| keep.contains(file) || std::fs::File::open(root.join(file)).is_ok())
+    files.into_iter().partition(|file| {
+        let path = root.join(file);
+        keep.contains(file)
+            || crate::analysis::committed_source::file_presence_at(&path) == Some(true)
+            || std::fs::File::open(path).is_ok()
+    })
 }
 
 /// Readable Rust files plus the sorted repo-relative paths (unreadable
@@ -496,7 +506,7 @@ pub(crate) fn is_python_test_path(relative: &Path) -> bool {
     let Some(stem) = name.strip_suffix(".py") else {
         return false;
     };
-    if stem.starts_with("test_") || stem.ends_with("_test") || stem == "tests" || stem == "test" {
+    if has_python_test_name(stem) {
         return true;
     }
     relative
@@ -509,10 +519,16 @@ pub(crate) fn is_python_test_path(relative: &Path) -> bool {
         })
 }
 
+/// Whether the file name itself says the file holds Python tests. A `.py`
+/// below `tests/` with another name can be a helper, a data file or a corpus.
 fn is_named_python_test(path: &Path) -> bool {
     path.file_stem()
         .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.starts_with("test_") || stem.ends_with("_test"))
+        .is_some_and(has_python_test_name)
+}
+
+fn has_python_test_name(stem: &str) -> bool {
+    stem.starts_with("test_") || stem.ends_with("_test") || stem == "tests" || stem == "test"
 }
 
 /// Count Python test files in the workspace with a bounded, no-follow walk that
@@ -522,12 +538,17 @@ fn is_named_python_test(path: &Path) -> bool {
 /// a claim that none exist. A directory or entry the walk could not read makes
 /// the count a lower bound, like the cap. A cancelled walk is an error, not a
 /// partial count.
+///
+/// Files named as tests are counted alone when any were seen: `tests/` can hold
+/// thousands of corpus or helper modules that are not tests (#22546). A repository
+/// with no such name keeps the count of every `.py` below `tests/` or `test/`.
 /// Used only to name, in human output, that a Rust change may be covered by
 /// tests ripr does not link to Rust.
 pub(crate) fn discover_python_test_files(
     root: &Path,
 ) -> Result<Option<UnlinkedPythonTests>, String> {
-    let mut count = 0usize;
+    let mut named = 0usize;
+    let mut unnamed = 0usize;
     let mut example: Option<PathBuf> = None;
     let mut visited = 0usize;
     let mut stack = vec![root.to_path_buf()];
@@ -564,8 +585,12 @@ pub(crate) fn discover_python_test_files(
             } else if kind.is_file() {
                 let relative = path.strip_prefix(root).unwrap_or(&path);
                 if is_python_test_path(relative) {
-                    count += 1;
-                    // Prefer a `test_*.py` / `*_test.py` example over a helper
+                    if is_named_python_test(relative) {
+                        named += 1;
+                    } else {
+                        unnamed += 1;
+                    }
+                    // Prefer an example named as a test over a helper
                     // such as `tests/__init__.py`, then the smallest path.
                     let better = example.as_ref().is_none_or(|current| {
                         (!is_named_python_test(relative), relative)
@@ -582,7 +607,7 @@ pub(crate) fn discover_python_test_files(
         return Ok(None);
     };
     Ok(Some(UnlinkedPythonTests {
-        count,
+        count: if named > 0 { named } else { unnamed },
         example,
         at_least: capped,
     }))
@@ -603,55 +628,102 @@ pub(crate) fn discover_unanalyzed_source_files_bounded(
     root: &Path,
     max_entries: usize,
 ) -> (Vec<(&'static str, PathBuf)>, bool) {
-    fn visit_bounded(
-        root: &Path,
-        dir: &Path,
-        out: &mut Vec<(&'static str, PathBuf)>,
-        visited: &mut usize,
-        max_entries: usize,
-        partial: &mut bool,
-    ) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            if *partial {
-                return;
-            }
-            if cancellation::checkpoint().is_err() {
-                return;
-            }
-            *visited += 1;
-            if *visited > max_entries {
-                *partial = true;
-                return;
-            }
-            let path = entry.path();
-            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                if DEFAULT_IGNORED_DIRS.contains(&name) || is_vendored_dir(&path, name) {
-                    continue;
-                }
-                visit_bounded(root, &path, out, visited, max_entries, partial);
-            } else if let Some(language) = unanalyzed_source_language(&path) {
-                let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-                out.push((language, relative));
-            }
-        }
-    }
     let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
-    let mut visited = 0usize;
-    let mut partial = false;
+    let mut budget = EntryBudget::new(max_entries);
     visit_bounded(
         root,
         root,
         &mut out,
-        &mut visited,
-        max_entries,
-        &mut partial,
+        &unanalyzed_source_language,
+        &|_| false,
+        &mut budget,
     );
     out.sort_by(|a, b| a.1.cmp(&b.1));
-    (out, partial)
+    (out, budget.partial)
+}
+
+/// [`discover_preview_language_files`] with a visited-entry budget, not
+/// entering vendored directories, nor the hidden, dependency and build-output
+/// directories language detection skips, so they spend none of the budget.
+/// `ripr init` uses it to read which preview languages a Rust-free repository
+/// holds (#20301). Files past the budget are not seen.
+pub(crate) fn discover_preview_language_files_bounded(
+    root: &Path,
+    max_entries: usize,
+) -> Vec<(LanguageId, PathBuf)> {
+    let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
+    let mut budget = EntryBudget::new(max_entries);
+    visit_bounded(
+        root,
+        root,
+        &mut out,
+        &route,
+        &is_skipped_walk_dir_name,
+        &mut budget,
+    );
+    out.retain(|(language, _)| *language != LanguageId::Rust);
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out
+}
+
+/// Entries [`visit_bounded`] has visited against its cap.
+struct EntryBudget {
+    visited: usize,
+    max_entries: usize,
+    partial: bool,
+}
+
+impl EntryBudget {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            visited: 0,
+            max_entries,
+            partial: false,
+        }
+    }
+}
+
+/// The budgeted walk behind the two functions above: skips
+/// `DEFAULT_IGNORED_DIRS`, vendored directories and the names `skip_dir`
+/// accepts, and marks `budget` partial when it stops at its cap.
+fn visit_bounded<T>(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(T, PathBuf)>,
+    classify: &dyn Fn(&Path) -> Option<T>,
+    skip_dir: &dyn Fn(&str) -> bool,
+    budget: &mut EntryBudget,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if budget.partial {
+            return;
+        }
+        if cancellation::checkpoint().is_err() {
+            return;
+        }
+        budget.visited += 1;
+        if budget.visited > budget.max_entries {
+            budget.partial = true;
+            return;
+        }
+        let path = entry.path();
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            if DEFAULT_IGNORED_DIRS.contains(&name)
+                || skip_dir(name)
+                || is_vendored_dir(&path, name)
+            {
+                continue;
+            }
+            visit_bounded(root, &path, out, classify, skip_dir, budget);
+        } else if let Some(class) = classify(&path) {
+            let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+            out.push((class, relative));
+        }
+    }
 }
 
 /// Whether the workspace holds any regular source file ripr reads (Rust),
@@ -745,7 +817,7 @@ fn visit(
     out: &mut Vec<PathBuf>,
     unreadable: &mut Vec<UnreadableDir>,
 ) -> Result<(), String> {
-    let entries = match std::fs::read_dir(dir) {
+    let entries = match crate::analysis::committed_source::read_dir_at(dir) {
         Ok(entries) => entries,
         Err(err) => {
             let message = format!(

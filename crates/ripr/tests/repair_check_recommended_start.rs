@@ -548,6 +548,12 @@ fn an_unreferenced_new_function_starts_on_every_surface() -> Result<(), String> 
     assert_starts_check_recommendation(&repo, "loyalty")
 }
 
+/// Unchanged code that calls `checkout`. Without it nothing calls `checkout`,
+/// and its changed return value is a repair start of its own (#20755). It
+/// returns nothing, so it is not a start either.
+const CHECKOUT_CALLER: &str =
+    "\npub fn show(amount: u64) {\n    println!(\"{}\", checkout(amount));\n}\n";
+
 /// A new function that other workspace code calls, but no test reaches, stays
 /// a refusal: only a function nothing in the workspace calls is admitted. Its
 /// reason says no test reaches the code instead of "cannot tell from reading".
@@ -555,8 +561,8 @@ fn an_unreferenced_new_function_starts_on_every_surface() -> Result<(), String> 
 fn a_called_but_unreached_new_function_refuses_with_the_no_path_reason() -> Result<(), String> {
     let repo = repo(
         "loyalty-called",
-        CALLED_BASE,
-        CALLED_NEW,
+        &format!("{CALLED_BASE}{CHECKOUT_CALLER}"),
+        &format!("{CALLED_NEW}{CHECKOUT_CALLER}"),
         LOYALTY_TEST,
         true,
     )?;
@@ -581,8 +587,8 @@ fn a_called_but_unreached_new_function_refuses_with_the_no_path_reason() -> Resu
 fn an_explicit_base_is_used_by_selection_and_before_phase() -> Result<(), String> {
     let repo = repo(
         "loyalty-explicit-base",
-        CALLED_BASE,
-        CALLED_NEW,
+        &format!("{CALLED_BASE}{CHECKOUT_CALLER}"),
+        &format!("{CALLED_NEW}{CHECKOUT_CALLER}"),
         LOYALTY_TEST,
         true,
     )?;
@@ -760,8 +766,10 @@ fn a_refused_field_seam_names_the_stub_or_why_there_is_none() -> Result<(), Stri
     if text(&ripr(&builder.root, &["repair"])?.stderr).contains("may differ for them") {
         return Err("identical hints must not claim they differ".to_string());
     }
-    // Negative: a field seam with more missing than the field value (no
-    // tests at all) keeps the bare label and names no field stub.
+    // A field seam with no tests at all: the missing test home is no longer
+    // a dead end, because `ripr agent stub` adds the inline module (#15279).
+    // The route names that stub after the bare label; its skeleton compiles
+    // and fails on its `todo!` until the field is asserted.
     let bare = repo("fieldbare", FIELD_BASE, FIELD_NEW, "", true)?;
     // No test file at all (the helper writes an empty one): no test home.
     std::fs::remove_file(bare.root.join("tests/t.rs")).map_err(|e| e.to_string())?;
@@ -772,9 +780,9 @@ fn a_refused_field_seam_names_the_stub_or_why_there_is_none() -> Result<(), Stri
     )?;
     let err = text(&ripr(&bare.root, &["repair"])?.stderr);
     if !err.contains("`retries: 5`: repair route not ready (missing evidence: a test assertion that checks the changed field value; safe test target")
-        || err.contains("--kind field_construction")
+        || !err.contains("--at src/lib.rs:8 --kind field_construction")
     {
-        return Err(format!("extra missing facts keep the bare label:\n{err}"));
+        return Err(format!("a field seam with no test home names the stub:\n{err}"));
     }
     // Negative: a refusal about something else keeps its own label.
     let notest = repo("fieldneg", BOUNDARY_BASE, BOUNDARY_NEW, "", true)?;
@@ -991,13 +999,14 @@ fn a_weak_read_of_a_written_field_starts_the_repair_check_recommends() -> Result
         &weak,
         "static_unknown",
     )?;
-    // Skipped tests never run the read.
-    for (label, attr) in [
-        ("writeignored", "#[ignore]"),
-        ("writepanics", "#[should_panic]"),
+    // `cargo test` never runs an ignored test, so it reads as no assertion.
+    // The read of a `should_panic` test may be the panic it expects.
+    for (label, attr, class) in [
+        ("writeignored", "#[ignore]", "reachable_unrevealed"),
+        ("writepanics", "#[should_panic]", "static_unknown"),
     ] {
         let skipped = weak.replace("#[test]", &format!("#[test]\n{attr}"));
-        assert_no_write_start(label, WRITE_BASE, &changed, &skipped, "static_unknown")?;
+        assert_no_write_start(label, WRITE_BASE, &changed, &skipped, class)?;
     }
     Ok(())
 }

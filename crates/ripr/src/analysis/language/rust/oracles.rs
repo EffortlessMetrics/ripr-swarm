@@ -200,6 +200,9 @@ pub(in crate::analysis) struct PropertyMacroMentionIndex<'a> {
             crate::analysis::facts::WorkspaceFileAuthority,
         >,
     >,
+    /// #21323: read on the first finding that asks, then a lookup.
+    program_runs: std::sync::OnceLock<super::program_tests::ProgramRuns>,
+    always_built: std::sync::OnceLock<super::program_tests::AlwaysBuilt>,
 }
 
 struct PropertyMacroLocation<'a> {
@@ -240,6 +243,8 @@ impl<'a> PropertyMacroMentionIndex<'a> {
                 .workspace_authority
                 .as_ref()
                 .map(|authority| &authority.files),
+            program_runs: std::sync::OnceLock::new(),
+            always_built: std::sync::OnceLock::new(),
         }
     }
 
@@ -314,6 +319,52 @@ impl<'a> PropertyMacroMentionIndex<'a> {
             .ok()
             .or_else(|| probe_file.strip_prefix(self.captured_root?).ok())?;
         self.known_package(relative)
+    }
+
+    /// Whether the owner's file and an indexed file have one known manifest in
+    /// common. An unknown package, or the manifestless directory fallback,
+    /// answers `false`.
+    pub(super) fn same_known_package(
+        &self,
+        owner_file: &std::path::Path,
+        indexed_file: &std::path::Path,
+    ) -> bool {
+        self.owner_package(owner_file)
+            .filter(|package| !package.starts_with("directory:"))
+            .is_some_and(|package| self.known_package(indexed_file) == Some(package))
+    }
+
+    /// The tests that start a built program and are in every test build.
+    pub(super) fn always_built(&self, index: &RustIndex) -> &super::program_tests::AlwaysBuilt {
+        self.always_built.get_or_init(|| match self.captured_root {
+            Some(root) => super::program_tests::always_built_program_tests(index, root),
+            None => Default::default(),
+        })
+    }
+
+    /// Whether a property macro ripr can't read names the owner.
+    pub(super) fn mentions(&self, owner_name: &str, owner_file: &std::path::Path) -> bool {
+        self.selected(owner_name, owner_file, false).is_some()
+    }
+
+    /// Where the integration tests of `owner_file`'s own package name its built
+    /// program, when `owner_file` is in that package's `src/`. An unknown
+    /// package, or the manifestless directory fallback, gives nothing.
+    pub(super) fn program_run(
+        &self,
+        index: &RustIndex,
+        owner_file: &std::path::Path,
+    ) -> Option<&super::program_tests::ProgramRun> {
+        if !super::program_tests::is_library_or_program_source(owner_file) {
+            return None;
+        }
+        let package = self.owner_package(owner_file)?;
+        let root = self.captured_root?;
+        self.program_runs
+            .get_or_init(|| {
+                super::program_tests::program_runs(index, root, |file| self.known_package(file))
+            })
+            .get(package)
     }
 
     /// A test from a different known manifest cannot supply a local

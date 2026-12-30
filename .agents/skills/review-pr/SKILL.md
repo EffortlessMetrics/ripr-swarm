@@ -69,8 +69,12 @@ when that conclusion is earned. A legitimate same-account review is supported;
 it is not a native GitHub approval. Keep the attestation body scoped to source
 evidence without contradictory state text or later prose containing the word
 `disposition`. Put the full inspection record (including its `disposition:`
-field) and pending final-review evidence in a Conversation comment linked from
-the source attestation. It may go in the PR body only when the throttled-write
+field) and pending final-review evidence in the PR's one
+[record comment](../../../docs/agent-context/remote-wait-discipline.md#few-writes-and-stop-when-throttled),
+linked from the source attestation, and edit that comment at each later pass.
+While review creation is throttled, use the
+[description route](../../../docs/MERGE_FLOW.md#review-marker-while-review-creation-is-throttled).
+The full record may go in the PR body only when the throttled-write
 description carrier is not needed: that field invalidates the fallback. See
 [CI source-review semantics](../../../docs/CI.md#merge-queue-request-cutover).
 
@@ -82,9 +86,11 @@ and is not an accepted first-line carrier: prose such as `FINAL REVIEW:
 READY TO ENQUEUE` is not admission evidence, and `Verdict: REVIEW_READY` is a
 negative non-`APPROVE` verdict rather than neutral prose. Empty
 or recognized chatter and a malformed-marker body scored neutral add no
-statement; other substantive bodies supersede fail-closed. Use Conversation
-comments for additional evidence that does not change the source judgment, or
-post a fresh plain marker after the evidence. If source readiness actually
+statement; other substantive bodies supersede fail-closed. Add evidence that
+does not change the source judgment to the record comment, not in another
+review. If a later review
+has already superseded the marker and the conclusion still holds, post one fresh
+plain marker. If source readiness actually
 changes, publish that negative judgment promptly with the machine-read exit
 truthful to the result: `REPAIR_REQUIRED` for a defect or `REVIEW_INCOMPLETE`
 for missing evidence. Do not invent a state such as `REVIEW_HELD`. Other valid
@@ -107,6 +113,7 @@ Routes that materialize nothing are the default:
 ```bash
 gh pr view <n> --json headRefOid,baseRefName,body,files
 gh pr diff <n>
+# REST-only: gh api repos/EffortlessMetrics/ripr-swarm/pulls/<n> (and /files)
 git fetch origin pull/<n>/head          # writes FETCH_HEAD only
 git show <sha>:<path>
 git diff <base>...<sha> -- <path>

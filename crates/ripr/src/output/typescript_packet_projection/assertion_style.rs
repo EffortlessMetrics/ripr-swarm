@@ -83,55 +83,411 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
         return shape.to_string();
     };
     let argument = argument.trim();
+    let thunk = || throwing_function(value);
     match (style, matcher) {
         (AssertionStyle::NodeAssert, Matcher::ToBe) => {
             format!("assert.strictEqual({value}, {argument})")
         }
         (AssertionStyle::NodeAssert, Matcher::ToThrow) if argument.is_empty() => {
-            format!("assert.throws(() => {value})")
+            format!("assert.throws({})", thunk())
         }
-        (AssertionStyle::NodeAssert, Matcher::ToThrow) => {
-            format!("assert.throws(() => {value}, {})", throws_matcher(argument))
-        }
+        (AssertionStyle::NodeAssert, Matcher::ToThrow) => match node_throws_matcher(argument) {
+            Some(expectation) => format!("assert.throws({}, {expectation})", thunk()),
+            None => shape.to_string(),
+        },
         (AssertionStyle::NodeTestContext, Matcher::ToBe) => {
             format!("t.assert.strictEqual({value}, {argument})")
         }
         (AssertionStyle::NodeTestContext, Matcher::ToThrow) if argument.is_empty() => {
-            format!("t.assert.throws(() => {value})")
+            format!("t.assert.throws({})", thunk())
         }
         (AssertionStyle::NodeTestContext, Matcher::ToThrow) => {
-            format!(
-                "t.assert.throws(() => {value}, {})",
-                throws_matcher(argument)
-            )
+            match node_throws_matcher(argument) {
+                Some(expectation) => format!("t.assert.throws({}, {expectation})", thunk()),
+                None => shape.to_string(),
+            }
         }
         (AssertionStyle::Ava, Matcher::ToBe) => format!("t.is({value}, {argument})"),
-        // AVA's expectation is an object (`{ instanceOf: E }`), not the
-        // matcher's argument; name the throw without guessing its shape.
-        (AssertionStyle::Ava, Matcher::ToThrow) => format!("t.throws(() => {value})"),
+        (AssertionStyle::Ava, Matcher::ToThrow) if argument.is_empty() => {
+            format!("t.throws({})", thunk())
+        }
+        // AVA's expectation is an object, not the matcher's argument. Keep a
+        // recognized error constructor (`{ instanceOf: E }`) or message
+        // pattern (`{ message: /re/ }`); dropping it would suggest a throw
+        // check that passes for the wrong error type too. Any other argument
+        // (a string is a substring in Jest but an exact match in AVA) leaves
+        // the shape unchanged rather than weaken it.
+        (AssertionStyle::Ava, Matcher::ToThrow) => match ava_throw_expectation(argument) {
+            Some(expectation) => format!("t.throws({}, {expectation})", thunk()),
+            None => shape.to_string(),
+        },
         (AssertionStyle::Chai, Matcher::ToBe) => format!("expect({value}).to.equal({argument})"),
         (AssertionStyle::Chai, Matcher::ToThrow) if argument.is_empty() => {
-            format!("expect(() => {value}).to.throw()")
+            format!("expect({}).to.throw()", thunk())
         }
         (AssertionStyle::Chai, Matcher::ToThrow) => {
-            format!("expect(() => {value}).to.throw({argument})")
+            format!("expect({}).to.throw({argument})", thunk())
         }
         (AssertionStyle::Matcher, _) => shape.to_string(),
     }
+}
+
+/// `shape` respelled for `style` beside the related assertion `oracle`: a value
+/// that the test reads as a structure is compared as one (#20864).
+pub(super) fn respell_beside(
+    shape: &str,
+    style: AssertionStyle,
+    oracle: Option<RelatedCheck<'_>>,
+) -> String {
+    match matcher_parts(shape) {
+        Some((value, Matcher::ToBe, argument)) => {
+            structural_equality(value, argument, style, oracle)
+        }
+        _ => None,
+    }
+    .unwrap_or_else(|| respell(shape, style))
+}
+
+/// Whether the related assertion waits for a rejected promise
+/// (`t.throwsAsync(..)`, `assert.rejects(..)`, `expect(p).rejects..`).
+///
+/// A synchronous throw check on such a call always fails: the call returns a
+/// promise and throws nothing.
+pub(super) fn is_rejection_assertion(text: &str) -> bool {
+    let text = text.trim_start();
+    let text = text.strip_prefix("await ").map_or(text, str::trim_start);
+    ["t.throwsAsync(", "assert.rejects(", "t.assert.rejects("]
+        .iter()
+        .any(|call| text.starts_with(call))
+        || (text.starts_with("expect(") && text.contains(").rejects."))
+}
+
+/// `shape` respelled for `style` in a test that waits for a rejection.
+/// Always awaited, because a rejection nobody waits for checks nothing. Only a
+/// throw shape changes; chai has no rejection form of its own and keeps the
+/// synchronous one.
+pub(super) fn respell_rejection(shape: &str, style: AssertionStyle) -> String {
+    let spelled = respell(shape, style);
+    let Some((value, Matcher::ToThrow, argument)) = matcher_parts(shape) else {
+        return spelled;
+    };
+    let renamed = match style {
+        AssertionStyle::NodeAssert => Some(("assert.throws(", "assert.rejects(")),
+        AssertionStyle::NodeTestContext => Some(("t.assert.throws(", "t.assert.rejects(")),
+        AssertionStyle::Ava => Some(("t.throws(", "t.throwsAsync(")),
+        AssertionStyle::Matcher => None,
+        AssertionStyle::Chai => return spelled,
+    };
+    renamed
+        .and_then(|(sync, waiting)| {
+            let rest = spelled.strip_prefix(sync)?;
+            Some(format!("await {waiting}{rest}"))
+        })
+        // The matcher's own spelling, or an argument `respell` left in it.
+        .unwrap_or_else(|| format!("await expect({value}).rejects.toThrow({argument})"))
+}
+
+/// `shape` respelled for `style` when the value it asserts comes from an
+/// `async` function (#21887). `expect(load(50)).toBe(expected)` compares the
+/// promise and never holds, so the call is awaited inside the assertion,
+/// which every library here can spell: `expect(await load(50)).toBe(expected)`,
+/// `assert.strictEqual(await load(50), expected)`. `pending` says whether a
+/// value holds the promise; a local that holds the settled value (`result`)
+/// stays as written, and an undecided one yields `None`. A test that compares
+/// structures (`oracle`) keeps doing so. `None` when no awaited form is known
+/// to be right: chai has no rejection assertion of its own, and a call around or
+/// beside the owner's (`JSON.stringify(load(50))`) is not one promise.
+pub(super) fn respell_awaited(
+    shape: &str,
+    style: AssertionStyle,
+    oracle: Option<RelatedCheck<'_>>,
+    pending: impl Fn(&str) -> Option<bool>,
+) -> Option<String> {
+    let (value, matcher, argument) = matcher_parts(shape)?;
+    let equal = |value: &str| {
+        structural_equality(value, argument, style, oracle)
+            .unwrap_or_else(|| respell(&format!("expect({value}).toBe({argument})"), style))
+    };
+    match matcher {
+        // `await load(50)` inside a throw check settles before the check.
+        Matcher::ToThrow => (style != AssertionStyle::Chai && !value.contains("await "))
+            .then(|| respell_rejection(shape, style)),
+        Matcher::ToBe => {
+            let value = value.trim();
+            // The related assertion already waits.
+            if let Some(call) = value.strip_prefix("await ") {
+                return (pending(call.trim_start())? && !call.contains("await "))
+                    .then(|| equal(value));
+            }
+            match pending(value)? {
+                true => Some(equal(&format!("await {value}"))),
+                false => value
+                    .chars()
+                    .all(|c| is_identifier_char(c) || c == '.')
+                    .then(|| equal(value)),
+            }
+        }
+    }
+}
+
+/// The equality check of `value` in the structural form that the related
+/// assertion `oracle` uses, or `None` when it compares by identity. `toBe` and
+/// `strictEqual` fail for every array or object literal. A check of one part
+/// (`toMatchObject`, `toHaveLength`) becomes the check of the whole. A
+/// structural matcher given a primitive literal (`toEqual(3)`) compares
+/// nothing structural.
+fn structural_equality(
+    value: &str,
+    argument: &str,
+    style: AssertionStyle,
+    oracle: Option<RelatedCheck<'_>>,
+) -> Option<String> {
+    // Chai's `equal` is `===`, which no `NaN` passes, so its deep check stays.
+    let check =
+        oracle.filter(|check| style == AssertionStyle::Chai || !check.compares_a_primitive())?;
+    let named = |names: &[&'static str]| {
+        names
+            .iter()
+            .copied()
+            .find(|name| check.text.contains(&format!(".{name}(")))
+    };
+    // The structural checks the library has, which the suggestion keeps; the
+    // partial ones; and the one that stands in for those.
+    let (whole, partial, usual): (&[&'static str], &[&'static str], _) = match style {
+        AssertionStyle::Matcher => (
+            &["toStrictEqual", "toEqual"],
+            &[
+                "toMatchObject",
+                "toHaveProperty",
+                "toHaveLength",
+                "toContain",
+                "toContainEqual",
+            ],
+            "toEqual",
+        ),
+        AssertionStyle::NodeAssert | AssertionStyle::NodeTestContext => (
+            // The loose `deepEqual` takes `'2'` for `2`, so an edit of the type
+            // would pass it.
+            &["deepStrictEqual"],
+            &["deepEqual", "partialDeepStrictEqual"],
+            "deepStrictEqual",
+        ),
+        AssertionStyle::Ava => (&["deepEqual"], &["like"], "deepEqual"),
+        AssertionStyle::Chai => (
+            &[],
+            &[
+                "eql", "eqls", "property", "include", "includes", "contain", "contains", "members",
+                "lengthOf",
+            ],
+            "deep.equal",
+        ),
+    };
+    let equality = named(whole).or_else(|| {
+        (check.reads_a_structure || named(partial).is_some() || check.text.contains(".deep."))
+            .then_some(usual)
+    })?;
+    Some(match style {
+        AssertionStyle::Matcher => format!("expect({value}).{equality}({argument})"),
+        AssertionStyle::NodeAssert => format!("assert.{equality}({value}, {argument})"),
+        AssertionStyle::NodeTestContext => format!("t.assert.{equality}({value}, {argument})"),
+        AssertionStyle::Ava => format!("t.{equality}({value}, {argument})"),
+        AssertionStyle::Chai => format!("expect({value}).to.{equality}({argument})"),
+    })
+}
+
+/// The related test's own assertion.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RelatedCheck<'a> {
+    /// Its text; the arguments may be left out (`expect(...).toEqual(...)`).
+    pub(super) text: &'a str,
+    /// The expected value as written, where it is known.
+    pub(super) expected: Option<&'a str>,
+    /// Whether the shape compares a call of a function whose changed `return`
+    /// builds an array or object, or a test local, which may hold its result.
+    pub(super) reads_a_structure: bool,
+}
+
+/// Whether abbreviated oracle text reads the callee result as a structure
+/// (`toContain`, `toMatchObject`, `deepEqual`, …) rather than primitive identity.
+pub(super) fn oracle_text_reads_structure(text: &str) -> bool {
+    [
+        ").toStrictEqual(",
+        ").toEqual(",
+        ").toMatchObject(",
+        ").toHaveProperty(",
+        ").toHaveLength(",
+        ").toContain(",
+        ").toContainEqual(",
+        ").toBeInstanceOf(",
+        "assert.deepStrictEqual(",
+        "assert.deepEqual(",
+        "assert.partialDeepStrictEqual(",
+        "t.assert.deepStrictEqual(",
+        "t.assert.deepEqual(",
+        "t.deepEqual(",
+        "t.like(",
+        ").to.deep.",
+        ").to.eql(",
+        ").to.eqls(",
+        ").to.contain(",
+        ").to.includes(",
+        ").to.contains(",
+        ").to.members(",
+        ").to.lengthOf(",
+        ").to.property(",
+        ").to.include(",
+    ]
+    .iter()
+    .any(|token| text.contains(token))
+}
+
+impl RelatedCheck<'_> {
+    /// A structural equality check of one primitive literal (`toEqual(3)`).
+    fn compares_a_primitive(self) -> bool {
+        [
+            ".toEqual(",
+            ".toStrictEqual(",
+            ".deepEqual(",
+            ".deepStrictEqual(",
+            ".eql(",
+            ".eqls(",
+            ".deep.equal(",
+        ]
+        .iter()
+        .any(|check| self.text.contains(check))
+            && self.expected.map(str::trim).is_some_and(|expected| {
+                matches!(expected, "true" | "false" | "null" | "undefined")
+                    || is_string_literal(expected)
+                    || is_number_literal(expected)
+            })
+    }
+}
+
+/// Whether `shape`, before it is respelled, compares a value rather than
+/// checking a throw.
+pub(super) fn is_value_comparison(shape: &str) -> bool {
+    matches!(matcher_parts(shape), Some((_, Matcher::ToBe, _)))
+}
+
+/// The placeholder ripr writes where the reader fills in the expected value.
+const EXPECTED_PLACEHOLDER: &str = "expected";
+
+/// `value` as the function a `throws` assertion calls. A test that pins a
+/// throw already passes one (`() => parse(-1)`); wrapping it again gives a
+/// function that returns a function and never throws.
+fn throwing_function(value: &str) -> String {
+    if is_function_expression(value) {
+        value.trim().to_string()
+    } else {
+        format!("() => {value}")
+    }
+}
+
+/// Whether `text` is an arrow function (`() => f(x)`, `x => f(x)`, `async () =>
+/// f(x)`) or a `function` expression, in parentheses or not.
+fn is_function_expression(text: &str) -> bool {
+    let mut text = text.trim();
+    while let Some(inner) = text
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .filter(|inner| balanced(inner))
+    {
+        text = inner.trim();
+    }
+    let text = text
+        .strip_prefix("async")
+        .filter(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '('))
+        .map_or(text, str::trim_start);
+    if text
+        .strip_prefix("function")
+        .is_some_and(|rest| !rest.starts_with(is_identifier_char))
+    {
+        return true;
+    }
+    // The parameters are one name or one parenthesized list. An arrow later in
+    // the text belongs to a callback argument (`f(x => x)`).
+    text.match_indices("=>").next().is_some_and(|(at, _)| {
+        let parameters = text[..at].trim();
+        (!parameters.is_empty() && parameters.chars().all(is_identifier_char))
+            || (parameters.starts_with('(')
+                && parameters.ends_with(')')
+                && balanced(&parameters[1..parameters.len() - 1]))
+    })
+}
+
+fn is_identifier_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
 }
 
 /// The `node:assert` `throws` expectation for a `toThrow(argument)`.
 ///
 /// A string second argument to `assert.throws` is the failure *message*, not
 /// an error matcher, so `assert.throws(fn, 'boom')` passes for any thrown
-/// error. A pinned message is wrapped as `{ message: 'boom' }`; a class or a
-/// RegExp is already a valid matcher and stays as written.
-fn throws_matcher(argument: &str) -> String {
-    if is_string_literal(argument) {
-        format!("{{ message: {argument} }}")
+/// error. A pinned message is wrapped as `{ message: 'boom' }`. A RegExp is
+/// wrapped too: bare, it is matched against `Error: boom`, so an anchored
+/// `/^boom$/` that passes in Jest would fail. A class and ripr's own
+/// placeholder stay as written. Any other argument (`'a' + b`, a variable) may
+/// be a string at run time, so it has no spelling here that is sure to keep
+/// the check: `None`.
+fn node_throws_matcher(argument: &str) -> Option<String> {
+    if is_string_literal(argument) || is_regex_literal(argument) {
+        Some(format!("{{ message: {argument} }}"))
+    } else if argument == EXPECTED_PLACEHOLDER || is_error_constructor(argument) {
+        Some(argument.to_string())
     } else {
-        argument.to_string()
+        None
     }
+}
+
+/// The AVA `t.throws` expectation for a Jest `toThrow` argument, when the
+/// argument is an error constructor name, a regex literal or ripr's own
+/// placeholder.
+fn ava_throw_expectation(argument: &str) -> Option<String> {
+    if argument == EXPECTED_PLACEHOLDER {
+        Some(argument.to_string())
+    } else if is_error_constructor(argument) {
+        Some(format!("{{ instanceOf: {argument} }}"))
+    } else if is_regex_literal(argument) {
+        Some(format!("{{ message: {argument} }}"))
+    } else {
+        None
+    }
+}
+
+/// `TypeError` or `errors.ParseError`: identifier segments, the last one
+/// capitalized as a constructor is. An all-capitals name (`EXPECTED_MESSAGE`)
+/// is a constant, which may hold a string.
+fn is_error_constructor(argument: &str) -> bool {
+    let identifier = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+    };
+    argument.split('.').all(identifier)
+        && argument.rsplit('.').next().is_some_and(|last| {
+            last.starts_with(|c: char| c.is_ascii_uppercase())
+                && last.contains(|c: char| c.is_ascii_lowercase())
+        })
+}
+
+/// `/re/` or `/re/flags`.
+fn is_regex_literal(argument: &str) -> bool {
+    argument.len() > 2
+        && argument.starts_with('/')
+        && argument.rfind('/').is_some_and(|end| {
+            end > 0 && argument[end + 1..].chars().all(|c| c.is_ascii_alphabetic())
+        })
+}
+
+/// Whether `text` is one number or `BigInt` literal: `-3`, `1_000`, `0x2`, `10n`.
+fn is_number_literal(text: &str) -> bool {
+    let text = text.trim_start_matches('-');
+    text.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        && text.chars().any(|c| c.is_ascii_digit())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
 }
 
 /// Whether `text` is one whole quoted string literal.

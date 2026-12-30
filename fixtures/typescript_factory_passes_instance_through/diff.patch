@@ -1,0 +1,12 @@
+diff --git a/src/colord.ts b/src/colord.ts
+--- a/src/colord.ts
++++ b/src/colord.ts
+@@ -6,7 +6,7 @@
+   }
+ 
+   public isBig(): boolean {
+-    return this.value > 10;
++    return this.value >= 10;
+   }
+ }
+ 

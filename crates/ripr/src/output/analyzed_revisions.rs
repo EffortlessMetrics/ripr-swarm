@@ -102,6 +102,96 @@ pub(crate) fn name_paths(paths: &[String], display: impl Fn(&str) -> String) -> 
     }
 }
 
+/// How a working-tree read used the untracked files it lists (#20437). The
+/// read walks test files on disk, so a test in a file Git does not hold can
+/// count toward a result, while a committed read never sees it. Saying such
+/// a file was "not analyzed" beside a result its test decided would be
+/// untrue, so each surface names it apart.
+pub(crate) struct UntrackedReading {
+    /// Files a kept related test with a path to the change came from, in the
+    /// order of the untracked list.
+    pub(crate) read: Vec<String>,
+    /// The other untracked files.
+    pub(crate) rest: Vec<String>,
+    /// A finding kept fewer related tests than it matched, so a file in
+    /// `rest` may still hold a test that counts. No surface may then say
+    /// that those files were not read.
+    pub(crate) rest_may_hold_tests: bool,
+}
+
+/// Sort `untracked` by what `findings` show of it. A related row with no
+/// established path to the change (`no_call_path`) is an examined test that
+/// decided nothing, so its file is not called read.
+pub(crate) fn untracked_reading(
+    findings: &[crate::domain::Finding],
+    untracked: &[String],
+) -> UntrackedReading {
+    // A backslash separates directories only on Windows; elsewhere it is a
+    // file-name character, and folding it would match another file.
+    let stable = |path: &str| {
+        let path = if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.to_string()
+        };
+        path.trim_start_matches("./").to_string()
+    };
+    let related = findings
+        .iter()
+        .flat_map(|finding| finding.related_tests.iter())
+        .filter(|test| test.miss != Some(crate::domain::RelatedTestMiss::NoCallPath))
+        .map(|test| stable(&test.file.to_string_lossy()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let (read, rest): (Vec<String>, Vec<String>) = untracked
+        .iter()
+        .cloned()
+        .partition(|path| related.contains(&stable(path)));
+    let rest_may_hold_tests = !rest.is_empty()
+        && findings
+            .iter()
+            .any(|finding| finding.related_tests_total() > finding.related_tests.len());
+    UntrackedReading {
+        read,
+        rest,
+        rest_may_hold_tests,
+    }
+}
+
+/// What every surface says of the tests in a read file. A kept row does
+/// not record whether it decided the class (an absent miss is not credit),
+/// so "count" would claim more than the row shows.
+pub(crate) const UNTRACKED_READ_VERB: &str = "may count toward";
+
+/// The clause a surface adds about `rest` when the kept related tests are
+/// not all of them.
+pub(crate) const UNTRACKED_MAY_HOLD_TESTS: &str =
+    "a test there may still count toward these results, because not every related test is kept";
+
+/// What to say about untracked files whose tests may count toward the results
+/// (#20437): the tests were read, Git does not hold them, and the step that
+/// keeps the result after a commit. `None` when there is no such file.
+pub(crate) fn untracked_tests_read_message(
+    reading: &UntrackedReading,
+    display: impl Fn(&str) -> String,
+) -> Option<String> {
+    if reading.read.is_empty() {
+        return None;
+    }
+    let listing = name_paths(&reading.read, display);
+    let verb = UNTRACKED_READ_VERB;
+    Some(format!(
+        "Tests in untracked files ({listing}) were read and {verb} these results, but Git \
+         does not hold them: run `git add <path>` before you commit, or a committed read will \
+         not see them."
+    ))
+}
+
+/// Whether untracked files are left out of what this run claims to cover: a
+/// working-tree read, or a committed-history run with unanalyzed edits.
+pub(crate) fn untracked_is_relevant(output: &crate::app::CheckOutput) -> bool {
+    output.unanalyzed_working_tree || is_working_tree_read(output)
+}
+
 /// The disclosure for untracked routed source files on a working-tree read.
 /// `git diff <merge-base>` covers tracked files only, so these files are not
 /// in the analyzed diff; the remedy is intent-to-add or staging, never
@@ -110,6 +200,17 @@ pub(crate) fn working_tree_untracked_message(
     paths: &[String],
     display: impl Fn(&str) -> String,
 ) -> Option<String> {
+    working_tree_untracked_message_then(paths, display, "re-run `ripr check`")
+}
+
+/// [`working_tree_untracked_message`] with the surface's own last step: the
+/// editor refreshes instead of re-running `ripr check` (#20388). The fact and
+/// the staging remedy stay one sentence with one owner.
+pub(crate) fn working_tree_untracked_message_then(
+    paths: &[String],
+    display: impl Fn(&str) -> String,
+    then: &str,
+) -> Option<String> {
     if paths.is_empty() {
         return None;
     }
@@ -117,8 +218,38 @@ pub(crate) fn working_tree_untracked_message(
     Some(format!(
         "Untracked files ({listing}) are not in the working-tree diff, which covers tracked \
          files only, so their behavior was not analyzed; run `git add -N <path>` (intent-to-add) \
-         or stage them, then re-run `ripr check`."
+         or stage them, then {then}."
     ))
+}
+
+/// What the editor says about one open untracked file (#20388): the fact is
+/// the one [`working_tree_untracked_message`] states, for a single file, with
+/// its own staging command. Tests in the file can still count as evidence for
+/// changes in tracked files, so the sentence does not say ripr ignored it.
+pub(crate) fn open_untracked_file_message(path: &str) -> String {
+    format!(
+        "this file is untracked by Git, so its own lines are not in the working-tree diff, which \
+         covers tracked files only, and their behavior was not analyzed. Tests in it can still \
+         count as evidence for changes in tracked files. {}",
+        open_untracked_file_recovery(path)
+    )
+}
+
+/// The staging step for one open untracked file. A name a shell would split
+/// or expand is single-quoted, and the code span cannot be closed by a
+/// backtick in the name: a file name is repository text.
+pub(crate) fn open_untracked_file_recovery(path: &str) -> String {
+    let shown = crate::terminal_text::terminal_safe_inline(path.to_string());
+    let plain = shown
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '/' | '.' | '_' | '-'));
+    let argument = if plain {
+        shown
+    } else {
+        format!("'{}'", shown.replace('\'', "'\\''"))
+    };
+    let command = super::markdown::code_span(&format!("git add -N -- {argument}"));
+    format!("Run {command} (intent-to-add) in the analyzed folder, then run ripr.refresh.")
 }
 
 /// The disclosure for gitignored routed source files on a working-tree read

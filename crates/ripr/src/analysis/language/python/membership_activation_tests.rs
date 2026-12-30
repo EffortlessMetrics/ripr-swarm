@@ -842,6 +842,105 @@ fn a_local_from_another_source_keeps_the_existing_verdict() -> Result<(), String
     Ok(())
 }
 
+/// #17686: a membership subject that is an attribute of a parameter.
+const ATTR_OWNER: &str = "class Response:\n    def __init__(self, status):\n        self.status_code = status\n\n\ndef cacheable(response):\n    return response.status_code in (200, 500)\n";
+const ATTR_OLD: &str = "    return response.status_code in (200, 500, 404)";
+
+fn attr_tests(status: &str) -> String {
+    format!(
+        "from src.conv import Response, cacheable\n\n\ndef test_cacheable():\n    assert cacheable(Response({status})) is True\n"
+    )
+}
+
+#[test]
+fn a_parameter_attribute_subject_withholds_credit() -> Result<(), String> {
+    let finding = finding_at(ATTR_OWNER, 7, ATTR_OLD, &attr_tests("200"))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        discriminators(&finding),
+        vec!["response.status_code == 404".to_string()]
+    );
+    // The advised case clears the gap (#17706): the object may carry the
+    // removed member, so the other rules' verdict stands.
+    assert_eq!(
+        class_at(ATTR_OWNER, 7, ATTR_OLD, &attr_tests("404"))?,
+        ExposureClass::Exposed
+    );
+    // `not in` engages the same way.
+    let negated = ATTR_OWNER.replace(" in (200, 500)", " not in (200, 500)");
+    assert_eq!(
+        class_at(
+            &negated,
+            7,
+            &ATTR_OLD.replace(" in (", " not in ("),
+            &attr_tests("200").replace("is True", "is False")
+        )?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_self_or_nested_attribute_subject_keeps_the_existing_verdict() -> Result<(), String> {
+    // `self.attr` and `p.a.b` do not engage: no attribute discriminator.
+    for (owner, old) in [
+        (
+            "class View:\n    def cacheable(self):\n        return self.status_code in (200, 500)\n",
+            "        return self.status_code in (200, 500, 404)",
+        ),
+        (
+            "def cacheable(response):\n    return response.meta.status_code in (200, 500)\n",
+            "    return response.meta.status_code in (200, 500, 404)",
+        ),
+    ] {
+        let line = owner.lines().count();
+        let finding = finding_at(owner, line, old, &attr_tests("200"))?;
+        assert!(
+            discriminators(&finding)
+                .iter()
+                .all(|value| !value.contains("status_code ==")),
+            "{owner}: {:?}",
+            discriminators(&finding)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_object_the_rule_cannot_read_names_no_member() -> Result<(), String> {
+    // The object's class, its default or its builder may already supply 404:
+    // credit is withheld and no case is advised.
+    let default = ATTR_OWNER.replace("self, status)", "self, status=404)");
+    let test = |object: &str| {
+        format!(
+            "from src.conv import Response, cacheable\nfrom tests.support import Reply, reply\n\n\ndef test_cacheable():\n    assert cacheable({object}) is True\n"
+        )
+    };
+    for (owner, object) in [
+        (ATTR_OWNER, "Reply(200)"),
+        (ATTR_OWNER, "reply"),
+        (ATTR_OWNER, "Response(HTTPStatus.NOT_FOUND)"),
+        (ATTR_OWNER, "Response(400 + 4)"),
+        (default.as_str(), "Response()"),
+    ] {
+        let finding = finding_at(owner, 7, ATTR_OLD, &test(object))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{object}");
+        assert!(
+            discriminators(&finding)
+                .iter()
+                .all(|value| !value.contains("status_code ==")),
+            "{object}: {:?}",
+            discriminators(&finding)
+        );
+    }
+    // A method call spells the request method its object carries.
+    let view = "def allowed(request):\n    return request.method in (\"POST\", \"PUT\")\n";
+    let old = "    return request.method in (\"POST\", \"PUT\", \"GET\")";
+    let tests = "from django.test import RequestFactory\nfrom src.conv import allowed\n\n\ndef test_allowed():\n    assert allowed(RequestFactory().get(\"/\")) is True\n";
+    assert_eq!(class_at(view, 2, old, tests)?, ExposureClass::Exposed);
+    Ok(())
+}
+
 /// #18094: the humanize `ordinal` shape, a computed left operand.
 const ORDINAL: &str = "def ordinal(value):\n    if value % 100 in (11, 12, 13):\n        return f\"{value}th\"\n    return str(value)\n";
 const ORDINAL_OLD: &str = "    if value % 100 in (11, 12):";
@@ -948,14 +1047,15 @@ fn simple_integer_arithmetic_subjects_evaluate_through_the_expression() -> Resul
 fn an_unevaluable_computed_operand_withholds_credit() -> Result<(), String> {
     // Even a row passing the added member's own value is not credited when
     // the expression is not integer arithmetic, divides by zero, reads a
-    // constant name, or the parameter is rebound before the comparison.
+    // constant name, or the parameter is rebound by something other than
+    // integer arithmetic of itself before the comparison.
     for (setup, expr) in [
         ("", "len(value)"),
         ("", "value ** 2"),
         ("", "value % 0"),
         ("", "value % MOD"),
         ("", "value / 100"),
-        ("    value = int(value)\n", "value % 100"),
+        ("    value = round(value)\n", "value % 100"),
     ] {
         let owner = format!(
             "def f(value):\n{setup}    if {expr} in (11, 12, 13):\n        return True\n    return False\n"
@@ -968,6 +1068,103 @@ fn an_unevaluable_computed_operand_withholds_credit() -> Result<(), String> {
         assert_eq!(
             discriminators(&finding),
             vec![format!("{} == 13", expr.replace(' ', ""))]
+        );
+    }
+    Ok(())
+}
+
+/// `ordinal` with `setup` before the comparison, and the changed line number.
+fn rebound_ordinal(setup: &str) -> (String, usize) {
+    (
+        ORDINAL.replacen("(value):\n", &format!("(value):\n{setup}"), 1),
+        2 + setup.lines().count(),
+    )
+}
+
+#[test]
+fn integer_arithmetic_of_the_parameter_before_the_comparison_is_evaluated() -> Result<(), String> {
+    // #20617 (inflection `ordinal`): `number = abs(int(number))`.
+    for (setup, hits, misses) in [
+        ("    value = abs(int(value))\n", ["13", "-113"], ["11", "3"]),
+        ("    value = int(value)\n", ["13", "113"], ["-13", "12"]),
+        (
+            "    value = int(value)\n    value = value + 1\n",
+            ["12", "112"],
+            ["13", "11"],
+        ),
+        (
+            "    \"\"\"Suffix.\"\"\"\n    value = -value  # sign\n",
+            ["-13", "87"],
+            ["13", "-12"],
+        ),
+    ] {
+        let (owner, line) = rebound_ordinal(setup);
+        for hit in hits {
+            assert_eq!(
+                class_at(&owner, line, ORDINAL_OLD, &ordinal_tests(&["1", hit]))?,
+                ExposureClass::Exposed,
+                "{setup}{hit}"
+            );
+        }
+        let finding = finding_at(&owner, line, ORDINAL_OLD, &ordinal_tests(&misses))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{setup}");
+        let text = finding_text(&finding);
+        assert!(
+            !text.contains("does not model") && !text.contains("will keep reporting"),
+            "a readable rebinding needs no caveat: {text}"
+        );
+    }
+    // A bare parameter compared after the rebinding is read the same way.
+    let owner = "def f(value):\n    value = abs(value)\n    if value in (11, 12, 13):\n        return True\n    return False\n";
+    let old = "    if value in (11, 12):";
+    let body = |input: &str| {
+        format!("from src.conv import f\n\n\ndef test_f():\n    assert f({input}) is True\n")
+    };
+    assert_eq!(
+        class_at(owner, 3, old, &body("-13"))?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        class_at(owner, 3, old, &body("-12"))?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rebinding_no_input_can_be_followed_through_says_the_test_will_not_be_read()
+-> Result<(), String> {
+    // #20617: the advice for these cannot be met, so it names the test run as
+    // the check. 13 is the added member itself and must not credit.
+    for setup in [
+        // Runs on some calls only.
+        "    if value > 50:\n        value = abs(value)\n",
+        "    try:\n        value = int(value)\n    except ValueError:\n        pass\n",
+        // Reads another name, or is not integer arithmetic.
+        "    value = value + OFFSET\n",
+        "    value = round(value)\n",
+        "    value += 0\n",
+        "    value = other = int(value)\n",
+        "    value, rest = divmod(value, 1)\n",
+        // Two statements on the line.
+        "    value = int(value); value = 7\n",
+        // Runs again for each pass of a loop.
+        "    for _ in range(2):\n        value = abs(value)\n",
+    ] {
+        let (owner, line) = rebound_ordinal(setup);
+        let finding = finding_at(&owner, line, ORDINAL_OLD, &ordinal_tests(&["13"]))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{setup}");
+        assert_eq!(
+            discriminators(&finding),
+            vec!["value%100 == 13".to_string()],
+            "{setup}"
+        );
+        let text = finding_text(&finding);
+        assert!(
+            text.contains(
+                "ripr will keep reporting this change after that test is added, so confirm it by running the test against the old and the new code"
+            ),
+            "{setup}: {text}"
         );
     }
     Ok(())
@@ -1012,7 +1209,7 @@ fn an_unevaluable_operand_reason_says_it_could_not_be_evaluated() -> Result<(), 
         ("value & 3", "value"),
         ("value ** 2", "value"),
         ("value / 2", "value"),
-        ("int(value) % 10", "value"),
+        ("round(value) % 10", "value"),
         ("value % MOD", "value"),
         ("(value + step) % 100", "value, step"),
     ] {

@@ -1,0 +1,11 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,6 +8,6 @@ pub fn price_cents(size: Size) -> u32 {
+     match size {
+         Size::Small => 300,
+         Size::Medium => 450,
+-        Size::Large => 501,
++        Size::Large => 500,
+     }
+ }

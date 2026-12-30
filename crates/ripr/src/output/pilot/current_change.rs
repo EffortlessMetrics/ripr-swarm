@@ -57,7 +57,11 @@ pub(crate) enum PilotCurrentChange {
         /// Changed files diff analysis covers but the repo inventory leaves
         /// out by design (build scripts, `xtask/`, roots outside `src`),
         /// root-relative and slash separated (#6944).
-        diff_only: Vec<(String, DiffOnlySource)>,
+        diff_only: Box<[(String, DiffOnlySource)]>,
+        /// Untracked routed Rust files pilot does not rank (#21746).
+        untracked_diff_only: Box<[(String, DiffOnlySource)]>,
+        /// The changed-file diff-only lookup missed pilot's deadline (#21746).
+        diff_only_lookup_unconfirmed: bool,
         /// Shared source-admission observation for the changed Rust files,
         /// independent of whether supplemental classification ran or succeeded.
         /// Absent when no source-admission observation was requested.
@@ -81,6 +85,8 @@ pub(crate) enum PilotCurrentChange {
     NoChange {
         base: Option<String>,
         working_tree: bool,
+        /// Untracked build scripts and `xtask/` paths (#21746).
+        untracked_diff_only: Box<[(String, DiffOnlySource)]>,
     },
     /// The default diff could not be loaded (not a Git work tree, no default
     /// base, git failed). Pilot keeps its repo-wide ranking; this is not
@@ -116,6 +122,7 @@ impl PilotCurrentChange {
             return Self::NoChange {
                 base,
                 working_tree: false,
+                untracked_diff_only: Box::new([]),
             };
         }
         let mut lines: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
@@ -132,7 +139,9 @@ impl PilotCurrentChange {
             lines,
             working_tree: false,
             seams: ChangeSeams::default(),
-            diff_only: Vec::new(),
+            diff_only: Box::new([]),
+            untracked_diff_only: Box::new([]),
+            diff_only_lookup_unconfirmed: false,
             absent_file_limitations: None,
             evidence_limitations: Vec::new(),
             scope_limitations: Vec::new(),
@@ -174,6 +183,21 @@ impl PilotCurrentChange {
             seams.check_unconfirmed = count.is_none();
         }
         self
+    }
+
+    /// Record how many withheld seams on the change `ripr check` reads as a
+    /// gap (#16230). No effect without a change.
+    pub(crate) fn with_check_reads_withheld_gap(mut self, count: usize) -> Self {
+        if let Self::Changed { seams, .. } = &mut self {
+            seams.check_reads_withheld_gap = count;
+        }
+        self
+    }
+
+    /// Whether the seam is on the change and pilot withholds it from the
+    /// ranking as a static limitation.
+    pub(crate) fn touches_withheld(&self, entry: &ClassifiedSeam) -> bool {
+        super::ranking::counts_as_withheld_static_limitation(entry) && self.touches(entry)
     }
 
     /// The change's Rust files, root-relative, for classifying the change on
@@ -305,12 +329,83 @@ impl PilotCurrentChange {
     /// Record the changed files only diff analysis covers (#6944).
     pub(crate) fn with_diff_only_files(mut self, files: Vec<(PathBuf, DiffOnlySource)>) -> Self {
         if let Self::Changed { diff_only, .. } = &mut self {
-            *diff_only = files
+            let mapped = files
                 .into_iter()
                 .map(|(path, source)| (normalized(&path), source))
-                .collect();
+                .collect::<Vec<_>>();
+            *diff_only = mapped.into_boxed_slice();
         }
         self
+    }
+
+    /// Record untracked build scripts and `xtask/` files (#21746).
+    pub(crate) fn with_untracked_diff_only_files(
+        mut self,
+        files: Vec<(PathBuf, DiffOnlySource)>,
+    ) -> Self {
+        let mapped = files
+            .into_iter()
+            .map(|(path, source)| (normalized(&path), source))
+            .collect::<Vec<_>>();
+        let mapped = mapped.into_boxed_slice();
+        match &mut self {
+            Self::Changed {
+                untracked_diff_only,
+                ..
+            }
+            | Self::NoChange {
+                untracked_diff_only,
+                ..
+            } => *untracked_diff_only = mapped,
+            Self::Unavailable { .. } => {}
+        }
+        self
+    }
+
+    pub(crate) fn with_diff_only_lookup_unconfirmed(mut self, unconfirmed: bool) -> Self {
+        if let Self::Changed {
+            diff_only_lookup_unconfirmed,
+            ..
+        } = &mut self
+        {
+            *diff_only_lookup_unconfirmed = unconfirmed;
+        }
+        self
+    }
+
+    pub(crate) fn diff_only_lookup_unconfirmed(&self) -> bool {
+        matches!(
+            self,
+            Self::Changed {
+                diff_only_lookup_unconfirmed: true,
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn untracked_diff_only_files(&self) -> &[(String, DiffOnlySource)] {
+        match self {
+            Self::Changed {
+                untracked_diff_only,
+                ..
+            }
+            | Self::NoChange {
+                untracked_diff_only,
+                ..
+            } => untracked_diff_only,
+            Self::Unavailable { .. } => &[],
+        }
+    }
+
+    /// Changed diff-only files plus any untracked ones not already named.
+    pub(crate) fn diff_only_inspection_files(&self) -> Vec<(String, DiffOnlySource)> {
+        let mut out = self.diff_only_files().to_vec();
+        for (path, source) in self.untracked_diff_only_files() {
+            if out.iter().all(|(listed, _)| listed != path) {
+                out.push((path.clone(), *source));
+            }
+        }
+        out
     }
 
     /// Replace the recorded source admission, including an empty recovery.
@@ -413,11 +508,10 @@ impl PilotCurrentChange {
 
     /// The `ripr check` flags that select this same diff.
     pub(crate) fn check_selector(&self) -> &'static str {
-        match self {
-            Self::Changed {
-                working_tree: true, ..
-            } => " --worktree",
-            _ => "",
+        if self.is_working_tree() || !self.untracked_diff_only_files().is_empty() {
+            " --worktree"
+        } else {
+            ""
         }
     }
 
@@ -512,6 +606,10 @@ pub(crate) struct ChangeSeams {
     /// confirm its reading of the changed code (it failed or ran out of
     /// pilot's deadline), so "already gripped" must not stand alone.
     pub(crate) check_unconfirmed: bool,
+    /// Of the touched seams pilot withholds, the ones whose changed code
+    /// `ripr check` reads as a gap (#16230). Pilot never ranks them, so
+    /// check's Start here can name one while pilot leads elsewhere.
+    pub(crate) check_reads_withheld_gap: usize,
 }
 
 /// Slash-separated path without leading `./`, so the seam inventory's paths
