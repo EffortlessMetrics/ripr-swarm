@@ -91,8 +91,9 @@ pub(crate) fn check_dependency_suppression_expiry(path: &Path) -> Result<(), Str
 /// passed every gate that touched it.
 ///
 /// Every row of the receipt's `## Bound files` table is recomputed here, so a
-/// drifted receipt is red and names the file. Re-recording the receipt is a
-/// cut-time action; this check only reads it.
+/// drifted receipt is red and names the file. The bound files change with
+/// ordinary development, so only `release-readiness` calls this; recording the
+/// receipt again belongs to cutting the release.
 pub(crate) fn check_dependency_receipt_bound_files(
     receipt: &Path,
     root: &Path,

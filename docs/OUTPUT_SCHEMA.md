@@ -18441,7 +18441,8 @@ Field contract:
   `agent-verify-boundary-fixture`, `agent-receipt-boundary-fixture`,
   `repo-exposure-latency`, `lsp-cockpit`, `github-workflow-defaults`,
   `vsix-packaging-path`, `extension-version-match`, `init-pin-version`,
-  `init-generator-self-pin`, or `known-limits-docs`.
+  `init-generator-self-pin`, `known-limits-docs`, or `dependency-receipt`
+  (every file named by the dependency receipt still has its recorded digest).
 - `checks[].status` - `pass`, `warn`, `fail`, or `not_run`.
 - `checks[].required` - `true` for checks that must pass in the normal local
   readiness run. Release-only package and publish dry-run checks can be
