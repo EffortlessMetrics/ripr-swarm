@@ -4918,7 +4918,8 @@ pub(crate) fn module_initializer_observer_relation(
 ///
 /// Identity gates: the import specifier must resolve to the owner module, the
 /// imported name must be the owner (or the module default when the owner is
-/// the default export), the local must not be re-declared in the test body,
+/// the default export, or for a `constructor_callback` the name its module
+/// exports it by), the local must not be re-declared in the test body,
 /// the owner module must not be mocked, and the reference must sit outside
 /// comments and string literals and not be a member property or object key.
 fn module_value_use_relation(
@@ -4935,6 +4936,11 @@ fn module_value_use_relation(
     // `//` and multi-line forms) so only code references count.
     let masked = super::classifier::ts_mask_literals_and_comments(&test.body_text);
     let body = masked.as_str();
+    // What `memo(..)` or `forwardRef(..)` builds is used under the name its
+    // module exports it by (#22929).
+    if owner.constructor_callback && !renamed_namespace_member_calls(test, owner).is_empty() {
+        return true;
+    }
     test.imports_in_file.iter().any(|import| {
         let direct =
             import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root);
@@ -4968,6 +4974,15 @@ fn module_value_use_relation(
                 || (imported == "default"
                     && owner.exported_as_default
                     && !owner.commonjs_whole_function)
+                || (owner.constructor_callback
+                    && reexport_index.resolve_to_owner(
+                        test,
+                        &import.source,
+                        imported,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    ))
         }) && !local_identifier_declared_in_test_body(body, &import.local)
             && contains_identifier_reference(body, &import.local)
     })

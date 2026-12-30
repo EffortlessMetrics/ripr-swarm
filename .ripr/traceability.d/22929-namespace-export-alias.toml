@@ -3,9 +3,11 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/src/analysis/language/typescript/tests/barrel_import_forward_tests.rs::a_namespace_member_exported_under_another_name_reaches_the_owner",
   "crates/ripr/src/analysis/language/typescript/tests/barrel_import_forward_tests.rs::a_rendered_namespace_member_exported_under_another_name_reaches_the_component",
+  "crates/ripr/src/analysis/language/typescript/tests/barrel_import_forward_tests.rs::a_wrapped_component_exported_under_another_name_relates_to_its_tests",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/owners.rs",
   "crates/ripr/src/analysis/language/typescript/related_tests.rs",
   "crates/ripr/src/analysis/language/typescript/tests_extract.rs",
 ]

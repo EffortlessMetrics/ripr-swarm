@@ -6238,6 +6238,9 @@ keys); do not take the next number.
   relate like a named import of that export (`re_export_chain_followed`). The
   rules for a namespace of a barrel (#15923) apply unchanged: a mock, a spy, a
   shadowing local or any other use of the namespace withholds it.
+  A component that `memo(..)` or `forwardRef(..)` builds relates by a named,
+  default or namespace import of the name its module exports it by, as it does
+  under its own name (`module_value_use`, never `exposed`).
   `tests/barrel_import_forward_tests.rs` holds the cases.
 
 - #15939 (replaced owner function):

@@ -908,7 +908,9 @@ fn mark_default_exported_bindings<'a>(body: &'a [Statement<'a>], owners: &mut [T
     }
     for owner in owners.iter_mut() {
         if owner.class_name.is_none()
-            && owner.owner_kind != OwnerKind::ModuleFunction
+            // `memo(..)` and `forwardRef(..)` build what a test renders by
+            // default import (#22929); a plain value keeps its own advice.
+            && (owner.owner_kind != OwnerKind::ModuleFunction || owner.constructor_callback)
             && default_locals.contains(owner.name.as_str())
         {
             owner.exported_as_default = true;

@@ -421,35 +421,119 @@ fn a_rendered_namespace_member_exported_under_another_name_reaches_the_component
         ("<Menubar.Trigger count={3} />", 1),
         ("<Menubar.Label />", 0),
     ] {
-        let root = ts_unique_tempdir("ns-renamed-jsx")?;
-        ts_write_file(&root.join("src/menubar.tsx"), source)?;
-        ts_write_file(
-            &root.join("src/menubar.test.tsx"),
-            &format!(
-                "import {{ render, screen }} from '@testing-library/react';\nimport {{ expect, it }} from 'vitest';\nimport * as Menubar from './menubar';\nit('renders', () => {{\n  render({element});\n  expect(screen.getByRole('button').textContent).toBe('few');\n}});\n"
+        let import = "import * as Menubar from './menubar';";
+        assert_rendered(source, import, element, related)?;
+    }
+    Ok(())
+}
+
+/// #22929: a component that `memo` or `forwardRef` builds, used under the name
+/// its module exports it by.
+#[test]
+fn a_wrapped_component_exported_under_another_name_relates_to_its_tests() -> Result<(), String> {
+    let body = "  return <button>{props.count > 3 ? 'many' : 'few'}</button>;";
+    let label =
+        "const MenubarLabel = memo(function MenubarLabel() {\n  return <b>label</b>;\n});\n";
+    for built in [
+        "memo(function MenubarTrigger(props: { count: number }) {",
+        "React.forwardRef<HTMLButtonElement, any>((props, ref) => {",
+    ] {
+        let source = |export: &str| {
+            format!("const MenubarTrigger = {built}\n{body}\n}});\n{label}{export}\n")
+        };
+        let renamed = source("export { MenubarTrigger as Trigger, MenubarLabel as Label };");
+        let default = source("export { MenubarLabel };\nexport default MenubarTrigger;");
+        for (source, import, element, related) in [
+            (
+                &renamed,
+                "import { Trigger } from './menubar';",
+                "<Trigger count={3} />",
+                1,
             ),
-        )?;
-        let result = TypeScriptAdapter.analyze_diff(
-            &ts_analysis_options(root.clone()),
-            &OraclePolicy::default(),
-            &[replaced_line(
-                "src/menubar.tsx",
-                "  return <button>{props.count >= 3 ? 'many' : 'few'}</button>;",
-                (
-                    2,
-                    "  return <button>{props.count > 3 ? 'many' : 'few'}</button>;",
-                ),
-            )],
-        )?;
-        let _ = std::fs::remove_dir_all(&root);
-        assert!(!result.findings.is_empty(), "{element}");
-        for finding in &result.findings {
-            assert_eq!(
-                finding.related_tests.len(),
-                related,
-                "{element}: {finding:?}"
-            );
+            (
+                &renamed,
+                "import * as Menubar from './menubar';",
+                "<Menubar.Trigger count={3} />",
+                1,
+            ),
+            (
+                &default,
+                "import Anything from './menubar';",
+                "<Anything count={3} />",
+                1,
+            ),
+            (
+                &renamed,
+                "import { Label } from './menubar';",
+                "<Label />",
+                0,
+            ),
+            (
+                &renamed,
+                "import * as Menubar from './menubar';",
+                "<Menubar.Label />",
+                0,
+            ),
+            (
+                &default,
+                "import { MenubarLabel } from './menubar';",
+                "<MenubarLabel />",
+                0,
+            ),
+            (
+                &renamed,
+                "import { Trigger } from './menubar';\nvi.mock('./menubar');",
+                "<Trigger count={3} />",
+                0,
+            ),
+        ] {
+            assert_rendered(source, import, element, related)?;
         }
+    }
+    Ok(())
+}
+
+/// How many tests a change of the first component of `source` relates to when
+/// one test renders `element`. A rendered component is never `exposed` here.
+fn assert_rendered(
+    source: &str,
+    import: &str,
+    element: &str,
+    related: usize,
+) -> Result<(), String> {
+    let root = ts_unique_tempdir("renamed-jsx")?;
+    ts_write_file(&root.join("src/menubar.tsx"), source)?;
+    ts_write_file(
+        &root.join("src/menubar.test.tsx"),
+        &format!(
+            "import {{ render, screen }} from '@testing-library/react';\nimport {{ expect, it, vi }} from 'vitest';\n{import}\nit('renders', () => {{\n  render({element});\n  expect(screen.getByRole('button')).toBeTruthy();\n}});\n"
+        ),
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[replaced_line(
+            "src/menubar.tsx",
+            "  return <button>{props.count >= 3 ? 'many' : 'few'}</button>;",
+            (
+                2,
+                "  return <button>{props.count > 3 ? 'many' : 'few'}</button>;",
+            ),
+        )],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(!result.findings.is_empty(), "{source}{import}{element}");
+    for finding in &result.findings {
+        assert_eq!(
+            finding.related_tests.len(),
+            related,
+            "{source}{import}{element}: {finding:?}"
+        );
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{source}{import}{element}"
+        );
     }
     Ok(())
 }
