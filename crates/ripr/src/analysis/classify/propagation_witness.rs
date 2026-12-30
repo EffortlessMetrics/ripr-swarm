@@ -417,6 +417,22 @@ pub(in crate::analysis) fn constant_tail_witness(
     direct_tail_witness(probe, owner, sinks, tail_line, limitation)
 }
 
+/// #21971: the whole-body field read of an added owner (`self.size`, `self.0 *
+/// 2`) is the value the owner returns, though `self` and a tuple index hold no
+/// word [`current_path_witness`] could pair with the sink. Whether a test
+/// observes the value is the owner pin's question, not this edge's.
+pub(in crate::analysis) fn field_read_tail_witness(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    sinks: &[FlowSinkFact],
+    tail: &super::FieldReadTail,
+) -> Option<PropagationWitnessV1> {
+    if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
+        return None;
+    }
+    direct_tail_witness(probe, owner, sinks, tail.line, "field_read_owner_tail")
+}
+
 /// #14852: a changed whole-body constant tail the classifier read as
 /// replacing a different base-side constant tail
 /// ([`super::ConstantTailChange`]). Nothing sits between the tail and the
@@ -450,6 +466,35 @@ pub(in crate::analysis) fn early_return_literal_witness(
     sinks: &[FlowSinkFact],
 ) -> Option<PropagationWitnessV1> {
     let (payload, limitation) = early_return_exit(probe, owner, index)?;
+    exit_witness(probe, owner, sinks, payload, limitation)
+}
+
+/// The limitation of a witness that rests on running both versions of the
+/// owner. It says only that the changed line leaves the owner, so the pin that
+/// credits it must show the two versions differ for its own call.
+pub(in crate::analysis) const ENTERED_EXIT_LIMITATION: &str = "entered_exit_owner_exit";
+
+/// #21380: the witness of a changed exit no other reading completes, in an
+/// owner [`EnteredExit`](super::owner_pin::entered_exit::EnteredExit) runs on
+/// both versions.
+pub(in crate::analysis) fn entered_exit_witness(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+    sinks: &[FlowSinkFact],
+) -> Option<PropagationWitnessV1> {
+    let payload = entered_exit(probe, owner, index)?;
+    exit_witness(probe, owner, sinks, payload, ENTERED_EXIT_LIMITATION)
+}
+
+/// The witness of a changed line that hands `payload` straight to the caller.
+fn exit_witness(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    sinks: &[FlowSinkFact],
+    payload: String,
+    limitation: &str,
+) -> Option<PropagationWitnessV1> {
     let identity = normalize_semantic_text(&probe.expression);
     let sink = sinks.iter().find(|sink| {
         sink.owner.as_ref() == Some(&owner.id)
@@ -735,8 +780,8 @@ pub(in crate::analysis) fn changes_constant_owner_tail(
 /// [`early_return_literal_witness`], or a fixed-value whole-body tail such as
 /// `Ok(2)` or `u32::MAX` that [`current_path_witness_with_operators`] may
 /// complete). The classifier asks the shared `owner_may_be_swapped` decision
-/// for these probes the same way it does for a constant tail (#15104). A tail
-/// that computes its value is [`changes_computed_whole_body_tail`]'s.
+/// for these probes the same way it does for a constant tail (#15104). Any
+/// other probe asks it only beside a same-path twin (#20366).
 pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
     probe: &Probe,
     owner: &crate::analysis::facts::FunctionSummary,
@@ -758,22 +803,42 @@ pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
         return true;
     }
     early_return_exit(probe, owner, index).is_some()
-        || (whole_body_tail_line(owner, &identity).is_some() && fixed_value_tail(owner))
+        || match whole_body_tail_line(owner, &identity) {
+            Some(_) => fixed_value_tail(owner),
+            None => entered_exit(probe, owner, index).is_some(),
+        }
 }
 
-/// #15198: whether `probe` changes a whole-body tail that computes its value
-/// (`x + 7`, `x.map(double)`). A `cfg` gate alone says less about it than
-/// about a fixed value: other rules already read a gated owner of this shape,
-/// and with a stronger reason. The classifier withholds it only when the
-/// owner's file really holds a same-path twin a test may run instead.
-pub(in crate::analysis) fn changes_computed_whole_body_tail(
-    probe: &Probe,
-    owner: &crate::analysis::facts::FunctionSummary,
-) -> bool {
-    probe.family == ProbeFamily::ReturnValue
-        && probe.owner.as_ref() == Some(&owner.id)
-        && whole_body_tail_line(owner, &normalize_semantic_text(&probe.expression)).is_some()
-        && !fixed_value_tail(owner)
+/// #15198, #20366: whether `source` spells `fn <name>` at least twice, the
+/// cheap text test the classifier runs before it parses the owner's file for
+/// a same-path `cfg` twin a test may run instead
+/// ([`crate::analysis::diff::owner_has_same_path_twin`]). A raw `r#name`
+/// counts as `name`. It only saves the parse: a file that fails it holds no
+/// twin, and one that passes is still read by the parsed check.
+pub(in crate::analysis) fn names_function_twice(source: &str, name: &str) -> bool {
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    let mut seen = 0;
+    let mut rest = source;
+    while let Some(at) = rest.find("fn ") {
+        let before_is_word = rest[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        rest = &rest[at + 3..];
+        let spelled = rest.trim_start();
+        let spelled = spelled.strip_prefix("r#").unwrap_or(spelled);
+        if !before_is_word
+            && spelled
+                .strip_prefix(name)
+                .is_some_and(|after| !after.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        {
+            seen += 1;
+            if seen == 2 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Whether the owner's tail reads no parameter or local and runs nothing:
@@ -864,6 +929,23 @@ fn early_return_exit(
         None => return None,
     };
     Some((payload, limitation))
+}
+
+/// #21380: the changed exit of an owner that
+/// [`EnteredExit`](super::owner_pin::entered_exit::EnteredExit) runs on both
+/// versions. It leaves the owner directly; whether a test's call takes it is
+/// the pin's per-call question.
+fn entered_exit(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    super::owner_pin::entered_exit::EnteredExit::establish(owner, probe, index)?;
+    let line = normalize_semantic_text(&probe.expression);
+    Some(match line.strip_prefix("return ") {
+        Some(payload) => payload.trim().to_string(),
+        None => line,
+    })
 }
 
 /// The line of the owner's body when that body is exactly one constant

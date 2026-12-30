@@ -1,6 +1,8 @@
 #![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
-use crate::lsp::git_ref_watch::{LOOSE_REFS, REFTABLE_STACK, RefWatchPath, ref_watch_paths};
+use crate::lsp::git_ref_watch::{
+    INDEX, LOOSE_REFS, REFTABLE_STACK, RefWatchPath, ref_watch_paths, tracked_file_count,
+};
 use crate::lsp::tests::{lsp_scope_git_output, run_lsp_scope_git, unique_lsp_test_root};
 use tower_lsp_server::{LspService, ls_types::FileChangeType};
 
@@ -46,6 +48,7 @@ async fn registered_backend(
     }
     watch.ref_registered = true;
     backend.set_registered_git_ref_paths(watch.ref_paths.clone().unwrap_or_default());
+    watch.tracked_files = watch.ref_paths.as_deref().and_then(tracked_file_count);
     watch.checkout = crate::lsp::git_ref_watch::checkout(root.to_owned(), config).await;
     if watch.checkout.is_none() {
         return Err("fixture: the checkout identity must resolve".to_string());
@@ -85,7 +88,8 @@ async fn checkout_tracks_active_branch_commit_and_requested_base() -> Result<(),
 
 /// #18077: a commit on the current branch writes `refs/heads/<branch>`, not
 /// `.git/HEAD`. With base `HEAD` the analyzed diff moves, so the loose-ref
-/// event must refresh; an event outside the ref stores must not.
+/// event must refresh; an index event of a commit that tracks no new file
+/// must not.
 #[tokio::test]
 async fn a_commit_with_base_head_refreshes_through_the_loose_ref() -> Result<(), String> {
     let temp = unique_lsp_test_root("git-ref-watch-commit")?;
@@ -98,13 +102,13 @@ async fn a_commit_with_base_head_refreshes_through_the_loose_ref() -> Result<(),
     };
     let service = registered_backend(root, config).await?;
     let backend = service.inner();
-    let unrelated = [changed_event(&root.join(".git/index"))?];
+    let index = [changed_event(&root.join(".git/index"))?];
     let loose = [changed_event(&root.join(".git/refs/heads/main"))?];
     let packed = [changed_event(&root.join(".git/packed-refs"))?];
     commit(root)?;
     assert!(
-        !backend.git_ref_input_changed(&unrelated).await,
-        "the index is not a ref store"
+        !backend.git_ref_input_changed(&index).await,
+        "the commit tracked no new file"
     );
     assert!(
         backend.git_ref_input_changed(&loose).await,
@@ -115,6 +119,73 @@ async fn a_commit_with_base_head_refreshes_through_the_loose_ref() -> Result<(),
     // `git gc` packs refs without moving any of them.
     run_lsp_scope_git(root, &["pack-refs", "--all"])?;
     assert!(!backend.git_ref_input_changed(&packed).await);
+    Ok(())
+}
+
+/// #20490: staging a new file, or untracking one, changes what the diff covers
+/// and writes only the index. `git status` and staging an edit write it too,
+/// and change nothing: neither may refresh.
+#[tokio::test]
+async fn staging_a_new_file_refreshes_through_the_index() -> Result<(), String> {
+    let temp = unique_lsp_test_root("git-ref-watch-index")?;
+    let root = temp.path();
+    let git = |args: &[&str]| run_lsp_scope_git(root, args);
+    let write = |name: &str, text: &str| {
+        std::fs::write(root.join(name), text).map_err(|error| error.to_string())
+    };
+    git(&["init", "-b", "main"])?;
+    write("tracked.rs", "fn a() {}\n")?;
+    git(&["add", "tracked.rs"])?;
+    commit(root)?;
+    let config = LspAnalysisConfig {
+        base_ref: Some("HEAD".into()),
+        ..Default::default()
+    };
+    let service = registered_backend(root, config).await?;
+    let backend = service.inner();
+    let index = [changed_event(&root.join(".git/index"))?];
+    let changed = || backend.git_ref_input_changed(&index);
+
+    write("new.rs", "fn b() {}\n")?;
+    write("tracked.rs", "fn a() { b() }\n")?;
+    git(&["status"])?;
+    assert!(!changed().await, "a status refresh tracks nothing");
+    git(&["add", "tracked.rs"])?;
+    assert!(!changed().await, "staging an edit tracks nothing new");
+    for args in [
+        &["add", "--intent-to-add", "new.rs"][..],
+        &["rm", "-q", "--cached", "new.rs"],
+        &["add", "new.rs"],
+    ] {
+        git(args)?;
+        assert!(changed().await, "git {args:?}");
+        assert!(!changed().await, "duplicate notice after git {args:?}");
+    }
+    Ok(())
+}
+
+/// The count comes from a whole, recognized header or not at all.
+#[test]
+fn an_unreadable_index_tracks_no_file_count() -> Result<(), String> {
+    let temp = unique_lsp_test_root("git-ref-watch-index-header")?;
+    let root = temp.path();
+    let paths = [RefWatchPath {
+        base: root.to_owned(),
+        pattern: INDEX,
+    }];
+    let count = |bytes: &[u8]| {
+        std::fs::write(root.join(INDEX), bytes)
+            .map(|()| tracked_file_count(&paths))
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(tracked_file_count(&paths), None, "no index");
+    assert_eq!(count(b"DIRC\0\0\0\x02\0\0\x01\x02rest")?, Some(258));
+    assert_eq!(count(b"DIRC\0\0\0\x02\0\0")?, None, "truncated header");
+    assert_eq!(
+        count(b"JUNK\0\0\0\x02\0\0\x01\x02")?,
+        None,
+        "no index magic"
+    );
     Ok(())
 }
 
@@ -160,6 +231,7 @@ async fn a_linked_worktree_watches_its_own_head_and_the_common_refs() -> Result<
             resolved,
             vec![
                 (common.join("worktrees").join("linked"), "HEAD"),
+                (common.join("worktrees").join("linked"), INDEX),
                 (common.clone(), "packed-refs"),
                 (common.clone(), LOOSE_REFS),
             ]
@@ -370,7 +442,8 @@ async fn a_real_reftable_linked_worktree_watches_both_stacks() -> Result<(), Str
         resolved,
         vec![
             (common.clone(), REFTABLE_STACK),
-            (own.clone(), REFTABLE_STACK)
+            (own.clone(), REFTABLE_STACK),
+            (own.clone(), INDEX)
         ]
     );
 

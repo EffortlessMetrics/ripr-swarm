@@ -438,3 +438,102 @@ fn canonical_delta_accepts_workspace_introduced_at_head() -> Result<(), String> 
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+fn commit_all(root: &Path, message: &str) -> Result<(), String> {
+    run_git(
+        root,
+        &[
+            "-c",
+            "user.email=a@b.c",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-a",
+            "-m",
+            message,
+        ],
+    )
+}
+
+fn weaken_boundary(root: &Path) -> Result<(), String> {
+    let lib = std::fs::read_to_string(root.join("src/lib.rs")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        lib.replace(
+            "amount >= discount_threshold",
+            "amount > discount_threshold",
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    commit_all(root, "change boundary")
+}
+
+fn canonical_delta_stderr(root: &Path, env: &[(&str, &str)]) -> Result<String, String> {
+    let output = ripr(
+        root,
+        &[
+            "pr-evidence",
+            "--canonical-delta",
+            "--base",
+            "HEAD^",
+            "--head",
+            "HEAD",
+        ],
+        env,
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if !output.status.success() {
+        return Err(format!("canonical delta failed: {stderr}"));
+    }
+    Ok(stderr)
+}
+
+#[test]
+fn canonical_delta_snapshots_report_no_cache_trouble_of_their_own() -> Result<(), String> {
+    let root = temp_root("ripr-21567-quiet");
+    let _ = std::fs::remove_dir_all(&root);
+    init_boundary_repo(&root)?;
+    weaken_boundary(&root)?;
+
+    let stderr = canonical_delta_stderr(&root, &[])?;
+    assert!(
+        !stderr.contains("cache"),
+        "ripr's own snapshot directories must not raise cache warnings: {stderr}"
+    );
+
+    // A cache base outside the snapshot trees outlives the run and stays in use.
+    let relocated = temp_root("ripr-21567-relocated-cache");
+    let _ = std::fs::remove_dir_all(&relocated);
+    let relocated_text = relocated.to_str().ok_or("non-UTF-8 temp path")?;
+    let stderr = canonical_delta_stderr(&root, &[("RIPR_CACHE_DIR", relocated_text)])?;
+    assert!(!stderr.contains("cache entry ignored"), "{stderr}");
+    assert!(
+        relocated.join("repo-file-facts").is_dir(),
+        "RIPR_CACHE_DIR outside the snapshot must still be written"
+    );
+    let _ = std::fs::remove_dir_all(&relocated);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn canonical_delta_still_reports_a_cache_the_revision_commits() -> Result<(), String> {
+    let root = temp_root("ripr-21567-committed-cache");
+    let _ = std::fs::remove_dir_all(&root);
+    init_boundary_repo(&root)?;
+    let shipped = root.join("target/ripr/cache/repo-file-facts");
+    std::fs::create_dir_all(&shipped).map_err(|e| e.to_string())?;
+    std::fs::write(shipped.join("planted.json"), "{}").map_err(|e| e.to_string())?;
+    run_git(&root, &["add", "-f", "target/ripr/cache"])?;
+    commit_all(&root, "ship a cache")?;
+    weaken_boundary(&root)?;
+
+    let stderr = canonical_delta_stderr(&root, &[])?;
+    assert!(
+        stderr.contains("cache entry ignored"),
+        "repository-shipped cache files must stay refused and reported: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
