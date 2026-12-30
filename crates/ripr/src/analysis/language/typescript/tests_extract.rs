@@ -1457,6 +1457,72 @@ impl RegistrationScope {
     }
 }
 
+/// Collect the tests under each arm of `if_stmt`. A chain of nested `if`s
+/// without braces is one statement of the list that holds it, so it opens no
+/// level of its own: that would cost the square of its depth (#20756).
+fn collect_tests_from_branches<'s, 'a>(
+    if_stmt: &'s oxc_ast::ast::IfStatement<'a>,
+    file: &Path,
+    source: &SourceText<'_>,
+    imports: &[TypeScriptImport],
+    scope: &mut TestScope,
+    tests: &mut Vec<TypeScriptTest>,
+) {
+    // #10438: a registration under a platform or environment guard
+    // is indexed so it reaches its owner, marked conditional so its
+    // assertions earn no credit. The condition is the guard for the
+    // consequent; the alternate runs under its negation.
+    let condition = snippet_for_span(
+        source.text(),
+        if_stmt.test.span().start as usize,
+        if_stmt.test.span().end as usize,
+    );
+    // #18939: `if (todo)` over a literal table's rows. An arm some
+    // row takes is known to run; the other arm stays guarded.
+    let rows = scope.row_condition(&if_stmt.test);
+    for (branch, guard, runs) in std::iter::once((
+        &if_stmt.consequent,
+        condition.clone(),
+        rows.is_some_and(|rows| rows.some_truthy),
+    ))
+    .chain(if_stmt.alternate.iter().map(|alternate| {
+        (
+            alternate,
+            format!("!({condition})"),
+            rows.is_some_and(|rows| rows.some_falsy),
+        )
+    })) {
+        if runs {
+            scope.row_branches += 1;
+        } else {
+            scope.guards.push(guard);
+        }
+        match branch {
+            Statement::BlockStatement(block) => {
+                collect_tests_from_statements(&block.body, file, source, imports, scope, tests)
+            }
+            // Every name, hook and exit in a nested `if` was read with
+            // the statement list the outer one is in.
+            Statement::IfStatement(nested) if constant_condition_value(&nested.test).is_none() => {
+                collect_tests_from_branches(nested, file, source, imports, scope, tests);
+            }
+            other => collect_tests_from_statements(
+                std::slice::from_ref(other),
+                file,
+                source,
+                imports,
+                scope,
+                tests,
+            ),
+        }
+        if runs {
+            scope.row_branches -= 1;
+        } else {
+            scope.guards.pop();
+        }
+    }
+}
+
 pub(crate) fn collect_tests_from_statements<'s, 'a>(
     statements: &'s [Statement<'a>],
     file: &Path,
@@ -1713,7 +1779,9 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
         {
             continue;
         }
-        if let Some((describe_name, body, guard)) = {
+        // Only a call can open a suite. A chain of nested `if`s reads no names,
+        // which would cost the square of its depth (#20756).
+        if let Some((describe_name, body, guard)) = statement_call(stmt).and_then(|_| {
             // The context and the visible bindings are the same for every
             // registration in this statement list, so they are built once
             // (#10017); the renamed-alias gate reads the same inputs (#10987).
@@ -1725,7 +1793,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                     conditional_describe_body(stmt, source)
                         .map(|(name, body, guard)| (name, body, Some(guard)))
                 })
-        } {
+        }) {
             // #10629: a `describe.skipIf(cond)` / `describe.runIf(cond)` suite
             // is indexed under its factory call as the guard, like an `if`.
             // #21749: so is a `describe.each(table)` suite without a known row.
@@ -1777,59 +1845,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
         if let Statement::IfStatement(if_stmt) = stmt
             && constant_condition_value(&if_stmt.test).is_none()
         {
-            // #10438: a registration under a platform or environment guard
-            // is indexed so it reaches its owner, marked conditional so its
-            // assertions earn no credit. The condition is the guard for the
-            // consequent; the alternate runs under its negation.
-            let condition = snippet_for_span(
-                source.text(),
-                if_stmt.test.span().start as usize,
-                if_stmt.test.span().end as usize,
-            );
-            // #18939: `if (todo)` over a literal table's rows. An arm some
-            // row takes is known to run; the other arm stays guarded.
-            let rows = scope.row_condition(&if_stmt.test);
-            for (branch, guard, runs) in std::iter::once((
-                &if_stmt.consequent,
-                condition.clone(),
-                rows.is_some_and(|rows| rows.some_truthy),
-            ))
-            .chain(if_stmt.alternate.iter().map(|alternate| {
-                (
-                    alternate,
-                    format!("!({condition})"),
-                    rows.is_some_and(|rows| rows.some_falsy),
-                )
-            })) {
-                if runs {
-                    scope.row_branches += 1;
-                } else {
-                    scope.guards.push(guard);
-                }
-                match branch {
-                    Statement::BlockStatement(block) => collect_tests_from_statements(
-                        &block.body,
-                        file,
-                        source,
-                        imports,
-                        scope,
-                        tests,
-                    ),
-                    other => collect_tests_from_statements(
-                        std::slice::from_ref(other),
-                        file,
-                        source,
-                        imports,
-                        scope,
-                        tests,
-                    ),
-                }
-                if runs {
-                    scope.row_branches -= 1;
-                } else {
-                    scope.guards.pop();
-                }
-            }
+            collect_tests_from_branches(if_stmt, file, source, imports, scope, tests);
             continue;
         }
         // #10501: a loop over data static analysis cannot enumerate may run
