@@ -942,6 +942,27 @@ impl ClosedOwner {
         Self::read_ints_with_selected_err(definition, name, None)
     }
 
+    /// Return-type label stored on [`ClosedOwner::returns`] for the integer
+    /// subset: a plain type name, or `Result` when the error type is `&'static str`.
+    fn int_subset_return_type(signature_after_arrow: &str) -> Option<String> {
+        let compact: String = signature_after_arrow
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if let Some(inner) = compact.strip_prefix("Result<")?.strip_suffix('>') {
+            let err = inner.rsplit_once(',')?.1;
+            let err: String = err.chars().filter(|c| *c != '\'').collect();
+            (err == "&staticstr").then(|| "Result".to_string())
+        } else if compact.contains('<') {
+            None
+        } else {
+            compact
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                .then_some(compact)
+        }
+    }
+
     /// [`Self::read_ints`], also evaluating the scalar payload of one
     /// requested `Err(Type::Variant(..))` (#17309).
     fn read_ints_with_selected_err(
@@ -1001,19 +1022,11 @@ impl ClosedOwner {
         }
         let range = range_of(parameter_type.as_deref()?)?;
         let pointer_sized = matches!(parameter_type.as_deref(), Some("isize" | "usize"));
-        // `-> <type>` ends the signature: plain or generic (`Result<..>`,
-        // `Option<..>`). The subset reads only `Ok`/`Err`/`Plain` bodies.
         if signature.get(at + 1) != Some(&Token::Sym("->")) {
             return None;
         }
-        let return_start = at + 2;
-        let returns = signature
-            .get(return_start)
-            .and_then(|token| match token {
-                Token::Ident(returned) => Some(returned.clone()),
-                _ => None,
-            })
-            .filter(|_| return_start < signature.len());
+        let return_text = masked.get(..open)?.trim().split("->").nth(1)?.trim();
+        let returns = Some(Self::int_subset_return_type(return_text)?);
         let body = lex_range(&masked_full, Some(&source), item + open + 1..item + close)?;
         let mut parser = Parser {
             tokens: &body,

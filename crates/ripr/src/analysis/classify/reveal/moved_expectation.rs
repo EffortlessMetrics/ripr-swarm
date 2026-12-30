@@ -186,7 +186,7 @@ fn bare_err_const_name(text: &str) -> Option<String> {
 fn expected_depends_only_on_item(only: &str, text: &str) -> bool {
     mentions(text)
         .into_iter()
-        .all(|mention| mention.name == only)
+        .all(|mention| mention.name == only || result_wrapper(&mention.name))
 }
 
 /// No moved declaration in `text` other than the bare constant `name`.
