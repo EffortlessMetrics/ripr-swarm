@@ -1,0 +1,12 @@
+diff --git a/src/m.ts b/src/m.ts
+index 0000000..1111111 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -15,6 +15,7 @@
+       return this;
+     }
+     this.items.push(item);
++    this.label(item);
+     return this;
+   }
+ }

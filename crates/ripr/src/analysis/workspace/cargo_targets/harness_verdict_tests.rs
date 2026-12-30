@@ -1,5 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::workspace"))]
 use super::*;
+use crate::analysis::committed_source::{CommittedSourceOverlay, probe};
 
 /// One member package: a manifest plus the `src/lib.rs` target file
 /// cargo requires of every workspace package.
@@ -1179,6 +1180,21 @@ harness=false
     Ok(())
 }
 
+/// Commit `dir` as it is, add `path` without a commit, and return the
+/// overlay a committed-history run installs.
+fn overlay_before(dir: &Path, path: &str) -> Result<CommittedSourceOverlay, String> {
+    let options = "-c init.templateDir= -c commit.gpgSign=false -c user.name=t -c user.email=t@e.x";
+    for args in ["init -q", "add -A", "commit -qm base"] {
+        let mut git = std::process::Command::new("git");
+        git.current_dir(dir).args(options.split(' '));
+        let status = git.args(args.split(' ')).status();
+        assert!(status.is_ok_and(|status| status.success()), "git {args}");
+    }
+    write_file(dir, path, "")?;
+    let overlay = probe(dir, None).map_err(|error| error.to_string())?;
+    overlay.ok_or("no overlay was installed".to_string())
+}
+
 /// #16054: a worktree-only alternate layout makes `cargo metadata` drop a
 /// name-only `[[test]]` target entirely; a committed-history run must still
 /// credit the layout present at `HEAD`.
@@ -1188,7 +1204,6 @@ fn committed_view_recovers_dropped_name_only_target() -> Result<(), String> {
     make_dir(&dir, "pkg/tests/smoke")?;
     write_file(&dir, "pkg/src/lib.rs", "")?;
     write_file(&dir, "pkg/tests/smoke.rs", "#[test]\nfn smoke() {}\n")?;
-    write_file(&dir, "pkg/tests/smoke/main.rs", "")?;
     write_file(&dir, "Cargo.toml", "[workspace]\nmembers = ['pkg']\n")?;
     write_member_package(
         &dir,
@@ -1203,18 +1218,11 @@ autotests=false
 name='smoke'
 ",
     )?;
+    let overlay = overlay_before(&dir, "pkg/tests/smoke/main.rs")?;
     assert_eq!(
         cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs")),
         CargoHarnessVerdict::NotDeclared,
         "worktree dual layout stays cargo-rejected"
-    );
-    let smoke_bytes = b"#[test]\nfn smoke() {}\n";
-    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
-        &dir,
-        [
-            ("pkg/tests/smoke.rs", Some(smoke_bytes.as_slice())),
-            ("pkg/tests/smoke/main.rs", None),
-        ],
     );
     let committed =
         crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
@@ -1307,7 +1315,6 @@ fn committed_view_recovers_workspace_member_name_only_target() -> Result<(), Str
     write_file(&dir, "Cargo.toml", "[workspace]\nmembers = ['pkg']\n")?;
     write_file(&dir, "pkg/src/lib.rs", "")?;
     write_file(&dir, "pkg/tests/smoke.rs", "#[test]\nfn smoke() {}\n")?;
-    write_file(&dir, "pkg/tests/smoke/main.rs", "")?;
     write_member_package(
         &dir,
         "pkg",
@@ -1321,17 +1328,10 @@ autotests=false
 name='smoke'
 ",
     )?;
+    let overlay = overlay_before(&dir, "pkg/tests/smoke/main.rs")?;
     assert_eq!(
         cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs")),
         CargoHarnessVerdict::NotDeclared,
-    );
-    let smoke_bytes = b"#[test]\nfn smoke() {}\n";
-    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
-        &dir,
-        [
-            ("pkg/tests/smoke.rs", Some(smoke_bytes.as_slice())),
-            ("pkg/tests/smoke/main.rs", None),
-        ],
     );
     let committed =
         crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
@@ -2250,7 +2250,6 @@ fn one_run_keeps_metadata_per_committed_overlay() -> Result<(), String> {
     make_dir(&dir, "pkg/tests/smoke")?;
     write_file(&dir, "pkg/src/lib.rs", "")?;
     write_file(&dir, "pkg/tests/smoke.rs", "#[test]\nfn smoke() {}\n")?;
-    write_file(&dir, "pkg/tests/smoke/main.rs", "")?;
     write_file(&dir, "Cargo.toml", "[workspace]\nmembers = ['pkg']\n")?;
     write_member_package(
         &dir,
@@ -2258,18 +2257,7 @@ fn one_run_keeps_metadata_per_committed_overlay() -> Result<(), String> {
         "[package]\nname='p'\nversion='0.1.0'\nedition='2021'\nautotests=false\n\n\
          [[test]]\nname='smoke'\n",
     )?;
-    let overlay = std::sync::Arc::new(
-        crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
-            &dir,
-            [
-                (
-                    "pkg/tests/smoke.rs",
-                    Some(b"#[test]\nfn smoke() {}\n".as_slice()),
-                ),
-                ("pkg/tests/smoke/main.rs", None),
-            ],
-        ),
-    );
+    let overlay = std::sync::Arc::new(overlay_before(&dir, "pkg/tests/smoke/main.rs")?);
     let worktree = || cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs"));
     let committed = || {
         crate::analysis::committed_source::with_overlay(Some(overlay.clone()), || {
