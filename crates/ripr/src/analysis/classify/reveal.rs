@@ -5110,8 +5110,9 @@ fn analyze_related_assertions(
             .is_some_and(|name| {
                 !name.is_empty() && owner_call_name::calls_owner(&probe.expression, name)
             }),
-        arm_selector: arm_selector
-            .filter(|_| matches!(probe.family, ProbeFamily::MatchArm | ProbeFamily::ErrorPath)),
+        arm_selector: arm_selector.filter(|_| matches!(probe.family, ProbeFamily::MatchArm)),
+        error_path_arm_selector: arm_selector
+            .filter(|_| matches!(probe.family, ProbeFamily::ErrorPath)),
         error_path_pattern_only_shares_fallback: error_path_pattern_only_shares_fallback
             && matches!(probe.family, ProbeFamily::ErrorPath),
         arm_result_remapped: arm_selector.is_some_and(ArmSelector::result_remapped)
@@ -5531,6 +5532,10 @@ fn analyze_related_assertions(
         let arm_selector = match_context
             .arm_selector
             .filter(|selector| selector.mentioned_by(test));
+        let error_path_arm_selector = match_context
+            .error_path_arm_selector
+            .filter(|selector| selector.mentioned_by(test));
+        let readable_arm_selector = arm_selector.or(error_path_arm_selector);
         // #17829: a name bound by a literal-range `for`, or inside its body,
         // holds a value ripr has not read. The test's own `let ages = ..`
         // there is not the owner's `ages`, so the spelling confirms nothing.
@@ -5548,7 +5553,8 @@ fn analyze_related_assertions(
                 &outside_loop_tokens
             },
             arm_selector,
-            arm_inputs_readable: arm_selector.is_some_and(|selector| {
+            error_path_arm_selector,
+            arm_inputs_readable: readable_arm_selector.is_some_and(|selector| {
                 selector.observed_inputs(test).is_some() && !selector.binds_owner_result(test)
             }),
             owner_shadowed: match_context
@@ -5765,8 +5771,7 @@ fn analyze_related_assertions(
             let assertion_context = RevealMatchContext {
                 probe_tokens,
                 owner_scoped_tokens,
-                arm_pattern_pinned: match_context
-                    .arm_selector
+                arm_pattern_pinned: readable_arm_selector
                     .is_some_and(|selector| selector.pattern_pin_selects(test, assertion)),
                 // A helper-lending test may never name the owner, so the
                 // selector the mention filter dropped still reads its loan;
@@ -7331,6 +7336,10 @@ struct RevealMatchContext<'a> {
     /// selects this arm confirms observation of the arm; once established,
     /// selection is the only confirmation (selection outranks tokens).
     arm_selector: Option<&'a ArmSelector>,
+    /// RIPR-SPEC-0229 / #22314: arm selection for `error_path` probes only.
+    /// Kept separate from `arm_selector` (MatchArm-only) so queue merges with
+    /// #22771 stay mechanical.
+    error_path_arm_selector: Option<&'a ArmSelector>,
     /// #22314: pattern-only arm extension that still shares a catch-all
     /// fallback error, derived once from the established selector.
     error_path_pattern_only_shares_fallback: bool,
@@ -8688,6 +8697,7 @@ fn assertion_matches_probe_detail_with_literals(
         owner_callee,
         owner_recurses,
         arm_selector,
+        error_path_arm_selector,
         error_path_pattern_only_shares_fallback,
         arm_inputs_readable,
         arm_pattern_pinned,
@@ -8884,7 +8894,7 @@ fn assertion_matches_probe_detail_with_literals(
         // routes through a catch-all arm with the same `Err(..)`; `.parse()`
         // and other non-direct owner calls stay here because
         // `assertion_selects` may be false even though the edit matters.
-        arm_selector.is_some_and(|selector| {
+        error_path_arm_selector.is_some_and(|selector| {
             arm_inputs_readable
                 && !import_defeats_owner
                 && !cross_package_defeats_owner
@@ -8991,7 +9001,7 @@ fn assertion_matches_probe_detail_with_literals(
         let variant_confirms = variant_matches && required_pin_observed;
         if matches!(family, ProbeFamily::ErrorPath) {
             let arm_selection_confirms = !error_path_pattern_only_shares_fallback
-                || arm_selector.is_some_and(|selector| {
+                || error_path_arm_selector.is_some_and(|selector| {
                     arm_pattern_pinned || selector.assertion_selects(&assertion.text)
                 });
             return (variant_matches, variant_confirms && arm_selection_confirms);
@@ -9094,6 +9104,7 @@ fn assertion_matches_probe_detail(
             owner_callee,
             owner_recurses: false,
             arm_selector: None,
+            error_path_arm_selector: None,
             error_path_pattern_only_shares_fallback: false,
             arm_inputs_readable: false,
             arm_pattern_pinned: false,

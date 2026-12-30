@@ -3658,6 +3658,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             owner_callee: Some("route"),
             owner_recurses: false,
             arm_selector: None,
+            error_path_arm_selector: None,
             error_path_pattern_only_shares_fallback: false,
             arm_inputs_readable: false,
             arm_pattern_pinned: false,
