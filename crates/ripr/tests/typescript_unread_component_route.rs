@@ -288,6 +288,8 @@ const CACHE: &str =
 const CLIENT: &str = "import { Cache } from './label';\nexport const makeClient = () => {\n  const parts = { cache: new Cache() };\n  return (count: number) => Object.values(parts).map((part) => part['can' + 'Run'](count));\n};\n";
 const CLIENT_TEST: &str = "import { expect, it } from 'vitest';\nimport { makeClient } from '../src/client';\nit('runs', () => {\n  expect(makeClient()(1)).toEqual([true]);\n});\n";
 
+const TYPE_ONLY_TEST: &str = "import type { Cache } from '../src/label';\nimport { expect, it } from 'vitest';\nit('adds', () => {\n  const none: Cache | undefined = undefined;\n  expect(none).toBeUndefined();\n});\n";
+
 /// A monorepo: `src/label.ts` is in the root package, and `packages/vue`
 /// mounts a component that uses it.
 fn with_an_adapter_package<'a>(own: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
@@ -323,25 +325,42 @@ fn a_test_of_the_owners_package_is_named_before_another_packages_component() -> 
         (
             &[
                 ("test/client.test.ts", CLIENT_TEST),
+                ("test/label.adapter.test.ts", CLIENT_TEST),
                 ("test/label.test-d.ts", CLIENT_TEST),
                 ("test/label.test.ts", CLIENT_TEST),
             ],
             "test/label.test.ts",
         ),
+        // Only a file that runs the import counts, whatever its name.
+        (
+            &[
+                ("test/client.test.ts", CLIENT_TEST),
+                ("test/label.test.ts", TYPE_ONLY_TEST),
+            ],
+            "test/client.test.ts",
+        ),
+        (
+            &[(
+                "test/other.test.ts",
+                "import '../src/label';\nimport { expect, it } from 'vitest';\nit('adds', () => {\n  expect(1 + 1).toBe(2);\n});\n",
+            )],
+            "test/other.test.ts",
+        ),
     ] {
         let report = report(&with_an_adapter_package(own), CACHE, "> 0", ">= 0")?;
         let finding = &report["findings"][0];
-        assert_class_on_a_complete_run(&report, "static_unknown");
-        let missing = finding["missing"].to_string();
+        // The component on the other route is still unread.
+        assert_unknown_through(&report, "packages/vue/Badge.vue");
         assert!(
-            missing.contains(&format!("`{named}` loads `src/label.ts`"))
-                && !missing.contains("Badge"),
+            finding["missing"][0]
+                .to_string()
+                .contains(&format!("`{named}` loads `src/label.ts`")),
             "{finding}"
         );
         assert!(
             finding["recommended_next_step"]
                 .to_string()
-                .contains("a test of this package loads the changed file"),
+                .contains(&format!("`{named}` is a test of this package")),
             "{finding}"
         );
     }
@@ -350,15 +369,36 @@ fn a_test_of_the_owners_package_is_named_before_another_packages_component() -> 
 
 #[test]
 fn the_component_is_named_when_no_own_test_loads_the_file() -> Result<(), String> {
-    let elsewhere =
+    let adds =
         "import { expect, it } from 'vitest';\nit('adds', () => {\n  expect(1 + 1).toBe(2);\n});\n";
-    for own in [
-        &[][..],
-        &[("test/label.test.ts", elsewhere)],
-        &[("test/label.test-d.ts", CLIENT_TEST)],
+    let inline_type = TYPE_ONLY_TEST.replace("import type { Cache }", "import { type Cache }");
+    let commented = format!("// import {{ Cache }} from '../src/label';\n{adds}");
+    let quoted = adds.replace(
+        "expect(1 + 1).toBe(2)",
+        "expect('../src/label').toBeTruthy()",
+    );
+    for (path, own) in [
+        ("test/label.test.ts", adds),
+        ("test/label.test.ts", TYPE_ONLY_TEST),
+        ("test/label.test.ts", &inline_type),
+        ("test/label.test.ts", &commented),
+        ("test/label.test.ts", &quoted),
+        ("test/label.test-d.ts", CLIENT_TEST),
     ] {
-        let report = report(&with_an_adapter_package(own), CACHE, "> 0", ">= 0")?;
+        let report = report(
+            &with_an_adapter_package(&[(path, own)]),
+            CACHE,
+            "> 0",
+            ">= 0",
+        )?;
         assert_unknown_through(&report, "packages/vue/Badge.vue");
+        let finding = &report["findings"][0];
+        assert_eq!(
+            finding["missing"].as_array().map(Vec::len),
+            Some(1),
+            "{finding}"
+        );
+        assert!(!finding.to_string().contains(path), "{finding}");
     }
     Ok(())
 }

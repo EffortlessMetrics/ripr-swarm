@@ -15,7 +15,7 @@
 //!
 //! In a monorepo the component is often in an adapter package, while the
 //! owner's own package has a test that loads the owner's file. The finding
-//! then names that test (#22896).
+//! then names that test first, and still names the component (#22896).
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -29,6 +29,7 @@ use super::related_tests::{
     normalized_module_path, normalized_relative_import_module,
 };
 use super::runner_test_exclude::is_type_test_file;
+use super::runner_test_include::loaded_specifiers;
 use super::types::{TypeScriptImport, TypeScriptOwner};
 
 /// Component file extensions whose imports are followed.
@@ -54,14 +55,14 @@ struct Importer {
     imports: Vec<TypeScriptImport>,
 }
 
-/// Why one finding was read unknown, as its `missing` line.
+/// Why one finding was read unknown.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ComponentReach {
-    /// A test reaches the owner through a component.
-    Component(String),
-    /// So does one, in another package, and this one's own test loads the
-    /// owner's file without a component.
-    OwnPackage(String),
+pub(crate) struct ComponentReach {
+    /// A test of the owner's package that loads the owner's file without a
+    /// component, when every component route starts in another package.
+    pub(crate) own_test: Option<String>,
+    /// The finding's `missing` lines: the own test, then the component.
+    pub(crate) missing: Vec<String>,
 }
 
 /// The files a test loads through a component, walked on first use.
@@ -70,6 +71,8 @@ pub(crate) struct UnreadComponents<'a> {
     test_files: Vec<&'a Path>,
     graph: OnceCell<ModuleGraph<'a>>,
     importers: OnceCell<Vec<Importer>>,
+    /// The modules each walked file loads when it runs.
+    loads: RefCell<BTreeMap<PathBuf, Vec<String>>>,
     /// Every reading handed out, so the run can name the components of the
     /// findings that used one.
     given: RefCell<BTreeMap<String, PathBuf>>,
@@ -88,6 +91,7 @@ impl<'a> UnreadComponents<'a> {
             test_files,
             graph: OnceCell::new(),
             importers: OnceCell::new(),
+            loads: RefCell::default(),
             given: RefCell::new(BTreeMap::new()),
         }
     }
@@ -114,18 +118,16 @@ impl<'a> UnreadComponents<'a> {
                 })
         });
         let mut importer = binding.next()?;
+        let mut own_test = None;
         if let Some(root) = self.inputs.workspace_root {
             let scope = OwnerPackageScope::new(&owner.file, root);
             if !scope.contains(&importer.route.test_file) {
                 if let Some(own) = binding.find(|own| scope.contains(&own.route.test_file)) {
                     importer = own;
-                } else if let Some(test) = self.own_test_loading(owner, &owner_module, &scope) {
-                    return Some(ComponentReach::OwnPackage(format!(
-                        "`{}` loads `{}`, but ripr found no call to `{}` there that it can follow, so whether a test of this package observes the change is not established either way.",
-                        normalized_path(test),
-                        normalized_path(&owner.file),
-                        owner.name,
-                    )));
+                } else {
+                    own_test = self
+                        .own_test_loading(owner, &owner_module, &scope)
+                        .map(normalized_path);
                 }
             }
         }
@@ -140,14 +142,27 @@ impl<'a> UnreadComponents<'a> {
                 normalized_path(&importer.file)
             )
         };
-        let missing = format!(
+        let through_component = format!(
             "`{test}` loads `{component}`, {through}. ripr does not read `.{}` files, so whether that test observes the change is not established either way.",
             component_extension(&component).unwrap_or("vue")
         );
         self.given
             .borrow_mut()
-            .insert(missing.clone(), importer.route.component.clone());
-        Some(ComponentReach::Component(missing))
+            .insert(through_component.clone(), importer.route.component.clone());
+        let through_modules = own_test.as_ref().map(|test| {
+            format!(
+                "`{test}` loads `{}`, but ripr found no call to `{}` there that it can follow, so whether a test of this package observes the change is not established either way.",
+                normalized_path(&owner.file),
+                owner.name,
+            )
+        });
+        Some(ComponentReach {
+            own_test,
+            missing: through_modules
+                .into_iter()
+                .chain([through_component])
+                .collect(),
+        })
     }
 
     fn graph(&self) -> &ModuleGraph<'a> {
@@ -162,20 +177,57 @@ impl<'a> UnreadComponents<'a> {
         owner_module: &str,
         scope: &OwnerPackageScope<'_>,
     ) -> Option<&'a Path> {
-        let first_word = |file: &Path| {
-            let name = file.file_name()?.to_str()?;
-            name.split('.').next().map(str::to_string)
-        };
-        let stem = first_word(&owner.file);
+        let name = owner.file.file_stem().and_then(|stem| stem.to_str());
         let (named, others): (Vec<&Path>, Vec<&Path>) = self
             .test_files
             .iter()
             .copied()
             // A type test is compiled and never run.
             .filter(|test| !is_type_test_file(test) && scope.contains(test))
-            .partition(|test| first_word(test) == stem);
-        first_to_load(self.graph(), &named, owner_module)
-            .or_else(|| first_to_load(self.graph(), &others, owner_module))
+            .partition(|test| tested_name(test) == name);
+        self.first_to_load(&named, owner_module)
+            .or_else(|| self.first_to_load(&others, owner_module))
+    }
+
+    /// The first of `tests` that runs `module`, nearest first.
+    fn first_to_load(&self, tests: &[&'a Path], module: &str) -> Option<&'a Path> {
+        let mut seen: HashSet<PathBuf> = tests.iter().map(|test| test.to_path_buf()).collect();
+        let mut queue: VecDeque<(PathBuf, &'a Path)> = tests
+            .iter()
+            .map(|test| (test.to_path_buf(), *test))
+            .collect();
+        while let Some((file, test)) = queue.pop_front() {
+            for next in self.modules_loaded_by(&file) {
+                if next == module {
+                    return Some(test);
+                }
+                if let Some((next, _)) = self.graph().module(&next)
+                    && seen.insert(next.to_path_buf())
+                {
+                    queue.push_back((next.to_path_buf(), test));
+                }
+            }
+        }
+        None
+    }
+
+    fn modules_loaded_by(&self, file: &Path) -> Vec<String> {
+        if let Some(loads) = self.loads.borrow().get(file) {
+            return loads.clone();
+        }
+        let graph = self.graph();
+        let mut loads = Vec::new();
+        if let Some((_, source)) = graph.module(&normalized_module_path(file)) {
+            for specifier in loaded_specifiers(file, source) {
+                if let Edge::Module(next) = graph.resolve(file, &specifier) {
+                    loads.push(next);
+                }
+            }
+        }
+        self.loads
+            .borrow_mut()
+            .insert(file.to_path_buf(), loads.clone());
+        loads
     }
 
     fn binds(
@@ -233,33 +285,14 @@ impl<'a> UnreadComponents<'a> {
     }
 }
 
-/// The first of `tests` whose imports lead to `module`, nearest first.
-fn first_to_load<'a>(
-    graph: &ModuleGraph<'a>,
-    tests: &[&'a Path],
-    module: &str,
-) -> Option<&'a Path> {
-    let mut seen: HashSet<PathBuf> = tests.iter().map(|test| test.to_path_buf()).collect();
-    let mut queue: VecDeque<(&Path, &Path)> = tests.iter().map(|test| (*test, *test)).collect();
-    while let Some((file, test)) = queue.pop_front() {
-        let Some((_, source)) = graph.module(&normalized_module_path(file)) else {
-            continue;
-        };
-        for specifier in import_specifiers(source) {
-            let Edge::Module(next) = graph.resolve(file, &specifier) else {
-                continue;
-            };
-            if next == module {
-                return Some(test);
-            }
-            if let Some((next, _)) = graph.module(&next)
-                && seen.insert(next.to_path_buf())
-            {
-                queue.push_back((next, test));
-            }
-        }
-    }
-    None
+/// A test's name without its extension and test suffix (`label.test.ts` is
+/// `label`).
+fn tested_name(file: &Path) -> Option<&str> {
+    let stem = file.file_stem()?.to_str()?;
+    let suffix = [".test", ".spec"].into_iter();
+    Some(suffix.fold(stem, |stem, suffix| {
+        stem.strip_suffix(suffix).unwrap_or(stem)
+    }))
 }
 
 /// `vue` or `svelte` when `path` names a component file.
