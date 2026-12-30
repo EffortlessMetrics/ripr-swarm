@@ -3986,13 +3986,14 @@ pub(crate) fn assertion_guidance_json(shape: &AssertionShape) -> serde_json::Val
         "recovery": guidance.recovery().map(GuidanceRecovery::as_str),
     });
     // #20774: the literal is what the code returns today. Say so beside it, so
-    // a consumer does not have to know what `drafted_static_fold` means.
+    // a consumer does not have to know what `drafted_static_fold` means. An
+    // example that still holds a placeholder names no value to doubt.
     if guidance.basis() == Some(AssertionBasis::DraftedStaticFold)
-        && let Some(note) = guidance
+        && guidance
             .example()
-            .and_then(|example| super::placeholder_assertion::assertion_note(example, true))
+            .is_some_and(|example| !super::placeholder_assertion::has_placeholders(example))
     {
-        value["note"] = json!(note);
+        value["note"] = json!(super::placeholder_assertion::DRAFTED_ASSERTION_NOTE);
     }
     value
 }

@@ -1491,7 +1491,7 @@
             "note": {
               "type": "string",
               "minLength": 1,
-              "description": "Present only for a drafted_static_fold example: the literal is what the code returns today, and what to do when the change is not meant to give it (#20774)."
+              "description": "Present only for a drafted_static_fold example without a placeholder: the literal is what the code returns today, and what to do when the change is not meant to give it (#20774)."
             }
           },
           "anyOf": [

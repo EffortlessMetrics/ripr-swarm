@@ -18993,8 +18993,8 @@ typed parts ride the missing-discriminator record as an additive optional
 is a static model of the current behavior, not a run result: ripr has not run
 or verified anything. `assertion_shape.note` says so beside the literal, and
 what to do when the change is not meant to give that value: stop and report it.
-It is present only for `drafted_static_fold`, and the agent brief and
-`review-comments` carry the same member (#20774). The repair-start output,
+It is present only for a `drafted_static_fold` example without a placeholder,
+and the agent brief and `review-comments` carry the same member (#20774). The repair-start output,
 `commands.md` and the editor hover print the note under the drafted assertion.
 The members are additive, so `schema_version` stays `0.5`.
 

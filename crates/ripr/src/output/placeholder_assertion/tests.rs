@@ -1,6 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{
-    DRAFTED_ASSERTION_NOTE, FILL_IN_NOTE, assertion_note, fill_in_note_line, has_placeholders,
+    DRAFTED_ASSERTION_NOTE, FILL_IN_NOTE, fill_in_note_line, has_placeholders,
     push_drafted_terminal_assertion, push_fill_in_note, push_terminal_assertion,
 };
 
@@ -89,14 +89,4 @@ fn block_comment_pair_triggers_placeholder_wording() {
 fn division_by_dereference_is_not_a_placeholder_shape() {
     assert!(!has_placeholders("assert_eq!(numerator / *denominator, 1)"));
     assert!(!has_placeholders("x / *y"));
-}
-
-#[test]
-fn assertion_note_covers_a_placeholder_and_a_drafted_literal_only() {
-    let shape = "assert_eq!(total(/* input */), /* expected */)";
-    let literal = "assert_eq!(total(100), 90)";
-    assert_eq!(assertion_note(shape, true), Some(FILL_IN_NOTE));
-    assert_eq!(assertion_note(shape, false), Some(FILL_IN_NOTE));
-    assert_eq!(assertion_note(literal, true), Some(DRAFTED_ASSERTION_NOTE));
-    assert_eq!(assertion_note(literal, false), None);
 }

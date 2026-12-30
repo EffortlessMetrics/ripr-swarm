@@ -70,16 +70,6 @@ pub(crate) fn push_drafted_terminal_assertion(
     out.push_str(")\n");
 }
 
-/// The one note for an assertion that names a value: how to fill in a
-/// placeholder, or what a drafted literal is. `None` for any other text.
-pub(crate) fn assertion_note(text: &str, drafted: bool) -> Option<&'static str> {
-    if has_placeholders(text) {
-        Some(FILL_IN_NOTE)
-    } else {
-        drafted.then_some(DRAFTED_ASSERTION_NOTE)
-    }
-}
-
 /// Append a parenthetical fill-in note when `text` carries `/* ... */`.
 pub(crate) fn push_fill_in_note(out: &mut String, indent: &str, text: &str) {
     if let Some(line) = fill_in_note_line(indent, text) {
