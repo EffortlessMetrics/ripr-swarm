@@ -216,6 +216,7 @@ test = [
   { name = "fuzz_protocol_frames", path = "tests/fuzz_protocol_frames.rs", test = false },
   { name = "gap_decision_ledger_json_schema", path = "tests/gap_decision_ledger_json_schema.rs", test = false },
   { name = "gap_ledger_summary_buckets", path = "tests/gap_ledger_summary_buckets.rs", test = false },
+  { name = "gate_baseline_self_add", path = "tests/gate_baseline_self_add.rs", test = false },
   { name = "gate_visible_only_warning", path = "tests/gate_visible_only_warning.rs", test = false },
   { name = "gated_doctest_unread", path = "tests/gated_doctest_unread.rs", test = false },
   { name = "generator_header_skip", path = "tests/generator_header_skip.rs", test = false },

@@ -12,6 +12,8 @@
 mod gap_decision_ledger_json_schema;
 #[path = "gap_ledger_summary_buckets.rs"]
 mod gap_ledger_summary_buckets;
+#[path = "gate_baseline_self_add.rs"]
+mod gate_baseline_self_add;
 #[path = "gate_visible_only_warning.rs"]
 mod gate_visible_only_warning;
 #[path = "gated_doctest_unread.rs"]
