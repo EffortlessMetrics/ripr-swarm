@@ -793,16 +793,41 @@ fn committed_refresh_over_untracked_rust_file_withholds_with_a_commit_remedy() -
     Ok(())
 }
 
-/// #20757: workspace discovery skips gitignored unreferenced Rust trees, so a
-/// gitignored scratch or vendor `.rs` file is not inventoried and custody
-/// stays available like a gitignored non-Rust file.
+/// A `mod` declaration or path dependency keeps gitignored Rust in the
+/// inventory even when #20757 prunes unrelated ignored trees. The committed
+/// findings carrier does not capture those bytes, so custody is withheld
+/// with the path named.
 #[test]
-fn committed_refresh_over_gitignored_rust_file_does_not_withhold_the_card() -> Result<(), String> {
+fn committed_refresh_over_gitignored_rust_file_withholds_naming_the_path() -> Result<(), String> {
     for (tag, relative) in [
         ("ignored-scratch", "src/scratch/local_mod.rs"),
         ("ignored-vendor", "vendor/dep/lib.rs"),
     ] {
         let fixture = install_fixture(tag)?;
+        if tag == "ignored-scratch" {
+            write(
+                &fixture.root,
+                "src/lib.rs",
+                &format!("{OPEN_LIB}\nmod scratch;\n"),
+            )?;
+            write(&fixture.root, "src/scratch/mod.rs", "pub mod local_mod;\n")?;
+            commit(&fixture.root, "declare scratch module")?;
+        } else {
+            write(
+                &fixture.root,
+                "Cargo.toml",
+                "[package]\nname = \"custody-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+                 [lib]\nname = \"custody_fixture\"\npath = \"src/lib.rs\"\n\n\
+                 [workspace]\n\n[dependencies.dep]\npath = \"vendor/dep\"\nversion = \"0.0.0\"\n",
+            )?;
+            write(
+                &fixture.root,
+                "vendor/dep/Cargo.toml",
+                "[package]\nname = \"dep\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+            )?;
+            write(&fixture.root, "vendor/dep/lib.rs", "pub fn dep_value() -> i32 { 1 }\n")?;
+            commit(&fixture.root, "declare vendor path dependency")?;
+        }
         write(
             &fixture.root,
             ".gitignore",
@@ -817,9 +842,32 @@ fn committed_refresh_over_gitignored_rust_file_does_not_withhold_the_card() -> R
             relative,
             "pub fn ignored_value() -> i32 {\n    1\n}\n",
         )?;
-        assert_serves_card(committed_refresh(&fixture.root)?, &fixture.root).map_err(|error| {
-            format!("{relative}: gitignored Rust must not withhold the card: {error}")
-        })?;
+        let snapshot = committed_refresh(&fixture.root)?;
+        let SourceCustody::CommittedOverUncommitted { reason } = &snapshot.custody else {
+            return Err(format!(
+                "{relative}: a gitignored Rust file must withhold: {:?}",
+                snapshot.custody
+            ));
+        };
+        let expected = format!("the findings producer has no captured observation of `{relative}`");
+        if !reason.contains(&expected) {
+            return Err(format!(
+                "{relative}: the cause must name the path: {reason}"
+            ));
+        }
+        if snapshot.card_producers.is_some() {
+            return Err(format!("{relative}: no card producers may bind"));
+        }
+        let detail = snapshot
+            .items
+            .iter()
+            .find_map(|item| item.repair_readiness.seam_detail.clone())
+            .ok_or("a withheld item must explain itself")?;
+        if !detail.contains("git add -f") {
+            return Err(format!(
+                "{relative}: the remedy must mention git add -f: {detail}"
+            ));
+        }
     }
     Ok(())
 }
