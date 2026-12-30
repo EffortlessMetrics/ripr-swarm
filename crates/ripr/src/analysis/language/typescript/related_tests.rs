@@ -4,6 +4,7 @@ use super::build_output::{BuildOutput, BuildOutputLayouts};
 use super::call_lexer::has_unclosed_quote_or_template;
 use super::tsconfig::{TsAliasMap, config_file_owns_paths};
 use super::*;
+pub(super) use default_spy_modules::default_runner_for_root;
 use std::collections::{BTreeSet, HashMap, HashSet};
 mod default_spy_modules;
 #[cfg(test)]
@@ -4812,7 +4813,7 @@ fn match_pattern_slot(
 /// alias or argument can replace the property first. The test itself must
 /// call `local.property(` with no local or enclosing binding of the name: a
 /// call of another property, or of a shadowing object, runs other code.
-fn object_property_entry_called(
+pub(super) fn object_property_entry_called(
     test: &TypeScriptTest,
     stand_in: &TypeScriptOwner,
     property: &str,
@@ -5118,6 +5119,37 @@ fn class_name_shadowed_in_test(test: &TypeScriptTest, class_name: &str) -> bool 
             .scope_bindings
             .iter()
             .any(|binding| binding.name == class_name)
+}
+
+/// A test may bind `Promise` or replace the method it calls (#22431).
+/// Only the built-in wrapper tells us the type of its result.
+pub(super) fn test_binds_promise(test: &TypeScriptTest, method: &str) -> bool {
+    class_name_shadowed_in_test(test, "Promise")
+        || local_destructured_in_test_body(&test.body_text, "Promise")
+        || test
+            .imports_in_file
+            .iter()
+            .any(|import| import.local == "Promise")
+        || test
+            .written_locals_in_file
+            .iter()
+            .any(|name| name == "Promise")
+        || {
+            // Member writes leave the binding untouched. A computed key
+            // can name either method. Ignore comments, strings and calls.
+            let code = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+            super::tests_extract::identifier_occurrences(&code, "Promise").any(|at| {
+                let path = code[at + "Promise".len()..].trim_start();
+                let matches = path.starts_with('[')
+                    || path.strip_prefix('.').is_some_and(|member| {
+                        member
+                            .trim_start()
+                            .strip_prefix(method)
+                            .is_some_and(|tail| !tail.starts_with(is_javascript_identifier_char))
+                    });
+                matches && super::commonjs_default_class::member_chain_is_assigned(path)
+            })
+        }
 }
 
 pub(crate) fn receiver_owner_call_relation(
@@ -8448,6 +8480,18 @@ pub(crate) fn default_import_owner_locals<'t>(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Vec<&'t str> {
+    default_import_locals(test, owner, alias_map, workspace_root, false)
+}
+
+/// Shadow-checked direct default imports. A proof that starts from an
+/// import binding also needs the same-name local (#21930).
+pub(super) fn default_import_locals<'t>(
+    test: &'t TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+    include_owner_name: bool,
+) -> Vec<&'t str> {
     if !owner.exported_as_default {
         return Vec::new();
     }
@@ -8456,7 +8500,7 @@ pub(crate) fn default_import_owner_locals<'t>(
         .filter(|import| {
             (!import.namespace || commonjs_default_binding(import, owner))
                 && import.imported.as_deref() == Some("default")
-                && import.local != owner.name
+                && (include_owner_name || import.local != owner.name)
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && (contains_bare_call_in(test, test.execution_body(), &import.local)
                     // #20704: rendering `<Local />` runs the default export.

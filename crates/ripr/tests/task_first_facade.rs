@@ -7,10 +7,13 @@
 //! (control 10); control 11 is demonstrated by a removal experiment during
 //! review, not by a committed test.
 
+use fixture_temp::fixture_temp_dir;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
 #[path = "task_first_facade/gate_receipt.rs"]
 mod gate_receipt;
 
@@ -26,7 +29,7 @@ fn unique_temp_workspace(label: &str) -> PathBuf {
         .unwrap_or(0);
     let pid = std::process::id();
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
+    fixture_temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
 }
 
 fn run_ripr(current_dir: &Path, args: &[&str]) -> Result<Output, String> {
