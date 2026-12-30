@@ -17,7 +17,9 @@ use crate::output::gap_decision_ledger::{GapRecord, preview_receipt_write_comman
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
 use crate::output::markdown::{code_span, inline_prose_literal};
 use crate::output::placeholder_assertion::fill_in_note_line;
-use crate::output::preview_actionability::{PreviewActionability, preview_actionability_for};
+use crate::output::preview_actionability::{
+    PreviewActionability, is_preview_actionability_missing_summary, preview_actionability_for,
+};
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use serde_json::Value;
 use std::path::Path;
@@ -961,10 +963,18 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
         }
     }
 
-    if !finding.missing.is_empty() {
+    // The preview summary among them repeats the reason that "Preview
+    // Actionability" gives above, and adds a to-do for ripr's own developers
+    // (#20306).
+    let weaknesses: Vec<&String> = finding
+        .missing
+        .iter()
+        .filter(|item| !is_preview_actionability_missing_summary(item))
+        .collect();
+    if !weaknesses.is_empty() {
         lines.push(String::new());
         lines.push("## Weakness".to_string());
-        for item in &finding.missing {
+        for item in weaknesses {
             lines.push(format!("- {}", plain_observation_wording(item)));
         }
     }
@@ -1366,6 +1376,22 @@ fn producer_vocabulary_word_starts(text: &str) -> Vec<usize> {
     starts
 }
 
+/// A producer summary may close with the rule it follows, such as
+/// ` (RIPR-SPEC-0027).`. The number says nothing to a reader of the hover
+/// (#20306); JSON and the CLI keep it.
+fn without_spec_number(text: &str) -> &str {
+    const OPEN: &str = " (RIPR-SPEC-";
+    let Some((head, tail)) = text.rsplit_once(OPEN) else {
+        return text;
+    };
+    let number = tail.trim_end_matches('.').strip_suffix(')');
+    if number.is_some_and(|number| number.chars().all(|c| c.is_ascii_digit())) {
+        head
+    } else {
+        text
+    }
+}
+
 /// Hover-only glossary pass over a producer stage summary (#12213). The
 /// summary strings are shared with JSON, SARIF and the CLI Evidence line (which
 /// the glossary exempts), so they are not rewritten at the source; the editor
@@ -1378,6 +1404,7 @@ fn producer_vocabulary_word_starts(text: &str) -> Vec<usize> {
 /// their code does not contain. An unbalanced backtick means source text may
 /// hold a lone backtick, so the summary is then left verbatim.
 fn plain_hover_summary(text: &str) -> String {
+    let text = without_spec_number(text);
     if text.matches('`').count() % 2 == 1 {
         return text.to_string();
     }
