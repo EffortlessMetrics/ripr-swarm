@@ -564,7 +564,7 @@ does not echo the configured value.
 - `crates/ripr/src/git_helper_pin_tests.rs::clean_filter_added_to_an_included_file_does_not_run`
 - `crates/ripr/src/git_helper_pin_tests.rs::filter_listing_runs_inside_the_callers_deadline`
 - `crates/ripr/src/git_helper_pin_tests.rs::root_probes_and_the_object_session_start_no_filter_listing`
-- `crates/ripr/src/git_helper_pin_tests.rs::submodule_examining_calls_get_pointers_only`
+- `crates/ripr/src/git_helper_pin_tests.rs::calls_get_the_options_their_subcommand_needs`
 - `crates/ripr/tests/hostile_repos.rs::submodule_repository_helper_does_not_run`
 - `crates/ripr/tests/cli_smoke/offline_network.rs::offline_partial_clone_names_the_missing_download_not_object_damage`
 - `crates/ripr/tests/cli_smoke/offline_network.rs::everyday_commands_complete_with_the_network_sealed`
