@@ -368,6 +368,9 @@ mod dataclass_default;
 mod deleted_lines;
 mod derived_expectation;
 mod direct_none;
+mod django_routes;
+#[cfg(test)]
+mod django_routes_tests;
 mod doctest_eval;
 mod doctest_tests;
 mod forwarder_rows;
@@ -1134,6 +1137,11 @@ struct PythonTest {
     /// pass (`collection_config.rs`); `false` until then.
     #[serde(skip)]
     warning_may_fail: bool,
+    /// The Django views the test's client requests lead to, as file and
+    /// qualified name (`Price.get` for a class). Filled by the workspace pass
+    /// (`django_routes.rs`, #22527); empty until then.
+    #[serde(skip)]
+    django_views: Vec<(PathBuf, String)>,
 }
 
 impl PythonTest {
@@ -2336,6 +2344,15 @@ impl PythonAdapter {
         // an application that includes its router, is identified through
         // these aliases (#14144, #14145).
         route_apps::apply_route_app_aliases(&mut all_owners, &route_apps_by_file);
+        // Django keeps its routes apart from the views (#22527).
+        django_routes::attach_django_views(
+            &mut all_tests,
+            &changed_files
+                .iter()
+                .map(|changed| changed.path.as_path())
+                .collect(),
+            &workspace_read.sources,
+        );
         // A rival route in an unread file cannot be ruled out, so a partial
         // walk or read refuses the route-response credit, as does any source
         // that reshapes responses or registers unrecorded routes (#13869).

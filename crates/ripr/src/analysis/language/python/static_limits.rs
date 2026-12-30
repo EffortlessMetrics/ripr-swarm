@@ -280,6 +280,7 @@ pub(super) fn static_limit_for_focused_change(
                 candidate.relation,
                 PythonRelationKind::ApiClientRouteCall
                     | PythonRelationKind::ApiClientRouteUnidentifiedApp
+                    | PythonRelationKind::DjangoViewRequest
             )
         })
     {
@@ -312,6 +313,28 @@ pub(super) fn static_limit_for_focused_change(
             ),
             missing: format!(
                 "Static limit `missing_import_graph`: related test `{}` calls the route of `{}` through a request client whose application the Python preview adapter does not resolve (a fixture it cannot read, a factory-built app, an app defined in the test or a router included elsewhere); it does not build an import graph through them. Build the client over the application the route is registered on, or inspect which application the test exercises.",
+                candidate.test.qualified_name, owner.qualified_name
+            ),
+        });
+    }
+    // A Django test client request runs the view (#22527), but what the
+    // response shows of the change is not read, so neither a gap nor a credit
+    // is claimed.
+    if !related_candidates
+        .iter()
+        .any(|candidate| candidate.relation.uses_oracle())
+        && let Some(candidate) = related_candidates
+            .iter()
+            .find(|candidate| candidate.relation == PythonRelationKind::DjangoViewRequest)
+    {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::MissingImportGraph,
+            evidence: format!(
+                "static_limit missing_import_graph: `{}` requests the URL of `{}`, and the response is not compared with the change",
+                candidate.test.qualified_name, owner.qualified_name
+            ),
+            missing: format!(
+                "Static limit `missing_import_graph`: related test `{}` requests a URL that leads to `{}` through Django's test client; the Python preview adapter does not read what the response shows of the changed line. Check that a request in this test reaches the changed line and that an assertion on the response, or on what the view stored, would fail if the line were wrong.",
                 candidate.test.qualified_name, owner.qualified_name
             ),
         });
