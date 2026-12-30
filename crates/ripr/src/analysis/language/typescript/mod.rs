@@ -1958,8 +1958,18 @@ impl TypeScriptAdapter {
             if let Some(source) = source_by_normalized.get(&normalized_path(&changed.path)) {
                 // An edited trailing comment runs identically (#10706), so it
                 // is no unread behavior either (#20705).
-                let comment_only =
+                let mut comment_only =
                     comment_whitespace_only::trailing_comment_only_lines(changed, source);
+                comment_only.extend(comment_whitespace_only::comment_only_lines(
+                    changed,
+                    source,
+                    comment_whitespace_only::reconstruct_old_source(
+                        source,
+                        &changed.added_lines,
+                        &changed.removed_lines,
+                    )
+                    .as_deref(),
+                ));
                 let changed_lines: Vec<usize> = changed
                     .added_lines
                     .iter()
@@ -2073,6 +2083,15 @@ impl TypeScriptAdapter {
                     &changed.removed_lines,
                 )
             });
+            let comment_only = new_source
+                .map(|source| {
+                    comment_whitespace_only::comment_only_lines(
+                        changed,
+                        source,
+                        old_source.as_deref(),
+                    )
+                })
+                .unwrap_or_default();
             let added_without_code = deleted_lines::added_lines_without_code(changed, new_source);
             let removed_without_code =
                 deleted_lines::removed_lines_without_code(changed, old_source.as_deref());
@@ -2367,6 +2386,10 @@ impl TypeScriptAdapter {
                         .as_ref()
                         .is_some_and(|lines| lines.only_a_type_changed(removed.line, added.line))
                 }) {
+                    continue;
+                }
+                // An edited note inside the line runs identically (#22971).
+                if comment_only.contains(&added.line) {
                     continue;
                 }
                 let old_line_text = counterparts
