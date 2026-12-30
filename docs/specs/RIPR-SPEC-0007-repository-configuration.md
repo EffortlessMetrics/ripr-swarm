@@ -293,7 +293,10 @@ suppressed expression.
 function instead of `finding_id`: `path` is the exact root-relative file
 (no glob) and `function` is the owner name exactly as the finding's owner
 symbol carries it after the file, for example `retry_allowed`,
-`impl Retry::allowed` or `inner::helper`. It is a separate field from `owner`,
+`impl Retry::allowed` or `inner::helper`. For Python, TypeScript, JavaScript
+and Perl, whose owner symbols start with the language
+(`python:pricing.py::shipping`), it is what follows the file there too
+(#21855). It is a separate field from `owner`,
 which stays the human or team that owns the exception. An exposure-gap entry
 needs `finding_id`, a `path` glob, or `path` + `function`; `function` without
 `path`, with `finding_id`, with a glob `path`, or on a `test_efficiency` entry
@@ -308,7 +311,7 @@ missing owner, or an owner the producer disambiguated with a `#<n>` suffix
 `finding_id` entry that is not a known ripr 0.10 id keeps its "did not match
 any current finding" warning and adds that finding ids hash the parsed
 expression and that `path` + `function` selects the owning function across
-edits. The warning points to the current Rust finding in `findings[]` from
+edits. The warning points to the current finding in `findings[]` from
 `ripr check --format json` on the same diff. When available for an unambiguous
 function, `canonical_gap.file` supplies `path` (use the literal repository-relative
 filename if escaped) and `canonical_gap.owner` supplies `function`.
