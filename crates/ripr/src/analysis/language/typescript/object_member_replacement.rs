@@ -529,10 +529,13 @@ fn has_top_level_logical_or_conditional(text: &str) -> bool {
     let mut in_single = false;
     let mut in_double = false;
     let mut escape = false;
-    let bytes = text.as_bytes();
     let mut index = 0usize;
-    while index < bytes.len() {
-        let ch = bytes[index] as char;
+    while index < text.len() {
+        let ch = match text[index..].chars().next() {
+            Some(ch) => ch,
+            None => break,
+        };
+        let step = ch.len_utf8();
         if in_single {
             if escape {
                 escape = false;
@@ -541,7 +544,7 @@ fn has_top_level_logical_or_conditional(text: &str) -> bool {
             } else if ch == '\'' {
                 in_single = false;
             }
-            index += ch.len_utf8();
+            index += step;
             continue;
         }
         if in_double {
@@ -552,28 +555,28 @@ fn has_top_level_logical_or_conditional(text: &str) -> bool {
             } else if ch == '"' {
                 in_double = false;
             }
-            index += ch.len_utf8();
+            index += step;
             continue;
         }
         if ch == '\'' {
             in_single = true;
-            index += 1;
+            index += step;
             continue;
         }
         if ch == '"' {
             in_double = true;
-            index += 1;
+            index += step;
             continue;
         }
         match ch {
             '(' | '{' | '[' => depth += 1,
             ')' | '}' | ']' => depth = depth.saturating_sub(1),
-            '&' if depth == 0 && bytes.get(index + 1) == Some(&b'&') => return true,
-            '|' if depth == 0 && bytes.get(index + 1) == Some(&b'|') => return true,
+            '&' if depth == 0 && text[index..].starts_with("&&") => return true,
+            '|' if depth == 0 && text[index..].starts_with("||") => return true,
             '?' if depth == 0 => return true,
             _ => {}
         }
-        index += ch.len_utf8();
+        index += step;
     }
     false
 }

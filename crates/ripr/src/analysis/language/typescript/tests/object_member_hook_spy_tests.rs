@@ -236,6 +236,10 @@ fn setup_hook_direct_replacement_false_positive_stays_exposed() -> Result<(), St
             "asi-conditional",
             "beforeEach(() => {\n  const on = def.other(0)\n  if (on) { vi.spyOn(def, 'code').mockReturnValue(3) }\n});",
         ),
+        (
+            "logical-and-utf8-string-literal",
+            "beforeEach(() => { def.other('日') && vi.spyOn(def, 'code').mockReturnValue(3); });",
+        ),
     ] {
         let source = vitest_prelude(hooks, "  expect(def.code(1)).toBe(3);");
         assert_eq!(class_of(label, &source)?, ExposureClass::Exposed, "{label}");
