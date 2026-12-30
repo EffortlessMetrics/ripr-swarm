@@ -30,6 +30,7 @@ crates/ripr/src/analysis/language/python/environment_default_tests.rs
 crates/ripr/src/analysis/language/python/module_parse_tests.rs
 crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies_tests.rs
 crates/ripr/src/analysis/language/python/python_identity_review_controls_tests.rs
+crates/ripr/src/analysis/language/python/raised_response/tests.rs
 crates/ripr/src/analysis/language/python/route_client/hands_over_tests.rs
 crates/ripr/src/analysis/language/python/same_class_callees/nested_class_tests.rs
 crates/ripr/src/analysis/language/python/table_reads_tests.rs
