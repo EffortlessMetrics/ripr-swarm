@@ -177,7 +177,18 @@ effective policy layer for the remaining merge-path controls:
 - block direct pushes and branch deletion/force updates;
 - require pull requests for `main`;
 - require zero approving reviews, because this is a solo-maintainer repository;
-- require all review conversations to be resolved before merge.
+- require all review conversations to be resolved before merge;
+- allow only squash merges into `main`;
+- require the native merge queue (squash, all entries green);
+- require the `Ripr Rust Small Result` status check.
+
+Among the merge-path settings, these live values differ from
+`.github/settings.yml`, read on 2026-12-24 with `gh api` from
+`repos/EffortlessMetrics/ripr-swarm` and `.../branches/main/protection`: merge
+commits are enabled for the repository, classic protection has `strict` and
+`enforce_admins` off, and it has a pull-request review rule requiring zero
+approvals where the file has none. The last three bullets above were read from
+`.../rules/branches/main` on 2026-12-24, not on the earlier verification date.
 
 The classic branch-protection API may report conversation resolution as
 disabled because it does not include the ruleset layer. Check both surfaces

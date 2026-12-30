@@ -107,7 +107,7 @@ to bypass binding or duplicate a queued/running current-subject request.
    - missing proof/review;
    - not established.
 6. Repair valid findings through the same candidate. For an incorrect finding, reply with source-backed evidence. Resolve only after the reply or repair exists.
-7. Collect the read-only [review conversation inventory](../../../docs/agent-context/review-conversations.md) before disposition and refresh it with the final merge gates. Keep outdated unresolved threads visible; a failed or partial lookup is unknown, not an empty list. As merge preparation, resolve every thread that now holds a landed repair or a source-backed reply. Unresolved threads are a merge blocker in their own right, separate from whether review was sufficient: a candidate can hold `REVIEW_READY`, pass every required check, and still be refused. This does not soften the previous step. A thread with neither a repair nor a reply stays open, and resolving in order to clear a blocker rather than because the finding is addressed is a false-confidence action. Read each thread's state back after acting; a rejected call or a thread still reported unresolved keeps merge preparation blocked, and neither may be assumed to have succeeded. The reply and the resolve are independent operations that fail independently—confirm the reply exists before issuing the resolve and leave the thread open when that confirmation fails.
+7. Collect the read-only [review conversation inventory](../../../docs/agent-context/review-conversations.md) before disposition and refresh it with the final merge gates. Keep outdated unresolved threads visible; a failed or partial lookup is unknown, not an empty list. As merge preparation, resolve every thread that now holds a landed repair or a source-backed reply. Unresolved threads are a merge blocker in their own right, separate from whether review was sufficient: a candidate can hold `REVIEW_READY`, pass every required check, and still be refused. This does not soften the previous step. The one other case is a finding deferred from a building queue entry under the [enqueue interface](../../../docs/MERGE_FLOW.md#enqueue-interface) withdrawal rules: there the reply links an open follow-up PR or issue that states the finding. A thread with neither a repair nor a reply stays open, and resolving in order to clear a blocker rather than because the finding is addressed is a false-confidence action. Read each thread's state back after acting; a rejected call or a thread still reported unresolved keeps merge preparation blocked, and neither may be assumed to have succeeded. The reply and the resolve are independent operations that fail independently—confirm the reply exists before issuing the resolve and leave the thread open when that confirmation fails.
 8. Refresh only proof and review dimensions affected by the repair, then obtain a new or amended `review-pr` disposition for the exact head.
 9. Distinguish candidate-head proof from integration proof:
    - the PR head is the implementation/review subject;
@@ -160,7 +160,11 @@ an integration-control blocker; do not claim the merge is contained. If the PR i
 already in the merge queue and the session has no native dequeue, follow the
 [enqueue interface](../../../docs/MERGE_FLOW.md#enqueue-interface) withdrawal:
 delete the auto-merge request, then convert the PR to Draft, and read back the
-queue removal. After repair,
+queue removal. A withdrawal rebuilds every group behind the entry. For a PR whose
+group is already building, that section says which findings still require a
+withdrawal (a queue-run failure, a break of `main`, a false promotion, a wrong
+actionable signal, a security or data-loss defect) and how any other finding is
+deferred to a follow-up PR with the thread answered and resolved. After repair,
 affected proof and cumulative rereview must restore `REVIEW_READY` before the final merge judgment.
 Old green, an unrelated later comment, or a completed agent run cannot restore it.
 

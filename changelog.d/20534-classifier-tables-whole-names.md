@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Classifier heuristics match whole names instead of substrings in three places: a test body is marked fixture-opaque only by a `fixture`, `builder` or `arb_` name (not `prefixture` or `rebuilder`), a builder line needs a `builder` or `with_` name, and effect kinds such as config and log need the name to start a name segment (`catalog::` is no longer read as `log::`) (#20534).

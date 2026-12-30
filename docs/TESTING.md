@@ -77,6 +77,66 @@ fixture manifest. CI's Rust, coverage, analytics and advisory test paths run
 this step before offline checks. Missing preparation fails the positive; it is
 never treated as a skip or a reason to lower exposure assertions.
 
+## Integration test suites
+
+Most files directly under `crates/ripr/tests/` are not their own test program.
+Eleven suite programs, `crates/ripr/tests/suite_*.rs`, mount them as modules
+(#12914). One program per file cost about 250 MB of disk and one link each;
+built that way, 647 files took 9.5 minutes and about 165 GB, and the eleven
+suites that hold the same tests build in 44 seconds and take 3.3 GB (4 CPUs,
+product library already built).
+
+A file's name selects its suite:
+
+| Suite | Files |
+| --- | --- |
+| `suite_typescript` | `typescript_*`, `javascript_*` |
+| `suite_python` | `python_*` |
+| `suite_a_b`, `suite_c`, `suite_d_f`, `suite_g_i`, `suite_j_l`, `suite_m`, `suite_n_p`, `suite_q_r`, `suite_s_z` | every other file, by its first letter |
+
+Run one file's tests, or one test, through its suite. The file name is the
+first part of the test name:
+
+```bash
+cargo test -p ripr --test suite_m mcp_stdio::
+cargo nextest run -p ripr -E 'binary(suite_m) & test(/^mcp_stdio::/)'
+```
+
+`cargo test -p ripr --test mcp_stdio` still works. It builds that one file as
+its own program, with the test names it had before, which is the quicker build
+while you edit one file.
+
+To add an integration test file `crates/ripr/tests/<name>.rs` to its suite:
+
+1. Add `#[path = "<name>.rs"]` and `mod <name>;` to the suite root its name
+   selects, in sorted order.
+2. Add `{ name = "<name>", path = "tests/<name>.rs", test = false },` to the
+   member list at the top of `crates/ripr/Cargo.toml`, in sorted order.
+3. Run `cargo test -p ripr --test integration_suite_membership`. It names any
+   file that is in one list and not the other, or in the wrong suite.
+
+A file that is in neither list still works: Cargo builds and runs it as its own
+program. That keeps a branch written before the suites existed passing, but
+each such file costs a link and about 250 MB in every build, so add new files
+to a suite. `cargo xtask check-workspace-shape` fails once there are more than 250
+such programs, before they can fill a merge run's disk (#21160).
+
+Write a suite member so that it builds both ways. Name items in the same file
+with `super::` or `self::`, not `crate::`, because `crate` is the suite root
+when the file is a module. Mount shared helpers the way the other files do,
+for example `#[path = "common/mod.rs"] mod common;`.
+
+Under `cargo test` the tests of a suite share one process (nextest starts one
+process per test). Two members that name scratch directories from the process
+id and a per-file counter therefore need different name prefixes.
+
+Keep a file as its own program when it needs its own process: it runs its own
+test executable again with `std::env::current_exe`, compares that executable's
+`--list` output with a frozen inventory, changes the process environment or
+working directory, or owns process-wide state such as a child subreaper. Add
+such a file to `STANDALONE` in
+`crates/ripr/tests/integration_suite_membership.rs` with the reason.
+
 ## Focused local iteration
 
 Select the package, Cargo target, and language features before applying a test
@@ -87,27 +147,76 @@ product binary. Use `--lib` for library-only tests, but note that the
 unit-test build of the `ripr` library needs about 13-14 GB of memory, so on a
 smaller machine prefer `--test <name>` integration targets.
 
-Keep an isolated `CARGO_TARGET_DIR` stable for repeated runs of the same
-candidate. From the repository root in Bash, place it below the checkout's
-`target/` and create it before invoking Cargo:
+Keep one worktree-private `CARGO_TARGET_DIR` stable for repeated runs of the
+same candidate. Reuse an existing owned directory rather than creating a new
+one for each command, test filter, retry or review phase. Keep profiles, feature
+sets and compiler flags stable when the proof does not require a change.
+
+For a new agent build session, prepare the following environment once from
+the repository root. If the candidate already has an owned build directory,
+substitute that exact path for `target/contributor-rust`. In Bash:
 
 ```bash
 export CARGO_TARGET_DIR="$PWD/target/contributor-rust"
-mkdir -p "$CARGO_TARGET_DIR"
+export TMPDIR="$CARGO_TARGET_DIR/tmp"
+export TEMP="$TMPDIR"
+export TMP="$TMPDIR"
+export CARGO_INCREMENTAL=0
+mkdir -p "$CARGO_TARGET_DIR" "$TMPDIR"
 ```
 
-This creates both the build-artifact directory and its parent `target/`.
-The repository's `.cargo/config.toml` forces `TEMP`, `TMP`, and `TMPDIR` to
-the checkout's `target/`, independently of `CARGO_TARGET_DIR`. If you place
-build artifacts outside the checkout, also run `mkdir -p target` from the
-repository root before building. Exporting another temporary directory does
-not override that forced setting. See the
-[workspace linker temp redirect](agent-context/validation.md#workspace-linker-temp-redirect)
-for the MSVC failure and recovery details.
+In PowerShell:
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location).Path 'target/contributor-rust'
+$env:TMPDIR = Join-Path $env:CARGO_TARGET_DIR 'tmp'
+$env:TEMP = $env:TMPDIR
+$env:TMP = $env:TMPDIR
+$env:CARGO_INCREMENTAL = '0'
+New-Item -ItemType Directory -Force $env:CARGO_TARGET_DIR, $env:TMPDIR | Out-Null
+```
+
+The environment reaches Cargo, Clippy, Nextest and their child processes. It
+keeps Windows linker scratch on the selected build volume, while CI can select
+its leased scratch directory. `.cargo/config.toml` now preserves supplied temp
+variables; its checkout-local `target/` values are fallbacks only. Raw Windows
+Cargo therefore honors the inherited system `TEMP`/`TMP` unless this setup
+selects another directory. See the
+[workspace linker temp redirect](agent-context/validation.md#workspace-linker-temp-redirect).
+
+Use non-incremental builds for disposable candidates and sccache-backed builds.
+A long-lived candidate may deliberately use `CARGO_INCREMENTAL=1` for repeated
+edits when the measured rebuild benefit justifies its retained disk cost. This
+does not change the ordinary dev/test profiles or create another profile tree.
+Choose `CARGO_BUILD_JOBS` from the host's admitted concurrent build and memory
+budget; each Cargo process otherwise uses the host CPU count. A test-name filter
+or `-j 1` does not reduce the memory needed by one large rustc compilation.
+
+Cargo normally keeps intermediates in the selected target directory. Check for
+an inherited `CARGO_BUILD_BUILD_DIR` or configured `build.build-dir` before
+building: an independent shared directory can escape both isolation and cleanup.
+Use the normal target-following default for this setup. Do not export a separate
+session-wide build directory: nested private fixture builds select their own
+target directories, and some do not yet override inherited intermediates.
+Do not share writable targets or intermediates between concurrent candidates;
+use an installed, size-bounded compiler cache for cross-candidate reuse instead.
 
 Record the package, target, profile, and effective features with each
 result: binary builds, test preparation, and Clippy can populate different build
 units even when they share that directory.
+
+At closeout, preserve required executable witnesses and receipts, confirm the
+candidate's build and test consumers have ended, then clean only that owned
+build directory. With the target-following intermediate default above, an
+explicit `cargo clean --target-dir "$CARGO_TARGET_DIR"` in Bash (or
+`cargo clean --target-dir $env:CARGO_TARGET_DIR` in PowerShell) removes this
+candidate's compiler output and temporary files. Keep `target/ripr` reports,
+receipts and analysis caches outside that directory. Do not run an unqualified
+`cargo clean` at the workspace root, clean between each focused command, sweep
+sibling worktrees, or infer deletion authority from age. The
+[storage closeout procedure](PR_AUTOMATION.md#bounded-local-storage-and-proof-retention)
+owns resource budgets, retained evidence and release decisions. Cargo's registry
+cache cleanup and `cargo xtask cache gc` do not bound compiler output.
 
 For example, these commands prepare and exercise the Rust workspace-marker
 tests from the repository root:
@@ -304,7 +413,7 @@ Package check:
 
 ```bash
 cargo package -p ripr --list
-cargo publish -p ripr --dry-run
+cargo xtask publish-dry-run
 ```
 
 The current test suite covers:

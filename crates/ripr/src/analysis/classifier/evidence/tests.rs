@@ -144,7 +144,13 @@ fn only_a_sole_pure_forwarding_wrapper_stands_in_for_the_owner() {
             functions,
             ..Default::default()
         });
-        super::sole_forwarding_wrapper(&index, &owner, &[]).map(|(found, _)| found.name.clone())
+        super::forwarding_wrappers(&index, &owner, &[]).map(|links| {
+            links
+                .iter()
+                .map(|link| link.wrapper.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" < ")
+        })
     };
     assert_eq!(
         read(vec![owner.clone(), wrapper(pure)]),
@@ -164,11 +170,26 @@ fn only_a_sole_pure_forwarding_wrapper_stands_in_for_the_owner() {
         "pub fn total(cents: u32) -> u32 {\n    round(LIMIT)\n}",
         "pub fn total(cents: u32) -> u32 {\n    round(cents as u32)\n}",
         "pub fn total(cents: u32) -> u32 {\n    round(cents + LIMIT)\n}",
-        "pub fn total(a: u32, b: u32) -> u32 {\n    round(b)\n}",
+        "pub fn total(a: u64, b: u32) -> u32 {\n    round(b)\n}",
         "pub fn total(cents: u32) -> u32 {\n    return round(cents);\n}",
         "pub fn total<T: Into<u32>>(cents: T) -> u32 {\n    round(cents.into())\n}",
     ] {
         assert_eq!(read(vec![owner.clone(), wrapper(body)]), None, "{body}");
+    }
+    // #20135: a dropped parameter of the owner's own type, and fixed
+    // arguments whatever the wrapper's parameters are, still say exactly what
+    // the owner receives.
+    for body in [
+        "pub fn total(a: u32, b: u32) -> u32 {\n    round(b)\n}",
+        "pub fn total(cents: u32) -> u32 {\n    round(0)\n}",
+        "pub fn total(label: &str) -> u32 {\n    round(2 - 2)\n}",
+        "pub fn total() -> u32 {\n    round(7)\n}",
+    ] {
+        assert_eq!(
+            read(vec![owner.clone(), wrapper(body)]),
+            Some("total".to_string()),
+            "{body}"
+        );
     }
     // The substitution parenthesizes each argument and refuses a range,
     // whose bound follows a `.` and would be left unsubstituted.
@@ -201,14 +222,38 @@ fn only_a_sole_pure_forwarding_wrapper_stands_in_for_the_owner() {
     let wrapper_holder = function(
         "helper",
         "tests/it.rs",
-        "fn helper() -> u32 {\n    total(103)\n}",
+        "fn helper() -> u32 {\n    total(103) + 1\n}",
     );
     let twin = function(
         "total",
         "src/other.rs",
         "pub fn total(cents: u32) -> u32 {\n    cents\n}",
     );
-    for extra in [second_owner_holder, wrapper_holder, twin] {
+    // #20135: a wrapper of the wrapper extends the chain when it forwards too.
+    // Behind fixed arguments the wrapper's own callers change nothing.
+    let outer = function(
+        "bill",
+        "src/lib.rs",
+        "pub fn bill(cents: u32) -> u32 {\n    total(cents)\n}",
+    );
+    assert_eq!(
+        read(vec![owner.clone(), wrapper(pure), outer]),
+        Some("total < bill".to_string())
+    );
+    assert_eq!(
+        read(vec![
+            owner.clone(),
+            wrapper("pub fn total(cents: u32) -> u32 {\n    round(0)\n}"),
+            wrapper_holder.clone(),
+        ]),
+        Some("total".to_string())
+    );
+    let calls_back = function(
+        "bill",
+        "src/lib.rs",
+        "pub fn bill(cents: u32) -> u32 {\n    total(cents) + 1\n}",
+    );
+    for extra in [second_owner_holder, wrapper_holder, twin, calls_back] {
         assert_eq!(
             read(vec![owner.clone(), wrapper(pure), extra.clone()]),
             None,
@@ -998,6 +1043,8 @@ fn same_package_harness_and_unscopable_paths_stay_confirmed() {
 /// binds to the changed owner; `mixed` also calls a same-named function of
 /// its own package. Whichever is classified first, the owner-only test
 /// keeps the lifted defeat and a file of only mixed tests keeps the defeat.
+/// #13544 also checks both call orders within one test and a two-call
+/// all-owner control, so reverting this site's every-call gate is red.
 #[test]
 fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> {
     use crate::analysis::scip::{
@@ -1028,7 +1075,7 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
     .map_err(|error| error.to_string())?;
     let owner_source = "pub fn expect_response() -> Result<u32, ParseError> { Ok(1) }\n";
     let beta_source = "pub fn expect_response() -> Result<u32, ParseError> { Ok(2) }\n";
-    let tests_source = "#[test]\nfn owner_only() {\n    let _ = expect_response();\n}\n\n#[test]\nfn mixed() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n\n#[test]\nfn typed_last() {\n    alpha::expect_response(); let _ = beta::expect_response::<u32>();\n}\n\n#[test]\nfn typed_first() {\n    beta::expect_response::<u32>(); let _ = alpha::expect_response();\n}\n";
+    let tests_source = "#[test]\nfn owner_only() {\n    let _ = expect_response();\n}\n\n#[test]\nfn mixed() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n\n#[test]\nfn mixed_reversed() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n\n#[test]\nfn all_owner() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n\n#[test]\nfn typed_last() {\n    alpha::expect_response(); let _ = beta::expect_response::<u32>();\n}\n\n#[test]\nfn typed_first() {\n    beta::expect_response::<u32>(); let _ = alpha::expect_response();\n}\n";
     let files = vec![
         write("crates/alpha/src/lib.rs", owner_source)?,
         write("crates/beta/src/lib.rs", beta_source)?,
@@ -1054,6 +1101,8 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
     };
     let owner_only = by_name("owner_only")?;
     let mixed = by_name("mixed")?;
+    let mixed_reversed = by_name("mixed_reversed")?;
+    let all_owner = by_name("all_owner")?;
     let typed_last = by_name("typed_last")?;
     let typed_first = by_name("typed_first")?;
     assert_eq!(
@@ -1065,15 +1114,17 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
         1,
         "fixture must parse the single owner call"
     );
-    assert_eq!(
-        mixed
-            .calls
-            .iter()
-            .filter(|call| call.name == "expect_response")
-            .count(),
-        2,
-        "fixture must parse both mixed calls"
-    );
+    for test in [&mixed, &mixed_reversed, &all_owner] {
+        assert_eq!(
+            test.calls
+                .iter()
+                .filter(|call| call.name == "expect_response")
+                .count(),
+            2,
+            "fixture must parse both calls in {}",
+            test.name
+        );
+    }
     for typed in [&typed_last, &typed_first] {
         assert_eq!(
             typed
@@ -1127,10 +1178,14 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
                     call_at(2, alpha)?,
                     call_at(7, alpha)?,
                     call_at(8, beta)?,
-                    call_through(13, "alpha::expect_response", alpha)?,
-                    call_through(13, "beta::expect_response", beta)?,
-                    call_through(18, "beta::expect_response", beta)?,
-                    call_through(18, "alpha::expect_response", alpha)?,
+                    call_at(13, beta)?,
+                    call_at(14, alpha)?,
+                    call_at(19, alpha)?,
+                    call_at(20, alpha)?,
+                    call_through(25, "alpha::expect_response", alpha)?,
+                    call_through(25, "beta::expect_response", beta)?,
+                    call_through(30, "beta::expect_response", beta)?,
+                    call_through(30, "alpha::expect_response", alpha)?,
                 ],
                 ..Document::default()
             },
@@ -1174,6 +1229,48 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
     )
     .map_err(|error| error.reason())?;
 
+    let owner_range = owner
+        .body
+        .range_in(
+            &index
+                .files()
+                .get(&owner.file)
+                .ok_or("owner source")?
+                .data()
+                .source,
+        )
+        .ok_or("retained owner range")?;
+    for (test, expected) in [
+        (&owner_only, vec![true]),
+        (&mixed, vec![true, false]),
+        (&mixed_reversed, vec![false, true]),
+        (&all_owner, vec![true, true]),
+    ] {
+        let resolved = test
+            .calls
+            .iter()
+            .filter(|call| call.name == "expect_response")
+            .map(|call| {
+                let source_line = tests_source
+                    .lines()
+                    .nth(call.line.checked_sub(1).ok_or("one-based call line")?)
+                    .ok_or("call source line")?;
+                Ok(bindings.call_resolves_to_owner(
+                    &root,
+                    &test.file,
+                    call.line,
+                    source_line,
+                    "expect_response",
+                    &owner.file,
+                    &owner.name,
+                    owner_range.clone(),
+                    1,
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        assert_eq!(resolved, expected, "SCIP setup for {}", test.name);
+    }
+
     let probe = Probe {
         id: ProbeId("probe:alpha:expect_response".to_string()),
         location: SourceLocation::new("crates/alpha/src/lib.rs", 1, 2),
@@ -1189,13 +1286,13 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
         required_oracles: Vec::new(),
         before_condition: None,
     };
-    let discriminate = |tests: &[&TestSummary]| -> StageState {
+    let discriminate = |tests: &[&TestSummary], with_scip: bool| -> StageState {
         let related = tests
             .iter()
             .map(|test| (*test, RelationReason::DirectOwnerCall))
             .collect::<Vec<_>>();
         let context = ProbeContext::new(&probe, Some(owner), related, false, &index, true)
-            .with_scip_authority(&root, Some(&bindings));
+            .with_scip_authority(&root, with_scip.then_some(&bindings));
         ClassifiedProbeEvidence::gather(
             &context,
             &probe.expression,
@@ -1204,31 +1301,44 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
         .discriminate
         .state
     };
+    let call_order_states = |with_scip| {
+        [&mixed, &mixed_reversed, &all_owner].map(|test| discriminate(&[test], with_scip))
+    };
     assert_eq!(
-        discriminate(&[&mixed]),
-        StageState::Weak,
-        "a test whose other same-named call binds its own package's function keeps the defeat"
+        call_order_states(false),
+        [StageState::Weak, StageState::Weak, StageState::Weak],
+        "without SCIP the cross-package defeat must decide all two-call cases"
     );
     for typed in [&typed_last, &typed_first] {
         assert_eq!(
-            discriminate(&[typed]),
+            discriminate(&[typed], true),
             StageState::Weak,
             "a second call with type arguments on the owner call's line keeps the defeat: {}",
             typed.name
         );
     }
     assert_eq!(
-        discriminate(&[&owner_only]),
+        discriminate(&[&owner_only], false),
+        StageState::Weak,
+        "the single-call positive also requires SCIP authority"
+    );
+    assert_eq!(
+        call_order_states(true),
+        [StageState::Weak, StageState::Weak, StageState::Yes],
+        "both mixed call orders keep the defeat; only all-owner calls lift it"
+    );
+    assert_eq!(
+        discriminate(&[&owner_only], true),
         StageState::Yes,
         "a test whose every same-named call resolves to the owner lifts the defeat"
     );
     assert_eq!(
-        discriminate(&[&mixed, &owner_only]),
+        discriminate(&[&mixed, &owner_only], true),
         StageState::Yes,
         "the mixed test classified first must not withhold the owner-only test's authority"
     );
     assert_eq!(
-        discriminate(&[&owner_only, &mixed]),
+        discriminate(&[&owner_only, &mixed], true),
         StageState::Yes,
         "the owner-only test classified first still confirms"
     );
@@ -1372,6 +1482,7 @@ fn owner_local_bindings_exclude_names_the_signature_binds() {
         line: 1,
         name: name.to_string(),
         shadow_after_offset: 0,
+        scope_end: None,
     };
     let owner = FunctionSummary {
         id: SymbolId("src/lib.rs::from_rows".to_string()),
@@ -1785,7 +1896,8 @@ fn gather_retains_selected_call_identity_without_completing_ledger_path() -> Res
             .iter()
             .any(|edge| edge["status"] == "candidate")
     );
-    assert_eq!(evidence.propagate.state, StageState::Unknown);
+    // The one related test asserts nothing, so the chain keeps the gap (#21212).
+    assert_eq!(evidence.propagate.state, StageState::Weak);
     assert!(witness.digest_matches());
     let serialized = serde_json::to_string(witness).map_err(|error| error.to_string())?;
     let round_trip: crate::analysis::classify::PropagationWitnessV1 =

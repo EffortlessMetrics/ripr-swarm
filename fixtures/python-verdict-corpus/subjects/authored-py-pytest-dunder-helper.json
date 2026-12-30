@@ -1,0 +1,21 @@
+{
+  "subject_id": "authored-py-pytest-dunder-helper",
+  "origin": "authored",
+  "version_label": "authored@8f379ea2af5a",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "mapping.py",
+      "sha256": "b3bedff76e0e1d20720c811f81576d60290ca2a9724116fb7db0e98ddb543222"
+    },
+    {
+      "path": "pyproject.toml",
+      "sha256": "c4bf1eda1fd4028476a367daf33f79ef24de91c5cddbc5c4ed307e556ecb19db"
+    },
+    {
+      "path": "tests/test_cache.py",
+      "sha256": "adb8ebb83308d57709ce854c353d1ae0971c58c5076275572032c3719b437734"
+    }
+  ]
+}
