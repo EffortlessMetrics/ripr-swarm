@@ -24706,7 +24706,7 @@ fn check_python_finding_without_repair_card_names_the_terminal_manual_step() -> 
     )?;
     assert_eq!(
         line,
-        "  Safe next action: this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; inspect the related test inputs and run the focused test, then rerun `ripr check`"
+        "  Safe next action: inspect the related test inputs and run the focused test, then rerun `ripr check`. No repair is started for this finding (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it"
     );
     Ok(())
 }
