@@ -671,6 +671,7 @@ test = [
   { name = "typescript_vitest_match_object", path = "tests/typescript_vitest_match_object.rs", test = false },
   { name = "typescript_wrapped_callee", path = "tests/typescript_wrapped_callee.rs", test = false },
   { name = "typescript_wrapped_constructor_receiver", path = "tests/typescript_wrapped_constructor_receiver.rs", test = false },
+  { name = "typescript_zone_callbacks", path = "tests/typescript_zone_callbacks.rs", test = false },
   { name = "unary_tail_return_pin", path = "tests/unary_tail_return_pin.rs", test = false },
   { name = "uncertain_delivery_helper", path = "tests/uncertain_delivery_helper.rs", test = false },
   { name = "unchanged_closure_tail", path = "tests/unchanged_closure_tail.rs", test = false },
