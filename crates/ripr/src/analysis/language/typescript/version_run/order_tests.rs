@@ -281,3 +281,39 @@ fn an_edit_that_changes_nothing_is_not_called_unseen() {
     assert!(read("n * 2", "n * 3"));
     assert!(!read("n * 2", "this.double(n)"));
 }
+
+#[test]
+fn a_class_may_name_its_own_push() {
+    const STACK: &str = "export class Stack {
+  items: number[] = [];
+  constructor(public max = 3) {}
+  push(n: number) {
+    if (this.items.length >= this.max) {
+      @@
+      return;
+    }
+    this.items.push(n);
+  }
+  drop() { this.items.shift(); }
+}
+";
+    let unseen = |calls: &str| {
+        let test = format!(
+            "import {{ Stack }} from \"./m\";\n{}\n",
+            it(&format!(
+                "const s = new Stack();\n{calls}\nexpect(s.items).toEqual([1]);"
+            ))
+        );
+        let edit = (STACK, "", "this.drop();");
+        versions(
+            Some(("Stack", "push")),
+            edit,
+            &test,
+            &["s.items"],
+            |_, _| None,
+        )
+        .is_some()
+    };
+    assert!(unseen("s.push(1);"));
+    assert!(!unseen("s.push(1);\ns.push(2);\ns.push(3);\ns.push(4);"));
+}

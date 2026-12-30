@@ -174,6 +174,13 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// Whether `name` holds an object of a class: its `push` is the class's.
+    pub(super) fn is_an_instance(&self, name: &str, frame: usize) -> bool {
+        self.find(name, frame)
+            .and_then(|(at, slot)| self.frames.get(at)?.names.get(slot))
+            .is_some_and(|(_, held)| matches!(held, Binding::Value(Value::Instance(_))))
+    }
+
     /// `this.items` where `this` changes; the inner `None` for any other
     /// expression.
     pub(super) fn changing_field(

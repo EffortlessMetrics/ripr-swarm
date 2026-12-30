@@ -1112,6 +1112,7 @@ impl<'a> Run<'a> {
         if matches!(name, "push" | "unshift")
             && !call.optional
             && let Expression::Identifier(array) = member.object()
+            && !self.is_an_instance(array.name.as_str(), frame)
         {
             let args = self.arguments(&call.arguments, frame)?;
             return self.grow(array.name.as_str(), name, args, frame).map(Some);
