@@ -118,6 +118,7 @@ fn with_candidates<'a>(
         caller_reach: context.caller_reach.clone(),
         untied_build_output: context.untied_build_output.clone(),
         changed_paths: context.changed_paths.clone(),
+        changed_lines: context.changed_lines.clone(),
         changed_module: context.changed_module.clone(),
         named_object_sites: context.named_object_sites.clone(),
         unrecognized_runner: context.unrecognized_runner.clone(),
