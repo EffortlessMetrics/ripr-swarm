@@ -23574,10 +23574,7 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
         );
     }
 
-    if path.starts_with("fixtures/go-judged-corpus/upstream/")
-        && path.contains("/input/")
-        && path.ends_with(".go")
-    {
+    if glob_matches("fixtures/go-judged-corpus/upstream/*/input/*.go", path) {
         return Some(
             "Verbatim files from a licensed public Go change, retained with their upstream license: content-pinned, never executed by repository checks, and validated by `cargo xtask check-fixture-contracts` (RIPR-SPEC-0414, #6547).",
         );

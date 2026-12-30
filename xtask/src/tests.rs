@@ -6756,6 +6756,18 @@ fn non_rust_programming_policy_requires_retention_rule() {
         non_rust_programming_retention_reason("fixtures/go-judged-corpus/upstream/x/version.go")
             .is_none()
     );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/x/input/nested/version.go"
+        )
+        .is_none()
+    );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/x/nested/input/version.go"
+        )
+        .is_none()
+    );
     assert!(non_rust_programming_retention_reason("fixtures/other/subject.go").is_none());
     assert!(non_rust_programming_retention_reason("tools/go-judged-corpus/input/x.go").is_none());
     assert!(non_rust_programming_retention_reason("tools/activate-rust-extra.sh").is_none());
