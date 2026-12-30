@@ -135,10 +135,11 @@ fn an_added_or_moved_loop_leaves_oracle_credit_on_its_siblings() -> Result<(), S
             vec![(3, Exposed), (4, Exposed), (5, Exposed)],
         ),
         (
-            "moved loop with an exact test",
+            // Lines that only moved out have no finding of their own (#21333).
+            "moved and edited loop with an exact test",
             "def total(items, extra):\n    acc = 0\n    for item in items:\n        acc += item\n    return acc + extra\n",
             "from src.subject import total\n\ndef test_total():\n    assert total([1, 2], 4) == 7\n",
-            "@@ -1,6 +1,5 @@\n def total(items, extra):\n     acc = 0\n-    if extra:\n-        for item in items:\n-            acc += item\n-    return acc\n+    for item in items:\n+        acc += item\n+    return acc + extra\n",
+            "@@ -1,6 +1,5 @@\n def total(items, extra):\n     acc = 0\n-    if extra:\n-        for item in list(items):\n-            acc += int(item)\n-    return acc\n+    for item in items:\n+        acc += item\n+    return acc + extra\n",
             vec![(4, Exposed), (5, Exposed)],
         ),
         (
