@@ -941,6 +941,75 @@ fn given_getattr_that_does_not_name_a_called_prefixed_method_then_unrelated() ->
     Ok(())
 }
 
+/// #21643: the dispatch forms visitor and command classes write. The name
+/// sits in a local bound once, or the lookup has a fallback to another method
+/// of the same receiver.
+#[test]
+fn given_name_local_or_same_receiver_fallback_when_the_method_changes_then_related()
+-> Result<(), String> {
+    for body in [
+        "        name = '_led_' + text\n        return getattr(self, name)(text)\n",
+        "        name = '_led_%s' % text\n        led = getattr(self, name, self.generic)\n        return led(text)\n",
+        "        name = f'_led_{text}'\n        if hasattr(self, name):\n            return getattr(self, name)(text)\n        return None\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if led is None:\n            led = self.generic\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if not led:\n            led = self.generic\n        return led(text)\n",
+        "        try:\n            led = getattr(self, '_led_' + text)\n        except AttributeError:\n            led = self.generic\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None) or self.generic\n        return led(text)\n",
+    ] {
+        let finding = dispatched_finding(&dispatch_source(body))?;
+        assert_related_through(&finding, "Parser.parse");
+    }
+    // The standard two-letter handler prefixes.
+    let source = dispatch_source("        return getattr(self, 'do_' + text)(text)\n")
+        .replace("def _led_dot(", "def do_dot(");
+    assert_related_through(&dispatched_finding(&source)?, "Parser.parse");
+    Ok(())
+}
+
+/// #21643: a name local or a lookup local that may hold something else when
+/// the lookup or the call runs stays unread.
+#[test]
+fn given_name_local_or_fallback_outside_the_read_shapes_then_unrelated() -> Result<(), String> {
+    for body in [
+        // The name local is bound twice, after the lookup, by a loop, is a
+        // parameter, or is rebound by a walrus.
+        "        name = '_led_' + text\n        name = 'upper'\n        return getattr(self, name)(text)\n",
+        "        if text:\n            name = '_led_' + text\n        else:\n            name = 'other'\n        return getattr(self, name)(text)\n",
+        "        out = getattr(self, name)(text) if text else None\n        name = '_led_' + text\n        return out\n",
+        "        name = '_led_' + text\n        for name in ['other']:\n            pass\n        return getattr(self, name)(text)\n",
+        "        text = '_led_' + text\n        return getattr(self, text)(text)\n",
+        "        name = '_led_' + text\n        return (name := 'other') and getattr(self, name)(text)\n",
+        // The name local holds no one-slot name.
+        "        name = text\n        return getattr(self, name)(text)\n",
+        "        name = '_led_' + 'other'\n        return getattr(self, name)(text)\n",
+        // The second binding is not a fallback under `is None` / `not`.
+        "        led = getattr(self, '_led_' + text, None)\n        led = self.generic\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if text:\n            led = self.generic\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if led is None:\n            led = str.upper\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if led is None:\n            led = self.generic\n        led = str.upper\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if led is None:\n            led = self.generic\n        for led in [str.upper]:\n            pass\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if led is not None:\n            led = self.generic\n        return led(text)\n",
+        "        if led is None:\n            led = self.generic\n        led = getattr(self, '_led_' + text, None)\n        return text\n",
+        // A handler that binds something else, or a lookup bound twice.
+        "        try:\n            led = getattr(self, '_led_' + text)\n        except AttributeError:\n            led = str.upper\n        return led(text)\n",
+        "        try:\n            led = getattr(self, '_led_' + text)\n            led = str.upper\n        except AttributeError:\n            led = self.generic\n        return led(text)\n",
+        "        try:\n            led = getattr(self, '_led_' + text)\n        except AttributeError:\n            led = self.generic\n        finally:\n            led = str.upper\n        return led(text)\n",
+        // The `or` operand is never called.
+        "        led = getattr(self, '_led_' + text, None) or self.generic\n        return led\n",
+        // One literal character is still too little.
+        "        return getattr(self, '_l' + text)(text)\n",
+    ] {
+        let finding = dispatched_finding(&dispatch_source(body))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{body}: {finding:?}"
+        );
+        assert!(finding.related_tests.is_empty(), "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
 const CALLED_DISPATCH: &str = "        return getattr(self, '_led_%s' % text)(text)\n";
 
 #[test]
