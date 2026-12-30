@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "process_owner"))]
-use super::{ProgramResolution, resolve_program_outside_root_in};
+use super::{ProgramResolution, absolute_path_entries, resolve_program_outside_root_in};
 use std::path::{Path, PathBuf};
 
 fn scratch(label: &str) -> Result<PathBuf, String> {
@@ -85,5 +85,40 @@ fn a_path_entry_linked_into_the_root_is_judged_by_its_real_location() -> Result<
     );
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&links);
+    Ok(())
+}
+
+#[test]
+fn only_absolute_path_entries_reach_a_child_when_one_is_relative() -> Result<(), String> {
+    let first = std::env::temp_dir().join("ripr-first-bin");
+    let second = std::env::temp_dir().join("ripr-second-bin");
+    let join = |entries: &[&Path]| std::env::join_paths(entries).map_err(|e| e.to_string());
+    let absolute = join(&[&first, &second])?;
+    // An ordinary PATH is left alone.
+    assert_eq!(absolute_path_entries(&absolute), None);
+    for relative in ["", ".", "node_modules/.bin"] {
+        let relative = Path::new(relative);
+        for entries in [
+            [relative, first.as_path(), second.as_path()],
+            [first.as_path(), relative, second.as_path()],
+            [first.as_path(), second.as_path(), relative],
+        ] {
+            assert_eq!(
+                absolute_path_entries(&join(&entries)?),
+                Some(absolute.clone()),
+                "{entries:?}"
+            );
+        }
+    }
+    // Nothing absolute is left: the child must not search its own directory.
+    assert_eq!(
+        absolute_path_entries(&join(&[Path::new("."), Path::new("bin")])?),
+        Some(std::ffi::OsString::from("/"))
+    );
+    // A PATH that is set but empty is that same directory, not the default.
+    assert_eq!(
+        absolute_path_entries(std::ffi::OsStr::new("")),
+        Some(std::ffi::OsString::from("/"))
+    );
     Ok(())
 }

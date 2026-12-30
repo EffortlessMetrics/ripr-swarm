@@ -1,0 +1,18 @@
+# With the old condition named, a suggested test input tells it from the new one (#21814).
+[[extend]]
+id = "RIPR-SPEC-0122"
+code = ["crates/ripr/src/analysis/test_stub/separating.rs"]
+tests = [
+  "crates/ripr/src/analysis/test_stub/separating_tests.rs::a_part_of_a_longer_condition_says_what_the_old_condition_was_compared_with",
+  "crates/ripr/tests/agent_stub_at_disclosure.rs::a_stated_old_condition_moves_the_suggested_input",
+  "crates/ripr/src/analysis/test_stub/separating_tests.rs::an_input_that_cannot_separate_the_whole_condition_is_not_written",
+  "crates/ripr/src/analysis/test_stub/separating_tests.rs::a_written_input_separates_the_conditions_whenever_one_exists",
+  "crates/ripr/src/analysis/test_stub/separating_tests.rs::a_moved_limit_or_added_guard_changes_the_suggested_input",
+  "crates/ripr/src/analysis/test_stub/separating_tests.rs::the_expected_label_names_what_the_old_condition_returned",
+  "crates/ripr/src/analysis/test_stub/separating_tests.rs::an_input_the_function_answers_the_same_way_is_skipped",
+  "crates/ripr/src/analysis/test_stub/separating_tests.rs::a_label_states_the_condition_when_no_value_can_be_written",
+  "crates/ripr/src/analysis/test_stub/separating_tests.rs::an_input_where_both_versions_return_the_same_is_not_suggested",
+  "crates/ripr/src/analysis/test_stub/separating_tests.rs::a_shadowed_parameter_and_mixed_length_units_are_never_refused_as_the_same_condition",
+  "crates/ripr/src/analysis/test_stub/separating_tests.rs::an_input_that_another_operand_decides_or_reads_is_not_suggested",
+  "crates/ripr/src/analysis/test_stub/separating_tests.rs::a_type_or_constant_out_of_sight_is_never_refused_as_the_same_condition",
+]

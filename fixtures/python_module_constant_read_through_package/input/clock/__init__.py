@@ -1,0 +1,1 @@
+from .isoformat import STAMP

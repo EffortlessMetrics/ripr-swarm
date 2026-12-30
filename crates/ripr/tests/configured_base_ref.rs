@@ -4,6 +4,10 @@
 //! configured ref that does not resolve is refused with the key named, never
 //! replaced by the automatic search.
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,7 +23,7 @@ impl Repo {
     /// with one change committed on `feature`.
     fn develop_trunk(config: Option<&str>) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = fixture_temp_dir().join(format!(
             "ripr-configured-base-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::SeqCst)
@@ -367,7 +371,7 @@ fn advised_fetch_makes_the_configured_ref_resolve_in_a_single_branch_clone() -> 
     // The remote has `develop` and `feature`; the clone tracks only `feature`.
     let remote = Repo::develop_trunk(None)?;
     let clone_dir =
-        std::env::temp_dir().join(format!("ripr-configured-base-clone-{}", std::process::id()));
+        fixture_temp_dir().join(format!("ripr-configured-base-clone-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&clone_dir);
     let cloned = Command::new("git")
         .args(["clone", "-q", "--single-branch", "--branch", "feature"])
@@ -444,8 +448,7 @@ fn subdirectory_root_discovers_the_configured_base() -> Result<(), String> {
 #[test]
 fn symlinked_config_outside_the_repository_is_refused() -> Result<(), String> {
     let repo = Repo::develop_trunk(None)?;
-    let outside =
-        std::env::temp_dir().join(format!("ripr-outside-base-{}.toml", std::process::id()));
+    let outside = fixture_temp_dir().join(format!("ripr-outside-base-{}.toml", std::process::id()));
     std::fs::write(&outside, CONFIG_DEVELOP).map_err(|e| e.to_string())?;
     std::os::unix::fs::symlink(&outside, repo.0.join("ripr.toml")).map_err(|e| e.to_string())?;
     // `check` loads the configuration first and refuses through the loader
