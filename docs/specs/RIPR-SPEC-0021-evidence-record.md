@@ -119,6 +119,13 @@ Each `seams[].evidence_record` must include:
   shape under the seam kind.
 - `recommendation`: bounded test-intent guidance derived from existing
   evidence.
+- `recommendation.nearest_test_to_imitate`: a related test offered as a model
+  assertion, or `null`. It is never a row at `oracle_strength` `none` (a test
+  that asserts nothing, whose assertion credit was withheld, or that pins a
+  different arm) (#12824). A `weak`, `smoke` or `unknown` oracle can still be
+  named, with its strength. `canonical_item.related_test` names where to work
+  and may name a `none` row; it makes no claim about that test's assertion, and
+  `related_tests[]` carries the strength.
 - `actionability`: advisory actionability class and available guidance signals.
 - `calibration`: static/runtime confidence placeholder.
 - `static_limitations`: unknown or opaque static evidence stages and
