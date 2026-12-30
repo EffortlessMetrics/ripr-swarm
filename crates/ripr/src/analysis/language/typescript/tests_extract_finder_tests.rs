@@ -16,11 +16,11 @@ fn shadowed_undefined_skip_option_is_not_a_partial_extraction_gap() {
     let tests = extract_tests(file, source);
     assert!(
         tests.is_empty(),
-        "extractor withholds the shadowed skip: {tests:?}"
+        "shadowed undefined does not register: {tests:?}"
     );
     assert!(
         detect_partial_test_extraction(file, source, &tests).is_none(),
-        "withheld shadowed-undefined skip is not a dropped active test"
+        "withheld shadowed registration is not a dropped active test"
     );
 }
 
@@ -45,11 +45,11 @@ fn nested_describe_callback_shadow_is_not_a_partial_extraction_gap() {
     let tests = extract_tests(file, source);
     assert!(
         tests.is_empty(),
-        "nested-scope shadow withholds the test: {tests:?}"
+        "nested-scope shadow does not register: {tests:?}"
     );
     assert!(
         detect_partial_test_extraction(file, source, &tests).is_none(),
-        "nested-scope shadow is not a dropped active test"
+        "withheld nested shadow registration is not a dropped active test"
     );
 }
 

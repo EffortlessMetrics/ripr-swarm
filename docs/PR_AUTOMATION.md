@@ -163,8 +163,9 @@ read the current head, label and admitted run state, including the run subject:
 
 ### PR-native continuation record
 
-Keep one current block in the existing PR body or owned issue/PR comment. Edit
-it at a meaningful transition; link the underlying reviews and reports instead of
+Keep one current block in the existing PR body or in the PR's one
+[record comment](agent-context/remote-wait-discipline.md#few-writes-and-stop-when-throttled),
+which also holds the inspection record. Edit it at a meaningful transition; link the underlying reviews and reports instead of
 repeating their prose. Tracking is support work, not an additional delivery gate
 or a parent payload approval requirement. Live GitHub metadata remains authoritative
 over a stale block; an unavailable read is an evidence limit, not invented state.
@@ -210,7 +211,12 @@ actor records its claim:
 - Add a single PR comment `Converging this PR: <actor id>, started <UTC
   timestamp>`, or reuse an existing owned-convergence comment by editing it.
   Keep one current claim comment per actor, edited at transitions — the same
-  discipline as the PR-native continuation record above.
+  discipline as the PR-native continuation record above. Keep the claim in its
+  own short comment, not in the record comment. Admission reads a claim's age
+  from the comment's update time, so every record edit would renew a claim that
+  has ended. The hosted `goldens-rebless` workflow reads the creation time, so a
+  claim more than four hours after its comment was created does not hold off a
+  dispatched re-bless, whatever edits it has had.
 - Respect an existing actor's claim and any active work. While ownership is
   held, do not push to the branch, re-bless, or change labels without an
   accepted handoff. This coordinates writers; it does not replace

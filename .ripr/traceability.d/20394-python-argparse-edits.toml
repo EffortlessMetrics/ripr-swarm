@@ -1,0 +1,17 @@
+# Edits of an argparse command that no related test can see (#20394).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/classify/argparse_edit/tests.rs::a_changed_option_default_is_read",
+  "crates/ripr/src/analysis/language/python/classify/argparse_edit/tests.rs::a_default_that_a_given_option_does_not_replace_is_not_read",
+  "crates/ripr/src/analysis/language/python/classify/argparse_edit/tests.rs::a_changed_error_text_is_read",
+  "crates/ripr/src/analysis/language/python/classify/argparse_edit/tests.rs::an_argument_list_passes_the_option_or_leaves_it_out",
+  "crates/ripr/src/analysis/language/python/classify/argparse_edit/tests.rs::only_a_closing_script_guard_is_set_aside",
+]
+fixtures = [
+  "fixtures/python_argparse_default_always_overridden",
+  "fixtures/python_argparse_default_used",
+  "fixtures/python_argparse_error_text_unread",
+  "fixtures/python_argparse_error_text_pinned",
+]
+code = ["crates/ripr/src/analysis/language/python/classify/argparse_edit.rs"]
