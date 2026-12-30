@@ -50,6 +50,7 @@
 //! surfaces reach the same verdict for the same file and neither pays for
 //! packages the diff never touched.
 
+use crate::analysis::committed_source::{is_dir_at, is_file_at, read_dir_at};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -351,7 +352,7 @@ where
         // can reach a file no layout or owning manifest attributes to it:
         // below the root's directory, or anywhere through `#[path]` and
         // `include!`. Such packages are rare, so each one is asked.
-        let listing = listing.get_or_insert_with(|| list_workspace_at_head(workspace_root));
+        let listing = listing.get_or_insert_with(|| list_workspace(workspace_root));
         let (declarers, declarers_listed) = external_declarers
             .get_or_insert_with(|| external_root_declarers(workspace_root, listing.as_ref()))
             .clone();
@@ -511,7 +512,7 @@ fn escaping_scan_skips(dir: &Path) -> bool {
         Some(".git") => true,
         Some("target") => dir
             .parent()
-            .is_some_and(|parent| parent.join("Cargo.toml").is_file()),
+            .is_some_and(|parent| is_file_at(&parent.join("Cargo.toml"))),
         _ => false,
     }
 }
@@ -780,7 +781,7 @@ pub(crate) fn standalone_packages_have_no_source_aliases(
         })
         .map(|package| root.join(package))
         .collect();
-    list_workspace_from(analysis_root, false, directories)
+    list_workspace_from(false, directories)
         .is_some_and(|listing| listing.symlink_targets.is_empty())
 }
 
@@ -792,75 +793,16 @@ fn list_workspace(workspace_root: &Path) -> Option<WorkspaceListing> {
     list_workspace_including_targets(workspace_root, false)
 }
 
-/// [`list_workspace`] for the orphan verdict, which reads every listed file
-/// through the committed-source view: under a committed-source overlay, a
-/// Rust file or manifest that exists at `HEAD` but was deleted from the
-/// working tree is listed from `HEAD` instead of leaving the listing
-/// incomplete (#20777). An uncommitted delete in an unrelated package then no
-/// longer decides whether a file is compiled. A path inside a directory the
-/// walk skips stays out, as it would on disk.
-fn list_workspace_at_head(workspace_root: &Path) -> Option<WorkspaceListing> {
-    let missing = crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(
-        workspace_root,
-    );
-    if missing.is_empty() {
-        return list_workspace(workspace_root);
-    }
-    let root = lexical(&normalize(workspace_root));
-    let mut listing = list_workspace_walk(false, vec![root.clone()])?;
-    for relative in missing {
-        let relative = Path::new(&relative);
-        let skipped = relative
-            .ancestors()
-            .skip(1)
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .any(|dir| escaping_scan_skips(&root.join(dir)));
-        if skipped {
-            continue;
-        }
-        let path = lexical(&normalize(&root.join(relative)));
-        if relative
-            .file_name()
-            .is_some_and(|name| name == "Cargo.toml")
-        {
-            let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-            if !listing.manifest_dirs.contains(&dir) {
-                listing.manifest_dirs.push(dir);
-            }
-        } else if !listing.rust_files.contains(&path) {
-            listing.rust_files.push(path);
-        }
-    }
-    Some(listing)
-}
-
 fn list_workspace_including_targets(
     workspace_root: &Path,
     include_targets: bool,
 ) -> Option<WorkspaceListing> {
-    list_workspace_from(
-        workspace_root,
-        include_targets,
-        vec![lexical(&normalize(workspace_root))],
-    )
+    list_workspace_from(include_targets, vec![lexical(&normalize(workspace_root))])
 }
 
+/// Under a committed-source overlay the walk lists `HEAD`: a file deleted from
+/// the working tree is listed, and an uncommitted one is not (#20777, #21936).
 fn list_workspace_from(
-    workspace_root: &Path,
-    include_targets: bool,
-    pending: Vec<PathBuf>,
-) -> Option<WorkspaceListing> {
-    if !crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(workspace_root)
-        .is_empty()
-    {
-        return None;
-    }
-    list_workspace_walk(include_targets, pending)
-}
-
-/// The working-tree walk behind [`list_workspace_from`], without its
-/// committed-source guard.
-fn list_workspace_walk(
     include_targets: bool,
     mut pending: Vec<PathBuf>,
 ) -> Option<WorkspaceListing> {
@@ -880,7 +822,7 @@ fn list_workspace_walk(
         } else {
             dir.as_path()
         };
-        for entry in std::fs::read_dir(read_from).ok()? {
+        for entry in read_dir_at(read_from).ok()? {
             crate::analysis::cancellation::checkpoint().ok()?;
             visited_entries += 1;
             if visited_entries > MAX_ESCAPING_SCAN_ENTRIES {
@@ -1706,7 +1648,7 @@ fn declared_test_entry_points_at_file(
         return false;
     }
     let twin = if file == flat { &nested } else { &flat };
-    !twin.is_file()
+    !is_file_at(twin)
 }
 
 /// Whether a declared `[[test]]` entry runs through libtest under the
@@ -2181,13 +2123,13 @@ fn root_present(workspace_root: &Path, file: &Path) -> Option<bool> {
 /// Cargo's autodiscovery shapes under one directory: `<dir>/<name>.rs` and
 /// `<dir>/<name>/main.rs`.
 fn autodiscovered(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = read_dir_at(dir) else {
         return Vec::new();
     };
     let mut roots = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        if is_dir_at(&path) {
             roots.push(path.join("main.rs"));
         } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
             roots.push(path);
@@ -2759,7 +2701,7 @@ fn declared_module_file(
             let stem = library_child_path(package, stem)?;
             let flat = stem.with_extension("rs");
             let nested = stem.join("mod.rs");
-            match (flat.is_file(), nested.is_file()) {
+            match (is_file_at(&flat), is_file_at(&nested)) {
                 (true, false) => Some((flat, ChildAnchor::Stem)),
                 (false, true) => Some((nested, ChildAnchor::Directory)),
                 _ => None,
@@ -2767,7 +2709,7 @@ fn declared_module_file(
         }
         LibraryModulePath::Literal(file) => {
             let resolved = library_child_path(package, file)?;
-            file.is_file().then_some((resolved, ChildAnchor::Directory))
+            is_file_at(file).then_some((resolved, ChildAnchor::Directory))
         }
     }
 }
@@ -2780,7 +2722,9 @@ pub(super) fn library_child_path(package: &Path, path: &Path) -> Option<PathBuf>
         match component {
             std::path::Component::Normal(name) => {
                 dir.push(name);
-                if !std::fs::symlink_metadata(&dir).ok()?.is_dir() {
+                let real = std::fs::symlink_metadata(&dir)
+                    .map_or_else(|_| is_dir_at(&dir), |metadata| metadata.is_dir());
+                if !real {
                     return None;
                 }
             }
