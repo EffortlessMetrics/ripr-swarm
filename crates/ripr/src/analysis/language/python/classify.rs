@@ -203,6 +203,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// line of a multiline string, not a delimiter line that also holds code
     /// (#22316).
     pub(super) multiline_string_boundary_abstain: bool,
+    /// Strict multiline-string interior whose literal is returned directly.
+    pub(super) multiline_string_return_literal_interior: bool,
     /// Bracket-continuation facts for the changed line (#13875).
     pub(super) brackets: BracketLine<'a>,
     /// The changed line is the first line of its enclosing owner, and that
@@ -2313,19 +2315,36 @@ fn classify_change_for_owner_inner<'a>(
     // value). `Unresolved` (no recognized owner call, or an operand the owner
     // rebinds while every call was read, none of them a table row passed as
     // `f(*args)`, #20516) keeps the oracle verdict with its named limitation.
-    let boundary_gap: Option<PredicateBoundaryGap> = line_boundary.as_ref().and_then(|evidence| {
-        matches!(
-            evidence.activation,
-            BoundaryActivation::Missing
-                | BoundaryActivation::UnreadInput
-                | BoundaryActivation::UnplacedOperand
-        )
-        .then(|| PredicateBoundaryGap {
-            activation: evidence.activation,
-            discriminator: evidence.discriminator.clone(),
-            reason: evidence.reason.clone(),
+    let boundary_gap: Option<PredicateBoundaryGap> = line_boundary
+        .as_ref()
+        .and_then(|evidence| {
+            matches!(
+                evidence.activation,
+                BoundaryActivation::Missing
+                    | BoundaryActivation::UnreadInput
+                    | BoundaryActivation::UnplacedOperand
+            )
+            .then(|| PredicateBoundaryGap {
+                activation: evidence.activation,
+                discriminator: evidence.discriminator.clone(),
+                reason: evidence.reason.clone(),
+            })
         })
-    });
+        .or_else(|| {
+            // Returned multiline literals may still be `exposed` through the
+            // return oracle. Assigned or embedded string data keeps the
+            // predicate family without a readable boundary.
+            (no_behavior.abstain_boundary_readers()
+                && matches!(family, ProbeFamily::Predicate)
+                && !no_behavior.multiline_string_return_literal_interior)
+            .then(|| PredicateBoundaryGap {
+                activation: BoundaryActivation::Missing,
+                discriminator: None,
+                reason:
+                    "The changed line is multiline string literal content, not a predicate boundary (#22316)."
+                        .to_string(),
+            })
+        });
     let boundary = line_boundary.or(compound_atom_boundary);
     let boundary_gap_for_missing = boundary_gap.clone().or_else(|| {
         compound_atom_downgrade

@@ -688,6 +688,48 @@ pub(super) fn boundary_readers_abstain_multiline_string(
     new_abstain || old_abstain
 }
 
+fn physical_line<'a>(source: &'a str, line: usize) -> Option<&'a str> {
+    source.lines().nth(line.checked_sub(1)?)
+}
+
+/// Whether a multiline literal opened on `open_line` is the value of a `return`
+/// statement on that physical line.
+fn multiline_literal_opened_by_return(source: &str, open_line: usize) -> Option<bool> {
+    let code = physical_line(source, open_line)?.split('#').next()?;
+    let trimmed = code.trim();
+    if !trimmed.starts_with("return") {
+        return Some(false);
+    }
+    let rest = trimmed
+        .strip_prefix("return")
+        .unwrap_or_default()
+        .trim_start();
+    Some(
+        rest.starts_with("\"\"\"")
+            || rest.starts_with("'''")
+            || rest.contains("\"\"\"")
+            || rest.contains("'''"),
+    )
+}
+
+/// True when `line` is strict interior of a `return` multiline literal (#22316).
+pub(super) fn strict_multiline_string_interior_is_returned_literal(
+    source: &str,
+    line: usize,
+) -> Option<bool> {
+    if !line_is_strict_multiline_string_interior(source, line)? {
+        return Some(false);
+    }
+    let ranges = multi_line_string_line_ranges(source)?;
+    Some(ranges.iter().any(|span| {
+        let start = *span.start();
+        let end = *span.end();
+        start < line
+            && line < end
+            && multiline_literal_opened_by_return(source, start) == Some(true)
+    }))
+}
+
 /// A line that only opens, continues, or closes a block or bracket and holds
 /// no expression of its own: `)`, `):`, `],`, `}`, `else:`, `try:`,
 /// `finally:`. Structural is not ignorable: a lone inserted `else:` or `try:`

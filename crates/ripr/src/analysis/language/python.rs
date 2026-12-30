@@ -3140,6 +3140,15 @@ impl PythonAdapter {
                                 old_line.map(|removed| removed.line),
                             )
                         }),
+                    multiline_string_return_literal_interior: workspace_read
+                        .sources
+                        .get(&changed.path)
+                        .is_some_and(|source| {
+                            no_behavior::strict_multiline_string_interior_is_returned_literal(
+                                source, added.line,
+                            )
+                            .unwrap_or(false)
+                        }),
                     old_line_in_docstring: old_line.is_some_and(|removed| {
                         line_is_in_ranges(removed.line, &old_docstring_ranges)
                     }),

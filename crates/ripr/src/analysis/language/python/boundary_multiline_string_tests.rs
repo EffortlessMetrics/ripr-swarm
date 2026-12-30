@@ -2,7 +2,9 @@
 //! Boundary readers must not treat string content as predicate code (#22316).
 
 use super::classify::{PythonNoBehaviorContext, classify_change_with_context};
-use super::no_behavior::boundary_readers_abstain_multiline_string;
+use super::no_behavior::{
+    boundary_readers_abstain_multiline_string, strict_multiline_string_interior_is_returned_literal,
+};
 use super::owners_tests::{extract_owners, extract_tests};
 use super::*;
 use std::path::Path;
@@ -15,6 +17,8 @@ fn no_behavior_in_string(source: &str, line: usize) -> PythonNoBehaviorContext<'
             Some(source),
             Some(line),
         ),
+        multiline_string_return_literal_interior:
+            strict_multiline_string_interior_is_returned_literal(source, line).unwrap_or(false),
         sole_line_replacement: true,
         ..PythonNoBehaviorContext::default()
     }
@@ -147,6 +151,8 @@ fn old_line_inside_a_closing_string_span_abstains_on_both_sides() -> Result<(), 
             Some(old_owner),
             Some(3),
         ),
+        multiline_string_return_literal_interior:
+            strict_multiline_string_interior_is_returned_literal(new_owner, 3).unwrap_or(false),
         sole_line_replacement: true,
         ..PythonNoBehaviorContext::default()
     };
