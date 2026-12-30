@@ -393,3 +393,80 @@ fn one_hop_local_idempotence_is_read_and_its_controls_keep_credit() -> Result<()
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn two_held_results_compared_with_each_other_are_a_relation() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "held-both",
+            "  const a = normalize(\" x \");\n  const b = normalize(\" x \");\n  expect(a).toBe(b);",
+        ),
+        (
+            "held-let",
+            "  let a = normalize(\" x \");\n  let b = normalize(\" x \");\n  expect(a).toEqual(b);",
+        ),
+        (
+            "held-observed",
+            "  const a = normalize(\" x \");\n  expect(a).toBe(normalize(\" x \"));",
+        ),
+        (
+            "held-twice",
+            "  const a = normalize(\" x \");\n  const b = normalize(\" x \");\n  expect(a).toBe(b);\n  expect(b).toEqual(a);",
+        ),
+    ] {
+        let finding = normalize_finding(label, body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        let named = finding
+            .missing
+            .iter()
+            .any(|line| line.contains("compares one `normalize(...)` call with another"));
+        assert!(named, "{label}: {:?}", finding.missing);
+    }
+    let both =
+        "  const a = normalize(\" x \");\n  const b = normalize(\" x \");\n  expect(a).toBe(b);";
+    for (label, body) in [
+        ("held-pinned", format!("{both}\n  expect(a).toBe(\"x\");")),
+        ("held-length", format!("{both}\n  expect(a.length).toBe(1);")),
+        (
+            "held-written",
+            "  let a = normalize(\" x \");\n  const b = normalize(\" x \");\n  a = \"x\";\n  expect(a).toBe(b);".to_string(),
+        ),
+        (
+            "held-independent",
+            "  const a = normalize(\" x \");\n  const b = reference(\" x \");\n  expect(a).toBe(b);".to_string(),
+        ),
+    ] {
+        let finding = normalize_finding(label, &body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}: {finding:?}");
+    }
+    Ok(())
+}
+
+/// `toBe` between two results of a function that keeps one checks that the
+/// second call hands out the first call's object.
+#[test]
+fn a_kept_result_compared_by_identity_keeps_credit() -> Result<(), String> {
+    let test = "import { client } from \"../src/lib\";\ntest(\"client\", () => {\n  const a = client(1);\n  const b = client(1);\n  expect(a).toBe(b);\n});\n";
+    for (label, owner, old, new) in [
+        (
+            "kept-in-a-map",
+            "const kept = new Map<number, object>();\nexport function client(id: number) {\n  if (!kept.has(id)) kept.set(id, { id });\n  return kept.get(id);\n}\n",
+            "  return kept.get(id);",
+            "  return { ...kept.get(id) };",
+        ),
+        (
+            "kept-in-a-variable",
+            "let last: object;\nexport function client(id: number) {\n  if (!last) last = { id };\n  return last;\n}\n",
+            "  return last;",
+            "  return Object.create(last);",
+        ),
+    ] {
+        let finding = finding_for(label, owner, old, new, test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
