@@ -1,0 +1,6 @@
+# A test helper is read once per run, not once per test that calls it (#8629).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/facts/test_helpers/tests/prefetch.rs::a_helper_is_read_once_however_many_tests_call_it",
+]

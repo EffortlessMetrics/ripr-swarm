@@ -25,7 +25,20 @@ use super::*;
 /// included (`tokio::spawn(check(..))`, `let f = check(..)`,
 /// `join!(check(..))`); and when an awaited call sits in a closure, an
 /// `async` block or a nested `fn`, which the test may never run.
+///
+/// Pure in the three texts, and asked again by the credit pass of every index
+/// a run builds, so the run memo keeps it (#8629).
 pub(crate) fn awaited_wherever_named(test_text: &str, helper_text: &str, helper: &str) -> bool {
+    crate::analysis::syntax::run_memo::memoize_with(
+        crate::analysis::syntax::run_memo::Product::AwaitedHelper,
+        0,
+        &format!("{helper}\0{helper_text}"),
+        test_text,
+        || awaited_wherever_named_uncached(test_text, helper_text, helper),
+    )
+}
+
+fn awaited_wherever_named_uncached(test_text: &str, helper_text: &str, helper: &str) -> bool {
     let (Some(test), Some(body)) = (
         parse_clean_source_file(test_text),
         parse_clean_source_file(helper_text),

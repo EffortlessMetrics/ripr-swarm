@@ -58,6 +58,12 @@ pub(crate) enum Product {
     ScalarReturnExits,
     ReturnsLeaveTheFunction,
     ModuleStaticsByFn,
+    /// The statements a `cfg` gates inside one function (#8629).
+    CfgGatedStatements,
+    /// Keyed by the names of the helper's nested functions (#8629).
+    InertNestedFns,
+    /// Keyed by the helper's name and text beside the test's text (#8629).
+    AwaitedHelper,
     /// Keyed by the declaring file's directories beside its source (#20592).
     LibraryModulePaths,
     /// Whether source text may splice items the scan does not read (#22322).
@@ -102,6 +108,9 @@ impl Product {
             Self::ScalarReturnExits => "scalar_return_exits",
             Self::ReturnsLeaveTheFunction => "returns_leave_the_function",
             Self::ModuleStaticsByFn => "module_statics_by_fn",
+            Self::CfgGatedStatements => "cfg_gated_statements",
+            Self::InertNestedFns => "inert_nested_fns",
+            Self::AwaitedHelper => "awaited_helper",
             Self::LibraryModulePaths => "library_module_paths",
             Self::SourceMaySpliceItems => "source_may_splice_items",
             Self::CargoMetadataProbe => "cargo_metadata_probe",

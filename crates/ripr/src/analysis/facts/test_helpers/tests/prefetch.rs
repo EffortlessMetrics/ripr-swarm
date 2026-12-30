@@ -102,3 +102,59 @@ fn prefetch_leaves_the_fold_no_parse_of_its_own() -> Result<(), Box<dyn Error>> 
     assert_eq!(all_tests(&index), credited);
     Ok(())
 }
+
+/// #8629: what decides whether a helper is plain reads the helper, not the
+/// test, so more tests of one helper add no parse of it. The three helpers
+/// are the ones only a parse can admit: a gated statement (#17761), an inert
+/// nested `fn` (#20607) and an awaited `async fn` (#20539).
+#[test]
+fn a_helper_is_read_once_however_many_tests_call_it() -> Result<(), Box<dyn Error>> {
+    let source = |tests: usize| {
+        let calls = (0..tests)
+            .map(|at| {
+                format!(
+                    "    #[test]\n    fn gated_{at}() {{ gated(10, false); }}\n\n\
+    #[test]\n    fn nested_{at}() {{ nested(10, false); }}\n\n\
+    #[tokio::test]\n    async fn waited_{at}() {{ waited(10, false).await; }}\n\n"
+                )
+            })
+            .collect::<String>();
+        format!(
+            "{GATE}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n\
+    fn gated(x: u32, want: bool) {{\n        #[cfg(unix)]\n        note();\n        assert_eq!(gate(x), want);\n    }}\n\n\
+    fn nested(x: u32, want: bool) {{\n        fn same(x: u32) -> u32 {{ x }}\n        assert_eq!(gate(x), want);\n    }}\n\n\
+    async fn waited(x: u32, want: bool) {{\n        assert_eq!(gate(x), want);\n    }}\n\n{calls}}}\n"
+        )
+    };
+    let second_pass_parses = |tests: usize| -> Result<usize, Box<dyn Error>> {
+        let mut index = index_for(&source(tests))?;
+        for at in 0..tests {
+            for name in ["gated", "nested", "waited"] {
+                let test = test_named(&index, &format!("{name}_{at}"))?;
+                assert_eq!(assertion_texts(test), vec!["assert_eq!(gate(x), want);"]);
+            }
+        }
+        // One scope, as in a run, which builds several overlapping indexes.
+        let _run = crate::analysis::syntax::run_memo::enter();
+        credit_same_file_assertion_helpers(&mut index);
+        let before = crate::analysis::syntax::nesting_parse_calls();
+        credit_same_file_assertion_helpers(&mut index);
+        Ok(crate::analysis::syntax::nesting_parse_calls() - before)
+    };
+    assert_eq!(second_pass_parses(1)?, 0, "a later index asks nothing new");
+    assert_eq!(second_pass_parses(5)?, 0, "nor does one with more tests");
+
+    // Within one pass, the gated and the nested helper are parsed once each.
+    let first_pass_parses = |tests: usize| -> Result<usize, Box<dyn Error>> {
+        let mut index = index_for(&source(tests))?;
+        with_fold_alone(|| credit_same_file_assertion_helpers(&mut index));
+        Ok(last_fold_parses())
+    };
+    let one = first_pass_parses(1)?;
+    let five = first_pass_parses(5)?;
+    // Each further test parses its own body for the closure check and, when
+    // it awaits the helper, the pair of bodies. Neither plain helper is
+    // parsed again.
+    assert_eq!(five - one, 4 * (3 + 2), "one test: {one}, five: {five}");
+    Ok(())
+}
