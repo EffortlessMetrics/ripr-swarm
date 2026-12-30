@@ -30,6 +30,9 @@ pub(crate) struct StructuredAcknowledgementRecord {
     pub(crate) acknowledgement_id: String,
     pub(crate) canonical_gap_id: String,
     pub(crate) seam_id: Option<String>,
+    /// The reviewed expression. The gap identity stays the same when only the
+    /// operator changes, so this binds a row to one change (#21199).
+    pub(crate) changed_behavior: Option<String>,
     pub(crate) reason: String,
     pub(crate) actor: String,
     pub(crate) created_at: String,
@@ -45,35 +48,58 @@ pub(crate) struct StructuredAcknowledgementLedger {
     pub(crate) records: Vec<StructuredAcknowledgementRecord>,
 }
 
+impl StructuredAcknowledgementRecord {
+    /// Why this row, whose canonical gap already matches, does not apply to
+    /// the candidate, as a clause for a warning. `None` when it applies.
+    fn mismatch(
+        &self,
+        seam_id: Option<&str>,
+        changed_behavior: Option<&str>,
+        gate_root: &str,
+    ) -> Option<String> {
+        if let Some(expected) = self.seam_id.as_deref()
+            && seam_id != Some(expected)
+        {
+            return Some(format!(
+                "its `seam_id` is `{expected}` and the gap's is `{}`",
+                seam_id.unwrap_or("unknown")
+            ));
+        }
+        if let Some(expected) = self.changed_behavior.as_deref()
+            && changed_behavior.map(str::trim) != Some(expected.trim())
+        {
+            return Some(format!(
+                "its `changed_behavior` is `{expected}` and the change now reads `{}`",
+                changed_behavior.unwrap_or("unknown")
+            ));
+        }
+        if let Some(repository) = self.repository.as_deref()
+            && normalize_root_for_comparison(repository) != normalize_root_for_comparison(gate_root)
+        {
+            return Some(format!(
+                "its `repository` is `{repository}` and the gate root is `{gate_root}`"
+            ));
+        }
+        None
+    }
+}
+
 impl StructuredAcknowledgementLedger {
     /// Rows that name the blocking gap `canonical` but were passed over because
-    /// their `seam_id` or `repository` does not match, one sentence each
-    /// (#21201). Expired and used-up rows already have a limitation.
+    /// another field does not match, one sentence each (#21201). Expired and
+    /// used-up rows already have a limitation.
     pub(crate) fn rows_not_applied(
         &self,
         canonical: &str,
         seam_id: Option<&str>,
+        changed_behavior: Option<&str>,
         gate_root: &str,
     ) -> Vec<String> {
         self.records
             .iter()
             .filter(|record| record.canonical_gap_id == canonical)
             .filter_map(|record| {
-                let mismatch = if let Some(expected) = record.seam_id.as_deref()
-                    && seam_id != Some(expected)
-                {
-                    format!(
-                        "its `seam_id` is `{expected}` and the gap's is `{}`",
-                        seam_id.unwrap_or("unknown")
-                    )
-                } else if let Some(repository) = record.repository.as_deref()
-                    && normalize_root_for_comparison(repository)
-                        != normalize_root_for_comparison(gate_root)
-                {
-                    format!("its `repository` is `{repository}` and the gate root is `{gate_root}`")
-                } else {
-                    return None;
-                };
+                let mismatch = record.mismatch(seam_id, changed_behavior, gate_root)?;
                 Some(format!(
                     "acknowledgement `{}` names the blocking gap `{canonical}` but was not applied: {mismatch}",
                     record.acknowledgement_id
@@ -132,6 +158,7 @@ struct RawRecord {
     acknowledgement_id: String,
     canonical_gap_id: String,
     seam_id: Option<String>,
+    changed_behavior: Option<String>,
     reason: String,
     actor: String,
     created_at: String,
@@ -192,6 +219,7 @@ pub(crate) fn load_structured_acknowledgements_from_text(
             acknowledgement_id: record.acknowledgement_id,
             canonical_gap_id: record.canonical_gap_id,
             seam_id: record.seam_id,
+            changed_behavior: record.changed_behavior,
             reason: record.reason,
             actor: record.actor,
             created_at: record.created_at,
@@ -274,6 +302,7 @@ pub(crate) fn resolve_candidate_acknowledgement(
     gate_root: &str,
     canonical_gap_id: Option<&str>,
     seam_id: Option<&str>,
+    changed_behavior: Option<&str>,
     legacy_label: Option<&str>,
     structured_loaded: bool,
 ) -> CandidateAcknowledgement {
@@ -287,14 +316,9 @@ pub(crate) fn resolve_candidate_acknowledgement(
                 if record.canonical_gap_id != canonical {
                     continue;
                 }
-                if let Some(expected_seam) = record.seam_id.as_deref()
-                    && seam_id != Some(expected_seam)
-                {
-                    continue;
-                }
-                if let Some(repo) = record.repository.as_deref()
-                    && normalize_root_for_comparison(repo)
-                        != normalize_root_for_comparison(gate_root)
+                if record
+                    .mismatch(seam_id, changed_behavior, gate_root)
+                    .is_some()
                 {
                     continue;
                 }

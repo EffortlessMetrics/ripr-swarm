@@ -203,6 +203,7 @@ except `expires_at`. Optional fields are:
 | Field | Effect |
 | --- | --- |
 | `seam_id` | The row matches only a candidate with this seam id as well. |
+| `changed_behavior` | The row matches only while the changed expression reads the same, for example `used >= 100`. Copy it from the decision's `repair_route`. Without it the row stays valid when only the operator changes, because the missing test is still the same one. |
 | `expires_at` | The row stops applying after this date (UTC). Without it the row does not expire. |
 | `max_matches` | How many candidates the row may acknowledge in one run. Defaults to `1`; `0` is rejected. |
 | `review_after` | Recorded on the decision. From this date on (UTC) the row still applies and the report warns that it is due for review. |
@@ -216,8 +217,9 @@ id, actor, and reason with `acknowledgement_global_scope: false`. An unmatched
 one stays `blocking`, unless an acknowledgement label is present (see above). If
 every row that matches a candidate is expired or has used up `max_matches`, the
 candidate stays `blocking` even with the label, and its policy carries
-`acknowledgement_limitation`. A row that does not match because of `seam_id` or
-`repository` does not have that effect, so the label still waives the candidate.
+`acknowledgement_limitation`. A row that does not match because of `seam_id`,
+`changed_behavior` or `repository` does not have that effect, so the label still
+waives the candidate.
 When the candidate stays `blocking`, a warning names that row and the field that
 did not match.
 

@@ -1055,6 +1055,7 @@ fn policy_entry_warnings(
             warnings.extend(ledger.rows_not_applied(
                 canonical,
                 decision.seam_id.as_deref(),
+                decision.repair_route.changed_behavior.as_deref(),
                 gate_root,
             ));
         }
@@ -1342,6 +1343,7 @@ fn gate_decision(
             gate_root,
             candidate.canonical_gap_id.as_deref(),
             candidate.seam_id.as_deref(),
+            candidate.route_facts.changed_behavior.as_deref(),
             legacy_acknowledgement_label,
             structured_loaded,
         )
