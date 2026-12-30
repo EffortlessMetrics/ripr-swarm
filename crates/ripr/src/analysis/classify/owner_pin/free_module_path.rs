@@ -14,6 +14,7 @@ use super::{
     module_declaration_is, parse_clean_source_file, partition_name_uses, split_binding_use,
     split_glob_prefix, test_crate_binds_root, use_statement_binds_name, whole_word_offsets,
 };
+use crate::analysis::classify::reveal::UsePath;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::BUILT_IN_TEST_ATTRIBUTE_PATHS;
 use crate::analysis::facts::inert_attribute::{
@@ -23,6 +24,10 @@ use crate::analysis::rust_index::{RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{AstNode, ast, ast::HasAttrs, ast::HasName};
 use std::path::{Path, PathBuf};
+
+/// How many re-exports the followed reading takes before the one that names
+/// the owner's module (#22700).
+pub(super) const FURTHER_REEXPORTS: u8 = 3;
 
 /// Whether a `mod` declaration carries a `path` attribute spelled in any way
 /// but `#[path = "..."]` or `#[path = r"..."]`. The module edges read the plain spelling; with a
@@ -778,18 +783,20 @@ impl FreeOwnerBinding<'_> {
             })
     }
 
-    /// Whether the one glob import of `target` names the owner's module.
+    /// Whether the one glob import of `target` names the owner's module, or a
+    /// module that hands over the owner in `further_steps` more re-exports.
     ///
     /// With one glob and no import of the name, the name in `target` is the
     /// owner or nothing. A second glob could supply the name when the first
     /// cannot see a private owner, so two globs give no answer.
-    pub(super) fn sole_glob_names_owner_module(
+    pub(super) fn sole_glob_leads_to_owner(
         &self,
         target: &ModuleScope,
         context: ScopeContext<'_>,
         owner_inline: &[String],
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
+        further_steps: u8,
     ) -> bool {
         if !self.follow {
             return false;
@@ -812,9 +819,48 @@ impl FreeOwnerBinding<'_> {
             return false;
         };
         self.resolve_written_use(&glob.path, first, &prefix, context, index, syntax, 0)
-            .is_some_and(|(file, stack)| {
-                file == *self.owner_file && stack.as_slice() == owner_inline
+            .is_some_and(|module| {
+                self.module_is_or_reaches_owner(module, owner_inline, index, syntax, further_steps)
             })
+    }
+
+    /// Whether the binding `use_path` names the owner in the owner's own
+    /// module, or in a module that hands it over in `further_steps` more
+    /// re-exports (#22700).
+    pub(super) fn use_leads_to_owner(
+        &self,
+        use_path: &UsePath,
+        scope: ScopeContext<'_>,
+        owner_inline: &[String],
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+        further_steps: u8,
+    ) -> bool {
+        let Some((first, middle)) = split_binding_use(use_path, self.name) else {
+            return false;
+        };
+        self.resolve_written_use(&use_path.path, first, &middle, scope, index, syntax, 0)
+            .is_some_and(|module| {
+                self.module_is_or_reaches_owner(module, owner_inline, index, syntax, further_steps)
+            })
+    }
+
+    /// Each step ends at the owner's module or uses up one of
+    /// `further_steps`, so a cycle of imports ends too.
+    fn module_is_or_reaches_owner(
+        &self,
+        module: (PathBuf, Vec<String>),
+        owner_inline: &[String],
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+        further_steps: u8,
+    ) -> bool {
+        if module.0 == *self.owner_file && module.1.as_slice() == owner_inline {
+            return true;
+        }
+        further_steps.checked_sub(1).is_some_and(|left| {
+            self.module_delivers_owner_within(module, owner_inline, index, syntax, left)
+        })
     }
 
     /// Whether `prefix::name` walks, module by module, to a module that

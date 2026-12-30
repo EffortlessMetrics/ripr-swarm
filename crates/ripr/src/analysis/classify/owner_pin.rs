@@ -12053,27 +12053,6 @@ impl FreeOwnerBinding<'_> {
         self.resolved_module_delivers_owner(target_file, target_stack, owner_inline, index, syntax)
     }
 
-    /// #7097: whether the binding `use_path` resolves exactly to the
-    /// owner's module from `scope`: no re-export hop, so one-hop
-    /// transport and twin checks end here and import cycles cannot
-    /// recurse.
-    fn use_resolves_to_owner_module(
-        &self,
-        use_path: &UsePath,
-        scope: ScopeContext<'_>,
-        owner_inline: &[String],
-        index: &RustIndex,
-        syntax: &OwnerPinSyntax,
-    ) -> bool {
-        let Some((first, middle)) = split_binding_use(use_path, self.name) else {
-            return false;
-        };
-        self.resolve_written_use(&use_path.path, first, &middle, scope, index, syntax, 0)
-            .is_some_and(|(file, stack)| {
-                file == *self.owner_file && stack.as_slice() == owner_inline
-            })
-    }
-
     /// #7097: resolve a `use` path's module prefix to its (file, inline
     /// stack): `self`/`super` walk from the scope, `crate` and the
     /// owner's library crate name walk from the owner's crate root, each
@@ -12372,7 +12351,9 @@ impl FreeOwnerBinding<'_> {
 
     /// #7097: whether a resolved module delivers the owner: it holds no
     /// twin of the name, and either is the owner's own module or
-    /// transports one `use` resolving exactly to it.
+    /// transports one `use` resolving exactly to it. The followed reading
+    /// also takes a `use` of a module that itself delivers the owner
+    /// (#22700).
     fn resolved_module_delivers_owner(
         &self,
         target_file: PathBuf,
@@ -12380,6 +12361,31 @@ impl FreeOwnerBinding<'_> {
         owner_inline: &[String],
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let further_steps = if self.follow {
+            free_module_path::FURTHER_REEXPORTS
+        } else {
+            0
+        };
+        self.module_delivers_owner_within(
+            (target_file, target_stack),
+            owner_inline,
+            index,
+            syntax,
+            further_steps,
+        )
+    }
+
+    /// [`Self::resolved_module_delivers_owner`] through at most
+    /// `further_steps` re-exports before the one that names the owner's
+    /// module.
+    fn module_delivers_owner_within(
+        &self,
+        (target_file, target_stack): (PathBuf, Vec<String>),
+        owner_inline: &[String],
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+        further_steps: u8,
     ) -> bool {
         let Some(target_source) = index
             .files()
@@ -12401,6 +12407,7 @@ impl FreeOwnerBinding<'_> {
             owner_inline,
             index,
             syntax,
+            further_steps,
         ) {
             return false;
         }
@@ -12421,14 +12428,22 @@ impl FreeOwnerBinding<'_> {
             // #21350: the followed reading does not trust a re-export a
             // build may drop.
             !(self.follow && target.conditional_uses.contains(transport))
-                && self.use_resolves_to_owner_module(
+                && self.use_leads_to_owner(
                     transport,
                     context,
                     owner_inline,
                     index,
                     syntax,
+                    further_steps,
                 )
-        }) || self.sole_glob_names_owner_module(target, context, owner_inline, index, syntax)
+        }) || self.sole_glob_leads_to_owner(
+            target,
+            context,
+            owner_inline,
+            index,
+            syntax,
+            further_steps,
+        )
     }
 
     /// #7097: whether the glob `use_path` (`*`-terminated) delivers
@@ -12494,6 +12509,7 @@ impl FreeOwnerBinding<'_> {
         owner_inline: &[String],
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
+        further_steps: u8,
     ) -> bool {
         if self.scope_has_owner_twin(scope, scope_file, index) {
             return true;
@@ -12505,7 +12521,7 @@ impl FreeOwnerBinding<'_> {
         };
         let (bindings, _) = partition_name_uses(&scope.uses, self.name);
         bindings.iter().any(|binding| {
-            !self.use_resolves_to_owner_module(binding, context, owner_inline, index, syntax)
+            !self.use_leads_to_owner(binding, context, owner_inline, index, syntax, further_steps)
         })
     }
 }

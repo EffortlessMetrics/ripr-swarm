@@ -915,8 +915,8 @@ wrong credits.
      declaration in the declaring parent, so `use super::name` and
      `use super::*` there resolve past it; include edges never climb.
      Anything unplaced — a
-     foreign crate, an unresolved path, a re-export chain past one hop —
-     refuses
+     foreign crate, an unresolved path, a re-export chain past one hop (the
+     followed names below read a longer one) — refuses
      (`a_bare_call_to_an_imported_same_named_twin_is_not_a_pin`,
      `a_bare_call_beside_a_competing_import_is_not_a_pin`,
      `a_same_named_item_in_the_test_file_is_not_the_owner`,
@@ -1075,6 +1075,11 @@ wrong credits.
        test body may spell the module's name only as the start of a path
        and may hold no glob import, the import carries no alias and no
        `cfg`, and the test's crate may not bind the crate's name.
+     - a chain of at most four re-exports, by name or by glob (#22700).
+       Each module on the way must meet the rules for one re-export: it holds
+       no twin of the name, and its one import of the name, or its only glob,
+       leads on to the owner. An import that comes back to a module already
+       passed uses up the steps and gives no answer.
      Every out-of-line `mod name;` on the way must be declared in the module
      the path has reached, not in a function body and not at another depth
      of the same file. In the 2015 edition, or in a package that sets an
