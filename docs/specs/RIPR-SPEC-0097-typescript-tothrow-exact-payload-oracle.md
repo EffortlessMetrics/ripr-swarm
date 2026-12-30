@@ -271,6 +271,24 @@ dynamic snapshot receives no such credit.
 `crates/ripr/tests/typescript_throw_snapshot_boundary.rs` checks the
 rendered finding and the uncredited controls.
 
+### A throw check where the edit starts to throw (#21886)
+
+The same rule reads the reverse replacement, `<` with `<=` or `>` with `>=`.
+The boundary input then throws only after the change, so the check fails
+before it and passes after it. In both directions:
+
+- `toThrow("text")` is credited when the guard throws a built-in error with a
+  literal message that contains the nonempty text;
+- the callback may be a block that holds only the call, with or without
+  `return`.
+
+Before such an edit the call went on past the guard. When a braced guard is
+followed by code with a call, a member or an index, that code may have thrown
+at the boundary too, so a bare `toThrow()`, a built-in class or a snapshot is
+not credited there. The message, or a class of the project, is. A limit moved
+to another value stays uncredited: its new value threw before the edit as
+well.
+
 ### A positive integer guard and an inline error snapshot (#18988)
 
 For `!Number.isInteger(n) || n <= 0` changed to

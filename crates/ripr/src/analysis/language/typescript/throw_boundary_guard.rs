@@ -4,11 +4,14 @@
 //! throwing for `n == 0` and for nothing else. `expect(() => f(0)).toThrow()`
 //! passes before the change and fails after it, so that one test is the
 //! check the gap asks for, even though `toThrow` alone reads as a broad
-//! error check.
+//! error check. The reverse edit starts throwing for `n == 0` alone, and the
+//! same test then fails before the change and passes after it (#21886).
 //!
 //! A one-line `if (<one comparison>) throw ...` can be read directly.
 //! With an operator-only edit and a parsed first statement, the throw
-//! may also stand alone in a block. The owner must contain no other
+//! may also stand alone in a block, the check may name the literal message of
+//! a built-in error, and the callback may be a block that holds only the call.
+//! The owner must contain no other
 //! `throw`, the test must call the owner with literal arguments only, and no
 //! assertion in that test may be negated. The literal argument for the
 //! compared parameter must equal the boundary literal, so a throw test at
@@ -203,6 +206,13 @@ fn observed_always_rejects(body_text: &str, observed: &str) -> bool {
 
 struct ChangedThrow {
     class: Option<String>,
+    /// The literal message of a built-in error, which `toThrow("..")` reads as
+    /// a substring.
+    message: Option<String>,
+    /// The edit makes the boundary input throw, and before it that call went on
+    /// to code that may throw as well, such as `new Array(n - 101)`. Only the
+    /// message, or a class of the project, then tells the two versions apart.
+    may_have_thrown: bool,
     // A broad throw check alone cannot distinguish another exception once
     // an integer size of zero is accepted by the owner.
     integer_snapshot: Option<(String, String)>,
@@ -251,7 +261,7 @@ fn integer_error_snapshot(
 }
 
 /// For the additional block, array and snapshot cases, require a one-line
-/// replacement that removes the equality from the owner's first guard.
+/// replacement that removes the equality from the owner's first guard or adds it.
 /// The sole throw must belong to that guard, not a later or nested branch.
 fn changed_throw_guard(
     owner: &TypeScriptOwner,
@@ -265,7 +275,7 @@ fn changed_throw_guard(
     }
     // Retain the position as well as the spelling. A comparison inside
     // another expression or the throw's message cannot stand for this edit.
-    let change = [("<=", "<"), (">=", ">")]
+    let change = [("<=", "<"), (">=", ">"), ("<", "<="), (">", ">=")]
         .into_iter()
         .find_map(|(before, after)| {
             let column = old.trim().find(before)?;
@@ -320,7 +330,10 @@ fn changed_throw_guard(
             || source[..branch.span.start as usize].matches('\n').count() != offset
             || !matches!(
                 test.operator,
-                oxc_ast::ast::BinaryOperator::LessThan | oxc_ast::ast::BinaryOperator::GreaterThan
+                oxc_ast::ast::BinaryOperator::LessThan
+                    | oxc_ast::ast::BinaryOperator::LessEqualThan
+                    | oxc_ast::ast::BinaryOperator::GreaterThan
+                    | oxc_ast::ast::BinaryOperator::GreaterEqualThan
             )
             || !(matches!(test.left, Expression::NumericLiteral(_))
                 || matches!(test.right, Expression::NumericLiteral(_)))
@@ -341,6 +354,17 @@ fn changed_throw_guard(
             },
             _ => None,
         };
+        let message = literal_error_message(&throw.argument);
+        let starts_to_throw = matches!(
+            test.operator,
+            oxc_ast::ast::BinaryOperator::LessEqualThan
+                | oxc_ast::ast::BinaryOperator::GreaterEqualThan
+        );
+        let rest = source.get(branch.span.end as usize..)?;
+        let may_have_thrown = starts_to_throw
+            && matches!(branch.consequent, Statement::BlockStatement(_))
+            && (rest.contains("${")
+                || ts_mask_literals_and_comments(rest).contains(['(', '[', '.']));
         let integer_snapshot = match &branch.test {
             Expression::LogicalExpression(join) => {
                 Some(integer_error_snapshot(join, &throw.argument, source)?)
@@ -349,11 +373,58 @@ fn changed_throw_guard(
         };
         Some(ChangedThrow {
             class,
+            message,
+            may_have_thrown,
             integer_snapshot,
         })
     })
     .ok()
     .flatten()
+    .map(|mut change| {
+        let message_is_known = change
+            .class
+            .as_deref()
+            .is_some_and(|name| is_unbound_builtin_error(owner, name));
+        change.message = change.message.filter(|_| message_is_known);
+        change
+    })
+}
+
+fn is_builtin_error_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Error" | "RangeError" | "TypeError" | "SyntaxError" | "ReferenceError" | "URIError"
+    )
+}
+
+fn is_unbound_builtin_error(owner: &TypeScriptOwner, name: &str) -> bool {
+    is_builtin_error_name(name)
+        && !owner.params.iter().any(|param| param == name)
+        && !owner.imports.iter().any(|import| import.local == name)
+}
+
+fn literal_error_message(thrown: &Expression<'_>) -> Option<String> {
+    let Expression::NewExpression(new) = thrown else {
+        return None;
+    };
+    let Some(Argument::StringLiteral(message)) = new.arguments.first() else {
+        return None;
+    };
+    Some(message.value.to_string())
+}
+
+/// The call of a callback body: `f(0)`, `{ f(0); }` or `{ return f(0); }`.
+/// Anything more in the block is no single call, which `literal_call` refuses.
+fn callback_call(body: &str) -> &str {
+    let Some(inner) = body
+        .strip_prefix('{')
+        .and_then(|inner| inner.strip_suffix('}'))
+    else {
+        return body;
+    };
+    let inner = inner.trim();
+    let inner = inner.strip_suffix(';').unwrap_or(inner);
+    inner.strip_prefix("return ").unwrap_or(inner).trim()
 }
 
 /// Read the complete list, including arguments after a spread. A dynamic
@@ -405,10 +476,11 @@ pub(crate) fn ts_throw_boundary_pin_facts(
     }
     let changed = replacement.and_then(|edit| changed_throw_guard(owner, line_text, edit));
     let expanded = changed.is_some();
-    let (thrown_class, integer_snapshot) = match changed {
-        Some(guard) => (guard.class, guard.integer_snapshot),
+    let may_have_thrown = changed.as_ref().is_some_and(|guard| guard.may_have_thrown);
+    let (thrown_class, thrown_message, integer_snapshot) = match changed {
+        Some(guard) => (guard.class, guard.message, guard.integer_snapshot),
         None => match guarded_throw_class(line_text) {
-            Some(class) => (class, None),
+            Some(class) => (class, None, None),
             None => return facts,
         },
     };
@@ -451,17 +523,27 @@ pub(crate) fn ts_throw_boundary_pin_facts(
                         })
                     });
         }
-        (expanded && throw_snapshot(assertion))
+        (expanded && !may_have_thrown && throw_snapshot(assertion))
             || THROW_MATCHERS.contains(&assertion.matcher.as_str())
                 && match (&assertion.error_payload, assertion.argument_count) {
-                    (None, 0) => true,
+                    (None, 0) => !may_have_thrown,
                     // The class the guard throws, written as a bare identifier.
+                    (Some(payload), 1)
+                        if payload.kind == TypeScriptErrorPayloadKind::ThrowsLiteral =>
+                    {
+                        super::error_payload_guard::string_literal_value(&payload.expected)
+                            .zip(thrown_message.as_deref())
+                            .is_some_and(|(expected, message)| {
+                                !expected.is_empty() && message.contains(&expected)
+                            })
+                    }
                     (Some(payload), 1) => {
                         matches!(
                             payload.kind,
                             TypeScriptErrorPayloadKind::ThrowsClass
                                 | TypeScriptErrorPayloadKind::RejectsThrowClass
                         ) && thrown_class.as_deref() == Some(payload.expected.as_str())
+                            && !(may_have_thrown && is_builtin_error_name(&payload.expected))
                     }
                     _ => false,
                 }
@@ -508,10 +590,12 @@ pub(crate) fn ts_throw_boundary_pin_facts(
             let Some(observed) = assertion.observed_expression.as_deref() else {
                 continue;
             };
-            // `() => f(0)`; an async or block-bodied callback is left out.
+            // `() => f(0)`, or `() => { f(0); }` for a read replacement; an
+            // async callback is left out.
             let observed = observed.trim();
             let call_text = match observed.strip_prefix("()") {
                 Some(rest) => match rest.trim_start().strip_prefix("=>") {
+                    Some(body) if expanded => callback_call(body.trim()),
                     Some(body) => body.trim(),
                     None => continue,
                 },

@@ -1,0 +1,6 @@
+# A throw check at the input that starts to throw (#21886).
+[[extend]]
+id = "RIPR-SPEC-0097"
+tests = [
+  "crates/ripr/tests/typescript_throw_snapshot_boundary.rs::a_throw_check_at_an_input_that_starts_to_throw_closes_the_gap",
+]

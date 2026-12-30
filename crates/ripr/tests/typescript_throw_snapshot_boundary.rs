@@ -11,6 +11,15 @@ const PIN: &str =
     "expect(() => chunk([1, 2, 3], 0)).toThrowErrorMatchingInlineSnapshot(`[Error: bad]`);";
 
 fn finding(guard: &str, assertion: &str, runner: &str) -> Result<Value, Box<dyn Error>> {
+    edited(guard, &guard.replacen("<=", "<", 1), assertion, runner)
+}
+
+fn edited(
+    guard: &str,
+    current: &str,
+    assertion: &str,
+    runner: &str,
+) -> Result<Value, Box<dyn Error>> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
     fs::create_dir(root.join("src"))?;
@@ -19,7 +28,6 @@ fn finding(guard: &str, assertion: &str, runner: &str) -> Result<Value, Box<dyn 
         r#"{"type":"module","devDependencies":{"vitest":"^4.1.11"}}"#,
     )?;
     let head = "export function chunk<T>(arr: readonly T[], size: number): readonly T[] {";
-    let current = guard.replacen("<=", "<", 1);
     fs::write(
         root.join("src/index.ts"),
         format!("{head}\n  {current}\n  return arr;\n}}\n"),
@@ -202,5 +210,88 @@ fn a_broad_throw_or_unmatched_snapshot_does_not_distinguish_two_errors()
             "{runner}"
         );
     }
+    Ok(())
+}
+
+/// The edit makes the boundary input throw: the same test now fails before the
+/// change and passes after it (#21886).
+#[test]
+fn a_throw_check_at_an_input_that_starts_to_throw_closes_the_gap() -> Result<(), Box<dyn Error>> {
+    let starts = |guard: &str, assertion: &str| {
+        edited(&guard.replacen("<=", "<", 1), guard, assertion, "vitest")
+    };
+    for (guard, assertion) in [
+        (BLOCK, "expect(() => chunk([], 0)).toThrow();"),
+        (BLOCK, "expect(() => chunk([], 0)).toThrow(Error);"),
+        (BLOCK, "expect(() => chunk([], 0)).toThrow('bad');"),
+        (INLINE, "expect(() => chunk([], 0)).toThrow('ba');"),
+        (BLOCK, "expect(() => { chunk([], 0); }).toThrow('bad');"),
+        (
+            BLOCK,
+            "expect(() => { return chunk([], 0) }).toThrow('bad');",
+        ),
+        (
+            BLOCK,
+            "expect(chunk([], 1)).toEqual([]); expect(() => chunk([], 0)).toThrow(Error);",
+        ),
+    ] {
+        let row = starts(guard, assertion)?;
+        assert_eq!(row["classification"], "exposed", "{assertion}");
+    }
+    // The message is read in the other direction too.
+    let stops = finding(
+        BLOCK,
+        "expect(() => chunk([], 0)).toThrow('bad');",
+        "vitest",
+    )?;
+    assert_eq!(stops["classification"], "exposed");
+
+    for assertion in [
+        "expect(() => chunk([], 1)).toThrow('bad');",
+        "expect(() => chunk([], -1)).toThrow('bad');",
+        "expect(() => chunk([], 0)).toThrow('other');",
+        "expect(() => chunk([], 0)).toThrow('');",
+        "expect(() => chunk([], 0)).toThrow(TypeError);",
+        "expect(() => chunk([], 0)).not.toThrow('bad');",
+        "expect(async () => chunk([], 0)).toThrow('bad');",
+        "expect(() => { chunk([], -1); chunk([], 0); }).toThrow('bad');",
+        "if (false) { expect(() => chunk([], 0)).toThrow('bad'); }",
+    ] {
+        let row = starts(BLOCK, assertion)?;
+        assert_ne!(row["classification"], "exposed", "{assertion}");
+    }
+    let throws = "expect(() => chunk([], 0)).toThrow('bad');";
+    for guard in [
+        // Whatever a class of the project does with the text is not read.
+        BLOCK.replace("new Error", "new ChunkError"),
+        BLOCK.replace("'bad'", "message"),
+        BLOCK.replace("size <= 0", "size <= 0 && arr.length"),
+        format!("size = 2;\n  {BLOCK}"),
+        format!("{BLOCK}\n  if (size === 0) throw new Error('bad');"),
+    ] {
+        let row = starts(&guard, throws)?;
+        assert_ne!(row["classification"], "exposed", "{guard}");
+    }
+    // Before the edit the call at 0 went on to code that throws by itself.
+    let goes_on = format!("{BLOCK}\n  const slots = new Array(size - 1);");
+    for (assertion, class) in [
+        ("expect(() => chunk([], 0)).toThrow();", "weakly_exposed"),
+        (
+            "expect(() => chunk([], 0)).toThrow(Error);",
+            "weakly_exposed",
+        ),
+        ("expect(() => chunk([], 0)).toThrow('bad');", "exposed"),
+    ] {
+        let row = starts(&goes_on, assertion)?;
+        assert_eq!(row["classification"], class, "{assertion}");
+    }
+    // A moved limit throws at the new value before the change as well.
+    let moved = edited(
+        &BLOCK.replace("size <= 0", "size >= 1"),
+        &BLOCK.replace("size <= 0", "size >= 2"),
+        "expect(() => chunk([], 2)).toThrow('bad');",
+        "vitest",
+    )?;
+    assert_ne!(moved["classification"], "exposed");
     Ok(())
 }
