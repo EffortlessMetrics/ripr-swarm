@@ -35,6 +35,11 @@ fn assert_bang_enum_variant_equality_is_exact_value() -> Result<(), String> {
         require_classification(text, exact.0.clone(), exact.1.clone())?;
     }
     for text in [
+        "assert!(score == 4);",
+        r#"assert!(x == ".any(|l| l == 1");"#,
+        "assert!(plus(Money(2), Money(2)).0 == 4);",
+        "assert!(score == 4 && matches!(r, Err(E::Bad)) != true);",
+        "assert!(!matches!(r, Err(E::Bad)) && score == 4);",
         "assert!(f(5) != std::cmp::Ordering::Less);",
         "assert!(f(5) == other_fn(5));",
         "assert!(f(5) == std::cmp::Ordering::Greater || flag);",
