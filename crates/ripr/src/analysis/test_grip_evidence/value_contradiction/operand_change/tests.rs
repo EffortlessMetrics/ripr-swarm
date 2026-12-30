@@ -44,6 +44,10 @@ fn hides(forwarders: &[&str], test_body: &str) -> Result<bool, String> {
         OperandFiles {
             helper_ignores_argument: &|name| name == "konst",
             rebind_a_read_name: &|returned| rebinds_a_read_name(&source, returned),
+            returned_value_change: false,
+            old_owner: None,
+            owner_source: None,
+            owner_file_changed_lines: None,
         },
     ))
 }
@@ -295,12 +299,72 @@ fn methods_hold_their_results_to_the_receivers_type() {
     assert_eq!(one("div_euclid", int(-128, "i8"), -1), None);
     // The width of a pointer-sized type is not known here.
     assert_eq!(one("wrapping_sub", int(5, "usize"), 9), None);
+    // It does not matter where every width gives one result.
+    let usize = |value| int(value, "usize");
+    assert_eq!(one("saturating_mul", usize(5), 9), Some(usize(45)));
+    assert_eq!(
+        one("wrapping_add", int(5, "isize"), 9),
+        Some(int(14, "isize"))
+    );
+    assert_eq!(one("saturating_sub", usize(5), 9), Some(usize(0)));
+    assert_eq!(one("checked_sub", usize(5), 9), Some(Operand::Maybe(None)));
+    assert_eq!(one("saturating_mul", usize(4_000_000_000), 9), None);
+    assert_eq!(
+        one(
+            "saturating_sub",
+            int(-2_000_000_000, "isize"),
+            2_000_000_000
+        ),
+        None
+    );
     assert_eq!(method_value("signum", int(5, "u8"), &[]), None);
     assert_eq!(
         method_value("signum", int(-5, "i8"), &[]),
         Some(int(-1, "i8"))
     );
     assert_eq!(integer(5_000_000_000, Some("usize")), None);
+}
+
+/// A file of 2,000 tests asks for the receiver at every assertion, so one owner
+/// in one source is read once, and another owner or source is read anew.
+#[test]
+fn a_receiver_is_read_once_for_an_owner_and_its_source() -> Result<(), String> {
+    use super::receiver::Receiver;
+    use std::rc::Rc;
+    let source = "pub struct Cart { items: u32 }\nimpl Cart {\n    pub fn total(&self) -> u32 { self.items * 2 }\n    pub fn half(&self) -> u32 { self.items / 2 }\n}\npub fn plain(items: u32) -> u32 { items }\n";
+    let facts = crate::analysis::syntax::ra::summarize_file_with_parser(
+        &PathBuf::from("src/lib.rs"),
+        source,
+    )?;
+    let function = |name: &str| {
+        facts
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .ok_or_else(|| format!("{name} is indexed"))
+    };
+    fn files(source: &str) -> OperandFiles<'_> {
+        OperandFiles {
+            helper_ignores_argument: &|_| false,
+            rebind_a_read_name: &|_| false,
+            returned_value_change: true,
+            old_owner: None,
+            owner_source: Some(source),
+            owner_file_changed_lines: None,
+        }
+    }
+    let read = |name: &str, source: &str| -> Result<_, String> {
+        Receiver::of(function(name)?, files(source)).ok_or_else(|| format!("{name} has a receiver"))
+    };
+    let first = read("total", source)?;
+    assert!(Rc::ptr_eq(&first, &read("total", source)?));
+    assert!(!Rc::ptr_eq(&first, &read("half", source)?));
+    let longer = format!("{source}\n");
+    let moved = read("half", &longer)?;
+    assert!(Rc::ptr_eq(&moved, &read("half", &longer)?));
+    assert!(Receiver::of(function("plain")?, files(source)).is_none());
+    assert!(!Rc::ptr_eq(&first, &read("total", source)?));
+    Ok(())
 }
 
 /// A custom assertion macro, or a test that is being typed, can leave text

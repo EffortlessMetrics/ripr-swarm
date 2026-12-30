@@ -92,7 +92,7 @@ fn extreme(name: &str, values: &[Operand]) -> Option<Option<Operand>> {
     Some(best.cloned())
 }
 
-fn order(left: &Operand, right: &Operand) -> Option<Ordering> {
+pub(super) fn order(left: &Operand, right: &Operand) -> Option<Ordering> {
     match (left, right) {
         (Operand::Int { value: left, .. }, Operand::Int { value: right, .. }) => {
             Some(left.cmp(right))
