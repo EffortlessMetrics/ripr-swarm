@@ -8,10 +8,13 @@
 use super::super::PythonOwner;
 use super::super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
 use super::super::boundary::predicate_edit::same_order::region_for_header;
-use super::super::boundary::predicate_edit::{branch_condition, observed_arguments};
+use super::super::boundary::predicate_edit::{
+    branch_condition, observed_arguments, whole_condition_gap,
+};
 use super::super::boundary::{
     BoundaryActivation, CallRow, PythonBoundaryEvidence, constructor_call_rows,
     integer_equivalent_rewrite, strong_owner_call_rows_with_gaps, unrebound_constants,
+    weaker_owner_call_rows,
 };
 use super::super::related_tests::PythonRelatedCandidate;
 use super::telling_input::{Arguments, telling_input};
@@ -129,6 +132,9 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
     if old_condition == new_condition && old_line.trim() == new_line.trim() {
         return None;
     }
+    if whole_condition_gap(edit, owner, candidates).is_some() {
+        return None;
+    }
     let constants = unrebound_constants(owner, candidates);
     let trusted_constants: HashSet<&str> = constants.iter().map(|c| c.name.as_str()).collect();
     let (rows, gaps, callable) = strong_call_rows(
@@ -158,7 +164,11 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
         .collect();
     let (discriminator, results_text) = with_versions(owner, site, |old_module, new_module| {
         let mut read = BTreeSet::new();
-        for row in &rows {
+        for row in rows.iter().chain(
+            weaker_owner_call_rows(owner, &constants, candidates, focus)
+                .iter()
+                .flatten(),
+        ) {
             let (positional, keywords) = row_arguments(owner, row, init_owner)?;
             let mut old_run = Run::new(old_module);
             let mut new_run = Run::new(new_module);
@@ -192,15 +202,9 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
             &arguments,
             &[old_line, new_line],
         );
-        let input = telling
-            .as_ref()
-            .map(|found| found.input.clone())
-            .or_else(|| region_for_header(old_line, new_line))
-            .or_else(|| Some(format!("({old_condition}) != ({new_condition})")))?;
-        let results = telling.map(|found| found.results).unwrap_or_else(|| {
-            "another input would return or raise differently on the two versions".to_string()
-        });
-        Some((input, results))
+        let found = telling?;
+        let input = region_for_header(old_line, new_line)?;
+        Some((input, found.results))
     })?;
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
