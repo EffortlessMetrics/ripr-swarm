@@ -17,7 +17,8 @@ Analyze the committed change in `diff.patch` with the TypeScript adapter.
 ## Then
 
 The hook can change what the test sees, so the call is not copied into the test.
-The finding is `no_static_path`.
+The `describe` body does call `total` outside any test, so the finding is
+`static_unknown` and names the test file (#21923).
 
 ## Must Not
 
