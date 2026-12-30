@@ -8,7 +8,8 @@
 //! collection root when it starts the list, or follows a word that is known
 //! to take no more of it: a listed flag, an option with its value written
 //! inline, or a value that a listed option already took. A path-like word
-//! after any other option leaves the section unevaluated.
+//! after any other option leaves the section unevaluated, and so does a bare
+//! word there that names a file or directory (`--reuse-db tests`).
 
 use super::{IniRules, UNEVALUATED_CONFIG, normalize_entry};
 use std::path::Path;
@@ -251,10 +252,15 @@ impl IniRules {
                 // the path may restrict collection.
                 self.unevaluated = true;
             } else {
-                // Read as the value of the option before it.
+                // Read as the value of the option before it, unless it names
+                // something on disk (`--reuse-db tests`).
+                self.doubtful.push(word.clone());
                 settled = true;
             }
         }
+        self.warnings_filtered |= words
+            .iter()
+            .any(|word| word.starts_with("-W") || word.starts_with("--pythonwarnings"));
     }
 
     /// Read the value of `-k` or `-m`. A path in it (`-k "smoke/test_a.py or
@@ -279,12 +285,17 @@ impl IniRules {
     }
 
     /// pytest stops with a usage error, and runs nothing, when a path it was
-    /// given does not exist. `directory` holds the configuration file.
+    /// given does not exist. A doubtful word that does exist may be such a
+    /// path. `directory` holds the configuration file.
     pub(super) fn require_positional_paths(&mut self, directory: &Path) {
         self.unevaluated |= self
             .positional
             .iter()
             .any(|entry| !directory.join(entry).exists());
+        self.unevaluated |= self
+            .doubtful
+            .iter()
+            .any(|word| directory.join(word).exists());
     }
 
     /// Whether the paths in `addopts` leave out the file whose cumulative

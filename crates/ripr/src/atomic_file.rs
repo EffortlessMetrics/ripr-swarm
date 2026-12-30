@@ -191,6 +191,18 @@ pub(crate) fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Re
         return Ok(());
     }
     ensure_report_output_contained(cwd)?;
+    ensure_output_tree_contained(cwd, path)
+}
+
+/// Judge only the ancestry of one `path` a command is about to write, resolved
+/// against `base`. For commands whose output directory the caller can move:
+/// a link at an unrelated default directory does not block them, as
+/// [`ensure_relative_output_contained_in`] would. An absolute path is the
+/// caller's explicit choice.
+pub(crate) fn ensure_output_tree_contained(base: &Path, path: &Path) -> Result<(), String> {
+    if path.is_absolute() {
+        return Ok(());
+    }
     // #17514: ripr's fixed in-repository output trees (`.ripr/` for
     // `baseline create`'s default `.ripr/gate-baseline.json` and the
     // documented `--out-jsonl` ledgers, and anything deeper than the
@@ -207,7 +219,7 @@ pub(crate) fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Re
     if first.is_some_and(|part| {
         matches!(part, std::path::Component::Normal(name) if name == ".ripr" || name == "target")
     }) {
-        ensure_path_within_root(cwd, &cwd.join(path), "ripr output")?;
+        ensure_path_within_root(base, &base.join(path), "ripr output")?;
     }
     Ok(())
 }
@@ -364,6 +376,52 @@ pub(crate) fn ensure_path_within_root(
     Ok(())
 }
 
+/// The regular file a report path under `root` names, for a reader that
+/// prints or summarizes what it finds. The analyzed checkout supplies these
+/// paths, so a link at the file itself, or a parent link that resolves outside
+/// the root, is refused: following it would print a file from elsewhere on the
+/// machine (#17514). `Ok(None)` means no regular file is there. `Err` is a
+/// one-line reason that never quotes file content.
+pub(crate) fn contained_report_file(
+    root: &Path,
+    relative: &str,
+) -> Result<Option<std::path::PathBuf>, &'static str> {
+    let path = root.join(relative);
+    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+        return Ok(None);
+    };
+    if metadata.file_type().is_symlink() {
+        return Err("it is a link; delete it, or replace it with a regular file");
+    }
+    let (Ok(root), Ok(path)) = (root.canonicalize(), path.canonicalize()) else {
+        return Err(
+            "its location cannot be resolved; check that its parent directories are readable",
+        );
+    };
+    if !path.starts_with(&root) {
+        return Err(OUTSIDE_REPORT_DIRECTORY);
+    }
+    Ok(path.is_file().then_some(path))
+}
+
+/// [`contained_report_file`] for a directory the reader lists or looks for.
+/// A link that stays inside the root is followed; one that leaves it is
+/// refused before anything below it is listed.
+pub(crate) fn contained_report_directory(
+    root: &Path,
+    relative: &str,
+) -> Result<Option<std::path::PathBuf>, &'static str> {
+    let (Ok(root), Ok(path)) = (root.canonicalize(), root.join(relative).canonicalize()) else {
+        return Ok(None);
+    };
+    if !path.starts_with(&root) {
+        return Err(OUTSIDE_REPORT_DIRECTORY);
+    }
+    Ok(path.is_dir().then_some(path))
+}
+
+const OUTSIDE_REPORT_DIRECTORY: &str = "its report directory resolves outside the project; rerun with `target/ripr` as a regular directory inside the repository";
+
 /// Grace before treating a cache staging file as abandoned. A stalled writer
 /// older than this may lose staging and fail its best-effort publication.
 const STALE_TEMP_GRACE: std::time::Duration = std::time::Duration::from_mins(10);
@@ -445,6 +503,16 @@ pub(crate) fn cache_mutation_suppressed(path: &Path) -> bool {
         Err(poisoned) => poisoned.into_inner(),
     };
     dirs.iter().any(|dir| path.starts_with(dir))
+}
+
+/// Create a cache entry directory, unless a live [`CacheMutationSuppressed`]
+/// guard covers it. The write that follows is suppressed too, and an empty
+/// cache base would still be probed by later lookups (#21567).
+pub(crate) fn create_cache_dir_all(dir: &Path) -> std::io::Result<()> {
+    if cache_mutation_suppressed(dir) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)
 }
 
 /// Atomically replace an expendable cache entry without forcing a physical

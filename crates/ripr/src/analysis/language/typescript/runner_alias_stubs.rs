@@ -213,7 +213,7 @@ fn is_the_module(
     if strip_typescript_module_extension(file) == module {
         return true;
     }
-    let loads_module = setup_file_facts(root, sources, file).is_some_and(|(_, loads)| {
+    let loads_module = setup_file_facts(root, sources, file).is_some_and(|(_, loads, _)| {
         loads.iter().any(|load| {
             join_normalized(parent_dir(file), load)
                 .and_then(|path| resolve_module_file(root, sources, &path))

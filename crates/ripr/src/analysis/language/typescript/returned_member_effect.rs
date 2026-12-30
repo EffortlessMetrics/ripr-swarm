@@ -31,10 +31,11 @@ use std::path::Path;
 
 use oxc_ast::ast::{
     Argument, ArrayExpressionElement, ArrowFunctionExpression, AssignmentExpression,
-    BindingIdentifier, BindingPattern, CallExpression, Declaration, Expression,
-    ExpressionStatement, FormalParameters, Function, FunctionBody, IdentifierReference, JSXElement,
-    ObjectPropertyKind, PropertyKey, ReturnStatement, SimpleAssignmentTarget, Statement,
-    StaticMemberExpression, ThisExpression, UpdateExpression, VariableDeclarator,
+    BindingIdentifier, BindingPattern, CallExpression, Class, ClassElement, Declaration,
+    Expression, ExpressionStatement, FormalParameters, Function, FunctionBody, IdentifierReference,
+    JSXElement, MethodDefinitionKind, ObjectPropertyKind, PropertyKey, ReturnStatement,
+    SimpleAssignmentTarget, Statement, StaticMemberExpression, Super, ThisExpression,
+    UpdateExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -43,6 +44,11 @@ use oxc_syntax::scope::ScopeFlags;
 use super::parse::parse_on_worker;
 use super::source_type_for;
 use super::types::TypeScriptImport;
+
+mod later_read;
+
+use later_read::MemberUse;
+pub(crate) use later_read::{LaterRead, later_read_scope, names_owner_outside_tests};
 
 /// Methods that change their receiver and nothing else.
 const RECEIVER_MUTATORS: &[&str] = &[
@@ -129,6 +135,14 @@ pub(crate) enum EffectScope {
         /// React state: the write also renders the hook again.
         renders: bool,
     },
+    /// A write to an owner-local Vue ref, seen only through a read of `key`
+    /// after `runner` ran (#21299).
+    LaterRead {
+        name: String,
+        key: String,
+        runner: String,
+        scope: LaterRead,
+    },
     /// A deleted line inside the callback of a Vue teardown hook.
     Teardown { hook: String },
 }
@@ -147,6 +161,18 @@ impl EffectScope {
                     "The changed call in `{owner}` only updates a value (`{name}`) that `{owner}` neither reads nor returns, so no assertion on its result can observe the change."
                 ),
             },
+            Self::LaterRead {
+                name, key, runner, ..
+            } => {
+                let seen = if name == key {
+                    String::new()
+                } else {
+                    format!(", which a test can see through `{key}`")
+                };
+                format!(
+                    "The changed line in `{owner}` only writes `{name}`{seen}. No related test calls `{runner}` and then reads `{key}`, so their assertions pass on both versions. Assert `{key}` after the call to `{runner}`, from a state that the write changes."
+                )
+            }
             Self::Teardown { hook } => format!(
                 "The change to `{owner}` deletes a line inside the callback it hands to `{hook}`, which runs only when a component unmounts, and no related test file asserts anything after an unmount. The deleted line leaves every related assertion as it was. Add a test that unmounts and asserts what the callback does."
             ),
@@ -274,9 +300,44 @@ pub(crate) fn is_test_library(source: &str) -> bool {
         || source.starts_with("@testing-library/")
 }
 
+/// The name a test imports for an owner it calls as `name(..)` or, for a
+/// method, as `name.method(..)`.
+pub(crate) fn owner_root(owner_name: &str) -> &str {
+    owner_name.split('.').next().unwrap_or(owner_name)
+}
+
+pub(crate) fn is_owner_root(owner_names: &[String], name: &str) -> bool {
+    owner_names.iter().any(|owner| owner_root(owner) == name)
+}
+
+/// Whether the file names the class `holder` other than to declare or export
+/// it: `def.code = ..`, `Object.assign(def, ..)`, `const alias = def`.
+pub(crate) fn hands_on(source: &str, holder: &str) -> bool {
+    let masked = super::classifier::ts_mask_literals_and_comments(source);
+    masked.match_indices(holder).any(|(at, _)| {
+        let before = &masked[..at];
+        let part_of_a_name = before.ends_with(is_name_character)
+            || masked[at + holder.len()..].starts_with(is_name_character);
+        let before = before.trim_end();
+        // `export default def.install()` runs code of the class.
+        let used = masked[at + holder.len()..]
+            .trim_start()
+            .starts_with(['.', '(', '[', '`', '?', ',', '!']);
+        let declared = (before.ends_with("class") || before.ends_with("export default")) && !used;
+        let listed = before.rsplit_once('{').is_some_and(|(head, names)| {
+            head.trim_end().ends_with("export") && !names.contains('}')
+        });
+        !part_of_a_name && !declared && !listed
+    })
+}
+
+fn is_name_character(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
 /// Whether a setup hook of the test file names the owner: an instance the
 /// hook built is outside the test body.
-pub(crate) fn setup_hook_names(test_file_text: &str, owner_names: &[&str]) -> bool {
+pub(crate) fn setup_hook_names(test_file_text: &str, owner_names: &[String]) -> bool {
     let masked = super::classifier::ts_mask_literals_and_comments(test_file_text);
     ["beforeEach(", "beforeAll(", "before(", "setup("]
         .iter()
@@ -340,14 +401,19 @@ fn owner_function<'p, 'a>(
                 Declaration::VariableDeclaration(declaration) => {
                     declared_function(&declaration.declarations, place)
                 }
+                Declaration::ClassDeclaration(class) => static_method(class, place),
                 _ => None,
             },
             Statement::ExportDefaultDeclaration(export) => match &export.declaration {
                 oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
                     plain_function(function)
                 }
+                oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                    static_method(class, place)
+                }
                 _ => None,
             },
+            Statement::ClassDeclaration(class) => static_method(class, place),
             _ => None,
         }
     })
@@ -384,6 +450,39 @@ fn declared_function<'p, 'a>(
         }
         _ => None,
     }
+}
+
+/// The static method around the change. A static block, a decorator and a
+/// static field that uses `this` or `super` can each replace it.
+fn static_method<'p, 'a>(class: &'p Class<'a>, place: Place) -> Option<OwnerFunction<'p, 'a>> {
+    let members = &class.body.body;
+    let may_replace = |member: &ClassElement<'_>| {
+        let mut uses = ThisUse(false);
+        match member {
+            ClassElement::StaticBlock(_) => return true,
+            ClassElement::PropertyDefinition(field) if field.r#static => {
+                uses.visit_property_definition(field);
+            }
+            ClassElement::AccessorProperty(field) if field.r#static => {
+                uses.visit_accessor_property(field);
+            }
+            _ => {}
+        }
+        uses.0 || member.has_decorator()
+    };
+    if !class.decorators.is_empty() || members.iter().any(may_replace) {
+        return None;
+    }
+    members.iter().find_map(|member| match member {
+        ClassElement::MethodDefinition(method)
+            if method.r#static
+                && method.kind == MethodDefinitionKind::Method
+                && place.inside(method.span) =>
+        {
+            plain_function(&method.value)
+        }
+        _ => None,
+    })
 }
 
 // ---- The changed statement ----
@@ -679,10 +778,15 @@ impl<'a> Visit<'a> for NameUses<'_> {
 
 // ---- A closure the owner only returns ----
 
+/// Finds a `this`, or a `super` that hands it on.
 struct ThisUse(bool);
 
 impl<'a> Visit<'a> for ThisUse {
     fn visit_this_expression(&mut self, _this: &ThisExpression) {
+        self.0 = true;
+    }
+
+    fn visit_super(&mut self, _base: &Super) {
         self.0 = true;
     }
 }
@@ -1109,6 +1213,9 @@ pub(crate) struct TestedMembers {
     /// Each owner call sits in `renderHook(() => owner(..))` with arguments
     /// that stay the same on every render.
     pub(crate) steady_renders: bool,
+    /// The uses of the result's members, in order. `None` when one of them
+    /// cannot be placed.
+    pub(crate) order: Option<Vec<MemberUse>>,
 }
 
 /// The members of the owner's result the test body names. `None` when the
@@ -1118,7 +1225,7 @@ pub(crate) struct TestedMembers {
 pub(crate) fn tested_members(
     file: &Path,
     body_text: &str,
-    owner_names: &[&str],
+    owner_names: &[String],
 ) -> Option<TestedMembers> {
     // The callback as written (the registering call or an arrow),
     // parenthesized (`function () {}`), or as a statement list.
@@ -1127,7 +1234,7 @@ pub(crate) fn tested_members(
         format!("({body_text})"),
         format!("function __ripr_test_body() {{\n{body_text}\n}}"),
     ];
-    let owners: Vec<String> = owner_names.iter().map(|name| (*name).to_string()).collect();
+    let owners = owner_names.to_vec();
     for source in variants {
         let owners = owners.clone();
         let read = parse_on_worker(file, &source, move |file, source, allocator| {
@@ -1140,6 +1247,7 @@ pub(crate) fn tested_members(
                 calls: Vec::new(),
                 roots: BTreeMap::new(),
                 keys: BTreeSet::new(),
+                locals: Vec::new(),
                 bound: BTreeMap::new(),
                 steady: true,
             };
@@ -1147,6 +1255,7 @@ pub(crate) fn tested_members(
             let mut uses = ResultUses {
                 binder: &binder,
                 keys: binder.keys.clone(),
+                locals: binder.locals.clone(),
                 outer: BTreeSet::new(),
                 handled: Vec::new(),
                 refused: binder.calls.is_empty()
@@ -1158,6 +1267,7 @@ pub(crate) fn tested_members(
             uses.visit_program(&parsed.program);
             Some((!uses.refused).then_some(TestedMembers {
                 keys: uses.keys,
+                order: later_read::member_order(&parsed.program, &binder, &uses.locals),
                 outer_names: uses.outer,
                 steady_renders: binder.steady,
             }))
@@ -1180,6 +1290,8 @@ struct ResultBindings<'o> {
     /// from it to the result (`["current"]` for `const { result }`).
     roots: BTreeMap<String, &'static [&'static str]>,
     keys: BTreeSet<String>,
+    /// Members a destructuring binds, each with its local name.
+    locals: Vec<(String, String)>,
     /// How often the body binds each name.
     bound: BTreeMap<String, usize>,
     steady: bool,
@@ -1191,21 +1303,33 @@ enum OwnerCall {
 }
 
 impl ResultBindings<'_> {
+    /// The owner's name, or its holder's in `holder.method`, where a call
+    /// names the owner.
+    fn owner_callee(&self, callee: &Expression<'_>) -> Option<Span> {
+        let (root, called) = match callee {
+            Expression::Identifier(name) => (name, name.name.to_string()),
+            Expression::StaticMemberExpression(member) if !member.optional => {
+                let Expression::Identifier(holder) = &member.object else {
+                    return None;
+                };
+                (holder, format!("{}.{}", holder.name, member.property.name))
+            }
+            _ => return None,
+        };
+        self.owners.contains(&called).then_some(root.span)
+    }
+
     /// `owner(..)`, or `renderHook(() => owner(..), ..)`.
     fn owner_call(&self, expression: &Expression<'_>) -> Option<(Span, OwnerCall)> {
         let Expression::CallExpression(call) = untyped(expression) else {
             return None;
         };
+        if let Some(span) = self.owner_callee(&call.callee) {
+            return Some((span, OwnerCall::Direct));
+        }
         let Expression::Identifier(callee) = &call.callee else {
             return None;
         };
-        if self
-            .owners
-            .iter()
-            .any(|owner| owner == callee.name.as_str())
-        {
-            return Some((callee.span, OwnerCall::Direct));
-        }
         if callee.name != "renderHook" {
             return None;
         }
@@ -1215,12 +1339,7 @@ impl ResultBindings<'_> {
         let Expression::CallExpression(rendered) = untyped(render.get_expression()?) else {
             return None;
         };
-        let Expression::Identifier(owner) = &rendered.callee else {
-            return None;
-        };
-        if !self.owners.iter().any(|name| name == owner.name.as_str()) {
-            return None;
-        }
+        let owner = self.owner_callee(&rendered.callee)?;
         // Arguments the render builds again each time (`{ a: [] }`) are new
         // values on every render; one flat object of plain values is not.
         let plain = |value: &Expression<'_>| {
@@ -1241,7 +1360,7 @@ impl ResultBindings<'_> {
                     None => false,
                 }
             });
-        Some((owner.span, OwnerCall::Rendered { steady }))
+        Some((owner, OwnerCall::Rendered { steady }))
     }
 
     /// The plain `{ key: local }` entries of a destructuring pattern.
@@ -1287,7 +1406,10 @@ impl<'a> Visit<'a> for ResultBindings<'_> {
                     true
                 }
                 (_, OwnerCall::Direct) => entries.is_some_and(|entries| {
-                    self.keys.extend(entries.into_iter().map(|(key, _)| key));
+                    for (key, local) in entries {
+                        self.keys.insert(key.clone());
+                        self.locals.push((key, local.to_string()));
+                    }
                     true
                 }),
                 (_, OwnerCall::Rendered { .. }) => entries.is_some_and(|entries| {
@@ -1344,6 +1466,7 @@ impl<'a> Visit<'a> for ResultBindings<'_> {
 struct ResultUses<'b, 'o> {
     binder: &'b ResultBindings<'o>,
     keys: BTreeSet<String>,
+    locals: Vec<(String, String)>,
     outer: BTreeSet<String>,
     /// Root references read as part of a member path.
     handled: Vec<Span>,
@@ -1382,7 +1505,10 @@ impl<'a> Visit<'a> for ResultUses<'_, '_> {
             && let Some(entries) = ResultBindings::plain_entries(&declarator.id)
         {
             self.handled.push(span);
-            self.keys.extend(entries.into_iter().map(|(key, _)| key));
+            for (key, local) in entries {
+                self.keys.insert(key.clone());
+                self.locals.push((key, local.to_string()));
+            }
         }
         walk::walk_variable_declarator(self, declarator);
     }
@@ -1405,7 +1531,7 @@ impl<'a> Visit<'a> for ResultUses<'_, '_> {
 
     fn visit_identifier_reference(&mut self, reference: &IdentifierReference<'a>) {
         let name = reference.name.as_str();
-        if self.binder.owners.iter().any(|owner| owner == name) {
+        if is_owner_root(self.binder.owners, name) {
             self.refused |= !self.binder.calls.contains(&reference.span);
         } else if self.binder.roots.contains_key(name) {
             self.refused |= !self.handled.contains(&reference.span);

@@ -49,7 +49,7 @@
       "flow_sinks": [
       ],
       "evidence": ["owner: f", "missing_discriminator: a == 1", "typescript_boundary_input: parameter=a;index=0;operand=1;value=1", "typescript_oracle_observed: f(5)", "typescript_oracle_expected: true", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/m.test.ts:3", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `a == 1` in the related test, shaped like `expect(f(1)).toBe(expected)`", "raw_evidence_ref: file=src/m.ts;line=1;kind=typescript_preview_probe;source_id=probe:src_m.ts:typescript_preview:755f8d22;owner=f", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/m.test.ts"],
-      "missing": ["Related tests reach `f` with a strong oracle, but no strong assertion observes a `f(...)` call at the changed predicate boundary `a == 1`; inputs on one side of the boundary do not discriminate the changed comparison."],
+      "missing": ["Every related assertion calls `f` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm."],
       "assertion_texts": {
       },
       "activation": {
