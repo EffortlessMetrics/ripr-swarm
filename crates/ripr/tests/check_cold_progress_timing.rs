@@ -6,6 +6,7 @@ use std::process::Command;
 
 const MANIFEST: &str = "[package]\nname = \"many\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
 const LIB_HEADER: &str = "pub fn marker() -> i32 { 0 }\n";
+const CHANGE_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub fn marker() -> i32 { 0 }\n+pub fn marker() -> i32 { 1 }\n";
 
 fn completed_after_line_count(stderr: &str) -> usize {
     stderr
@@ -29,7 +30,7 @@ fn timing_phase_sum_ms(stderr: &str) -> Result<(u64, u64), String> {
             phase_sum = phase_sum.saturating_add(
                 ms_text
                     .parse::<u64>()
-                    .map_err(|_| format!("parse phase ms: {line}"))?,
+                    .map_err(|error| format!("parse phase ms: {line}: {error}"))?,
             );
         } else if let Some(marker) = line.find(" completed after ") {
             let suffix = &line[marker + " completed after ".len()..];
@@ -39,7 +40,7 @@ fn timing_phase_sum_ms(stderr: &str) -> Result<(u64, u64), String> {
             completed_total = Some(
                 ms_text
                     .parse::<u64>()
-                    .map_err(|_| format!("parse completed ms: {line}"))?,
+                    .map_err(|error| format!("parse completed ms: {line}: {error}"))?,
             );
         }
     }
@@ -63,10 +64,7 @@ fn write_many_crate(root: &Path, file_count: usize) -> Result<(), String> {
         fs::write(path, format!("pub fn f_{index}() -> i32 {{ {index} }}\n"))
             .map_err(|error| error.to_string())?;
     }
-    let diff = format!(
-        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub fn marker() -> i32 {{ 0 }}\n+pub fn marker() -> i32 {{ 1 }}\n"
-    );
-    fs::write(root.join("change.diff"), diff).map_err(|error| error.to_string())?;
+    fs::write(root.join("change.diff"), CHANGE_DIFF).map_err(|error| error.to_string())?;
     Ok(())
 }
 
