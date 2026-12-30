@@ -162,6 +162,8 @@ mod typescript_related_test_discovery;
 mod typescript_related_test_one_selection;
 #[path = "typescript_related_test_reports.rs"]
 mod typescript_related_test_reports;
+#[path = "typescript_render_hook_result.rs"]
+mod typescript_render_hook_result;
 #[path = "typescript_replaced_methods.rs"]
 mod typescript_replaced_methods;
 #[path = "typescript_replaced_owner_function.rs"]
