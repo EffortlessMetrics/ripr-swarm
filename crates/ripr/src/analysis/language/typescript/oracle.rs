@@ -115,7 +115,22 @@ pub(crate) fn weak_oracle_missing_summary(
     mock_payload_oracle: Option<&str>,
     jest_matcher_form: bool,
     error_payload_callback_mismatch: bool,
+    error_path_failure_may_be_handled: Option<bool>,
 ) -> String {
+    // A test that already checks for an error, or a mock, keeps the advice
+    // that names what its own check lacks (#17576).
+    if matches!(probe_family, ProbeFamily::ErrorPath)
+        && !error_payload_callback_mismatch
+        && !matches!(
+            oracle_kind,
+            OracleKind::BroadError | OracleKind::ExactErrorVariant | OracleKind::MockExpectation
+        )
+    {
+        return super::throws_advice::error_path_missing_summary(
+            owner_name,
+            error_path_failure_may_be_handled.unwrap_or(true),
+        );
+    }
     match oracle_kind {
         OracleKind::Snapshot => format!(
             "Related test reaches `{owner_name}` with snapshot evidence; keep the snapshot as weak preview evidence and add an exact-value assertion for the changed behavior before routing a repair packet."
