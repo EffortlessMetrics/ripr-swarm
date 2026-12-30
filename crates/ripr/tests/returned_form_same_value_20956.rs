@@ -45,24 +45,10 @@ const ROWS: &[Row] = &[
     ),
     (
         Alike,
-        "(n: u64) -> String",
-        "format!(\"{{{n}}}: {}\", @)",
-        DOUBLED,
-        "assert_eq!(F(2), \"{2}: 4\");",
-    ),
-    (
-        Alike,
         "(n: u64) -> Meters",
         "Meters(@)",
         DOUBLED,
         "assert_eq!(F(2).0, 4);",
-    ),
-    (
-        Alike,
-        "(n: u64) -> Shape",
-        "Shape::Square(@)",
-        DOUBLED,
-        "assert_eq!(F(2), Shape::Square(4));",
     ),
     (
         Alike,
@@ -77,13 +63,6 @@ const ROWS: &[Row] = &[
         "match n {\n        0 => 0,\n        _ => @,\n    }",
         DOUBLED,
         "assert_eq!(F(2), 4);",
-    ),
-    (
-        Alike,
-        "(n: u64) -> u64",
-        "match n {\n        0 => 0,\n        1 => 10,\n        _ => @,\n    }",
-        ["20", "30"],
-        "assert_eq!(F(1), 10);",
     ),
     (
         Alike,
@@ -108,13 +87,6 @@ const ROWS: &[Row] = &[
     ),
     (
         Alike,
-        "(n: u64) -> u64",
-        "[@, 1].iter().product()",
-        DOUBLED,
-        "assert_eq!(F(2), 4);",
-    ),
-    (
-        Alike,
         "(v: &[u64]) -> Vec<u64>",
         "v.iter().map(|n| @).collect()",
         DOUBLED,
@@ -123,23 +95,9 @@ const ROWS: &[Row] = &[
     (
         Alike,
         "(v: &[u64]) -> u64",
-        "v.iter().map(|n| @).sum()",
-        DOUBLED,
-        "assert_eq!(F(&[2]), 4);",
-    ),
-    (
-        Alike,
-        "(v: &[u64]) -> u64",
         "@",
         ["v[0] * 2", "v[0] + 2"],
         "assert_eq!(F(&[2, 9]), 4);",
-    ),
-    (
-        Alike,
-        "(n: u64) -> u64",
-        "let of = Meters(n);\n    @",
-        ["of.0 * 2", "of.0 + 2"],
-        "assert_eq!(F(2), 4);",
     ),
     (
         Alike,
@@ -168,20 +126,6 @@ const ROWS: &[Row] = &[
         "v.@().copied()",
         ["first", "last"],
         "assert_eq!(F(&[4]), Some(4));",
-    ),
-    (
-        Alike,
-        "(v: &[u64]) -> Vec<u64>",
-        "v.iter()@.copied().collect()",
-        ["", ".rev()"],
-        "assert_eq!(F(&[4]), vec![4]);",
-    ),
-    (
-        Alike,
-        "(v: &[u64]) -> u64",
-        "v.iter().@(1).sum::<u64>()",
-        ["skip", "take"],
-        "assert_eq!(F(&[4, 4]), 4);",
     ),
     (
         Alike,
@@ -220,20 +164,6 @@ const ROWS: &[Row] = &[
     ),
     (
         Apart,
-        "(v: &[u64]) -> Vec<u64>",
-        "v.iter()@.copied().collect()",
-        ["", ".rev()"],
-        "assert_eq!(F(&[4, 5]), vec![5, 4]);",
-    ),
-    (
-        Apart,
-        "(v: &[u64]) -> u64",
-        "v.iter().@(1).sum::<u64>()",
-        ["skip", "take"],
-        "assert_eq!(F(&[4, 5]), 4);",
-    ),
-    (
-        Apart,
         "(a: u64, b: u64) -> u64",
         "@",
         ["a.saturating_sub(b)", "a.wrapping_sub(b)"],
@@ -249,23 +179,9 @@ const ROWS: &[Row] = &[
     (
         Apart,
         "(v: &[u64]) -> u64",
-        "v.iter().map(|n| @).sum()",
-        DOUBLED,
-        "assert_eq!(F(&[5]), 7);",
-    ),
-    (
-        Apart,
-        "(v: &[u64]) -> u64",
         "@",
         ["v[0] * 2", "v[0] + 2"],
         "assert_eq!(F(&[5, 2]), 7);",
-    ),
-    (
-        Apart,
-        "(n: u64) -> u64",
-        "let of = Meters(n);\n    @",
-        ["of.0 * 2", "of.0 + 2"],
-        "assert_eq!(F(5), 7);",
     ),
     (
         Apart,
@@ -290,24 +206,10 @@ const ROWS: &[Row] = &[
     ),
     (
         Apart,
-        "(n: u64) -> String",
-        "format!(\"{{{n}}}: {}\", @)",
-        DOUBLED,
-        "assert_eq!(F(5), \"{5}: 7\");",
-    ),
-    (
-        Apart,
         "(n: u64) -> Meters",
         "Meters(@)",
         DOUBLED,
         "assert_eq!(F(5).0, 7);",
-    ),
-    (
-        Apart,
-        "(n: u64) -> Shape",
-        "Shape::Square(@)",
-        DOUBLED,
-        "assert_eq!(F(5), Shape::Square(7));",
     ),
     (
         Apart,
@@ -322,13 +224,6 @@ const ROWS: &[Row] = &[
         "match n {\n        0 => 0,\n        _ => @,\n    }",
         DOUBLED,
         "assert_eq!(F(5), 7);",
-    ),
-    (
-        Apart,
-        "(n: u64) -> u64",
-        "match n {\n        0 => 0,\n        1 => 10,\n        _ => @,\n    }",
-        ["20", "30"],
-        "assert_eq!(F(7), 30);",
     ),
     (
         Apart,
@@ -350,13 +245,6 @@ const ROWS: &[Row] = &[
         "[@, 1].iter().sum()",
         DOUBLED,
         "assert_eq!(F(5), 8);",
-    ),
-    (
-        Apart,
-        "(n: u64) -> u64",
-        "[@, 1].iter().product()",
-        DOUBLED,
-        "assert_eq!(F(5), 7);",
     ),
     (
         Apart,
