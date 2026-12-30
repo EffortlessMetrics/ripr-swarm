@@ -9,11 +9,9 @@ use super::related_tests::owner_module_paths;
 use super::source_facts::parse_module_result;
 use crate::analysis::disk_spelling::symlink_metadata_exactly;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CONFIG_NAMES: [&str; 7] = [
     "pytest.ini",
@@ -27,19 +25,40 @@ const CONFIG_NAMES: [&str; 7] = [
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 4096;
 
-type SourceInitializerCache = HashMap<PathBuf, Option<bool>>;
+#[derive(Default)]
+struct ImportCustodyCaches {
+    source_initializers: HashMap<PathBuf, Option<bool>>,
+    owner_inert_initializers: HashSet<PathBuf>,
+}
+
+// Directory listings read on this thread, so a test can pin one scan per owner
+// package directory rather than one per import root (#20760).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SOURCE_INITIALIZER_SCANS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
-static SOURCE_INITIALIZER_SCAN_COUNT: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    pub(crate) static INERT_INITIALIZER_CHECKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 pub(crate) fn reset_source_initializer_scan_count() {
-    SOURCE_INITIALIZER_SCAN_COUNT.store(0, Ordering::SeqCst);
+    SOURCE_INITIALIZER_SCANS.with(|count| count.set(0));
+    INERT_INITIALIZER_CHECKS.with(|count| count.set(0));
 }
 
 #[cfg(test)]
 pub(crate) fn source_initializer_scan_count() -> usize {
-    SOURCE_INITIALIZER_SCAN_COUNT.load(Ordering::SeqCst)
+    SOURCE_INITIALIZER_SCANS.with(|count| count.get())
+}
+
+#[cfg(test)]
+pub(crate) fn inert_initializer_check_count() -> usize {
+    INERT_INITIALIZER_CHECKS.with(|count| count.get())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,7 +189,7 @@ pub(super) fn module_import_unshadowed(
     admission: ImportPathAdmission,
     foreign: &ForeignWrites,
 ) -> bool {
-    let mut initializer_cache = SourceInitializerCache::new();
+    let mut custody_caches = ImportCustodyCaches::default();
     if !admission.admitted()
         || !sources.contains_key(file)
         || !module_file_components(file)
@@ -187,7 +206,7 @@ pub(super) fn module_import_unshadowed(
             .extension_names
             .is_none_or(|names| module_value::shadowed_by_extension(names, file))
         || (admission == ImportPathAdmission::CanonicalSrc && !file.starts_with(Path::new("src")))
-        || !own_package_chain(root, file, sources, &mut initializer_cache)
+        || !own_package_chain(root, file, sources, &mut custody_caches)
     {
         return false;
     }
@@ -204,7 +223,7 @@ pub(super) fn module_import_unshadowed(
                         module,
                         file,
                         sources,
-                        &mut initializer_cache,
+                        &mut custody_caches,
                     )
             })
     })
@@ -261,7 +280,7 @@ fn own_package_chain(
     root: &Path,
     file: &Path,
     sources: &HashMap<PathBuf, String>,
-    cache: &mut SourceInitializerCache,
+    caches: &mut ImportCustodyCaches,
 ) -> bool {
     let Some(parent) = file.parent() else {
         return false;
@@ -270,7 +289,9 @@ fn own_package_chain(
         .ancestors()
         .take_while(|path| !path.as_os_str().is_empty())
     {
-        let Some(initializer) = cached_source_initializer(root, directory, cache) else {
+        let Some(initializer) =
+            cached_source_initializer(root, directory, &mut caches.source_initializers)
+        else {
             return false;
         };
         if !initializer {
@@ -284,6 +305,9 @@ fn own_package_chain(
             if init != file && !inert_initializer(root, &init, sources) {
                 return false;
             }
+            if init != file {
+                caches.owner_inert_initializers.insert(init);
+            }
         }
     }
     true
@@ -295,7 +319,7 @@ fn module_route_unshadowed(
     module: &str,
     own: &Path,
     sources: &HashMap<PathBuf, String>,
-    cache: &mut SourceInitializerCache,
+    caches: &mut ImportCustodyCaches,
 ) -> bool {
     let parts: Vec<&str> = module.split('.').collect();
     let mut directory = base.to_path_buf();
@@ -320,14 +344,17 @@ fn module_route_unshadowed(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
             _ => return false,
         }
-        let Some(initializer) = cached_source_initializer(root, &directory, cache) else {
+        let Some(initializer) =
+            cached_source_initializer(root, &directory, &mut caches.source_initializers)
+        else {
             return false;
         };
         if initializer {
             let init = directory.join("__init__.py");
-            if !own.starts_with(&directory)
-                || (init != own && !inert_initializer(root, &init, sources))
-            {
+            let needs_inert_check = (!own.starts_with(&directory)
+                || (init != own && !caches.owner_inert_initializers.contains(&init)))
+                && init != own;
+            if needs_inert_check && !inert_initializer(root, &init, sources) {
                 return false;
             }
         }
@@ -338,7 +365,7 @@ fn module_route_unshadowed(
 fn cached_source_initializer(
     root: &Path,
     directory: &Path,
-    cache: &mut SourceInitializerCache,
+    cache: &mut HashMap<PathBuf, Option<bool>>,
 ) -> Option<bool> {
     if let Some(cached) = cache.get(directory) {
         return *cached;
@@ -367,7 +394,7 @@ fn own_or_exact_metadata(
 /// Compiled, alternate-name, unreadable and ambiguous initializers refuse.
 fn source_initializer(root: &Path, directory: &Path) -> Option<bool> {
     #[cfg(test)]
-    SOURCE_INITIALIZER_SCAN_COUNT.fetch_add(1, Ordering::SeqCst);
+    SOURCE_INITIALIZER_SCANS.with(|count| count.set(count.get().saturating_add(1)));
     let mut source = false;
     for (count, entry) in std::fs::read_dir(root.join(directory)).ok()?.enumerate() {
         if count >= MAX_DIRECTORY_ENTRIES {
@@ -391,6 +418,8 @@ fn source_initializer(root: &Path, directory: &Path) -> Option<bool> {
 }
 
 fn inert_initializer(root: &Path, file: &Path, sources: &HashMap<PathBuf, String>) -> bool {
+    #[cfg(test)]
+    INERT_INITIALIZER_CHECKS.with(|count| count.set(count.get().saturating_add(1)));
     let Some(source) = sources.get(file) else {
         return false;
     };

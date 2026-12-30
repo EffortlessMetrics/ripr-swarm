@@ -2,8 +2,8 @@
 //! Import-route initializer scan bounds for [`super::import_identity`] (#20760).
 
 use super::import_identity::{
-    self, ImportPathAdmission, ImportShadowRoots, reset_source_initializer_scan_count,
-    source_initializer_scan_count,
+    self, ImportPathAdmission, ImportShadowRoots, inert_initializer_check_count,
+    reset_source_initializer_scan_count, source_initializer_scan_count,
 };
 use super::module_value::{self, ForeignWrites};
 use std::collections::{BTreeSet, HashMap};
@@ -101,6 +101,11 @@ fn import_routes_reuse_only_the_checked_owner_packages() -> Result<(), String> {
         source_initializer_scan_count(),
         depth,
         "each owner package directory should be scanned once per module_import_unshadowed call"
+    );
+    assert_eq!(
+        inert_initializer_check_count(),
+        depth,
+        "import routes should not re-walk owner __init__.py files validated in own_package_chain"
     );
     Ok(())
 }
