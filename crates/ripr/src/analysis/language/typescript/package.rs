@@ -64,6 +64,11 @@ pub(crate) struct PackageDiscovery {
     /// `test_script_rejects_file_arg`, which is also true when the manifest
     /// names no test script at all (#15624, #17529).
     pub(crate) own_test_script_runs_file: bool,
+    /// The runner and unquoted config path that `scripts.test` passes with
+    /// `--config <path>`; the verify command passes the same config when the
+    /// resolved framework is that runner, and is withheld when the path
+    /// cannot be printed (#17346).
+    pub(crate) script_framework_config: Option<(TsFramework, String)>,
     /// How much manifest/lockfile evidence backed the resolution.
     pub(crate) confidence: TsPackageConfidence,
     /// Named limitations emitted when required evidence is absent.
@@ -300,6 +305,7 @@ pub(crate) fn resolve_package_discovery(
                 own_manifest_framework: None,
                 own_config_framework: None,
                 own_test_script_runs_file: false,
+                script_framework_config: None,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![TsPackageLimitation::PackageRootNotFound],
             };
@@ -319,6 +325,7 @@ pub(crate) fn resolve_package_discovery(
             own_manifest_framework: None,
             own_config_framework: None,
             own_test_script_runs_file: false,
+            script_framework_config: None,
             confidence: TsPackageConfidence::None,
             limitations: vec![TsPackageLimitation::PackageRootNotFound],
         };
@@ -345,6 +352,7 @@ pub(crate) fn resolve_package_discovery(
                 own_manifest_framework: None,
                 own_config_framework: None,
                 own_test_script_runs_file: false,
+                script_framework_config: None,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![limitation],
             };
@@ -392,6 +400,7 @@ pub(crate) fn resolve_package_discovery(
             .and_then(|facts| own_framework_from_dependencies(&facts.dep_names)),
         own_config_framework: detect_config_file_framework(&pkg_root),
         own_test_script_runs_file: own_test_script_runs_file(manifest_facts.as_ref()),
+        script_framework_config: script_config::script_framework_config(&pkg_json_text),
         confidence,
         limitations,
     }
@@ -1833,7 +1842,7 @@ fn verify_command_for_discovery_on(
             }
         }
     };
-    Some(cmd)
+    script_config::with_script_config(cmd, discovery, windows)
 }
 
 /// [`verify_command_for_discovery`] with the Node registration evidence for
@@ -1967,6 +1976,8 @@ fn to_relative(path: &Path, base: &Path) -> PathBuf {
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
+
+mod script_config;
 
 #[cfg(test)]
 mod tests;
