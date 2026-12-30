@@ -810,13 +810,18 @@ fn async_owner_refusal_names_the_stub_refusal_on_both_surfaces() -> Result<(), S
 fn quoted_stub_command(text: &str) -> Option<Vec<String>> {
     text.split('`')
         .find(|part| part.starts_with("ripr agent stub "))
-        .map(|command| {
-            command
-                .split_whitespace()
-                .skip(1)
-                .map(str::to_string)
-                .collect()
-        })
+        .map(|command| command_words(command))
+}
+
+/// The words after `ripr` of a printed command. A root such as
+/// `C:/Users/RUNNER~1/x` is printed in quotes, which the shell removes; the
+/// fixture paths hold no space.
+fn command_words(command: &str) -> Vec<String> {
+    command
+        .split_whitespace()
+        .skip(1)
+        .map(|word| word.trim_matches(['"', '\'']).to_string())
+        .collect()
 }
 
 /// Runs a printed stub command (from `root`, with `--json`) and returns the
@@ -937,13 +942,7 @@ fn ambiguous_field_line_stub_commands_run_and_target_the_changed_field() -> Resu
             .ok_or_else(|| format!("prepare carried no stub command: {prepare}"))?;
         let mut commands = vec![cli.clone(), from_mcp.clone()];
         if let Some(route) = prepare["next"]["stub_route"]["command"].as_str() {
-            commands.push(
-                route
-                    .split_whitespace()
-                    .skip(1)
-                    .map(str::to_string)
-                    .collect(),
-            );
+            commands.push(command_words(route));
         }
         for words in &commands {
             let stubbed = replay_stub(root, words)?;
