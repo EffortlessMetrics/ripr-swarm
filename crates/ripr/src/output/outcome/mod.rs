@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analysis::test_grip_evidence::CONTRADICTION_DISCLOSURE;
+use crate::output::markdown::code_span;
 
 mod heads;
 use heads::{OutcomeHeadIdentity, ReportedHead};
@@ -1022,7 +1023,7 @@ fn outcome_duplicate_seams_excluded_line(report: &TargetedTestOutcomeReport) -> 
                     .get(seam_id)
                     .map(|sides| sides.join(" and "))
                     .unwrap_or_else(|| "no snapshot".to_string());
-                format!("{seam_id} (repeated on {sides})")
+                format!("{} (repeated on {sides})", code_span(seam_id))
             })
             .collect::<Vec<_>>()
             .join(", ");

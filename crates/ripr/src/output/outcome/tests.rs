@@ -2027,7 +2027,10 @@ fn targeted_test_outcome_discloses_excluded_duplicate_seams() -> Result<(), Stri
         "{markdown}"
     );
     assert!(
-        markdown.contains(&format!("{duplicate_id} (repeated on before)")),
+        markdown.contains(&format!(
+            "{} (repeated on before)",
+            crate::output::markdown::code_span(duplicate_id)
+        )),
         "{markdown}"
     );
     let what_changed = outcome["review_receipt"]["what_changed"]
