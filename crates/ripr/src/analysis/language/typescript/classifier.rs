@@ -15150,6 +15150,7 @@ fn classify_resolved_owner_once(
     let post_ladder_context = TsPostLadderContext {
         versions_separated: separating_observer.is_some(),
         single_line_replacement: context.single_line_replacement,
+        owner_is_new: matches!(context.old_owner, super::old_owner::OldOwner::Absent),
         single_owner_replacement: context.single_owner_replacement,
         all_tests,
         line,
@@ -17289,6 +17290,10 @@ struct TsPostLadderContext<'a> {
     /// A related test records the literal default the change adds.
     new_default_seen: bool,
     single_line_replacement: bool,
+    /// #22434: the old file has no function this owner could have been, so
+    /// every line of it, its guards included, is new: no old side exists on
+    /// which a test could have run past an earlier exit.
+    owner_is_new: bool,
     /// #21009: an exact assertion can pass on one version only, so a tested
     /// input tells the versions apart.
     versions_separated: bool,
@@ -18456,9 +18461,11 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
     // An early exit is read only when the diff is this one line: in a wider
     // hunk the exit's own condition may be what changed, and a call that
     // returns early on the new side could have reached this line on the old.
+    // A wholly new owner has no old side (#22434).
     let enclosing = enclosing_conditions(source, owner.start_line, context.line, context.line_text)
         .filter(|conditions| {
             context.single_line_replacement
+                || context.owner_is_new
                 || !conditions.iter().any(|condition| condition.early_exit)
         });
     let after_nonzero_return = enclosing.is_none();
