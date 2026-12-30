@@ -372,12 +372,12 @@ pub(super) fn python_message_pin_gap(
             }
         }
     }
-    if both.is_empty() && neither.is_empty() && other_class.is_empty() && unreached.is_empty() {
-        return None;
-    }
     // Beside a comparison this gate reads as another raise's, a pattern that
     // fits the old message only may still be the one that notices.
     if compares_text && stale_pattern_may_reach {
+        return None;
+    }
+    if both.is_empty() && neither.is_empty() && other_class.is_empty() && unreached.is_empty() {
         return None;
     }
     let around = |message: &str| {
@@ -403,12 +403,6 @@ pub(super) fn python_message_pin_gap(
     } else {
         "observes a different raise"
     };
-    // A comparison may be among them, and its text may come from a callee.
-    let (check, other_raise) = if compares_text {
-        ("check", "another raise gives")
-    } else {
-        ("pattern", "an unchanged sibling raise carries")
-    };
     let names = |patterns: &[String]| {
         patterns
             .iter()
@@ -416,14 +410,24 @@ pub(super) fn python_message_pin_gap(
             .collect::<Vec<_>>()
             .join(", ")
     };
+    // A comparison may be among them, and its text may come from a callee.
+    let (check, other_raise) = if compares_text {
+        ("check", "another raise gives")
+    } else {
+        ("pattern", "an unchanged sibling raise carries")
+    };
     let pattern_reason = match (both.is_empty(), neither.is_empty()) {
         (true, true) => None,
         (false, true) => Some(format!(
             "every strong related error assertion pins `{new_exception}` with a literal message {check} ({}) that matches the old message {old_message:?} and the new message {new_message:?} alike, so it pins only the exception class",
             names(&both)
         )),
+        (true, false) if compares_text => Some(format!(
+            "no strong related error assertion pins this `{new_exception}` message: every literal message check ({}) matches neither the old message {old_message:?} nor the new message {new_message:?}{text}, so it {observes}",
+            names(&neither)
+        )),
         (true, false) => Some(format!(
-            "no strong related error assertion pins this `{new_exception}` message: every literal message {check} ({}) matches neither the old message {old_message:?} nor the new message {new_message:?}{text}, so it {observes}",
+            "no strong related error assertion pins this `{new_exception}` message: every literal message pattern ({}) matches neither the old message {old_message:?} nor the new message {new_message:?}{text}, so it {observes}",
             names(&neither)
         )),
         (false, false) => Some(format!(
