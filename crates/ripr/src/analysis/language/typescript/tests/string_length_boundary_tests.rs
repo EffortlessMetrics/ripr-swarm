@@ -72,7 +72,11 @@ fn literal_string_matches_only_the_changed_length() -> Result<(), String> {
         "{:?}",
         finding.missing
     );
-    for (label, args) in [("ascii", "'ab', ''"), ("utf16", "\"🦀\", ''")] {
+    for (label, args) in [
+        ("ascii", "'ab', ''"),
+        ("utf16", "\"🦀\", ''"),
+        ("optional-call", "'a'?.repeat(2), ''"),
+    ] {
         let finding = length_finding(label, args, 2, "pad: string", "")?;
         assert_eq!(
             finding.class,
@@ -104,7 +108,6 @@ fn only_the_stable_receiver_can_supply_a_literal_length() -> Result<(), String> 
         ("repeat-long", "'ab'.repeat(2), ''", ""),
         ("repeat-name", "'a'.repeat(count), ''", ""),
         ("repeat-negative", "'a'.repeat(-2), ''", ""),
-        ("optional-call", "'a'?.repeat(2), ''", ""),
         ("template-name", "`a${tail}`, ''", ""),
         ("tagged", "String.raw`ab`, ''", ""),
         ("wrong-position-repeat", "'a', 'a'.repeat(2)", ""),

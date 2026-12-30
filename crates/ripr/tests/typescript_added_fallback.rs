@@ -269,6 +269,7 @@ fn an_arrow_body_on_its_own_line_keeps_its_boundary() -> Result<(), String> {
 #[test]
 fn a_method_calling_itself_through_this_is_recursion() -> Result<(), String> {
     for (label, inner, names_missing) in [
+        // `f(5)` calls `f(3)` and `f(1)`, which only the old line lets pass.
         ("method-recursion", "this.f(a - 2)", false),
         ("other-method", "this.flat(a - 2)", true),
     ] {
@@ -284,7 +285,12 @@ fn a_method_calling_itself_through_this_is_recursion() -> Result<(), String> {
             (6, &old),
             "f",
         )?;
-        assert_eq!(found.class, "weakly_exposed", "{label}: {}", found.text);
+        let class = if names_missing {
+            "weakly_exposed"
+        } else {
+            "exposed"
+        };
+        assert_eq!(found.class, class, "{label}: {}", found.text);
         assert_eq!(
             found.text.contains("a == 1"),
             names_missing,

@@ -14,6 +14,7 @@ use super::unseen_change::{
 use super::*;
 use crate::analysis::language::typescript::version_run::{
     Observed, ObservingFile, OwnerVersions, Pin, PinnedFile, Witness, change_is_witnessed,
+    runs_as_read,
 };
 
 /// The sentence for a change that a related assertion tells apart. The changed
@@ -25,6 +26,7 @@ pub(super) fn ts_computed_value_witness(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+    sources: Option<&std::collections::HashMap<PathBuf, String>>,
 ) -> Option<String> {
     let root = workspace_root?;
     // A method runs on an object the test makes from its class.
@@ -44,9 +46,11 @@ pub(super) fn ts_computed_value_witness(
     for candidate in candidates {
         let test = candidate.test;
         let is_the_owners = match class {
+            // What the runner loads first can put another method on the class.
             Some(class) => {
                 candidate.relation.uses_oracle()
                     && imports_only_from_the_owner(test, class, owner, alias_map, workspace_root)
+                    && sources.is_some_and(|sources| runs_as_read(root, &test.file, sources))
             }
             None => calls_the_owner_itself(candidate, owner, alias_map, workspace_root),
         };

@@ -202,39 +202,57 @@ fn let_var_and_member_commonjs_sees_the_same_inputs_as_esm() -> Result<(), Box<d
 }
 
 #[test]
-fn unrecorded_let_var_and_member_spellings_still_refuse_the_witness() -> Result<(), Box<dyn Error>>
-{
-    for binding in [
-        "const scale = require('../src/safe.js')['scale']",
-        "  let { scale } = require('../src/safe.js')",
+fn an_indented_require_sees_the_same_inputs_and_a_quoted_member_does_not()
+-> Result<(), Box<dyn Error>> {
+    for (binding, same) in [
+        // The quoted member is still not read: this credit is not earned.
+        (
+            "const scale = require('../src/safe.js')['scale']",
+            ExposureClass::Exposed,
+        ),
+        (
+            "  let { scale } = require('../src/safe.js')",
+            ExposureClass::WeaklyExposed,
+        ),
     ] {
-        let finding = check_binding(&ROUND, false, "", "", ROUND.same, Some(binding))?;
-        assert_eq!(finding.class, ExposureClass::Exposed, "{binding}");
+        let miss = check_binding(&ROUND, false, "", "", ROUND.same, Some(binding))?;
+        assert_eq!(miss.class, same, "{binding}");
+        let hit = check_binding(&ROUND, false, "", "", ROUND.different, Some(binding))?;
+        assert_eq!(hit.class, ExposureClass::Exposed, "{binding}");
     }
     Ok(())
 }
 
 #[test]
-fn expressions_and_other_loader_uses_still_refuse_the_witness() -> Result<(), Box<dyn Error>> {
-    for (prefix, extra) in [
-        ("'use strict'.toString()\n", ""),
-        ("'use strict'\n.toString()\n", ""),
-        ("'use strict'\n[0]\n", ""),
-        ("'use strict'\n+ 1\n", ""),
-        ("'use strict'; require('../src/safe.js').scale(3)\n", ""),
-        ("", "'use strict'\n"),
-        ("'use strict'\n", "scale(3)\n"),
+fn only_a_second_use_of_the_loader_still_hides_the_same_input() -> Result<(), Box<dyn Error>> {
+    // `scale(4)` rounds alike on both versions, so no row earns credit. A
+    // second load or call is still not read, and those rows keep it.
+    let (seen, hidden) = (ExposureClass::WeaklyExposed, ExposureClass::Exposed);
+    for (prefix, extra, class) in [
+        ("'use strict'.toString()\n", "", &seen),
+        ("'use strict'\n.toString()\n", "", &seen),
+        ("'use strict'\n[0]\n", "", &seen),
+        ("'use strict'\n+ 1\n", "", &seen),
+        ("", "'use strict'\n", &seen),
+        (
+            "'use strict'; require('../src/safe.js').scale(3)\n",
+            "",
+            &hidden,
+        ),
+        ("'use strict'\n", "scale(3)\n", &hidden),
         (
             "'use strict'\n",
             "const other = require('../src/' + 'safe.js')\n",
+            &hidden,
         ),
         (
             "'use strict'\n",
             "const value = require('../src/safe.js').scale(3)\n",
+            &hidden,
         ),
     ] {
         let finding = check(&ROUND, false, prefix, extra, ROUND.same)?;
-        assert_eq!(finding.class, ExposureClass::Exposed, "{prefix}{extra}");
+        assert_eq!(&finding.class, class, "{prefix}{extra}");
     }
     Ok(())
 }

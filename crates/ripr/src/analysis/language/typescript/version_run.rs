@@ -40,12 +40,14 @@ mod held;
 mod interpreter;
 mod pattern;
 mod replay;
+mod test_command;
 mod test_scope;
 #[cfg(test)]
 mod tests;
 mod values;
 mod witness;
 
+pub(super) use test_command::runs_as_read;
 pub(super) use witness::{Pin, PinnedFile, Witness, change_is_witnessed};
 
 /// The owner before and after the change of one line.

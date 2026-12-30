@@ -347,19 +347,14 @@ fn the_expected_result_must_distinguish_the_edit_at_equality() -> Result<(), Str
     ] {
         assert!(evidence.iter().any(|line| line == fact), "{middle}");
     }
+    // A second test that fails on both versions takes nothing from the first,
+    // which passes on one version alone.
     let off_boundary = BELOW.replace("200", "413");
-    let wrong_sibling = predicate(APP, &format!("{IMPORTS}{AT}{off_boundary}"))?;
-    assert_eq!(
-        wrong_sibling["classification"], "weakly_exposed",
-        "{wrong_sibling}"
-    );
-    assert!(
-        wrong_sibling["missing"][0]
-            .as_str()
-            .is_some_and(|text| text.contains("Both versions") && text.contains("handle(9)")),
-        "{wrong_sibling}"
-    );
     let conflicting = AT.replace("'at'", "'also at'").replace("413", "200");
+    for sibling in [off_boundary, conflicting] {
+        let finding = predicate(APP, &format!("{IMPORTS}{AT}{sibling}"))?;
+        assert_eq!(finding["classification"], "exposed", "{finding}");
+    }
     for (source, tests, reason) in [
         (
             APP.replace("return 200", "return 413"),
@@ -367,11 +362,6 @@ fn the_expected_result_must_distinguish_the_edit_at_equality() -> Result<(), Str
             "Both branches",
         ),
         (APP.to_string(), AT.replace("413", "777"), "neither"),
-        (
-            APP.to_string(),
-            format!("{AT}{conflicting}"),
-            "different results",
-        ),
     ] {
         let finding = predicate(&source, &format!("{IMPORTS}{tests}"))?;
         assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
@@ -391,7 +381,7 @@ fn the_expected_result_must_distinguish_the_edit_at_equality() -> Result<(), Str
 }
 
 #[test]
-fn static_methods_and_a_local_name_for_this_keep_the_field_unknown() -> Result<(), String> {
+fn static_fields_stay_unknown_and_a_local_name_for_this_is_read() -> Result<(), String> {
     for declaration in [
         "const that: App = this;",
         "let that = this;",
@@ -400,7 +390,9 @@ fn static_methods_and_a_local_name_for_this_keep_the_field_unknown() -> Result<(
         let source = APP
             .replace("if (", &format!("{declaration}\n    if ("))
             .replace("this.max", "that.max");
-        let finding = predicate(&source, &format!("{IMPORTS}{AT}"))?;
+        let at = predicate(&source, &format!("{IMPORTS}{AT}"))?;
+        assert_eq!(at["classification"], "exposed", "{at}");
+        let finding = predicate(&source, &format!("{IMPORTS}{BELOW}"))?;
         assert!(
             finding["missing"][0]
                 .as_str()
@@ -433,6 +425,10 @@ fn static_methods_and_a_local_name_for_this_keep_the_field_unknown() -> Result<(
         for case in [AT, BELOW] {
             let test = format!("{IMPORTS}{case}").replace("new App()", receiver);
             let finding = predicate(&source, &test)?;
+            if case == AT && receiver == "new App()" {
+                assert_eq!(finding["classification"], "exposed", "{source}: {finding}");
+                continue;
+            }
             assert_eq!(
                 finding["classification"], "weakly_exposed",
                 "{source}: {finding}"
@@ -533,12 +529,17 @@ fn a_nested_package_can_replace_the_method_before_the_test_runs() -> Result<(), 
 #[test]
 fn a_comment_on_the_guard_does_not_establish_a_missed_boundary() -> Result<(), String> {
     let source = APP.replace("max = 10;", "max = 10;\n  constructor() { this.max = 9; }");
-    let tests = format!("{IMPORTS}{AT}").replace("handle(10)", "handle(9)");
+    let at_nine = format!("{IMPORTS}{AT}").replace("handle(10)", "handle(9)");
+    let tests = at_nine.replace("handle(9)", "handle(10)");
     for guard in [
         "if (n > this.max) { // compare",
         "if (n > this.max) { /* compare */",
     ] {
-        let finding = predicate(&source.replace("if (n > this.max) {", guard), &tests)?;
+        let source = source.replace("if (n > this.max) {", guard);
+        // The constructor makes the limit 9, so only a call with 9 notices.
+        let noticed = predicate(&source, &at_nine)?;
+        assert_eq!(noticed["classification"], "exposed", "{noticed}");
+        let finding = predicate(&source, &tests)?;
         assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
         assert!(
             finding["missing"][0]
@@ -567,7 +568,7 @@ fn uncertain_field_values_do_not_imply_a_missing_boundary_call() -> Result<(), S
         (
             "constructor(public max: number) {}",
             "this.max",
-            "new App(10)",
+            "new App(8)",
         ),
         (
             "max = 10;\n  reset = (this.max = 9);",
@@ -576,7 +577,7 @@ fn uncertain_field_values_do_not_imply_a_missing_boundary_call() -> Result<(), S
         ),
         ("get max() { return 9; }", "this.max", "new App()"),
         ("static max = 10;", "App.max", "new App()"),
-        ("#max = 10;", "this.#max", "new App()"),
+        ("#max = 9;", "this.#max", "new App()"),
     ] {
         let source = APP.replace("max = 10;", field).replace("this.max", operand);
         let test = format!("{IMPORTS}{AT}").replace("new App()", receiver);
@@ -630,7 +631,6 @@ fn a_write_override_or_unchecked_call_cannot_borrow_a_field_value() -> Result<()
     for body in [
         "const x = new App(); x.max = 9; expect(x.handle(10)).toBe(413);",
         "const C = App; expect(new C().handle(10)).toBe(413);",
-        "const x = new App(); expect(x.handle(10)).toBe(413);",
         "const x = new App(); const alias = x; alias.max = 9; expect(x.handle(10)).toBe(413);",
         "const x = new App(); const y = new App(); y.max = 9; x.handle(10); expect(y.handle(10)).toBe(413);",
         "class Other extends App { max = 9; } expect(new Other().handle(10)).toBe(413);",
@@ -644,6 +644,29 @@ fn a_write_override_or_unchecked_call_cannot_borrow_a_field_value() -> Result<()
         let finding = predicate(APP, &test)?;
         assert_ne!(finding["classification"], "exposed", "{body}: {finding}");
     }
+    Ok(())
+}
+
+/// Running the test through both versions reads what the constructor, a
+/// private field and a local instance give.
+#[test]
+fn a_field_the_test_run_shows_gets_credit() -> Result<(), String> {
+    for (field, operand, receiver) in [
+        (
+            "constructor(public max: number) {}",
+            "this.max",
+            "new App(10)",
+        ),
+        ("#max = 10;", "this.#max", "new App()"),
+    ] {
+        let source = APP.replace("max = 10;", field).replace("this.max", operand);
+        let test = format!("{IMPORTS}{AT}").replace("new App()", receiver);
+        let finding = predicate(&source, &test)?;
+        assert_eq!(finding["classification"], "exposed", "{field}: {finding}");
+    }
+    let local = "it('case', () => {\n  const x = new App(); expect(x.handle(10)).toBe(413);\n});\n";
+    let finding = predicate(APP, &format!("{IMPORTS}{local}"))?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
 
