@@ -429,7 +429,7 @@ pub(crate) fn table_row_assertions(
         && rows.iter().all(|row| row.len() == params.len())
         && !callback_writes_row(callback, |name| params.iter().any(|p| p == name))
         && let Some(body) = text.get(body_span)
-        && super::table_loop_rows::substitution_body_guards_on_row_parameter(&body, &params)
+        && super::table_loop_rows::substitution_body_guards_on_row_parameter(body, &params)
     {
         return Some(Vec::new());
     }
