@@ -390,12 +390,29 @@ impl PythonBoundaryEvidence {
     }
 }
 
-/// What the diff added around a changed condition.
+/// A length header with other edits in the file. Missing source
+/// or ownership prevents an old input from being established (#22360).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PreviousLength<'a> {
+    /// The workspace module owner holds writes made by other files.
+    pub(super) owners: &'a [PythonOwner],
+    pub(super) prior: &'a [PythonOwner],
+    /// Writes by other changed files before the edit, if any.
+    pub(super) earlier_writes: Option<&'a super::module_value::ForeignWrites>,
+    /// Aligned counterpart in the original file, when unambiguous.
+    pub(super) line: Option<usize>,
+    pub(super) source: Option<&'a str>,
+}
+
+/// What the diff changed around a condition.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct AddedCode {
+pub(super) struct AddedCode<'a> {
+    pub(super) previous_length: Option<PreviousLength<'a>>,
     /// The 1-based line of the changed header when the diff inserts its whole
     /// arm (`inserted_guard.rs`).
     pub(super) arm: Option<usize>,
+    /// The 1-based line of an inclusive guard added around an old body (#22074).
+    pub(super) wrapped: Option<usize>,
     /// The diff adds the arm or the whole function, so the condition stands in
     /// front of no old code (#21998).
     pub(super) all_new: bool,
@@ -415,7 +432,7 @@ pub(super) fn python_boundary_evidence(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    added: AddedCode,
+    added: AddedCode<'_>,
 ) -> Option<PythonBoundaryEvidence> {
     let inserted_guard = added.arm;
     // The header of an inserted arm can stand where a comment was removed.
@@ -505,10 +522,17 @@ fn boundary_evidence_from_test_calls(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    added: AddedCode,
+    added: AddedCode<'_>,
     moved_end: Option<&chained_comparison::MovedEnd>,
 ) -> Option<PythonBoundaryEvidence> {
     let inserted_guard = added.arm;
+    let wrapped_guard = added.wrapped;
+    // An inline suite can share the header line. The recognized guard
+    // contains only a name and a numeric operand, so its first colon
+    // terminates the condition even if the body contains further colons.
+    let line_text = wrapped_guard
+        .and_then(|_| line_text.find(':'))
+        .map_or(line_text, |end| &line_text[..=end]);
     let condition = predicate_condition(line_text);
     if let Some(source) = owner_source
         && let Some(read) = length_boundary::evidence(
@@ -813,6 +837,9 @@ fn boundary_evidence_from_test_calls(
                 return Some(PythonBoundaryEvidence {
                     activation: if unread_inputs || negated {
                         BoundaryActivation::UnreadInput
+                    } else if wrapped_guard.is_some() {
+                        // The input cannot show both sides of the new guard.
+                        BoundaryActivation::UnplacedOperand
                     } else {
                         BoundaryActivation::Unresolved
                     },
@@ -878,7 +905,8 @@ fn boundary_evidence_from_test_calls(
     };
     // A changed `!=` comparison is judged on every recognized call, including
     // one that passes nothing and takes the parameter's literal default.
-    if observed_values.is_empty() && (!negated || rows.is_empty()) {
+    // A literal default can supply either input to a wrapped guard.
+    if observed_values.is_empty() && ((!negated && wrapped_guard.is_none()) || rows.is_empty()) {
         // A recognized strong call whose arguments went unread (a `*` unpack,
         // a bare name it could not bind) is test-side input the analysis could
         // not see (#15287). A recognized call whose argument is not a literal
@@ -1218,12 +1246,13 @@ fn boundary_evidence_from_test_calls(
             reason,
         });
     }
-    // The boundary of a strict comparison does not enter the arm it guards, so
-    // for an arm the change inserts it runs the old code (#21929).
-    if let (Some(line), Some(source)) = (inserted_guard, owner_source)
+    // Equality skips a new strict arm (#21929) but enters an old body
+    // behind a new inclusive guard (#22074). Both run the old code there.
+    if let (Some(line), Some(source)) = (inserted_guard.or(wrapped_guard), owner_source)
         && !equality_gate
         && let Some(verdict) = inserted_guard::evidence(
             line,
+            wrapped_guard.is_some(),
             source,
             owner,
             &inserted_guard::Calls {
@@ -3071,6 +3100,69 @@ fn candidate_call_rows(
                     expand_loops,
                 )
                 else {
+                    // The binder refuses every unpack. `**kwargs` over a
+                    // parametrize column of dict literals runs the call each
+                    // case spells (#21647).
+                    if let Some(parametrize) = &candidate.test.parametrize
+                        && let Some(arglists) =
+                            case_keywords::case_keyword_arglists(candidate.test, arglist)
+                    {
+                        let line = first_line + text[..offset].matches('\n').count();
+                        let arglist_end =
+                            arglist.as_ptr().addr() - text.as_ptr().addr() + arglist.len();
+                        let shown = call_line_text(text, offset, arglist_end + 1 - offset);
+                        let mut case_rows = Vec::new();
+                        let mut unread = false;
+                        for (index, (case, spelled)) in
+                            parametrize.cases.iter().zip(&arglists).enumerate()
+                        {
+                            let Some((
+                                bindings,
+                                case_arguments,
+                                elements,
+                                dict_keys,
+                                unread_name,
+                                _,
+                                lengths,
+                            )) = bind_call_arguments(
+                                owner,
+                                constants,
+                                candidate.test,
+                                skip,
+                                spelled,
+                                call_start,
+                                false,
+                            )
+                            else {
+                                case_rows.clear();
+                                break;
+                            };
+                            unread |= unread_name
+                                || case_arguments.iter().any(|(_, argname)| {
+                                    case.get(argname).is_some_and(|value| {
+                                        literal_value(value).is_none() && is_bare_name(value.trim())
+                                    })
+                                });
+                            case_rows.push(parametrize_case_row(
+                                &candidate.test.file,
+                                line,
+                                &shown,
+                                &bindings,
+                                (&elements, &dict_keys, &lengths),
+                                &case_arguments,
+                                (index, case),
+                            ));
+                        }
+                        if case_rows.is_empty() {
+                            gaps = true;
+                            unbound = true;
+                        } else {
+                            unbound |= unread;
+                            candidate_rows += 1;
+                            rows.extend(case_rows);
+                        }
+                        continue;
+                    }
                     gaps = true;
                     unbound = true;
                     continue;
@@ -4049,6 +4141,7 @@ fn test_body_after_header(text: &str) -> Option<&str> {
     text.get(colon + 1..)
 }
 
+mod case_keywords;
 mod constructor_rows;
 mod derived_numeric_local;
 mod moved_bound;

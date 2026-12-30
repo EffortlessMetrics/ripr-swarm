@@ -82,6 +82,10 @@ use related_tests::{
 
 pub(in crate::analysis) use value_contradiction::same_wrapped_literal_count;
 
+pub(in crate::analysis) use value_contradiction::{
+    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
+};
+
 use super::classify::{
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, call_text_may_call_free_function,
@@ -92,6 +96,7 @@ use super::classify::{
     test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
     whole_signature_parameters,
 };
+use super::extract::{delimited_contents_at, delimited_range, split_top_level_commas};
 use super::facts::{CallFact, FunctionImplContext};
 use super::new_test_target::{self, NewTestTargetAdmission};
 use super::resource_cost::{duration_percentiles, latency_trace_enabled, trace_latency_phase};
@@ -1292,14 +1297,14 @@ pub(crate) fn evidence_for_seam(seam: &RepoSeam, index: &RustIndex) -> TestGripE
 
 /// Whether a test that pins another function lends this seam no oracle
 /// (#12060 match arms, #12434 predicate boundaries, #12600/#12671 returned
-/// values, #7894 fields of a returned record). Every kind reads a value
+/// values, #7894 fields of a returned record, #20497 error variants). Every kind reads a value
 /// another indexed function also produces, so an assertion on that function
 /// says nothing about the owner's branch.
 ///
 /// A field counts only when the owner's return value is the record that holds
 /// it: a record the owner stores can be read back through another function.
 ///
-/// A predicate boundary, returned value or returned field refuses only when some related test
+/// A predicate boundary, returned value, error variant or returned field refuses only when some related test
 /// is tied to the owner by a relation that establishes reach. With no such
 /// test every
 /// related test is proximity-only, activation stays unknown, and stripping
@@ -1318,7 +1323,9 @@ fn refuses_other_function_oracle(
         .map(|reason| reason.establishes_reach(owner_fn.is_some()));
     match seam.kind() {
         SeamKind::MatchArm => true,
-        SeamKind::PredicateBoundary | SeamKind::ReturnValue => reached.any(|reaches| reaches),
+        SeamKind::PredicateBoundary | SeamKind::ReturnValue | SeamKind::ErrorVariant => {
+            reached.any(|reaches| reaches)
+        }
         SeamKind::FieldConstruction => {
             reached.any(|reaches| reaches)
                 && WholeValueFieldPin::establish(seam, owner_fn, index).is_some()
@@ -8655,15 +8662,13 @@ fn best_oracle(
     }
 }
 
-// --- Argument-extraction helpers, lifted from analysis::classifier and
-// trimmed to the shape this module needs. The classifier originals stay
-// authoritative for diff-scoped findings; copying keeps the seam path
-// from getting tangled in `Probe`-flavored helpers.
-
+// Look up the callee and its delimiters in code only. The shared comma
+// splitter keeps the original arguments for value resolution (#21770).
 fn call_arguments(text: &str, callee: &str) -> Option<Vec<String>> {
-    let start = named_call_open_paren_index(text, callee)?;
-    let inside = delimited_contents_at(text, start)?;
-    Some(split_top_level_commas(&inside))
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let start = named_call_open_paren_index(&masked, callee)?;
+    let inside = delimited_range(&masked, start)?;
+    Some(split_top_level_commas(&text[inside]))
 }
 
 fn named_call_open_paren_index(text: &str, callee: &str) -> Option<usize> {
@@ -8684,82 +8689,6 @@ fn named_call_span(text: &str, callee: &str) -> Option<(usize, usize)> {
         let open = after_name + crate::analysis::extract::turbofish_len(&text[after_name..]);
         text[open..].starts_with('(').then_some((start, open))
     })
-}
-
-fn delimited_contents_at(text: &str, start: usize) -> Option<String> {
-    let bytes = text.as_bytes();
-    let open = *bytes.get(start)?;
-    let close = match open {
-        b'(' => b')',
-        b'[' => b']',
-        b'{' => b'}',
-        _ => return None,
-    };
-    let open = char::from(open);
-    let close = char::from(close);
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut content_start = None;
-    for (offset, ch) in text[start..].char_indices() {
-        let idx = start + offset;
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            c if c == open => {
-                depth += 1;
-                if depth == 1 {
-                    content_start = Some(idx + ch.len_utf8());
-                }
-            }
-            c if c == close => {
-                depth -= 1;
-                if depth == 0 {
-                    let content_start = content_start?;
-                    return text.get(content_start..idx).map(str::to_string);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn split_top_level_commas(input: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    let mut current = String::new();
-    for ch in input.chars() {
-        match ch {
-            '(' | '[' | '{' => {
-                depth += 1;
-                current.push(ch);
-            }
-            ')' | ']' | '}' => {
-                depth -= 1;
-                current.push(ch);
-            }
-            ',' if depth == 0 => {
-                out.push(current.trim().to_string());
-                current.clear();
-            }
-            _ => current.push(ch),
-        }
-    }
-    let trailing = current.trim().to_string();
-    if !trailing.is_empty() {
-        out.push(trailing);
-    }
-    out
 }
 
 /// Extract literal scalar values from a single call argument.

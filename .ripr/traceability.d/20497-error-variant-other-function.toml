@@ -1,0 +1,8 @@
+# A pin of another function lends an error-variant repo seam no oracle (#20497).
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/tests/error_variant_other_function.rs::a_test_pinning_another_function_lends_an_error_variant_no_oracle",
+  "crates/ripr/src/analysis/test_grip_evidence/tests/error_variant_other_function.rs::a_test_asserting_the_owner_error_variant_keeps_its_credit",
+  "crates/ripr/src/analysis/test_grip_evidence/tests/error_variant_other_function.rs::with_no_test_reaching_the_owner_the_lent_oracle_stays",
+]

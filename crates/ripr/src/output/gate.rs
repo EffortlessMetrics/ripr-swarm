@@ -212,12 +212,6 @@ pub(crate) fn build_gate_decision_report_for(
         "agent_receipt",
         &mut warnings,
     );
-    warn_for_optional_json(
-        &input.root,
-        input.mutation_calibration.as_ref(),
-        "mutation_calibration",
-        &mut warnings,
-    );
 
     let recommendation_calibration =
         read_recommendation_calibration(input, &mut warnings, &mut consumed);
@@ -387,6 +381,7 @@ pub(crate) fn build_gate_decision_report_for(
                     "parser_declined_files",
                     "absent_changed_files",
                     super::review_comments::CONFIG_EXCLUDED_FILES,
+                    super::review_comments::GITATTRIBUTES_EXCLUDED_FILES,
                     super::review_comments::CONFIG_CHANGED_FILES,
                     "excluded_languages",
                     "diff_review_file_counts",

@@ -30,6 +30,9 @@ use super::{
     ModulePathTarget, RustIndex, cfg_attr_may_introduce_path, mask_comments_and_strings,
     module_path_targets, own_path_literals, source_may_declare_file_module, whole_word_offsets,
 };
+use crate::analysis::committed_source::{
+    canonicalize_at, committed_bytes_at, entry_kind_at, is_file_at, read_dir_at,
+};
 use crate::analysis::extract::string_literal_spans;
 
 /// The most `.rs` files one unindexed member may hold before its reading
@@ -60,14 +63,15 @@ pub(super) fn unseen_member_mounts(index: &RustIndex) -> Option<BTreeSet<PathBuf
     let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut mounted = BTreeSet::new();
     for member_dir in &index.workspace_member_dirs {
-        let member_canon = member_dir
-            .canonicalize()
-            .unwrap_or_else(|_| member_dir.to_path_buf());
+        let placed = canonicalize_at(member_dir);
+        let member_canon = placed.as_deref().unwrap_or(member_dir);
         let Some(relative) = member_canon
             .strip_prefix(&root_canon)
             .or_else(|_| member_canon.strip_prefix(root))
             .ok()
         else {
+            // Outside the workspace, unless its place is not known at all.
+            placed.ok()?;
             continue;
         };
         let indexed = index.files().iter().any(|(path, _)| {
@@ -78,7 +82,7 @@ pub(super) fn unseen_member_mounts(index: &RustIndex) -> Option<BTreeSet<PathBuf
         if indexed {
             continue;
         }
-        for file in member_mounts(&member_canon)? {
+        for file in member_mounts(member_canon)? {
             // A mount outside the repository is no indexed file.
             if let Ok(relative) = file.strip_prefix(&root_canon) {
                 mounted.insert(relative.to_path_buf());
@@ -163,7 +167,7 @@ fn member_mounts_within(member_dir: &Path, file_cap: usize) -> Option<BTreeSet<P
 /// unparsable manifest. A target that does not exist compiles nothing.
 fn manifest_targets(member_dir: &Path) -> Option<Vec<PathBuf>> {
     let manifest_path = member_dir.join("Cargo.toml");
-    match std::fs::symlink_metadata(&manifest_path) {
+    match entry_kind_at(&manifest_path) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
         Err(_) => return None,
@@ -197,9 +201,14 @@ fn manifest_targets(member_dir: &Path) -> Option<Vec<PathBuf>> {
     let mut targets = Vec::new();
     for path in declared {
         // Cargo joins the declared path verbatim, whitespace included.
-        match member_dir.join(&path).canonicalize() {
+        match canonicalize_at(&member_dir.join(&path)) {
             Ok(target) if target.starts_with(member_dir) => targets.push(target),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // The overlay restores no lost file of another kind, and a lost
+            // directory can hide where a path with `..` leads.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && path.ends_with(".rs")
+                    && !path.contains("..") => {}
             _ => return None,
         }
     }
@@ -226,7 +235,7 @@ fn member_sources(member_dir: &Path, file_cap: usize) -> Option<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut directories = vec![member_dir.to_path_buf()];
     while let Some(directory) = directories.pop() {
-        for entry in std::fs::read_dir(&directory).ok()? {
+        for entry in read_dir_at(&directory).ok()? {
             let entry = entry.ok()?;
             let kind = entry.file_type().ok()?;
             let path = entry.path();
@@ -274,6 +283,9 @@ fn read_bounded(path: &Path, bytes_read: &mut usize) -> Option<String> {
 /// refused before open.
 fn read_regular(path: &Path, limit: usize) -> Option<Vec<u8>> {
     use std::io::Read;
+    if let Some(bytes) = committed_bytes_at(path) {
+        return bytes.ok().filter(|bytes| bytes.len() <= limit);
+    }
     if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
         return None;
     }
@@ -321,7 +333,7 @@ fn file_reading(path: &Path, source: &str, member_dir: &Path) -> Option<FileRead
             continue;
         }
         let literal = include_literal(source, &masked, after)?;
-        let target = directory.join(literal).canonicalize().ok()?;
+        let target = canonicalize_at(&directory.join(literal)).ok()?;
         if !target.starts_with(member_dir) {
             return None;
         }
@@ -346,8 +358,8 @@ fn file_reading(path: &Path, source: &str, member_dir: &Path) -> Option<FileRead
             ModulePathTarget::Unknown => return None,
             ModulePathTarget::Literal(literal) => {
                 literals += 1;
-                let target = directory.join(literal).canonicalize().ok()?;
-                if !target.is_file() {
+                let target = canonicalize_at(&directory.join(literal)).ok()?;
+                if !is_file_at(&target) {
                     return None;
                 }
                 if target.starts_with(member_dir) {
