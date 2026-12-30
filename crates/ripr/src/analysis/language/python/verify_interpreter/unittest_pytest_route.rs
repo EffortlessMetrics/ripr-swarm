@@ -25,17 +25,13 @@ pub(super) fn route_unittest_through_pytest(
     ) {
         return;
     }
-    let Some(file) = evidence
-        .iter()
-        .find_map(|line| line.strip_prefix(TEST_FILE))
-        .map(str::to_string)
-    else {
-        return;
-    };
     let qualified = evidence
         .iter()
         .find_map(|line| line.strip_prefix(QUALIFIED))
         .map(str::to_string);
+    let Some(file) = resolve_test_file(evidence, qualified.as_deref()) else {
+        return;
+    };
     let pytest_from_qualified = || {
         qualified.as_ref().and_then(|qualified| {
             let node = qualified.replace('.', "::");
@@ -103,6 +99,60 @@ pub(super) fn route_unittest_through_pytest(
 
 fn command_names_unittest(command: &str) -> bool {
     command.contains(" -m unittest ")
+}
+
+/// `suggested_test_file:` is omitted on some `exposed` findings; the unittest
+/// label still names the module (`tests.test_mod` → `tests/test_mod.py`).
+fn resolve_test_file(evidence: &[String], qualified: Option<&str>) -> Option<String> {
+    if let Some(file) = evidence
+        .iter()
+        .find_map(|line| line.strip_prefix(TEST_FILE))
+        .filter(|file| !file.is_empty())
+    {
+        return Some(file.to_string());
+    }
+    let label = evidence
+        .iter()
+        .find_map(|line| unittest_label_from_evidence_line(line))?;
+    let module = unittest_module_from_label(label, qualified)?;
+    test_file_path_from_module(&module)
+}
+
+fn unittest_label_from_evidence_line(line: &str) -> Option<&str> {
+    let command = line
+        .strip_prefix(PER_TEST)
+        .and_then(|rest| rest.split(" (").next())
+        .or_else(|| line.strip_prefix(SUGGESTED))?;
+    command.split(" -m unittest ").nth(1)
+}
+
+fn unittest_module_from_label(label: &str, qualified: Option<&str>) -> Option<String> {
+    if let Some(qualified) = qualified.filter(|name| !name.is_empty()) {
+        return label
+            .strip_suffix(&format!(".{qualified}"))
+            .map(str::to_string);
+    }
+    let segment_count = label.split('.').count();
+    if segment_count < 3 {
+        return None;
+    }
+    let module_end = label
+        .char_indices()
+        .filter(|(_, ch)| *ch == '.')
+        .nth_back(1)
+        .map(|(index, _)| index)?;
+    Some(label[..module_end].to_string())
+}
+
+fn test_file_path_from_module(module: &str) -> Option<String> {
+    if module.is_empty()
+        || module.contains('/')
+        || module.contains('\\')
+        || module.split('.').any(str::is_empty)
+    {
+        return None;
+    }
+    Some(format!("{}.py", module.replace('.', "/")))
 }
 
 fn rewrite_unittest_command(command: &str, file: &str, windows: bool) -> Option<String> {
