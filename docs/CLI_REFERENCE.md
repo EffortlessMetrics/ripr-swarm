@@ -4791,6 +4791,7 @@ Usage:
                      [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH]
                      [--out PATH] [--out-md PATH]
   ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
+                         [--suppression-policy PATH]
   ripr reports ci-summary [--full] [--root PATH] [--base-ref REF]
                           [--upload-sarif VALUE] [--gate-baseline VALUE]
                           [--comment-mode MODE]
@@ -4841,6 +4842,10 @@ CI packet options:
                         condition, to reproduce one step locally.
   --quiet               Run every step with RIPR_QUIET=1, dropping their
                         progress and `wrote <path>` lines.
+  --suppression-policy PATH
+                        Suppression policy for check, review-comments and SARIF
+                        steps. Overrides RIPR_SUPPRESSION_POLICY and the
+                        configured [suppressions] path from ripr.toml.
 
 CI summary options:
   --full                Preview the detailed report sections locally from the
@@ -4999,6 +5004,7 @@ Run the generated CI workflow's RIPR steps and write its artifact packet.
 
 Usage:
   ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
+                         [--suppression-policy PATH]
 
 CI packet options:
   --root PATH           Checkout to analyze and write target/ripr and target/ci
@@ -5007,6 +5013,10 @@ CI packet options:
                         condition, to reproduce one step locally.
   --quiet               Run every step with RIPR_QUIET=1, dropping their
                         progress and `wrote <path>` lines.
+  --suppression-policy PATH
+                        Suppression policy for check, review-comments and SARIF
+                        steps. Overrides RIPR_SUPPRESSION_POLICY and the
+                        configured [suppressions] path from ripr.toml.
 
 The CI packet runs the RIPR steps of the `ripr init --ci github` workflow:
 pilot, the agent-loop start, the PR diff capture and guidance, the inline
