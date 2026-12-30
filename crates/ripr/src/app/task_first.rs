@@ -4893,8 +4893,20 @@ pub(crate) fn non_rust_repair_guidance(
         // `root_display` is shell-quoted for the message only.
         let mut names: Vec<&str> = Vec::new();
         let mut build_steps = String::new();
-        if crate::domain::rust_markers_at(root) {
+        if crate::domain::enablement_tip_keeps_rust(root) {
             names.push("rust");
+        }
+        // The list replaces detection, so a language that is on here already
+        // stays in it (#22768).
+        if let Ok(config) = crate::config::load_for_root(root) {
+            names.extend(
+                config
+                    .languages()
+                    .enabled()
+                    .iter()
+                    .filter(|id| **id != crate::domain::LanguageId::Rust)
+                    .map(crate::domain::LanguageId::as_str),
+            );
         }
         for entry in &off {
             // The TypeScript adapter also analyzes JavaScript files.
