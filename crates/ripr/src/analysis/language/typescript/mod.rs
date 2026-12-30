@@ -383,6 +383,7 @@ mod boolean_pin_guard;
 mod boolean_projection_guard;
 #[cfg(test)]
 mod boolean_projection_guard_tests;
+mod caught_throws;
 mod close_to_guard;
 mod default_parameter_witness;
 mod implementation_tables;

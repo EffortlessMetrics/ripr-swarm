@@ -7256,7 +7256,13 @@ keys); do not take the next number.
   tell the versions apart: `a && b` to `a || b` or `a && true`, and `n > 0` to
   `n >= 0`, keep every `true`. Both conditions must only read, the result must
   be `true` or `false` itself (a called function must return nothing else),
-  and a clause the old result does not settle refuses. An edit that settles
+  and a clause the old result does not settle refuses. So does a return inside
+  the block of a `try`: the old condition may have thrown for a tested input,
+  and the `catch` returned the expected boolean (#21989). It does not refuse
+  when every judged call passes a string literal and the old expression cannot
+  throw for a string: the `catch` never ran. A return changed to a literal
+  gives the value the `catch` returned, and is judged as outside a `try`; a
+  test that checks what else the `catch` did is a known miss. An edit that settles
   both results, or only reorders or regroups the clauses, changes nothing and
   keeps its reading, and so does a line any other rule already speaks about.
   So does an edit whose two results are already worked out at a checked input
