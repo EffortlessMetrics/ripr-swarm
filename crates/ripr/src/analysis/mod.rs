@@ -314,10 +314,9 @@ pub(crate) fn is_enabled_preview_code(
         !matches!(
             language,
             language::LanguageId::Rust | language::LanguageId::Perl
-        )
-            && language.is_available()
+        ) && language.is_available()
             && pipeline::language_admits_changed_path(path, language, languages)
-            && !language::rust::partial_test_tier::is_test_support_path(path, language)
+            && !language::is_test_support_path(path, language)
     })
 }
 

@@ -9,7 +9,7 @@ use super::{
 
 /// What a pull request at a Cargo root changes in enabled preview languages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum PreviewChange {
+pub(crate) enum PreviewChange {
     /// No preview code, or not known.
     #[default]
     None,
@@ -43,7 +43,7 @@ pub(crate) struct FirstPrOptions {
     pub(crate) run_chain: bool,
     /// Preview-language code this pull request changes at a Cargo root. Set by
     /// the CLI entry once the base is known (#21573).
-    pub(super) preview_change: PreviewChange,
+    pub(crate) preview_change: PreviewChange,
     /// Test-only ceiling for `GIT_CEILING_DIRECTORIES`; `None` in production.
     pub(crate) git_ceiling: Option<PathBuf>,
 }
