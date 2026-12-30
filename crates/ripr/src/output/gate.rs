@@ -1946,12 +1946,6 @@ fn absent_changed_scope_warning(scope: &Value) -> Option<String> {
     })
 }
 
-/// The gate warning for an analysis scope that discloses reviewed-scope seams
-/// withheld as static limitations (`static_limited_omitted_seams`, present
-/// only when nonzero): ripr could not judge them, so they are not blocking
-/// candidates (the changed-scope gap seams among them are evaluated as
-/// `suppressed`, #13892) and their absence is not a clean result. A value that is not a
-/// non-negative integer warns too.
 /// Whether `analysis_scope` statements whose meaning can change across ripr
 /// builds may be taken at face value (#21666). Guidance without a
 /// `run_receipt` is unchanged legacy input (fixtures and minimal tests).
@@ -1996,6 +1990,12 @@ fn pr_guidance_producer_build_warning(pr_guidance: &Value) -> Option<String> {
     }
 }
 
+/// The gate warning for an analysis scope that discloses reviewed-scope seams
+/// withheld as static limitations (`static_limited_omitted_seams`, present
+/// only when nonzero): ripr could not judge them, so they are not blocking
+/// candidates (the changed-scope gap seams among them are evaluated as
+/// `suppressed`, #13892) and their absence is not a clean result. A value that is not a
+/// non-negative integer warns too.
 fn static_limited_scope_warning(scope: &Value) -> Option<String> {
     let value = scope.get("static_limited_omitted_seams")?;
     Some(match value.as_u64() {

@@ -1,5 +1,3 @@
-#![cfg(not(ripr_lib_test_skip = "output"))]
-
 use super::fixture_input;
 use super::*;
 use crate::output::gate::{
