@@ -258,7 +258,7 @@ fn changed_constant_with_unrelated_re_export_turn_still_classifies_scale() -> Re
     Ok(())
 }
 
-fn rates_scale_return_finding<'a>(findings: &'a [Finding], line: usize) -> Option<&'a Finding> {
+fn rates_scale_return_finding(findings: &[Finding], line: usize) -> Option<&Finding> {
     findings.iter().find(|finding| {
         finding
             .probe
@@ -452,7 +452,7 @@ fn write_method_scale_fixture(root: &Path, include_gone_module: bool) -> Result<
     )
 }
 
-fn demo_rates_scale_return_finding<'a>(findings: &'a [Finding]) -> Option<&'a Finding> {
+fn demo_rates_scale_return_finding(findings: &[Finding]) -> Option<&Finding> {
     findings.iter().find(|finding| {
         finding
             .probe
