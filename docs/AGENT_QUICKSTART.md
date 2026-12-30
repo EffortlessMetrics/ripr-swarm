@@ -42,11 +42,11 @@ when it is exactly the one ripr wrote; your own front matter is kept.
 
 The block asks for one `ripr check` and never for a second. In 60 recorded runs
 on real pull requests, agents told to repeat the check until it read
-`verify=complete` always ended on `verify=refused`, took 1.7 times as long, and
-wrote no better tests. In a smaller test, agents that broke the changed lines
+`verify=complete` always ended on `verify=refused`, took longer (a median of 215
+and 275 seconds in two versions, against 124 without ripr), and wrote no better
+tests. In a smaller test, agents that broke the changed lines
 themselves seemed to do better, with or without ripr's report. The numbers and
-their limits are in
-[#21275](https://github.com/EffortlessMetrics/ripr-swarm/issues/21275#issuecomment-8211975589).
+their limits are in the [agent evaluation](AGENT_AB_EVAL.md).
 Read ripr's report as a list of places to look; it is not evidence that an
 agent's tests are good enough.
 
@@ -89,7 +89,7 @@ Only edit tests; never change production code to clear a line.
           with exact expected values worked out from what the change is meant to do, not copied from a run. Rust: `assert_eq!`, not `.is_some()` or `.is_empty()`.
           It must fail on the break and pass on the real code. Write nothing for a break that a test already notices.
           If the real code returns a value the change does not intend, or another test fails, STOP and report it; do not pin it.
-5. DONE   Stop when each behavior on the list has a break that a test notices, and run the whole suite once. Report the tests you added,
+5. DONE   Stop when each behavior on the list has a break that a test notices or a reason why none can, and run the whole suite once. Report the tests you added,
           any break you left alone with the reason, and that ripr's part is static evidence that does not establish runtime bug detection.
 
 Optional guided repair of one Rust gap: commit the production change, `ripr repair <seam-id-or-probe-id> --root .` with an id the report prints, edit only the named test file, then `ripr continue`. If it refuses, go on by hand.
@@ -167,7 +167,7 @@ For one finding, pick by what the consumer is:
 ## When the agent should stop
 
 The agent is done when each behavior the change is meant to have has a break
-that some test notices, and the test suite passes. Running those tests is the
+that some test notices, or a stated reason why none can, and the test suite passes. Running those tests is the
 evidence. ripr's report is not a finish line, and the block says not to repeat
 the check to clear it.
 

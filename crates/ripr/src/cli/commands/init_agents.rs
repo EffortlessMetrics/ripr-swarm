@@ -44,7 +44,7 @@ Only edit tests; never change production code to clear a line.
           with exact expected values worked out from what the change is meant to do, not copied from a run. {advice}
           It must fail on the break and pass on the real code. Write nothing for a break that a test already notices.
           If the real code returns a value the change does not intend, or another test fails, STOP and report it; do not pin it.
-5. DONE   Stop when each behavior on the list has a break that a test notices, and run the whole suite once. Report the tests you added,
+5. DONE   Stop when each behavior on the list has a break that a test notices or a reason why none can, and run the whole suite once. Report the tests you added,
           any break you left alone with the reason, and that ripr's part is static evidence that does not establish runtime bug detection.
 
 {repair}
