@@ -476,6 +476,7 @@ test = [
   { name = "receipt_cross_ref_advice", path = "tests/receipt_cross_ref_advice.rs", test = false },
   { name = "receipt_ledger_round_trip", path = "tests/receipt_ledger_round_trip.rs", test = false },
   { name = "receiver_constructor_boundary", path = "tests/receiver_constructor_boundary.rs", test = false },
+  { name = "receiver_same_value_20969", path = "tests/receiver_same_value_20969.rs", test = false },
   { name = "receiver_unestablished_limit", path = "tests/receiver_unestablished_limit.rs", test = false },
   { name = "record_literal_argument_field_inputs", path = "tests/record_literal_argument_field_inputs.rs", test = false },
   { name = "recording_double_credit", path = "tests/recording_double_credit.rs", test = false },
@@ -563,6 +564,7 @@ test = [
   { name = "standard_wrapper_disclosure", path = "tests/standard_wrapper_disclosure.rs", test = false },
   { name = "starter_examples", path = "tests/starter_examples.rs", test = false },
   { name = "string_continuation_text_probe_family", path = "tests/string_continuation_text_probe_family.rs", test = false },
+  { name = "struct_field_same_value_20934", path = "tests/struct_field_same_value_20934.rs", test = false },
   { name = "subdirectory_root_repair_route", path = "tests/subdirectory_root_repair_route.rs", test = false },
   { name = "tail_witness_cfg_twin", path = "tests/tail_witness_cfg_twin.rs", test = false },
   { name = "task_first_facade", path = "tests/task_first_facade.rs", test = false },
@@ -700,6 +702,7 @@ test = [
   { name = "workflow_publish_interruption", path = "tests/workflow_publish_interruption.rs", test = false },
   { name = "workspace_feature_unification", path = "tests/workspace_feature_unification.rs", test = false },
   { name = "wrapped_call_arguments_helper_chain", path = "tests/wrapped_call_arguments_helper_chain.rs", test = false },
+  { name = "written_same_value_20986", path = "tests/written_same_value_20986.rs", test = false },
   { name = "zero_factor_product_19699", path = "tests/zero_factor_product_19699.rs", test = false },
 ]
 # END suite members

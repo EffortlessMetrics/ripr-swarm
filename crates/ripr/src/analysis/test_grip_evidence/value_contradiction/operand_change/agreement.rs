@@ -15,10 +15,10 @@
 use super::Operand;
 use super::float::{Float, Width};
 use super::{
-    OperandFiles, Reading, baseline_text, count_name_tokens, invisibility_operands,
+    OperandFiles, Reading, Receiver, baseline_text, count_name_tokens, invisibility_operands,
     mask_comments_and_strings, parse_clean_source_file_memoized, versions,
 };
-use crate::analysis::facts::{FunctionImplContext, FunctionSummary, TestFact as TestSummary};
+use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use ra_ap_syntax::{
     AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken, ast,
     ast::{HasAttrs, HasName},
@@ -45,11 +45,11 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
     let Some(baseline) = baseline_text(current, change, files.old_owner) else {
         return false;
     };
-    // A method's `self`, and what a function writes for its caller, are not read.
-    let Some(body) = versions(current, &baseline)
-        .filter(|body| !body.writes_any())
-        .filter(|_| !matches!(owner.impl_context, FunctionImplContext::Impl { .. }))
-    else {
+    let receiver = files
+        .owner_source
+        .and_then(|source| Receiver::read(owner, source))
+        .map(Rc::new);
+    let Some(body) = versions(receiver.as_deref(), current, &baseline) else {
         return false;
     };
     let mut agreeing = None;
@@ -60,12 +60,14 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
         }
         let give_versions = |mut reading: Reading<'a>| {
             reading.body_owner = Some(Rc::clone(&body));
+            reading.receiver = receiver.clone();
             reading
         };
         // A call whose result no assertion reads still fails the test when it
         // panics, so it has to have a value on both versions.
         let last = test.assertions.last().map_or("", |last| &last.text);
-        if let Some(reading) = Reading::of(owner, forwarders, test, last, files)
+        if !body.writes_any()
+            && let Some(reading) = Reading::of(owner, forwarders, test, last, files)
             && !give_versions(reading).dropped_calls_return()
         {
             return false;
@@ -79,14 +81,21 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
                 || operands.iter().any(|operand| {
                     reading.may_hold_call(operand.binding.as_deref().unwrap_or(&operand.text), 0)
                 });
-            if !holds_call {
+            // #20986: an assertion after the call reads what the owner wrote.
+            if !holds_call && (!body.writes_any() || reading.call_tokens(&test.body) == 0) {
                 continue;
             }
             let reading = give_versions(reading);
-            if operands.is_empty() || reading.agree(&operands) != Some(true) {
-                return false;
+            let agrees = if holds_call {
+                reading.agree(&operands).filter(|_| !operands.is_empty())
+            } else {
+                reading.leaves_one_value(&operands)
+            };
+            match agrees {
+                Some(true) => agreeing = Some(reading),
+                Some(false) => return false,
+                None => return false,
             }
-            agreeing = Some(reading);
         }
     }
     let names: Vec<&str> = std::iter::once(owner)
@@ -94,7 +103,9 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
         .map(|function| function.name.as_str())
         .collect();
     if agreeing.is_none()
-        || tests.iter().any(|test| checks_by_hand(&test.body, &names))
+        || tests
+            .iter()
+            .any(|test| checks_by_hand(&test.body, &names, body.writes_any()))
         || run_by_another_name(owner, forwarders, tests, sources)
     {
         return false;
@@ -138,8 +149,8 @@ impl Reading<'_> {
 /// in `names` than compare it in an assertion: `if owner(5) != 7 { panic!() }`,
 /// `let Some(n) = owner(5) else { .. }`, `owner(5).unwrap();`. A local that
 /// holds such a result is followed the same way. A call alone (`owner(5);`) may
-/// be there to panic.
-fn checks_by_hand(body: &str, names: &[&str]) -> bool {
+/// be there to panic, unless the function `writes` what an assertion then reads.
+fn checks_by_hand(body: &str, names: &[&str], writes: bool) -> bool {
     let Some(parse) = parse_clean_source_file_memoized(body) else {
         return true;
     };
@@ -209,7 +220,11 @@ fn checks_by_hand(body: &str, names: &[&str]) -> bool {
             {
                 return Some(Place::Checked);
             }
-            ast::ExprStmt::cast(node).map(|_| Place::Checked)
+            let statement = ast::ExprStmt::cast(node)?;
+            Some(match statement.expr() {
+                Some(call) if writes && holds_one_call(&call, names) => Place::Harmless,
+                _ => Place::Checked,
+            })
         });
         match place {
             Some(Place::Harmless) => {}

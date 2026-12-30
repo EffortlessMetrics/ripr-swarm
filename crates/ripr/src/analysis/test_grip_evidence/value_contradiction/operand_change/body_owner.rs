@@ -45,6 +45,12 @@ pub(super) enum Lent {
     Written,
 }
 
+/// What a call leaves behind: the receiver, then each argument.
+pub(super) struct Written {
+    pub(super) receiver: Option<Operand>,
+    pub(super) arguments: Vec<Operand>,
+}
+
 /// A type as its values are held: the integer type of a number inside it, and
 /// the value `unwrap_or_default` gives for an `Option` that is `None`.
 #[derive(Clone, Debug)]
@@ -79,12 +85,13 @@ impl BodyOwner {
         &self,
         reading: &Reading<'_>,
         version: Version,
+        receiver: Option<Operand>,
         arguments: Vec<Operand>,
     ) -> Option<Operand> {
-        self.of(version).at(reading, version, arguments)
+        self.of(version).at(reading, version, receiver, arguments)
     }
 
-    fn of(&self, version: Version) -> &Body {
+    pub(super) fn of(&self, version: Version) -> &Body {
         match version {
             Version::Current => &self.current,
             Version::Baseline => &self.baseline,
@@ -97,18 +104,46 @@ impl BodyOwner {
     /// two values. The inputs are the numbers and texts `seeds` spells, and
     /// their neighbors.
     pub(super) fn separates(&self, reading: &Reading<'_>, seeds: &Seeds) -> bool {
-        let choices: Option<Vec<Vec<Operand>>> = self
+        // A method's receiver is tried like a first argument.
+        let is_method = self.current.receiver.is_some();
+        let receivers = is_method.then(|| reading.receiver.as_ref().map(|of| of.samples(seeds)));
+        let parameters = self
             .current
             .parameters
             .iter()
-            .map(|(_, _, declared)| Some(declared.samples(seeds)).filter(|of| !of.is_empty()))
+            .map(|(_, _, declared)| Some(declared.samples(seeds)));
+        let choices: Option<Vec<Vec<Operand>>> = receivers
+            .into_iter()
+            .chain(parameters)
+            .map(|of| of.filter(|of| !of.is_empty()))
             .collect();
         choices.is_some_and(|choices| {
-            combinations(&choices).any(|arguments| {
-                let returns = |version| self.at(reading, version, arguments.clone());
-                returns(Version::Current)
-                    .zip(returns(Version::Baseline))
-                    .is_some_and(|(changed, unchanged)| !changed.same(&unchanged))
+            combinations(&choices).any(|mut arguments| {
+                let receiver = is_method.then(|| arguments.remove(0));
+                let leaves = |version| {
+                    let body = self.of(version);
+                    let (receiver, arguments) = (receiver.clone(), arguments.clone());
+                    if !body.writes_any() {
+                        return Some(vec![body.at(reading, version, receiver, arguments)?]);
+                    }
+                    let written = body.written(reading, version, receiver, arguments)?;
+                    Some(
+                        written
+                            .receiver
+                            .into_iter()
+                            .chain(written.arguments)
+                            .collect(),
+                    )
+                };
+                leaves(Version::Current)
+                    .zip(leaves(Version::Baseline))
+                    .is_some_and(|(changed, unchanged): (Vec<_>, Vec<_>)| {
+                        changed.len() == unchanged.len()
+                            && changed
+                                .iter()
+                                .zip(&unchanged)
+                                .any(|(changed, unchanged)| !changed.same(unchanged))
+                    })
             })
         })
     }
@@ -120,22 +155,44 @@ impl BodyOwner {
 }
 
 impl Body {
-    /// The value the body returns, run on `arguments`.
+    /// The value the body returns, run on `receiver` and `arguments`.
     pub(super) fn at(
         &self,
         reading: &Reading<'_>,
         version: Version,
+        receiver: Option<Operand>,
         arguments: Vec<Operand>,
     ) -> Option<Operand> {
         // A caller of this one does not see what the call writes.
         if self.writes_any() {
             return None;
         }
-        let mut names = self.bound(arguments)?;
+        let mut names = self.bound(receiver, arguments)?;
         match run(reading, version, &self.block, &mut names)? {
             Exit::Returned(value) | Exit::Tail(value) => self.returned.hold(value),
             Exit::Through => None,
         }
+    }
+
+    /// #20986: what a call on `receiver` and `arguments` leaves in them. `None`
+    /// when the body holds a statement that is not read.
+    pub(super) fn written(
+        &self,
+        reading: &Reading<'_>,
+        version: Version,
+        receiver: Option<Operand>,
+        arguments: Vec<Operand>,
+    ) -> Option<Written> {
+        let mut names = self.bound(receiver, arguments)?;
+        run(reading, version, &self.block, &mut names)?;
+        Some(Written {
+            receiver: names.remove("self"),
+            arguments: self
+                .parameters
+                .iter()
+                .map(|(name, _, declared)| declared.hold(names.remove(name)?))
+                .collect::<Option<_>>()?,
+        })
     }
 
     /// Whether the caller sees anything the function writes.
@@ -147,11 +204,27 @@ impl Body {
                 .any(|(_, lent, _)| *lent == Lent::Written)
     }
 
-    fn bound(&self, arguments: Vec<Operand>) -> Option<BTreeMap<String, Operand>> {
-        if arguments.len() != self.parameters.len() || self.receiver.is_some() {
+    /// Whether the caller sees what the function writes to the parameter at
+    /// `position`, or to `self`.
+    pub(super) fn writes(&self, position: Option<usize>) -> bool {
+        let lent = match position {
+            None => self.receiver,
+            Some(position) => self.parameters.get(position).map(|(_, lent, _)| *lent),
+        };
+        lent == Some(Lent::Written)
+    }
+
+    fn bound(
+        &self,
+        receiver: Option<Operand>,
+        arguments: Vec<Operand>,
+    ) -> Option<BTreeMap<String, Operand>> {
+        if arguments.len() != self.parameters.len() || receiver.is_some() != self.receiver.is_some()
+        {
             return None;
         }
         let mut names = BTreeMap::new();
+        names.extend(receiver.map(|receiver| (String::from("self"), receiver)));
         for ((name, _, declared), argument) in self.parameters.iter().zip(arguments) {
             // Only these are certain to hold the argument's value as the call
             // spells it.

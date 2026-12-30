@@ -30,6 +30,8 @@ mod receipt_cross_ref_advice;
 mod receipt_ledger_round_trip;
 #[path = "receiver_constructor_boundary.rs"]
 mod receiver_constructor_boundary;
+#[path = "receiver_same_value_20969.rs"]
+mod receiver_same_value_20969;
 #[path = "receiver_unestablished_limit.rs"]
 mod receiver_unestablished_limit;
 #[path = "record_literal_argument_field_inputs.rs"]

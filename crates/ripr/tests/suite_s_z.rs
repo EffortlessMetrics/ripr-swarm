@@ -62,6 +62,8 @@ mod standard_wrapper_disclosure;
 mod starter_examples;
 #[path = "string_continuation_text_probe_family.rs"]
 mod string_continuation_text_probe_family;
+#[path = "struct_field_same_value_20934.rs"]
+mod struct_field_same_value_20934;
 #[path = "subdirectory_root_repair_route.rs"]
 mod subdirectory_root_repair_route;
 #[path = "tail_witness_cfg_twin.rs"]
@@ -158,5 +160,7 @@ mod workflow_publish_interruption;
 mod workspace_feature_unification;
 #[path = "wrapped_call_arguments_helper_chain.rs"]
 mod wrapped_call_arguments_helper_chain;
+#[path = "written_same_value_20986.rs"]
+mod written_same_value_20986;
 #[path = "zero_factor_product_19699.rs"]
 mod zero_factor_product_19699;

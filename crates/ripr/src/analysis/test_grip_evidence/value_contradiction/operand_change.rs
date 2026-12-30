@@ -41,10 +41,13 @@ mod agreement;
 mod body_owner;
 mod float;
 mod part_read;
+mod receiver;
+mod written;
 
 pub(in crate::analysis) use agreement::tests_agree_on_the_change;
 use body_owner::BodyOwner;
 use float::Float;
+use receiver::Receiver;
 
 /// Local bindings and wrapper calls nested deeper than this are not read.
 const MAX_DEPTH: usize = 8;
@@ -68,6 +71,9 @@ pub(in crate::analysis) struct OperandFiles<'a> {
     /// more than once (`return "0sec"` beside a tail `"0sec"`) does not say
     /// which one the diff wrote.
     pub(in crate::analysis) old_owner: Option<&'a str>,
+    /// The owner's file, which declares the type a changed method reads as
+    /// `self` (#20969).
+    pub(in crate::analysis) owner_source: Option<&'a str>,
 }
 
 /// Whether the one compared operand of `oracle_text` that calls `owner` or one
@@ -99,6 +105,20 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     let operands = invisibility_operands(oracle_text, reading.test_body);
     let current = owner.body.as_str();
     let baseline = baseline_text(current, change, files.old_owner);
+    if files.returned_value_change
+        && let Some(baseline) = &baseline
+    {
+        reading.receiver = files
+            .owner_source
+            .and_then(|source| Receiver::read(owner, source))
+            .map(Rc::new);
+        reading.body_owner = versions(reading.receiver.as_deref(), current, baseline);
+        if reading.leaves_one_value(&operands) == Some(true) {
+            return !(files.rebind_a_read_name)(true);
+        }
+        reading.receiver = None;
+        reading.body_owner = None;
+    }
     let mut holding = operands
         .iter()
         .map(|operand| operand.binding.as_deref().unwrap_or(&operand.text))
@@ -108,8 +128,12 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     };
     if let Some(baseline) = &baseline {
         reading.owner = OwnerVersions::read(current, baseline);
+        reading.receiver = files
+            .owner_source
+            .and_then(|source| Receiver::read(owner, source))
+            .map(Rc::new);
         if reading.owner.is_none() {
-            reading.body_owner = versions(current, baseline);
+            reading.body_owner = versions(reading.receiver.as_deref(), current, baseline);
         }
     }
     let collapses =
@@ -122,15 +146,21 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         // exit. #20956: the integer fold reads no `match` and no float, so an
         // owner it holds is run as a body too.
         reading.owner = None;
-        reading.body_owner = baseline.and_then(|baseline| versions(current, &baseline));
+        reading.body_owner =
+            baseline.and_then(|baseline| versions(reading.receiver.as_deref(), current, &baseline));
         hides = reading.body_owner.is_some() && reading.agree(&operands) == Some(true);
     }
     hides && !(files.rebind_a_read_name)(reading.body_owner.is_some())
 }
 
-/// The owner's two texts as bodies to run.
-fn versions(current: &str, baseline: &str) -> Option<Rc<BodyOwner>> {
-    BodyOwner::read(current, baseline).map(Rc::new)
+/// The owner's two texts as bodies to run, with the type's name in place of
+/// `Self` in a method or an associated function.
+fn versions(receiver: Option<&Receiver>, current: &str, baseline: &str) -> Option<Rc<BodyOwner>> {
+    match receiver {
+        Some(of) => BodyOwner::read(&of.spell_out(current), &of.spell_out(baseline)),
+        None => BodyOwner::read(current, baseline),
+    }
+    .map(Rc::new)
 }
 
 /// The owner's text before the change: `current` with the one place that
@@ -446,6 +476,8 @@ struct Reading<'a> {
     owner: Option<OwnerVersions>,
     /// The owner's body, when `owner` does not hold what it returns.
     body_owner: Option<Rc<BodyOwner>>,
+    /// The type the owner is a method of.
+    receiver: Option<Rc<Receiver>>,
     test_body: &'a str,
     /// The assertion's text, read where it occurs once in the body.
     assertion: &'a str,
@@ -488,6 +520,7 @@ impl<'a> Reading<'a> {
                 .collect(),
             owner: None,
             body_owner: None,
+            receiver: None,
             test_body: test.body.as_str(),
             assertion: oracle_text.trim(),
             initializers: RefCell::default(),
@@ -807,6 +840,15 @@ impl Reading<'_> {
                         eval(body_owner::constant_closure(&argument).or(Some(argument)))
                     })
                     .collect::<Option<Vec<_>>>()?;
+                if let (Scope::Test, Some(declared), Some(body)) =
+                    (scope, &self.receiver, &self.body_owner)
+                    && self
+                        .names
+                        .first()
+                        .is_some_and(|owner| *owner == name.text())
+                {
+                    return body.at(self, version, Some(declared.hold(receiver)?), arguments);
+                }
                 let value = body_owner::container_method(name.text(), &receiver, &arguments)
                     .or_else(|| part_read::part_method(call, name.text(), &receiver, &arguments))
                     .or_else(|| method_value(name.text(), receiver, &arguments))?;
@@ -856,6 +898,12 @@ impl Reading<'_> {
                     Scope::Owner(_) => {}
                 }
                 let arguments = arguments()?;
+                if let (Scope::Test, Some(receiver)) = (scope, &self.receiver)
+                    && let Some(value) =
+                        receiver.constructed(self, version, &call.expr()?, arguments.clone())
+                {
+                    return Some(value);
+                }
                 standard_call(call, &arguments).or_else(|| {
                     self.body_owner.as_ref()?;
                     body_owner::tuple_struct(call, arguments)
@@ -885,7 +933,7 @@ impl Reading<'_> {
     ) -> Option<Operand> {
         let Some(below) = position.checked_sub(1) else {
             if let Some(body) = &self.body_owner {
-                return body.at(self, version, arguments);
+                return body.at(self, version, None, arguments);
             }
             let arguments = arguments
                 .into_iter()

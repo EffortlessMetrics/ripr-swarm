@@ -83,12 +83,17 @@ fn probe_change<'a>(
 
 /// #20831: whether the related tests have one value on both versions of a
 /// change that another input tells apart, so that none of them observes it.
-/// The other kinds of change are not asked about.
+/// A `CallDeletion` probe asks whether a test notices the call gone, which two
+/// versions that both hold it say nothing about.
+/// A changed condition is not asked about.
 pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bool {
     let Some(owner) = context.owner_fn.filter(|_| {
         matches!(
             context.probe.family,
-            ProbeFamily::ReturnValue | ProbeFamily::MatchArm
+            ProbeFamily::ReturnValue
+                | ProbeFamily::FieldConstruction
+                | ProbeFamily::MatchArm
+                | ProbeFamily::SideEffect
         )
     }) else {
         return false;
@@ -133,6 +138,11 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
             rebind_a_read_name: &|_| false,
             returned_value_change: true,
             old_owner: old_owner.as_deref(),
+            owner_source: context
+                .index
+                .files()
+                .get(&owner.file)
+                .map(|facts| facts.data().source.as_ref()),
         },
     );
     agree
@@ -209,7 +219,8 @@ pub(in crate::analysis) struct ClassifiedProbeEvidence {
     /// too (`assigned_field_weak_read_start`), or reads only other fields of
     /// the receiver (RIPR-SPEC-0228 examples 3, 4 and 6;
     /// `assigned_field_gap_is_placed`). Only then does a weakly exposed field
-    /// assignment keep its class instead of abstaining.
+    /// assignment keep its class instead of abstaining. Also set when the
+    /// assertion reads the field and finds one value on both versions (#20986).
     pub(in crate::analysis) assigned_field_weakly_read: bool,
     /// When the reveal is not fully established: where a refused related
     /// assertion is, why it was refused, and whether its text calls the
@@ -2959,6 +2970,11 @@ impl ClassifiedProbeEvidence {
                         rebind_a_read_name: &rebind_a_read_name,
                         returned_value_change: context.tests_agree,
                         old_owner: old_owner.as_deref(),
+                        owner_source: context
+                            .index
+                            .files()
+                            .get(&owner.file)
+                            .map(|facts| facts.data().source.as_ref()),
                     };
                     change.is_some_and(|(before, after)| {
                         crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
@@ -4513,6 +4529,8 @@ impl ClassifiedProbeEvidence {
             pin_syntax,
             &mut related_tests,
         );
+        let one_value_on_both_versions =
+            discriminate.summary == crate::analysis::classify::OWNER_VALUE_MASKED;
         Self {
             ripr,
             evidence,
@@ -4532,7 +4550,7 @@ impl ClassifiedProbeEvidence {
             discriminate,
             reach_ruled_out,
             proximity_reach_of_named_owner,
-            assigned_field_weakly_read,
+            assigned_field_weakly_read: assigned_field_weakly_read || one_value_on_both_versions,
             assertion_refusal,
             refusals_are_analyzer_limits,
             mixed_refusal_is_analyzer_limit,
