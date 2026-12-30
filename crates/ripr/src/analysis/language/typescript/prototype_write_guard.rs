@@ -1036,16 +1036,45 @@ fn prototype_wire_lhs_assigns_to_class<'a>(
         return None;
     }
     let lhs = before.strip_suffix(".prototype")?.trim_end();
-    if lhs.is_empty()
-        || lhs == class_name
-        || !lhs.chars().all(is_javascript_identifier_char)
-    {
+    let alias = prototype_wire_lhs_trailing_identifier(lhs)?;
+    if alias == class_name {
         return None;
     }
     if !source[class_idx..].starts_with(class_key.as_str()) {
         return None;
     }
-    Some(lhs)
+    Some(alias)
+}
+
+/// Simple name at the end of the LHS text before `.prototype` on a wire assignment.
+fn prototype_wire_lhs_trailing_identifier(lhs: &str) -> Option<&str> {
+    let lhs = lhs.trim_end();
+    let ident_len = lhs
+        .chars()
+        .rev()
+        .take_while(|ch| is_javascript_identifier_char(*ch))
+        .count();
+    if ident_len == 0 {
+        return None;
+    }
+    let total_chars = lhs.chars().count();
+    let ident_start = lhs
+        .char_indices()
+        .nth(total_chars.saturating_sub(ident_len))?
+        .0;
+    let alias = lhs.get(ident_start..)?;
+    if alias.is_empty() || !alias.chars().all(is_javascript_identifier_char) {
+        return None;
+    }
+    let prefix = lhs.get(..ident_start)?;
+    let prefix_no_space_tab = prefix.trim_end_matches(|ch: char| ch == ' ' || ch == '\t');
+    if prefix_no_space_tab.is_empty() {
+        return Some(alias);
+    }
+    match prefix_no_space_tab.chars().next_back() {
+        Some('\n' | '\r' | ';' | '{' | '}') => Some(alias),
+        _ => None,
+    }
 }
 
 fn prototype_wired_alias_mention_is_allowlisted(

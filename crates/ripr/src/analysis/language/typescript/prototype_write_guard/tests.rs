@@ -416,6 +416,13 @@ fn same_file_class_prototype_allowlisted_reads_are_not_mutations() {
         "class Num { min() {} }\nObject.keys(Num.prototype);\n",
         "class Num { min() {} }\nconst p = Object.getPrototypeOf(Num.prototype);\n",
         "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype;\nObject.keys(create.prototype);\n",
+        "export class Num { min(n: number) { return n * 2; } }\nexport function create() { return new Num(); }\ncreate.prototype = Num.prototype;\n",
+        "export class Num { min() {} }\nexport function create() { return new Num(); }\n\ncreate.prototype = Num.prototype;\n",
+        "export class Num { min() {} }\nexport function create() { return new Num(); }\n// wire factory prototype\ncreate.prototype = Num.prototype;\n",
+        "class Num { min() {} }\nfunction create() { return new Num(); }\ncreate.prototype = Num.prototype;\nexport default create;\n",
+        "class Num { min() {} }\nfunction create() { return new Num(); }\n{\ncreate.prototype = Num.prototype;\n}\n",
+        "class Num { min() {} }\nfunction create() { return new Num(); }\ncreate.prototype = Num.prototype;;\n",
+        "class Num { min() {} }\nfunction create() { return new Num(); }\n;create.prototype = Num.prototype;\n",
     ] {
         assert!(!mutated(src, "Num"), "{src}");
     }
@@ -488,6 +495,8 @@ fn same_file_class_prototype_disallowed_mentions_still_mutate() {
         ),
         "class Num { min() {} }\nfunction create() {}\n(create as any).prototype = Num.prototype;\n(create as any).prototype.min = () => true;\n",
         "class Num { min() {} }\na.b.prototype = Num.prototype;\n",
+        "class Num { min() {} }\nfunction create() {}\n(create).prototype = Num.prototype;\n",
+        "class Num { min() {} }\nfunction create() {}\nconst q = create.prototype = Num.prototype;\n",
     ] {
         assert!(mutated(src, "Num"), "{src}");
     }
