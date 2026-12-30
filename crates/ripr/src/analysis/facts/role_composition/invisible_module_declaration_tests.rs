@@ -345,6 +345,7 @@ fn dirty_alias_lib_uses_committed_snapshot_for_invisible_scan() -> Result<(), St
     write_manifest(&root)?;
     let head_lib = concat!(
         "use std::u32 as nums;\n",
+        "#[path = \".\"]\n",
         "mod outer {\n",
         "    pub fn bulk(quantity: u32) -> u32 {\n",
         "        if quantity >= 10 { 10 } else { 0 }\n",
@@ -358,7 +359,11 @@ fn dirty_alias_lib_uses_committed_snapshot_for_invisible_scan() -> Result<(), St
         "pub fn bulk(quantity: u32) -> u32 {\n    if quantity >= 10 { 10 } else { 0 }\n}\n",
     )?;
     write(&root, "src/orphan.rs", "pub fn side() -> char { 'x' }\n")?;
-    write(&root, "src/nums.rs", "pub fn same_name_module() -> u32 { 1 }\n")?;
+    write(
+        &root,
+        "src/nums.rs",
+        "pub fn same_name_module() -> u32 { 1 }\n",
+    )?;
     let files = vec![
         PathBuf::from("src/lib.rs"),
         PathBuf::from("src/orphan.rs"),
