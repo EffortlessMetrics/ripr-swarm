@@ -3189,7 +3189,10 @@ impl PythonAdapter {
                             &file_literals,
                         )
                     })
-                    .flatten();
+                    .flatten()
+                    .filter(|used| {
+                        !distinct_text::stands_in_data_file(&options.root, &changed.path, used)
+                    });
                 let no_behavior = PythonNoBehaviorContext {
                     distinct_text: None,
                     old_source: old_source.as_deref(),

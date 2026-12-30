@@ -1061,10 +1061,12 @@ fn classify_change_for_owner_inner<'a>(
     if module_value.is_empty()
         && let Some(used) = no_behavior.distinct_text
         // The text says where the value came from. A related test of the same
-        // file says that these tests reach the owner at all.
-        && related_candidates
-            .iter()
-            .any(|candidate| candidate.test.file == used.test_file)
+        // file, or an import of the package, says that these tests run this
+        // project at all.
+        && (used.imports_package
+            || related_candidates
+                .iter()
+                .any(|candidate| candidate.test.file == used.test_file))
         && let Some((test, assertion)) = all_tests
             .iter()
             .find_map(|test| Some((test, used.assertion(test)?)))

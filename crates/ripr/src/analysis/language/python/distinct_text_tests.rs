@@ -1,7 +1,9 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A changed fixed text that one test compares exactly (#21345).
 use super::PythonTest;
-use super::distinct_text::{DistinctTextUse, FileLiterals, TextEdit, distinct_text_use};
+use super::distinct_text::{
+    DistinctTextUse, FileLiterals, TextEdit, distinct_text_use, stands_in_data_file,
+};
 use super::owners_tests::extract_tests;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -318,11 +320,42 @@ fn a_value_that_is_not_text_is_not_read_where_a_class_defines_equality() {
     assert!(used.is_none(), "{used:?}");
     let used = files(DIRECT);
     assert!(used.is_some(), "{used:?}");
+    // What a run printed is text; another attribute may be anything.
+    for (read, wanted) in [(".out", true), (".stderr", true), (".value", false)] {
+        let used = files(&test.replace("make(\"1st\") ==", &format!("make(\"1st\"){read} ==")));
+        assert_eq!(used.is_some(), wanted, "{read}: {used:?}");
+    }
+}
+
+#[test]
+fn a_test_file_that_imports_the_package_is_a_test_of_the_project() {
+    for (imports, wanted) in [
+        ("from app.names import make", true),
+        ("import app\nfrom tests.tools import make", true),
+        ("from app import make", true),
+        ("from tests.tools import make", false),
+        ("from .app import make", false),
+        ("from application import make", false),
+    ] {
+        let test = DIRECT.replace("from app.names import make", imports);
+        let used = pinned_by(&test);
+        assert_eq!(
+            used.as_ref().map(|used| used.imports_package),
+            Some(wanted),
+            "{imports}: {used:?}"
+        );
+    }
 }
 
 #[test]
 fn a_short_common_or_interpreter_text_is_not_distinctive() {
-    for text in ["not valid", "pop from empty list", "100% of the names"] {
+    for text in [
+        "not valid",
+        "pop from empty list",
+        "100% of the names",
+        "the following arguments are required",
+        "cannot open it: Permission denied",
+    ] {
         let line = format!("        return \"{text}\"");
         let source = SOURCE.replace(TEXT_LINE, &line);
         let test = DIRECT.replace("is not a valid Python name", text);
@@ -375,4 +408,30 @@ fn a_message_set_right_above_its_raise_is_pinned() {
         inner,
     );
     assert!(used.is_none(), "{used:?}");
+}
+
+#[test]
+fn a_data_file_beside_the_test_or_the_module_that_holds_the_text_refuses_it() -> Result<(), String>
+{
+    let used = pinned_by(DIRECT).ok_or("the check must pin the text")?;
+    let held = "said: is not a valid Python name\n";
+    for (path, text, wanted) in [
+        ("tests/said.txt", held, true),
+        ("tests/data/deep/said.json", held, true),
+        ("app/locale/said.po", held, true),
+        ("tests/said.txt", "said: something else\n", false),
+        ("docs/changes.rst", held, false),
+        ("app/__pycache__/names.cpython-313.pyc", held, false),
+    ] {
+        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        for (path, text) in [(NAMES, SOURCE), (TEST, DIRECT), (path, text)] {
+            let path = root.path().join(path);
+            let folder = path.parent().ok_or("a file has a folder")?;
+            std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+            std::fs::write(&path, text).map_err(|error| error.to_string())?;
+        }
+        let found = stands_in_data_file(root.path(), Path::new(NAMES), &used);
+        assert_eq!(found, wanted, "{path}");
+    }
+    Ok(())
 }

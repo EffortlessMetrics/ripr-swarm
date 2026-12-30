@@ -39,9 +39,9 @@ use std::rc::Rc;
 /// Fewer words than this can stand in a program for many reasons.
 const MIN_WORDS: usize = 3;
 
-/// Runs of words CPython's own errors use. A test can see such a text without
-/// the project's line.
-const INTERPRETER_TEXTS: [&str; 28] = [
+/// Runs of words that CPython's own errors, `argparse` and click use. A test
+/// can see such a text without the project's line.
+const INTERPRETER_TEXTS: [&str; 48] = [
     "Expecting value",
     "Expecting property name",
     "Extra data",
@@ -70,6 +70,26 @@ const INTERPRETER_TEXTS: [&str; 28] = [
     "must be str",
     "must be real number",
     "out of range",
+    "arguments are required",
+    "unrecognized arguments",
+    "invalid choice",
+    "expected one argument",
+    "expected at least one",
+    "expected at most one",
+    "not allowed with argument",
+    "ambiguous option",
+    "this help message",
+    "No such option",
+    "No such command",
+    "Missing argument",
+    "Missing option",
+    "unexpected extra argument",
+    "for help.",
+    "Permission denied",
+    "Is a directory",
+    "Not a directory",
+    "File exists",
+    "Operation not permitted",
 ];
 
 /// Names that stop a test at run time, or run it another way.
@@ -89,6 +109,10 @@ const STOPPING_NAMES: [&str; 9] = [
 const REFUSED_TEST_NAMES: [&str; 8] = [
     "locals", "vars", "eval", "exec", "request", "inspect", "fail", "ANY",
 ];
+
+/// Attributes that hold the text a program wrote: of `capsys`, `caplog`,
+/// `subprocess` and the runners of click, typer and tox.
+const OUTPUT_NAMES: [&str; 6] = ["out", "err", "output", "stdout", "stderr", "text"];
 
 /// One string token of a file.
 struct Literal {
@@ -170,6 +194,12 @@ pub(super) struct DistinctTextUse {
     pub(super) assertion_line: usize,
     pub(super) old: String,
     pub(super) new: String,
+    /// The test's file imports from the package of the changed file, so the
+    /// tests of that file run this project even when no call path is found:
+    /// a command line test calls no function by name.
+    pub(super) imports_package: bool,
+    /// The run of words the check requires.
+    pub(super) text: String,
 }
 
 impl DistinctTextUse {
@@ -255,13 +285,97 @@ pub(super) fn distinct_text_use(
                 .map(|(literal, _)| literal.run_start);
             stands_alone(&text, edit.file, own_literal, sources, tests, memo).then(|| {
                 let shown = |line: Option<&str>| line.unwrap_or("(absent)").trim().to_string();
+                let imports_package = tests
+                    .iter()
+                    .filter(|test| test.file == used.test_file && test.line == used.test_line)
+                    .any(|test| imports_package_of(test, edit.file));
                 DistinctTextUse {
                     old: shown(edit.old_line),
                     new: shown(Some(edit.new_line)),
+                    imports_package,
                     ..used
                 }
             })
         })
+}
+
+/// How many entries, and how many bytes of one file, the search below reads.
+const DATA_ENTRIES: usize = 5_000;
+const DATA_BYTES: u64 = 2_000_000;
+
+/// Whether a file that is not Python holds the text beside the test or beside
+/// the changed module: a message catalog, a template or recorded output can
+/// print it without the changed line. A folder too large to search counts as
+/// one that holds it. Folders above, such as `docs`, are not searched.
+pub(super) fn stands_in_data_file(root: &Path, file: &Path, used: &DistinctTextUse) -> bool {
+    let mut open: Vec<PathBuf> = [file, used.test_file.as_path()]
+        .into_iter()
+        .filter_map(Path::parent)
+        .map(|folder| root.join(folder))
+        .collect();
+    let mut left = DATA_ENTRIES;
+    while let Some(folder) = open.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            return true;
+        };
+        for entry in entries {
+            let Ok((kind, entry)) = entry.and_then(|entry| Ok((entry.file_type()?, entry))) else {
+                return true;
+            };
+            let Some(rest) = left.checked_sub(1) else {
+                return true;
+            };
+            left = rest;
+            let path = entry.path();
+            let name = entry.file_name();
+            if kind.is_dir() {
+                // The bytecode cache repeats the module itself.
+                if name != "__pycache__" && !name.to_string_lossy().starts_with('.') {
+                    open.push(path);
+                }
+                continue;
+            }
+            if path
+                .extension()
+                .is_some_and(|end| end == "py" || end == "pyc")
+            {
+                continue;
+            }
+            let small = std::fs::metadata(&path).is_ok_and(|data| data.len() <= DATA_BYTES);
+            let free_of_text = small
+                && std::fs::read(&path).is_ok_and(|bytes| {
+                    !bytes
+                        .windows(used.text.len())
+                        .any(|part| part == used.text.as_bytes())
+                });
+            if !free_of_text {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether the test's file imports a module of the top package that holds
+/// `file`, by an absolute name (`from tox.report import HandledError` for
+/// `src/tox/config/main.py`).
+fn imports_package_of(test: &PythonTest, file: &Path) -> bool {
+    let package = file
+        .parent()
+        .into_iter()
+        .flat_map(Path::iter)
+        .filter_map(|part| part.to_str())
+        .find(|part| !matches!(*part, "src" | "lib" | "python"));
+    package.is_some_and(|package| {
+        test.imports.iter().any(|import| {
+            let module = if import.source_module.is_empty() {
+                &import.imported
+            } else {
+                &import.source_module
+            };
+            module.split('.').next() == Some(package)
+        })
+    })
 }
 
 /// The longest run of a literal outside its template fields, when it is
@@ -775,6 +889,8 @@ fn pinned_in(
                 assertion_line,
                 old: String::new(),
                 new: String::new(),
+                imports_package: false,
+                text: text.to_string(),
             })
     })
 }
@@ -865,11 +981,17 @@ fn required_side<'a>(
     function: &Function<'_>,
     text_only: bool,
 ) -> Option<&'a Expr> {
-    // `str(...)` cannot answer a comparison for itself.
+    // `str(...)` cannot answer a comparison for itself, nor can the output of
+    // a run (`capsys.readouterr().out`, `result.stderr`).
     let readable = |read: &Expr| {
         !text_only
-            || matches!(read, Expr::Call(call)
-                if matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "str"))
+            || match read {
+                Expr::Call(call) => {
+                    matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "str")
+                }
+                Expr::Attribute(attribute) => OUTPUT_NAMES.contains(&attribute.attr.as_str()),
+                _ => false,
+            }
     };
     let equal = |left: &'a Expr, right: &'a Expr| {
         let (side, read) = match (holds_text(left, text, name), holds_text(right, text, name)) {

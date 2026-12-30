@@ -967,16 +967,21 @@ unless it is one `re.escape(...)`. The text stands on the expected side only:
 written there, or in the literal `parametrize` cells of one argument that the
 test names only there. The text is
 one run of three or more words outside `{...}` fields, without `%`, and not one
-of the interpreter's own messages. It must stand nowhere else. No other string
+of the messages of the interpreter, `argparse` or click. It must stand nowhere else. No other string
 of the workspace outside the test functions may hold it, or hold two or more
 of its words that a template could complete. Nor may its letters stand
 anywhere else in the code, as a name, a comment or in another case. The test's other strings may not
 spell it. An edit that only moves the text, changes its case or punctuation, or
 extends it is not read this way. Nor is a test file or `conftest.py` that names
 a runtime skip outside its other tests. When a class of the workspace defines
-`__eq__` or `__contains__`, the compared value must be a `str(...)` call. A related test of the
-same file must reach the function. Texts that come from data files or
-installed packages are not checked, nor is code that rewrites the new text back
+`__eq__` or `__contains__`, the compared value must be a `str(...)` call or the
+output of a run (`.out`, `.err`, `.output`, `.stdout`, `.stderr`, `.text`). The
+test's file must import from the package that holds the changed file, or one of
+its tests must reach the function: a test of a command line calls no function
+by name. A file that is
+not Python and holds the text in or below the folder of the test or of the
+changed file refuses the reading too. Texts that come from other data files or
+from installed packages are not checked, nor is code that rewrites the new text back
 into the old one.
 When either bound stops the walk with a
 caller left unfollowed and no test relates to the helper or to a followed
