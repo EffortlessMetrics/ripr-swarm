@@ -915,6 +915,7 @@ impl PersistedPartialExtraction {
             "test.for registration",
             "test/it call in loop/callback/nested body",
             "runner registration kind mismatch",
+            super::tests_extract::UNMODELLED_RUNNER_IMPORT_SHAPE,
             "test runner passed to a callback",
         ]
         .into_iter()

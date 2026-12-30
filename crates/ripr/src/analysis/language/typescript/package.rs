@@ -64,6 +64,11 @@ pub(crate) struct PackageDiscovery {
     /// `test_script_rejects_file_arg`, which is also true when the manifest
     /// names no test script at all (#15624, #17529).
     pub(crate) own_test_script_runs_file: bool,
+    /// The runner and unquoted config path that `scripts.test` passes with
+    /// `--config <path>`; the verify command passes the same config when the
+    /// resolved framework is that runner, and is withheld when the path
+    /// cannot be printed (#17346).
+    pub(crate) script_framework_config: Option<(TsFramework, String)>,
     /// How much manifest/lockfile evidence backed the resolution.
     pub(crate) confidence: TsPackageConfidence,
     /// Named limitations emitted when required evidence is absent.
@@ -84,6 +89,18 @@ impl PackageDiscovery {
         self.node_test_from_typings_only = false;
         self.limitations = resolution_limitations(0, self.runner_hint.is_some());
         self.confidence = resolution_confidence(0, self.runner_hint.is_some());
+        self
+    }
+
+    /// The discovery for a test file of a runner that has no command here (ubq,
+    /// #21703). The manifest's framework and package manager may belong to the
+    /// package's other tests, and neither names this file's assertions.
+    pub(crate) fn without_runner(mut self) -> Self {
+        self.framework_hint = None;
+        self.runner_hint = None;
+        self.node_test_from_typings_only = false;
+        self.limitations = resolution_limitations(0, false);
+        self.confidence = resolution_confidence(0, false);
         self
     }
 
@@ -288,6 +305,7 @@ pub(crate) fn resolve_package_discovery(
                 own_manifest_framework: None,
                 own_config_framework: None,
                 own_test_script_runs_file: false,
+                script_framework_config: None,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![TsPackageLimitation::PackageRootNotFound],
             };
@@ -307,6 +325,7 @@ pub(crate) fn resolve_package_discovery(
             own_manifest_framework: None,
             own_config_framework: None,
             own_test_script_runs_file: false,
+            script_framework_config: None,
             confidence: TsPackageConfidence::None,
             limitations: vec![TsPackageLimitation::PackageRootNotFound],
         };
@@ -333,6 +352,7 @@ pub(crate) fn resolve_package_discovery(
                 own_manifest_framework: None,
                 own_config_framework: None,
                 own_test_script_runs_file: false,
+                script_framework_config: None,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![limitation],
             };
@@ -380,6 +400,7 @@ pub(crate) fn resolve_package_discovery(
             .and_then(|facts| own_framework_from_dependencies(&facts.dep_names)),
         own_config_framework: detect_config_file_framework(&pkg_root),
         own_test_script_runs_file: own_test_script_runs_file(manifest_facts.as_ref()),
+        script_framework_config: script_config::script_framework_config(&pkg_json_text),
         confidence,
         limitations,
     }
@@ -1071,10 +1092,15 @@ fn detect_config_file_framework(root: &Path) -> Option<TsFramework> {
 /// is flagged only when `admission::models_runner_source` also says ripr does
 /// not model it, so the recognised set stays owned by admission rather than
 /// by a second hand-maintained list here. Not candidates, because ripr
-/// already reads them: `uvu`, `tape`, `tap`, `@tapjs/*` and `@playwright/test`
+/// already reads them: `uvu`, `ubqtest`, `tape`, `tap`, `@tapjs/*` and `@playwright/test`
 /// (admission's runner modules), and `cypress` and `jasmine` (global
 /// `describe`/`it` registrations).
-const UNMODELLED_RUNNER_CANDIDATES: &[&str] = &["qunit", "zora", "@playwright/experimental-ct-*"];
+const UNMODELLED_RUNNER_CANDIDATES: &[&str] = &[
+    "qunit",
+    "zora",
+    "@playwright/experimental-ct-*",
+    "@japa/runner",
+];
 
 /// Executables of those candidates as a `scripts.test` command word.
 const UNMODELLED_RUNNER_COMMANDS: &[&str] = &["qunit", "zora"];
@@ -1112,6 +1138,7 @@ const RECOGNIZED_RUNNER_COMMANDS: &[&str] = &[
     "bun",
     "tape",
     "uvu",
+    "ubq",
     "tap",
     "playwright",
     "cypress",
@@ -1815,7 +1842,7 @@ fn verify_command_for_discovery_on(
             }
         }
     };
-    Some(cmd)
+    script_config::with_script_config(cmd, discovery, windows)
 }
 
 /// [`verify_command_for_discovery`] with the Node registration evidence for
@@ -1949,6 +1976,8 @@ fn to_relative(path: &Path, base: &Path) -> PathBuf {
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
+
+mod script_config;
 
 #[cfg(test)]
 mod tests;
