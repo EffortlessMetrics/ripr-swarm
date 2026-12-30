@@ -1,0 +1,24 @@
+{
+  "id": "ts_loop_far_inputs_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_moved_limit_loop_far_inputs_control",
+  "vector": "a_loop_fills_in_inputs_far_from_the_moved_limit",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
