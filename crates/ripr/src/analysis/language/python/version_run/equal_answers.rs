@@ -18,15 +18,17 @@
 //! came to the changed line. `a * b` made `b * a` has none: there is nothing
 //! for a test to notice, and an exact assertion on the result keeps its credit.
 
+use super::super::constant_arithmetic::method_paths_enumerated;
+
 use super::super::boundary::integer_equivalent_rewrite;
-use super::super::constant_arithmetic::{RunOwnersAndTests, method_paths_enumerated};
+use super::super::constant_arithmetic::{RunOwnersAndTests, owner_paths_enumerated};
 use super::super::module_constants::{body_bound_names, visit_exprs_in_statements};
 use super::super::module_parse::parse_module_shared;
 use super::super::owner_result_field::dedent;
 use super::super::related_tests::PythonRelatedCandidate;
 use super::super::term_activation::PythonTermEvidence;
 use super::super::{PythonOwner, PythonTest};
-use super::methods::{Arguments, Given};
+use super::methods::{Arguments, Given, Subject};
 use super::telling_input::telling_input;
 use super::witness::{Spellings, may_replace, rows, spellings, with_versions};
 use super::{Answer, BTreeMap, BTreeSet, Module, Names, Run, Value, WitnessSite, bind, walk_expr};
@@ -89,8 +91,12 @@ pub(in super::super) fn equal_answers(
         Some((seen, raises, shown, idle))
     })?;
     // The calls read are all there are.
-    let built = (!owner.class_path.is_empty()).then_some(owner.class_path.as_str());
-    if !method_paths_enumerated(owner, Some(site.source), candidates, run, built) {
+    let enumerated = if owner.class_path.is_empty() {
+        owner_paths_enumerated(owner, Some(site.source), candidates, run)
+    } else {
+        method_paths_enumerated(owner, Some(site.source), candidates, run)
+    };
+    if !enumerated {
         return None;
     }
     let shown = seen
@@ -580,23 +586,26 @@ impl Reader<'_, '_> {
             Some(object) => Some(self.arguments(object, row)?),
             None => None,
         };
-        let mut given = Given {
-            object,
-            call: self.arguments(call, row)?,
+        let subject = |module| Subject {
+            module,
+            owner: self.owner,
+            object: object.as_ref(),
         };
+        let (old, new) = (subject(self.old), subject(self.new));
+        let (positional, mut keywords) = self.arguments(call, row)?;
         // A forwarder may name the parameters it hands on otherwise.
-        for (name, _) in &mut given.call.1 {
+        for (name, _) in &mut keywords {
             let at = |parameter: &super::super::PythonParameter| parameter.name == *name;
             if let Some(at) = self.called.parameters.iter().position(at) {
                 name.clone_from(&self.owner.parameters.get(at)?.name);
             }
         }
-        let mut answer = |module: &Module<'_>| {
-            let (value, read) = module.answer(self.owner, &given)?;
+        let mut answer = |subject: Subject<'_, '_>| {
+            let (value, read) = subject.answer(positional.clone(), keywords.clone())?;
             self.read.extend(read);
             Some(value)
         };
-        let (old, new) = (answer(self.old)?, answer(self.new)?);
+        let (old, new) = (answer(old)?, answer(new)?);
         let at = usize::from(call.range().start());
         let alike = if within.compared.contains(&at) {
             // `2` and `2.0` are one value to `==`, and so are two lists.
@@ -611,6 +620,10 @@ impl Reader<'_, '_> {
         let line = within.text.get(..at)?.matches('\n').count() + within.test.line;
         let written = within.text.get(at..usize::from(call.range().end()))?;
         let text = written.split_whitespace().collect::<Vec<_>>().join(" ");
+        let given = Given {
+            object,
+            call: (positional, keywords),
+        };
         let shown = given.text(self.owner).unwrap_or_else(|| text.clone());
         self.given.push(given);
         self.raises |= matches!(new, Answer::Raised(_));

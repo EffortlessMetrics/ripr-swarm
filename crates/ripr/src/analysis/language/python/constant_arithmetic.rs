@@ -371,15 +371,15 @@ pub(super) fn owner_paths_enumerated(
     paths_enumerated(owner, owner_source, related_candidates, run, None, None)
 }
 
-/// [`owner_paths_enumerated`] for a caller that has run `built`, the class a
-/// test builds the owner's object from, and seen that building it calls nothing.
+/// [`owner_paths_enumerated`] for a method, when the caller has run its class, which a
+/// test builds the object from, and seen that building it calls nothing.
 pub(super) fn method_paths_enumerated(
     owner: &PythonOwner,
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     run: RunOwnersAndTests<'_>,
-    built: Option<&str>,
 ) -> bool {
+    let built = Some(owner.class_path.as_str());
     paths_enumerated(owner, owner_source, related_candidates, run, None, built)
 }
 

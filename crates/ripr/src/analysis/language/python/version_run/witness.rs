@@ -20,7 +20,7 @@ const MAX_SOURCE: usize = 400_000;
 
 /// Calls of the owner in a test.
 #[derive(Clone, Copy)]
-pub(super) struct Subject<'m> {
+pub(super) struct Spelled<'m> {
     /// The names the test calls it by.
     names: &'m [String],
     /// The names the test gives its module.
@@ -28,7 +28,7 @@ pub(super) struct Subject<'m> {
     owner: &'m str,
 }
 
-impl Subject<'_> {
+impl Spelled<'_> {
     pub(super) fn is_called(&self, call: &ast::ExprCall, names: &Names) -> bool {
         match call.func.as_ref() {
             Expr::Name(name) => {
@@ -123,8 +123,8 @@ pub(super) struct Spellings {
 }
 
 impl Spellings {
-    pub(super) fn subject<'m>(&'m self, owner: &'m PythonOwner) -> Subject<'m> {
-        Subject {
+    pub(super) fn subject<'m>(&'m self, owner: &'m PythonOwner) -> Spelled<'m> {
+        Spelled {
             names: &self.names,
             modules: &self.modules,
             owner: imported_name(owner),

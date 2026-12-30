@@ -146,6 +146,30 @@ impl Given {
     }
 }
 
+/// The changed function in one version of its module.
+#[derive(Clone, Copy)]
+pub(super) struct Subject<'m, 'a> {
+    pub(super) module: &'m Module<'a>,
+    pub(super) owner: &'m PythonOwner,
+    /// What a method's object is built from.
+    pub(super) object: Option<&'m Arguments>,
+}
+
+impl Subject<'_, '_> {
+    /// How the call ends and the module's names it read.
+    pub(super) fn answer(
+        &self,
+        positional: Vec<Value>,
+        keywords: Vec<(String, Value)>,
+    ) -> Option<(Answer, BTreeSet<String>)> {
+        let given = Given {
+            object: self.object.cloned(),
+            call: (positional, keywords),
+        };
+        self.module.answer(self.owner, &given)
+    }
+}
+
 impl<'a> Module<'a> {
     /// The changed function or method.
     pub(super) fn changed(&self, owner: &PythonOwner) -> Option<Function<'a>> {
