@@ -10,6 +10,10 @@
 //! re-exports, until a test file uses one. That does not show that a test
 //! notices a change: the confident "no test found" becomes "cannot tell", with
 //! the name of the test. What no used code names keeps `no_static_path`.
+//!
+//! A changed method or constructor starts from its class (#21371):
+//! `Ky.create(..)`, `new Ky(..)`. A test file that calls the changed function
+//! outside any test, as immer's do with `enableMapSet()`, is named too.
 
 use super::discovery::is_test_file;
 use super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs, import_specifiers};
@@ -39,6 +43,8 @@ const MAX_WORK: usize = 200_000;
 pub(crate) struct CallerReach {
     pub(crate) caller: String,
     pub(crate) test_file: PathBuf,
+    /// The test file calls the changed function itself, outside any test.
+    pub(crate) setup: bool,
 }
 
 /// What one module declares, imports and exports, by name only.
@@ -49,6 +55,10 @@ struct ModuleNames {
     links: OnceCell<BTreeMap<String, Vec<(String, bool)>>>,
     /// What the other top-level statements use: `describe(..)` in a test file.
     loose: Uses,
+    /// What the file calls in a top-level statement that passes no function:
+    /// `enableMapSet()`, not `describe(.., () => ..)`.
+    setup: Uses,
+    supplied: Supplied,
     imports: Vec<Imported>,
     /// `export { local as exported }`; a declaration's own export is here too.
     exports: Vec<(String, String)>,
@@ -66,6 +76,23 @@ struct ModuleNames {
     exports_kept: bool,
     /// The imports and re-exports above by the module they come from.
     from: HashMap<String, Vec<Link>>,
+}
+
+/// How often a file gives a member or a name something to hold: a class
+/// member, an object key, `x.member = ..`, `define(x, "member")`. One beside
+/// the method that is followed may replace it.
+#[derive(Clone, Debug, Default)]
+struct Supplied {
+    members: HashMap<String, usize>,
+    /// Those a class gives its instances: inside a class body, or by
+    /// `Known.prototype.member = ..`.
+    of_classes: HashMap<String, usize>,
+    /// Class bodies around the code being read.
+    depth: usize,
+    /// `Known = ..`.
+    names: BTreeSet<String>,
+    /// A class has a member whose name is a variable: `[key]() {}`.
+    any: bool,
 }
 
 /// An entry of `imports`, `forwards` or `stars`.
@@ -272,6 +299,9 @@ fn plain(member: &str) -> &str {
     member.strip_suffix(RENDERED).unwrap_or(member)
 }
 
+/// The member a `new` uses.
+const CONSTRUCTOR: &str = "constructor";
+
 /// The reading for one run. Nothing is read before the first owner asks.
 pub(crate) struct CallerReachIndex<'a> {
     graph: ModuleGraph<'a>,
@@ -476,19 +506,21 @@ impl<'a> CallerReachIndex<'a> {
 
     /// The nearest test that uses something whose code leads to `owner`.
     pub(crate) fn caller_reach_of(&self, owner: &TypeScriptOwner) -> Option<CallerReach> {
-        // A method is used through an instance; which class a value has is
-        // not read here.
-        if owner.class_name.is_some() || self.asserting.is_empty() {
+        if self.asserting.is_empty() {
             return None;
         }
         let module = self.names_of(&owner.file)?;
-        let name = module.declared_as(&owner.name);
+        // A method starts from its class.
+        let (name, member) = match &owner.class_name {
+            Some(class) => (module.declared_as(class), Some(owner.name.clone())),
+            None => (module.declared_as(&owner.name), None),
+        };
         let start = Place {
             module: normalized_module_path(&owner.file),
             exported: false,
             thrown: module.throws(&name),
             name,
-            member: None,
+            member,
             owner: true,
             alias: false,
             function: true,
@@ -513,8 +545,21 @@ impl<'a> CallerReachIndex<'a> {
                         used = true;
                         if !self.far_below_an_entry(&place, &seen)
                             && !self.replaces(&test_file, &place, &seen)
+                            && !self.supplies(&test_file, &place, &seen, owner)
                         {
                             tests.push((test_file, through));
+                        }
+                    }
+                    User::Setup(test_file) => {
+                        used = true;
+                        if !self.replaces(&test_file, &place, &seen)
+                            && !self.supplies(&test_file, &place, &seen, owner)
+                        {
+                            return Some(CallerReach {
+                                caller: shown(&place),
+                                test_file,
+                                setup: true,
+                            });
                         }
                     }
                     User::Place(next) => {
@@ -543,6 +588,7 @@ impl<'a> CallerReachIndex<'a> {
                 return Some(CallerReach {
                     caller: through.unwrap_or_else(|| shown(&place)),
                     test_file,
+                    setup: false,
                 });
             }
         }
@@ -641,6 +687,61 @@ impl<'a> CallerReachIndex<'a> {
             at = seen.get(place).and_then(Option::as_ref);
         }
         false
+    }
+
+    /// Whether a file on the way from a changed method to the test may put
+    /// something else in the place of that method, or of one that calls it: a
+    /// subclass with its own, a field, an assignment, a stub in the test.
+    fn supplies(
+        &self,
+        test_file: &Path,
+        place: &Place,
+        seen: &HashMap<Place, Option<Place>>,
+        owner: &TypeScriptOwner,
+    ) -> bool {
+        if owner.class_name.is_none() {
+            return false;
+        }
+        let mut files: BTreeSet<&Path> = BTreeSet::from([test_file]);
+        let mut members: BTreeSet<(&str, Option<&Path>)> = BTreeSet::new();
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        let mut at = Some(place);
+        while let Some(step) = at {
+            let file = self
+                .graph
+                .files
+                .get(&step.module)
+                .map(|file| file.as_path());
+            files.extend(file);
+            if let Some(member) = &step.member {
+                // An inherited member has no declaration here to leave out.
+                let declared = step.owner
+                    || file
+                        .and_then(|file| self.names_of(file))
+                        .is_some_and(|module| module.declares(&step.name, member));
+                members.insert((member, file.filter(|_| declared)));
+                names.insert(&step.name);
+            }
+            at = seen.get(step).and_then(Option::as_ref);
+        }
+        files.iter().any(|file| {
+            self.names_of(file).is_none_or(|module| {
+                let supplied = &module.supplied;
+                // `ky.create = ..` elsewhere is a member of another object.
+                let given = if *file == test_file || *file == owner.file {
+                    &supplied.members
+                } else {
+                    &supplied.of_classes
+                };
+                supplied.any
+                    || names.iter().any(|name| supplied.names.contains(*name))
+                    || members.iter().any(|(member, _)| {
+                        let own = members.contains(&(*member, Some(*file)));
+                        *member != CONSTRUCTOR
+                            && given.get(*member).copied().unwrap_or(0) > usize::from(own)
+                    })
+            })
+        })
     }
 
     /// Everything that uses `place` directly.
@@ -809,6 +910,9 @@ impl<'a> CallerReachIndex<'a> {
             if place.owner || place.alias {
                 found.retain(|user| !module.called_for(user, &import.local));
             }
+            if place.owner && module.calls_as_setup(locals, member.as_deref()) {
+                users.push(User::Setup(file.clone()));
+            }
             if module.tests_use(locals, member.as_deref(), place) {
                 users.push(User::Test(file.clone(), None));
             } else if let Some(through) = used_by_a_test(module, path, found) {
@@ -838,6 +942,8 @@ enum User {
     /// A test file, and its own declaration that stands between its tests and
     /// the place: `function Probe() { useLabel("a") }`.
     Test(PathBuf, Option<String>),
+    /// A test file that calls the changed function outside any test.
+    Setup(PathBuf),
     Place(Place),
 }
 
@@ -872,6 +978,7 @@ fn used_by_a_test(module: &ModuleNames, path: &str, found: Vec<User>) -> Option<
 fn shown(place: &Place) -> String {
     let member = place.member.as_deref().map(plain);
     match member.filter(|member| !member.is_empty()) {
+        Some(CONSTRUCTOR) => format!("new {}", place.name),
         Some(member) if place.name == DEFAULT => member.to_string(),
         Some(member) => format!("{}.{member}", place.name),
         None if place.name == DEFAULT => format!("the default export of {}", place.module),
@@ -907,13 +1014,29 @@ fn declarations_using(
     let mut users = Vec::new();
     for declared in &module.declarations {
         if locals.contains(&declared.name) {
-            // `b() { this.a() }` of the class, and `b: () => this.a()`.
+            // `b() { this.a() }` of the class, `b: () => this.a()`, and
+            // `static create() { return new Ky(); }`.
             if let Some(member) = member {
+                // Its constructor and what runs beside it.
+                if member != CONSTRUCTOR && declared.uses.this.contains(member) {
+                    users.push(User::Place(Place {
+                        thrown: used.thrown,
+                        module: path.to_string(),
+                        exported: false,
+                        name: declared.name.clone(),
+                        member: Some(CONSTRUCTOR.to_string()),
+                        owner: false,
+                        alias: false,
+                        function: true,
+                    }));
+                }
                 users.extend(
                     declared
                         .members
                         .iter()
-                        .filter(|(key, value)| key != member && value.this.contains(member))
+                        .filter(|(key, value)| {
+                            key != member && (value.this.contains(member) || uses(value))
+                        })
                         .map(|(key, _)| {
                             User::Place(Place {
                                 thrown: used.thrown,
@@ -995,6 +1118,7 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
         for statement in &ret.program.body {
             module.read_statement(statement);
         }
+        module.supplied.visit_program(&ret.program);
         Some(module)
     })
     .ok()
@@ -1002,6 +1126,12 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
 }
 
 impl Declared {
+    /// What the member of that name declared here uses.
+    fn own(&self, member: &str) -> Option<&Uses> {
+        let mut members = self.members.iter();
+        members.find(|(key, _)| key == member).map(|(_, own)| own)
+    }
+
     /// Whether `member` is a function, given that what it uses is one.
     fn is_function(&self, member: &str, used: bool) -> bool {
         let itself = self.functions.get(member);
@@ -1010,6 +1140,17 @@ impl Declared {
 }
 
 impl ModuleNames {
+    fn declares(&self, name: &str, member: &str) -> bool {
+        let mut named = self.declarations.iter().filter(|it| it.name == name);
+        named.any(|it| it.own(member).is_some())
+    }
+
+    /// Whether a top-level statement calls one of `locals`, or `member` of it.
+    fn calls_as_setup(&self, locals: &[String], member: Option<&str>) -> bool {
+        self.setup.has(locals, true)
+            && member.is_none_or(|it| (self.setup).takes(it, locals, &BTreeSet::new(), true, false))
+    }
+
     /// Everything the code here uses, by declaration and by test.
     fn all_uses(&self) -> impl Iterator<Item = &Uses> {
         let declared = self.declarations.iter().flat_map(|declared| {
@@ -1232,6 +1373,11 @@ impl ModuleNames {
                 }
                 if let Statement::ExpressionStatement(statement) = statement {
                     self.read_member_write(&statement.expression);
+                    if let Expression::CallExpression(call) = &statement.expression
+                        && !(call.arguments.iter()).any(|argument| function_of(argument).is_some())
+                    {
+                        self.setup.visit_expression(&call.callee);
+                    }
                 }
                 self.loose.visit_statement(statement);
             }
@@ -1784,6 +1930,120 @@ fn member_key(key: &PropertyKey<'_>) -> Option<String> {
         PropertyKey::PrivateIdentifier(private) => Some(format!("#{}", private.name)),
         key => key.static_name().map(|name| name.to_string()),
     }
+}
+
+impl Supplied {
+    fn supply(&mut self, member: &str) {
+        *self.members.entry(member.to_string()).or_default() += 1;
+        if self.depth > 0 {
+            *self.of_classes.entry(member.to_string()).or_default() += 1;
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Supplied {
+    fn visit_class(&mut self, class: &Class<'a>) {
+        self.depth += 1;
+        walk::walk_class(self, class);
+        self.depth -= 1;
+    }
+
+    fn visit_class_element(&mut self, element: &ClassElement<'a>) {
+        let key = match element {
+            // An overload has no body.
+            ClassElement::MethodDefinition(method) if method.value.body.is_some() => {
+                method.key.static_name()
+            }
+            ClassElement::PropertyDefinition(field) if !field.r#static => field.key.static_name(),
+            _ => None,
+        };
+        if let Some(key) = key {
+            self.supply(&key);
+        }
+        self.any |= element
+            .property_key()
+            .is_some_and(|key| element.computed() && matches!(key, PropertyKey::Identifier(_)));
+        walk::walk_class_element(self, element);
+    }
+
+    /// `constructor(public member = ..)`.
+    fn visit_formal_parameter(&mut self, parameter: &FormalParameter<'a>) {
+        if parameter.has_modifier()
+            && let Some(name) = parameter.pattern.get_identifier_name()
+        {
+            self.supply(&name);
+        }
+        walk::walk_formal_parameter(self, parameter);
+    }
+
+    /// `delete Known.prototype.member`; deleting from an instance leaves the
+    /// method of its class.
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        if unary.operator.is_delete()
+            && let Some(member) = unary.argument.get_inner_expression().as_member_expression()
+            && let Some(name) = member.static_property_name()
+            && of_prototype(member)
+        {
+            self.depth += 1;
+            self.supply(name);
+            self.depth -= 1;
+        }
+        walk::walk_unary_expression(self, unary);
+    }
+
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        if let Some(key) = property.key.static_name() {
+            self.supply(&key);
+        }
+        walk::walk_object_property(self, property);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        if let Some(name) = assignment
+            .left
+            .as_member_expression()
+            .and_then(MemberExpression::static_property_name)
+        {
+            let prototype = assignment
+                .left
+                .as_member_expression()
+                .is_some_and(of_prototype);
+            self.depth += usize::from(prototype);
+            self.supply(name);
+            self.depth -= usize::from(prototype);
+        }
+        if let Some(Expression::Identifier(name)) = assignment
+            .left
+            .get_expression()
+            .map(Expression::get_inner_expression)
+        {
+            self.names.insert(name.name.to_string());
+        }
+        if let Some(name) = assignment.left.get_identifier_name() {
+            self.names.insert(name.to_string());
+        }
+        walk::walk_assignment_expression(self, assignment);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        // `spyOn(x, "member")`, not `describe("member", ..)`.
+        for argument in call.arguments.iter().skip(1) {
+            if let Argument::StringLiteral(name) = argument {
+                self.supply(&name.value);
+            }
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+/// `Known.prototype.member`.
+fn of_prototype(member: &MemberExpression<'_>) -> bool {
+    member
+        .object()
+        .get_inner_expression()
+        .as_member_expression()
+        .and_then(MemberExpression::static_property_name)
+        == Some("prototype")
 }
 
 fn uses_of(read: impl FnOnce(&mut Uses)) -> Uses {
@@ -2425,7 +2685,15 @@ impl<'a> Visit<'a> for Uses {
         }
     }
 
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        self.use_member(CONSTRUCTOR, root_of(&new.callee), true);
+        walk::walk_new_expression(self, new);
+    }
+
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if matches!(call.callee, Expression::Super(_)) {
+            self.property(&format!("super.{CONSTRUCTOR}"), true);
+        }
         let Some((names, arguments)) = callee_chain(&call.callee) else {
             walk::walk_call_expression(self, call);
             return;

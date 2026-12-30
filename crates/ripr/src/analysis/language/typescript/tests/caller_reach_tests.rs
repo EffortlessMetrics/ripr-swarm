@@ -743,6 +743,97 @@ fn a_class_component_leads_to_what_its_methods_render() -> Result<(), String> {
     Ok(())
 }
 
+fn sized<'a>(size: &'a str, caller: &'a str, test: &'a str) -> [(&'a str, &'a str); 3] {
+    [
+        ("src/size.ts", size),
+        ("src/persist.ts", caller),
+        ("test/persist.test.ts", test),
+    ]
+}
+
+/// Cut down from ky, whose exported function calls `Ky.create(..)`, which
+/// runs `new Ky(..)` (#21371).
+#[test]
+fn a_method_or_constructor_is_followed_where_its_class_is_named() -> Result<(), String> {
+    let created = "export class Size {\n  n: number;\n  static create(n: number) {\n    return new Size(n).n;\n  }\n  static other() {\n    return 0;\n  }\n  constructor(n: number) {\n    this.n = n;\n  }\n}\n";
+    let in_create = created.replace("return new Size(n).n;", "return n + 1;");
+    let in_constructor = created.replace(
+        "this.n = n;",
+        "if (n < 0) {\n  return n + 1;\n    }\n    this.n = n;",
+    );
+    let caller = "import { Size } from \"./size\";\nconst sized = (n: number) => Size.create(n);\nexport const persist = [sized][0];\nexport const isSize = (value: unknown) => value instanceof Size;\nexport const zero = () => Size.other();\n";
+    let persist = "`test/persist.test.ts` uses `persist`, whose code leads to it";
+    for (label, size, owner) in [
+        ("reach-static", &in_create, "`Size.create`"),
+        ("reach-constructor", &in_constructor, "`new Size`"),
+    ] {
+        reached(
+            label,
+            "src/size.ts",
+            &sized(size, caller, TEST_PERSIST),
+            persist,
+        )?;
+        reached(
+            label,
+            "src/size.ts",
+            &sized(size, caller, TEST_PERSIST),
+            owner,
+        )?;
+        // Naming the class, or another member of it, leads to neither.
+        for (tested, call, expected) in [("isSize", "isSize(1)", "false"), ("zero", "zero()", "0")]
+        {
+            let test = TEST_PERSIST
+                .replace("persist(1)", call)
+                .replace("{ persist }", &format!("{{ {tested} }}"))
+                .replace("toBe(2)", &format!("toBe({expected})"));
+            let other = finding(label, "src/size.ts", &sized(size, caller, &test))?;
+            assert_eq!(other.class, ExposureClass::NoStaticPath, "{label} {tested}");
+        }
+    }
+    Ok(())
+}
+
+/// Cut down from immer, whose suites call `enableMapSet()` once per file.
+#[test]
+fn a_test_file_that_calls_the_function_outside_any_test_is_named() -> Result<(), String> {
+    let plugin = "const loaded: Array<(n: number) => number> = [];\nexport function enable() {\n  loaded.push((n: number) => {\n  return n + 1;\n  });\n}\nexport const persist = (n: number) => loaded[0](n);\n";
+    let test = |setup: &str| {
+        format!(
+            "import {{ expect, it, vi }} from \"vitest\";\nimport {{ enable, persist }} from \"../src/plugin\";\n{setup}\nit(\"persists\", () => {{\n  expect(persist(1)).toBe(2);\n}});\n"
+        )
+    };
+    let says = "`test/plugin.test.ts` calls `enable` for the whole file, outside any test.";
+    reached(
+        "reach-setup",
+        "src/plugin.ts",
+        &[
+            ("src/plugin.ts", plugin),
+            ("test/plugin.test.ts", &test("enable();")),
+        ],
+        says,
+    )?;
+    for (label, setup) in [
+        ("unreached-no-setup", ""),
+        ("unreached-other-setup", "persist(0);"),
+        ("unreached-setup-value", "console.log(enable);"),
+        (
+            "unreached-setup-mock",
+            "vi.mock(\"../src/plugin\", () => ({ enable: () => 0, persist: () => 2 }));\nenable();",
+        ),
+    ] {
+        let finding = finding(
+            label,
+            "src/plugin.ts",
+            &[
+                ("src/plugin.ts", plugin),
+                ("test/plugin.test.ts", &test(setup)),
+            ],
+        )?;
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    Ok(())
+}
+
 /// A use of the class that renders nothing says nothing about its methods.
 #[test]
 #[rustfmt::skip] // one row per line
