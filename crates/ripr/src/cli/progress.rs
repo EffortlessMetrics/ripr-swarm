@@ -180,7 +180,6 @@ pub(crate) fn progress_silenced(quiet_flag: bool, machine_format: bool) -> bool 
 /// small scoped runs stay on the piped-json silence policy.
 pub(crate) fn check_enables_piped_git_base_progress_with(
     quiet: bool,
-    quiet_env: Option<&str>,
     machine_format: bool,
     base_explicitly_provided: bool,
     diff_file: bool,
@@ -188,7 +187,7 @@ pub(crate) fn check_enables_piped_git_base_progress_with(
     stderr_is_terminal: bool,
     progress_env: Option<&str>,
 ) -> bool {
-    if quiet || quiet_env_value(quiet_env) {
+    if quiet {
         return false;
     }
     machine_format
@@ -206,9 +205,9 @@ pub(crate) fn check_enables_piped_git_base_progress(
     diff_file: bool,
     candidate_tree: bool,
 ) -> bool {
+    let quiet = quiet || quiet_env_value(std::env::var(QUIET_ENV).ok().as_deref());
     check_enables_piped_git_base_progress_with(
         quiet,
-        std::env::var(QUIET_ENV).ok().as_deref(),
         machine_format,
         base_explicitly_provided,
         diff_file,

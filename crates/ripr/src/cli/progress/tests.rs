@@ -85,8 +85,7 @@ fn verbose_env_value_enables_on_any_value_but_the_off_spellings() {
 fn piped_git_base_progress_respects_ripr_quiet() {
     assert!(
         !check_enables_piped_git_base_progress_with(
-            false,
-            Some("1"),
+            quiet_env_value(Some("1")),
             true,
             true,
             false,
