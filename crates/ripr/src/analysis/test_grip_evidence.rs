@@ -5580,6 +5580,19 @@ fn guarded_boundary_unheld(
             return None;
         }
         let related_arguments = |at: usize| {
+            let spells_plain = |arguments: &[String]| {
+                arguments.iter().all(|argument| {
+                    argument
+                        .chars()
+                        .all(|ch| ch.is_alphanumeric() || ch == '_' || ch.is_whitespace())
+                })
+            };
+            let is_literal = |text: &str| {
+                let text = text.trim();
+                matches!(text, "true" | "false")
+                    || (text.starts_with(|ch: char| ch.is_ascii_digit())
+                        && text.chars().all(|ch| ch.is_ascii_digit() || ch == '_'))
+            };
             tests
                 .iter()
                 .flat_map(|indexed| indexed.test.calls.iter().map(move |call| (indexed, call)))
@@ -5597,9 +5610,14 @@ fn guarded_boundary_unheld(
                         return None;
                     }
                     let code = crate::analysis::extract::mask_comments_and_strings(&call.text);
-                    call_arguments(owner_call_text(&code, owner_fn)?, &owner_fn.name)?
-                        .get(at)
-                        .cloned()
+                    let arguments =
+                        call_arguments(owner_call_text(&code, owner_fn)?, &owner_fn.name)?;
+                    if !spells_plain(&arguments) {
+                        return arguments.get(at).cloned();
+                    }
+                    let arguments =
+                        with_let_bound_values(indexed.test.body.as_str(), arguments, &is_literal);
+                    arguments.get(at).cloned()
                 })
                 .collect::<Vec<_>>()
         };
