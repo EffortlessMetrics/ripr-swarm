@@ -22980,6 +22980,7 @@ mod infection_tests;
 mod inherited_and_factory_receiver_tests;
 mod inline_new_getter_read_tests;
 mod instance_class_tests;
+mod instance_credit_tests;
 mod instance_factory_tests;
 mod issue10925_alias_resolution_tests;
 mod issue10925_shadow_index_tests;

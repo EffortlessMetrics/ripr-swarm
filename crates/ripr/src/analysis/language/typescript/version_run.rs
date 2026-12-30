@@ -29,6 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use values::{Value, text, whole};
 
+pub(super) use test_command::runs_as_read;
+
 mod budget;
 mod builtins;
 #[cfg(test)]
@@ -42,6 +44,7 @@ mod noticed_tests;
 #[cfg(test)]
 mod order_tests;
 mod pattern;
+mod test_command;
 mod test_scope;
 #[cfg(test)]
 mod tests;
@@ -519,6 +522,7 @@ fn outcomes<'a>(
     let is_sure = !version.run.unsure
         && !version.run.owner_calls.is_empty()
         && !version.run.shared_holds_more
+        && test.reaches_nothing_inside(&version.run, from)
         && version.keeps_shared();
     is_sure.then_some(rows)
 }
@@ -736,7 +740,11 @@ fn judged_results<T: Send + 'static>(
             // that shows whether a test replaces the built-in.
             let is_plain = version.run.globals.iter().all(|name| *name == "Boolean");
             let is_plain = is_plain && !version.run.looped;
-            if !version.keeps_shared() || version.run.shared_holds_more || !is_plain {
+            if !version.keeps_shared()
+                || version.run.shared_holds_more
+                || !version.run.kept_inside.is_empty()
+                || !is_plain
+            {
                 return None;
             }
         }

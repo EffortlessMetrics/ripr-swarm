@@ -102,6 +102,9 @@ pub(super) struct Run<'a> {
     /// One of them holds another array or object, which other code of the file
     /// can hand out and a test can then write.
     pub(super) shared_holds_more: bool,
+    /// The same for the arrays and objects that an object of a class holds and
+    /// its class keeps to itself: the file, the name and the member.
+    pub(super) kept_inside: BTreeSet<(usize, &'a str, String)>,
     /// The initializers that were read to the end, each with its file.
     pub(super) initializers: BTreeSet<(usize, u32, u32)>,
     /// The conditions of the test file that were read and only decide whether
@@ -140,6 +143,7 @@ impl<'a> Run<'a> {
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
             shared_holds_more: false,
+            kept_inside: BTreeSet::new(),
             initializers: BTreeSet::new(),
             conditions: BTreeSet::new(),
             instances: BTreeSet::new(),
@@ -391,7 +395,18 @@ impl<'a> Run<'a> {
         {
             let place = (self.file_frame(at), name);
             self.shared.insert(place);
-            self.shared_holds_more |= value.holds_a_reference();
+            if let Value::Instance(instance) = &value {
+                for (member, held) in instance.members.borrow().iter() {
+                    if held.holds_a_reference() || classes::hands_out(instance.class, member, held)
+                    {
+                        self.shared_holds_more = true;
+                    } else if held.has_identity() {
+                        self.kept_inside.insert((place.0, name, member.clone()));
+                    }
+                }
+            } else {
+                self.shared_holds_more |= value.holds_a_reference();
+            }
             if matches!(value, Value::Instance(_)) {
                 self.instances.insert(place);
             }

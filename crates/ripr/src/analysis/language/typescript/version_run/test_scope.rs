@@ -229,6 +229,19 @@ impl<'a> TestFile<'a> {
         .then_some(())
     }
 
+    /// Whether no test can write to an array or an object that an object of
+    /// the run holds: the file never names the member, and the object is made
+    /// here or is the `this` of a method.
+    pub(super) fn reaches_nothing_inside(&self, run: &Run<'a>, from: usize) -> bool {
+        run.kept_inside.iter().all(|(file, name, member)| {
+            let member = member.trim_start_matches('#');
+            (*file >= from || *name == "this")
+                && !(self.program.source_text)
+                    .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+                    .any(|word| word == member)
+        })
+    }
+
     /// The names `statements` declare, as the code at `at` finds them.
     fn names(&self, statements: &'a [Statement<'a>], at: u32) -> Vec<(&'a str, Binding<'a>)> {
         let mut names = declared_names(statements);
