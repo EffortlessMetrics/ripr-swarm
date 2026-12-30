@@ -517,6 +517,7 @@ test = [
   { name = "returned_comparison_boundary", path = "tests/returned_comparison_boundary.rs", test = false },
   { name = "returned_element_field_pin", path = "tests/returned_element_field_pin.rs", test = false },
   { name = "returned_render_buffer", path = "tests/returned_render_buffer.rs", test = false },
+  { name = "review_moved_threshold_20561", path = "tests/review_moved_threshold_20561.rs", test = false },
   { name = "review_test_changes", path = "tests/review_test_changes.rs", test = false },
   { name = "ripr_check_action", path = "tests/ripr_check_action.rs", test = false },
   { name = "rival_name_boundary_input", path = "tests/rival_name_boundary_input.rs", test = false },
