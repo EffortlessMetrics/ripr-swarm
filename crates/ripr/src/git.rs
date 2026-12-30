@@ -968,7 +968,7 @@ fn git_command_with_filter_pins(
             command.arg(REFUSED_FILTER_CONFIG_FLAG);
         }
     }
-    command.args(with_submodule_pointers_only(args));
+    command.args(with_required_options(args));
     command
 }
 
@@ -976,29 +976,43 @@ fn git_command_with_filter_pins(
 /// told otherwise (#15101).
 const SUBMODULE_EXAMINING_SUBCOMMANDS: [&str; 4] = ["status", "diff", "diff-index", "diff-files"];
 
-/// `args` with [`SUBMODULE_POINTERS_ONLY`] after the subcommand when it is one
-/// that would examine a submodule's working tree and the caller chose no
-/// `--ignore-submodules` value before `--` (#15101). A call that forgets the
-/// option must not start a `git status` child inside a submodule.
-fn with_submodule_pointers_only<'a>(args: &[&'a str]) -> Vec<&'a str> {
+/// Git subcommands that compare two versions of a file.
+const COMPARING_SUBCOMMANDS: [&str; 4] = ["diff", "diff-index", "diff-files", "diff-tree"];
+
+/// ripr reads Git's own comparison. A configured diff tool or text conversion
+/// answers a different question: it can call two versions equal, which would
+/// read as "nothing changed".
+const BUILT_IN_COMPARISON: [&str; 2] = ["--no-ext-diff", "--no-textconv"];
+
+/// `args` with the options every ripr call of that subcommand needs, right
+/// after the subcommand, so that a caller that forgets one still gets it:
+/// [`SUBMODULE_POINTERS_ONLY`] where Git would examine a submodule's working
+/// tree (#15101), unless the caller chose an `--ignore-submodules` value
+/// before `--`, and each of [`BUILT_IN_COMPARISON`] the caller did not give.
+fn with_required_options<'a>(args: &[&'a str]) -> Vec<&'a str> {
     let index = subcommand_index(args);
-    let examines = args
-        .get(index)
-        .is_some_and(|subcommand| SUBMODULE_EXAMINING_SUBCOMMANDS.contains(subcommand));
-    let options = args.get(index..).unwrap_or_default();
-    let chosen = options
-        .iter()
-        .take_while(|arg| **arg != "--")
-        .any(|arg| arg.starts_with("--ignore-submodules"));
-    match args.split_at_checked(index + 1) {
-        Some((head, tail)) if examines && !chosen => head
-            .iter()
-            .copied()
-            .chain(std::iter::once(SUBMODULE_POINTERS_ONLY))
-            .chain(tail.iter().copied())
-            .collect(),
-        _ => args.to_vec(),
+    let Some((subcommand, (head, tail))) = args.get(index).zip(args.split_at_checked(index + 1))
+    else {
+        return args.to_vec();
+    };
+    let given = |option: &str| {
+        tail.iter()
+            .take_while(|arg| **arg != "--")
+            .any(|arg| arg.starts_with(option))
+    };
+    let mut full = head.to_vec();
+    if SUBMODULE_EXAMINING_SUBCOMMANDS.contains(subcommand) && !given("--ignore-submodules") {
+        full.push(SUBMODULE_POINTERS_ONLY);
     }
+    if COMPARING_SUBCOMMANDS.contains(subcommand) {
+        full.extend(
+            BUILT_IN_COMPARISON
+                .into_iter()
+                .filter(|option| !given(option)),
+        );
+    }
+    full.extend_from_slice(tail);
+    full
 }
 
 const REPOSITORY_SELECTORS: [&str; 4] = [
