@@ -599,7 +599,7 @@ fn names_that_grow_with_every_line_end_the_reading() -> Result<(), String> {
     while classes.len() < expected {
         let (name, class) = receive
             .recv_timeout(std::time::Duration::from_secs(120))
-            .map_err(|_| format!("only {classes:?} ended"))?;
+            .map_err(|error| format!("{error}: only {classes:?} ended"))?;
         classes.insert(name, class?);
     }
     // Without the first test, the comparison of two equal calls is read weak.
