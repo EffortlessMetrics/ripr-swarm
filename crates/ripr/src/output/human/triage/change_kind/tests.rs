@@ -96,7 +96,7 @@ fn an_earlier_key_beats_the_kind_of_change() {
 
 #[test]
 fn only_a_possible_gap_counts_as_a_changed_field_gap() {
-    let field = |class| changed(1, class, &ProbeFamily::FieldConstruction);
+    let field = |class: &ExposureClass| changed(1, class, &ProbeFamily::FieldConstruction);
     for class in &GAPS {
         assert!(is_changed_field_gap(&field(class)), "{class:?}");
     }
