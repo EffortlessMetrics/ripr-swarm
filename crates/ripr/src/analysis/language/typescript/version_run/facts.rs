@@ -579,7 +579,7 @@ pub(super) fn literals_of<'a>(program: &Program<'a>) -> Vec<Literal<'a>> {
             self.add(flag, flag.span, Some(Value::Bool(flag.value)));
         }
         fn visit_string_literal(&mut self, string: &StringLiteral<'a>) {
-            self.add(string, string.span, text(string.value.to_string()));
+            self.add(string, string.span, text(string.value));
         }
     }
     let mut literals = Literals::default();

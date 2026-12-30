@@ -515,7 +515,8 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
                 // `Math.max(0, -0)` looks at the signs.
                 if next.is_nan()
                     || best.is_some_and(|best| {
-                        best == *next && best.is_sign_negative() != next.is_sign_negative()
+                        best.partial_cmp(next) == Some(std::cmp::Ordering::Equal)
+                            && best.is_sign_negative() != next.is_sign_negative()
                     })
                 {
                     return None;
