@@ -809,7 +809,7 @@ fn an_error_of_another_handed_out_function_earns_no_credit() -> Result<(), Strin
             3,
             "    throw new ERR_LIMIT('limit', typeof value);",
             &format!(
-                "const assert = require('node:assert');\nconst Build = require('../src/k.js');\n\ntest('t', async () => {{\n  const app = Build();\n  {first}\n  await assert.rejects({call}, {{ message: 'must be a number' }});\n}});\n"
+                "const assert = require('node:assert');\nconst Build = require('../src/k.js');\nconst low = (made) => made.setLimit('x');\n\ntest('t', async () => {{\n  const app = Build();\n  {first}\n  await assert.rejects({call}, {{ message: 'must be a number' }});\n}});\n"
             ),
         )
     };
@@ -859,6 +859,31 @@ fn an_error_of_another_handed_out_function_earns_no_credit() -> Result<(), Strin
             "cjs-renamed-setter",
             "const setter = app.setLimit;",
             "async () => setter('x')",
+            ExposureClass::Exposed,
+        ),
+        (
+            "cjs-renamed-pick",
+            "const { setLimit: pick } = app;",
+            "async () => pick('x')",
+            ExposureClass::Exposed,
+        ),
+        (
+            "cjs-other-pick",
+            "const { close: pick } = app;",
+            "async () => pick('x')",
+            ExposureClass::WeaklyExposed,
+        ),
+        // Code outside the test, or a computed name, can run any function.
+        (
+            "cjs-file-helper",
+            "",
+            "async () => low(app)",
+            ExposureClass::Exposed,
+        ),
+        (
+            "cjs-computed-member",
+            "const key = 'setLimit';",
+            "async () => app[key]('x')",
             ExposureClass::Exposed,
         ),
     ] {

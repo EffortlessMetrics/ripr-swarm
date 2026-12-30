@@ -493,8 +493,11 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     workspace_root,
                 )
             };
-            // #22719: `codes.B` for a change of `codes.A`.
-            if constant_key.is_some_and(|path| path.only_other_keys(observed, &owner_names)) {
+            // #22719: `codes.B` for a change of `codes.A`. An expected value
+            // that is no literal can read the changed key.
+            if !assertion.has_dynamic_matcher_arg
+                && constant_key.is_some_and(|path| path.only_other_keys(observed, &owner_names))
+            {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
             }

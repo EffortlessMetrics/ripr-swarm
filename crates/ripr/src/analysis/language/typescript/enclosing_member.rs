@@ -83,7 +83,9 @@ pub(super) fn handed_out_functions(
 /// Whether the checked expression can run every named function: it holds the
 /// name, or a local it uses does (`const run = () => app.setLimit(-1)`). An
 /// expression that calls nothing (`error.message` in a `catch`) does not say
-/// where its error came from, so there the whole test counts.
+/// where its error came from, so there the whole test counts. A check that runs
+/// a helper from outside the test, or a member with a computed name, can run
+/// any function: it keeps its reading.
 pub(super) fn checks_all(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
@@ -92,11 +94,8 @@ pub(super) fn checks_all(
     let body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
     let texts = [without_comments(body), without_comments(&test.body_text)];
     let in_test = |name: &String| texts.iter().any(|text| has_word(text, name));
-    if !names.iter().all(in_test) {
-        return false;
-    }
     let Some(observed) = assertion.observed_expression.as_deref() else {
-        return true;
+        return names.iter().all(in_test);
     };
     let mut checked = vec![without_comments(observed)];
     let mut followed: Vec<String> = Vec::new();
@@ -106,10 +105,29 @@ pub(super) fn checks_all(
             if followed.contains(&word) {
                 continue;
             }
-            checked.extend(texts.iter().filter_map(|text| stored_value(text, &word)));
+            checked.extend(texts.iter().filter_map(|text| {
+                stored_value(text, &word).or_else(|| renamed_member(text, &word))
+            }));
             followed.push(word);
         }
         at += 1;
+    }
+    let helpers: Vec<&str> = test
+        .scope_bindings
+        .iter()
+        .map(|binding| binding.name.as_str())
+        .filter(|name| !texts.iter().any(|text| stored_value(text, name).is_some()))
+        .collect();
+    let whole = assertion.matcher.contains("hrow") && helpers.contains(&observed.trim());
+    let runs_unread = whole
+        || checked.iter().enumerate().any(|(at, text)| {
+            (at == 0 || text.contains("=>") || text.contains('{')) && calls_unread(text, &helpers)
+        });
+    if runs_unread {
+        return true;
+    }
+    if !names.iter().all(in_test) {
+        return false;
     }
     let names_it = |name: &String| {
         checked
@@ -120,6 +138,64 @@ pub(super) fn checks_all(
     let calls = checked[0].contains('(')
         || alone && checked.get(1).is_some_and(|value| value.contains('('));
     !calls || names.iter().all(names_it)
+}
+
+/// Whether `text` calls one of `helpers` for its own result (`low(app)`, not
+/// `build().close()`), or a member whose name is computed (`app[key](1)`).
+fn calls_unread(text: &str, helpers: &[&str]) -> bool {
+    let computed = text.match_indices(']').any(|(at, _)| {
+        let after = text[at + 1..].trim_start();
+        let called = after.strip_prefix("?.").unwrap_or(after).starts_with('(');
+        let inside = text[..at]
+            .rsplit_once('[')
+            .map_or("", |(_, key)| key.trim());
+        called && !inside.starts_with(['\'', '"'])
+    });
+    computed
+        || helpers.iter().any(|name| {
+            text.match_indices(name).any(|(at, _)| {
+                let (before, after) = (&text[..at], &text[at + name.len()..]);
+                if before.ends_with(is_javascript_identifier_char)
+                    || before.ends_with('.')
+                    || after.starts_with(is_javascript_identifier_char)
+                {
+                    return false;
+                }
+                after_call(after.trim_start())
+                    .is_some_and(|rest| !rest.trim_start().starts_with(['.', '?', '[']))
+            })
+        })
+}
+
+/// What follows the call whose arguments start `text`.
+fn after_call(text: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let end = text.starts_with('(').then(|| {
+        text.find(|ch| {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+    });
+    end.flatten().map(|end| &text[end + 1..])
+}
+
+/// The member that `text` takes under the name `local`: `add` in
+/// `const { add: local } = app`.
+fn renamed_member(text: &str, local: &str) -> Option<String> {
+    text.match_indices(local).find_map(|(at, _)| {
+        let (before, after) = (&text[..at], text[at + local.len()..].trim_start());
+        let (ahead, member) = split_word(before.trim_end().strip_suffix(':')?.trim_end());
+        let (_, rest) = after
+            .starts_with([',', '}'])
+            .then(|| after.split_once('}'))
+            .flatten()?;
+        (!member.is_empty() && in_braces(ahead) && is_plain_assignment(rest.trim_start()))
+            .then(|| member.to_string())
+    })
 }
 
 /// Whether `text` uses `name` other than on an object of the test that defines
@@ -185,22 +261,8 @@ fn defines_member(before: &str, after: &str) -> bool {
         return false;
     }
     let after = after.trim_start();
-    if after.starts_with(':') {
-        return true;
-    }
-    let mut depth = 0usize;
-    let end = after.starts_with('(').then(|| {
-        after.find(|ch| {
-            match ch {
-                '(' => depth += 1,
-                ')' => depth -= 1,
-                _ => {}
-            }
-            depth == 0
-        })
-    });
-    end.flatten()
-        .is_some_and(|end| after[end + 1..].trim_start().starts_with('{'))
+    after.starts_with(':')
+        || after_call(after).is_some_and(|rest| rest.trim_start().starts_with('{'))
 }
 
 /// Every identifier of `text`, member names left out.

@@ -10,6 +10,6 @@ tests = [
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/constant_key_guard.rs",
-  "crates/ripr/src/analysis/language/typescript/owners/gate_exempt.rs",
+  "crates/ripr/src/analysis/language/typescript/owners/sentence_ranges.rs",
   "crates/ripr/src/analysis/language/typescript/owners/whole_export_value.rs",
 ]

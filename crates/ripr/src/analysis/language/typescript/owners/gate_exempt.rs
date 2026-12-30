@@ -1,10 +1,8 @@
 //! Reads the CommonJS whole-export gate need not refuse (RIPR-SPEC-0243
-//! rule 19, #20506): a function's own `arguments` object, the exports value
-//! handed to a call, and a sentence in a string.
+//! rule 19, #20506): a function's own `arguments` object, and the exports
+//! value handed to a call.
 
-use oxc_ast::ast::{
-    Argument, CallExpression, Function, IdentifierReference, Program, StringLiteral,
-};
+use oxc_ast::ast::{Argument, CallExpression, Function, IdentifierReference, Program};
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
 
@@ -21,8 +19,6 @@ use oxc_syntax::scope::ScopeFlags;
 ///   (`populate(module.exports, codes)`). The callee receives the exported
 ///   value, which it can decorate but cannot swap for another: only a write
 ///   to `module.exports` does that, and it needs the `module` object.
-/// - Every quoted string that reads as a sentence ([`is_sentence`]), such as
-///   fastify's `'Async function has too many arguments.'` (#22713).
 pub(super) fn gate_exempt_ranges(program: &Program<'_>) -> Vec<std::ops::Range<usize>> {
     let source = program.source_text;
     let mut finder = Finder {
@@ -56,13 +52,6 @@ impl<'a> Visit<'a> for Finder {
         }
     }
 
-    fn visit_string_literal(&mut self, text: &StringLiteral<'a>) {
-        if is_sentence(text.value.as_str()) {
-            self.ranges
-                .push(text.span.start as usize..text.span.end as usize);
-        }
-    }
-
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         for argument in &call.arguments {
             if let Argument::StaticMemberExpression(member) = argument
@@ -75,16 +64,3 @@ impl<'a> Visit<'a> for Finder {
         walk::walk_call_expression(self, call);
     }
 }
-
-/// Two words or more, written with nothing but letters, digits, spaces and
-/// sentence marks. No bracket, `=` or backtick means no code that writes or
-/// calls anything, wherever the string ends up.
-fn is_sentence(text: &str) -> bool {
-    text.trim().contains(' ')
-        && text
-            .chars()
-            .all(|ch| ch.is_alphanumeric() || " .,:;!?'\"%-".contains(ch))
-}
-
-#[cfg(test)]
-mod tests;

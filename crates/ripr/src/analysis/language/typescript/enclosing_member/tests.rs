@@ -1,8 +1,8 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 
 use super::{
-    function_names_at, has_word, in_interpolation, only_handed_out, stored_value, uses_handed_out,
-    without_comments,
+    calls_unread, function_names_at, has_word, in_interpolation, only_handed_out, renamed_member,
+    stored_value, uses_handed_out, without_comments,
 };
 
 #[test]
@@ -168,5 +168,56 @@ fn a_member_that_the_test_defines_itself_is_not_the_handed_out_one() {
         "f(['add'])",
     ] {
         assert!(uses_handed_out(text, &[], "add"), "{text}");
+    }
+}
+
+#[test]
+fn a_helper_or_a_computed_member_can_run_any_function() {
+    for text in [
+        "() => low(app)",
+        "() => { low() }",
+        "low(app, () => 1)",
+        "() => app[key](1)",
+        "() => app[key]?.(1)",
+        "() => Object.values(app)[0](1)",
+    ] {
+        assert!(calls_unread(text, &["low"]), "{text}");
+    }
+    for text in [
+        "() => app.close()",
+        "() => low().close()",
+        "() => low()?.close()",
+        "() => app.low()",
+        "() => lower(app)",
+        "low",
+        "() => app['close'](1)",
+        "() => app[ \"close\" ](1)",
+        "[1].length",
+    ] {
+        assert!(!calls_unread(text, &["low"]), "{text}");
+    }
+}
+
+#[test]
+fn a_member_taken_under_another_name_is_followed() {
+    for text in [
+        "const { add: run } = app;",
+        "const { size, add: run, ...rest } = build();",
+        "({ add : run } = app);",
+    ] {
+        assert_eq!(
+            renamed_member(text, "run").as_deref(),
+            Some("add"),
+            "{text}"
+        );
+    }
+    for text in [
+        "const app = { add: run };",
+        "go({ add: run }, 1);",
+        "const { run } = app;",
+        "const { add: rerun } = app;",
+        "const x = ready ? add : run;",
+    ] {
+        assert_eq!(renamed_member(text, "run"), None, "{text}");
     }
 }

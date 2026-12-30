@@ -5,7 +5,6 @@
 //! changed key, of an object around it or of the whole constant keeps its
 //! credit, and so does every read this module cannot follow.
 
-use super::classifier::ts_mask_literals_and_comments;
 use super::related_tests::is_javascript_identifier_char;
 use super::{OwnerKind, TypeScriptOwner, source_type_for};
 use oxc_ast::ast::{
@@ -81,29 +80,25 @@ impl ConstantKeyPath {
         .flatten()
     }
 
-    /// Whether every use of the constant in the asserted expression reads a
-    /// key that the change leaves alone. `names` are the test's names for it.
+    /// Whether the asserted expression is nothing but a read of a key that the
+    /// change leaves alone (`codes.B`, `m.codes.B.length`). `names` are the
+    /// test's names for the constant. A longer expression can hold the changed
+    /// key under another name.
     pub(crate) fn only_other_keys(&self, observed: &str, names: &[&str]) -> bool {
-        let code = ts_mask_literals_and_comments(observed);
-        if code.len() != observed.len() {
-            return false;
-        }
-        let mut uses = 0usize;
-        for name in names {
-            for (at, _) in code.match_indices(name) {
-                let end = at + name.len();
-                if code[..at].ends_with(is_javascript_identifier_char)
-                    || code[end..].starts_with(is_javascript_identifier_char)
-                {
-                    continue;
-                }
-                uses += 1;
-                if !observed.is_char_boundary(end) || !self.leaves(&observed[end..]) {
-                    return false;
-                }
-            }
-        }
-        uses > 0
+        let observed = observed.trim();
+        names.iter().any(|name| {
+            observed.match_indices(name).any(|(at, _)| {
+                let (before, rest) = (&observed[..at], &observed[at + name.len()..]);
+                let receiver = before.is_empty()
+                    || before
+                        .strip_suffix('.')
+                        .is_some_and(|object| object.chars().all(is_javascript_identifier_char));
+                receiver
+                    && !rest.starts_with(is_javascript_identifier_char)
+                    && self.leaves(rest)
+                    && is_member_chain(rest)
+            })
+        })
     }
 
     /// Whether the member reads at the start of `rest` leave the path to the
@@ -121,6 +116,17 @@ impl ConstantKeyPath {
         }
         false
     }
+}
+
+/// Whether `rest` holds static member reads only, with at most the call of an
+/// `Object.prototype` member at the end.
+fn is_member_chain(mut rest: &str) -> bool {
+    let mut last = "";
+    while let Some((key, after)) = member(rest) {
+        (last, rest) = (key, after);
+    }
+    let rest = rest.trim();
+    rest.is_empty() || rest == "()" && PLAIN_MEMBERS.contains(&last)
 }
 
 /// The static key read at the start of `rest`: `.key`, `?.key`, `!.key`,

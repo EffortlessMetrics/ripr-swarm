@@ -1339,7 +1339,10 @@ the checked expression does not run that function (#22675). An app object can
 hand out many functions, and a test of an error in `app.close()` saw nothing of
 one in `app.setLimit`, also when it calls `app.setLimit(1)` before. The checked
 expression names the function itself or through locals of the test
-(`const run = () => app.setLimit(-1)`). A method of the same name that the test
+(`const run = () => app.setLimit(-1)`, `const { setLimit: run } = app`). A
+check that runs a helper declared outside the test (`low(app)`) or a member
+with a computed name (`app[key](-1)`) keeps the reading above, because it can
+run any function. A method of the same name that the test
 defines on its own object (`const other = { setLimit() { .. } }`) is another
 function, unless that object takes the name from elsewhere. One that calls nothing (`error.message`)
 does not say where its error came from: there it is enough that the test names
@@ -4999,10 +5002,12 @@ fields are outside this multi-value rule.
 A constant object is read by key in the same way (#22719). For a changed line
 inside a top-level `const codes = { ... }`, also in a type assertion or
 `Object.freeze(...)`, the keys that lead to the line are known: `x`, then `A`.
-A strong assertion whose every use of the constant leaves that path at another
-key of the same literal (`codes.x.B`, `codes['y']`) passes whatever `A` is, so
+A strong assertion that compares nothing but a read of another key of the same
+literal (`codes.x.B`, `codes['y']`) with a literal passes whatever `A` is, so
 it is no evidence for the change; so is a call of a plain object method
-(`codes.toString()`). The other key must be written in the literal and its
+(`codes.toString()`). A longer expression (`codes.B + limit`) or an expected
+value that is no literal (`toBe(codes.A - 500)`) can hold the changed key and
+keeps its credit. The other key must be written in the literal and its
 value must hold no function, class or `this` and must not name the constant,
 because such a value can answer with the changed one. A read of the changed
 key, of an object around it, of the whole constant or through a computed key
