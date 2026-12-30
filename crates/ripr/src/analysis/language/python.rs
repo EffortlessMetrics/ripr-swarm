@@ -687,7 +687,7 @@ fn stamp_related_tests_changed_in_diff(
 
 /// Whether `text` holds `name` as a whole Python identifier.
 fn mentions_python_name(text: &str, name: &str) -> bool {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     !name.is_empty()
         && text.match_indices(name).any(|(start, _)| {
             let end = start + name.len();
@@ -1562,7 +1562,7 @@ fn significant_change_tokens(line_text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     for ch in line_text.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             current.push(ch);
         } else {
             push_identifier(&mut out, &mut current, STOP);
