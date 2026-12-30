@@ -113,101 +113,170 @@ fn record_importer_alias(name: &str, value: &Expr, aliases: &mut ImporterAliases
     }
 }
 
-/// Module paths from dynamic import calls in source order with lexical scope.
-pub(super) fn collect_modules_from_dynamic_calls(
-    statements: &[Stmt],
-    imports: &[super::super::PythonImport],
-) -> Vec<String> {
-    let mut modules = Vec::new();
-    let mut aliases = ImporterAliases::bootstrap(imports);
-    collect_modules_from_dynamic_calls_scoped(statements, &mut aliases, &mut modules);
-    modules.sort();
-    modules.dedup();
-    modules
+#[derive(Clone, Debug, Default)]
+pub(super) struct DynamicImportReach {
+    pub(super) modules: Vec<String>,
+    pub(super) literal_prefixes: Vec<String>,
 }
 
-fn collect_modules_from_dynamic_calls_scoped(
+/// Module paths from dynamic import calls in source order with lexical scope.
+pub(super) fn collect_dynamic_import_reach(
+    statements: &[Stmt],
+    imports: &[super::super::PythonImport],
+) -> DynamicImportReach {
+    let mut reach = DynamicImportReach::default();
+    let mut aliases = ImporterAliases::bootstrap(imports);
+    collect_dynamic_import_reach_scoped(statements, &mut aliases, &mut reach);
+    reach.modules.sort();
+    reach.modules.dedup();
+    reach.literal_prefixes.sort();
+    reach.literal_prefixes.dedup();
+    reach
+}
+
+fn collect_dynamic_import_reach_scoped(
     statements: &[Stmt],
     aliases: &mut ImporterAliases,
-    modules: &mut Vec<String>,
+    reach: &mut DynamicImportReach,
 ) {
     for statement in statements {
         aliases.apply_statement(statement);
-        collect_calls_in_statement_header(statement, aliases, modules);
-        collect_nested_dynamic_calls(statement, aliases, modules);
+        collect_calls_in_statement_header(statement, aliases, reach);
+        collect_nested_dynamic_import_calls(statement, aliases, reach);
     }
 }
 
 fn collect_calls_in_statement_header(
     statement: &Stmt,
     aliases: &ImporterAliases,
-    modules: &mut Vec<String>,
+    reach: &mut DynamicImportReach,
 ) {
     visit_statement_exprs(statement, &mut |expr| {
         if let Expr::Call(call) = expr
             && let Some(func) = expr_full_name(call.func.as_ref())
         {
-            modules.extend(modules_from_dynamic_import_call(call, &func, aliases));
+            record_dynamic_import_call(call, &func, aliases, reach);
         }
     });
 }
 
-fn collect_nested_dynamic_calls(
+fn record_dynamic_import_call(
+    call: &ast::ExprCall,
+    func: &str,
+    aliases: &ImporterAliases,
+    reach: &mut DynamicImportReach,
+) {
+    reach
+        .modules
+        .extend(modules_from_dynamic_import_call(call, func, aliases));
+    if let Some(prefix) = literal_import_prefix_from_call(call, func, aliases) {
+        reach.literal_prefixes.push(prefix);
+    }
+}
+
+fn collect_nested_dynamic_import_calls(
     statement: &Stmt,
     aliases: &mut ImporterAliases,
-    modules: &mut Vec<String>,
+    reach: &mut DynamicImportReach,
 ) {
     match statement {
         Stmt::FunctionDef(function) => {
             let mut local = aliases.clone();
-            collect_modules_from_dynamic_calls_scoped(&function.body, &mut local, modules);
+            collect_dynamic_import_reach_scoped(&function.body, &mut local, reach);
         }
         Stmt::AsyncFunctionDef(function) => {
             let mut local = aliases.clone();
-            collect_modules_from_dynamic_calls_scoped(&function.body, &mut local, modules);
+            collect_dynamic_import_reach_scoped(&function.body, &mut local, reach);
         }
         Stmt::ClassDef(class) => {
             let mut local = aliases.clone();
-            collect_modules_from_dynamic_calls_scoped(&class.body, &mut local, modules);
+            collect_dynamic_import_reach_scoped(&class.body, &mut local, reach);
         }
         Stmt::For(stmt) => {
             let mut local = aliases.clone();
-            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
-            collect_modules_from_dynamic_calls_scoped(&stmt.orelse, &mut local, modules);
+            collect_dynamic_import_reach_scoped(&stmt.body, &mut local, reach);
+            collect_dynamic_import_reach_scoped(&stmt.orelse, &mut local, reach);
         }
         Stmt::AsyncFor(stmt) => {
             let mut local = aliases.clone();
-            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
-            collect_modules_from_dynamic_calls_scoped(&stmt.orelse, &mut local, modules);
+            collect_dynamic_import_reach_scoped(&stmt.body, &mut local, reach);
+            collect_dynamic_import_reach_scoped(&stmt.orelse, &mut local, reach);
         }
         Stmt::While(stmt) => {
             let mut local = aliases.clone();
-            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
-            collect_modules_from_dynamic_calls_scoped(&stmt.orelse, &mut local, modules);
+            collect_dynamic_import_reach_scoped(&stmt.body, &mut local, reach);
+            collect_dynamic_import_reach_scoped(&stmt.orelse, &mut local, reach);
         }
         Stmt::If(stmt) => {
             let mut local = aliases.clone();
-            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
-            collect_modules_from_dynamic_calls_scoped(&stmt.orelse, &mut local, modules);
+            collect_dynamic_import_reach_scoped(&stmt.body, &mut local, reach);
+            collect_dynamic_import_reach_scoped(&stmt.orelse, &mut local, reach);
         }
         Stmt::With(stmt) => {
             let mut local = aliases.clone();
-            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
+            collect_dynamic_import_reach_scoped(&stmt.body, &mut local, reach);
         }
         Stmt::AsyncWith(stmt) => {
             let mut local = aliases.clone();
-            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
+            collect_dynamic_import_reach_scoped(&stmt.body, &mut local, reach);
         }
         Stmt::Try(stmt) => {
             let mut local = aliases.clone();
-            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
+            collect_dynamic_import_reach_scoped(&stmt.body, &mut local, reach);
             for ast::ExceptHandler::ExceptHandler(handler) in &stmt.handlers {
-                collect_modules_from_dynamic_calls_scoped(&handler.body, &mut local, modules);
+                collect_dynamic_import_reach_scoped(&handler.body, &mut local, reach);
             }
-            collect_modules_from_dynamic_calls_scoped(&stmt.orelse, &mut local, modules);
-            collect_modules_from_dynamic_calls_scoped(&stmt.finalbody, &mut local, modules);
+            collect_dynamic_import_reach_scoped(&stmt.orelse, &mut local, reach);
+            collect_dynamic_import_reach_scoped(&stmt.finalbody, &mut local, reach);
         }
         _ => {}
+    }
+}
+
+fn literal_import_prefix_from_call(
+    call: &ast::ExprCall,
+    func: &str,
+    aliases: &ImporterAliases,
+) -> Option<String> {
+    if !aliases.is_import_module_call(func) {
+        return None;
+    }
+    let arg = call.args.first()?;
+    if concat_string_constant(arg).is_some() {
+        return None;
+    }
+    if let Expr::Name(name) = arg
+        && aliases.module_literals.contains_key(name.id.as_str())
+    {
+        return None;
+    }
+    literal_module_prefix(arg)
+}
+
+/// Literal start of a module path when the remainder is dynamic (`"tests." + f`).
+pub(super) fn literal_module_prefix(expr: &Expr) -> Option<String> {
+    if concat_string_constant(expr).is_some() {
+        return None;
+    }
+    match expr {
+        Expr::BinOp(bin) if matches!(bin.op, ast::Operator::Add) => {
+            let left = string_constant(bin.left.as_ref())?;
+            (!left.is_empty()).then_some(left)
+        }
+        Expr::JoinedStr(joined) => {
+            let mut prefix = String::new();
+            for value in &joined.values {
+                match value {
+                    Expr::Constant(constant) if let ast::Constant::Str(text) = &constant.value => {
+                        prefix.push_str(text);
+                    }
+                    Expr::FormattedValue(_) => break,
+                    _ => return None,
+                }
+            }
+            (!prefix.is_empty()).then_some(prefix)
+        }
+        _ => None,
     }
 }
 

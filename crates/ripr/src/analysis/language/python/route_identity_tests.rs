@@ -1408,6 +1408,22 @@ fn unrelated_dynamic_imports_do_not_withhold_a_module_client() -> Result<(), Str
 }
 
 #[test]
+fn partial_literal_import_module_prefix_withholds_a_module_client() -> Result<(), String> {
+    let test = module_client("client = TestClient(app)");
+    for conftest in [
+        "import importlib\n\nfor f in [\"test_items\"]:\n    importlib.import_module(\"tests.\" + f).client = None\n",
+        "import importlib\n\nfor f in [\"test_items\"]:\n    importlib.import_module(f\"tests.{f}\").client = None\n",
+    ] {
+        assert_ne!(
+            module_relation_across_files(&test, conftest)?,
+            IDENTIFIED,
+            "{conftest}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn plain_package_import_does_not_star_expand_a_submodule_client() -> Result<(), String> {
     let test = module_client("client = TestClient(app)");
     let files = [

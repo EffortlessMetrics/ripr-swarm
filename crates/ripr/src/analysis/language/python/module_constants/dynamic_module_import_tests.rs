@@ -2,9 +2,10 @@
 
 use super::super::source_facts::extract_source_facts;
 use super::{
-    IMPORTED_BY_ANOTHER_FILE, STAR_IMPORTED_BY_ANOTHER_FILE,
-    dynamic_module_import::modules_mentioned_in_exec,
+    IMPORTED_BY_ANOTHER_FILE, IMPORTED_BY_LITERAL_PREFIX, STAR_IMPORTED_BY_ANOTHER_FILE,
+    dynamic_module_import::{literal_module_prefix, modules_mentioned_in_exec},
 };
+use rustpython_parser::ast::Expr;
 use std::path::Path;
 
 #[test]
@@ -124,6 +125,63 @@ fn init_py_relative_star_import_resolves_to_its_package() {
     assert!(facts.module_attribute_writes.iter().any(|write| {
         write.module == "tests.pkg" && write.attribute == STAR_IMPORTED_BY_ANOTHER_FILE
     }));
+}
+
+#[test]
+fn literal_module_prefix_reads_concat_and_fstring_starts() {
+    let parse = |source: &str| -> Expr {
+        super::super::source_facts::parse_module_result(
+            std::path::Path::new("prefix.py"),
+            &format!("VALUE = {source}\n"),
+        )
+        .ok()
+        .and_then(|module| match module {
+            rustpython_parser::ast::Mod::Module(module) => module.body.into_iter().next(),
+            _ => None,
+        })
+        .and_then(|stmt| match stmt {
+            rustpython_parser::ast::Stmt::Assign(assign) => Some(assign.value.as_ref().clone()),
+            _ => None,
+        })
+        .expect("assignment expression")
+    };
+    assert_eq!(
+        literal_module_prefix(&parse("\"tests.\" + name")),
+        Some("tests.".to_string())
+    );
+    assert_eq!(
+        literal_module_prefix(&parse("f\"tests.{name}\"")),
+        Some("tests.".to_string())
+    );
+    assert_eq!(
+        literal_module_prefix(&parse("f\"shop.{name}\"")),
+        Some("shop.".to_string())
+    );
+    assert_eq!(literal_module_prefix(&parse("name")), None);
+    assert_eq!(literal_module_prefix(&parse("\"tests.test_items\"")), None);
+}
+
+#[test]
+fn partial_literal_import_module_prefix_records_reach() {
+    let source = "import importlib\n\nfor f in [\"test_items\"]:\n    importlib.import_module(\"tests.\" + f)\n";
+    let writes =
+        extract_source_facts(Path::new("tests/conftest.py"), source).module_attribute_writes;
+    assert!(writes.iter().any(|write| {
+        write.module == "tests." && write.attribute == IMPORTED_BY_LITERAL_PREFIX
+    }));
+    assert!(
+        !writes
+            .iter()
+            .any(|write| write.module == "tests.test_items"),
+        "non-literal tail must not invent an exact module path"
+    );
+}
+
+#[test]
+fn shop_fstring_prefix_does_not_mark_tests_tree() {
+    let source = "import importlib\n\nimportlib.import_module(f\"shop.{plugin}\")\n";
+    let writes = extract_source_facts(Path::new("shop/router.py"), source).module_attribute_writes;
+    assert!(writes.iter().all(|write| write.module != "tests"));
 }
 
 #[test]

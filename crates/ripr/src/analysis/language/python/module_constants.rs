@@ -1224,6 +1224,24 @@ pub(super) fn apply_foreign_module_attribute_writes(
             }
         }
     }
+    let mut prefix_index: Vec<(&str, Vec<&Path>)> = Vec::new();
+    for (file, writes) in writes_by_file {
+        for write in writes {
+            if write.attribute != IMPORTED_BY_LITERAL_PREFIX {
+                continue;
+            }
+            if let Some(entry) = prefix_index
+                .iter_mut()
+                .find(|(prefix, _)| *prefix == write.module.as_str())
+            {
+                if entry.1.len() < 2 && !entry.1.contains(&file.as_path()) {
+                    entry.1.push(file.as_path());
+                }
+            } else {
+                prefix_index.push((write.module.as_str(), vec![file.as_path()]));
+            }
+        }
+    }
     for test in tests {
         let modules = test_module_import_paths(&test.file);
         let mut attributes: Vec<String> = Vec::new();
@@ -1234,6 +1252,16 @@ pub(super) fn apply_foreign_module_attribute_writes(
             for (attribute, files) in by_attribute {
                 if files.iter().any(|file| *file != test.file.as_path()) {
                     attributes.push((*attribute).to_string());
+                }
+            }
+        }
+        for module in modules.iter().map(String::as_str) {
+            for (prefix, files) in &prefix_index {
+                if module_matches_import_literal_prefix(module, prefix)
+                    && files.iter().any(|file| *file != test.file.as_path())
+                {
+                    attributes.push(IMPORTED_BY_ANOTHER_FILE.to_string());
+                    break;
                 }
             }
         }
@@ -1317,6 +1345,8 @@ pub(super) fn expand_star_import_module_reach(
 pub(super) const IMPORTED_BY_ANOTHER_FILE: &str = "<imported>";
 /// Star-import reach marker expanded through package `__all__` (#21644).
 pub(super) const STAR_IMPORTED_BY_ANOTHER_FILE: &str = "<star-imported>";
+/// Dynamic `import_module` with a literal start (`"tests." + name`) (#21644).
+pub(super) const IMPORTED_BY_LITERAL_PREFIX: &str = "<imported-prefix>";
 
 /// Writes of `<module>.<attr>` in `statements`: attribute assignment,
 /// `setattr(<mod>, "NAME", ...)`, and `monkeypatch.setattr` (#11424).
@@ -1381,9 +1411,8 @@ pub(super) fn module_attribute_writes(
         }
         _ => {}
     });
-    modules.extend(dynamic_module_import::collect_modules_from_dynamic_calls(
-        statements, imports,
-    ));
+    let dynamic_reach = dynamic_module_import::collect_dynamic_import_reach(statements, imports);
+    modules.extend(dynamic_reach.modules);
     // `sys.modules[...]` keys and `mock.patch("module.attr")` name attribute
     // writes; dynamic import calls are collected above in source order.
     visit_exprs_in_statements(statements, &mut |expr| {
@@ -1424,6 +1453,15 @@ pub(super) fn module_attribute_writes(
             attribute: STAR_IMPORTED_BY_ANOTHER_FILE.to_string(),
         });
     }
+    for prefix in dynamic_reach.literal_prefixes {
+        if prefix.is_empty() {
+            continue;
+        }
+        writes.push(PythonModuleAttributeWrite {
+            module: prefix,
+            attribute: IMPORTED_BY_LITERAL_PREFIX.to_string(),
+        });
+    }
     writes.sort_by(|left, right| {
         left.module
             .cmp(&right.module)
@@ -1438,6 +1476,16 @@ pub(super) fn module_attribute_writes(
 /// also yields the path below it, matching [`super::related_tests::owner_module_paths`].
 /// The file stem is last so `import test_pricing` in a pytest rootdir still
 /// names `tests/test_pricing.py`.
+fn module_matches_import_literal_prefix(module: &str, prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return false;
+    }
+    if prefix.ends_with('.') {
+        return module.starts_with(prefix) && module.len() > prefix.len();
+    }
+    module == prefix || module.starts_with(&format!("{prefix}."))
+}
+
 fn star_import_source_module(
     file: &Path,
     level: Option<rustpython_parser::ast::Int>,
