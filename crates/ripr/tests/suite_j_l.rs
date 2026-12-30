@@ -8,6 +8,8 @@
 
 #![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
 
+#[path = "job_summary_manual_review.rs"]
+mod job_summary_manual_review;
 #[path = "json_artifact_encoding.rs"]
 mod json_artifact_encoding;
 #[path = "json_artifact_encoding_commands.rs"]
