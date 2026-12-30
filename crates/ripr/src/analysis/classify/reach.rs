@@ -893,7 +893,7 @@ fn implements_trait_in(
 /// walk must not read bytes the key does not cover (#14068).
 fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
     fn walk(directory: &Path, names: &mut HashSet<String>) {
-        let Ok(entries) = std::fs::read_dir(directory) else {
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
             return;
         };
         for entry in entries.flatten() {
@@ -914,7 +914,7 @@ fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
                 }
             } else if kind.is_file()
                 && path.extension().and_then(|extension| extension.to_str()) == Some("rs")
-                && let Ok(text) = std::fs::read_to_string(&path)
+                && let Ok(text) = crate::analysis::committed_source::read_text_at(&path)
             {
                 let masked = mask_comments_and_strings(&text);
                 let mut tokens = masked
@@ -1760,7 +1760,7 @@ fn lexed_macro_invocations(body: &str) -> impl Iterator<Item = (String, bool)> {
 
 /// The name of each macro invocation (`name!(`, `name![`, `name! {`) in
 /// `body`, as spelled before the `!`, and whether a `::` path qualifies it;
-/// a path-qualified call yields its last segment.
+/// a path-qualified call yields its last segment. A `tokio::join!` is left out.
 fn invoked_macro_names(body: &str) -> impl Iterator<Item = (&str, bool)> {
     let bytes = body.as_bytes();
     bytes.iter().enumerate().filter_map(move |(bang, byte)| {
@@ -1781,8 +1781,32 @@ fn invoked_macro_names(body: &str) -> impl Iterator<Item = (&str, bool)> {
             .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
             .map_or(0, |(index, c)| index + c.len_utf8());
         let name = &body[start..bang];
+        // `tokio::join!(..)` polls its operands and runs nothing else.
+        let polls = match name {
+            "join" | "try_join" => ends_with_crate_path(&body[..start], "tokio"),
+            "assert_ready" => ends_with_crate_path(&body[..start], "tokio_test"),
+            _ => false,
+        };
         let qualified = body[..start].trim_end().ends_with("::");
-        (!name.is_empty()).then_some((name, qualified))
+        (!name.is_empty() && !polls).then_some((name, qualified))
+    })
+}
+
+/// #20595: whether `text` ends with `krate::` at the root of a path. A macro
+/// spelled so (`tokio::join!`, `tokio_test::assert_ready!`) polls its operands
+/// and runs nothing else.
+fn ends_with_crate_path(text: &str, krate: &str) -> bool {
+    let root = text
+        .strip_suffix("::")
+        .and_then(|path| path.strip_suffix(krate));
+    root.is_some_and(|before| {
+        !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && before
+                .strip_suffix("::")
+                .unwrap_or(before)
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
     })
 }
 
