@@ -85,7 +85,9 @@ stops the run.
 
 Anything else stops the run without an answer: a hook, a rest pattern, an import
 of another file or package, a module with top-level effects, an
-`import "./patch"` for its effects, a `let` of the
+`import "./patch"` or `import "lib/patch"` for its effects (style sheets and
+known libraries are fine), a call of `Math`, `describe`, `vi` or the like in a
+file that gives that name to other code, a `let` of the
 module, a ref, an assignment, a test file that mocks, spies, sets timers or
 names `document`, a suite whose body calls anything but tests and hooks, a
 `findBy` query that is not awaited, a test that reaches no assertion. Runner setup files are

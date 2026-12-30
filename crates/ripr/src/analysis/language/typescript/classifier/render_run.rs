@@ -221,15 +221,20 @@ fn load<'a>(given: &RunSource, index: usize, allocator: &'a Allocator) -> Run<Mo
         return unknown("parse error");
     }
     let program: &'a Program<'a> = allocator.alloc(parsed.program);
-    // `import "./patch";` can change anything the run relies on.
+    // `import "./patch";`, also behind an alias, can change anything the run relies on.
     let runs_unread_code = program.body.iter().any(|statement| {
         matches!(statement, Statement::ImportDeclaration(import)
             if import.specifiers.is_none()
-                && import.source.value.starts_with('.')
-                && !import.source.value.ends_with(".css"))
+                && !shared::from_library(import.source.value.as_str())
+                && ![".css", ".less", ".sass", ".scss"]
+                    .iter()
+                    .any(|style| import.source.value.ends_with(style)))
     });
     if runs_unread_code {
         return unknown("import for its effects");
+    }
+    if quiet::calls_own_global(program) {
+        return unknown("a known name for the file's own code");
     }
     Ok(Module {
         file: given.file.clone(),
