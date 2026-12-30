@@ -9,7 +9,8 @@ Created: 2026-10-13
 Linked issues: [#7393](https://github.com/EffortlessMetrics/ripr-swarm/issues/7393),
 [#13037](https://github.com/EffortlessMetrics/ripr-swarm/issues/13037),
 [#15149](https://github.com/EffortlessMetrics/ripr-swarm/issues/15149),
-[#15274](https://github.com/EffortlessMetrics/ripr-swarm/issues/15274).
+[#15274](https://github.com/EffortlessMetrics/ripr-swarm/issues/15274),
+[#22620](https://github.com/EffortlessMetrics/ripr-swarm/issues/22620).
 
 Support-tier impact: None
 
@@ -130,6 +131,31 @@ alone:
   The default human "Missing check" line then reads "No assertion was tied to
   the changed value", since "No assertion of the exact error variant was
   detected" would contradict the step; JSON `missing` keeps its wording.
+- Changed errors expected by their printed message (#22620). A changed line
+  returns an error, and a listed related test expects the message that error
+  prints. This applies to an `error_path` or `return_value` finding that is
+  `weakly_exposed`, `reachable_unrevealed` or `propagation_unknown`, names no
+  static limit, and would otherwise ask for a check of the error. The step names
+  the test and the line that holds the message, and says how to settle it, as
+  for #15274.
+  - The message is the literal of `Err("..".into())` and its owned spellings,
+    the text of `Err(format!(..))`, `anyhow!` or `bail!`, or the
+    `#[error("..")]` attribute of the returned enum variant. A placeholder
+    stands for any text on the line.
+  - The test holds the whole message in an operand of `assert_eq!`,
+    `assert_str_eq!` or `assert!`, in `assert_snapshot!`, or in a `let` whose
+    name such an assertion compares. A part of the message, the failure message
+    of an assertion, `assert_ne!`, a negated `assert!`, a call argument and an
+    ignored test do not count.
+  - A variant's message counts with any listed test. Nothing is named when
+    another variant prints it too, or when the workspace has two enums of that
+    name.
+  - Other functions may spell the same literal, so a literal counts only with a
+    test that reaches the owner, and only when the owner spells it once.
+  - A handwritten `Display`, a struct error, a message under eight letters and
+    digits, and an error made by `ok_or` are not read.
+  The class does not move and no test is credited: another path may return the
+  same message.
 - When the strongest related oracle is not exact (broad error check, smoke
   assertion, unreadable shape), or no related test row exists, the existing
   family template stands unchanged; that advice is honest for those shapes.
@@ -260,6 +286,8 @@ fact, and it does not cover probe families outside `error_path`,
 
 - `analysis::classify::decision::tests::an_asserted_error_value_is_not_asked_for_again`
 - `tests/asserted_error_next_step.rs::the_step_names_an_assertion_on_the_owner_only`
+- `tests/printed_error_message.rs` covers the messages of changed errors
+  (#22620) and their controls.
 - `analysis::classify::decision::tests::exact_related_oracle_names_the_missing_input_for_error_path`
   covers the error-path step with a missing discriminator.
 - `analysis::classify::decision::tests::exact_related_oracle_names_the_missing_input_for_return_value`
@@ -297,6 +325,9 @@ fact, and it does not cover probe families outside `error_path`,
   owns the boolean-owner step; `build_finding` invokes it for
   `weakly_exposed` findings of non-assertion-shaped owners after the exact
   oracle step, only when every matched related row is listed.
+- `crates/ripr/src/analysis/language/rust/asserted_message.rs` reads the message
+  of the changed error and finds the test that expects it (#22620). The Rust
+  adapter runs it after every static limit is settled.
 
 ## Metrics
 
