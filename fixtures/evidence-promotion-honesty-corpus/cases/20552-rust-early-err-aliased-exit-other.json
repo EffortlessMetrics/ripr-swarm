@@ -1,0 +1,15 @@
+{
+  "id": "20552-rust-early-err-aliased-exit-other",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/early_err_aliased_exit_other",
+  "vector": "other_exit_returns_another_error_through_an_associated_constant",
+  "control": "must_stay_exposed",
+  "probe_family": "error_path",
+  "assertions": [
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
