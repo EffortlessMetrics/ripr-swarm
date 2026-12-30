@@ -84,8 +84,11 @@ fn is_admission_governed(oracle: &OracleFact) -> bool {
         return false;
     }
     let masked = mask_comments_and_strings(&oracle.text);
-    contains_macro_invocation(&masked, "assert_eq!")
-        || contains_macro_invocation(&masked, "assert!")
+    if contains_macro_invocation(&masked, "assert_eq!") {
+        return true;
+    }
+    contains_macro_invocation(&masked, "assert!")
+        && !super::patterns::boolean_assertion_with_concrete_equality(&oracle.text)
 }
 
 /// Zero-based line offsets of `text` whose every code byte never executes.

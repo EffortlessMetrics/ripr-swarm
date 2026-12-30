@@ -1,7 +1,8 @@
 use super::arguments::{
     AssertionComparison, assertion_comparison, assertion_oracle_text,
     boolean_assertion_macro_condition, comparable_expression, custom_assertion_arguments,
-    equality_assertion_arguments, is_complete_macro_invocation,
+    equality_assertion_arguments, is_complete_macro_invocation, operand_is_literal_only,
+    outermost_assertion_macro_is_ensure,
 };
 use super::pattern_admission::{is_unpinned_pattern, some_matches_pins_a_value};
 use crate::analysis::classify::{error_constructor_call_paths, rust_string_literals};
@@ -1493,6 +1494,7 @@ pub(super) fn is_exact_value_assertion(line: &str) -> bool {
     // `assert_ne!` is owned by RIPR-SPEC-0231 rule 1 and never exact.
     line.contains("assert_eq!")
         || line.contains("assert_matches!")
+        || boolean_assertion_with_concrete_equality(line)
         || (line.contains("matches!")
             && (some_matches_pins_a_value(line)
                 // A pinning `==` conjunct keeps the chain exact (RIPR-SPEC-0231
@@ -1502,6 +1504,213 @@ pub(super) fn is_exact_value_assertion(line: &str) -> bool {
                 // `.any` is the same conjunct once the wrapper is read
                 // through (#7726).
                 || pinning_equality_condition(line)))
+}
+
+/// RIPR-SPEC-0231 rule 1 (#20467): a boolean assertion whose condition is one
+/// lone top-level `==` pins an exact value only when at least one compared
+/// side is syntactically concrete (literal, `None`, or a named enum variant
+/// path). `assert!(f(5) == other_fn(5))` and `assert!(f(5) == expected)` stay
+/// relational: both sides may move with the change.
+///
+/// Only real `assert!` / `debug_assert!` / `prop_assert!` invocations qualify:
+/// `ensure!` must not pick up this promotion. The outermost macro is chosen
+/// by offset (like [`super::arguments::assertion_comparison`]), not the
+/// `debug_assert!`-before-`assert!` name order of
+/// [`super::arguments::boolean_assertion_macro_condition`].
+pub(crate) fn boolean_assertion_with_concrete_equality(line: &str) -> bool {
+    let Some(AssertionComparison::Condition(condition)) = assertion_comparison(line) else {
+        return false;
+    };
+    if outermost_assertion_macro_is_ensure(line) {
+        return false;
+    }
+    if split_top_level_conjuncts(&condition).len() != 1 {
+        return false;
+    }
+    if !has_top_level_exact_equality(&condition) {
+        return false;
+    }
+    let Some([left, right]) = pinning_equality_operand_pair(&condition) else {
+        return false;
+    };
+    if literal_numeric_concrete_equality_pin_blocked(&left, &right) {
+        return false;
+    }
+    let left_concrete = equality_operand_is_concrete(&left);
+    let right_concrete = equality_operand_is_concrete(&right);
+    if !left_concrete && !right_concrete {
+        return false;
+    }
+    if left_concrete
+        && operand_is_numeric_or_bool_literal(&left)
+        && !non_literal_side_invites_literal_concrete_pin(&right)
+    {
+        return false;
+    }
+    if right_concrete
+        && operand_is_numeric_or_bool_literal(&right)
+        && !non_literal_side_invites_literal_concrete_pin(&left)
+    {
+        return false;
+    }
+    true
+}
+
+/// A numeric literal pins under #20467 only beside a call, `const` path or
+/// wrapper the owner pin can read (`score(2) == 4`), not beside a bare local
+/// (`score == 4`, `p == 1`).
+fn non_literal_side_invites_literal_concrete_pin(operand: &str) -> bool {
+    let mut operand = operand.trim();
+    while let Some(inner) = super::arguments::parenthesized_contents(operand) {
+        operand = inner.trim();
+    }
+    if is_const_path(operand) {
+        return true;
+    }
+    mask_comments_and_strings(operand).contains('(')
+}
+
+/// A numeric or bool literal on one side of `==` does not earn #20467 exact
+/// promotion when the other side projects a field or tuple element
+/// (`plus(..).0 == 4`); `Some`/`Ok`/`Err` or enum paths on either side are
+/// unchanged (`size_hint().1 == Some(3)`).
+fn literal_numeric_concrete_equality_pin_blocked(left: &str, right: &str) -> bool {
+    let left_numeric = operand_is_numeric_or_bool_literal(left);
+    let right_numeric = operand_is_numeric_or_bool_literal(right);
+    if left_numeric && operand_has_field_or_tuple_projection(right) {
+        return true;
+    }
+    if right_numeric && operand_has_field_or_tuple_projection(left) {
+        return true;
+    }
+    false
+}
+
+fn operand_is_numeric_or_bool_literal(operand: &str) -> bool {
+    let trimmed = operand.trim();
+    if trimmed.starts_with('"') || trimmed.starts_with('\'') {
+        return false;
+    }
+    operand_is_literal_only(trimmed)
+}
+
+fn operand_has_field_or_tuple_projection(operand: &str) -> bool {
+    let masked = mask_comments_and_strings(operand.trim());
+    if masked.contains(").") {
+        return true;
+    }
+    let bytes = masked.as_bytes();
+    let mut depth = 0usize;
+    let mut at = 0usize;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'.' if depth == 0 => {
+                let next = bytes.get(at + 1).copied();
+                if next.is_some_and(|ch| ch.is_ascii_digit()) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    false
+}
+
+/// The two sides of one top-level `==` in a boolean assertion condition,
+/// using the same refusal rules as [`crate::analysis::classify::owner_pin`]'s
+/// equality pin reader.
+fn pinning_equality_operand_pair(condition: &str) -> Option<[String; 2]> {
+    let mut condition = condition.trim();
+    while let Some(inner) = super::arguments::parenthesized_contents(condition) {
+        condition = inner.trim();
+    }
+    if condition.starts_with('!') {
+        return None;
+    }
+    let masked = mask_comments_and_strings(condition);
+    let bytes = masked.as_bytes();
+    let mut depth = 0usize;
+    let mut split = None;
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let next = bytes.get(at + 1).copied();
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
+            _ if depth > 0 => {}
+            b'<' | b'>' | b'|' => return None,
+            b'&' if next == Some(b'&') => return None,
+            b'!' if next == Some(b'=') => return None,
+            b'=' if next == Some(b'=') => {
+                if split.replace(at).is_some() {
+                    return None;
+                }
+                at += 2;
+                continue;
+            }
+            b'=' => return None,
+            _ => {}
+        }
+        at += 1;
+    }
+    if depth != 0 {
+        return None;
+    }
+    let split = split?;
+    let left = condition.get(..split)?.trim();
+    let right = condition.get(split + 2..)?.trim();
+    (!left.is_empty() && !right.is_empty()).then(|| [left.to_string(), right.to_string()])
+}
+
+/// Whether one side of an `assert!(lhs == rhs)` comparison is concrete enough
+/// to pin a value under RIPR-SPEC-0231 rule 1.
+pub(super) fn equality_operand_is_concrete(operand: &str) -> bool {
+    let mut operand = operand.trim();
+    while let Some(inner) = super::arguments::parenthesized_contents(operand) {
+        operand = inner.trim();
+    }
+    if operand_starts_with_string_or_char_literal(operand) {
+        return false;
+    }
+    if operand_is_literal_only(operand) || is_const_path(operand) {
+        return true;
+    }
+    for name in ["Some", "Ok", "Err"] {
+        let Some(open_index) = operand.find('(') else {
+            continue;
+        };
+        let Some(head) = operand.get(..open_index) else {
+            continue;
+        };
+        if head.trim() != name {
+            continue;
+        }
+        let Some(inner) = super::arguments::delimited_contents_at(operand, open_index) else {
+            continue;
+        };
+        let close_index = open_index + inner.len() + 2;
+        if operand
+            .get(close_index..)
+            .is_some_and(|tail| tail.is_empty())
+        {
+            return equality_operand_is_concrete(&inner);
+        }
+    }
+    false
+}
+
+fn operand_starts_with_string_or_char_literal(operand: &str) -> bool {
+    let operand = operand.trim();
+    operand.starts_with('"')
+        || operand.starts_with('\'')
+        || operand.starts_with("r#\"")
+        || operand.starts_with("r#'")
+        || operand.starts_with("br\"")
+        || operand.starts_with("br'")
 }
 
 /// Whether `line` (a full assertion, or an already-stripped `ensure!`

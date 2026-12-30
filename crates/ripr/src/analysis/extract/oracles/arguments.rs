@@ -104,6 +104,24 @@ pub(super) enum AssertionComparison {
     Condition(String),
 }
 
+/// Whether the earliest assertion macro on `line` is `ensure!`, so boolean
+/// `assert!` concrete-equality promotion must not apply to the whole line.
+pub(super) fn outermost_assertion_macro_is_ensure(line: &str) -> bool {
+    let masked = mask_comments_and_strings(line);
+    let Some(ensure_offset) =
+        macro_invocation_arguments_at(line, &masked, "ensure!").map(|(offset, _)| offset)
+    else {
+        return false;
+    };
+    let boolean_before = ["assert!", "debug_assert!", "prop_assert!"]
+        .iter()
+        .filter_map(|name| {
+            macro_invocation_arguments_at(line, &masked, name).map(|(offset, _)| offset)
+        })
+        .min();
+    boolean_before.is_none_or(|offset| ensure_offset < offset)
+}
+
 /// The outermost (earliest) equality or boolean assertion macro in `line`,
 /// including the `debug_` and `prop_` spellings.
 pub(super) fn assertion_comparison(line: &str) -> Option<AssertionComparison> {
@@ -173,7 +191,7 @@ pub(crate) fn assertion_compared_operands(line: &str) -> Option<Vec<String>> {
 /// Every word of the masked operand is a numeric literal (its suffix
 /// included: `1u32`, `0x1F`) or `true`/`false`. Masking blanks string,
 /// character and comment text, so their contents never count as words.
-fn operand_is_literal_only(operand: &str) -> bool {
+pub(super) fn operand_is_literal_only(operand: &str) -> bool {
     // Masking blanks a whole string literal, quotes included, so emptiness
     // is read from the operand itself.
     if operand.trim().is_empty() {

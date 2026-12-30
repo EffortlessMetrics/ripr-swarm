@@ -331,8 +331,15 @@ fn spec_0231_rule_8_leaves_admission_governed_assertions_to_their_refusal() {
     );
     assert_not_credited(
         &[
-            "fn t() {\n    if false { assert!(score(2) > 1); }\n}",
+            "fn t() {\n    if false { assert!(score(2) == 4); }\n}",
             "fn t() {\n    if false {\n        assert!(score(2) == 4);\n    }\n}",
+        ],
+        "score(2)",
+        "concrete-bang assertion in a literal-false block",
+    );
+    assert_not_credited(
+        &[
+            "fn t() {\n    if false { assert!(score(2) > 1); }\n}",
             "fn t() {\n    let _never = || assert_ne!(score(2), 5);\n}",
             "fn t() {\n    return;\n    assert_score_eq(score(2), 4);\n}",
         ],
