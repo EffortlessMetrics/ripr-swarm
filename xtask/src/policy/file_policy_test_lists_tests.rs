@@ -98,9 +98,62 @@ fn a_selector_it_does_not_understand_stays_with_the_gates_job() {
         "cargo test --manifest-path evals/Cargo.toml --lib a",
         "cargo test --workspace --lib a",
         "cargo xtask check-file-policy",
-    ] {
+    ]
+    .iter()
+    .chain(REFUSED_BY_CARGO)
+    .chain(CARGO_PATTERNS)
+    {
         assert_eq!(selection(command), None, "{command}");
     }
+}
+
+/// Cargo refuses each of these, although the operand spells the program name of
+/// a real target of another kind, or a flag that may be given once is repeated.
+const REFUSED_BY_CARGO: &[&str] = &[
+    "cargo test -p xtask --test bin/xtask packet_digest",
+    "cargo test -p xtask --test example/contabo_product_proof",
+    "cargo test -p ripr::suite_typescript --lib",
+    "cargo test -p xtask --bin xtask --locked --locked packet_digest",
+    "cargo test -p xtask --bin xtask --offline --offline packet_digest",
+];
+
+/// Cargo reads these operands as patterns or package specs, not plain names.
+const CARGO_PATTERNS: &[&str] = &[
+    "cargo test -p xtask --bin x* packet_digest",
+    "cargo test -p xtask --test rust_[a]ctivation",
+    "cargo test -p xtask --example proo?",
+    "cargo test -p xtas? --lib",
+    "cargo test -p ripr@0.11.0 --lib",
+    "cargo test -p path+file:///ripr --lib",
+];
+
+#[test]
+fn an_operand_that_is_no_plain_name_earns_no_credit_from_the_lists() {
+    // Tests that ran under the very program names the operands would spell.
+    let ran = listed(&[
+        "xtask::example/contabo_product_proof a::b",
+        "ripr::suite_typescript a::b",
+    ]);
+    for command in REFUSED_BY_CARGO.iter().chain(CARGO_PATTERNS) {
+        let all = commands(&[command]);
+        let (to_list, left) = partition_left_to_test_shards(all.clone(), FilePolicyHost::Linux);
+        assert!(
+            to_list.iter().any(|selector| selector.line == 10),
+            "{command}"
+        );
+        assert!(left.iter().all(|row| row.selector.line != 10), "{command}");
+        // Only the two packet rows are left to the shards.
+        assert_eq!(
+            check_in_lists(LEDGER, &all, FilePolicyHost::Linux, &ran),
+            Ok(2),
+            "{command}"
+        );
+    }
+    let valid = commands(&["cargo test -p xtask --bin xtask packet_digest"]);
+    assert_eq!(
+        check_in_lists(LEDGER, &valid, FilePolicyHost::Linux, &ran),
+        Ok(3)
+    );
 }
 
 #[test]

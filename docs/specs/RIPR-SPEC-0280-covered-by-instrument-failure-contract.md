@@ -561,8 +561,11 @@ the gates job, only to list their tests, took 21 minutes per run (#20418).
 - `ci-policy --covered-by-in-test-shards` leaves an applicable selector to the
   shards when it has exactly the form `cargo test -p <package>` with one of
   `--lib`, `--bin <name>`, `--test <name>` or `--example <name>`, at most one
-  name filter and optional `--locked` and `--offline`. It builds and lists every
-  other selector as before. Each row it leaves says `left_to_test_shards`, the
+  name filter and `--locked` and `--offline` at most once each. Package and
+  target names are plain: ASCII letters, digits, `-` and `_`. A pattern, a
+  package spec or an operand such as `--test bin/xtask` is not one, because its
+  text could match a target of another kind. It builds and lists every other
+  selector as before. Each row it leaves says `left_to_test_shards`, the
   report names the remaining check, and the run retains no coverage subject.
 - `verify-test-shards --check-covered-by` decides with the same function on the
   same checkout. Each selector must match at least one test that the shards

@@ -26,26 +26,41 @@ struct Selection {
     filter: String,
 }
 
+/// A package or target name that Cargo can only read as that literal name.
+///
+/// A program name joins package, kind and target with `::` and `/`, so an
+/// operand holding either could spell a target of another kind (`--test
+/// bin/xtask`), which Cargo refuses. `*`, `?` and `[` are Cargo patterns, and
+/// `@`, `:` and `#` belong to package specs.
+fn is_plain_name(name: &str) -> bool {
+    !name.starts_with('-')
+        && !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Understands only commands Cargo accepts in one way. Anything else, such as
+/// a flag repeated against Cargo's rules, is `None` and stays with the gates
+/// job, where Cargo itself judges it.
 fn selection(command: &str) -> Option<Selection> {
     let mut words = command.split_whitespace();
     if words.next() != Some("cargo") || words.next() != Some("test") {
         return None;
     }
     let (mut package, mut target, mut filter) = (None, None, None);
+    let (mut locked, mut offline) = (false, false);
     while let Some(word) = words.next() {
-        let mut value = || {
-            words
-                .next()
-                .filter(|value| !value.is_empty() && !value.starts_with('-'))
-        };
+        let mut name = || words.next().filter(|name| is_plain_name(name));
         match word {
-            "-p" | "--package" if package.is_none() => package = Some(value()?),
+            "-p" | "--package" if package.is_none() => package = Some(name()?),
             "--lib" if target.is_none() => target = Some(String::new()),
-            "--bin" if target.is_none() => target = Some(format!("::bin/{}", value()?)),
-            "--test" if target.is_none() => target = Some(format!("::{}", value()?)),
-            "--example" if target.is_none() => target = Some(format!("::example/{}", value()?)),
-            "--locked" | "--offline" => {}
-            name if !name.starts_with('-') && filter.is_none() => filter = Some(name),
+            "--bin" if target.is_none() => target = Some(format!("::bin/{}", name()?)),
+            "--test" if target.is_none() => target = Some(format!("::{}", name()?)),
+            "--example" if target.is_none() => target = Some(format!("::example/{}", name()?)),
+            "--locked" if !locked => locked = true,
+            "--offline" if !offline => offline = true,
+            text if !text.starts_with('-') && filter.is_none() => filter = Some(text),
             _ => return None,
         }
     }
