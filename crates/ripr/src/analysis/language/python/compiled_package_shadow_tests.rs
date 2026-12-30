@@ -143,6 +143,52 @@ fn deep_nested_packages_without_competitors_stay_unshadowed() -> Result<(), Stri
 
 #[cfg(unix)]
 #[test]
+fn symlinked_test_root_module_file_shadows_the_package() -> Result<(), String> {
+    use std::os::unix::fs::symlink;
+
+    let root = FixtureRoot::new("symlink-module-file")?;
+    write_file(
+        &root.join("tests/test_owner.py"),
+        "def test_x():\n    pass\n",
+    )?;
+    write_file(&root.join("shadow.txt"), "not python\n")?;
+    write_file(&root.join("pkg/item.py"), "VALUE = 1\n")?;
+    symlink("../shadow.txt", root.join("tests/pkg.py")).map_err(|error| error.to_string())?;
+
+    let sources = [Path::new("tests/test_owner.py"), Path::new("pkg/item.py")];
+    let (shadowed, _) = shadow(&root, &sources, Path::new("pkg/item.py"))?;
+    assert!(
+        shadowed,
+        "tests/pkg.py symlink to a regular file should shadow pkg.item"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_test_root_package_dir_shadows_the_package() -> Result<(), String> {
+    use std::os::unix::fs::symlink;
+
+    let root = FixtureRoot::new("symlink-package-dir")?;
+    write_file(
+        &root.join("tests/test_owner.py"),
+        "def test_x():\n    pass\n",
+    )?;
+    write_file(&root.join("other/__init__.py"), "")?;
+    write_file(&root.join("pkg/item.py"), "VALUE = 1\n")?;
+    symlink("../other", root.join("tests/pkg")).map_err(|error| error.to_string())?;
+
+    let sources = [Path::new("tests/test_owner.py"), Path::new("pkg/item.py")];
+    let (shadowed, _) = shadow(&root, &sources, Path::new("pkg/item.py"))?;
+    assert!(
+        shadowed,
+        "tests/pkg symlink to a package directory should shadow pkg.item"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn a_non_utf8_directory_entry_shadows_conservatively() -> Result<(), String> {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;

@@ -1367,12 +1367,6 @@ impl CompiledPackageShadowProbe {
         self.metadata_probe_count += 1;
     }
 
-    fn path_is_file(&mut self, path: &Path) -> bool {
-        #[cfg(test)]
-        self.record_metadata_probe();
-        path.is_file()
-    }
-
     fn path_is_dir(&mut self, path: &Path) -> bool {
         #[cfg(test)]
         self.record_metadata_probe();
@@ -1385,7 +1379,7 @@ impl CompiledPackageShadowProbe {
     fn followed_is_file(&mut self, path: &Path) -> Result<bool, ()> {
         #[cfg(test)]
         self.record_metadata_probe();
-        match std::fs::symlink_metadata(path) {
+        match std::fs::metadata(path) {
             Ok(metadata) => Ok(metadata.file_type().is_file()),
             Err(_) => Err(()),
         }
@@ -1394,7 +1388,7 @@ impl CompiledPackageShadowProbe {
     fn followed_is_dir(&mut self, path: &Path) -> Result<bool, ()> {
         #[cfg(test)]
         self.record_metadata_probe();
-        match std::fs::symlink_metadata(path) {
+        match std::fs::metadata(path) {
             Ok(metadata) => Ok(metadata.file_type().is_dir()),
             Err(_) => Err(()),
         }
@@ -1432,17 +1426,14 @@ impl CompiledPackageShadowProbe {
                     self.file_exactly.insert(path.to_path_buf(), is_file);
                     is_file
                 }
-                Err(()) => {
-                    self.record_io_probe();
-                    is_file_exactly(path)
-                }
+                Err(()) => false,
             },
             None => {
                 self.record_io_probe();
                 is_file_exactly(path)
             }
         };
-        if matches!(listed, None) && present {
+        if listed.is_none() && present {
             self.file_exactly.insert(path.to_path_buf(), true);
         }
         present
@@ -1460,17 +1451,14 @@ impl CompiledPackageShadowProbe {
                     self.dir_exactly.insert(path.to_path_buf(), is_dir);
                     is_dir
                 }
-                Err(()) => {
-                    self.record_io_probe();
-                    is_dir_exactly(path)
-                }
+                Err(()) => false,
             },
             None => {
                 self.record_io_probe();
                 is_dir_exactly(path)
             }
         };
-        if matches!(listed, None) && present {
+        if listed.is_none() && present {
             self.dir_exactly.insert(path.to_path_buf(), true);
         }
         present
