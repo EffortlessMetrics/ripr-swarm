@@ -896,12 +896,9 @@ fn unseen_beside(helper: &str, test: &str, observed: &str) -> bool {
     let helper = helper.to_string();
     let source = "export function f(a: number, b: number) {\n  return a @@ b;\n}\n";
     let test = format!("import {{ f }} from \"./m\";\n{test}");
-    versions(
-        (source, "+", "-"),
-        &test,
-        &[observed],
-        move |_, name| (name == "./h").then(|| (PathBuf::from("h.ts"), helper.clone())),
-    )
+    versions((source, "+", "-"), &test, &[observed], move |_, name| {
+        (name == "./h").then(|| (PathBuf::from("h.ts"), helper.clone()))
+    })
     .is_some()
 }
 

@@ -147,15 +147,16 @@ fn plain_test(body: &str) -> String {
 #[test]
 fn a_guarded_call_that_can_fail_by_itself_keeps_exposed() -> Result<(), String> {
     let parse = "export function load(s: string, fallback: number): number {\n  try {\n    return JSON.parse(s);\n  } catch {\n    return fallback + 1;\n  }\n}\n";
-    // A text the reader cannot read may be anything; #17777 reads only
-    // literal arguments (see `json_parse_given_only_valid_json_*` below).
+    // #17777 reads only literal arguments (see
+    // `json_parse_given_only_valid_json_*` below). Running both versions reads
+    // this one: the text is valid, so the catch arm never runs.
     let test = format!(
         "{HEAD}\nconst seven = String(7);\n\nit(\"x\", () => {{\n  expect(load(seven, 0)).toBe(7);\n}});\n"
     );
     let finding = edit_with_test("catch-json-parse", parse, 5, &test)?;
     assert_eq!(
         finding.class,
-        ExposureClass::Exposed,
+        ExposureClass::WeaklyExposed,
         "{:?}",
         finding.missing
     );
@@ -174,7 +175,7 @@ fn a_guarded_call_that_can_fail_by_itself_keeps_exposed() -> Result<(), String> 
     let finding = edit_with_test("catch-null-deref", deref, 5, &test)?;
     assert_eq!(
         finding.class,
-        ExposureClass::Exposed,
+        ExposureClass::WeaklyExposed,
         "{:?}",
         finding.missing
     );
@@ -208,12 +209,13 @@ fn a_dot_catch_handler_is_a_catch_arm() -> Result<(), String> {
 
 #[test]
 fn a_signal_in_a_comment_keeps_exposed() -> Result<(), String> {
-    // The scan is deliberately generous: comments and strings count.
+    // The scan of rule 6 is deliberately generous: comments and strings count.
+    // Running both versions still shows that the test misses the edit.
     let body = format!("  // the reader could reject here\n{HAPPY}");
     let finding = catch_edit("catch-comment-signal", &body)?;
     assert_eq!(
         finding.class,
-        ExposureClass::Exposed,
+        ExposureClass::WeaklyExposed,
         "{:?}",
         finding.missing
     );
@@ -228,7 +230,7 @@ fn a_module_mock_keeps_exposed() -> Result<(), String> {
     let finding = edit_with_test("catch-mocked", LOAD, 5, &test)?;
     assert_eq!(
         finding.class,
-        ExposureClass::Exposed,
+        ExposureClass::WeaklyExposed,
         "{:?}",
         finding.missing
     );

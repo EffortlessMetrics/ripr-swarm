@@ -89,7 +89,8 @@ fn a_guard_no_test_input_enters_withdraws_exposed() -> Result<(), String> {
 }
 
 /// An ESM default import can call the same owner under a different name.
-/// Other project imports and calls entering the arm still refuse a miss.
+/// A call entering the arm still refuses a miss. Another project import ends
+/// that reading, and running both versions shows that the test misses the edit.
 #[test]
 fn a_renamed_default_import_can_prove_an_unentered_guard() -> Result<(), String> {
     let source = "export default function price(n: number) {\n  if (n > 100) {\n    return n * 3;\n  }\n  return n;\n}\n";
@@ -113,7 +114,7 @@ fn a_renamed_default_import_can_prove_an_unentered_guard() -> Result<(), String>
             "import helper from '../src/helper';\n",
             "cost(5)",
             "5",
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
     ] {
         let test = format!(
@@ -789,28 +790,30 @@ fn a_renamed_registration_root_withdraws_exposed_like_its_test_spelling() -> Res
 #[test]
 fn a_renamed_registration_root_keeps_exposed_when_entered_or_unread() -> Result<(), String> {
     let prelude = "import { test as t, expect } from 'vitest';";
-    for (label, body) in [
+    for (label, body, class) in [
         // Positive control: the entering call keeps the credit.
-        ("alias-entered", "  expect(price(3, 'HALF')).toBe(15);\n"),
-        // A nested call through the alias is not the registration callee.
+        (
+            "alias-entered",
+            "  expect(price(3, 'HALF')).toBe(15);\n",
+            ExposureClass::Exposed,
+        ),
+        // A nested call through the alias is not the registration callee, and
+        // the test misses the edit on both versions.
         (
             "alias-nested-call",
             "  t(\"inner\", () => {});\n  expect(price(2)).toBe(20);\n",
+            ExposureClass::WeaklyExposed,
         ),
         // A commented owner call the call reader cannot parse may enter the
         // arm, so the guard keeps the verdict (#16438 review).
         (
             "alias-commented-call",
             "  expect(price(2)).toBe(20);\n  expect(price /* discounted */ (3, 'HALF')).toBe(15);\n",
+            ExposureClass::Exposed,
         ),
     ] {
         let finding = then_arm(label, &renamed_registration(prelude, "t", body))?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: {:?}",
-            finding.missing
-        );
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
     }
     Ok(())
 }
@@ -889,15 +892,20 @@ fn entry_typeof_member_credits_only_possible_calls() -> Result<(), String> {
             ExposureClass::ReachableUnrevealed,
         ),
         ("entered", "{ kind: 'paper' }", "5", ExposureClass::Exposed),
-        ("binding", "opts", "2", ExposureClass::Exposed),
-        ("missing-key", "{}", "2", ExposureClass::Exposed),
+        ("binding", "opts", "2", ExposureClass::WeaklyExposed),
+        ("missing-key", "{}", "2", ExposureClass::WeaklyExposed),
         (
             "spread",
             "{ kind: 7, ...opts }",
             "2",
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
-        ("computed-key", "{ [key]: 7 }", "2", ExposureClass::Exposed),
+        (
+            "computed-key",
+            "{ [key]: 7 }",
+            "2",
+            ExposureClass::WeaklyExposed,
+        ),
         (
             "getter",
             "{ get kind() { return 'paper'; } }",
@@ -908,7 +916,7 @@ fn entry_typeof_member_credits_only_possible_calls() -> Result<(), String> {
             "undefined-binding",
             "{ kind: undefined }",
             "2",
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
     ] {
         let test = test_with(&[(&format!("price({argument})"), expected)]).replace(
@@ -1321,8 +1329,6 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
         ("spread", "opts: any", "", "{ kind: 'b', ...{ kind: 'a' } }"),
         ("duplicate-key", "opts: any", "", "{ kind: 'b', kind: 'a' }"),
         ("inherited", "opts: any", "", "{ __proto__: { kind: 'a' } }"),
-        ("absent", "opts: any", "", "{}"),
-        ("undefined-binding", "opts: any", "", "{ kind: undefined }"),
     ] {
         let finding = member_guard(
             label,
@@ -1392,6 +1398,25 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
         "{:?}",
         hoisted.missing
     );
+    // Both versions run without the arm: the test misses the edit.
+    for (label, argument) in [
+        ("absent", "{}"),
+        ("undefined-binding", "{ kind: undefined }"),
+    ] {
+        let finding = member_guard(
+            label,
+            "opts: any",
+            "",
+            guard,
+            &[(&format!("price({argument})"), "1")],
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
     Ok(())
 }
 
@@ -1498,7 +1523,24 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             "const-object-with-entry",
             test_with_prelude("const h = { c: 'HALF' };\n", &[("price(3, h.c)", "10")]),
         ),
-        // Initializers or statements that can run code, or are not read.
+        // A second statement on the line of a constant is not read.
+        (
+            "const-second-statement",
+            test_with_prelude("const K = 'a'; price(3, 'HALF');\n", &[("price(2)", "20")]),
+        ),
+    ];
+    for (label, test) in cases {
+        let finding = then_arm(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // The entry reader does not read these files, but running both versions
+    // does: no call enters the changed branch.
+    let missed: Vec<(&str, String)> = vec![
         (
             "const-template",
             test_with_prelude("const C = `HALF`;\n", &[("price(2)", "20")]),
@@ -1535,10 +1577,6 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             test_with_prelude("const K = 1; // note\n", &[("price(2)", "20")]),
         ),
         (
-            "const-second-statement",
-            test_with_prelude("const K = 'a'; price(3, 'HALF');\n", &[("price(2)", "20")]),
-        ),
-        (
             "const-hidden-statement",
             test_with_prelude("const K = 'a'; x = 'b';\n", &[("price(2)", "20")]),
         ),
@@ -1551,11 +1589,11 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             test_with_prelude("const K = 'price';\n", &[("price(2)", "20")]),
         ),
     ];
-    for (label, test) in cases {
+    for (label, test) in missed {
         let finding = then_arm(label, &test)?;
         assert_eq!(
             finding.class,
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
             "{label}: {:?}",
             finding.missing
         );
