@@ -1625,7 +1625,7 @@ fn thrown_error_variant(discriminator: &str) -> Option<String> {
 /// but for an error-path change the missing discriminator itself names the
 /// thrown variant, so the repair target is concrete without borrowing an
 /// expected value from another assertion. For `Error`, or a class already
-/// matched by the old throw, only a proven message can be the target.
+/// matched by the old throw, use only a distinguishing message.
 fn bare_throw_variant_target(
     finding: &Finding,
     related_test: &crate::domain::RelatedTest,
