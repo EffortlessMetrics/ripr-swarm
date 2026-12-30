@@ -722,7 +722,7 @@ fn call_at_name_boundary(text: &str, name: &str) -> bool {
             && !text[..idx]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     })
 }
 
@@ -747,7 +747,7 @@ fn assigns_imported_attribute(text: &str, imports: &[PythonImport]) -> bool {
         // through that import as well (#21435 review).
         target
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.')
             && imports
                 .iter()
                 .any(|import| import.alias == root || import.alias.split('.').next() == Some(root))

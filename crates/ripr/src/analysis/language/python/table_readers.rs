@@ -33,7 +33,7 @@ use super::module_constants::{
 use super::module_value::REFLECTIVE_SPELLINGS;
 use super::related_tests::{
     HelperOwnerCallCandidate, PythonRelatedCandidate, PythonRelationKind,
-    helper_owner_is_unique_top_level_function,
+    helper_owner_is_unique_top_level_function, module_bindings_enumerated,
 };
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, text_for_range};
@@ -200,6 +200,7 @@ fn table_reader_indexes(
         if let Some(at) = owners.iter().position(|candidate| {
             candidate.file == owner.file
                 && candidate.name == name.as_str()
+                && module_bindings_enumerated(candidate)
                 && helper_owner_is_unique_top_level_function(candidate, owners)
         }) {
             readers.push(at);
@@ -316,7 +317,7 @@ fn calls_with_string_or_named_arguments(body: &str, reader: &str) -> bool {
         let preceded_by_name = body[..at]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         if preceded_by_name {
             return true;
         }
@@ -332,7 +333,7 @@ fn calls_with_string_or_named_arguments(body: &str, reader: &str) -> bool {
         }
         let word: String = rest
             .chars()
-            .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
             .collect();
         !matches!(word.as_str(), "True" | "False" | "None")
     })
