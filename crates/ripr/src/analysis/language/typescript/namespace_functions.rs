@@ -138,6 +138,25 @@ fn exported_functions<'a>(block: &'a TSModuleBlock<'a>) -> Option<Vec<&'a Functi
     (!functions.is_empty()).then_some(functions)
 }
 
+/// Members every object inherits that can return or change the object.
+pub(super) fn is_inherited_object_member(name: &str) -> bool {
+    matches!(
+        name,
+        "constructor"
+            | "valueOf"
+            | "toString"
+            | "toLocaleString"
+            | "hasOwnProperty"
+            | "isPrototypeOf"
+            | "propertyIsEnumerable"
+            | "__proto__"
+            | "__defineGetter__"
+            | "__defineSetter__"
+            | "__lookupGetter__"
+            | "__lookupSetter__"
+    )
+}
+
 /// A function called as N.f() can expose or replace the namespace via `this`.
 fn reads_receiver(function: &Function<'_>) -> bool {
     struct Receiver(bool);
@@ -186,21 +205,7 @@ pub(super) fn stable_member_calls<'n>(
             };
             let name = member.property.name.as_str();
             // Inherited members can return or change the namespace object.
-            if matches!(
-                name,
-                "constructor"
-                    | "valueOf"
-                    | "toString"
-                    | "toLocaleString"
-                    | "hasOwnProperty"
-                    | "isPrototypeOf"
-                    | "propertyIsEnumerable"
-                    | "__proto__"
-                    | "__defineGetter__"
-                    | "__defineSetter__"
-                    | "__lookupGetter__"
-                    | "__lookupSetter__"
-            ) {
+            if is_inherited_object_member(name) {
                 return;
             }
             root.accepted_uses += 1;
@@ -292,7 +297,11 @@ pub(super) fn calls_member(body: &str, root: &str, member: &str) -> bool {
 /// The relation pre-filter also reads qualified names on exported entry
 /// stand-ins. Its final identity check uses the namespace-member flag.
 pub(super) fn member_name(owner: &TypeScriptOwner) -> Option<(&str, &str)> {
-    if owner.owner_kind != OwnerKind::Function || owner.class_name.is_some() {
+    if !matches!(
+        owner.owner_kind,
+        OwnerKind::Function | OwnerKind::ArrowFunction
+    ) || owner.class_name.is_some()
+    {
         return None;
     }
     owner.name.split_once('.')

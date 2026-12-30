@@ -48,7 +48,7 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-mod function_members;
+pub(super) mod function_members;
 
 /// Maximum call edges followed from an exported entry to the owner. Matches
 /// the Rust helper-owner graph bound (`HELPER_OWNER_CALL_GRAPH_MAX_HOPS`).

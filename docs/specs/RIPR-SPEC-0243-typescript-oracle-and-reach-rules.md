@@ -2324,6 +2324,23 @@ Candidates come from the first non-empty tier:
    modules. A static member read into a variable or argument preserves it,
    while a write, a computed member, a use of the object as a value or an
    inherited member refuses it. A shadowed receiver cannot establish a call.
+   **Functions attached to an exported function (#20989).** A function a
+   top-level statement assigns to a dotted property of a function of the module
+   (`picomatch.makeRe = (input) => ...`) owns its body as `picomatch.makeRe`.
+   A test reaches it by calling `local.makeRe(...)`, where `local` is the named,
+   default or whole-module import of the function, or by calling `makeRe` picked
+   off a CommonJS whole export (`const { makeRe } = require('./pm')`). Resolved
+   barrels count, and so does a wrapper that takes the members over with its one
+   `Object.assign(wrapper, required)` before `module.exports = wrapper`.
+   The member must keep its identity. In the declaring module it is written
+   once, and the module only calls the function, names its properties and
+   exports it; its export object and `this` serve only as the object of a
+   member read or write. In the test file every import of the function is only
+   called or read from. A write, `delete`, spy, alias, argument, mock or
+   computed member refuses the relation, in the test file and in a module it
+   loads (rule 29). A generator, an inherited member name and a property every
+   function has (`name`, `call`) supply no owner. A function that is not owned
+   keeps the "member-assigned function" disclosure.
    **Closure continuation (#13592).** The same-module graph also records
    closure edges: a reference to another top-level declaration that is not a
    recorded bare call, read from the AST of the declaration's code (a

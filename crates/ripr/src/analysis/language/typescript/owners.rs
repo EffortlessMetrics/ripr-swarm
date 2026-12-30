@@ -147,6 +147,15 @@ pub(crate) fn owners_from_program(
             }
         }
     }
+    let attached = super::attached_functions::attached_function_owners(
+        &program.body,
+        file,
+        source,
+        program.source_text,
+        &owners,
+        &imports,
+    );
+    owners.extend(attached);
     // A CommonJS whole-export entry (#16369) stands for the function the
     // owner side proved is the whole export; any other is dropped.
     let whole_exports: std::collections::BTreeSet<String> = owners

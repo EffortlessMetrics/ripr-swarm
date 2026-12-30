@@ -348,6 +348,18 @@ pub(crate) struct TypeScriptTest {
     /// Named imports whose namespace object retains its identity also carry
     /// the `(local, member)` pairs they call directly (#18443).
     pub(crate) default_member_only_locals_in_file: Shared<(String, String)>,
+    /// The import locals the whole test file uses only as a callee
+    /// (`local(..)`) or as the object of a member read (`local.member`), so
+    /// no property of an imported function can be replaced through them
+    /// (#20989). One pair with an empty member per such local, and one per
+    /// directly called member.
+    #[serde(default)]
+    pub(crate) function_member_uses_in_file: Shared<(String, String)>,
+    /// How the file calls each function attached to an exported function of a
+    /// changed file (#20989). Derived from the workspace's re-export index
+    /// after extraction, once per run; never persisted.
+    #[serde(skip)]
+    pub(crate) attached_calls_in_file: Shared<TypeScriptAttachedCall>,
     /// What each member the file calls on an ES namespace import of a BARREL
     /// (`import * as lib from '../src'; lib.f()`) resolves to through the
     /// bounded re-export chain (#15923). Derived from the workspace's
@@ -477,7 +489,29 @@ pub(crate) struct TypeScriptTest {
     pub(crate) conditional_registration: Option<String>,
 }
 
+/// One spelling a test file calls an attached function by (#20989).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TypeScriptAttachedCall {
+    pub(crate) file: PathBuf,
+    /// The owner's name, `picomatch.makeRe`.
+    pub(crate) owner: String,
+    /// `pm.makeRe`, or `makeRe` for a member picked off the export.
+    pub(crate) spelling: String,
+    /// The import names the owner's own module.
+    pub(crate) direct: bool,
+}
+
 impl TypeScriptTest {
+    /// How this file calls `owner`, a function attached to another function.
+    pub(crate) fn attached_calls<'t>(
+        &'t self,
+        owner: &TypeScriptOwner,
+    ) -> impl Iterator<Item = &'t TypeScriptAttachedCall> {
+        self.attached_calls_in_file
+            .iter()
+            .filter(|call| call.owner == owner.name && call.file == owner.file)
+    }
+
     /// `(local, member)` for each member the file calls on an ES namespace
     /// import (`import * as local`) that it uses only as a never-written
     /// member receiver (#15923). Held in `default_member_only_locals_in_file`
@@ -738,6 +772,8 @@ pub(crate) fn reshare_file_lists(tests: &mut [TypeScriptTest]) {
             .share_with(&previous.identity_helpers_in_file);
         test.default_member_only_locals_in_file
             .share_with(&previous.default_member_only_locals_in_file);
+        test.function_member_uses_in_file
+            .share_with(&previous.function_member_uses_in_file);
         test.written_locals_in_file
             .share_with(&previous.written_locals_in_file);
         test.member_replacements_in_file

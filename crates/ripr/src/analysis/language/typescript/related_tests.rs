@@ -131,6 +131,9 @@ pub(crate) struct ReExportIndex {
     /// every export name (and the whole value, `default`) resolves in the
     /// source. A name the barrel itself records in `entries` wins.
     commonjs_forwards: HashMap<String, String>,
+    /// `module -> source` for a function export that holds a copy of every
+    /// member of `source`'s whole value (#20989).
+    commonjs_member_copies: HashMap<String, String>,
     /// Names each module assigns exactly once onto its CommonJS exports: a
     /// whole-module forward into that module resolves only these (#15284).
     commonjs_own_names: HashMap<String, HashSet<String>>,
@@ -325,6 +328,7 @@ impl ReExportIndex {
         let mut ambiguous_modules = HashSet::new();
         let mut outbound_calls: Vec<(PathBuf, OutboundImportCall)> = Vec::new();
         let mut commonjs_forwards: HashMap<String, String> = HashMap::new();
+        let mut commonjs_member_copies: HashMap<String, String> = HashMap::new();
         let mut commonjs_class_aliases = HashMap::new();
         let mut commonjs_own_names: HashMap<String, HashSet<String>> = HashMap::new();
         let mut complete_commonjs_files = HashSet::new();
@@ -399,6 +403,7 @@ impl ReExportIndex {
                     .map(|fact| (relative.clone(), fact)),
             );
             commonjs_entries.extend(file_facts.commonjs_entries);
+            commonjs_member_copies.extend(file_facts.commonjs_member_copies);
             for (from, to) in file_facts.commonjs_forwards {
                 commonjs_forwards.entry(from).or_insert(to);
             }
@@ -468,6 +473,7 @@ impl ReExportIndex {
             outbound_by_imported: HashMap::new(),
             rename_aliases: HashMap::new(),
             commonjs_forwards,
+            commonjs_member_copies,
             commonjs_own_names,
             commonjs_class_aliases,
             complete_commonjs_files,
@@ -2118,6 +2124,183 @@ impl ReExportIndex {
         members
     }
 
+    /// Record, for every test file, how it calls each function attached to an
+    /// exported function of a changed file (#20989): `local.member` where the
+    /// import `local` is that function, or `local` where it is the member
+    /// picked off a CommonJS whole export.
+    pub(crate) fn record_attached_calls(
+        &self,
+        tests: &mut [TypeScriptTest],
+        owners: &[TypeScriptOwner],
+        changed_paths: &[String],
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) {
+        let attached: Vec<&TypeScriptOwner> = owners
+            .iter()
+            .filter(|owner| {
+                super::attached_functions::is_attached(owner)
+                    && changed_paths.contains(&super::paths::normalized_path(&owner.file))
+            })
+            .collect();
+        if attached.is_empty() {
+            return;
+        }
+        let mut resolved: HashMap<
+            *const Vec<TypeScriptImport>,
+            Shared<super::types::TypeScriptAttachedCall>,
+        > = HashMap::new();
+        for test in tests {
+            if test.function_member_uses_in_file.is_empty() {
+                continue;
+            }
+            let calls = resolved
+                .entry(test.imports_in_file.identity())
+                .or_insert_with(|| {
+                    let calls: Vec<_> = attached
+                        .iter()
+                        .filter_map(|owner| {
+                            self.attached_calls(test, owner, alias_map, workspace_root)
+                        })
+                        .flatten()
+                        .collect();
+                    Shared::from(calls)
+                });
+            if !calls.is_empty() {
+                test.attached_calls_in_file = calls.clone();
+            }
+        }
+    }
+
+    /// Every import that leads to the function has to keep it whole in the
+    /// test file: a write, a spy, an alias or an argument could replace the
+    /// member first. `None` when one does not.
+    fn attached_calls(
+        &self,
+        test: &TypeScriptTest,
+        owner: &TypeScriptOwner,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> Option<Vec<super::types::TypeScriptAttachedCall>> {
+        let (function, member) = namespace_functions::member_name(owner)?;
+        // A module the test loads can replace the member too, and a load
+        // without an import record has no known uses.
+        if super::loaded_module_prototype_writes::static_member_replaced(
+            test,
+            owner,
+            alias_map,
+            workspace_root,
+        ) || test
+            .function_member_uses_in_file
+            .iter()
+            .filter(|(name, _)| name == super::attached_functions::UNBOUND_LOAD)
+            .any(|(_, specifier)| {
+                specifier == super::tests_extract::NON_LITERAL_LOAD
+                    || normalized_relative_import_module(
+                        &test.file,
+                        specifier,
+                        alias_map,
+                        workspace_root,
+                    )
+                    .is_some_and(|module| module == normalized_module_path(&owner.file))
+            })
+        {
+            return None;
+        }
+        let mocked = self.mocked_module_names(test, alias_map, workspace_root)?;
+        let owner_module = normalized_module_path(&owner.file);
+        let resolves = |module: &str, name: &str| {
+            matches!(
+                self.resolve_export(module, name, 0, &mut Vec::new(), &|path| {
+                    mock_names_module(test, &mocked, path)
+                }),
+                ExportResolution::Found(file, found)
+                    if file == owner_module
+                        && (found == function || (name == "default" && found == "default"))
+            )
+        };
+        let by_default = owner.class_default_export;
+        let commonjs = owner.commonjs_whole_function;
+        let uses = &test.function_member_uses_in_file;
+        let used = |local: &str, name: &str| {
+            uses.iter()
+                .any(|(root, called)| root == local && called == name)
+        };
+        let mut calls = Vec::new();
+        for import in test.imports_in_file.iter() {
+            let local = &import.local;
+            let module = normalized_relative_import_module(
+                &test.file,
+                &import.source,
+                alias_map,
+                workspace_root,
+            )
+            .map(|module| self.canonical_module(&module));
+            let imported = import.imported.as_deref();
+            let direct = module.as_deref() == Some(owner_module.as_str());
+            // `Object.assign(wrapper, fn); module.exports = wrapper;` hands
+            // every member of `fn` on.
+            let copied = commonjs
+                && by_default
+                && module.as_ref().is_some_and(|module| {
+                    self.commonjs_member_copies
+                        .get(module)
+                        .is_some_and(|source| self.canonical_module(source) == owner_module)
+                });
+            if let Some(module) = module.as_deref()
+                && (direct || copied)
+                && (mock_names_module(test, &mocked, &owner_module)
+                    || mock_names_module(test, &mocked, module))
+            {
+                return None;
+            }
+            let leads = |name: &str| {
+                module
+                    .as_deref()
+                    .is_some_and(|module| resolves(module, name))
+            };
+            // The whole value of a CommonJS module is its `module.exports`; an
+            // ES default export is only the `default` member of that value.
+            let whole = by_default
+                && imported == Some("default")
+                && (commonjs || !import.namespace)
+                && (direct || copied || leads("default"));
+            let named = !commonjs
+                && !import.namespace
+                && imported.is_some_and(|name| name != "default" && leads(name));
+            let picked = by_default
+                && commonjs
+                && !import.namespace
+                && imported == Some(member)
+                && (direct || copied || leads("default"));
+            if !(whole || named || picked) {
+                // `import * as ns` can hold the function too, and another
+                // value under the function's own name would be read as it.
+                if import.namespace && (direct || copied) || local == function {
+                    return None;
+                }
+                continue;
+            }
+            if (whole || named) && !used(local, "") {
+                return None;
+            }
+            if test.written_locals_in_file.contains(local) || !(picked || used(local, member)) {
+                continue;
+            }
+            calls.push(super::types::TypeScriptAttachedCall {
+                file: owner.file.clone(),
+                owner: owner.name.clone(),
+                spelling: if picked {
+                    local.clone()
+                } else {
+                    format!("{local}.{member}")
+                },
+                direct,
+            });
+        }
+        Some(calls)
+    }
+
     /// Record, for every test file, the modules each of its bindings reaches
     /// only through a barrel (#14083 A4), so RIPR-SPEC-0243 rule 5 counts
     /// `import { extend } from '../src'` (where `src/index` has `export *
@@ -2833,6 +3016,10 @@ pub(crate) struct ModuleExportFacts {
     /// `module.exports = require('./source')` forwards (#15284).
     #[serde(default)]
     pub(crate) commonjs_forwards: Vec<(String, String)>,
+    /// `(module, source)` for `Object.assign(fn, source); module.exports = fn;`
+    /// (#20989).
+    #[serde(default)]
+    pub(crate) commonjs_member_copies: Vec<(String, String)>,
     /// Names the module assigns exactly once onto its CommonJS exports
     /// (#15284).
     #[serde(default)]
@@ -2878,7 +3065,9 @@ impl ModuleExportFacts {
         let named = self.entries.iter_mut().chain(&mut self.commonjs_entries);
         let named = named.chain(&mut self.import_forwards);
         let whole = self.star_edges.iter_mut();
-        let whole = whole.chain(&mut self.commonjs_forwards);
+        let whole = whole
+            .chain(&mut self.commonjs_forwards)
+            .chain(&mut self.commonjs_member_copies);
         named
             .map(|(_, (_, target))| target)
             .chain(whole.map(|(_, target)| target))
@@ -2918,6 +3107,7 @@ impl ModuleExportFacts {
             .saturating_add(tuple_bytes(&self.commonjs_class_aliases))
             .saturating_add(tuple_bytes(&self.star_edges))
             .saturating_add(tuple_bytes(&self.commonjs_forwards))
+            .saturating_add(tuple_bytes(&self.commonjs_member_copies))
             .saturating_add(
                 self.commonjs_own_names
                     .iter()
@@ -3234,11 +3424,15 @@ pub(crate) fn module_export_facts(
     // Every CommonJS edge resolved its `require()` target on disk (a
     // directory's `index`, a `package.json` `main`), so the facts are not
     // persisted across runs, like an ES `export ... from`.
-    if !commonjs.entries.is_empty() || !commonjs.forwards.is_empty() {
+    if !commonjs.entries.is_empty()
+        || !commonjs.forwards.is_empty()
+        || !commonjs.member_copies.is_empty()
+    {
         facts.re_exports_from_source = true;
     }
     facts.commonjs_entries = commonjs.entries;
     facts.commonjs_forwards = commonjs.forwards;
+    facts.commonjs_member_copies = commonjs.member_copies;
     facts.commonjs_own_names = commonjs.own_names;
     facts.commonjs_names_complete = commonjs.names_complete;
     facts.commonjs_class_aliases = commonjs.class_aliases;
@@ -3864,6 +4058,41 @@ fn namespace_function_relation(
     })
 }
 
+/// The relation of a test that calls a function attached to an exported
+/// function under a spelling [`ReExportIndex::record_attached_calls`]
+/// resolved to it (#20989).
+fn attached_function_relation(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+) -> Option<TypeScriptRelationKind> {
+    let view = test.reach_view();
+    let test = view.as_ref().unwrap_or(test);
+    test.attached_calls(owner)
+        .find(|call| {
+            let (local, member) = call
+                .spelling
+                .split_once('.')
+                .map_or((call.spelling.as_str(), None), |(local, member)| {
+                    (local, Some(member))
+                });
+            !enclosing_scope_shadows(test, local)
+                && !local_identifier_declared_in_test_body(&test.body_text, local)
+                && match member {
+                    Some(member) => {
+                        namespace_functions::calls_member(&test.body_text, local, member)
+                    }
+                    None => contains_call_or_jsx_name(test, local),
+                }
+        })
+        .map(|call| {
+            if call.direct {
+                TypeScriptRelationKind::ImportedOwnerCall
+            } else {
+                TypeScriptRelationKind::ReExportChainFollowed
+            }
+        })
+}
+
 pub(crate) fn owner_call_relation(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
@@ -3887,6 +4116,9 @@ fn owner_call_relation_with_imports(
     if owner.source_text.is_some()
         && let Some((namespace, member)) = namespace_functions::member_name(owner)
     {
+        if super::attached_functions::is_attached(owner) {
+            return attached_function_relation(test, owner);
+        }
         return namespace_function_relation(
             test,
             owner,
@@ -9894,6 +10126,13 @@ pub(crate) fn renamed_default_member_calls(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Vec<String> {
+    if super::attached_functions::is_attached(owner) {
+        return test
+            .attached_calls(owner)
+            .filter(|call| call.spelling != owner.name)
+            .map(|call| call.spelling.clone())
+            .collect();
+    }
     let mut default_member_calls = Vec::new();
     if owner
         .default_object_keys

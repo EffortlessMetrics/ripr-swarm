@@ -632,6 +632,14 @@ fn extract_tests_expanding_suite_factories(
                 );
             }
         }
+        let function_uses =
+            super::attached_functions::function_member_uses(&ret.program.body, &imports);
+        if !function_uses.is_empty() {
+            let function_uses: Shared<_> = function_uses.into();
+            for test in &mut tests {
+                test.function_member_uses_in_file = function_uses.clone();
+            }
+        }
         if !member_only.is_empty() {
             let member_only: Shared<_> = member_only.into();
             for test in &mut tests {
@@ -4796,6 +4804,8 @@ pub(crate) fn test_from_statement<'s, 'a>(
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        function_member_uses_in_file: Default::default(),
+        attached_calls_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
         barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),

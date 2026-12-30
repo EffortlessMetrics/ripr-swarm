@@ -1,0 +1,9 @@
+# Registers functions attached to an exported function (#20989) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_attached_functions.rs::an_attached_function_is_credited_only_while_nothing_can_replace_it",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/attached_functions.rs",
+]

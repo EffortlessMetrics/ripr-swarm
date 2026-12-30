@@ -98,7 +98,7 @@ pub(super) fn collect_function_members<'a>(
 
 /// Every mention of `function` declares it, calls it, names a property of it
 /// or is the exported value.
-fn stays_in_this_module(masked: &str, function: &str) -> bool {
+pub(in super::super) fn stays_in_this_module(masked: &str, function: &str) -> bool {
     identifier_occurrences(masked, function).all(|at| {
         let after = masked[at + function.len()..].trim_start();
         if after.starts_with('(') || after.starts_with("?.") {

@@ -179,6 +179,7 @@ mod comment_whitespace_only;
 mod throw_reach;
 mod uvu_suites;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+mod attached_functions;
 mod collection_member_hint;
 #[cfg(test)]
 mod comment_whitespace_only_tests;
@@ -1669,6 +1670,14 @@ impl TypeScriptAdapter {
         // through the same chain a named import follows (#15923).
         reexport_index.record_barrel_namespace_members(
             &mut all_tests,
+            alias_map_ref,
+            Some(&options.root),
+        );
+
+        reexport_index.record_attached_calls(
+            &mut all_tests,
+            &all_owners,
+            &changed_paths,
             alias_map_ref,
             Some(&options.root),
         );

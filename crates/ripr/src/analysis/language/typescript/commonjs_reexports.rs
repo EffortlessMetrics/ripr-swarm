@@ -38,6 +38,10 @@ pub(crate) struct CommonJsReExports {
     pub(crate) entries: Vec<((String, String), (String, String))>,
     /// `(module, source)` for `module.exports = require('./source')`.
     pub(crate) forwards: Vec<(String, String)>,
+    /// `(module, source)` for a function export that takes over every member of
+    /// `source`'s whole value (#20989): `Object.assign(fn, source);
+    /// module.exports = fn;`.
+    pub(crate) member_copies: Vec<(String, String)>,
     /// Names this module assigns exactly once onto its CommonJS exports
     /// (`exports.NAME = ...`, `module.exports = { NAME: ... }`), whatever the
     /// value. A whole-module forward INTO this module resolves only these
@@ -140,6 +144,8 @@ pub(super) fn commonjs_reexports(
     // (exported name, forwarded value, bare `exports.NAME` form)
     let mut named: Vec<(String, Option<Forward>, bool, usize)> = Vec::new();
     let mut whole: Vec<(Option<Forward>, usize)> = Vec::new();
+    // The name `module.exports = name` exports.
+    let mut whole_name: Option<&str> = None;
     // References to `module`/`exports` the recognized statements account for.
     let mut accounted = 0usize;
     // The whole write `exports = module.exports = value;` (#18084) also
@@ -186,6 +192,9 @@ pub(super) fn commonjs_reexports(
                 }
                 if !matches!(statement, Statement::TSExportAssignment(_)) {
                     accounted += 1;
+                }
+                if let Expression::Identifier(identifier) = right.get_inner_expression() {
+                    whole_name = Some(identifier.name.as_str());
                 }
                 match right.get_inner_expression() {
                     Expression::ObjectExpression(object) => {
@@ -238,6 +247,16 @@ pub(super) fn commonjs_reexports(
     // reach an orphaned object and never the module's exports.
     if whole.len() > 1 {
         return out;
+    }
+    if let (Some(name), true, true) = (whole_name, named.is_empty(), object_is_builtin)
+        && uses.binds_once(name)
+        && !writes.contains(name)
+        && let Some(source) = member_copy_source(body, name)
+        && uses.binds_once(source)
+        && let Some(((source, None), _)) = locals.get(source)
+        && let Some(target) = resolve(source)
+    {
+        out.member_copies.push((module.clone(), target));
     }
     let whole_at = whole.last().map(|(_, at)| *at);
     let whole = whole.pop().map(|(forward, _)| forward);
@@ -591,6 +610,57 @@ fn is_object_assign(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
             if member.property.name == "assign"
                 && matches!(&member.object, Expression::Identifier(object) if object.name == "Object")
     ) && !call.optional
+}
+
+/// The local whose members the top level copies onto the function `name` with
+/// its one `Object.assign(name, local)`. Both names may otherwise only be
+/// called or read from, and `name` exported, so nothing replaces a copied
+/// member.
+fn member_copy_source<'s>(body: &'s [Statement<'_>], name: &str) -> Option<&'s str> {
+    use oxc_ast::ast::Argument;
+    let mut copies = body.iter().filter_map(|statement| {
+        let Statement::ExpressionStatement(statement) = statement else {
+            return None;
+        };
+        let Expression::CallExpression(call) = statement.expression.get_inner_expression() else {
+            return None;
+        };
+        match (is_object_assign(call), call.arguments.as_slice()) {
+            (true, [Argument::Identifier(target), Argument::Identifier(source)])
+                if target.name == name =>
+            {
+                Some(source.name.as_str())
+            }
+            _ => None,
+        }
+    });
+    let source = copies.next()?;
+    let declared = body.iter().any(|statement| {
+        matches!(
+            statement,
+            Statement::FunctionDeclaration(function)
+                if function.id.as_ref().is_some_and(|id| id.name == name)
+        ) || matches!(
+            statement,
+            Statement::VariableDeclaration(vars)
+                if vars.declarations.iter().any(|var| {
+                    var.id.get_identifier_name().is_some_and(|id| id == name)
+                        && matches!(
+                            var.init.as_ref().map(Expression::get_inner_expression),
+                            Some(
+                                Expression::ArrowFunctionExpression(_)
+                                    | Expression::FunctionExpression(_)
+                            )
+                        )
+                })
+        )
+    });
+    // The copy names each once, the export names the function once.
+    (copies.next().is_none()
+        && declared
+        && source != name
+        && super::attached_functions::other_uses(body, [name, source]) == Some([2, 1]))
+    .then_some(source)
 }
 
 /// Each key of an object literal written onto the module's exports, with the

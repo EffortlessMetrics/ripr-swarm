@@ -336,6 +336,11 @@ pub(crate) fn compute_file_facts(
         );
         facts.export_facts.outbound_calls = outbound_calls;
         facts.phase_two = phase_two_facts_from_program(&ret.program, source);
+        super::attached_functions::drop_owned_gaps(
+            &mut facts.phase_two.gap_shapes,
+            &facts.owners,
+            source,
+        );
         facts
     })
 }
@@ -416,6 +421,7 @@ fn shared_bytes(tests: &[super::types::TypeScriptTest]) -> usize {
         }
         for list in [
             &test.default_member_only_locals_in_file,
+            &test.function_member_uses_in_file,
             &test.mock_factories_in_file,
             &test.mock_spread_sources_in_file,
         ] {

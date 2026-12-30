@@ -21145,6 +21145,13 @@ pub(crate) fn ts_owner_call_names<'a>(
     workspace_root: Option<&Path>,
 ) -> Vec<&'a str> {
     let mut names: Vec<&'a str> = vec![owner.name.as_str()];
+    names.extend(
+        candidate
+            .test
+            .attached_calls(owner)
+            .filter(|call| call.spelling != owner.name)
+            .map(|call| call.spelling.as_str()),
+    );
     if candidate.relation == TypeScriptRelationKind::ImportAliasOwnerCall {
         names.extend(import_alias_owner_locals(
             candidate.test,

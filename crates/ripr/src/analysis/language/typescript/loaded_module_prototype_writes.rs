@@ -143,15 +143,28 @@ fn changed_static_methods(
     let mut statics: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for owner in owners {
         let file = normalized_path(&owner.file);
-        if owner.owner_kind == OwnerKind::ClassMethod && changed_paths.contains(&file) {
-            statics.entry(owner.name.clone()).or_default().insert(file);
+        if !changed_paths.contains(&file) {
+            continue;
+        }
+        if let Some((_, member)) = static_member(owner) {
+            statics.entry(member.to_string()).or_default().insert(file);
         }
     }
     statics
 }
 
+/// The object a member is written on and the member's name: a static method of
+/// a class, or a function attached to another function (#20989).
+fn static_member(owner: &TypeScriptOwner) -> Option<(Option<&str>, &str)> {
+    if owner.owner_kind == OwnerKind::ClassMethod {
+        return Some((owner.class_name.as_deref(), &owner.name));
+    }
+    super::namespace_functions::member_name(owner)
+        .map(|(function, member)| (Some(function), member))
+}
+
 /// Whether the test file, or a module it loads, replaces the static method
-/// `owner` on its class.
+/// `owner` on its class, or the function `owner` on the one it is attached to.
 ///
 /// An entry of the test file names the class by its exported name, or by a
 /// local name that is imported as it; a default or whole-module import counts
@@ -165,7 +178,10 @@ pub(crate) fn static_member_replaced(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    let class = owner.class_name.as_deref();
+    let Some((class, name)) = static_member(owner) else {
+        return false;
+    };
+    let is_default = owner.class_default_export;
     let in_test_file = |holder: &str| {
         Some(holder) == class
             || test.imports_in_file.iter().any(|import| {
@@ -173,7 +189,7 @@ pub(crate) fn static_member_replaced(
                     && match exported_name(import).filter(|_| !import.namespace) {
                         Some(exported) => Some(exported.as_str()) == class,
                         None => {
-                            owner.class_default_export
+                            is_default
                                 && import_source_matches_owner(
                                     import,
                                     &test.file,
@@ -188,21 +204,20 @@ pub(crate) fn static_member_replaced(
     let in_loaded_module = |holder: &str, file: &str| {
         let followed = !file.is_empty();
         let named = match holder.strip_prefix(UNNAMED_HOLDER) {
-            Some(local) => Some(local) == class || (followed && owner.class_default_export),
+            Some(local) => Some(local) == class || (followed && is_default),
             None => Some(holder) == class,
         };
         named && (!followed || file == normalized_path(&owner.file))
     };
-    owner.owner_kind == OwnerKind::ClassMethod
-        && test.member_replacements_in_file.iter().any(|entry| {
-            let Some((holder, member)) = entry.split_once('.') else {
-                return false;
-            };
-            match member.split_once(HOLDER_FILE) {
-                Some((member, file)) => member == owner.name && in_loaded_module(holder, file),
-                None => member == owner.name && in_test_file(holder),
-            }
-        })
+    test.member_replacements_in_file.iter().any(|entry| {
+        let Some((holder, member)) = entry.split_once('.') else {
+            return false;
+        };
+        match member.split_once(HOLDER_FILE) {
+            Some((member, file)) => member == name && in_loaded_module(holder, file),
+            None => member == name && in_test_file(holder),
+        }
+    })
 }
 
 /// Add the members a loaded module replaces to each test's
