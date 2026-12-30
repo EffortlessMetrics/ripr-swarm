@@ -13,7 +13,8 @@
 //!
 //! A changed method or constructor starts from its class (#21371):
 //! `Ky.create(..)`, `new Ky(..)`. A test file that calls the changed function
-//! outside any test, as immer's do with `enableMapSet()`, is named too.
+//! outside any test, as immer's do with `enableMapSet()`, is named too, also
+//! when the call stands in a suite or in a hook before the tests (#21923).
 
 use super::discovery::is_test_file;
 use super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs, import_specifiers};
@@ -55,9 +56,6 @@ struct ModuleNames {
     links: OnceCell<BTreeMap<String, Vec<(String, bool)>>>,
     /// What the other top-level statements use: `describe(..)` in a test file.
     loose: Uses,
-    /// What the file calls in a top-level statement that passes no function:
-    /// `enableMapSet()`, not `describe(.., () => ..)`.
-    setup: Uses,
     supplied: Supplied,
     imports: Vec<Imported>,
     /// `export { local as exported }`; a declaration's own export is here too.
@@ -163,6 +161,13 @@ struct Uses {
     spied: BTreeSet<String>,
     /// The tests in it. What they use is not in the sets above.
     tests: Vec<TestUses>,
+    /// The functions called where this code runs by itself, `f` or `x.f` as
+    /// `(x, f)`: at top level, in a suite, in a hook before the tests.
+    started: BTreeSet<(String, Option<String>)>,
+    /// Reading a function that runs only where something calls it.
+    idle: bool,
+    /// The function read next is one the runner calls before the tests.
+    starts: bool,
 }
 
 /// `root.member`, `root.a.b(via).member` or `root.member(given)`.
@@ -1066,10 +1071,20 @@ impl ModuleNames {
         named.any(|it| it.own(member).is_some())
     }
 
-    /// Whether a top-level statement calls one of `locals`, or `member` of it.
+    /// Whether code around the tests calls one of `locals`, or `member` of it
+    /// or of what is made from it: at top level, in a suite, or in a hook that
+    /// runs before the tests.
     fn calls_as_setup(&self, locals: &[String], member: Option<&str>) -> bool {
-        self.setup.has(locals, true)
-            && member.is_none_or(|it| (self.setup).takes(it, locals, &BTreeSet::new(), true, false))
+        let mut started = self.loose.started.iter();
+        let Some(member) = member else {
+            return started.any(|(name, of)| of.is_none() && locals.contains(name));
+        };
+        let made = self.made_from(locals, false);
+        started.any(|(name, of)| {
+            of.as_deref() == Some(member)
+                && name != UNKNOWN
+                && (locals.contains(name) || made.contains(name.as_str()))
+        })
     }
 
     /// Everything the code here uses, by declaration and by test.
@@ -1273,11 +1288,6 @@ impl ModuleNames {
                 }
                 if let Statement::ExpressionStatement(statement) = statement {
                     self.read_member_write(&statement.expression);
-                    if let Expression::CallExpression(call) = &statement.expression
-                        && !(call.arguments.iter()).any(|argument| function_of(argument).is_some())
-                    {
-                        self.setup.visit_expression(&call.callee);
-                    }
                 }
                 self.loose.visit_statement(statement);
             }
@@ -1707,6 +1717,7 @@ impl Uses {
         self.made.extend(other.made);
         self.tests.extend(other.tests);
         self.spied.extend(other.spied);
+        self.started.extend(other.started);
     }
 
     fn note(&mut self, name: &str, more: Use) {
@@ -1784,6 +1795,14 @@ impl Uses {
                 *name = format!("{name}#{at}");
             }
         };
+        self.started = std::mem::take(&mut self.started)
+            .into_iter()
+            .filter(|(name, of)| of.is_some() || !bound.contains(name))
+            .map(|(mut name, of)| {
+                own(&mut name);
+                (name, of)
+            })
+            .collect();
         for takes in self.takes.values_mut() {
             *takes = std::mem::take(takes)
                 .into_iter()
@@ -1811,6 +1830,7 @@ impl Uses {
         let mut inner = Self {
             in_throw: self.in_throw,
             handed: self.handed,
+            idle: self.idle,
             ..Self::default()
         };
         read(&mut inner);
@@ -1834,6 +1854,38 @@ impl Uses {
         }
         inner.names.values_mut().for_each(|used| used.now = false);
         self.merge_uses(inner);
+    }
+
+    /// Reads the body of a function, which runs by itself only where the runner
+    /// calls it before the tests.
+    fn read_function(&mut self, at: u32, read: impl FnOnce(&mut Self)) {
+        let starts = std::mem::take(&mut self.starts);
+        let around = self.idle;
+        self.idle |= !starts;
+        self.read_scope(at, read);
+        self.idle = around;
+    }
+
+    /// Notes the call of `f`, or of `x.f` as `(x, f)`, in code that runs.
+    fn start(&mut self, name: &str, member: Option<&str>) {
+        if !self.idle {
+            let member = member.map(ToString::to_string);
+            self.started.insert((name.to_string(), member));
+        }
+    }
+
+    /// Reads what a suite, or a hook before the tests, is given: its function
+    /// runs by itself.
+    fn started_arguments(&mut self, arguments: &[Argument<'_>]) {
+        for argument in arguments {
+            // `beforeEach(reset)`
+            if let Argument::Identifier(name) = argument {
+                self.start(name.name.as_str(), None);
+            }
+            self.starts = function_of(argument).is_some();
+            self.visit_argument(argument);
+            self.starts = false;
+        }
     }
 
     /// Whether a name here has one of `words` in it.
@@ -2150,6 +2202,18 @@ const ASSERTS: [&str; 5] = ["expect", "assert", "should", "check", "verify"];
 /// `catch` clause go by their keywords.
 const ERRORS: [&str; 6] = ["throw", "reject", "error", "catch", "fail", "status"];
 
+/// Whether `names` is a suite or a hook that runs before the tests:
+/// `describe.each(rows)(..)`, `test.beforeEach(..)`.
+fn starts_functions(names: &[&str]) -> bool {
+    match names {
+        ["beforeEach" | "beforeAll" | "before", rest @ ..] => {
+            matches!(rest, [] | ["it" | "test"])
+        }
+        [.., "describe" | "suite" | "context"] | [.., "describe", "it" | "test"] => true,
+        _ => false,
+    }
+}
+
 /// Whether `body` is a function that a test named by `names` runs, and then
 /// whether the runner hands it something. `test.describe(..)` is a suite and
 /// `test.before(..)` a hook.
@@ -2314,6 +2378,9 @@ impl<'a> Visit<'a> for Uses {
 
     fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
         self.use_member(CONSTRUCTOR, root_of(&new.callee), true);
+        if let Expression::Identifier(class) = &new.callee {
+            self.start(class.name.as_str(), Some(CONSTRUCTOR));
+        }
         walk::walk_new_expression(self, new);
     }
 
@@ -2345,6 +2412,7 @@ impl<'a> Visit<'a> for Uses {
         }
         if let Some(root) = names.last() {
             self.called(root);
+            self.start(root, (names.len() > 1).then(|| names[0]));
         }
         // `run().then(use, (error) => ..)`, `Promise.allSettled([run()])`.
         if matches!(names.first(), Some(&"allSettled"))
@@ -2373,6 +2441,11 @@ impl<'a> Visit<'a> for Uses {
         }
         if names.len() > 1 {
             self.given = names_in(&call.arguments);
+        }
+        if starts_functions(&names) {
+            self.visit_expression(&call.callee);
+            self.started_arguments(&call.arguments);
+            return;
         }
         walk::walk_call_expression(self, call);
     }
@@ -2409,13 +2482,13 @@ impl<'a> Visit<'a> for Uses {
             walk::walk_function(&mut from, function, flags);
             self.made.push((name.name.to_string(), from.0));
         }
-        self.read_scope(function.span.start, |uses| {
+        self.read_function(function.span.start, |uses| {
             walk::walk_function(uses, function, flags);
         });
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.read_scope(arrow.span.start, |uses| {
+        self.read_function(arrow.span.start, |uses| {
             walk::walk_arrow_function_expression(uses, arrow);
         });
     }

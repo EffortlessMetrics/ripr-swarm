@@ -526,7 +526,7 @@ fn a_test_file_that_calls_the_function_outside_any_test_is_named() -> Result<(),
             "import {{ expect, it, vi }} from \"vitest\";\nimport {{ enable, persist }} from \"../src/plugin\";\n{setup}\nit(\"persists\", () => {{\n  expect(persist(1)).toBe(2);\n}});\n"
         )
     };
-    let says = "`test/plugin.test.ts` calls `enable` for the whole file, outside any test.";
+    let says = "`test/plugin.test.ts` calls `enable` outside any test.";
     reached(
         "reach-setup",
         "src/plugin.ts",
@@ -554,6 +554,95 @@ fn a_test_file_that_calls_the_function_outside_any_test_is_named() -> Result<(),
             ],
         )?;
         assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    Ok(())
+}
+
+/// `beforeEach(() => { setLevel(12); })`: the tests read what it left (#21923).
+#[test]
+fn a_call_in_a_suite_or_a_hook_before_the_tests_is_named() -> Result<(), String> {
+    let level = "let level = 0;\nexport function setLevel(n: number) {\n  level = n;\n  return n + 1;\n}\nexport const getLevel = () => level;\n";
+    let around = |code: &str| {
+        format!(
+            "import {{ afterEach, beforeAll, beforeEach, describe, expect, it, vi }} from \"vitest\";\nimport {{ getLevel, setLevel }} from \"../src/level\";\n{code}\n"
+        )
+    };
+    let reads = "it(\"reads\", () => {\n  expect(getLevel()).toBe(1);\n});";
+    let run = |label: &str, code: &str| {
+        finding(
+            label,
+            "src/level.ts",
+            &[
+                ("src/level.ts", level),
+                ("test/level.test.ts", &around(code)),
+            ],
+        )
+    };
+    for (label, code) in [
+        ("hook-block", "beforeEach(() => { setLevel(1); });\nREADS"),
+        ("hook-expression", "beforeEach(() => setLevel(1));\nREADS"),
+        (
+            "hook-async",
+            "beforeAll(async () => { await setLevel(1); });\nREADS",
+        ),
+        (
+            "hook-branch",
+            "beforeEach(() => { if (vi) { setLevel(1); } });\nREADS",
+        ),
+        ("hook-handed-over", "beforeEach(setLevel);\nREADS"),
+        (
+            "hook-in-suite",
+            "describe(\"level\", () => {\n  beforeEach(() => { setLevel(1); });\n  READS\n});",
+        ),
+        (
+            "suite",
+            "describe(\"level\", () => {\n  setLevel(1);\n  READS\n});",
+        ),
+        (
+            "suite-table",
+            "describe.each([1])(\"level %i\", (n) => {\n  setLevel(n);\n  READS\n});",
+        ),
+        ("argument", "vi.stubGlobal(\"level\", setLevel(1));\nREADS"),
+    ] {
+        let finding = run(label, &code.replace("READS", reads))?;
+        assert_eq!(finding.class, UNKNOWN, "{label}");
+        assert!(
+            finding.missing.iter().any(
+                |line| line.contains("`test/level.test.ts` calls `setLevel` outside any test.")
+            ),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    for (label, code) in [
+        ("hook-after", "afterEach(() => { setLevel(1); });\nREADS"),
+        (
+            "hook-own-name",
+            "beforeEach(() => { const setLevel = (n: number) => n; setLevel(1); });\nREADS",
+        ),
+        (
+            "hook-own-name-around",
+            "describe(\"level\", () => {\n  const setLevel = (n: number) => n;\n  beforeEach(() => { setLevel(1); });\n  READS\n});",
+        ),
+        (
+            "hook-never-called",
+            "beforeEach(() => { vi.fn(() => setLevel(1)); });\nREADS",
+        ),
+        (
+            "hook-skipped-suite",
+            "describe.skip(\"level\", () => {\n  beforeEach(() => { setLevel(1); });\n});\nREADS",
+        ),
+        (
+            "hook-mock",
+            "vi.mock(\"../src/level\", () => ({ setLevel: () => 0, getLevel: () => 1 }));\nbeforeEach(() => { setLevel(1); });\nREADS",
+        ),
+        (
+            "hook-no-assertion",
+            "beforeEach(() => { setLevel(1); });\nit(\"reads\", () => { getLevel(); });",
+        ),
+    ] {
+        let finding = run(label, &code.replace("READS", reads))?;
+        assert_eq!(finding.class, GAP, "{label}");
     }
     Ok(())
 }

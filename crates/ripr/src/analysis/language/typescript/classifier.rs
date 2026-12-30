@@ -21662,7 +21662,7 @@ fn caller_reach_missing(
     };
     if reach.setup {
         return format!(
-            "`{test}` calls `{called}` for the whole file, outside any test. ripr cannot tell whether one of its tests would notice this change.",
+            "`{test}` calls `{called}` outside any test. ripr cannot tell whether one of its tests would notice this change.",
         );
     }
     // `utils.toJSONObject(..)` through an object the owner is a member of.
