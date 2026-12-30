@@ -20,7 +20,8 @@ fn scratch(label: &str) -> Result<std::path::PathBuf, String> {
 fn explicit_cli_policy_is_validated_fail_closed() -> Result<(), String> {
     let root = scratch("cli-missing")?;
     let err = resolve_suppression_policy(&root, Some("missing.toml"), "")
-        .expect_err("missing explicit policy must fail");
+        .err()
+        .ok_or("missing explicit policy must fail")?;
     let _ = std::fs::remove_dir_all(&root);
     assert!(
         err.contains("missing or invalid") || err.contains("not a regular file"),

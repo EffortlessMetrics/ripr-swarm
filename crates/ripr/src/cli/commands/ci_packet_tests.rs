@@ -534,6 +534,7 @@ fn the_agent_loop_runs_alone_with_step() -> Result<(), String> {
         quiet: false,
         suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     };
     run.all_stages();
     let packet_copied = root.join(EDITOR_AGENT_PACKET_ARTIFACT).is_file();
@@ -595,6 +596,7 @@ fn pilot_summary_fifo_does_not_block_ci_packet_agent_loop_step() -> Result<(), S
             quiet: false,
             suppression_policy: None,
             recorded: Some(std::cell::RefCell::new(Vec::new())),
+            suppression_settings_written: false,
         };
         run.all_stages();
         let _ = tx.send(run.recorded.take().map(std::cell::RefCell::into_inner));
@@ -638,6 +640,7 @@ fn agent_loop_after_start_exit(code: i32, tag: &str) -> Result<(bool, Result<(),
         quiet: false,
         suppression_policy: None,
         recorded: None,
+        suppression_settings_written: false,
     };
     let result = run.agent_loop("seam-1");
     let wrote_brief = root.join(EDITOR_AGENT_BRIEF_ARTIFACT).exists();
@@ -696,6 +699,7 @@ fn first_pr_stage_fails_closed_when_no_base_is_derivable() -> Result<(), String>
         quiet: false,
         suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     };
     empty_run.all_stages();
     for stale in ["start-here.json", "start-here.md"] {
@@ -733,6 +737,7 @@ fn first_pr_stage_fails_closed_when_no_base_is_derivable() -> Result<(), String>
         quiet: false,
         suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     };
     based_run.all_stages();
     let _ = fs::remove_dir_all(&root);
@@ -788,6 +793,7 @@ fn gate_stage_outcome(
             quiet: false,
             suppression_policy: None,
             recorded: None,
+            suppression_settings_written: false,
         };
         if earlier_required_failure {
             run.stage(
@@ -887,6 +893,7 @@ fn a_required_failure_skips_only_the_success_steps() -> Result<(), String> {
         quiet: false,
         suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     };
     run.stage("Required", When::Always, Role::Required, true, |_| {
         Err("boom".to_string())
@@ -944,6 +951,7 @@ fn recording_run(root: &Path) -> PacketRun {
         quiet: false,
         suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     }
 }
 
@@ -1171,6 +1179,7 @@ fn captured_pr_diff_keeps_a_gitlink_bump_under_ignore_submodules_all() -> Result
         quiet: false,
         suppression_policy: None,
         recorded: None,
+        suppression_settings_written: false,
     };
     let result = run.capture_pull_request_diff();
     let diff = fs::read(root.join("target/ripr/reports/pr.diff")).map_err(|e| e.to_string());
@@ -1477,7 +1486,8 @@ fn missing_explicit_suppression_policy_refuses_before_steps() -> Result<(), Stri
         "--suppression-policy".to_string(),
         "missing.toml".to_string(),
     ])
-    .expect_err("invalid explicit policy must fail closed");
+    .err()
+    .ok_or("invalid explicit policy must fail closed")?;
     let _ = std::fs::remove_dir_all(&root);
     assert!(
         err.contains("missing or invalid") || err.contains("not a regular file"),

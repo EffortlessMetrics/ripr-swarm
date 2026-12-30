@@ -114,17 +114,15 @@ pub(super) fn ci_packet_command(args: &[String]) -> Result<(), CommandError> {
     // being created as a new directory tree.
     crate::cli::commands_context::ensure_command_root(&options.root, COMMAND)?;
     crate::atomic_file::ensure_report_output_contained(&options.root)?;
+    let exe = std::env::current_exe()
+        .map_err(|err| format!("{COMMAND} cannot locate the running ripr binary: {err}; install ripr again, or run it by its full path"))?;
+    let settings = CiSettings::from_env()?;
     let suppression = suppression_policy::resolve_suppression_policy(
         &options.root,
         options.suppression_policy.as_deref(),
         &std::env::var(suppression_policy::SUPPRESSION_POLICY_ENV).unwrap_or_default(),
     )
     .map_err(CommandError::Failure)?;
-    suppression_policy::write_settings(&options.root, suppression.as_ref())
-        .map_err(CommandError::Failure)?;
-    let exe = std::env::current_exe()
-        .map_err(|err| format!("{COMMAND} cannot locate the running ripr binary: {err}; install ripr again, or run it by its full path"))?;
-    let settings = CiSettings::from_env()?;
     let mut run = PacketRun {
         root: options.root,
         exe,
@@ -137,6 +135,7 @@ pub(super) fn ci_packet_command(args: &[String]) -> Result<(), CommandError> {
         quiet: options.quiet,
         suppression_policy: suppression,
         recorded: None,
+        suppression_settings_written: false,
     };
     run.all_stages();
     let unknown = run
@@ -430,9 +429,20 @@ struct PacketRun {
     /// Test seam: when set, child commands and the diff capture are recorded
     /// as command lines instead of run, so tests can hold each step's argv.
     recorded: Option<std::cell::RefCell<Vec<String>>>,
+    /// Whether `target/ripr/reports/ci-packet-settings.json` was written.
+    suppression_settings_written: bool,
 }
 
 impl PacketRun {
+    fn write_suppression_settings_once(&mut self) -> StageResult {
+        if self.suppression_settings_written {
+            return Ok(());
+        }
+        suppression_policy::write_settings(&self.root, self.suppression_policy.as_ref())?;
+        self.suppression_settings_written = true;
+        Ok(())
+    }
+
     fn push_suppression_policy(&self, argv: &mut Vec<String>) {
         if let Some(policy) = &self.suppression_policy {
             suppression_policy::append_suppression_policy(argv, policy);
@@ -515,6 +525,11 @@ impl PacketRun {
                 };
                 println!("RIPR step \"{name}\" skipped: {reason}.");
             }
+            return;
+        }
+        if let Err(err) = self.write_suppression_settings_once() {
+            self.failed.push(name.to_string());
+            println!("RIPR step \"{name}\" failed: {}", workflow_data(&err));
             return;
         }
         println!("::group::{name}");

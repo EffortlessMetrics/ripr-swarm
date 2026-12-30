@@ -98,7 +98,7 @@ fn resolve_under_root(root: &Path, path_text: &str) -> Result<PathBuf, String> {
     };
     if !resolved.is_file() {
         return Err(format!(
-            "{COMMAND}: suppression policy `{}` is not a regular file under the analyzed root",
+            "{COMMAND}: suppression policy `{}` is not a regular file under the analyzed root; pass an existing file path relative to --root or set RIPR_SUPPRESSION_POLICY to a regular file",
             path_text.replace('\\', "/")
         ));
     }

@@ -198,8 +198,7 @@ Policy & Gate:
 
 Reports:
   ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--out PATH] [options]
-  ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
-                         [--suppression-policy PATH]
+  ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet] [--suppression-policy PATH]
   ripr reports ci-summary [--root PATH] [--base-ref REF] [options] >> "$GITHUB_STEP_SUMMARY"
   ripr reports gap-ledger (--records PATH | --repo-exposure PATH | --check-output PATH) [--root PATH] [--out PATH] [--out-md PATH]
   ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
