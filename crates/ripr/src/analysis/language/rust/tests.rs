@@ -1,4 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
+mod narrowed_chain;
+
 #[test]
 fn skipped_unreadable_path_keeps_the_workspace_index_incomplete() {
     use super::workspace_index_spans_workspace as spans;

@@ -205,6 +205,7 @@ fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
             finding.class,
             ExposureClass::PropagationUnknown | ExposureClass::StaticUnknown
         ) || infection_reach_limit
+            || crate::output::next_step::partial_reach_search(finding)
             || untraced_reach_weak_finding(finding))
             && finding.activation.missing_discriminators.is_empty())
     {
@@ -1222,6 +1223,7 @@ fn render_finding_block(
         }
     }
 
+    let partial_search = crate::output::next_step::partial_reach_search(finding);
     let stop_reasons = finding.effective_stop_reasons();
     if !stop_reasons.is_empty() {
         out.push_str("\nStop reasons:\n");
@@ -1232,6 +1234,11 @@ fn render_finding_block(
                 reason.describe(),
                 reason.as_str()
             ));
+            // A proc-macro abstention can accompany a stopped search.
+            // Preserve its own guidance instead of prescribing a test.
+            if *reason == crate::domain::StopReason::StaticProbeUnknown && partial_search {
+                continue;
+            }
             // A gap-evidence stop always rides a named static limitation, whose
             // `Next:` line is specific; the generic stop-reason line would
             // compete with it.
@@ -1270,13 +1277,21 @@ fn render_finding_block(
                     static_limit_kind.next_step_for_language(finding.language),
                 )
             });
+        // An incomplete search has its own explanation and rerun advice.
+        // The default helper-path remedy would prescribe a test here.
+        let description = match finding.missing.first() {
+            Some(cause) if partial_search => std::borrow::Cow::Borrowed(cause.as_str()),
+            _ => description,
+        };
         out.push_str("\nStatic limitation\n");
         out.push_str(&format!(
             "  {} \u{2014} {}\n",
             static_limit_kind.as_str(),
             description
         ));
-        out.push_str(&format!("  Next: {next}\n"));
+        if !partial_search {
+            out.push_str(&format!("  Next: {next}\n"));
+        }
     }
 
     // RIPR-SPEC-0115/0117: when a Rust reach limitation (on a no_static_path

@@ -71,6 +71,56 @@ fn helper_path_finding(kind: crate::domain::StaticLimitKind, route: Option<&str>
 const DIRECT_ROUTE: &str = "limitation_direct_test_route: `double_quoted_ok` is declared in src/bytes.rs, where the test `quotes` already lives";
 
 #[test]
+fn a_partial_search_keeps_its_rerun_advice() {
+    let mut finding = helper_path_finding(
+        crate::domain::StaticLimitKind::RustTransitiveReachUnresolved,
+        Some("limitation_analyzer_route: analysis/workspace/select"),
+    );
+    finding.class = ExposureClass::StaticUnknown;
+    finding.ripr.reach = StageEvidence::new(StageState::Unknown, Confidence::Low, "search stopped");
+    finding.related_tests.clear();
+    finding.activation.missing_discriminators.clear();
+    finding.missing = vec!["The search left possible callers outside the index.".to_string()];
+    let rerun = "Raise RIPR_DIFF_NARROW_INDEX_FILES to search more files.";
+    finding.recommended_next_step = Some(rerun.to_string());
+    assert_eq!(reconcile_next_step(&finding), rerun);
+    assert!(!tests_cannot_close_limitation(&finding));
+    let mut output = check_output_for(finding.clone());
+    output.summary = crate::analysis::summary::summarize_findings(1, &output.findings);
+    let config = RiprConfig::default();
+    for text in [
+        human_render_with_config(&output, &config),
+        crate::output::human::render_full_with_config(&output, &config),
+    ] {
+        let text = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        assert!(text.contains("ripr_diff_narrow_index_files"), "{text}");
+        assert!(text.contains("rerun with a wider index"), "{text}");
+        assert!(!text.contains("call the changed owner directly"), "{text}");
+        assert!(
+            !text.contains("tests through the public api cannot close"),
+            "{text}"
+        );
+    }
+    for class in [
+        ExposureClass::InfectionUnknown,
+        ExposureClass::ReachableUnrevealed,
+        ExposureClass::WeaklyExposed,
+    ] {
+        finding.class = class;
+        finding.ripr.reach.state = StageState::Weak;
+        let mut output = check_output_for(finding.clone());
+        output.summary = crate::analysis::summary::summarize_findings(1, &output.findings);
+        let text = human_render_with_config(&output, &config);
+        assert!(text.contains("Analyzer limit: The search left"), "{text}");
+        assert!(!text.contains("Missing check:"), "{text}");
+    }
+}
+
+#[test]
 fn a_test_in_the_owners_file_gets_the_direct_test_route() {
     // #18998: `double_quoted_ok` is private, yet a test beside the one that
     // reaches `try_quote` can call it, and ripr reads that call.
