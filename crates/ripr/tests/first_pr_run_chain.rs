@@ -659,7 +659,7 @@ fn python_repo(label: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(feature = "lang-typescript")]
-fn typescript_repo(label: &str) -> Result<PathBuf, String> {
+fn typescript_repo(label: &str, base_guard: &str) -> Result<PathBuf, String> {
     preview_repo(
         label,
         (
@@ -668,7 +668,9 @@ fn typescript_repo(label: &str) -> Result<PathBuf, String> {
         ),
         "src/mod.ts",
         "src/mod.test.ts",
-        "export function add(a: number, b: number): number {\n  return a + b;\n}\n",
+        &format!(
+            "export function add(a: number, b: number): number {{\n{base_guard}  return a + b;\n}}\n"
+        ),
         "export function add(a: number, b: number): number {\n  if (a > 10) {\n    return a;\n  }\n  return a + b;\n}\n",
     )
 }
@@ -766,7 +768,16 @@ fn run_chain_in_a_python_repo_runs_the_check_output_route() -> Result<(), String
 #[test]
 #[cfg(feature = "lang-typescript")]
 fn run_chain_in_a_typescript_repo_runs_the_check_output_route() -> Result<(), String> {
-    assert_preview_chain(&typescript_repo("ts-chain")?, "typescript")
+    let old = "  if (a >= 10) {\n    return a;\n  }\n";
+    assert_preview_chain(&typescript_repo("ts-chain", old)?, "typescript")
+}
+
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn run_chain_keeps_an_unsupported_inserted_guard_advisory() -> Result<(), String> {
+    let root = typescript_repo("ts-inserted", "")?;
+    let classes = ["infection_unknown", "reachable_unrevealed"];
+    assert_advisory_chain(root, "typescript", &classes)
 }
 
 #[cfg(feature = "lang-typescript")]
@@ -782,6 +793,11 @@ fn assert_unknown_preview_chain(extension: &str, language: &str) -> Result<(), S
         "export function add(a, b) {\n  return validate(a) + b;\n}\nfunction validate(a) {\n  if (a > 0) {\n    return a;\n  }\n  throw new Error('positive only');\n}\n",
         "export function add(a, b) {\n  return validate(a) + b;\n}\nfunction validate(a) {\n  if (a >= 0) {\n    return a;\n  }\n  throw new Error('positive only');\n}\n",
     )?;
+    assert_advisory_chain(root, language, &["static_unknown"])
+}
+
+#[cfg(feature = "lang-typescript")]
+fn assert_advisory_chain(root: PathBuf, language: &str, classes: &[&str]) -> Result<(), String> {
     let output = ripr(&root, &["first-pr", "--base", "main", "--run-chain"])?;
     assert!(output.status.success(), "{}", stdout_of(&output));
     let check: Value = serde_json::from_str(
@@ -790,8 +806,11 @@ fn assert_unknown_preview_chain(extension: &str, language: &str) -> Result<(), S
     )
     .map_err(|e| e.to_string())?;
     let findings = check["findings"].as_array().ok_or("missing findings")?;
-    assert_eq!(findings.len(), 1, "{check}");
-    assert_eq!(findings[0]["classification"], "static_unknown");
+    assert_eq!(findings.len(), classes.len(), "{check}");
+    for (finding, class) in findings.iter().zip(classes) {
+        assert_eq!(finding["classification"], *class, "{check}");
+        assert!(finding.get("typescript_repair_packet").is_none());
+    }
     assert_eq!(findings[0]["language"], language);
     assert_eq!(
         findings[0]["preview_actionability"]["repair_packet_ready"],

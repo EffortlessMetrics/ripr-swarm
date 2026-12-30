@@ -41,7 +41,6 @@ Next: drill into the top finding:
   ripr context --root <cwd>/fixtures/rust_guard_return_changed_guard/input --diff <cwd>/fixtures/rust_guard_return_changed_guard/diff.patch --mode fast --at probe:src_lib.rs:predicate:b21d8bbc
   no repair start offered: ripr found 3 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
 Write a test for it:
-  Inputs from the changed code: t = 200
   ripr agent stub --root <cwd>/fixtures/rust_guard_return_changed_guard/input --at src/lib.rs:2 --kind predicate
 
 Hidden:
