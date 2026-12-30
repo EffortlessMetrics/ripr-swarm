@@ -169,7 +169,7 @@ fn range_parameter_rebound_before_the_loop_stays_weakly_exposed() -> Result<(), 
 #[test]
 fn match_guard_with_unevaluable_helper_stays_weakly_exposed() -> Result<(), String> {
     let above = "def helper(x):\n    return True\n\n";
-    let owner = "def pick(x):\n    match x:\n        case int() if helper(x):\n            return 1\n    return 0\n";
+    let owner = "def pick(value):\n    match value:\n        case int() if helper(value):\n            return 1\n    return 0\n";
     let tests =
         "from src.subject import pick, helper\n\ndef test_pick():\n    assert pick(5) == 7\n";
     let source = format!("{above}{owner}");
@@ -255,7 +255,7 @@ fn match_guard_with_literal_parametrize_row_credits() -> Result<(), String> {
 
 #[test]
 fn match_mapping_extra_keys_take_the_leaving_case() -> Result<(), String> {
-    let owner = "def read(d):\n    match d:\n        case {\"a\": 1}:\n            return 1\n    return 0\n";
+    let owner = "def read(mapping):\n    match mapping:\n        case {\"a\": 1}:\n            return 1\n    return 0\n";
     let tests = "from src.subject import read\n\ndef test_read():\n    assert read({\"a\": 1, \"b\": 2}) == 7\n";
     let file = Path::new("src/subject.py");
     let finding = require_finding(
@@ -276,7 +276,7 @@ fn match_mapping_extra_keys_take_the_leaving_case() -> Result<(), String> {
 
 #[test]
 fn match_mapping_missing_required_key_credits_the_tail_return() -> Result<(), String> {
-    let owner = "def read(d):\n    match d:\n        case {\"a\": 1}:\n            return 1\n    return 0\n";
+    let owner = "def read(mapping):\n    match mapping:\n        case {\"a\": 1}:\n            return 1\n    return 0\n";
     let tests =
         "from src.subject import read\n\ndef test_read():\n    assert read({\"b\": 2}) == 7\n";
     let file = Path::new("src/subject.py");
@@ -298,7 +298,7 @@ fn match_mapping_missing_required_key_credits_the_tail_return() -> Result<(), St
 
 #[test]
 fn match_mapping_pattern_with_empty_dict_row_credits() -> Result<(), String> {
-    let owner = "def read(d):\n    match d:\n        case {\"a\": 1}:\n            return 1\n    return 0\n";
+    let owner = "def read(mapping):\n    match mapping:\n        case {\"a\": 1}:\n            return 1\n    return 0\n";
     let tests = "import pytest\nfrom src.subject import read\n\n@pytest.mark.parametrize(\"d, want\", [({}, 7), ({\"a\": 1}, 1)])\ndef test_read(d, want):\n    assert read(d) == want\n";
     let file = Path::new("src/subject.py");
     let finding = require_finding(
@@ -319,7 +319,7 @@ fn match_mapping_pattern_with_empty_dict_row_credits() -> Result<(), String> {
 
 #[test]
 fn owner_reassignment_to_empty_with_parametrize_row_credits() -> Result<(), String> {
-    let owner = "def wrap(x):\n    x = []\n    for item in x:\n        return item\n    return 0\n";
+    let owner = "def wrap(value):\n    value = []\n    for item in value:\n        return item\n    return 0\n";
     let tests = "import pytest\nfrom src.subject import wrap\n\n@pytest.mark.parametrize(\"xs, want\", [([], 7), ([9], 9)])\ndef test_wrap(xs, want):\n    assert wrap(xs) == want\n";
     let file = Path::new("src/subject.py");
     let finding = require_finding(
@@ -341,7 +341,7 @@ fn owner_reassignment_to_empty_with_parametrize_row_credits() -> Result<(), Stri
 #[test]
 fn match_guard_foreign_name_on_literal_case_stays_weakly_exposed() -> Result<(), String> {
     let above = "limit = 10\n\n";
-    let owner = "def pick(n):\n    match n:\n        case 1 if limit > 0:\n            return 1\n    return 0\n";
+    let owner = "def pick(value):\n    match value:\n        case 1 if limit > 0:\n            return 1\n    return 0\n";
     let tests = "from src.subject import pick\n\ndef test_pick():\n    assert pick(1) == 7\n";
     let source = format!("{above}{owner}");
     let file = Path::new("src/subject.py");
@@ -355,7 +355,7 @@ fn match_guard_foreign_name_on_literal_case_stays_weakly_exposed() -> Result<(),
             &extract_tests(Path::new("tests/test_subject.py"), tests),
             Some(&source),
         ),
-        "match guard names limit but subject is n",
+        "match guard names limit but subject is value",
     )?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
@@ -363,7 +363,7 @@ fn match_guard_foreign_name_on_literal_case_stays_weakly_exposed() -> Result<(),
 
 #[test]
 fn match_guard_string_literal_equality_does_not_false_credit() -> Result<(), String> {
-    let owner = "def pick(a):\n    match a:\n        case a if a == \"a\":\n            return 1\n    return 0\n";
+    let owner = "def pick(value):\n    match value:\n        case value if value == \"a\":\n            return 1\n    return 0\n";
     let tests = "import pytest\nfrom src.subject import pick\n\n@pytest.mark.parametrize(\"a, want\", [('x', 7)])\ndef test_pick(a, want):\n    assert pick(a) == want\n";
     let file = Path::new("src/subject.py");
     let changed_line = owner
@@ -389,7 +389,7 @@ fn match_guard_string_literal_equality_does_not_false_credit() -> Result<(), Str
 
 #[test]
 fn match_guard_true_parametrize_row_credits_case_body_change() -> Result<(), String> {
-    let owner = "def pick(a):\n    match a:\n        case a if a == \"a\":\n            return 1\n    return 0\n";
+    let owner = "def pick(value):\n    match value:\n        case value if value == \"a\":\n            return 1\n    return 0\n";
     let tests = "import pytest\nfrom src.subject import pick\n\n@pytest.mark.parametrize(\"a, want\", [('a', 7)])\ndef test_pick(a, want):\n    assert pick(a) == want\n";
     let file = Path::new("src/subject.py");
     let changed_line = owner
@@ -407,7 +407,7 @@ fn match_guard_true_parametrize_row_credits_case_body_change() -> Result<(), Str
             &extract_tests(Path::new("tests/test_subject.py"), tests),
             Some(owner),
         ),
-        "proven match guard with matching parametrize row",
+        "established match guard with matching parametrize row",
     )?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
@@ -415,7 +415,7 @@ fn match_guard_true_parametrize_row_credits_case_body_change() -> Result<(), Str
 
 #[test]
 fn unguarded_match_case_body_change_stays_exposed() -> Result<(), String> {
-    let owner = "def pick(n):\n    match n:\n        case 1:\n            return 1\n    return 0\n";
+    let owner = "def pick(value):\n    match value:\n        case 1:\n            return 1\n    return 0\n";
     let tests = "from src.subject import pick\n\ndef test_pick():\n    assert pick(1) == 7\n";
     let file = Path::new("src/subject.py");
     let changed_line = owner

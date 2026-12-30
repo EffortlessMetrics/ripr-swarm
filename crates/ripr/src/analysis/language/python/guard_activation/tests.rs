@@ -914,7 +914,7 @@ fn owner_binding_lines_cache_ignores_the_module_tail() -> Result<(), String> {
 
 #[test]
 fn match_arm_excludes_row_when_guard_is_proven_false() -> Result<(), String> {
-    let owner_src = "def pick(a):\n    match a:\n        case a if a == \"a\":\n            return 1\n    return 0\n";
+    let owner_src = "def pick(value):\n    match value:\n        case value if value == \"a\":\n            return 1\n    return 0\n";
     let owner = extract_owners(std::path::Path::new("src/subject.py"), owner_src)
         .into_iter()
         .find(|owner| owner.name == "pick")
@@ -924,7 +924,7 @@ fn match_arm_excludes_row_when_guard_is_proven_false() -> Result<(), String> {
         .conditional
         .first()
         .ok_or_else(|| "expected a match exit".to_string())?;
-    let row = test_row(&[("a", "'x'")]);
+    let row = test_row(&[("value", "'x'")]);
     assert!(
         exit.match_guarded_arm_covers_changed_line(4),
         "changed line must sit in the guarded leaving case body"
@@ -932,7 +932,7 @@ fn match_arm_excludes_row_when_guard_is_proven_false() -> Result<(), String> {
     assert_eq!(
         exit.match_arm_excludes_row(4, &owner, &row, &[], owner_src),
         Some(true),
-        "guard a == \"a\" must fail for a='x' without rewriting string literals"
+        "guard value == \"a\" must fail for value='x' without rewriting string literals"
     );
     Ok(())
 }
