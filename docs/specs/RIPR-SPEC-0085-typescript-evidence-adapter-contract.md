@@ -195,6 +195,15 @@ global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after
 every test passes. That is the one runner option a producer emits, and the
 command validators accept it only directly after `jest`.
 
+A Jest package whose `scripts.test` is one `jest` command that names its
+configuration (`jest --config <path>`, `-c <path>`, `--config=<path>`) and no
+test path verifies through that script when the package manager is known:
+`npm test -- <file>`, `pnpm test -- <file>` or `yarn test <file>` (#17346).
+The script is the only record of the configuration, and a direct `jest
+<file>` would run without it. This route carries no `--coverage=false`,
+because the validators admit no option after `<pm> test --`. Bun and an
+unresolved package manager keep the direct launch.
+
 A framework binary installed as a devDependency lives in
 `node_modules/.bin`, which is not on `PATH`, so `<launch>` is the resolved
 package runner's local-binary launcher: `npx --no-install` (npm, or no

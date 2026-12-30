@@ -55,6 +55,11 @@ pub(crate) struct PackageDiscovery {
     /// `test_script_rejects_file_arg`, which is also true when the manifest
     /// names no test script at all (#15624, #17529).
     pub(crate) own_test_script_runs_file: bool,
+    /// This package's `scripts.test` is one `jest` command that names its
+    /// configuration (`jest --config ./scripts/jest/jest.config.js`) and
+    /// nothing else to run. A bare `jest <file>` would not load that
+    /// configuration, so the verify command goes through the script (#17346).
+    pub(crate) test_script_names_jest_config: bool,
     /// How much manifest/lockfile evidence backed the resolution.
     pub(crate) confidence: TsPackageConfidence,
     /// Named limitations emitted when required evidence is absent.
@@ -257,6 +262,7 @@ pub(crate) fn resolve_package_discovery(
                 own_manifest_framework: None,
                 own_config_framework: None,
                 own_test_script_runs_file: false,
+                test_script_names_jest_config: false,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![TsPackageLimitation::PackageRootNotFound],
             };
@@ -275,6 +281,7 @@ pub(crate) fn resolve_package_discovery(
             own_manifest_framework: None,
             own_config_framework: None,
             own_test_script_runs_file: false,
+            test_script_names_jest_config: false,
             confidence: TsPackageConfidence::None,
             limitations: vec![TsPackageLimitation::PackageRootNotFound],
         };
@@ -300,6 +307,7 @@ pub(crate) fn resolve_package_discovery(
                 own_manifest_framework: None,
                 own_config_framework: None,
                 own_test_script_runs_file: false,
+                test_script_names_jest_config: false,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![limitation],
             };
@@ -375,6 +383,10 @@ pub(crate) fn resolve_package_discovery(
             .and_then(|facts| own_framework_from_dependencies(&facts.dep_names)),
         own_config_framework: detect_config_file_framework(&pkg_root),
         own_test_script_runs_file: own_test_script_runs_file(manifest_facts.as_ref()),
+        test_script_names_jest_config: manifest_facts
+            .as_ref()
+            .and_then(|facts| facts.test_script.as_deref())
+            .is_some_and(test_script_names_jest_config),
         confidence,
         limitations,
     }
@@ -416,6 +428,44 @@ fn own_test_script_runs_file(facts: Option<&ManifestFacts>) -> bool {
             !test_script_is_placeholder(script) && !test_script_cannot_forward_file(script)
         })
     })
+}
+
+/// Is this `scripts.test` one `jest` command that names its configuration
+/// and gives Jest nothing else to run?
+///
+/// `jest --config ./scripts/jest/jest.config.js` is the shape: with no
+/// configuration at the package root, a bare `jest <file>` runs without the
+/// transform that configuration sets up and fails before the test body
+/// (#17346, react-hook-form). Every word after `jest` must be an option or
+/// the value of `--config` / `-c`: a script that already names a path
+/// (`jest --config x src`) would run that path as well as the appended file,
+/// so it keeps the direct launch.
+fn test_script_names_jest_config(script: &str) -> bool {
+    let Some(commands) = script_commands(script) else {
+        return false;
+    };
+    let [words] = commands.as_slice() else {
+        return false;
+    };
+    let mut arguments = words.iter().map(|(word, _)| word.as_str());
+    if arguments.next() != Some("jest") {
+        return false;
+    }
+    let mut names_config = false;
+    while let Some(word) = arguments.next() {
+        if matches!(word, "--config" | "-c") {
+            // The next word is the configuration path, not a test path.
+            if arguments.next().is_none() {
+                return false;
+            }
+            names_config = true;
+        } else if word.starts_with("--config=") {
+            names_config = true;
+        } else if !word.starts_with('-') || word == "--" {
+            return false;
+        }
+    }
+    names_config
 }
 
 /// Is `scripts.test` the placeholder `npm init` writes
@@ -1497,8 +1547,30 @@ pub(crate) fn verify_command_for_discovery(
             // with `collectCoverage: true` Jest exits 1 after every test
             // passes. `--coverage=false` overrides it from any config form
             // (#17346).
-            let launch = local_binary_launcher(discovery.runner_hint);
-            format!("{launch} jest --coverage=false {file_str}")
+            //
+            // A `scripts.test` that names its Jest configuration is the only
+            // place that configuration is recorded, so the file goes through
+            // the script when the package manager is known (#17346). That
+            // route cannot carry `--coverage=false`: the command validators
+            // admit no option after `<pm> test --`.
+            let through_script = discovery
+                .test_script_names_jest_config
+                .then_some(discovery.runner_hint)
+                .flatten()
+                .and_then(|runner| match runner {
+                    TsRunner::Npm => Some(format!("npm test -- {file_str}")),
+                    TsRunner::Pnpm => Some(format!("pnpm test -- {file_str}")),
+                    TsRunner::Yarn => Some(format!("yarn test {file_str}")),
+                    // `bun test` is Bun's own runner, not `scripts.test`.
+                    TsRunner::Bun => None,
+                });
+            match through_script {
+                Some(command) => command,
+                None => {
+                    let launch = local_binary_launcher(discovery.runner_hint);
+                    format!("{launch} jest --coverage=false {file_str}")
+                }
+            }
         }
         Some(TsFramework::NodeTest) => {
             if node_test_cannot_load(test_file) {

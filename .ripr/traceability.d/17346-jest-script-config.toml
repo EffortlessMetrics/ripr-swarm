@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0085"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/package/tests.rs::verify_command_jest_goes_through_a_script_that_names_its_config",
+  "crates/ripr/src/analysis/language/typescript/package/tests.rs::test_script_names_jest_config_only_for_one_jest_command_with_a_config",
+  "crates/ripr/src/analysis/language/typescript/package/tests.rs::discovery_reads_a_jest_config_named_by_the_test_script",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/package.rs::test_script_names_jest_config",
+]

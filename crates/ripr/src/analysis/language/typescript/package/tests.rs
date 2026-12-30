@@ -426,6 +426,7 @@ fn evidence_lines_emits_typescript_test_runner_when_framework_detected() {
         own_manifest_framework: Some(TsFramework::Ava),
         own_config_framework: None,
         own_test_script_runs_file: false,
+        test_script_names_jest_config: false,
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     };
@@ -448,6 +449,7 @@ fn evidence_lines_no_typescript_test_runner_when_no_framework() {
         own_manifest_framework: None,
         own_config_framework: None,
         own_test_script_runs_file: false,
+        test_script_names_jest_config: false,
         confidence: TsPackageConfidence::None,
         limitations: vec![TsPackageLimitation::PackageRootNotFound],
     };
@@ -846,6 +848,7 @@ fn make_discovery(
         own_manifest_framework: None,
         own_config_framework: None,
         own_test_script_runs_file: false,
+        test_script_names_jest_config: false,
         confidence: TsPackageConfidence::High,
         limitations: Vec::new(),
     }
@@ -1053,6 +1056,107 @@ fn verify_command_no_package_root_returns_none_fail_closed() {
     assert_eq!(
         result, None,
         "fail-closed: no command when package_root is None"
+    );
+}
+
+/// #17346: a `scripts.test` that names its Jest configuration is the only
+/// record of that configuration, so the file goes through the script.
+#[test]
+fn verify_command_jest_goes_through_a_script_that_names_its_config() {
+    for (runner, expected) in [
+        (TsRunner::Npm, "npm test -- src/isKey.test.ts"),
+        (TsRunner::Pnpm, "pnpm test -- src/isKey.test.ts"),
+        (TsRunner::Yarn, "yarn test src/isKey.test.ts"),
+        // `bun test` is Bun's own runner, so Bun keeps the direct launch.
+        (
+            TsRunner::Bun,
+            "bun run jest --coverage=false src/isKey.test.ts",
+        ),
+    ] {
+        let mut discovery = make_discovery(Some("."), Some(TsFramework::Jest), Some(runner));
+        discovery.test_script_names_jest_config = true;
+        assert_eq!(
+            verify_command_for_discovery(&discovery, Path::new("src/isKey.test.ts")).as_deref(),
+            Some(expected),
+            "{runner:?}"
+        );
+    }
+    // No package manager resolved: there is no script launcher to name.
+    let mut unresolved = make_discovery(Some("."), Some(TsFramework::Jest), None);
+    unresolved.test_script_names_jest_config = true;
+    assert_eq!(
+        verify_command_for_discovery(&unresolved, Path::new("src/isKey.test.ts")).as_deref(),
+        Some("npx --no-install jest --coverage=false src/isKey.test.ts")
+    );
+    // Another framework never takes the Jest script route.
+    let mut vitest = make_discovery(Some("."), Some(TsFramework::Vitest), Some(TsRunner::Pnpm));
+    vitest.test_script_names_jest_config = true;
+    assert_eq!(
+        verify_command_for_discovery(&vitest, Path::new("src/isKey.test.ts")).as_deref(),
+        Some("pnpm exec vitest run src/isKey.test.ts")
+    );
+}
+
+#[test]
+fn test_script_names_jest_config_only_for_one_jest_command_with_a_config() {
+    for script in [
+        "jest --config ./scripts/jest/jest.config.js",
+        "jest -c jest.unit.config.js",
+        "jest --config=jest.unit.config.js --silent",
+        "jest --silent --config jest.unit.config.js",
+    ] {
+        assert!(test_script_names_jest_config(script), "{script}");
+    }
+    for script in [
+        // No configuration named: the direct launch finds the default one.
+        "jest",
+        "jest --silent",
+        // `--config` with no value.
+        "jest --config",
+        // Already names a path, which would run beside the appended file.
+        "jest --config jest.config.js src",
+        "jest src --config jest.config.js",
+        // An appended file would land after the `--` or in another command.
+        "jest --config jest.config.js --",
+        "tsc && jest --config jest.config.js",
+        "jest --config jest.config.js && eslint .",
+        // Not Jest, or Jest behind something this reader does not model.
+        "vitest --config vitest.config.ts",
+        "cross-env CI=1 jest --config jest.config.js",
+        "sh -c 'jest --config jest.config.js'",
+    ] {
+        assert!(!test_script_names_jest_config(script), "{script}");
+    }
+}
+
+/// The production reader sets the field from the package's own manifest.
+#[test]
+fn discovery_reads_a_jest_config_named_by_the_test_script() {
+    let root = unique_test_dir("jest-script-config");
+    let test_file = PathBuf::from("src/isKey.test.ts");
+    setup_single_package(
+        &root,
+        r#"{"scripts":{"test":"jest --config ./scripts/jest/jest.config.js"},"devDependencies":{"jest":"^29.0.0"}}"#,
+        Some("pnpm-lock.yaml"),
+    );
+    let discovery = resolve_package_discovery(&test_file, &root);
+    assert_eq!(discovery.framework_hint, Some(TsFramework::Jest));
+    assert!(discovery.test_script_names_jest_config);
+    assert_eq!(
+        verify_command_for_discovery(&discovery, &test_file).as_deref(),
+        Some("pnpm test -- src/isKey.test.ts")
+    );
+
+    setup_single_package(
+        &root,
+        r#"{"scripts":{"test":"jest"},"devDependencies":{"jest":"^29.0.0"}}"#,
+        Some("pnpm-lock.yaml"),
+    );
+    let plain = resolve_package_discovery(&test_file, &root);
+    assert!(!plain.test_script_names_jest_config);
+    assert_eq!(
+        verify_command_for_discovery(&plain, &test_file).as_deref(),
+        Some("pnpm exec jest --coverage=false src/isKey.test.ts")
     );
 }
 
@@ -1578,6 +1682,7 @@ fn route_discovery(
         own_manifest_framework,
         own_config_framework,
         own_test_script_runs_file,
+        test_script_names_jest_config: false,
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     }
