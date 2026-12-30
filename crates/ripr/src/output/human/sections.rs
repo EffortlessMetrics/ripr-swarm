@@ -97,6 +97,12 @@ fn is_reach_limitation(kind: &crate::domain::StaticLimitKind) -> bool {
     )
 }
 
+/// Printed under a related test whose assertion ripr could not tie to the
+/// change: neither a gap nor coverage is established, and running that test on
+/// both versions decides. ripr does not run it, so the line cannot assume that
+/// it passes now, and it does not say what two equal runs mean.
+const SETTLE_STEP: &str = "  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change\n";
+
 fn next_step_prefix(step: &str) -> &'static str {
     const NEXT_STEP_PREFIX: &str = "  Next step: ";
     const NEXT_STEP_NESTED_PREFIX: &str = "  Next step — ";
@@ -109,6 +115,21 @@ fn next_step_prefix(step: &str) -> &'static str {
         Some(idx) if idx <= NESTED_LABEL_MAX => NEXT_STEP_NESTED_PREFIX,
         _ => NEXT_STEP_PREFIX,
     }
+}
+
+/// #20589: the check screen already says that no repair starts for a preview
+/// finding, and why, so its instruction stops where the instruction ends. A
+/// tail that names its own cause stays. JSON, SARIF and `human-full` print the
+/// producer's whole sentence.
+fn without_packet_refusal(step: &str) -> String {
+    const REFUSAL: &str = " no actionable repair packet is emitted";
+    const NO_CAUSE: &str = " until verify, receipt, and edit-boundary fields are available";
+    let text = step.trim_end().trim_end_matches('.');
+    text.strip_suffix(NO_CAUSE)
+        .unwrap_or(text)
+        .strip_suffix(REFUSAL)
+        .and_then(|head| head.strip_suffix(';').or_else(|| head.strip_suffix(" and")))
+        .map_or_else(|| step.to_string(), str::to_string)
 }
 
 /// The severity word the human finding renderer prints: the shared effective
@@ -406,11 +427,22 @@ pub(crate) fn render_finding_digest_with_config(
     finding: &Finding,
     config: &RiprConfig,
     root: &Path,
+    findings: &[Finding],
 ) -> String {
-    name_finding_language(finding, render_finding_digest_block(finding, config, root))
+    name_finding_language(
+        finding,
+        render_finding_digest_block(finding, config, root, findings),
+    )
 }
 
-fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Path) -> String {
+/// `findings` is the whole report: the changed statement of `finding` may
+/// continue on lines that are findings of their own.
+fn render_finding_digest_block(
+    finding: &Finding,
+    config: &RiprConfig,
+    root: &Path,
+    findings: &[Finding],
+) -> String {
     let mut out = String::new();
     let severity = display_severity(finding, config);
     out.push_str(&format!(
@@ -473,7 +505,13 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
     let changed = crate::output::flow_sink_line::with_arm_result(finding, changed);
     let changed = evidence_value(finding, crate::domain::TYPESCRIPT_DEFAULT_CONTEXT_PREFIX)
         .unwrap_or(&changed);
-    out.push_str(&format!("  Changed behavior: {}\n", one_line(changed)));
+    match changed_statement::whole_statement(finding, changed, findings) {
+        Some((first, last, statement)) => out.push_str(&format!(
+            "  Changed behavior (lines {first}-{last}): {}\n",
+            one_line(&statement)
+        )),
+        None => out.push_str(&format!("  Changed behavior: {}\n", one_line(changed))),
+    }
     if let Some((label, value)) = &digest_missing {
         let prefix = format!("  {label}: ");
         if prefix.chars().count() + value.chars().count() <= LINE_BUDGET {
@@ -530,6 +568,10 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
             test.line,
             test.name
         ));
+        // #21212: an unknown the reader can settle by running one test.
+        if test.miss == Some(RelatedTestMiss::ObservationUnconfirmed) {
+            out.push_str(SETTLE_STEP);
+        }
     } else if !finding.related_tests.is_empty() {
         out.push_str(&format!("  {}\n", finding.missing_related_test_headline()));
     }
@@ -568,7 +610,7 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         // #4323: wrap, never truncate. The guidance leads with context and
         // ends with the imperative, so a hard cut deletes the remedy. Text
         // that fits the line budget keeps its single line.
-        let next_step = reconcile_next_step(finding);
+        let next_step = without_packet_refusal(&reconcile_next_step(finding));
         let prefix = next_step_prefix(&next_step);
         // #7756: labelled field line — no trailing period on the value.
         let collapsed =
@@ -2253,6 +2295,8 @@ fn should_render_language_metadata(finding: &Finding) -> bool {
         || finding.owner_kind.is_some()
 }
 
+mod changed_statement;
+
 #[cfg(test)]
 mod classification_hint_tests;
 
@@ -2273,3 +2317,6 @@ fn suggested_test_label(finding: &Finding) -> &'static str {
         None => "suggested test",
     }
 }
+
+#[cfg(test)]
+mod settle_step_tests;

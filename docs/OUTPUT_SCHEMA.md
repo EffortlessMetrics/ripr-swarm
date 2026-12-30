@@ -1922,11 +1922,11 @@ findings rather than naming commands that would analyze the live checkout (#1346
 the per-finding follow-up route the human and agent formats already print, so
 JSON consumers need not scrape. Each entry carries `finding_id` and the
 scope-bound `explain_command`; `stub_command` appears when the check pipeline
-resolved a stub for that finding (this is wider than the human screen, which
-lists a stub only for the top finding and, among hidden findings, only seam
-stubs), and `repair` (`seam_id` or `canonical_gap_id`,
+resolved a stub for that finding. An ambiguous line keeps its route
+unresolved even when the human advice can suggest a single test using
+the old condition (#22054). The `repair` member (`seam_id` or `canonical_gap_id`,
 `status` of `ready` or `blocked_uncommitted`, and a runnable `command` only when
-`ready`) only for the finding the pipeline selected for repair, by the same gates
+`ready`) appears only for the finding the pipeline selected for repair, by the same gates
 the human screen applies (the gap-bound route wins over the seam route, and a
 static-limited finding gets none). A blocked start names `uncommitted_file` or
 `uncommitted_files` and carries no `command`: a seam route names
@@ -3483,7 +3483,13 @@ The evidence-first fields are additive in schema `0.2`:
   `suggested_location.test_name` names the test to put the new one beside, no `pytest_node_id` is given, and the
   verify command runs the whole file. The gap-bound packet then leaves
   `recommended_test.name` null and keeps the neighbour in
-  `repair_route.related_test` (#22006).
+  `repair_route.related_test` (#22006). The same action starts the first test
+  of a function the change adds and nothing in the workspace calls (#21206).
+  Its finding stays `no_static_path` with an empty `related_tests`, carries the
+  evidence line `new_function_without_test: <function>`, and its `reach`
+  summary ends `(unreferenced in workspace)`. The named neighbour then tests
+  another function of the module, and the gap record's `agent_packet` reason is
+  `python_first_test_of_new_function`.
   `verify.cwd` is optional and appears only when the verify command runs from
   a nested Python project directory (the same root-relative directory as
   `repair_placement.verify_cwd`, #15302); the human card, SARIF properties,
@@ -4076,6 +4082,17 @@ JSON fields:
   the compared value is a local the owner sets itself. A call argument equal
   to the boundary literal is then not shown to hit it, so the packet fails
   closed with the boundary placeholder.
+  `typescript_boundary_local_checks: <count> at <file>:<line>, ...` (#22023)
+  then counts the test lines that hold a related exact assertion whose call
+  arguments and expected value are written out, and gives up to three,
+  closest test file first and its last lines first. They are places to look,
+  not credit.
+  Unconfirmed boundary (#22276): `typescript_boundary_unconfirmed: <name>` says
+  that the named input lies beside a changed operator (`x == 11` for `x === 10` to
+  `x >= 10`) and that no `typescript_boundary_input` was kept for it: running both
+  versions did not show them to differ there, or the owner's module does not pin
+  the input.
+  The packet fails closed the same way.
 - `perl_preview_card` is an additive optional object for Perl preview findings
   that already have strict fact-packet evidence, canonical gap identity,
   related-test evidence, missing discriminator evidence, verify-command
@@ -4884,8 +4901,9 @@ default 1,000,000. When the budget engages (#10093), findings render in a
 deterministic priority order and the kept set is emitted in the unchanged
 pipeline order; the rest is disclosed rather than rendered. Priority is
 candidate-current before base-side or unresolved-currentness findings, then
-`reachable_unrevealed`, `weakly_exposed`, `no_static_path`, the unknown classes
-and `exposed` last, then a recommended next step, then the pipeline order as the
+Rust `no_static_path` findings without a named limit (#21212),
+`reachable_unrevealed`, `weakly_exposed`, other `no_static_path`, the unknown
+classes and `exposed` last, then a recommended next step, then the pipeline order as the
 tiebreak. Priority only chooses what renders; it never changes a class, count or
 currentness. A budget that does not engage emits every finding in pipeline
 order, byte-identical to before. The highest-priority finding always renders,
@@ -4970,7 +4988,7 @@ Example (budget engaged after the first of 61 findings):
     "run_status": "limited_findings_bound",
     "basis": "check_findings_byte_budget",
     "downstream_consumable": false,
-    "message": "rendered 1 of 61 findings within the findings-array byte budget (RIPR_CHECK_FINDINGS_BYTES=1; raise it or set =0 for the full set); kept the highest-priority findings (candidate-current first, then reachable_unrevealed, weakly_exposed, no_static_path, the unknown classes, exposed last, then a recommended next step) in sort order; omitted 60: by class weakly_exposed=20, exposed=40; by file src/lib.rs=60",
+    "message": "rendered 1 of 61 findings within the findings-array byte budget (RIPR_CHECK_FINDINGS_BYTES=1; raise it or set =0 for the full set); kept the highest-priority findings (candidate-current first, then no_static_path without a named limit, reachable_unrevealed, weakly_exposed, other no_static_path, the unknown classes, exposed last, then a recommended next step) in sort order; omitted 60: by class weakly_exposed=20, exposed=40; by file src/lib.rs=60",
     "repair_route": "output/check-findings-budget"
   }
 ]
@@ -5109,7 +5127,7 @@ fixtures/ts_static_limit and fixtures/typescript_mocked_module_limit).
 
 - `rust_field_match_selector_unresolved` -- (RIPR-SPEC-0229, additive, #8479) A plain owner-parameter field selects a changed tail match, but the field value at the invocation and whether an assertion observes that invocation's return remain unresolved. Classification stays `weakly_exposed`; canonical repair-gap projection is withheld. Inspect the existing call/assertion before adding a test; this is a named limitation, not exposure credit or resolved test debt.
 
-- `rust_subprocess_binary_reach_unresolved` -- (additive) An integration test invokes a Cargo-built binary, but ripr does not yet map that binary target back to the changed owner. Classification stays `no_static_path`; this is a named limitation, not a subprocess reach or receipt claim.
+- `rust_subprocess_binary_reach_unresolved` -- (additive) An integration test invokes a Cargo-built binary, but ripr does not yet map that binary target back to the changed owner. The class does not change (`no_static_path`, or a class whose related tests are linked by name or file only); this is a named limitation, not a subprocess reach or receipt claim.
 
 - `wrapper_error_binding_unresolved` -- (additive, #3700) A wrapper error conversion (`callee(..).map_err(..)`) takes its error-variant identity from the converted callee, and ripr cannot establish that the boxed conversion preserves that variant. The wrapper-specific producer attaches this discriminator and structured detail to `weakly_exposed` findings. A `reachable_unrevealed` finding with a `no_assertion` consumer may retain secondary wrapper-binding missing text while omitting both optional fields. The seam stays below `exposed`; this is a named limitation, not a coverage or repair claim.
 

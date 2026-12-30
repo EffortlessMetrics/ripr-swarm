@@ -70,6 +70,8 @@ const USAGE_LINTS: [&str; 3] = ["dead_code", "unused_imports", "unused_macros"];
 /// The staged lint of one host: the area groups and where Cargo writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
+    /// Literal integration roots Cargo selects by default, including suites.
+    pub(crate) integration_tests: Vec<String>,
     /// Disjoint area groups; together they hold every gated area.
     pub(crate) groups: Vec<Vec<String>>,
     /// Every gated file, as a path from the repository root, with its area.
@@ -78,34 +80,81 @@ pub(crate) struct Plan {
     pub(crate) target_dir: PathBuf,
 }
 
-/// One target of the `ripr` package, from `cargo metadata`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Target {
-    pub(crate) kinds: Vec<String>,
-    pub(crate) test: bool,
+/// Cargo metadata omits `bench`. A test or example with `bench = true`
+/// has a harness under `--all-targets` even when `test = false`. Refuse
+/// that shape and account for every explicit integration opt-out by name.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Manifest {
+    test: Vec<Declaration>,
+    example: Vec<Declaration>,
 }
 
-/// Whether the two "other target" calls plus the lib-test passes select the
-/// units `--all-targets` selects. `--lib --bins --examples --test '*'` takes
-/// the library, binaries and examples as built and every integration test;
-/// `--bins --profile test` takes the binaries' unit tests. That is the whole
-/// selection only for a library and binaries that are unit-tested, examples
-/// that are not, at least one integration test, and no other target kind.
-pub(crate) fn staging_covers_all_targets(targets: &[Target]) -> bool {
-    let mut lib = false;
-    let mut integration_test = false;
-    for target in targets {
-        let [kind] = target.kinds.as_slice() else {
-            return false;
-        };
-        match (kind.as_str(), target.test) {
-            ("lib", true) if !lib => lib = true,
-            ("bin", true) | ("example", false) | ("custom-build", _) => {}
-            ("test", true) => integration_test = true,
-            _ => return false,
+#[derive(serde::Deserialize)]
+struct Declaration {
+    name: String,
+    test: Option<bool>,
+    bench: Option<bool>,
+}
+
+/// A wildcard reselects suite members as standalone programs. `--tests`
+/// also selects the whole lib-test unit. Instead, pass Cargo each enabled
+/// test by name. Never guess whether required features are enabled.
+fn integration_tests(targets: &[Value], manifest: &str) -> Option<Vec<String>> {
+    let manifest: Manifest = toml::from_str(manifest).ok()?;
+    if manifest
+        .test
+        .iter()
+        .chain(&manifest.example)
+        .any(|decl| decl.bench == Some(true))
+    {
+        return None;
+    }
+    let mut declared = BTreeMap::new();
+    for test in &manifest.test {
+        if declared
+            .insert(test.name.as_str(), test.test.unwrap_or(true))
+            .is_some()
+        {
+            return None;
         }
     }
-    lib && integration_test
+    let mut lib = false;
+    let mut bin = false;
+    let mut seen = BTreeSet::new();
+    let mut tests = Vec::new();
+    for target in targets {
+        let [kind] = target["kind"].as_array()?.as_slice() else {
+            return None;
+        };
+        let kind = kind.as_str()?;
+        let name = target["name"].as_str()?;
+        if name.is_empty()
+            || !seen.insert((kind, name))
+            || target.get("required-features").is_some()
+        {
+            return None;
+        }
+        match (kind, target["test"].as_bool()?) {
+            ("lib", true) if !lib => lib = true,
+            ("bin", true) => bin = true,
+            ("example" | "custom-build", false) => {}
+            ("test", false) if declared.remove(name) == Some(false) => {}
+            ("test", true) if declared.remove(name).unwrap_or(true) => {
+                if name.starts_with('-')
+                    || !name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                {
+                    return None;
+                }
+                tests.push(name.to_string());
+            }
+            _ => return None,
+        }
+    }
+    tests.sort();
+    (lib && bin && !tests.is_empty() && declared.is_empty()).then_some(tests)
 }
 
 const SKIP_SETTING: &str = "ripr_lib_test_skip";
@@ -227,13 +276,13 @@ fn with_tail(mut args: Vec<String>, selection: &[&str], tail: &[&str]) -> Vec<St
 }
 
 /// The two calls that lint every `ripr` target except the lib-test unit.
-pub(crate) fn other_target_args(root: &Path) -> [Vec<String>; 2] {
+pub(crate) fn other_target_args(root: &Path, plan: &Plan) -> [Vec<String>; 2] {
+    let mut selection = vec!["--lib", "--bins", "--examples"];
+    for name in &plan.integration_tests {
+        selection.extend(["--test", name.as_str()]);
+    }
     [
-        with_tail(
-            clippy_head(root),
-            &["--lib", "--bins", "--examples", "--test", "*"],
-            &["-D", "warnings"],
-        ),
+        with_tail(clippy_head(root), &selection, &["-D", "warnings"]),
         with_tail(
             clippy_head(root),
             &["--bins", "--profile", "test"],
@@ -907,7 +956,7 @@ pub(crate) fn host_plan(root: &Path) -> Option<Plan> {
         return None;
     }
     let decline = |reason: String| {
-        eprintln!("precommit: linting the ripr lib tests as one unit ({reason})");
+        eprintln!("precommit: staged ripr Clippy unavailable ({reason})");
         None
     };
     // The build script turns the same gates on from this variable and allows
@@ -915,6 +964,17 @@ pub(crate) fn host_plan(root: &Path) -> Option<Plan> {
     if std::env::var_os("RIPR_LIB_TEST_AREAS").is_some_and(|value| !value.is_empty()) {
         return decline("RIPR_LIB_TEST_AREAS already selects lib test areas".to_string());
     }
+    if std::env::var_os("CARGO_BUILD_TARGET").is_some_and(|value| !value.is_empty()) {
+        return decline("CARGO_BUILD_TARGET moves the dependency files".to_string());
+    }
+    match tree_plan(root) {
+        Ok(plan) => Some(plan),
+        Err(reason) => decline(reason),
+    }
+}
+
+/// Read Cargo's actual selection and the area gates independently of the host budget.
+pub(crate) fn tree_plan(root: &Path) -> Result<Plan, String> {
     let args = vec![
         "metadata".to_string(),
         "--manifest-path".to_string(),
@@ -923,68 +983,40 @@ pub(crate) fn host_plan(root: &Path) -> Option<Plan> {
         "1".to_string(),
         "--no-deps".to_string(),
     ];
-    let metadata = match crate::run::capture_output_without_timeout(
-        "cargo",
-        &args,
-        &[],
-        "staged Clippy metadata",
-    ) {
-        Ok(output) if output.status.is_some_and(|status| status.success()) => {
-            match serde_json::from_str::<Value>(&output.stdout) {
-                Ok(value) => value,
-                Err(error) => return decline(format!("cargo metadata: {error}")),
-            }
-        }
-        Ok(_) => return decline("cargo metadata failed".to_string()),
-        Err(error) => return decline(error),
-    };
+    let output =
+        crate::run::capture_output_without_timeout("cargo", &args, &[], "staged Clippy metadata")?;
+    if !output.status.is_some_and(|status| status.success()) {
+        return Err("cargo metadata failed".to_string());
+    }
+    let metadata: Value =
+        serde_json::from_str(&output.stdout).map_err(|error| format!("cargo metadata: {error}"))?;
     // Cargo keeps dependency files in its build directory, which is the
     // target directory unless `build.build-dir` moves it.
-    let Some(target_dir) = metadata["build_directory"]
+    let target_dir = metadata["build_directory"]
         .as_str()
         .or_else(|| metadata["target_directory"].as_str())
-    else {
-        return decline("cargo metadata names no target directory".to_string());
-    };
-    if std::env::var_os("CARGO_BUILD_TARGET").is_some_and(|value| !value.is_empty()) {
-        return decline("CARGO_BUILD_TARGET moves the dependency files".to_string());
-    }
-    let targets = metadata["packages"]
+        .ok_or_else(|| "cargo metadata names no target directory".to_string())?;
+    let package = metadata["packages"]
         .as_array()
         .into_iter()
         .flatten()
         .find(|package| package["name"] == "ripr")
-        .and_then(|package| package["targets"].as_array())
-        .map(|targets| {
-            targets
-                .iter()
-                .map(|target| Target {
-                    kinds: target["kind"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|kind| kind.as_str().map(str::to_string))
-                        .collect(),
-                    test: target["test"] == true,
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    if !staging_covers_all_targets(&targets) {
-        return decline("the ripr package has a target staging does not cover".to_string());
-    }
-    let (gates, groups) = match gated_files(root) {
-        Ok(GatedFiles { gates, sizes }) => (gates, group_areas(&sizes, LIB_TEST_GROUPS)),
-        Err(error) => return decline(error),
-    };
+        .ok_or_else(|| "cargo metadata names no ripr package".to_string())?;
+    let path = package["manifest_path"]
+        .as_str()
+        .ok_or_else(|| "cargo metadata names no ripr manifest".to_string())?;
+    let manifest = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+    let integration_tests = package["targets"]
+        .as_array()
+        .and_then(|targets| integration_tests(targets, &manifest))
+        .ok_or_else(|| "the ripr package has a target staging does not cover".to_string())?;
+    let GatedFiles { gates, sizes } = gated_files(root)?;
+    let groups = group_areas(&sizes, LIB_TEST_GROUPS);
     if groups.len() < 2 {
-        return decline("fewer than two lib test areas are gated".to_string());
+        return Err("fewer than two lib test areas are gated".to_string());
     }
-    eprintln!(
-        "precommit: host memory is below 24 GiB; linting the ripr lib tests in {} passes that together cover every test (set {WHOLE_UNIT_VARIABLE}=1 to lint them as one unit)",
-        groups.len()
-    );
-    Some(Plan {
+    Ok(Plan {
+        integration_tests,
         groups,
         gates,
         target_dir: PathBuf::from(target_dir),

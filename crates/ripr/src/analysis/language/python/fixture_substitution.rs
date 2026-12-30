@@ -77,6 +77,7 @@ const MODULE_SETUP_HOOKS: [&str; 5] = [
 ];
 
 /// One fixture def of a file, at module level or in a class.
+#[cfg_attr(test, derive(Default))]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct SubstitutionFixture {
     /// Public name and bound name (they differ under `name=`).

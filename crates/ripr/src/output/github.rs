@@ -151,7 +151,13 @@ pub(crate) fn render_with_config_anchored(
             end_sentence(&mut message);
             message.push_str(" Python repair card: missing discriminator `");
             message.push_str(&card.missing_discriminator);
-            message.push_str("`; add or strengthen `");
+            message.push_str(
+                match crate::output::python_repair_card::python_new_test_beside(finding) {
+                    // The named test stays as it is (#22006, #21206).
+                    Some(_) => "`; add a new test beside `",
+                    None => "`; add or strengthen `",
+                },
+            );
             message.push_str(&card.suggested_test_name);
             message.push_str("` in `");
             message.push_str(&card.suggested_test_file);
