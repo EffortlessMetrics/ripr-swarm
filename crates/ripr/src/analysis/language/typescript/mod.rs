@@ -233,6 +233,7 @@ mod local_constant_tests;
 mod local_initializer;
 mod lookup_table_guard;
 mod loop_bound_guard;
+mod loop_exit_guard;
 mod loose_literal_guard;
 mod match_object_guard;
 #[cfg(test)]
@@ -456,6 +457,7 @@ pub(crate) use literal_arm_return_guard::*;
 pub(crate) use literal_matcher_guard::*;
 pub(crate) use lookup_table_guard::*;
 pub(crate) use loop_bound_guard::*;
+pub(crate) use loop_exit_guard::*;
 pub(crate) use loose_literal_guard::*;
 pub(crate) use match_object_guard::*;
 pub(crate) use mock_payload_guard::*;

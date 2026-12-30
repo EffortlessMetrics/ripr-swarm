@@ -6104,6 +6104,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         && super::returned_value_witness::runs_straight_through(&ts_mask_literals_and_comments(
             &candidate.test.body_text,
         ));
+    let loop_exits = std::cell::OnceCell::new();
     for assertion in &candidate.test.assertions {
         let pins_class =
             pin_facts.is_some_and(|facts| facts.credits(&candidate.test.file, assertion));
@@ -6276,6 +6277,18 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                     &owner.params,
                 )
             } else {
+                // #21365: a loop above the comparison may end the call first.
+                let runs_past_loops = || {
+                    let expected = matches!(
+                        assertion.oracle_kind,
+                        OracleKind::ExactValue | OracleKind::WholeObjectEquality
+                    )
+                    .then_some(assertion.expected_value_or_variant.as_deref())
+                    .flatten();
+                    !loop_exits
+                        .get_or_init(|| ts_loop_exits_before(owner, source_line))
+                        .may_give(expected)
+                };
                 literals.iter().any(|literal| {
                     boundary_literal_reaches_read_argument(
                         &arguments,
@@ -6284,6 +6297,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                         &effective_right,
                         owner,
                         strict_numeric_kind,
+                        &runs_past_loops,
                     )
                 })
             };
@@ -6655,6 +6669,7 @@ pub(crate) fn ts_arm_change_witnessed(
     ts_conditional_call_witnessed(
         &ConditionalCallWitness {
             param_index: change.param_index,
+            loop_exits: &change.loop_exits,
             expected_is_dead: &|expected| change.expected_is_dead(expected),
             selects: &|argument, test| {
                 change.selects_changed_arm(argument, |test_path, owner_path| {
@@ -6691,6 +6706,7 @@ pub(crate) fn ts_threshold_move_witnessed(
     ts_conditional_call_witnessed(
         &ConditionalCallWitness {
             param_index: change.param_index,
+            loop_exits: &change.loop_exits,
             expected_is_dead: &|expected| change.expected_is_dead(expected),
             selects: &|argument, _test| change.flips(argument),
         },
@@ -6705,6 +6721,7 @@ pub(crate) fn ts_threshold_move_witnessed(
 /// parameter its call must set, and how a literal argument is judged.
 struct ConditionalCallWitness<'a> {
     param_index: usize,
+    loop_exits: &'a LoopExits,
     expected_is_dead: &'a dyn Fn(&str) -> bool,
     selects: &'a dyn Fn(&str, &TypeScriptTest) -> bool,
 }
@@ -6742,6 +6759,9 @@ fn ts_conditional_call_witnessed(
                     .expected_value_or_variant
                     .as_deref()
                     .is_some_and(|expected| (witness.expected_is_dead)(expected))
+                || witness
+                    .loop_exits
+                    .may_give(assertion.expected_value_or_variant.as_deref())
             {
                 return false;
             }
@@ -10525,6 +10545,7 @@ fn boundary_literal_reaches_read_argument(
     right: &str,
     owner: &TypeScriptOwner,
     strict_numeric_kind: bool,
+    runs_past_loops: &dyn Fn() -> bool,
 ) -> bool {
     let operand = if is_boundary_literal(right) {
         left
@@ -10547,7 +10568,8 @@ fn boundary_literal_reaches_read_argument(
                 .is_some_and(|argument| {
                     object_argument_pins_literal(argument, field, literal, strict_numeric_kind)
                         || (field == "length"
-                            && argument_pins_length(owner, base, argument, literal))
+                            && argument_pins_length(owner, base, argument, literal)
+                            && runs_past_loops())
                 });
     }
     if !can_read_positional_argument(operand, owner) {
