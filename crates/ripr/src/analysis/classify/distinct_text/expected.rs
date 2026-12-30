@@ -479,18 +479,15 @@ fn read_condition(condition: &Range<usize>, body: &str, push: &mut impl FnMut(Ra
                             (plain, place(side.syntax()))
                         })
                     });
-                    match sides {
-                        Some([(true, range), (false, _)] | [(false, _), (true, range)]) => {
-                            push(range, true);
-                        }
-                        _ => {}
+                    if let Some([(true, range), (false, _)] | [(false, _), (true, range)]) = sides {
+                        push(range, true);
                     }
                 }
                 _ => {}
             },
             ast::Expr::MethodCallExpr(call) => {
                 let asks_for_text = call.name_ref().is_some_and(|name| {
-                    matches!(&*name.text(), "contains" | "starts_with" | "ends_with")
+                    matches!(name.text(), "contains" | "starts_with" | "ends_with")
                 });
                 let argument = sole_argument(&call);
                 if let Some(argument) = argument.filter(|argument| {
