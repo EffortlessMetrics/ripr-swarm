@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0069"
+tests = [
+  "crates/ripr/src/lsp/diagnostics/diagnostic_policy_tests.rs::withheld_marker_leads_with_unhidden_exposed_decisive_verdict",
+  "crates/ripr/tests/lsp_seam_degradation_spawn.rs::withheld_marker_lead_matches_check_when_exposed_decides_prefix_let",
+]
+code = [
+  "crates/ripr/src/lsp/diagnostics.rs",
+  "crates/ripr/src/output/human/triage.rs",
+]

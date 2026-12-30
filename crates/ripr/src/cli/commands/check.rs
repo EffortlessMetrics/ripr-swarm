@@ -1861,6 +1861,14 @@ fn check_inner(
                     report.naming_only_skips,
                     report.declined_rust_files,
                 );
+                let refused = crate::app::task_first::refused_repair_starts_for_inventory(
+                    &input.root,
+                    &report.classified,
+                    report.limit_info.as_ref(),
+                    &config,
+                    None,
+                    input.perl_facts_path.as_deref(),
+                );
                 let artifact_context =
                     crate::agent::artifact::RepoExposureArtifactContext::for_repo_exposure(
                         input.root.clone(),
@@ -1868,6 +1876,7 @@ fn check_inner(
                         input.base.clone(),
                         &config,
                     )?
+                    .with_refused_repair_starts(&refused)
                     .with_rust_inventory(
                         report.corpus_key.as_ref(),
                         report.portable_workspace_identity.as_deref(),

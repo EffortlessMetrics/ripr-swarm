@@ -685,6 +685,11 @@ fn extract_tests_expanding_suite_factories(
                 test.harmless_spies_in_file = harmless_spies.clone();
             }
         }
+        if super::method_replacement_guard::spy_may_replace_unnamed_member(&ret.program, source) {
+            for test in &mut tests {
+                test.spy_may_replace_unnamed_member_in_file = true;
+            }
+        }
         if super::inline_require::file_binds_require(&ret.program) {
             for test in &mut tests {
                 test.require_rebound_in_file = true;
@@ -4803,6 +4808,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
         harmless_spies_in_file: Default::default(),
+        spy_may_replace_unnamed_member_in_file: false,
         require_rebound_in_file: false,
         testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),

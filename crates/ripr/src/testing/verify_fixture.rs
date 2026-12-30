@@ -273,6 +273,7 @@ pub(crate) fn mint_canonical_verify(
         &after_json,
         before.display().to_string(),
         after.display().to_string(),
+        None,
     )?;
     let before_produced_from_dirty = before_identity.historical_produced_from_dirty();
     let after_produced_from_dirty = after_identity.historical_produced_from_dirty();
