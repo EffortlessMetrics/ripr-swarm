@@ -648,8 +648,10 @@ mock expectations, and custom `assert_*` helpers.
   not change its parsed call, and a fully supplied argument supersedes a
   literal default. An edit that renames or reorders the parameter list leaves
   the outcome unresolved. The reader follows string equality and literal string
-  membership guards, including a bare return
-  and falling off the end of the function. When the direct call's predicate
+  membership guards, ordering comparisons against a number literal when the
+  call's input is a number literal (#19071), a bare return, a return of an
+  unrebound parameter (the call's literal) and falling off the end of the
+  function. When the direct call's predicate
   path is unreadable, a named static limit records the existing return pin.
   When the existing input gives the same result on both versions, the
   finding names the existing pin. It suggests a concrete alternative input
