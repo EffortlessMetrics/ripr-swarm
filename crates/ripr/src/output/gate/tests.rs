@@ -5723,7 +5723,9 @@ fn gate_matrix_evaluations_root_outside_the_live_repo() -> Result<(), String> {
     Ok(())
 }
 
-fn fixture_input(mode: GateMode) -> Result<(Arc<HermeticGateFixture>, GateEvaluateInput), String> {
+pub(super) fn fixture_input(
+    mode: GateMode,
+) -> Result<(Arc<HermeticGateFixture>, GateEvaluateInput), String> {
     // #3742 class (b): matrix evaluations root at a hermetic corpus copy,
     // never the live repo, so ambient generated state cannot leak into
     // decisions or receipt fields. Relative input strings are unchanged
@@ -8863,3 +8865,6 @@ fn e2e_repo_exposure_writes_the_portable_identity_captured_with_the_corpus_key()
     ignore_remove_dir_all(root);
     Ok(())
 }
+
+#[path = "producer_build_identity_tests.rs"]
+mod producer_build_identity_tests;

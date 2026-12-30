@@ -245,6 +245,37 @@ fn removed_runs<'a>(
     runs
 }
 
+/// Removed lines that held no code, read from the old side of the diff the
+/// same way [`added_lines_without_code`] reads added lines on the new side.
+pub(super) fn removed_lines_without_code(
+    changed: &ChangedFile,
+    old_source: Option<&str>,
+) -> BTreeSet<usize> {
+    let Some(comment_open) = old_source.map(comment_open_at_line_start) else {
+        return BTreeSet::new();
+    };
+    let mut by_line: Vec<&ChangedLine> = changed.removed_lines.iter().collect();
+    by_line.sort_by_key(|line| line.line);
+    let mut without_code: BTreeSet<usize> = BTreeSet::new();
+    let mut previous: Option<usize> = None;
+    let mut in_comment = false;
+    for line in by_line {
+        if previous.and_then(|last| last.checked_add(1)) != Some(line.line) {
+            in_comment = line
+                .line
+                .checked_sub(1)
+                .and_then(|index| comment_open.get(index))
+                .copied()
+                .unwrap_or(false);
+        }
+        previous = Some(line.line);
+        if should_ignore_typescript_changed_line(&code_only_from(&line.text, &mut in_comment)) {
+            without_code.insert(line.line);
+        }
+    }
+    without_code
+}
+
 /// New-side added lines that hold no code: blank, a lone bracket, or comment
 /// text, read with the block comment state the candidate file has where each
 /// added run starts, so the body rows of a block comment count whatever they

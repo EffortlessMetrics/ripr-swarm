@@ -7,6 +7,7 @@ mod fn_cfg_gates;
 pub(crate) mod fn_signature;
 mod function_locals;
 mod generated_owner_macros;
+mod help_text;
 pub(crate) mod lexical;
 mod library_modules;
 mod local_assertion_macros;
@@ -37,6 +38,7 @@ pub(crate) mod run_memo;
 mod source_snapshot;
 pub(crate) use constant_return::returns_only_a_literal;
 pub(crate) use fn_cfg_gates::unestablished_cfg_gates_of_fn;
+pub(crate) use help_text::line_is_help_text;
 pub(crate) use module_ancestors::{
     declares_module_named, enclosing_module_files, enclosing_module_files_where,
 };

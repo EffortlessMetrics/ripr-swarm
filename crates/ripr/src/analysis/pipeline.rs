@@ -1789,6 +1789,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     let pure_rename_file_count = parsed_diff.pure_rename_file_count;
     let pure_rename_paths = parsed_diff.pure_rename_paths;
     let renames = parsed_diff.renames;
+    let renamed_from = diff::stated_old_paths(&renames);
     // #4959: raw line-1 BOM evidence, for the eol-only churn discrimination.
     let raw_line1_bom_paths = parsed_diff.raw_line1_bom_paths;
     // Truncated-stream evidence (#4375): file sections that parsed a textual
@@ -1816,7 +1817,15 @@ fn run_pipeline_for_diff_text_with_language_config(
         && own_artifact_files.is_empty()
         && !diff::has_a_rust_binary_patch(diff_text);
     let diff_coverage = DiffCoverage {
-        whole: every_text_edit_is_seen && binary_paths.is_empty() && deleted_file_count == 0,
+        // #22414: a deleted document or non-`.rs` binary does not hide Rust
+        // source; a deleted or binary `.rs` file may have held what the
+        // before-diff readings need.
+        whole: every_text_edit_is_seen
+            && !diff::rust_source_hidden_by_deleted_or_binary(
+                &deleted_paths,
+                &binary_paths,
+                diff_text,
+            ),
         // #21350: a deleted file is on no path in the new sources, and an
         // image holds no name.
         every_source_edit: every_text_edit_is_seen
@@ -2759,6 +2768,7 @@ fn run_pipeline_for_diff_text_with_language_config(
         &[deleted_paths.as_slice(), binary_paths.as_slice()].concat(),
         some_files_unread,
     );
+    name_old_paths(&mut findings, &renamed_from, &options.root);
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_changed_files, &findings);
@@ -2976,6 +2986,27 @@ fn run_pipeline_for_diff_text_with_language_config(
         changed_lines: Some(changed_line_index),
         preview_fact_caches,
     })
+}
+
+/// #18014: a finding that names an old-file line in a file the diff renamed
+/// also names the old path that line counts in. Every adapter's findings pass
+/// here, and a finding with no old line or no stated rename is left alone.
+fn name_old_paths(
+    findings: &mut [Finding],
+    renamed_from: &std::collections::BTreeMap<PathBuf, PathBuf>,
+    root: &std::path::Path,
+) {
+    if renamed_from.is_empty() {
+        return;
+    }
+    for finding in findings {
+        if finding.base_line.is_none() {
+            continue;
+        }
+        let file = &finding.probe.location.file;
+        let relative = file.strip_prefix(root).unwrap_or(file);
+        finding.base_file = renamed_from.get(relative).cloned();
+    }
 }
 
 /// Distinct finding lines on the candidate side. A base-side record (a
