@@ -92,6 +92,10 @@ make the two versions differ. One test without an answer, or one that fails on
 either version, keeps the verdict. The rule runs after the rules that name a
 more specific cause.
 
+A test of a function that calls the owner may notice the change, and the run
+does not read such a test. When the owner has a tested caller, the result reads
+`static_unknown` and the missing line names the callers (RIPR-SPEC-0243).
+
 ## Required Evidence
 
 - The subset is checked against the real libraries: each unit case was run
