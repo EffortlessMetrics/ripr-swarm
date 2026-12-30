@@ -8,7 +8,7 @@
 use oxc_ast::ast::{
     Argument, AssignmentExpression, AssignmentTarget, BindingPattern, CallExpression, Declaration,
     Expression, ForInStatement, ForOfStatement, ForStatementLeft, FormalParameter, Function,
-    ImportDeclarationSpecifier, Program, SimpleAssignmentTarget, Statement,
+    ImportDeclaration, ImportDeclarationSpecifier, Program, SimpleAssignmentTarget, Statement,
     TaggedTemplateExpression, UnaryExpression, UpdateExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -260,6 +260,20 @@ impl<'a> Visit<'a> for Names {
             bound(&it.id, &mut self.others);
         }
         walk::walk_variable_declarator(self, it);
+    }
+
+    /// `let rows = []; rows = ROWS;`: the name holds another object now.
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = it {
+            self.others.push(id.name.to_string());
+        }
+        walk::walk_simple_assignment_target(self, it);
+    }
+
+    fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
+        let specifiers = it.specifiers.iter().flatten();
+        self.others
+            .extend(specifiers.map(|one| one.local().name.to_string()));
     }
 
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
