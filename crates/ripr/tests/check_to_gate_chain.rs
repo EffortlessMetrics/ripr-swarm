@@ -2342,6 +2342,71 @@ fn reports_ci_packet_refuses_non_utf8_suppression_env() -> Result<(), String> {
     Ok(())
 }
 
+/// #21851: a producer that never starts keeps `applied: false` even when selected.
+#[test]
+fn reports_ci_packet_diff_sarif_destination_failure_keeps_applied_false() -> Result<(), String> {
+    let root = unique_root("ci-packet-sarif-dest-fail")?;
+    std::fs::create_dir_all(&root)
+        .map_err(|error| format!("create {}: {error}", root.display()))?;
+    write_policy(
+        &root,
+        ".ripr/suppressions.toml",
+        &function_entry("retry_allowed"),
+    )?;
+    mkdir_chain_dirs(&root)?;
+    std::fs::write(
+        root.join("target/ripr/reports/pr.diff"),
+        "diff --git a/src/lib.rs b/src/lib.rs\n",
+    )
+    .map_err(|error| format!("write pr.diff: {error}"))?;
+    std::fs::create_dir_all(root.join("target/ripr/reports/ripr-findings.sarif"))
+        .map_err(|error| format!("create sarif directory: {error}"))?;
+    write_pull_request_event(&root)?;
+    let packet = run_ripr_env(
+        &root,
+        &[
+            "reports",
+            "ci-packet",
+            "--root",
+            ".",
+            "--suppression-policy",
+            ".ripr/suppressions.toml",
+            "--step",
+            "Render RIPR diff SARIF",
+        ],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_EVENT_PATH", "event.json"),
+            ("GITHUB_BASE_REF", "main"),
+            ("RIPR_UPLOAD_SARIF", "true"),
+        ],
+    )?;
+    let transcript = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&packet.stdout),
+        String::from_utf8_lossy(&packet.stderr)
+    );
+    if !transcript.contains("cannot write target/ripr/reports/ripr-findings.sarif") {
+        return Err(diagnose(
+            "diff SARIF step must refuse the directory destination before spawning check",
+            &packet,
+        ));
+    }
+    let settings = read_json(&root.join(CI_PACKET_SETTINGS))?;
+    assert_eq!(
+        settings.pointer("/suppression_policy/selected"),
+        Some(&Value::Bool(true)),
+        "{settings}"
+    );
+    assert_eq!(
+        settings.pointer("/suppression_policy/applied"),
+        Some(&Value::Bool(false)),
+        "{settings}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
 /// #21851: a labels-only packet run selects a policy but does not mark it applied.
 #[test]
 fn reports_ci_packet_labels_only_records_selected_not_applied() -> Result<(), String> {

@@ -2842,8 +2842,9 @@ override, a missing configured file means no policy is applied. Matching seams
 move to the `suppressed` array and `ripr gate evaluate` reads them as
 non-blocking. The packet writes
 `target/ripr/reports/ci-packet-settings.json` with `selected` and `applied`:
-`applied` is true only after a producer step actually receives
-`--suppression-policy`. See [coming from cargo-mutants](FROM_CARGO_MUTANTS.md#suppressing-in-ci).
+`applied` is true only after a producer child actually starts with
+`--suppression-policy` on its argv (destination validation and other pre-spawn
+refusals keep `applied` false while `selected` stays true). See [coming from cargo-mutants](FROM_CARGO_MUTANTS.md#suppressing-in-ci).
 
 That renderer writes JSON and Markdown under `target/ripr/review/` and does
 not post to GitHub by itself. Teams replacing a cargo-mutants exit-`2` CI gate

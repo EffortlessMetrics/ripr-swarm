@@ -151,11 +151,15 @@ pub(super) fn gap_record_comment_json(
     if let Some(dir) = package
         && crate::output::markdown::confined_nested_directory(root, dir).is_none()
     {
-        return Err(gap_record_suppressed_json(
+        let mut withheld = gap_record_suppressed_json(
             record,
             super::UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT,
             super::PACKAGE_ROOT_RECOVERY,
-        ));
+        );
+        if let Some(id) = non_empty(&record.canonical_gap_id) {
+            withheld["canonical_gap_id"] = json!(id);
+        }
+        return Err(withheld);
     }
     if !seen_dedupe.insert(dedupe.to_string()) {
         return Err(gap_record_suppressed_json(
@@ -310,7 +314,7 @@ pub(super) fn gap_record_suppressed_json(record: &GapRecord, reason: &str, messa
         "reason": reason,
         "message": message,
     });
-    if reason == super::SUPPRESSED_BY_POLICY_REASON
+    if record.policy_state == "suppressed"
         && let Some(id) = non_empty(&record.canonical_gap_id)
     {
         row["canonical_gap_id"] = json!(id);

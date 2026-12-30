@@ -355,6 +355,7 @@ fn run_ripr(args: &[&str]) -> Output {
     Command::new(bin)
         .args(args)
         .env("RIPR_PROGRESS", "1")
+        .env_remove("RIPR_SUPPRESSION_POLICY")
         .output()
         .unwrap()
 }
@@ -419,6 +420,7 @@ fn spawn_command(
     if let Some(current_dir) = current_dir {
         command.current_dir(current_dir);
     }
+    command.env_remove("RIPR_SUPPRESSION_POLICY");
     for (name, value) in env {
         command.env(name, value);
     }

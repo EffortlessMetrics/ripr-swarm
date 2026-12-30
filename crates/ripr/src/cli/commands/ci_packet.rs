@@ -143,6 +143,7 @@ pub(super) fn ci_packet_command(args: &[String]) -> Result<(), CommandError> {
         recorded: None,
         suppression_settings_written: false,
         packet_materialized: false,
+        suppression_policy_applied: false,
     };
     run.all_stages();
     let unknown = run
@@ -442,27 +443,47 @@ struct PacketRun {
     suppression_settings_written: bool,
     /// True once any packet step body actually ran (#21851).
     packet_materialized: bool,
+    /// True after a producer child actually started with `--suppression-policy`.
+    suppression_policy_applied: bool,
 }
 
 impl PacketRun {
     fn finalize_suppression_settings(&mut self) -> StageResult {
-        if !self.packet_materialized || self.suppression_settings_written {
+        if !self.packet_materialized || self.suppression_policy_applied {
             return Ok(());
         }
-        let policy = self.suppression_policy.as_ref();
-        suppression_policy::write_settings(&self.root, policy, false)?;
+        suppression_policy::write_settings(&self.root, self.suppression_policy.as_ref(), false)?;
         self.suppression_settings_written = true;
         Ok(())
     }
 
     fn push_suppression_policy(&mut self, argv: &mut Vec<String>) -> StageResult {
         if let Some(policy) = &self.suppression_policy {
-            if !self.suppression_settings_written {
-                suppression_policy::write_settings(&self.root, Some(policy), true)?;
+            if !self.suppression_policy_applied && !self.suppression_settings_written {
+                suppression_policy::write_settings(&self.root, Some(policy), false)?;
                 self.suppression_settings_written = true;
             }
             suppression_policy::append_suppression_policy(argv, policy);
         }
+        Ok(())
+    }
+
+    fn complete_suppression_policy_handoff(&mut self, args: &[String]) -> StageResult {
+        if self.suppression_policy_applied || self.suppression_policy.is_none() {
+            return Ok(());
+        }
+        let forwarded = args
+            .windows(2)
+            .any(|window| window[0] == "--suppression-policy");
+        if !forwarded {
+            return Ok(());
+        }
+        let policy = self.suppression_policy.as_ref().ok_or_else(|| {
+            format!("{COMMAND}: internal error: missing suppression policy after argv forwarding")
+        })?;
+        suppression_policy::write_settings(&self.root, Some(policy), true)?;
+        self.suppression_policy_applied = true;
+        self.suppression_settings_written = true;
         Ok(())
     }
 }
@@ -568,7 +589,7 @@ impl PacketRun {
     }
 
     /// `ripr ARGS` from the workspace root, its output in the job log.
-    fn ripr(&self, args: &[String]) -> StageResult {
+    fn ripr(&mut self, args: &[String]) -> StageResult {
         self.spawn(args, None)
     }
 
@@ -618,7 +639,7 @@ impl PacketRun {
         Ok(())
     }
 
-    fn ripr_to(&self, args: &[String], out: &str) -> StageResult {
+    fn ripr_to(&mut self, args: &[String], out: &str) -> StageResult {
         self.ripr_to_env(args, out, &[])
     }
 
@@ -626,7 +647,7 @@ impl PacketRun {
     /// overrides while the packet's own environment is unchanged. Recorded
     /// lines carry the overrides as a `VAR=…` prefix so the override is
     /// visible in `--dry-run`-style packet transcripts.
-    fn ripr_to_env(&self, args: &[String], out: &str, env: &[(&str, &str)]) -> StageResult {
+    fn ripr_to_env(&mut self, args: &[String], out: &str, env: &[(&str, &str)]) -> StageResult {
         let target = self.path(out);
         // Same symlink-refusing owner as every other advisory write: refuse a
         // planted link or non-regular leaf, then truncate by replacing the
@@ -658,17 +679,17 @@ impl PacketRun {
             recorded
                 .borrow_mut()
                 .push(format!("{prefix}ripr {} > {out}", args.join(" ")));
-            return Ok(());
+            return self.complete_suppression_policy_handoff(args);
         }
         self.spawn_env(args, Some(file), env)
     }
 
-    fn spawn(&self, args: &[String], stdout: Option<fs::File>) -> StageResult {
+    fn spawn(&mut self, args: &[String], stdout: Option<fs::File>) -> StageResult {
         self.spawn_env(args, stdout, &[])
     }
 
     fn spawn_env(
-        &self,
+        &mut self,
         args: &[String],
         stdout: Option<fs::File>,
         env: &[(&str, &str)],
@@ -696,7 +717,7 @@ impl PacketRun {
     /// runner reads the two pipes independently, so a last stderr line could
     /// otherwise land after the resume marker.
     fn spawn_code(
-        &self,
+        &mut self,
         args: &[String],
         stdout: Option<fs::File>,
         env: &[(&str, &str)],
@@ -705,6 +726,7 @@ impl PacketRun {
             recorded
                 .borrow_mut()
                 .push(format!("ripr {}", args.join(" ")));
+            self.complete_suppression_policy_handoff(args)?;
             return Ok(Some(0));
         }
         let token = workflow_command_pause_token();
@@ -724,12 +746,15 @@ impl PacketRun {
             command.env(name, value);
         }
         let shown = format!("ripr {}", args.join(" "));
-        let status = OwnedProcess::spawn(command).and_then(|mut child| child.wait());
+        let mut child = OwnedProcess::spawn(command).map_err(|err| {
+            format!("`{shown}` could not run: {err}; check that command is installed and on PATH")
+        })?;
+        self.complete_suppression_policy_handoff(args)?;
         // The marker starts its own line even when the child's last line had
         // no newline; a marker glued to that line would leave every later
         // command of the step unread.
         println!("\n::{token}::");
-        let status = status.map_err(|err| {
+        let status = child.wait().map_err(|err| {
             format!("`{shown}` could not run: {err}; check that command is installed and on PATH")
         })?;
         Ok(status.code())
@@ -1866,7 +1891,7 @@ impl PacketRun {
         Ok(())
     }
 
-    fn first_run_child(&self, argv: &[String]) -> StageResult {
+    fn first_run_child(&mut self, argv: &[String]) -> StageResult {
         self.spawn_env(
             argv,
             None,
@@ -2280,6 +2305,7 @@ pub(super) fn recorded_commands(
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
         packet_materialized: false,
+        suppression_policy_applied: false,
     };
     run.all_stages();
     let _ = run.finalize_suppression_settings();
@@ -2309,6 +2335,7 @@ pub(super) fn stage_table() -> Vec<(String, When, Role)> {
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
         packet_materialized: false,
+        suppression_policy_applied: false,
     };
     run.all_stages();
     run.seen

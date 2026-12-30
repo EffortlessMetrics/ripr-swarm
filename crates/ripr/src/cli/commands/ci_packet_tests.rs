@@ -539,6 +539,7 @@ fn the_agent_loop_runs_alone_with_step() -> Result<(), String> {
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
         packet_materialized: false,
+        suppression_policy_applied: false,
     };
     run.all_stages();
     let packet_copied = root.join(EDITOR_AGENT_PACKET_ARTIFACT).is_file();
@@ -602,6 +603,7 @@ fn pilot_summary_fifo_does_not_block_ci_packet_agent_loop_step() -> Result<(), S
             recorded: Some(std::cell::RefCell::new(Vec::new())),
             suppression_settings_written: false,
             packet_materialized: false,
+            suppression_policy_applied: false,
         };
         run.all_stages();
         let _ = tx.send(run.recorded.take().map(std::cell::RefCell::into_inner));
@@ -647,6 +649,7 @@ fn agent_loop_after_start_exit(code: i32, tag: &str) -> Result<(bool, Result<(),
         recorded: None,
         suppression_settings_written: false,
         packet_materialized: false,
+        suppression_policy_applied: false,
     };
     let result = run.agent_loop("seam-1");
     let wrote_brief = root.join(EDITOR_AGENT_BRIEF_ARTIFACT).exists();
@@ -707,6 +710,7 @@ fn first_pr_stage_fails_closed_when_no_base_is_derivable() -> Result<(), String>
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
         packet_materialized: false,
+        suppression_policy_applied: false,
     };
     empty_run.all_stages();
     for stale in ["start-here.json", "start-here.md"] {
@@ -746,6 +750,7 @@ fn first_pr_stage_fails_closed_when_no_base_is_derivable() -> Result<(), String>
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
         packet_materialized: false,
+        suppression_policy_applied: false,
     };
     based_run.all_stages();
     let _ = fs::remove_dir_all(&root);
@@ -803,6 +808,7 @@ fn gate_stage_outcome(
             recorded: None,
             suppression_settings_written: false,
             packet_materialized: false,
+            suppression_policy_applied: false,
         };
         if earlier_required_failure {
             run.stage(
@@ -904,6 +910,7 @@ fn a_required_failure_skips_only_the_success_steps() -> Result<(), String> {
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
         packet_materialized: false,
+        suppression_policy_applied: false,
     };
     run.stage("Required", When::Always, Role::Required, true, |_| {
         Err("boom".to_string())
@@ -963,6 +970,7 @@ fn recording_run(root: &Path) -> PacketRun {
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
         packet_materialized: false,
+        suppression_policy_applied: false,
     }
 }
 
@@ -988,7 +996,7 @@ fn link_scratch(label: &str) -> Result<(PathBuf, PathBuf, PathBuf), String> {
 #[test]
 fn ripr_to_refuses_a_planted_leaf_link_and_truncates_a_regular_file() -> Result<(), String> {
     let (base, root, sentinel) = link_scratch("ripr-to")?;
-    let run = recording_run(&root);
+    let mut run = recording_run(&root);
     // Positive control: a regular file is truncated and recreated.
     fs::write(root.join("target/ripr/reports/out.json"), "stale").map_err(|e| e.to_string())?;
     run.ripr_to(&[], "target/ripr/reports/out.json")?;
@@ -1009,7 +1017,7 @@ fn ripr_to_refuses_a_planted_leaf_link_and_truncates_a_regular_file() -> Result<
 #[test]
 fn copy_refuses_a_planted_destination_link() -> Result<(), String> {
     let (base, root, sentinel) = link_scratch("copy")?;
-    let run = recording_run(&root);
+    let mut run = recording_run(&root);
     fs::write(root.join("target/ripr/reports/src.json"), "NEW").map_err(|e| e.to_string())?;
     // Positive control.
     run.copy(
@@ -1086,7 +1094,7 @@ fn pr_diff_and_receipt_refuse_planted_leaf_links() -> Result<(), String> {
 fn ripr_to_and_copy_preserve_file_modes() -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let (base, root, _sentinel) = link_scratch("modes")?;
-    let run = recording_run(&root);
+    let mut run = recording_run(&root);
     let mode_of = |rel: &str| -> Result<u32, String> {
         fs::metadata(root.join(rel))
             .map(|meta| meta.permissions().mode() & 0o777)
@@ -1192,6 +1200,7 @@ fn captured_pr_diff_keeps_a_gitlink_bump_under_ignore_submodules_all() -> Result
         recorded: None,
         suppression_settings_written: false,
         packet_materialized: false,
+        suppression_policy_applied: false,
     };
     let result = run.capture_pull_request_diff();
     let diff = fs::read(root.join("target/ripr/reports/pr.diff")).map_err(|e| e.to_string());
