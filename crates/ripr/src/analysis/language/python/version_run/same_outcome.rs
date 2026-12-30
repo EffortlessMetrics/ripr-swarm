@@ -67,14 +67,25 @@ fn strong_related_candidates<'c, 'a>(
         .collect()
 }
 
+fn merge_row(rows: &mut Vec<CallRow>, row: CallRow) {
+    if rows
+        .iter()
+        .any(|existing| existing.file == row.file && existing.line == row.line)
+    {
+        return;
+    }
+    rows.push(row);
+}
+
 fn strong_call_rows(
     owner: &PythonOwner,
     owner_source: &str,
-    edit: (&str, Option<&str>),
+    edit: (usize, &str, Option<&str>),
     constants: &[super::super::module_constants::PythonModuleConstant],
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<(Vec<CallRow>, bool, String)> {
+    let (line, new_line, old_line) = edit;
     let (mut rows, mut gaps) =
         strong_owner_call_rows_with_gaps(owner, constants, candidates, focus);
     let init_owner = owner.owner_kind == Some(OwnerKind::Method)
@@ -87,13 +98,33 @@ fn strong_call_rows(
     };
     if init_owner && rows.is_empty() {
         let strong = strong_related_candidates(candidates, focus);
-        match constructor_call_rows(owner, owner_source, edit, constants, &strong) {
+        match constructor_call_rows(owner, owner_source, (new_line, old_line), constants, &strong)
+        {
             Some(built) if !built.is_empty() => {
                 rows = built;
                 gaps = false;
             }
             _ if !strong.is_empty() => return None,
             _ => {}
+        }
+    }
+    if let Some(old_line) = old_line {
+        let raises =
+            super::super::operand_activation::boundary_raising_guard_witness_rows(
+                owner,
+                owner_source,
+                Some(line),
+                old_line,
+                new_line,
+                candidates,
+                focus,
+            )
+            .unwrap_or_default();
+        if !raises.is_empty() {
+            for witness in raises {
+                merge_row(&mut rows, witness);
+            }
+            gaps = false;
         }
     }
     Some((rows, gaps, callable))
@@ -134,7 +165,7 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
     let (rows, gaps, callable) = strong_call_rows(
         owner,
         source,
-        (new_line, Some(old_line)),
+        (line, new_line, Some(old_line)),
         &constants,
         candidates,
         focus,

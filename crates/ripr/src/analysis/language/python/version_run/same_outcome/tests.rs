@@ -331,6 +331,24 @@ fn shape5_stale_attribute_operand_is_weakly_exposed() -> Result<(), String> {
 }
 
 #[test]
+fn added_or_operand_reads_exposed_via_pytest_raises() -> Result<(), String> {
+    let source = "def mk(ttl, strict=False):\n    if EDIT:\n        raise ValueError(\"bad\")\n    return ttl\n";
+    let tests = concat!(
+        "import pytest\nfrom src.m import mk\n\n\n",
+        "def test_bad():\n",
+        "    with pytest.raises(ValueError):\n",
+        "        mk(1, True)\n\n\n",
+        "def test_ok():\n",
+        "    assert mk(2) == 2\n",
+    );
+    assert_eq!(
+        finding_function(source, "ttl < 0", "ttl < 0 or strict", tests)?.class,
+        ExposureClass::Exposed,
+    );
+    Ok(())
+}
+
+#[test]
 fn plain_limit_without_shadow_stays_exposed() -> Result<(), String> {
     let source =
         "def f(ttl):\n    if EDIT:\n        raise ValueError(\"bad ttl\")\n    return ttl\n";
