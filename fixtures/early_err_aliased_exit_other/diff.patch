@@ -1,0 +1,11 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,4 +8,7 @@
+ pub fn parse(s: &str) -> Result<u32, E> {
++    if s.starts_with('-') {
++        return Err(E::Minus);
++    }
+     if s.len() < 3 {
+         return Err(E::DEF);
+     }
