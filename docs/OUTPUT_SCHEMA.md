@@ -23494,7 +23494,7 @@ targeted-rerun receipt shape:
     "invalidation_status": "not_available",
     "input_fingerprint": {
       "schema_version": "1.254",
-      "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
+      "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+linked-languages-v1:11110+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",
       "cfg_features_hash": "…",
@@ -23576,8 +23576,15 @@ targeted-rerun receipt shape:
 }
 ```
 
-`input_fingerprint.analyzer_version` names the source build and its compiled
-language features, not only the package version. Its source prefix is
+`input_fingerprint.analyzer_version` binds the source build, the languages
+reported available by the linked `ripr-contract` and the compiled features
+of `ripr`. Cargo can enable a feature on the dependency alone. The linked
+component `+linked-languages-v1:11110` in this example records availability
+for Rust, TypeScript, JavaScript, Python and Perl in that order. A `1` means
+available and a `0` means unavailable. This component sits between the source
+prefix and the compiled feature list. Older entries without it miss on reuse.
+
+The source prefix is
 `<version>+<commit>` for a clean build,
 `<version>+<commit>-dirty+src:<digest>` for uncommitted source changes, or
 `<version>+unknown+src:<digest>` when no commit is recorded. If a dirty or
