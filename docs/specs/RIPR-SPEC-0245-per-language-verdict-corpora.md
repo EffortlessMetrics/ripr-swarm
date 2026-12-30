@@ -226,8 +226,8 @@ of the eight that ripr classes as a gap loses that class. Seven of the eight
 must also stay free of a named static limit, which would make the row
 `limited`; `real-list-difference-negative-zero` has one today. The three Python
 lines are parts of one condition. ripr reports that condition once, on its
-first line, so their cases share that finding and that anchor. The wrong
-`exposed` one is a known-false entry until #21242 is fixed.
+first line, so their cases share that finding and that anchor. The one
+wrong `exposed` reads `limited` since #21242.
 
 ## Required Evidence
 
