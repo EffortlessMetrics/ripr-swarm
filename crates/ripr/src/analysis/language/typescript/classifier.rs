@@ -12,6 +12,7 @@ mod field_read_tests;
 mod owner_mentions;
 mod render_run;
 mod unseen_change;
+pub(super) use unseen_change::{compares_content, ts_results_alike, ts_use_beside_may_notice};
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
 use super::local_constant::{
@@ -12969,6 +12970,27 @@ fn classify_resolved_owner_once(
         loose_rebound = ts_rebind_loose_literal_demotions(related_candidates, &loose_demoted);
         &loose_rebound
     };
+    // #20322, #20323: an assertion whose two sides are the same owner call,
+    // or whose asserted name is a nearer declaration, reads weak.
+    let binding_demoted = asserted_binding_demotions(
+        owner,
+        related_candidates,
+        line,
+        line_text,
+        old_line_text,
+        context.single_line_replacement,
+        sources,
+        alias_map,
+        workspace_root,
+    );
+    let binding_rebound: Vec<TypeScriptRelatedCandidate<'_>>;
+    let related_candidates = if binding_demoted.tests.is_empty() {
+        related_candidates
+    } else {
+        binding_rebound =
+            ts_rebind_loose_literal_demotions(related_candidates, &binding_demoted.tests);
+        &binding_rebound
+    };
     // The changed line's probe family selects which assertion of each
     // related test the public row shows (#5525, RIPR-SPEC-0224): the same
     // `ts_oracle_kind_matches_seam` filter that `strongest_family_matching_oracle`
@@ -15859,6 +15881,7 @@ fn classify_resolved_owner_once(
     }
     if !matches!(class, ExposureClass::Exposed) {
         missing.extend(ts_loose_literal_demotion_missing(&loose_demoted));
+        missing.extend(binding_demoted.missing(&owner.name));
         missing.extend(pending_missing);
     }
 
