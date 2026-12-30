@@ -131,6 +131,12 @@ impl MovedBound {
             || (self.old - self.new).abs() > 1.0
     }
 
+    /// The operator turned round as well (`score < 70` -> `score >= 71`), so
+    /// calls on the two sides of the bounds trade results.
+    pub(super) fn is_reversed(&self) -> bool {
+        self.old_operator.starts_with('<') != self.new_operator.starts_with('<')
+    }
+
     fn holds(&self, value: f64, new: bool) -> bool {
         let (operator, bound) = if new {
             (self.new_operator, self.new)
