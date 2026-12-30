@@ -971,6 +971,7 @@ fn owner_from_function(
             direct_class_return: direct_class_return(body),
             constructs_own_class,
             constructs_own_class_on_every_path,
+            super_callees: super::same_class_callees::super_callees_from_body(body),
             returns_only_class: if context.class_context.is_none() {
                 super::owner_method_result::returns_only_class(
                     args,
@@ -1549,6 +1550,15 @@ pub(super) fn collect_tests_from_statements(
                 } else {
                     Vec::new()
                 };
+                let parametrized_constructions = if framework == PythonFramework::Pytest {
+                    super::parametrize::parametrized_constructions(
+                        &function.decorator_list,
+                        &function.body,
+                        parametrize_scope,
+                    )
+                } else {
+                    Vec::new()
+                };
                 let fixtures: Vec<String> = fixture_parameter_names(&function.args, framework)
                     .into_iter()
                     .filter(|name| !generated_inputs.contains(name))
@@ -1690,6 +1700,7 @@ pub(super) fn collect_tests_from_statements(
                     direct_parametrized,
                     unsettled_indirect,
                     parametrize_argnames,
+                    parametrized_constructions,
                     parametrized: is_parametrized(&function.decorator_list)
                         || super::parametrize::applies_parametrize(
                             &function.decorator_list,
@@ -1747,6 +1758,15 @@ pub(super) fn collect_tests_from_statements(
                 let parametrize_argnames = if framework == PythonFramework::Pytest {
                     super::parametrize::parametrize_argnames(
                         &function.decorator_list,
+                        parametrize_scope,
+                    )
+                } else {
+                    Vec::new()
+                };
+                let parametrized_constructions = if framework == PythonFramework::Pytest {
+                    super::parametrize::parametrized_constructions(
+                        &function.decorator_list,
+                        &function.body,
                         parametrize_scope,
                     )
                 } else {
@@ -1889,6 +1909,7 @@ pub(super) fn collect_tests_from_statements(
                     direct_parametrized,
                     unsettled_indirect,
                     parametrize_argnames,
+                    parametrized_constructions,
                     parametrized: is_parametrized(&function.decorator_list)
                         || super::parametrize::applies_parametrize(
                             &function.decorator_list,
