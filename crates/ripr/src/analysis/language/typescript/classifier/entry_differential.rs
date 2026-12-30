@@ -1,9 +1,17 @@
 //! RIPR-SPEC-0243 "Differential evaluation through a same-module caller"
-//! (#20723): the module is evaluated on the literal arguments of an exact
-//! assertion on an exported caller, as written and with only the changed
-//! statement taken back (and a relational `if` with its boundary flipped).
-//! The assertion earns credit only when the written module gives its expected
-//! literal and the altered one a different value. Everything else fails closed.
+//! (#20723): a changed line that tests reach only through exported callers in
+//! its own module is decided by evaluating the module.
+//!
+//! The module is evaluated on the literal arguments of an exact assertion on
+//! the exported entry, once as written and once with only the changed line
+//! taken back (an added statement removed, or a replaced line restored), and,
+//! for a relational `if` condition, once with its boundary operator flipped.
+//! The assertion earns credit only when the written module gives exactly its
+//! expected literal and the altered module gives a different value.
+//!
+//! Everything else fails closed: the edit shape, every statement of the test
+//! that runs before the assertion, the test file's imports and the
+//! module's top level are each read from a whitelist.
 
 mod machine;
 #[cfg(test)]
@@ -20,6 +28,14 @@ use std::collections::{BTreeSet, HashMap};
 pub(crate) struct ChangedLineRuns {
     pub(crate) added: BTreeSet<usize>,
     pub(crate) removed: Vec<(usize, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Edit {
+    /// The line belongs to a run that removed nothing; holds the run's ends.
+    Added(usize, usize),
+    /// One line replaced one line.
+    Replaced(String),
 }
 
 impl ChangedLineRuns {
@@ -43,9 +59,7 @@ impl ChangedLineRuns {
         old.join("\n")
     }
 
-    /// The ends of the run of added lines holding `line`, when the run removed
-    /// nothing.
-    fn added_run(&self, line: usize) -> Option<(usize, usize)> {
+    fn edit_at(&self, line: usize) -> Option<Edit> {
         if !self.added.contains(&line) {
             return None;
         }
@@ -57,11 +71,16 @@ impl ChangedLineRuns {
         while self.added.contains(&(end + 1)) {
             end += 1;
         }
-        (!self
+        let removed: Vec<&(usize, String)> = self
             .removed
             .iter()
-            .any(|(at, _)| (start..=end + 1).contains(at)))
-        .then_some((start, end))
+            .filter(|(at, _)| (start..=end + 1).contains(at))
+            .collect();
+        match removed.as_slice() {
+            [] => Some(Edit::Added(start, end)),
+            [(at, text)] if start == end && *at == line => Some(Edit::Replaced(text.clone())),
+            _ => None,
+        }
     }
 }
 
@@ -115,13 +134,14 @@ pub(crate) fn entry_differential_witness(
     }
     let root = workspace_root?;
     let runs = runs?;
-    let run = runs.added_run(line)?;
+    let edit = runs.edit_at(line)?;
     // A statement the diff also removed elsewhere was moved: taking it back
     // here does not put it where it was, so presence is not the change.
-    if runs
-        .removed
-        .iter()
-        .any(|(_, removed)| removed.trim() == line_text.trim())
+    if matches!(edit, Edit::Added(..))
+        && runs
+            .removed
+            .iter()
+            .any(|(_, removed)| removed.trim() == line_text.trim())
     {
         return None;
     }
@@ -138,7 +158,7 @@ pub(crate) fn entry_differential_witness(
     {
         return None;
     }
-    let alterations = alterations(&owner.file, &source, line, run, family)?;
+    let alterations = alterations(&owner.file, &source, line, &edit, family)?;
     let old = runs.old_source(&source);
 
     // Test files that could hold a case, with the lines of their related tests.
@@ -228,7 +248,9 @@ fn decide(
         let differs = |module: &Module<'_, '_>, case: &Case| {
             module
                 .call_export(&case.export, case.arguments.clone())
-                .filter(|value| !value.same_primitive(&case.expected))
+                .filter(|value| {
+                    !matches!(value, Value::Object(_)) && !value.same_primitive(&case.expected)
+                })
         };
         let mut sentences = Vec::new();
         for alteration in &alterations {
@@ -370,14 +392,14 @@ fn alterations(
     file: &Path,
     source: &str,
     line: usize,
-    (first, last): (usize, usize),
+    edit: &Edit,
     family: &ProbeFamily,
 ) -> Option<Vec<Alteration>> {
     let start = line_start(source, line);
     let text = source.split('\n').nth(line.checked_sub(1)?)?;
     let offset = u32::try_from(start + text.len() - text.trim_start().len()).ok()?;
     let predicate = matches!(family, ProbeFamily::Predicate);
-    let source = source.to_string();
+    let (source, edit) = (source.to_string(), edit.clone());
     parse_on_worker(file, "", move |file, _, allocator| {
         let parsed = Parser::new(allocator, &source, source_type_for(file)).parse();
         if !parsed.errors.is_empty() {
@@ -398,7 +420,7 @@ fn alterations(
                 },
                 true,
             ) => {
-                if has_else {
+                if has_else && matches!(edit, Edit::Added(..)) {
                     return None;
                 }
                 (span, flip)
@@ -411,16 +433,29 @@ fn alterations(
             }
             _ => return None,
         };
-        if line < first || line_of(&source, span.1) > last {
-            return None;
+        let mut alterations = Vec::new();
+        match &edit {
+            Edit::Added(first, last) => {
+                if line < *first || line_of(&source, span.1) > *last {
+                    return None;
+                }
+                // An empty statement keeps an unbraced parent well formed.
+                let mut altered = source.clone();
+                altered.replace_range(span.0 as usize..span.1 as usize, ";");
+                alterations.push(Alteration {
+                    source: altered,
+                    label: format!("with the statement added at line {line} removed"),
+                });
+            }
+            Edit::Replaced(old) => {
+                let mut lines: Vec<&str> = source.split('\n').collect();
+                *lines.get_mut(line - 1)? = old.trim_end_matches('\r');
+                alterations.push(Alteration {
+                    source: lines.join("\n"),
+                    label: format!("with the old line {line} restored"),
+                });
+            }
         }
-        // An empty statement keeps an unbraced parent well formed.
-        let mut altered = source.clone();
-        altered.replace_range(span.0 as usize..span.1 as usize, ";");
-        let mut alterations = vec![Alteration {
-            source: altered,
-            label: format!("with the statement added at line {line} removed"),
-        }];
         if let Some((from, to, operator, flipped)) = flip {
             let between = source.get(from as usize..to as usize)?;
             if between.contains('/') {
@@ -594,6 +629,7 @@ fn import_keeps_meaning(local: &str, exported: Option<&str>, from: &str) -> bool
                 && (exported == Some(local) || (from == "node:test" && exported == Some("default")))
         }
         "expect" => matches!(from, "vitest" | "@jest/globals") && exported == Some(local),
+        "assert" => TEST_MODULES.contains(&from),
         _ => !LITERAL_NAMES.contains(&local),
     }
 }
@@ -698,6 +734,7 @@ fn resolves_only_to(root: &Path, from: &Path, specifier: &str, target: &Path) ->
 struct TestImports {
     entries: HashMap<String, String>,
     bound: BTreeSet<String>,
+    assert_objects: BTreeSet<String>,
 }
 
 fn test_imports(
@@ -707,6 +744,7 @@ fn test_imports(
     let mut imports = TestImports {
         entries: HashMap::new(),
         bound: BTreeSet::new(),
+        assert_objects: BTreeSet::new(),
     };
     for statement in &program.body {
         let Statement::ImportDeclaration(import) = statement else {
@@ -744,8 +782,14 @@ fn test_imports(
                 return None;
             }
             imports.bound.insert(local.clone());
-            if owner && let Some(exported) = exported {
-                imports.entries.insert(local, exported);
+            if owner {
+                if let Some(exported) = exported {
+                    imports.entries.insert(local, exported);
+                }
+            } else if from.contains("assert")
+                && exported.as_deref().is_none_or(|name| name == "default")
+            {
+                imports.assert_objects.insert(local);
             }
         }
     }
@@ -768,7 +812,8 @@ fn names_are_unshadowed(program: &oxc_ast::ast::Program<'_>, imports: &TestImpor
     bindings.names.iter().all(|name| {
         let guarded = RUNNER_NAMES.contains(&name.as_str())
             || LITERAL_NAMES.contains(&name.as_str())
-            || imports.entries.contains_key(name);
+            || imports.entries.contains_key(name)
+            || imports.assert_objects.contains(name);
         // An import's own binding identifier is visited too.
         !guarded
             || (imports.bound.contains(name)
@@ -891,12 +936,23 @@ struct CaseReader<'s> {
     cases: Vec<Case>,
 }
 
-/// The function a registration `registers_all` accepted runs, when it takes no
-/// parameter.
+/// The function a `describe` / `it` call runs: exactly a title and a
+/// parameterless callback, with an optional numeric timeout.
 fn suite_callback<'p, 'a>(
     call: &'p oxc_ast::ast::CallExpression<'a>,
 ) -> Option<&'p oxc_ast::ast::FunctionBody<'a>> {
-    match call.arguments.get(1)? {
+    let (title, callback) = match call.arguments.as_slice() {
+        [title, callback] => (title, callback),
+        [title, callback, Argument::NumericLiteral(_)] => (title, callback),
+        _ => return None,
+    };
+    if !matches!(
+        title,
+        Argument::StringLiteral(_) | Argument::TemplateLiteral(_)
+    ) {
+        return None;
+    }
+    match callback {
         Argument::ArrowFunctionExpression(arrow)
             if arrow.params.items.is_empty() && arrow.params.rest.is_none() =>
         {
@@ -1056,20 +1112,50 @@ impl CaseReader<'_> {
         name: &str,
         test: (u32, usize),
     ) -> bool {
-        // `expect(x).toBe(y)`, never `expect(x).not.toBe(y)` or `to.equal(y)`.
-        if let Expression::StaticMemberExpression(member) = &call.callee
-            && let Expression::CallExpression(subject) = &member.object
-            && matches!(&subject.callee, Expression::Identifier(id) if id.name == "expect")
-            && matches!(
-                member.property.name.as_str(),
-                "toBe" | "toEqual" | "toStrictEqual"
-            )
-            && let [actual] = subject.arguments.as_slice()
-            && let [expected] = call.arguments.as_slice()
-        {
-            return self.record(call.span.start, actual, expected, name, test);
+        match &call.callee {
+            Expression::StaticMemberExpression(member) => {
+                let mut object = &member.object;
+                // `expect(x).not.toBe(y)`, `expect(x).to.equal(y)`.
+                let direct = matches!(object, Expression::CallExpression(_));
+                while let Expression::StaticMemberExpression(inner) = object {
+                    object = &inner.object;
+                }
+                match object {
+                    Expression::CallExpression(subject) if matches!(&subject.callee, Expression::Identifier(id) if id.name == "expect") =>
+                    {
+                        if direct
+                            && matches!(
+                                member.property.name.as_str(),
+                                "toBe" | "toEqual" | "toStrictEqual"
+                            )
+                            && let [actual] = subject.arguments.as_slice()
+                            && let [expected] = call.arguments.as_slice()
+                        {
+                            return self.record(call.span.start, actual, expected, name, test);
+                        }
+                        false
+                    }
+                    // `assert.other.strictEqual` is not the imported one.
+                    Expression::Identifier(id)
+                        if matches!(member.object, Expression::Identifier(_))
+                            && self.imports.assert_objects.contains(id.name.as_str()) =>
+                    {
+                        if matches!(
+                            member.property.name.as_str(),
+                            "strictEqual" | "deepStrictEqual"
+                        ) && let [actual, expected, rest @ ..] = call.arguments.as_slice()
+                            // A message argument runs before the comparison.
+                            && rest.iter().all(|message| matches!(message, Argument::StringLiteral(_)))
+                        {
+                            return self.record(call.span.start, actual, expected, name, test);
+                        }
+                        false
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
         }
-        false
     }
 
     fn record(

@@ -3160,29 +3160,29 @@ the module evaluates and no assertion tells the versions apart.
 
 - **Edit.** The changed line is in a run of added lines that removed nothing
   and starts a whole `if` with no `else`, or a one-line `return`, that lies
-  inside that run. A replaced line is not read.
+  inside that run; or one added line replaced exactly one removed line and
+  starts an `if` or a one-line `return`.
 - **Alterations.** The module with only that change taken back: the added
-  statement replaced by `;`. For a relational `if` condition also the module
-  with `>`/`>=` or `<`/`<=` flipped. An `if` condition must be a comparison
-  (relational, `===`, `!==`), a name, a member read, a call or a negated one of
-  those; `&&`, `||` and `??` are not read. Each alteration needs an assertion
-  that tells it from the written module. The whole base file is not the
-  alteration: in one added run with several arms, a test of one arm must not
-  credit another.
+  statement replaced by `;`, or the old line restored. For a relational `if`
+  condition also the module with `>`/`>=` or `<`/`<=` flipped. An `if`
+  condition must be a comparison (relational, `===`, `!==`), a name, a member
+  read, a call or a negated one of those; `&&`, `||` and `??` are not read.
+  Each alteration needs an assertion that tells it from the written module.
+  The whole base file is not the alteration: in one added run with several
+  arms, a test of one arm must not credit another.
 - **Old module.** The same assertion must also tell the whole old module from
   the written one: every added line of the file dropped and every removed line
   put back together. The old module must load under the same rules and give a
   value other than the expected literal. Changes that cancel each other on the
   asserted input therefore earn nothing, although each differs when taken back
   alone.
-- **Assertion.** `expect(<call>).toBe|toEqual|toStrictEqual(<literal>)`, where
-  `<call>` calls a named or default import, from a relative specifier naming
-  only the owner's file, with literal arguments (literals and arithmetic on
-  number literals). The written module gives exactly the expected literal
-  (`Object.is`) and the altered module completes with a different value.
-  `expect` comes from `vitest`, `@jest/globals` or a global, never from another
-  module; `describe`, `it` and `test` come from a runner module under their own
-  names; no import binds `undefined`, `NaN` or `Infinity`.
+- **Assertion.** `expect(<call>).toBe|toEqual|toStrictEqual(<literal>)` or
+  `assert.strictEqual|deepStrictEqual(<call>, <literal>)`, where `<call>`
+  calls a named or default import, from a relative specifier naming only the
+  owner's file, with literal arguments (literals, arithmetic on number
+  literals and plain object literals). The written module gives exactly the
+  expected literal (`Object.is`) and the altered module completes with a
+  different value.
 - **The assertion runs.** The test file's top level, and the body of every
   `describe` in it, hold only imports (top level), function, type and interface
   declarations, `const`/`let` declarations of literals, and `describe`, `it` or
@@ -3206,24 +3206,26 @@ the module evaluates and no assertion tells the versions apart.
   `globalSetup`, `automock`, `exclude` or `testPathIgnorePatterns`. Other
   runner settings, command-line flags and presets are not read here.
 - **The module is closed.** Its top level holds only function declarations,
-  `const` declarations of arrow functions or literals the evaluator reads,
-  type declarations, type-only imports and export lists. No
-  value import, computed constant, `export default`, `let`, `var`, class, enum
-  or load-time statement; nothing reassigns a top-level name; `Math` and
-  `Number` appear only as property reads; nothing declared at the top is named
-  `undefined`, `NaN` or `Infinity`.
-- **Evaluation.** Number, string, boolean, `null` and `undefined`;
-  `const`/`let` declarations, blocks, `if` and `return`; `+ - * / %`,
-  relational operators on numbers, `===`, `!==`, `!`, unary `-`/`+`, `&&`,
-  `||`, template literals and calls of the module's own functions with plain
-  parameters. A number is turned into text only where the JavaScript spelling
-  is certain (safe integers, the non-finite values and short decimals). Object
-  values, property reads, `Math` and `Number` calls, `typeof`, `??`,
-  conditionals and anything else, a `throw`, a lone surrogate or a spent budget
-  give no value and no credit. The budgets are 20,000 steps and 16 calls deep
-  per evaluation, 2,000,000 steps for all evaluations of one module, 2,000 bytes
-  per string, 1,000,000 bytes of values constructed or copied per evaluation
-  and 256 declared names per block.
+  `const` declarations whose values the evaluator computes or inert literals,
+  type declarations, type-only imports and export lists. No value import, `let`,
+  `var`, class, enum or load-time statement; nothing reassigns a top-level
+  name; `Math` and `Number` appear only as property reads. Declarations are
+  taken in source order: an initializer that reads or calls a later `const`
+  refuses, as Node throws while loading it.
+- **Evaluation.** Number, string, boolean, `null`, `undefined` and literal
+  object values; `const`/`let` declarations, blocks, `if` and `return`;
+  `+ - * / %`, relational operators on numbers, `===`, `!==`, `!`, unary
+  `-`/`+`, `typeof`, `&&`, `||`, `??`, conditionals, template literals,
+  property reads and one `?.` on literal objects, `Math.abs`, `round`,
+  `floor`, `ceil`, `trunc`, `min`, `max`, `Number.isFinite`, `isNaN`,
+  `isInteger`, and calls of the module's own functions with plain parameters.
+  A number is turned into text only where the JavaScript spelling is certain
+  (safe integers, the non-finite values and short decimals). Anything else, a
+  `throw`, or a spent budget gives no value and no credit. The budgets are
+  20,000 steps and 16 calls deep per evaluation, 2,000,000 steps for all
+  evaluations of one module, 2,000 bytes per string, 256 values per object
+  counted as a tree, 1,000,000 bytes of values constructed or copied per
+  evaluation and 256 declared names per block.
 
 The finding names the test, its assertion, the alteration and the value the
 altered module gives, spelled as JavaScript spells it on one line and cut with

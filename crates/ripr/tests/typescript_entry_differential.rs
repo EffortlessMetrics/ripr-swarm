@@ -59,10 +59,14 @@ fn diff(old: &str, new: &str) -> String {
 
 /// `(line, classification, credited by evaluation)` of each `helper` finding.
 fn helper_findings(old: &str, new: &str, test: &str) -> Result<Findings, String> {
-    findings_in(&diff(old, new), new, test, &[])
+    findings_for(&diff(old, new), new, test)
 }
 
 type Findings = Vec<(u64, String, bool)>;
+
+fn findings_for(change: &str, new: &str, test: &str) -> Result<Findings, String> {
+    findings_in(change, new, test, &[])
+}
 
 fn findings_in(
     change: &str,
@@ -127,8 +131,8 @@ function helper(n: number): string {
   return `${n}u`;
 }
 
-export function show(n: number, long?: boolean): string {
-  if (long) {
+export function show(n: number, options?: { long?: boolean }): string {
+  if (options?.long) {
     return `${n} units`;
   }
   return helper(n);
@@ -139,7 +143,7 @@ export function show(n: number, long?: boolean): string {
 fn added() -> String {
     OLD.replace(
         "  return `${n}u`;\n",
-        "  if (n >= big) {\n    return `${n / big}H`;\n  }\n  return `${n}u`;\n",
+        "  if (n >= big) {\n    return `${Math.round(n / big)}H`;\n  }\n  return `${n}u`;\n",
     )
 }
 
@@ -165,7 +169,7 @@ fn an_added_arm_is_credited_by_exact_assertions_on_the_exported_caller() -> Resu
     assert_eq!(credited(&findings), [4, 5], "{findings:?}");
 
     // Away from the boundary the return is pinned and the condition is not.
-    let far = helper_findings(OLD, &added(), &test_of("expect(show(250)).toBe('2.5H');"))?;
+    let far = helper_findings(OLD, &added(), &test_of("expect(show(250)).toBe('3H');"))?;
     assert_eq!(credited(&far), [5], "{far:?}");
 
     for form in [
@@ -181,30 +185,30 @@ fn an_added_arm_is_credited_by_exact_assertions_on_the_exported_caller() -> Resu
         .replace("show(100)", "render(100)");
     let findings = helper_findings(OLD, &added(), &aliased)?;
     assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    let asserted = test_of("assert.strictEqual(show(100), '1H');").replace(
+        "import { expect, it } from 'vitest';",
+        "import assert from 'node:assert';\nimport { it } from 'node:test';",
+    );
+    let findings = helper_findings(OLD, &added(), &asserted)?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
     Ok(())
 }
 
-/// A finding was reported, and evaluation credited none. The ladder names its
-/// own unknown where it reads no oracle.
-fn uncredited(label: &str, findings: &[(u64, String, bool)]) {
-    assert!(!findings.is_empty(), "{label}: no finding");
-    assert!(
-        findings
-            .iter()
-            .all(|(_, class, evaluated)| class != "exposed" && !evaluated),
-        "{label}: {findings:?}"
-    );
-}
+#[test]
+fn a_replaced_line_is_credited_only_where_the_old_line_differs() -> Result<(), String> {
+    let new = added();
+    let floored = new.replace("Math.round", "Math.floor");
+    let findings = helper_findings(&new, &floored, &test_of("expect(show(250)).toBe('2H');"))?;
+    assert_eq!(credited(&findings), [5], "{findings:?}");
+    let same = helper_findings(&new, &floored, &test_of("expect(show(200)).toBe('2H');"))?;
+    assert_eq!(credited(&same), Vec::<u64>::new(), "{same:?}");
 
-/// Every finding of the helper stays `static_unknown`, with no evaluation.
-fn withheld(label: &str, findings: &[(u64, String, bool)]) {
-    assert!(!findings.is_empty(), "{label}: no finding");
-    assert!(
-        findings
-            .iter()
-            .all(|(_, class, evaluated)| class == "static_unknown" && !evaluated),
-        "{label}: {findings:?}"
-    );
+    let strict = new.replace("n >= big", "n > big");
+    let findings = helper_findings(&strict, &new, &test_of(AT_BOUNDARY))?;
+    assert_eq!(credited(&findings), [4], "{findings:?}");
+    let far = helper_findings(&strict, &new, &test_of("expect(show(250)).toBe('3H');"))?;
+    assert_eq!(credited(&far), Vec::<u64>::new(), "{far:?}");
+    Ok(())
 }
 
 /// Nothing is credited when the assertion cannot tell the edit, or when it is
@@ -215,7 +219,7 @@ fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), Stri
     let cases: [(&str, String); 24] = [
         (
             "another branch of the caller",
-            test_of("expect(show(100, true)).toBe('100 units');"),
+            test_of("expect(show(100, { long: true })).toBe('100 units');"),
         ),
         ("the unchanged arm", test_of("expect(show(3)).toBe('3u');")),
         (
@@ -309,7 +313,12 @@ fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), Stri
     for (label, test) in cases {
         let findings = helper_findings(OLD, &added(), &test)?;
         assert_eq!(findings.len(), 2, "{label}: {findings:?}");
-        uncredited(label, &findings);
+        assert!(
+            findings
+                .iter()
+                .all(|(_, class, evaluated)| class != "exposed" && !evaluated),
+            "{label}: {findings:?}"
+        );
     }
     Ok(())
 }
@@ -324,7 +333,7 @@ fn a_module_the_evaluator_does_not_fully_read_earns_nothing() -> Result<(), Stri
     let modules = [
         (
             "a clamped argument",
-            both("return helper(n);", "return helper(n % 4);"),
+            both("return helper(n);", "return helper(Math.min(n, 3));"),
         ),
         (
             "a discarded result",
@@ -379,20 +388,14 @@ fn a_module_the_evaluator_does_not_fully_read_earns_nothing() -> Result<(), Stri
             both("function helper(", "async function helper("),
         ),
     ];
-    // One test each, so a failing assertion silences no other.
-    let assertions: String = ["'1H'", "'0u'", "'k'", "'y'"]
-        .iter()
-        .map(|expected| {
-            format!(
-                "it('{}', () => {{ expect(show(100)).toBe({expected}); }});\n",
-                expected.len()
-            )
-        })
-        .collect();
-    let assertions = format!("{IMPORTS}{assertions}");
+    let assertions = "expect(show(100)).toBe('1H');\n  expect(show(100)).toBe('3u');\n  expect(show(100)).toBe('k');\n  expect(show(100)).toBe('y');";
     for (label, (old, new)) in modules {
-        let findings = helper_findings(&old, &new, &assertions)?;
-        uncredited(label, &findings);
+        let findings = helper_findings(&old, &new, &test_of(assertions))?;
+        assert!(!findings.is_empty(), "{label}: no finding");
+        assert!(
+            findings.iter().all(|(_, _, evaluated)| !evaluated),
+            "{label}: {findings:?}"
+        );
     }
     // Each operand of a compound condition needs its own discriminator.
     let compound = added().replace("n >= big", "n >= big && n !== 7");
@@ -425,9 +428,24 @@ fn a_moved_statement_is_not_credited_for_its_presence() -> Result<(), String> {
 -  }
    return `${n}u`;
 ";
-    let findings = findings_in(change, &new, &test_of("expect(show(500)).toBe('h');"), &[])?;
-    uncredited("a moved arm", &findings);
+    let findings = findings_for(change, &new, &test_of("expect(show(500)).toBe('h');"))?;
+    assert!(!findings.is_empty(), "no finding");
+    assert!(
+        findings.iter().all(|(_, _, evaluated)| !evaluated),
+        "{findings:?}"
+    );
     Ok(())
+}
+
+/// Every finding of the helper stays `static_unknown`, with no evaluation.
+fn withheld(label: &str, findings: &[(u64, String, bool)]) {
+    assert!(!findings.is_empty(), "{label}: no finding");
+    assert!(
+        findings
+            .iter()
+            .all(|(_, class, evaluated)| class == "static_unknown" && !evaluated),
+        "{label}: {findings:?}"
+    );
 }
 
 const SUITE_IMPORTS: &str =
@@ -481,29 +499,46 @@ fn a_registration_that_may_not_happen_earns_nothing() -> Result<(), String> {
                 "{SUITE_IMPORTS}describe('d', function () {{\n  if (!process.env.RUN_ME) {{ return; }}\n  {case}\n}});\n"
             ),
         ),
+        (
+            "a top-level condition",
+            format!("{SUITE_IMPORTS}if (process.env.RUN_ME) {{ run(); }}\n{case}\n"),
+        ),
+        (
+            "a later throw at the top",
+            format!("{SUITE_IMPORTS}{case}\nthrow new Error('x');\n"),
+        ),
+        (
+            "a required patch",
+            format!("{SUITE_IMPORTS}require('../src/patch');\n{case}\n"),
+        ),
+        (
+            "a bound required patch",
+            format!("{SUITE_IMPORTS}const p = require('../src/patch');\n{case}\n"),
+        ),
+        (
+            "a dynamic import",
+            format!("{SUITE_IMPORTS}await import('../src/patch');\n{case}\n"),
+        ),
+        (
+            "a side-effect import",
+            format!("import '../src/patch';\n{SUITE_IMPORTS}{case}\n"),
+        ),
+        (
+            "an exit in another test",
+            format!("{SUITE_IMPORTS}it('ends', () => {{ process.exit(0); }});\n{case}\n"),
+        ),
+        (
+            "a skip in another test",
+            format!("{SUITE_IMPORTS}it('ends', function () {{ this.skip(); }});\n{case}\n"),
+        ),
+        (
+            "a deleted built-in",
+            format!("{SUITE_IMPORTS}it('patches', () => {{ delete Math.round; }});\n{case}\n"),
+        ),
     ] {
         let findings = helper_findings(OLD, &added(), &test)?;
         withheld(label, &findings);
     }
-    // A statement at the top of the file, before or after the test.
-    for head in [
-        "if (process.env.RUN_ME) { run(); }",
-        "throw new Error('x');",
-        "require('../src/patch');",
-        "const p = require('../src/patch');",
-        "await import('../src/patch');",
-        "it('ends', () => { process.exit(0); });",
-        "it('ends', function () { this.skip(); });",
-        "it('patches', () => { delete Math.round; });",
-    ] {
-        let findings = helper_findings(OLD, &added(), &format!("{SUITE_IMPORTS}{head}\n{case}\n"))?;
-        withheld(head, &findings);
-    }
-    let test = format!("import '../src/patch';\n{SUITE_IMPORTS}{case}\n");
-    withheld(
-        "a side-effect import",
-        &helper_findings(OLD, &added(), &test)?,
-    );
     Ok(())
 }
 
@@ -526,43 +561,47 @@ fn an_assertion_after_a_failing_or_unread_one_earns_nothing() -> Result<(), Stri
     Ok(())
 }
 
-/// Two added lines where one masks the other: the first taken back alone
-/// differs, the old module does not.
+/// Two changed lines that cancel each other: each one taken back alone differs,
+/// the old module does not.
 #[test]
 fn a_change_the_whole_old_module_does_not_show_earns_nothing() -> Result<(), String> {
-    let new = "function helper(n: number): string {
-  if (n === 1) { return '1u'; }
-  const unit = 'u';
-  if (n === 1) { return 'b'; }
-  return `${n}${unit}`;
+    let new = "const K = 0;
+
+function helper(n: number): string {
+  return `${n + K + 1}u`;
 }
 
 export function show(n: number): string {
   return helper(n);
 }
 ";
-    let hunk = |second: char| {
-        format!(
-            "diff --git a/src/lib.ts b/src/lib.ts
+    let change = "diff --git a/src/lib.ts b/src/lib.ts
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -1,{} +1,6 @@
- function helper(n: number): string {{
-+  if (n === 1) {{ return '1u'; }}
-   const unit = 'u';
-{second}  if (n === 1) {{ return 'b'; }}
-   return `${{n}}${{unit}}`;
- }}
-",
-            if second == '+' { 4 } else { 5 }
-        )
-    };
-    let test = test_of("expect(show(1)).toBe('1u');");
-    // With the masked line already there, the same assertion is credited.
-    let findings = findings_in(&hunk(' '), new, &test, &[])?;
-    assert_eq!(credited(&findings), [2], "{findings:?}");
-    let findings = findings_in(&hunk('+'), new, &test, &[])?;
-    withheld("masked lines", &findings);
+@@ -1,5 +1,5 @@
+-const K = 1;
++const K = 0;
+ 
+ function helper(n: number): string {
+-  return `${n + K}u`;
++  return `${n + K + 1}u`;
+ }
+";
+    let test = test_of("expect(show(1)).toBe('2u');");
+    // With only the helper line changed, the same assertion is credited.
+    let one_line = "diff --git a/src/lib.ts b/src/lib.ts
+--- a/src/lib.ts
++++ b/src/lib.ts
+@@ -3,3 +3,3 @@
+ function helper(n: number): string {
+-  return `${n + K}u`;
++  return `${n + K + 1}u`;
+ }
+";
+    let findings = findings_for(one_line, new, &test)?;
+    assert_eq!(credited(&findings), [4], "{findings:?}");
+    let findings = findings_for(change, new, &test)?;
+    withheld("cancelling lines", &findings);
     Ok(())
 }
 
@@ -588,7 +627,11 @@ fn a_runner_setting_that_may_stop_the_test_earns_nothing() -> Result<(), String>
         ("package.json", r#"{"jest":{"automock":true}}"#),
     ] {
         let findings = findings_in(&change, &new, &test, &[(path, contents)])?;
-        uncredited(contents, &findings);
+        assert!(!findings.is_empty(), "{contents}: no finding");
+        assert!(
+            findings.iter().all(|(_, _, evaluated)| !evaluated),
+            "{contents}: {findings:?}"
+        );
     }
     Ok(())
 }
@@ -610,8 +653,11 @@ fn a_lookalike_binding_or_receiver_earns_nothing() -> Result<(), String> {
     for (label, test) in [
         (
             "an owner export imported as expect",
-            test_of(&after)
-                .replace("{ expect, it }", "{ it }")
+            test_of(&format!("assert.strictEqual(show(3), '3u');\n  {AT_BOUNDARY}"))
+                .replace(
+                    "import { expect, it } from 'vitest';",
+                    "import assert from 'node:assert';\nimport { it } from 'node:test';",
+                )
                 .replace("{ show }", "{ show, pretend as expect }"),
         ),
         (
@@ -629,9 +675,40 @@ fn a_lookalike_binding_or_receiver_earns_nothing() -> Result<(), String> {
             "another runner name imported as it",
             test_of(&after).replace("{ expect, it }", "{ expect, vitest as it }"),
         ),
+        (
+            "a member of the assert object",
+            test_of(
+                "assert.strictEqual(show(3), '3u');\n  assert.no.strictEqual(show(100), '1H');",
+            )
+            .replace(
+                "import { expect, it } from 'vitest';",
+                "import assert from 'node:assert';\nimport { it } from 'node:test';",
+            ),
+        ),
     ] {
+        // The ladder names its own unknown when it reads no oracle.
         let findings = helper_findings(&old, &new, &test)?;
-        uncredited(label, &findings);
+        assert!(!findings.is_empty(), "{label}: no finding");
+        assert!(
+            findings
+                .iter()
+                .all(|(_, class, evaluated)| class != "exposed" && !evaluated),
+            "{label}: {findings:?}"
+        );
+    }
+    // A default export reads its name where it stands.
+    let body = "const later = () => 1;\n";
+    let export = "export default later;\n";
+    let ordered = (
+        format!("{OLD}{body}{export}"),
+        format!("{}{body}{export}", added()),
+    );
+    let findings = helper_findings(&ordered.0, &ordered.1, &test_of(AT_BOUNDARY))?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    for tail in [format!("{export}{body}"), export.to_string()] {
+        let (old, new) = (format!("{OLD}{tail}"), format!("{}{tail}", added()));
+        let findings = helper_findings(&old, &new, &test_of(AT_BOUNDARY))?;
+        withheld(&tail, &findings);
     }
     Ok(())
 }
