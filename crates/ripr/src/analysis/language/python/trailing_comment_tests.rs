@@ -110,8 +110,8 @@ fn strict_interior_lines_skip_string_open_and_close_physical_lines() {
 #[test]
 fn returned_multiline_literal_interior_is_distinct_from_assigned_literal() {
     use super::no_behavior::strict_multiline_string_interior_is_returned_literal;
-    let returned = "def check():\n    return \"\"\"\nif x:\n\"\"\"\n";
-    let assigned = "def words():\n    text = '''\nif x:\n'''\n    return text\n";
+    let returned = "def check():\n    return \"\"\"\nif value:\n\"\"\"\n";
+    let assigned = "def words():\n    text = '''\nif value:\n'''\n    return text\n";
     assert_eq!(
         strict_multiline_string_interior_is_returned_literal(returned, 3),
         Some(true)
