@@ -180,7 +180,7 @@ impl StaticLimitKind {
                  records."
             }
             StaticLimitKind::RustReceiverStateUnresolved => {
-                "Undo the changed line and run the named test. Add an assertion on what the \
+                "Run the named test with the changed line undone. Add an assertion on what the \
                  changed line does to the object only if that test still passes."
             }
             StaticLimitKind::RustPanicOutcomeUnresolved => {
