@@ -356,6 +356,40 @@ fn reject_stand_in_entry(
     }
 }
 
+/// #20863: the claim that nothing calls a function also rests on files that
+/// discovery skips, and no cache key covers those. An entry whose claim such a
+/// file now contradicts is a miss, and the walk recomputes it.
+fn reject_outdated_uncalled_claim(
+    root: &Path,
+    load: CacheLoad<(
+        Vec<ClassifiedSeam>,
+        Option<CachedSeamLimitInfo>,
+        Vec<PathBuf>,
+    )>,
+) -> CacheLoad<(
+    Vec<ClassifiedSeam>,
+    Option<CachedSeamLimitInfo>,
+    Vec<PathBuf>,
+)> {
+    match load {
+        CacheLoad::Hit((seams, ..)) if uncalled_claim_is_outdated(root, &seams) => CacheLoad::Miss,
+        other => other,
+    }
+}
+
+/// Whether a stored seam says that nothing calls its function while a file
+/// discovery skips names that function. The files are read only when a seam
+/// makes the claim.
+fn uncalled_claim_is_outdated(root: &Path, seams: &[ClassifiedSeam]) -> bool {
+    let owners: std::collections::BTreeSet<(&str, &Path)> = seams
+        .iter()
+        .filter(|seam| seam.evidence.owner_is_uncalled_value())
+        .map(|seam| (seam.seam.owner(), seam.seam.file()))
+        .collect();
+    let owners: Vec<(&str, &Path)> = owners.into_iter().collect();
+    super::classify::skipped_source_names_any(&owners, root)
+}
+
 /// Walk production Rust files at `root` and emit per-seam evidence and
 /// classification. This is the input to `output/repo-exposure-report-v1`.
 /// The discard hook in `inventory_seams_at` from #237 is replaced by
@@ -638,7 +672,10 @@ fn inventory_classified_seams_report_collect(
     };
     let load = |key: &RepoSeamCacheKey| -> Result<_, String> {
         let started = Instant::now();
-        let ordinary = reject_stand_in_entry(cache.load_classified_seams_with_fallback(key)?);
+        let ordinary = reject_outdated_uncalled_claim(
+            root,
+            reject_stand_in_entry(cache.load_classified_seams_with_fallback(key)?),
+        );
         if let Some(ceiling) = repair_ceiling {
             match &ordinary {
                 CacheLoad::Miss => {}
@@ -656,8 +693,10 @@ fn inventory_classified_seams_report_collect(
                 _ => return Ok((None, ordinary)),
             }
             let widened = repair_key(key, ceiling);
-            let loaded =
-                reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened)?);
+            let loaded = reject_outdated_uncalled_claim(
+                root,
+                reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened)?),
+            );
             return Ok((Some(widened), loaded));
         }
         Ok((None, ordinary))
@@ -2805,6 +2844,20 @@ pub(crate) fn classify_seams_in_files_at_with_config(
 /// module tree reaches (#4435) is not named. The module-graph pass, which
 /// can read the whole corpus, runs only for files that could still be
 /// diff-only.
+/// Untracked routed Rust paths that are build scripts or repository
+/// automation (#21746): neither the default diff nor pilot's ranking sees
+/// them until `git add -N`, but `ripr check --worktree` names them.
+pub(crate) fn untracked_diff_only_rust_files(
+    root: &Path,
+    config: &RiprConfig,
+    git_timeout: Option<std::time::Duration>,
+) -> Result<Vec<(PathBuf, workspace::DiffOnlySource)>, crate::core_error::CoreError> {
+    let (untracked, _) =
+        super::committed_source::untracked_and_ignored_routed_paths(root, git_timeout)?;
+    let paths = untracked.into_iter().map(PathBuf::from).collect::<Vec<_>>();
+    Ok(diff_only_rust_files(root, config, &paths))
+}
+
 pub(crate) fn diff_only_rust_files(
     root: &Path,
     config: &RiprConfig,
@@ -3717,6 +3770,7 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
     };
     if let (Some(identity), Some(key)) = (reuse_identity, workspace_cache_key.as_ref())
         && let Some(mut reused) = bound_inventory_reuse::lookup(key, identity)
+        && !uncalled_claim_is_outdated(root, &reused.classified)
     {
         trace_latency_phase(
             "diff_scoped_inventory",
@@ -3743,6 +3797,7 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
     if let (Some(identity), Some(key)) = (reuse_identity, workspace_cache_key.as_ref())
         && let Some(cache) = persisted_cache.as_ref()
         && let Some(mut persisted) = persisted_bound_inventory::lookup(cache, key, identity)
+        && !uncalled_claim_is_outdated(root, &persisted.classified)
     {
         trace_latency_phase(
             "diff_scoped_inventory",
@@ -4391,7 +4446,7 @@ fn production_role_context<'a>(
 }
 
 /// Manifest and configured roles, available without walking module declarations.
-fn layout_role_context<'a>(
+pub(crate) fn layout_role_context<'a>(
     workspace_root: &Path,
     config: &RiprConfig,
     files: impl IntoIterator<Item = &'a Path>,

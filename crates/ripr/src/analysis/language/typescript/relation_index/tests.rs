@@ -28,6 +28,7 @@ fn test_with_body(file: &str, body: &str, imports: Vec<TypeScriptImport>) -> Typ
         screen_query_unsafe_in_file: false,
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        harmless_spies_in_file: Default::default(),
         require_rebound_in_file: false,
         testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
@@ -37,6 +38,7 @@ fn test_with_body(file: &str, body: &str, imports: Vec<TypeScriptImport>) -> Typ
         conditional_registration: None,
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
+        masked_file_text: Default::default(),
     }
 }
 

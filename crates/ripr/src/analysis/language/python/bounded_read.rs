@@ -33,6 +33,8 @@ use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::Path;
 
+use super::super::read_order::nearest_to_change_first;
+
 /// Env override for [`DEFAULT_PYTHON_MAX_WORKSPACE_FILES`].
 pub(crate) const PYTHON_MAX_WORKSPACE_FILES_ENV: &str = "RIPR_PYTHON_MAX_WORKSPACE_FILES";
 /// Default cap on discovered `.py` files for one diff-mode walk.
@@ -381,6 +383,29 @@ pub(crate) fn read_workspace_sources_capped(
     }
 }
 
+/// Read a diff's workspace, spending a budget that cannot cover it on the files
+/// nearest the change (#21307).
+pub(crate) fn read_diff_sources_capped(
+    root: &Path,
+    files: &[std::path::PathBuf],
+    changed: &[&Path],
+    file_limit: u64,
+    workspace_budget: u64,
+) -> CappedWorkspaceSources {
+    let read = read_workspace_sources_capped(root, files, file_limit, workspace_budget);
+    let over_budget = read
+        .limits
+        .iter()
+        .any(|(_, error)| matches!(error, CappedReadError::OverWorkspaceBudget { .. }));
+    if !over_budget {
+        return read;
+    }
+    // Release the first read before the second one fills the same budget.
+    drop(read);
+    let nearest_first = nearest_to_change_first(files, changed);
+    read_workspace_sources_capped(root, &nearest_first, file_limit, workspace_budget)
+}
+
 /// Where a diff-reach scan (#10785) reads one discovered file from. The
 /// committed-source overlay is thread-local, so it is resolved on the calling
 /// thread before the scan fans out.
@@ -463,7 +488,7 @@ pub(super) fn source_matches_capped(path: &Path, expected: &str) -> bool {
     read_source_capped(path, limit as u64, None).is_ok_and(|actual| actual == expected)
 }
 
-fn read_source_capped(
+pub(super) fn read_source_capped(
     path: &Path,
     file_limit: u64,
     budget: Option<&mut u64>,

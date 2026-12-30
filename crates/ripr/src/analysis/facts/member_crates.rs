@@ -623,6 +623,44 @@ impl MemberCrates {
             .is_some_and(|directory| nearest_package(&root, directory).is_some())
     }
 
+    /// Whether a bare `use` path in `file` (root-relative) starts at the crate
+    /// root, as in edition 2015 (#20447). An edition that cannot be read,
+    /// or that a target sets for itself, answers yes; an index without a manifest root answers no.
+    pub(crate) fn use_paths_start_at_the_root(&self, file: &Path) -> bool {
+        let Some(root) = &self.root else {
+            return false;
+        };
+        let root = lexical(root);
+        let file = lexical(&root.join(file));
+        let Some((package, _)) = file
+            .parent()
+            .and_then(|directory| nearest_package(&root, directory))
+        else {
+            return true;
+        };
+        let sets_edition = |target: &toml::Value| target.get("edition").is_some();
+        let by_target = ["lib", "bin", "test", "example", "bench"]
+            .iter()
+            .any(|key| {
+                package.manifest.get(*key).is_some_and(|target| {
+                    sets_edition(target)
+                        || target
+                            .as_array()
+                            .is_some_and(|targets| targets.iter().any(sets_edition))
+                })
+            });
+        by_target
+            || package
+                .manifest
+                .get("package")
+                .and_then(toml::Value::as_table)
+                .and_then(|table| {
+                    let manifest = package.directory.join("Cargo.toml");
+                    crate::analysis::test_stub::package_edition(&root, &manifest, table)
+                })
+                .is_none_or(|edition| edition < 2018)
+    }
+
     /// Whether the nearest package manifests of `left` and `right`,
     /// root-relative files, are read and are two different ones (#21601).
     pub(crate) fn of_two_packages(&self, left: &Path, right: &Path) -> bool {
@@ -1258,9 +1296,10 @@ impl MemberCrates {
             if manifest.get("lib").is_some_and(|lib| {
                 lib.get("proc-macro").is_some() || lib.get("proc_macro").is_some()
             }) || chain.iter().any(|directory| {
+                use crate::analysis::committed_source::exists_at;
                 ["config.toml", "config"]
                     .iter()
-                    .any(|name| directory.join(".cargo").join(name).exists())
+                    .any(|name| exists_at(&directory.join(".cargo").join(name)))
             }) {
                 return false;
             }
@@ -1393,7 +1432,7 @@ fn rust_files_indexed(directory: &Path, indexed: &std::collections::BTreeSet<Pat
         } else {
             current.as_path()
         };
-        let Ok(entries) = std::fs::read_dir(readable) else {
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(readable) else {
             return false;
         };
         for entry in entries {
@@ -1523,6 +1562,21 @@ impl MemberCrates {
 }
 
 impl MemberCrates {
+    /// Whether the manifest builds the library at `crate_root` only as a
+    /// `cdylib` or `staticlib`. Cargo then passes it to no other target, so a
+    /// path in a test that starts with its name leads elsewhere.
+    pub(crate) fn library_links_to_no_target(&self, crate_root: &Path) -> bool {
+        self.default_library_package(crate_root)
+            .and_then(|package| {
+                let kinds = package.manifest.get("lib")?.get("crate-type")?.as_array()?;
+                Some(kinds.iter().all(|kind| {
+                    kind.as_str()
+                        .is_some_and(|kind| matches!(kind, "cdylib" | "staticlib"))
+                }))
+            })
+            .unwrap_or(false)
+    }
+
     /// The package whose library root is `crate_root`, a root-relative
     /// `src/lib.rs`, or `None` without manifest authority, for a moved root,
     /// or for any manifest value it cannot read. A `path` on a `[[test]]`,
@@ -1681,18 +1735,12 @@ impl MemberCrates {
         let package_index = chain.iter().position(|dir| *dir == package.directory)?;
         for directory in chain.iter().skip(package_index) {
             for name in ["config", "config.toml"] {
-                match std::fs::symlink_metadata(directory.join(".cargo").join(name)) {
+                let config = directory.join(".cargo").join(name);
+                match crate::analysis::committed_source::entry_kind_at(&config) {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     _ => return None,
                 }
             }
-        }
-        if [root.as_path(), read_root.as_path()].iter().any(|root| {
-            crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(root)
-                .iter()
-                .any(|path| path.ends_with("Cargo.toml"))
-        }) {
-            return None;
         }
         let manifests = self
             .tree_manifests
@@ -2296,7 +2344,7 @@ fn resolve(
         && owner_chain
             .iter()
             .chain(&test_chain)
-            .any(|directory| cargo_config_differs(root, directory))
+            .any(|directory| cargo_config_is_irregular(root, directory))
     {
         return None;
     }
@@ -2758,7 +2806,9 @@ fn read_manifest(root: &Path, directory: &Path, snapshot: bool) -> std::io::Resu
         .transpose()
 }
 
-fn cargo_config_differs(root: &Path, directory: &Path) -> bool {
+/// Whether the Cargo configuration in `directory` is anything but a regular
+/// file or absent, in the analysed snapshot.
+fn cargo_config_is_irregular(root: &Path, directory: &Path) -> bool {
     let Some(read_root) = snapshot_root(root) else {
         return true;
     };
@@ -2783,12 +2833,10 @@ fn cargo_config_differs(root: &Path, directory: &Path) -> bool {
                     Err(error) => error.kind() != std::io::ErrorKind::NotFound,
                 }
             }
-            crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => {
-                !crate::analysis::committed_source::ignored_authority_file_is_absent(
-                    &read_root, &path,
-                )
-            }
-            crate::analysis::committed_source::CommittedSourceRead::Committed(_) => true,
+            // `config_mentions` reads the committed text of an edited file, and
+            // HEAD has no configuration where the tree has an uncommitted one.
+            crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead
+            | crate::analysis::committed_source::CommittedSourceRead::Committed(_) => false,
         }
     })
 }

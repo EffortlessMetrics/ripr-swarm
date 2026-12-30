@@ -60,6 +60,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #9871: the same-file functions that read the changed constant when the
     /// probe declares one and tests were related through them.
     pub const_readers: Vec<&'a FunctionSummary>,
+    /// The related tests only a helper-built value connects (#5334).
+    pub helper_value_only: Vec<&'a TestSummary>,
     /// RIPR-SPEC-0048: what evaluating the changed constant through those
     /// readers showed; `None` when any part was unreadable.
     pub const_flow: Option<super::ConstFlow>,
@@ -74,6 +76,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #5334: a test pins the whole text the changed line of a `Display`
     /// `fmt` writes, on the error of a workspace function it calls.
     pub display_text_flow: Option<super::DisplayTextFlow>,
+    /// #5334: the assertion that notices a changed `from_str` arm.
+    pub from_str_flow: Option<super::FromStrFlow>,
     /// #14852: the owner's whole-body constant tail replaced a different
     /// whole-body constant tail on the base side; `None` when any part of
     /// that reading failed.
@@ -82,6 +86,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// constant equals the candidate owner's whole-body constant tail, so no
     /// pin on the owner's return discriminates it. Only withholds credit.
     pub deleted_guard_agreement: Option<super::DeletedGuardAgreement>,
+    /// #21007: the probe's line changed nothing but the text of a panic, and
+    /// no related test reads that text. Only withholds credit.
+    pub unread_panic_text: bool,
     /// #15104: a test may run some other function in place of the owner (a
     /// `cfg` gate on it, its enclosing items, file or module chain, or a
     /// same-path `cfg` twin), read by the shared base-owner gate decision
@@ -171,6 +178,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// have returned the pinned value too; no direct return completes. A new
     /// owner (nothing removed inside it) has no old return to agree with.
     pub bare_name_tail_unpaired: bool,
+    /// #21971: the whole body of an owner this diff adds, when it only reads
+    /// fields and the probe is that body.
+    pub added_field_read_tail: Option<super::FieldReadTail>,
     /// #20644: the probe changes the owner's whole body, a tail alone
     /// ([`super::whole_body_tail_lost_its_old_return`]), it is not a bare-name tail, and
     /// the diff removes lines inside the owner without the tail line being
@@ -189,6 +199,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// ([`super::attributes_inert`]), so a float literal the owner returns
     /// is the value a call returns in both versions.
     pub owner_file_attributes_inert: bool,
+    /// #21301: `exposed` would rest on a test that ripr linked to the owner by
+    /// a name alone, so the evidence says that it cannot tell.
+    pub credit_rests_on_a_name: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -222,13 +235,16 @@ impl<'a> ProbeContext<'a> {
             diff_touched: None,
             unmounted_build_script: false,
             const_readers: Vec::new(),
+            helper_value_only: Vec::new(),
             const_flow: None,
             binding_return_flow: None,
             workspace_root: None,
             scip_bindings: None,
             display_text_flow: None,
+            from_str_flow: None,
             constant_tail_change: None,
             deleted_guard_agreement: None,
+            unread_panic_text: false,
             owner_may_be_swapped: false,
             generic_dispatch_only_reach: false,
             compile_time_guarded: false,
@@ -252,9 +268,11 @@ impl<'a> ProbeContext<'a> {
             owner_old_whole_body: None,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
+            added_field_read_tail: None,
             whole_body_tail_unpaired: false,
             owner_removes_unpaired: false,
             owner_file_attributes_inert: false,
+            credit_rests_on_a_name: false,
         }
     }
 

@@ -237,6 +237,12 @@ fn raw_suffix_below_root(root: &Path, relative: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn is_regular_source_below_root(root: &Path, relative: &Path) -> bool {
+    // A committed-history run asks about `HEAD`, which holds a file the
+    // working tree deleted (#21936).
+    if let Some(present) = crate::analysis::committed_source::file_presence_at(&root.join(relative))
+    {
+        return present;
+    }
     // The selected root may itself be an alias. Below that boundary, match
     // discovery's no-follow semantics for both directory and source entries.
     // Inspecting only the leaf would still follow a symlinked parent directory.
@@ -327,9 +333,12 @@ pub(crate) fn split_unreadable_unchanged_files(
     files: Vec<PathBuf>,
     keep: &std::collections::BTreeSet<PathBuf>,
 ) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    files
-        .into_iter()
-        .partition(|file| keep.contains(file) || std::fs::File::open(root.join(file)).is_ok())
+    files.into_iter().partition(|file| {
+        let path = root.join(file);
+        keep.contains(file)
+            || crate::analysis::committed_source::file_presence_at(&path) == Some(true)
+            || std::fs::File::open(path).is_ok()
+    })
 }
 
 /// Readable Rust files plus the sorted repo-relative paths (unreadable
@@ -793,7 +802,7 @@ fn visit(
     out: &mut Vec<PathBuf>,
     unreadable: &mut Vec<UnreadableDir>,
 ) -> Result<(), String> {
-    let entries = match std::fs::read_dir(dir) {
+    let entries = match crate::analysis::committed_source::read_dir_at(dir) {
         Ok(entries) => entries,
         Err(err) => {
             let message = format!(
