@@ -75,7 +75,9 @@ pub(in crate::analysis) fn condition_agrees_at_every_call(
     constant: &dyn Fn(&str) -> Option<String>,
 ) -> Option<UnseenCondition> {
     // A recursive owner reads the condition again, at arguments of its own.
-    if code_name_tokens(owner.body.as_str(), &owner.name) != 1 {
+    if code_name_tokens(owner.body.as_str(), &owner.name) != 1
+        || integer_name_is_rebound(owner, index)
+    {
         return None;
     }
     let change = ChangedCondition::read(owner.body.as_str(), baseline, index, constant)?;
@@ -139,7 +141,10 @@ pub(in crate::analysis) fn condition_edit_separates_at(
     constant: &dyn Fn(&str) -> Option<String>,
 ) -> Option<bool> {
     let current = owner.body.as_str();
-    if after.is_empty() || current.matches(after).count() != 1 {
+    if after.is_empty()
+        || current.matches(after).count() != 1
+        || integer_name_is_rebound(owner, index)
+    {
         return None;
     }
     if index.is_some_and(|index| another_type_defines(owner, index))
@@ -261,6 +266,37 @@ fn branches_show_the_edit(
         }
     }
     (!unread).then_some(false)
+}
+
+/// Whether the file of `owner` gives an integer type's name that the owner
+/// spells to another type: after `type u32 = u8;`, `n + 100` wraps or panics
+/// where the name says that it does not.
+fn integer_name_is_rebound(owner: &FunctionSummary, index: Option<&RustIndex>) -> bool {
+    let Some(facts) = index.and_then(|index| index.files().get(&owner.file)) else {
+        return false;
+    };
+    let source: &str = facts.data().source.as_ref();
+    // Most files hold none of these, and are not walked.
+    let may_rebind = INTEGER_SUFFIXES.iter().any(|name| {
+        code_name_tokens(owner.body.as_str(), name) > 0
+            && [
+                "type ", "struct ", "enum ", "union ", "::", "r#", "as ", "{", ", ",
+            ]
+            .iter()
+            .any(|before| {
+                source
+                    .match_indices(&format!("{before}{name}"))
+                    .any(|(at, _)| {
+                        source
+                            .get(at + before.len() + name.len()..)
+                            .is_some_and(|rest| {
+                                rest.trim_start()
+                                    .starts_with([';', ',', '}', '=', '{', '('])
+                            })
+                    })
+            })
+    });
+    may_rebind && rebinds_a_read_name(source, false)
 }
 
 /// Whether `owner` is a method and the workspace defines another function of
