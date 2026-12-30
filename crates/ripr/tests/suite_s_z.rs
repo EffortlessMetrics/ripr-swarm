@@ -78,6 +78,8 @@ mod test_file_macro_crate_path;
 mod test_file_type_call_identity;
 #[path = "tested_private_helper_reach_21668.rs"]
 mod tested_private_helper_reach_21668;
+#[path = "text_exit_other_input_20831.rs"]
+mod text_exit_other_input_20831;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
 #[path = "trait_owner_rival_receiver.rs"]

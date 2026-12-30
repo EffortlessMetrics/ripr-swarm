@@ -108,6 +108,8 @@ mod returned_closure_pin;
 mod returned_comparison_boundary;
 #[path = "returned_element_field_pin.rs"]
 mod returned_element_field_pin;
+#[path = "returned_form_same_value_20956.rs"]
+mod returned_form_same_value_20956;
 #[path = "returned_render_buffer.rs"]
 mod returned_render_buffer;
 #[path = "review_test_changes.rs"]
