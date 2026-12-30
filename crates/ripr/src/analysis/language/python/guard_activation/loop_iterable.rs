@@ -54,10 +54,28 @@ fn iterable_depends_on_unreliable_names(
         .map(|parameter| parameter.name.as_str())
         .collect();
     names.iter().any(|name| {
-        parameters.contains(name.as_str())
-            && (super::parameter_rebound_before(owner_source, owner.start_line, loop_line, name)
-                || owner_inplace_mutation_before(owner_source, owner.start_line, loop_line, name))
+        iterable_name_unreliable_before(owner_source, owner.start_line, loop_line, name)
+            || parameters.contains(name.as_str())
+                && super::parameter_rebound_before(
+                    owner_source,
+                    owner.start_line,
+                    loop_line,
+                    name,
+                )
     })
+}
+
+/// Before a `for` loop, a name used in its iterable may no longer match an
+/// assignment spelling such as `[]` after in-place updates or calls that take
+/// the name as an argument (#21452).
+pub(super) fn iterable_name_unreliable_before(
+    owner_source: &str,
+    owner_start: usize,
+    loop_line: usize,
+    name: &str,
+) -> bool {
+    owner_inplace_mutation_before(owner_source, owner_start, loop_line, name)
+        || name_passed_to_call_before_loop(owner_source, owner_start, loop_line, name)
 }
 
 fn owner_inplace_mutation_before(
@@ -69,11 +87,22 @@ fn owner_inplace_mutation_before(
     let owner_start = super::def_header_end(owner_source, owner_start, loop_line.saturating_add(1))
         .unwrap_or(owner_start);
     let lines: Vec<&str> = owner_source.lines().collect();
-    [
-        "extend", "append", "insert", "clear", "pop", "remove", "sort", "reverse",
-    ]
-    .into_iter()
-    .any(|method| {
+    const METHODS: &[&str] = &[
+        "extend",
+        "append",
+        "insert",
+        "clear",
+        "pop",
+        "remove",
+        "sort",
+        "reverse",
+        "update",
+        "setdefault",
+        "popitem",
+        "add",
+        "discard",
+    ];
+    METHODS.iter().any(|method| {
         lines
             .get(owner_start..loop_line)
             .unwrap_or(&[])
@@ -85,8 +114,66 @@ fn owner_inplace_mutation_before(
         .iter()
         .any(|line| {
             mentions_identifier(line, name)
-                && (line.contains(&format!("{name} +=")) || line.contains(&format!("{name} *=")))
+                && (line.contains(&format!("{name} +="))
+                    || line.contains(&format!("{name} *="))
+                    || line.contains(&format!("{name} |="))
+                    || line.contains(&format!("{name} &="))
+                    || line.contains(&format!("{name} ^=")))
         })
+}
+
+fn name_passed_to_call_before_loop(
+    owner_source: &str,
+    owner_start: usize,
+    loop_line: usize,
+    name: &str,
+) -> bool {
+    let owner_start = super::def_header_end(owner_source, owner_start, loop_line.saturating_add(1))
+        .unwrap_or(owner_start);
+    let lines: Vec<&str> = owner_source.lines().collect();
+    lines
+        .get(owner_start..loop_line)
+        .unwrap_or(&[])
+        .iter()
+        .any(|line| {
+            if !mentions_identifier(line, name) || !line.contains('(') {
+                return false;
+            }
+            let trimmed = line.trim();
+            if trimmed
+                .strip_prefix("return ")
+                .is_some_and(|rest| rest.trim() == name)
+            {
+                return false;
+            }
+            for prefix in ["if ", "elif ", "while ", "assert "] {
+                if trimmed.starts_with(prefix) && line_contains_plain_name_use(trimmed, name) {
+                    return false;
+                }
+            }
+            line_mentions_name_in_call_argument(line, name)
+        })
+}
+
+fn line_contains_plain_name_use(line: &str, name: &str) -> bool {
+    // A guard/header line may mention the name without mutating it (`if items:`).
+    mentions_identifier(line, name) && !line.contains(&format!("{name}(")) && !line.contains('.')
+}
+
+fn line_mentions_name_in_call_argument(line: &str, name: &str) -> bool {
+    if line.contains(&format!("{name}.")) {
+        return false;
+    }
+    [
+        format!("({name})"),
+        format!("({name},"),
+        format!(", {name})"),
+        format!(", {name},"),
+        format!(" {name})"),
+        format!("({name} "),
+    ]
+    .iter()
+    .any(|pattern| line.contains(pattern))
 }
 
 fn expr_parameter_names(expr: &Expr, out: &mut Vec<String>) {
@@ -145,7 +232,16 @@ fn expr_enters(
             }
             for suffix in [".values", ".keys", ".items"] {
                 if let Some(base) = callee.strip_suffix(suffix) {
-                    return parameter_non_empty(base.trim(), row, constants);
+                    let base = base.trim();
+                    if iterable_name_unreliable_before(
+                        owner_source,
+                        owner.start_line,
+                        loop_line,
+                        base,
+                    ) {
+                        return None;
+                    }
+                    return parameter_non_empty(base, row, constants);
                 }
             }
             None

@@ -439,3 +439,59 @@ fn unguarded_match_case_body_change_stays_exposed() -> Result<(), String> {
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+fn classify_owner_tail_return(
+    owner: &str,
+    tests: &str,
+    context: &str,
+) -> Result<Finding, String> {
+    let file = Path::new("src/subject.py");
+    let changed_line = owner
+        .lines()
+        .position(|line| line.trim() == "return 0")
+        .ok_or_else(|| format!("expected tail return 0 in owner for {context}"))?
+        .saturating_add(1);
+    require_finding(
+        classify_change_with_source(
+            file,
+            changed_line,
+            "    return 0",
+            Some("    return 7"),
+            &extract_owners(file, owner),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(owner),
+        ),
+        context,
+    )
+}
+
+#[test]
+fn local_list_filled_before_the_loop_stays_weakly_exposed() -> Result<(), String> {
+    for fill in ["    items.append(x)\n", "    items += [x]\n"] {
+        let owner = format!(
+            "def first(x):\n    items = []\n{fill}    for item in items:\n        return item\n    return 0\n"
+        );
+        let tests = "from src.subject import first\n\ndef test_first():\n    assert first(7) == 7\n";
+        let finding = classify_owner_tail_return(&owner, tests, "local list filled before loop")?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{fill}{finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn dict_filled_before_values_loop_stays_weakly_exposed() -> Result<(), String> {
+    for fill in ["    d.update(a=7)\n", "    d.setdefault(\"a\", 7)\n"] {
+        let owner = format!(
+            "def total(d):\n{fill}    for v in d.values():\n        return v\n    return 0\n"
+        );
+        let tests = "from src.subject import total\n\ndef test_total():\n    assert total({}) == 7\n";
+        let finding =
+            classify_owner_tail_return(&owner, tests, "dict filled before values loop")?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{fill}{finding:?}");
+    }
+    Ok(())
+}

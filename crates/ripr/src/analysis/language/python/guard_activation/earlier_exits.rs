@@ -165,6 +165,11 @@ impl EarlierExit {
                             owner.start_line,
                             self.line,
                             name,
+                        ) && !super::loop_iterable::iterable_name_unreliable_before(
+                            owner_source,
+                            owner.start_line,
+                            self.line,
+                            name,
                         ) {
                             return enters(&literal);
                         }
@@ -172,6 +177,12 @@ impl EarlierExit {
                     }
                     if let Some(literal) =
                         owner_reassigned_iterable(owner_source, owner.start_line, self.line, name)
+                        && !super::loop_iterable::iterable_name_unreliable_before(
+                            owner_source,
+                            owner.start_line,
+                            self.line,
+                            name,
+                        )
                     {
                         return enters(&literal);
                     }
