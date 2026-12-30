@@ -183,6 +183,7 @@ fn other_may_throw_call_sites(
     let body_offset = owner_source.len() - owner_body.len();
     let masked_body_chars: Vec<char> = masked_body.chars().collect();
     let changed = changed_line.trim();
+    let mut control_arms = BracedControlArms::new(&masked_body_chars);
     let mut sites = Vec::new();
     for (rel_at, ch) in masked_body_chars.iter().enumerate() {
         if *ch != '(' {
@@ -205,7 +206,9 @@ fn other_may_throw_call_sites(
         {
             continue;
         }
-        if !bare_call_may_be_throw_helper(&masked_body_chars, rel_at) {
+        if !control_header_shares_call_line(&masked_body_chars, rel_at)
+            && !control_arms.enclose(rel_at)
+        {
             continue;
         }
         let Some((rel_start, rel_end)) =
@@ -233,15 +236,11 @@ fn other_may_throw_call_sites(
     sites
 }
 
-/// Whether a bare callee call may be a throw helper: an `if`/`else`/`while`/
-/// `for` arm on the same line, or inside that arm's `{ ... }` block (#18995).
-/// Plain body statements such as `instanceofCheck(a)` after an `if (a) throw`
-/// are not counted.
-fn bare_call_may_be_throw_helper(body_chars: &[char], open_paren: usize) -> bool {
-    control_header_shares_call_line(body_chars, open_paren)
-        || inside_braced_control_arm(body_chars, open_paren)
-}
-
+/// Whether a control header (`if`/`else`/`while`/`for`) on the call's own line
+/// covers it. Such a bare call, or one inside a control arm's `{ ... }` block
+/// ([`BracedControlArms`]), may be a throw helper (#18995). Plain body
+/// statements such as `instanceofCheck(a)` after an `if (a) throw` are not
+/// counted.
 fn control_header_shares_call_line(body_chars: &[char], open_paren: usize) -> bool {
     let line_start = body_chars[..open_paren]
         .iter()
@@ -297,36 +296,54 @@ fn control_header_shares_call_line(body_chars: &[char], open_paren: usize) -> bo
 }
 
 fn word_at(chars: &[char], at: usize, word: &str) -> bool {
-    find_word_start(chars, word, at) == Some(at)
+    let end = (at + word.len()).min(chars.len());
+    // The character after the word decides its boundary.
+    let window = &chars[..(end + 1).min(chars.len())];
+    find_word_start(window, word, at) == Some(at)
 }
 
-fn inside_braced_control_arm(body_chars: &[char], open_paren: usize) -> bool {
-    let mut depth = 0i32;
-    let mut control_depths = Vec::<i32>::new();
-    for (index, ch) in body_chars.iter().enumerate() {
-        if index >= open_paren {
-            break;
-        }
-        match ch {
-            '{' => {
-                depth += 1;
-                if brace_opens_control_arm(body_chars, index) {
-                    control_depths.push(depth);
-                }
-            }
-            '}' => {
-                if control_depths
-                    .last()
-                    .is_some_and(|control| *control == depth)
-                {
-                    control_depths.pop();
-                }
-                depth -= 1;
-            }
-            _ => {}
+/// The control arms open at a position, read front to back: a body with many
+/// calls is walked once, not once per call.
+struct BracedControlArms<'a> {
+    body_chars: &'a [char],
+    read: usize,
+    depth: i32,
+    control_depths: Vec<i32>,
+}
+
+impl<'a> BracedControlArms<'a> {
+    fn new(body_chars: &'a [char]) -> Self {
+        Self {
+            body_chars,
+            read: 0,
+            depth: 0,
+            control_depths: Vec::new(),
         }
     }
-    !control_depths.is_empty()
+
+    /// Whether a control arm's `{ ... }` block encloses `at`. Callers ask with
+    /// positions that never go back.
+    fn enclose(&mut self, at: usize) -> bool {
+        while self.read < at {
+            match self.body_chars[self.read] {
+                '{' => {
+                    self.depth += 1;
+                    if brace_opens_control_arm(self.body_chars, self.read) {
+                        self.control_depths.push(self.depth);
+                    }
+                }
+                '}' => {
+                    if self.control_depths.last() == Some(&self.depth) {
+                        self.control_depths.pop();
+                    }
+                    self.depth -= 1;
+                }
+                _ => {}
+            }
+            self.read += 1;
+        }
+        !self.control_depths.is_empty()
+    }
 }
 
 fn brace_opens_control_arm(body_chars: &[char], brace_at: usize) -> bool {
