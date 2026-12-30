@@ -2425,9 +2425,11 @@ fn find_related_tests_with_candidates<'a>(
                 dispatches_to_fmt,
                 workspace_complete,
             );
-            // #21526: an inherent method call on another type is name-only;
-            // it must not enter `related_tests` unless SCIP (#8116) admits
-            // the call site to this owner.
+            // #21526: drop a name-only inherent relation only when every call
+            // site is established as another indexed type with the same method
+            // (`Other::record` beside `M::record`). An unresolved receiver
+            // (`v[0].record`, a `Mutex` lock, a cross-crate field path) is not
+            // refused here; #8116 may still promote a SCIP-admitted call site.
             if by_name == RelationReason::WeakTokenSubstring
                 && owner_fn.is_some_and(requires_inherent_receiver_identity)
                 && !(dispatches_to_helper_fmt_entry
@@ -2438,8 +2440,12 @@ fn find_related_tests_with_candidates<'a>(
                     scip_reference_admits_owner_call(dependency_edges, owner, test, owner_name)
                 }) {
                     RelationReason::DirectOwnerCall
-                } else {
+                } else if owner_fn.is_some_and(|owner| {
+                    inherent_calls_established_on_rival_type(index, owner, test)
+                }) {
                     continue;
+                } else {
+                    by_name
                 }
             } else if by_name == RelationReason::WeakTokenSubstring
                 && (dispatches_to_helper_fmt_entry
@@ -6686,6 +6692,7 @@ fn initializer_type_head(expr: &str) -> Option<&str> {
         }
         ([last], Some(b'(') | Some(b'{')) => Some(last),
         ([ty, assoc], None) => is_variant_name(assoc).then_some(*ty),
+        ([ty], None) => is_variant_name(ty).then_some(*ty),
         _ => None,
     }
 }
@@ -8409,6 +8416,45 @@ pub(in crate::analysis) fn method_calls_name_a_rival_receiver(
                 call_site_resolves_to_type(text, at, &owner.name, rival, None, "", "", false)
             })
         })
+}
+
+/// Whether every inherent call of `owner`'s method in `test` is established on
+/// another indexed type with the same method name, not on the owner (#21526).
+/// Unresolved receivers (`v[0].record`, a `Mutex` guard) return false.
+pub(in crate::analysis) fn inherent_calls_established_on_rival_type(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
+        return false;
+    };
+    let rivals = index
+        .functions()
+        .iter()
+        .filter(|other| {
+            other.id != owner.id
+                && other.name == owner.name
+                && other.item.has_self_param
+                && matches!(&other.impl_context, FunctionImplContext::Impl { self_type } if self_type != self_ty)
+        })
+        .map(|other| match &other.impl_context {
+            FunctionImplContext::Impl { self_type } => self_type.as_str(),
+            _ => "",
+        })
+        .filter(|self_type| !self_type.is_empty())
+        .collect::<BTreeSet<_>>();
+    let body = &test.body;
+    let mut sites = method_call_sites(body, &owner.name).peekable();
+    if sites.peek().is_none() || rivals.is_empty() {
+        return false;
+    }
+    sites.all(|at| {
+        !call_site_resolves_to_type(body, at, &owner.name, self_ty, None, body, body, true)
+            && rivals.iter().any(|rival| {
+                call_site_resolves_to_type(body, at, &owner.name, rival, None, body, body, true)
+            })
+    })
 }
 
 /// An indexed name is not the receiver authority for an inherent method:

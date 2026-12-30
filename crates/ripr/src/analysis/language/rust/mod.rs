@@ -2658,21 +2658,10 @@ fn apply_rust_no_static_path_limit(
     } else if let Some(witness) = transitive_reach.macro_reach_witness(&owner_name) {
         replace_witnessed_no_path_infection_summary(finding);
         apply_rust_macro_reach_limit(finding, &owner_name, &witness);
-    } else if let Some(limit) = find_subprocess_binary_test(
-        index,
-        &probe.location.file,
-        property_macro_mentions.subprocess_package_filter(&probe.location.file),
-        || property_macro_mentions.always_built(index),
-    ) {
-        // A test that only another package or a `cfg` build has is no better
-        // than the place where this package's own tests name the program.
-        if !limit.always_built
-            && apply_rust_program_limit(finding, probe, index, property_macro_mentions)
-        {
-            replace_witnessed_no_path_infection_summary(finding);
-        } else {
-            limit.record(finding);
-        }
+    } else if is_binary_source_path(&probe.location.file)
+        && record_subprocess_binary_limit_if_present(finding, probe, index, property_macro_mentions)
+    {
+        replace_witnessed_no_path_infection_summary(finding);
     } else if oracles::apply_unresolved_property_macro_limit(
         finding,
         &owner_name,
@@ -2710,6 +2699,12 @@ fn apply_rust_no_static_path_limit(
         apply_rust_trait_dispatch_ambiguity_limit(finding, &owner_name, &ambiguity);
     } else if apply_rust_program_limit(finding, probe, index, property_macro_mentions) {
         replace_witnessed_no_path_infection_summary(finding);
+    } else if !is_binary_source_path(&probe.location.file)
+        && record_subprocess_binary_limit_if_present(finding, probe, index, property_macro_mentions)
+    {
+        // #21526: library owners defer the subprocess note until every witness
+        // that names a traced path, macro route, or package program has run.
+        replace_witnessed_no_path_infection_summary(finding);
     }
 }
 
@@ -2738,20 +2733,36 @@ fn maybe_apply_subprocess_binary_limit(
     if finding.static_limit_kind.is_some() {
         return;
     }
-    if let Some(limit) = find_subprocess_binary_test(
+    if record_subprocess_binary_limit_if_present(finding, probe, index, property_macro_mentions) {
+        replace_witnessed_no_path_infection_summary(finding);
+    }
+}
+
+/// Returns whether a subprocess limitation was recorded or a program limit
+/// displaced it for an `always_built` inspection test.
+fn record_subprocess_binary_limit_if_present(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    property_macro_mentions: &oracles::PropertyMacroMentionIndex<'_>,
+) -> bool {
+    let Some(limit) = find_subprocess_binary_test(
         index,
         &probe.location.file,
         property_macro_mentions.subprocess_package_filter(&probe.location.file),
         || property_macro_mentions.always_built(index),
-    ) {
-        if !limit.always_built
-            && apply_rust_program_limit(finding, probe, index, property_macro_mentions)
-        {
-            replace_witnessed_no_path_infection_summary(finding);
-        } else {
-            limit.record(finding);
-        }
+    ) else {
+        return false;
+    };
+    // A test that only another package or a `cfg` build has is no better
+    // than the place where this package's own tests name the program.
+    if !limit.always_built
+        && apply_rust_program_limit(finding, probe, index, property_macro_mentions)
+    {
+        return true;
     }
+    limit.record(finding);
+    true
 }
 
 /// Names the package's own program that its tests run (#21323). Returns whether

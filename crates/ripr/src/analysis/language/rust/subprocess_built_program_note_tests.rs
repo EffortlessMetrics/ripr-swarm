@@ -568,3 +568,144 @@ fn library_only_member_does_not_inherit_sibling_cli_subprocess_limit() -> Result
     let _ = std::fs::remove_dir_all(root);
     Ok(())
 }
+
+fn record_owner_fixture(
+    test_name: &str,
+    test_body: &str,
+) -> Result<(PathBuf, RustIndex, Probe), String> {
+    let root = temp_root(&format!("record-{test_name}"))?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        r#"pub struct M {
+    n: i32,
+}
+impl M {
+    pub fn new() -> Self {
+        M { n: 0 }
+    }
+    pub fn record(&mut self, k: i32) -> i32 {
+        self.n += k * 2;
+        self.n
+    }
+}
+"#,
+    )?;
+    let test_source = format!("#[test]\nfn {test_name}() {{\n    {test_body}\n}}\n");
+    write(
+        &root.join("tests").join(format!("{test_name}.rs")),
+        test_source.as_str(),
+    )?;
+    let test_path = PathBuf::from("tests").join(format!("{test_name}.rs"));
+    let index = build_index(&root, &[PathBuf::from("src/lib.rs"), test_path])?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "record" && function.file.ends_with("lib.rs"))
+        .ok_or("fixture did not index M::record")?;
+    let probe = probe_at(
+        owner.file.to_string_lossy().as_ref(),
+        owner.start_line,
+        Some(owner.id.clone()),
+    );
+    Ok((root, index, probe))
+}
+
+#[test]
+fn field_index_and_mutex_receivers_still_relate_record() -> Result<(), String> {
+    let cases = [
+        (
+            "field_receiver",
+            "struct W { m: M }\n    let mut w = W { m: M::new() };\n    w.m.record(2);",
+        ),
+        (
+            "index_receiver",
+            "let mut v = vec![M::new()];\n    v[0].record(2);",
+        ),
+        (
+            "mutex_receiver",
+            "use std::sync::Mutex;\n    if let Ok(mut guard) = Mutex::new(M::new()).lock() {\n        guard.record(2);\n    }",
+        ),
+    ];
+    for (name, body) in cases {
+        let (root, index, probe) = record_owner_fixture(name, body)?;
+        let owner = index
+            .functions()
+            .iter()
+            .find(|function| function.name == "record" && function.file.ends_with("lib.rs"))
+            .ok_or("missing owner")?;
+        let related = find_related_tests(&probe, Some(owner), &index, true, None, None);
+        assert!(
+            related.iter().any(|(test, _)| test.name == name),
+            "{name}: untyped receiver must stay related: {related:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+    Ok(())
+}
+
+#[test]
+fn library_owner_property_macro_witness_before_subprocess_binary() -> Result<(), String> {
+    let root = temp_root("proptest-before-subprocess")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(&root.join("src/main.rs"), "fn main() {}\n")?;
+    write(
+        &root.join("src/lib.rs"),
+        "pub fn top(k: i32) -> i32 {\n    k * 2\n}\n",
+    )?;
+    write(
+        &root.join("tests/prop.rs"),
+        r#"proptest::proptest! {
+    #[test]
+    fn top_holds(k in 0..10i32) {
+        proptest::prop_assert_eq!(svc::top(k), k * 2);
+    }
+}
+"#,
+    )?;
+    write(
+        &root.join("tests/integration.rs"),
+        r#"#[test]
+fn cli_smoke() {
+    std::process::Command::new(env!("CARGO_BIN_EXE_svc")).output().unwrap();
+}
+"#,
+    )?;
+    let paths = [
+        "src/main.rs",
+        "src/lib.rs",
+        "tests/prop.rs",
+        "tests/integration.rs",
+    ]
+    .map(PathBuf::from);
+    let mut index = build_index(&root, &paths)?;
+    wire_workspace(&mut index, &root);
+    let mentions = PropertyMacroMentionIndex::new(&index, &root);
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "top")
+        .ok_or("missing top")?;
+    let probe = probe_at(
+        owner.file.to_string_lossy().as_ref(),
+        owner.start_line,
+        Some(owner.id.clone()),
+    );
+    let mut finding = empty_finding_shell(ExposureClass::NoStaticPath, probe.clone());
+    let reach = classify::TransitiveReachIndex::new(&index);
+    apply_rust_no_static_path_limit(&mut finding, &probe, &index, &mentions, &reach, None);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::RustMacroReachUnresolved),
+        "property-macro witness must not be displaced by subprocess note: {:?}",
+        finding.evidence
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
