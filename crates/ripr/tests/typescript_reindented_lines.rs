@@ -308,3 +308,50 @@ fn a_line_in_a_replaced_handler_keeps_its_finding() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The first line of the statement is only indented, and the change is
+/// further down.
+#[test]
+fn a_wrapped_statement_with_an_edited_line_keeps_a_finding() -> Result<(), String> {
+    let old = "export function send(items: string[], ready: boolean): string[] {
+  if (
+    items.length > 3 &&
+    ready &&
+    items[0]
+  ) {
+    return [];
+  }
+  return items;
+}
+";
+    let wrap = |inner: &str| {
+        format!(
+            "export function send(items: string[], ready: boolean): string[] {{
+  for (const _ of [1]) {{
+    if (
+      items.length > 3 &&
+{inner}      items[0]
+    ) {{
+      return [];
+    }}
+  }}
+  return items;
+}}
+"
+        )
+    };
+    assert_eq!(
+        findings(old, &wrap("      ready &&\n"))?,
+        ["for (const _ of [1]) {"],
+        "control, only indented"
+    );
+    for inner in ["      !ready &&\n", "      ready &&\n      items[1] &&\n"] {
+        let edited = inner.lines().last().unwrap_or_default().trim();
+        let reported = findings(old, &wrap(inner))?;
+        assert!(
+            reported.iter().any(|text| text.contains(edited)),
+            "{edited}: {reported:?}"
+        );
+    }
+    Ok(())
+}

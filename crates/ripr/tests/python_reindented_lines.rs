@@ -144,3 +144,45 @@ fn a_line_that_leaves_a_block_that_stays_keeps_its_finding() -> Result<(), Strin
     );
     Ok(())
 }
+
+/// #21522 reports a wrapped statement once, on its first line. That line is
+/// only indented here, and the change is further down.
+#[test]
+fn a_wrapped_statement_with_an_edited_line_keeps_its_finding() -> Result<(), String> {
+    let old = "def send(items, ready):
+    if (
+        len(items) > 3
+        and ready
+        and items[0]
+    ):
+        return []
+    return items
+";
+    let wrap = |inner: &str| {
+        format!(
+            "def send(items, ready):
+    for _ in range(1):
+        if (
+            len(items) > 3
+{inner}            and items[0]
+        ):
+            return []
+    return items
+"
+        )
+    };
+    let kept = findings(old, &wrap("            and ready\n"))?;
+    assert_eq!(kept, ["for _ in range(1):"], "control, only indented");
+    for inner in [
+        "            and not ready\n",
+        "            and ready\n            and items[1]\n",
+    ] {
+        let edited = inner.lines().last().unwrap_or_default().trim();
+        let reported = findings(old, &wrap(inner))?;
+        assert!(
+            reported.iter().any(|text| text.contains(edited)),
+            "{edited}: {reported:?}"
+        );
+    }
+    Ok(())
+}

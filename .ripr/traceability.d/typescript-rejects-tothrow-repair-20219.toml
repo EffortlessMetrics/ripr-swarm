@@ -1,0 +1,14 @@
+# Registers the async bare-throw repair-shape regression (#20219).
+[[extend]]
+id = "RIPR-SPEC-0087"
+tests = [
+  "crates/ripr/src/app/tests/typescript_error_variant_packets.rs::bare_rejects_tothrow_error_variant_gets_an_async_packet",
+  "crates/ripr/src/app/tests/typescript_error_variant_packets.rs::bare_tothrow_error_variant_gets_a_complete_packet",
+  "crates/ripr/src/output/typescript_packet_projection/tests.rs::a_pinned_throw_packet_is_spelled_for_the_related_tests_library",
+  "fixtures/typescript_async_rejects_tothrow_repair",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/oracle.rs::expect_assertion_from_expression",
+  "crates/ripr/src/output/typescript_packet_projection.rs::typescript_gap_record_for",
+  "crates/ripr/src/output/typescript_packet_projection/assertion_style.rs::respell_rejection",
+]

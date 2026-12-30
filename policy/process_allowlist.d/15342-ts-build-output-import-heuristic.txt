@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_build_output_import_heuristic.rs|Command::new|2|typescript-preview|#15342: integration test runs git init/add/commit and the worktree-built ripr binary against an isolated temp TypeScript package whose test imports its build-output package root, to check the Missing check names the build-output import; no shell, network, or user-repository mutation.

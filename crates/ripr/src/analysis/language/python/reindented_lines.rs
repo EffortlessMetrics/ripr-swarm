@@ -1,5 +1,5 @@
 //! Lines a diff only re-indented (#21333), the Python side of
-//! RIPR-SPEC-0348 Rule 8.
+//! RIPR-SPEC-0348 Rule 9.
 //!
 //! Wrapping code in `if ready:` or `try:` makes git report every line of the
 //! old body as removed and added again. The wrapper is the change a test
@@ -53,7 +53,13 @@ pub(super) fn drop_reindented_line_findings(
     findings.retain(|finding| {
         let quiet = match finding.base_line {
             Some(base_line) => old_lines.contains(&base_line),
-            None => new_lines.contains(&finding.probe.location.line),
+            // One finding can stand for a whole wrapped statement (#21522),
+            // and any of its lines can hold the change.
+            None => {
+                let line = finding.probe.location.line;
+                let covered = finding.probe.expression.lines().count().max(1);
+                (line..line + covered).all(|line| new_lines.contains(&line))
+            }
         };
         position += 1;
         position <= first || !quiet

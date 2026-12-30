@@ -10514,7 +10514,7 @@ entries below are the complete record.
   workspace defines a macro of that name. A `#[macro_use]` definition in another file shadows the `use insta`
   import, so a missing `.snap` no longer demotes a seam asserted through that local macro (#12720).
 - An exact error-variant assertion is no longer published as a strong oracle on the same owner's returned-value seam (`Ok(n)`) when it does not name the `Err(..)` that seam constructs; the related-test record now matches the weak grade the seam already carried (#12722).
-- A seam whose only related assertion is an exact error-variant pin on a different arm now reads the same in the discriminate stage and the related-test record: the discriminate stage no longer reports a strong oracle (`kind-match false`) while the related-test record credits none, so such a seam reads `reachable_unrevealed` instead of `weakly_gripped`. This applies to returned-value seams only; an `Err(..)` seam of its own error-variant kind is unchanged (#12733). The related test says its exact error-variant assertion pins a different arm than the seam's returned value instead of "no oracle in test body", and it is no longer offered as the nearest test to imitate in the evidence record (#12734). Other surfaces that pick a related test by their own rule can still name that test; they are tracked in #12825.
+- A seam whose only related assertion is an exact error-variant pin on a different arm now reads the same in the discriminate stage and the related-test record: the discriminate stage no longer reports a strong oracle (`kind-match false`) while the related-test record credits none, so such a seam reads `reachable_unrevealed` instead of `weakly_gripped`. This applies to returned-value seams only; an `Err(..)` seam of its own error-variant kind is unchanged (#12733). The related test says its exact error-variant assertion pins a different arm than the seam's returned value instead of "no oracle in test body", and it is no longer offered as the nearest test to imitate in the evidence record (#12734). The editor's "Write targeted test: open best related test" action picks by its own rule and can still open that test.
 - The Rust cold pilot no longer walks a test body's whole syntax tree once per assertion to look for an owner-shadowing item when the body has no `fn` of that name and no `use` item, which cut the regex pilot about a third on top of #12710 (#12741).
 - TypeScript root `tsconfig.json` / `jsconfig.json` path aliases no longer resolve for an importer
   whose nearest config declares its own `compilerOptions.paths` (with or without `baseUrl`):
@@ -12726,8 +12726,7 @@ entries below are the complete record.
   (#15104). Ungated owners, including one beside an unrelated `cfg(test)`
   module or a same-named function on another path, keep their credit.
   The gate fails closed: a workspace file whose `mod` declarations cannot
-  be parsed refuses the credit too. Other returned shapes (`format!`,
-  `concat!`, `Ok(..)` and early-return tails) are not covered yet (#15198).
+  be parsed refuses the credit too (#15198).
 - Rust: a `#[path]` module declaration (such as a
   `#[cfg(test)] #[path = "test_support.rs"] mod tests;`) now gates only the
   owners it may reach: the file it names, files under that file's directory
