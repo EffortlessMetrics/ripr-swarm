@@ -5678,7 +5678,8 @@ the masker.
     only `return` is its last statement and gives `new Users(..)`, a `const`
     built that way, or an object literal with one under a plain key. A second
     `return`, a parameter handed back, a cast literal, a call around the
-    instance, a later spread, a pattern default, an unawaited `async` function
+    instance, any use of that `const` in the function beyond reading a member
+    (`users.x`, `users.x(..)`) and returning it, a later spread, a pattern default, an unawaited `async` function
     and any replacement of the method in the file refuse it. Not read: a member
     of the object (`setup().users.save()`, `ctx.users.save()`), a call on the
     result (`makeUsers().save()`), and a helper of another file.

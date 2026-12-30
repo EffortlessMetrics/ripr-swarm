@@ -62,6 +62,11 @@ fn a_class_built_by_a_function_of_the_test_file_relates_its_methods() -> Result<
             case("const { sut: users } = setup();"),
         ),
         (
+            "helper-member-read",
+            "function setup() {\n  const users = new Users(repo);\n  users.save(1);\n  const save = users.save;\n  return { users, save };\n}",
+            case("const { users } = setup();"),
+        ),
+        (
             "helper-async",
             "async function setup() {\n  return { users: new Users(repo) };\n}",
             case("const { users } = await setup();"),
@@ -130,6 +135,36 @@ fn a_helper_that_may_give_something_else_relates_nothing() -> Result<(), String>
             "helper-replaced-suite",
             "function setup() {\n  const users = new Users(repo);\n  users.save = () => 8;\n  return { users };\n}",
             format!("  const {{ users }} = setup();\n{}", case("")),
+        ),
+        (
+            "helper-replaced-computed",
+            "function setup() {\n  const users = new Users(repo);\n  users['save'] = () => 8;\n  return { users };\n}",
+            taken.clone(),
+        ),
+        (
+            "helper-replaced-define",
+            "function setup() {\n  const users = new Users(repo);\n  Object.defineProperty(users, 'save', { value: () => 8 });\n  return { users };\n}",
+            taken.clone(),
+        ),
+        (
+            "helper-replaced-loop",
+            "function setup() {\n  const users = new Users(repo);\n  for (const k of ['save']) (users as any)[k] = () => 8;\n  return { users };\n}",
+            taken.clone(),
+        ),
+        (
+            "helper-replaced-deleted",
+            "function setup() {\n  const users = new Users(repo);\n  delete (users as any).save;\n  return { users };\n}",
+            taken.clone(),
+        ),
+        (
+            "helper-replaced-asserted",
+            "function setup() {\n  const users = new Users(repo);\n  (users as any).save = () => 8;\n  return { users };\n}",
+            taken.clone(),
+        ),
+        (
+            "helper-replaced-alias",
+            "function setup() {\n  const users = new Users(repo);\n  const same = users;\n  same.save = () => 8;\n  return { users };\n}",
+            taken.clone(),
         ),
         (
             "helper-async-unawaited",

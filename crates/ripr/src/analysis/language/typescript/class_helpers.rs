@@ -22,6 +22,8 @@
 //! - it returns `new X(..)`, a `const` its own body builds that way, or an
 //!   object literal with such a value under a plain key. A later spread or a
 //!   second property of that key refuses the key;
+//! - its body uses that `const` only to read a member (`users.x`, `users.x(..)`)
+//!   and to return it, so nothing there replaces a method;
 //! - the file binds `X` at most once (its import) and never writes it.
 //!
 //! The call is `helper(..)`, with `await` when the helper is `async`. Whether
@@ -227,6 +229,7 @@ fn body_product(body: &FunctionBody<'_>, own_names: &mut Vec<usize>) -> Option<P
     };
     let mut returns = Returns(false);
     let mut built = HashMap::new();
+    let mut declared = Vec::new();
     for statement in before {
         returns.visit_statement(statement);
         if let Statement::VariableDeclaration(declaration) = statement
@@ -237,7 +240,7 @@ fn body_product(body: &FunctionBody<'_>, own_names: &mut Vec<usize>) -> Option<P
                     && let Some(class) = declarator.init.as_ref().and_then(constructed_class)
                 {
                     built.insert(id.name.as_str(), class);
-                    own_names.push(id.span.start as usize);
+                    declared.push((id.name.as_str(), id.span.start as usize));
                 }
             }
         }
@@ -245,7 +248,76 @@ fn body_product(body: &FunctionBody<'_>, own_names: &mut Vec<usize>) -> Option<P
     if returns.0 {
         return None;
     }
-    product_of(returned.argument.as_ref()?, &built, own_names)
+    let returned = returned.argument.as_ref()?;
+    let mut given = Vec::new();
+    product_of(returned, &built, &mut given)?;
+    let mut uses = OtherUses {
+        given: &given,
+        names: HashSet::new(),
+    };
+    uses.visit_function_body(body);
+    let handed_on = uses.names;
+    built.retain(|name, _| !handed_on.contains(name));
+    own_names.extend(
+        declared
+            .iter()
+            .filter(|(name, _)| built.contains_key(name))
+            .map(|(_, at)| *at),
+    );
+    product_of(returned, &built, own_names)
+}
+
+/// The names a helper uses for anything but reading a member (`users.x`,
+/// `users.x(..)`) or giving the value back. Such a use can replace a method:
+/// `users['save'] = fake`, `Object.defineProperty(users, 'save', ..)`.
+struct OtherUses<'a, 'b> {
+    /// Offsets of the names in the returned value that ripr read.
+    given: &'b [usize],
+    names: HashSet<&'a str>,
+}
+
+impl<'a> OtherUses<'a, '_> {
+    fn root(&mut self, target: &Expression<'a>) {
+        if let Expression::Identifier(name) = target.without_parentheses() {
+            self.names.insert(name.name.as_str());
+        }
+    }
+}
+
+impl<'a> Visit<'a> for OtherUses<'a, '_> {
+    fn visit_identifier_reference(&mut self, name: &oxc_ast::ast::IdentifierReference<'a>) {
+        if !self.given.contains(&(name.span.start as usize)) {
+            self.names.insert(name.name.as_str());
+        }
+    }
+
+    fn visit_static_member_expression(
+        &mut self,
+        member: &oxc_ast::ast::StaticMemberExpression<'a>,
+    ) {
+        if !matches!(&member.object, Expression::Identifier(_)) {
+            oxc_ast_visit::walk::walk_static_member_expression(self, member);
+        }
+    }
+
+    fn visit_simple_assignment_target(
+        &mut self,
+        target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
+    ) {
+        if let oxc_ast::ast::SimpleAssignmentTarget::StaticMemberExpression(member) = target {
+            self.root(&member.object);
+        }
+        oxc_ast_visit::walk::walk_simple_assignment_target(self, target);
+    }
+
+    fn visit_unary_expression(&mut self, unary: &oxc_ast::ast::UnaryExpression<'a>) {
+        if unary.operator == oxc_syntax::operator::UnaryOperator::Delete
+            && let Expression::StaticMemberExpression(member) = &unary.argument
+        {
+            self.root(&member.object);
+        }
+        oxc_ast_visit::walk::walk_unary_expression(self, unary);
+    }
 }
 
 fn product_of(
