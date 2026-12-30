@@ -1339,7 +1339,9 @@ the checked expression does not run that function (#22675). An app object can
 hand out many functions, and a test of an error in `app.close()` saw nothing of
 one in `app.setLimit`, also when it calls `app.setLimit(1)` before. The checked
 expression names the function itself or through locals of the test
-(`const run = () => app.setLimit(-1)`). One that calls nothing (`error.message`)
+(`const run = () => app.setLimit(-1)`). A method of the same name that the test
+defines on its own object (`const other = { setLimit() { .. } }`) is another
+function, unless that object takes the name from elsewhere. One that calls nothing (`error.message`)
 does not say where its error came from: there it is enough that the test names
 the function. The rule needs one declaration of the name, `function` or
 `const`, and no other use in the owner than as a property of the same name. A

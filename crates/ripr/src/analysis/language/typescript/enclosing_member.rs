@@ -111,11 +111,91 @@ pub(super) fn checks_all(
         }
         at += 1;
     }
-    let names_it = |name: &String| checked.iter().any(|text| has_word(text, name));
+    let names_it = |name: &String| {
+        checked
+            .iter()
+            .any(|text| uses_handed_out(text, &texts, name))
+    };
     let alone = observed.trim().chars().all(is_javascript_identifier_char);
     let calls = checked[0].contains('(')
         || alone && checked.get(1).is_some_and(|value| value.contains('('));
     !calls || names.iter().all(names_it)
+}
+
+/// Whether `text` uses `name` other than on an object of the test that defines
+/// a member of that name itself (`const other = { setLimit() { .. } }`).
+fn uses_handed_out(text: &str, test: &[String], name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + name.len()..]);
+        if before.ends_with(is_javascript_identifier_char)
+            || after.starts_with(is_javascript_identifier_char)
+            || defines_member(before, after)
+        {
+            return false;
+        }
+        let Some(receiver) = before.trim_end().strip_suffix('.') else {
+            return true;
+        };
+        let (ahead, receiver) = split_word(receiver.trim_end().trim_end_matches('?'));
+        if receiver.is_empty() || ahead.ends_with('.') {
+            return true;
+        }
+        !test
+            .iter()
+            .filter_map(|text| stored_value(text, receiver))
+            .any(|value| only_defines(&value, name))
+    })
+}
+
+/// Whether `value` is an object literal that defines a member `name` and takes
+/// nothing of that name, and no spread, from elsewhere.
+fn only_defines(value: &str, name: &str) -> bool {
+    let value = value.trim_start_matches(|ch: char| ch == '=' || ch.is_whitespace());
+    if !value.starts_with('{') || value.contains("...") {
+        return false;
+    }
+    let mut defined = false;
+    for (at, _) in value.match_indices(name) {
+        let (before, after) = (&value[..at], &value[at + name.len()..]);
+        if before.ends_with(is_javascript_identifier_char)
+            || after.starts_with(is_javascript_identifier_char)
+        {
+            continue;
+        }
+        if !defines_member(before, after) {
+            return false;
+        }
+        defined = true;
+    }
+    defined
+}
+
+/// Whether a name between `before` and `after` is the key of a member:
+/// `{ add: ..`, `{ add() { ..` or `{ async add() { ..`.
+fn defines_member(before: &str, after: &str) -> bool {
+    let before = before.trim_end().trim_end_matches('*');
+    let (ahead, word) = split_word(before);
+    let before = if word == "async" { ahead } else { before };
+    if !in_braces(before) {
+        return false;
+    }
+    let after = after.trim_start();
+    if after.starts_with(':') {
+        return true;
+    }
+    let mut depth = 0usize;
+    let end = after.starts_with('(').then(|| {
+        after.find(|ch| {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+    });
+    end.flatten()
+        .is_some_and(|end| after[end + 1..].trim_start().starts_with('{'))
 }
 
 /// Every identifier of `text`, member names left out.
@@ -166,11 +246,28 @@ fn stored_value(text: &str, name: &str) -> Option<String> {
 }
 
 /// `text` with its comments left out. Where a quote inside a regular expression
-/// hides the end of a string, each line is cut at its first spaced `//`.
+/// hides the end of a string, block comments go first, and then each line is cut
+/// at its first `//` that is no part of an address or an escape.
 fn without_comments(text: &str) -> String {
     super::committed_snapshot::blank_comments(text).unwrap_or_else(|| {
-        text.lines()
-            .map(|line| line.split(" //").next().unwrap_or(line))
+        let mut code = String::new();
+        let mut rest = text;
+        while let Some((before, comment)) = rest.split_once("/*") {
+            let Some((_, after)) = comment.split_once("*/") else {
+                break;
+            };
+            code.push_str(before);
+            code.push(' ');
+            rest = after;
+        }
+        code.push_str(rest);
+        code.lines()
+            .map(|line| {
+                let cut = line
+                    .match_indices("//")
+                    .find(|(at, _)| !line[..*at].ends_with([':', '\\']));
+                cut.map_or(line, |(at, _)| &line[..at])
+            })
             .collect::<Vec<_>>()
             .join("\n")
     })
@@ -184,7 +281,8 @@ fn has_word(text: &str, name: &str) -> bool {
 }
 
 /// Whether a `${ ... }` of the raw text holds the name. The masked text blanks
-/// templates whole, so a call there would go unseen.
+/// templates whole, so a call there would go unseen. A comment can hide where
+/// the placeholder ends, so then the rest of the text counts.
 fn in_interpolation(text: &str, name: &str) -> bool {
     text.match_indices("${").any(|(at, _)| {
         let inside = &text[at + 2..];
@@ -208,7 +306,9 @@ fn in_interpolation(text: &str, name: &str) -> bool {
             }
             false
         });
-        has_word(&inside[..end.unwrap_or(inside.len())], name)
+        let held = &inside[..end.unwrap_or(inside.len())];
+        let unsure = held.contains("/*") || held.contains("//");
+        has_word(if unsure { inside } else { held }, name)
     })
 }
 

@@ -1,7 +1,8 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 
 use super::{
-    function_names_at, has_word, in_interpolation, only_handed_out, stored_value, without_comments,
+    function_names_at, has_word, in_interpolation, only_handed_out, stored_value, uses_handed_out,
+    without_comments,
 };
 
 #[test]
@@ -94,6 +95,7 @@ fn a_name_in_a_template_placeholder_is_a_use() {
     assert!(!in_interpolation("go(`${addAll()}`)", "add"));
     assert!(in_interpolation("go(`${\"}\" && add()}`)", "add"));
     assert!(in_interpolation(r"go(`${'\'}' + add()}`)", "add"));
+    assert!(in_interpolation("go(`${/* } */ add()}`)", "add"));
 }
 
 #[test]
@@ -106,6 +108,8 @@ fn a_test_names_a_function_by_its_whole_name_outside_comments() {
         "go() // add\n",
         "/* add */ go()",
         "/'/.test(value); // add",
+        "/'/.test(value);//add",
+        "/'/.test(value); /* add */ go()",
     ] {
         assert!(!has_word(&without_comments(text), "add"), "{text}");
     }
@@ -130,5 +134,29 @@ fn a_local_is_followed_to_the_end_of_its_statement() {
     }
     for text in ["app.run = add;", "run == add;", "rerun = add;", "run(add);"] {
         assert_eq!(stored_value(text, "run"), None, "{text}");
+    }
+}
+
+#[test]
+fn a_member_that_the_test_defines_itself_is_not_the_handed_out_one() {
+    for (body, used) in [
+        ("const other = { add() { fail() } };", false),
+        ("const other = { size, async add (a) { fail() } };", false),
+        ("const other = { add: () => { fail() } };", false),
+        ("const other = { add: app.add };", true),
+        ("const other = { add(a) { return app.add(a) } };", true),
+        ("const other = { ...app, size: 1 };", true),
+        ("const other = { ...app, add: () => 1 };", true),
+        ("const other = { add };", true),
+        ("const other = Build();", true),
+        ("", true),
+    ] {
+        let test = [body.to_string()];
+        for call in ["() => other.add(1)", "() => other?.add(1)"] {
+            assert_eq!(uses_handed_out(call, &test, "add"), used, "{body} {call}");
+        }
+    }
+    for text in ["() => { add(1) }", "() => app.other.add(1)", "f(add)"] {
+        assert!(uses_handed_out(text, &[], "add"), "{text}");
     }
 }
