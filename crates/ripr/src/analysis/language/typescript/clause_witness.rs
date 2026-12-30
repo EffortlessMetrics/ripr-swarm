@@ -23,6 +23,97 @@ pub(super) fn other_clauses_permit(
     params: &[String],
     owner_source: Option<&str>,
 ) -> bool {
+    let inputs = CallFacts {
+        arguments,
+        params,
+        owner_source,
+        whole_inputs: false,
+    };
+    clauses_permit(source_line, left, right, &inputs)
+}
+
+/// [`other_clauses_permit`] for `arguments` that hold every parameter's value
+/// as the body reads it (an omitted argument is `undefined`, a default is
+/// applied), so a clause may also test such a value for truth (#20481).
+pub(super) fn other_clauses_permit_inputs(
+    source_line: &str,
+    left: &str,
+    right: &str,
+    arguments: &[String],
+    params: &[String],
+    owner_source: Option<&str>,
+) -> bool {
+    let inputs = CallFacts {
+        arguments,
+        params,
+        owner_source,
+        whole_inputs: true,
+    };
+    clauses_permit(source_line, left, right, &inputs)
+}
+
+/// Whether some other clause of the changed line is known to decide the whole
+/// condition at these inputs, so that the changed comparison does not.
+pub(super) fn another_clause_decides(
+    source_line: &str,
+    left: &str,
+    right: &str,
+    arguments: &[String],
+    params: &[String],
+    owner_source: Option<&str>,
+) -> bool {
+    let facts = CallFacts {
+        arguments,
+        params,
+        owner_source,
+        whole_inputs: true,
+    };
+    let Some(mut split) = extract_condition(source_line).and_then(split_top_level) else {
+        return false;
+    };
+    for clause in &mut split.clauses {
+        *clause = strip_group(clause);
+    }
+    let Some(changed) = unique_changed_clause(&split.clauses, left, right) else {
+        return false;
+    };
+    split.clauses.iter().enumerate().any(|(index, clause)| {
+        index != changed && facts.evaluate(clause) == Some(!split.and_joined)
+    })
+}
+
+/// The truth of a whole condition at the values of a strictness edit's
+/// parameters, or `None` when it is not known.
+pub(super) fn condition_value(
+    condition: &str,
+    values: &[String],
+    params: &[String],
+    owner_source: &str,
+) -> Option<bool> {
+    let facts = CallFacts {
+        arguments: values,
+        params,
+        owner_source: Some(owner_source),
+        whole_inputs: true,
+    };
+    let condition = strip_group(condition);
+    if !has_logical_operator(condition) {
+        return facts.evaluate(condition);
+    }
+    let split = split_top_level(condition)?;
+    let clauses: Vec<Option<bool>> = split
+        .clauses
+        .iter()
+        .map(|clause| facts.evaluate(strip_group(clause)))
+        .collect();
+    if clauses.contains(&Some(!split.and_joined)) {
+        return Some(!split.and_joined);
+    }
+    (!clauses.contains(&None)).then_some(split.and_joined)
+}
+
+fn clauses_permit(source_line: &str, left: &str, right: &str, facts: &CallFacts<'_>) -> bool {
+    let owner_source = facts.owner_source;
     let Some(condition) = extract_condition(source_line) else {
         return !has_logical_operator(source_line)
             && !joined_across_lines(source_line, owner_source);
@@ -38,11 +129,6 @@ pub(super) fn other_clauses_permit(
     }
     let Some(changed) = unique_changed_clause(&split.clauses, left, right) else {
         return false;
-    };
-    let facts = CallFacts {
-        arguments,
-        params,
-        owner_source,
     };
     split
         .clauses
@@ -579,6 +665,8 @@ struct CallFacts<'a> {
     arguments: &'a [String],
     params: &'a [String],
     owner_source: Option<&'a str>,
+    /// `arguments` are the values the body reads, not the call's own text.
+    whole_inputs: bool,
 }
 
 /// A plain literal argument.
@@ -586,6 +674,23 @@ enum Literal {
     Bool(bool),
     Number(f64),
     Text(String),
+    Null,
+    Undefined,
+}
+
+impl Literal {
+    fn is_truthy(&self) -> bool {
+        match self {
+            Self::Bool(value) => *value,
+            Self::Number(value) => *value != 0.0,
+            Self::Text(text) => !text.is_empty(),
+            Self::Null | Self::Undefined => false,
+        }
+    }
+
+    fn is_nullish(&self) -> bool {
+        matches!(self, Self::Null | Self::Undefined)
+    }
 }
 
 impl CallFacts<'_> {
@@ -596,10 +701,15 @@ impl CallFacts<'_> {
         let negations = clause.chars().take_while(|ch| *ch == '!').count();
         let rest = clause.get(negations..)?.trim();
         if is_identifier(rest) {
-            let Literal::Bool(value) = self.argument_for(rest)? else {
-                return None;
+            let value = match self.argument_for(rest)? {
+                Literal::Bool(value) => value,
+                literal if self.whole_inputs => literal.is_truthy(),
+                _ => return None,
             };
             return Some(value ^ (negations % 2 == 1));
+        }
+        if let Some(literal) = self.field(rest) {
+            return Some(literal.is_truthy() ^ (negations % 2 == 1));
         }
         if let Some(value) = self.number_predicate(rest) {
             return Some(value ^ (negations % 2 == 1));
@@ -612,7 +722,8 @@ impl CallFacts<'_> {
         let operator = COMPARISONS
             .iter()
             .find(|operator| tail.starts_with(**operator))?;
-        let literal = parse_literal(tail.get(operator.len()..)?.trim())?;
+        let literal = parse_literal(tail.get(operator.len()..)?.trim())
+            .filter(|literal| self.whole_inputs || !literal.is_nullish())?;
         let argument = self.read_operand(rest.get(..at)?.trim())?;
         compare(&argument, operator, &literal)
     }
@@ -657,12 +768,18 @@ impl CallFacts<'_> {
             return self.argument_for(operand);
         }
         if let Some(name) = operand.strip_prefix("typeof ") {
-            let kind = match self.argument_for(name.trim())? {
+            let name = name.trim();
+            let kind = match self.argument_for(name).or_else(|| self.field(name))? {
                 Literal::Bool(_) => "boolean",
                 Literal::Number(_) => "number",
                 Literal::Text(_) => "string",
+                Literal::Null => "object",
+                Literal::Undefined => "undefined",
             };
             return Some(Literal::Text(kind.to_string()));
+        }
+        if let Some(literal) = self.field(operand) {
+            return Some(literal);
         }
         let name = operand.strip_suffix(".length")?;
         if !is_identifier(name) {
@@ -672,6 +789,22 @@ impl CallFacts<'_> {
             Literal::Text(text) => Some(Literal::Number(text.encode_utf16().count() as f64)),
             _ => None,
         }
+    }
+
+    /// The literal a call's object holds in the field `operand` reads
+    /// (`o.kind`), for the values of a strictness edit, when the owner writes
+    /// no field of that object and hands it to no one.
+    fn field(&self, operand: &str) -> Option<Literal> {
+        if !self.whole_inputs {
+            return None;
+        }
+        let (base, field) = operand.split_once('.')?;
+        let index = self.params.iter().position(|param| param == base)?;
+        if held_value(self.owner_source?, base, Some(field)) != HeldValue::Kept {
+            return None;
+        }
+        let value = super::strictness_edit::field_value(self.arguments.get(index)?, field)?;
+        parse_literal(value.trim())
     }
 
     /// The literal argument the call passes for owner parameter `name`.
@@ -690,18 +823,26 @@ impl CallFacts<'_> {
         }) {
             return None;
         }
-        parse_literal(self.arguments.get(index)?.trim())
+        let argument = self.arguments.get(index)?.trim();
+        parse_literal(argument)
+            // Only a strictness edit's values say what `null` and an omitted
+            // argument become in the body.
+            .filter(|literal| self.whole_inputs || !literal.is_nullish())
+            .or_else(|| super::string_argument::literal_string_value(argument).map(Literal::Text))
     }
 }
 
 fn is_identifier(text: &str) -> bool {
-    oxc_syntax::identifier::is_identifier_name(text) && !matches!(text, "true" | "false")
+    oxc_syntax::identifier::is_identifier_name(text)
+        && !matches!(text, "true" | "false" | "null" | "undefined")
 }
 
 fn parse_literal(text: &str) -> Option<Literal> {
     match text {
         "true" => return Some(Literal::Bool(true)),
         "false" => return Some(Literal::Bool(false)),
+        "null" => return Some(Literal::Null),
+        "undefined" => return Some(Literal::Undefined),
         _ => {}
     }
     let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
@@ -719,8 +860,23 @@ fn parse_literal(text: &str) -> Option<Literal> {
 }
 
 /// Compare an argument with a clause literal. Mixed kinds are unknown (loose
-/// equality coerces them), and so are ordering comparisons of strings.
+/// equality coerces them), and so are ordering comparisons of strings. `null`
+/// and `undefined` are the exception: they loosely equal only each other.
 fn compare(argument: &Literal, operator: &str, literal: &Literal) -> Option<bool> {
+    if argument.is_nullish() || literal.is_nullish() {
+        let loosely = argument.is_nullish() && literal.is_nullish();
+        let strictly = matches!(
+            (argument, literal),
+            (Literal::Null, Literal::Null) | (Literal::Undefined, Literal::Undefined)
+        );
+        return match operator {
+            "===" => Some(strictly),
+            "!==" => Some(!strictly),
+            "==" => Some(loosely),
+            "!=" => Some(!loosely),
+            _ => None,
+        };
+    }
     match (argument, literal) {
         (Literal::Number(left), Literal::Number(right)) => {
             let order = left.partial_cmp(right)?;
@@ -748,6 +904,101 @@ fn compare(argument: &Literal, operator: &str, literal: &Literal) -> Option<bool
     }
 }
 
+/// What the owner text up to some point does to the value a call passed in
+/// `name`, or in the field `name.field`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum HeldValue {
+    Kept,
+    /// Written on the way, so the call's own value may never arrive.
+    Written,
+    /// Another field is written, or the object is handed on, so a clause or a
+    /// write elsewhere may not see what the call passed.
+    Shared,
+}
+
+pub(super) fn held_value(source: &str, name: &str, field: Option<&str>) -> HeldValue {
+    let (code, closed) = lex_code(source);
+    if !closed || name_written(&code, name, true) {
+        return HeldValue::Written;
+    }
+    // `arguments[0] = 3` writes a parameter without its name.
+    let mut shared = !super::mock_payload_guard::identifier_offsets(&code, "arguments").is_empty();
+    let Some(field) = field else {
+        return if shared {
+            HeldValue::Shared
+        } else {
+            HeldValue::Kept
+        };
+    };
+    // The first copy is the owner's own signature.
+    for start in super::mock_payload_guard::identifier_offsets(&code, name)
+        .into_iter()
+        .skip(1)
+    {
+        let head = code[..start].trim_end();
+        if head.ends_with('.') && !head.ends_with("...") {
+            continue;
+        }
+        let mut rest = code[start + name.len()..].trim_start();
+        let mut fields = Vec::new();
+        while let Some(member) = rest.strip_prefix("?.").or_else(|| rest.strip_prefix('.')) {
+            let member = member.trim_start();
+            let end = member
+                .find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$')))
+                .unwrap_or(member.len());
+            if end == 0 {
+                break;
+            }
+            fields.push(&member[..end]);
+            rest = member[end..].trim_start();
+        }
+        let written = starts_with_assignment(rest)
+            || rest.starts_with("++")
+            || rest.starts_with("--")
+            || starts_with_word(rest, "of")
+            || starts_with_word(rest, "in")
+            || head.ends_with("++")
+            || head.ends_with("--")
+            || ends_with_word(head, "delete")
+            // `[o.kind] = ..`, `(o.kind) = ..`, `o.kind! = ..`
+            || rest
+                .strip_prefix([']', '}', ')', '!'])
+                .is_some_and(|tail| starts_with_assignment(tail.trim_start()))
+            // `(o.kind as any) = ..`
+            || (starts_with_word(rest, "as")
+                && rest
+                    .split_once(')')
+                    .is_some_and(|(_, tail)| starts_with_assignment(tail.trim_start())));
+        match fields.as_slice() {
+            [first] if written && *first == field => return HeldValue::Written,
+            // Another field: a clause may read it (`o.id = 1; if (o.id || ..)`).
+            [_] if written => shared = true,
+            // `o.save()` can write `o`; so can `o["kind"] = 3`.
+            [] | [_] if rest.starts_with(['(', '[', '`']) => shared = true,
+            // `const { kind } = o`, `!o`, `if (o)`, `o && ..`, `o == null`.
+            [] => {
+                let tested = head.ends_with('!')
+                    || ends_with_word(head, "typeof")
+                    || ["&&", "==", "!="].iter().any(|next| rest.starts_with(next))
+                    || (rest.starts_with(')')
+                        && head
+                            .strip_suffix('(')
+                            .is_some_and(|before| ends_with_word(before.trim_end(), "if")))
+                    || head
+                        .strip_suffix('=')
+                        .is_some_and(|before| before.trim_end().ends_with('}'));
+                shared |= !tested;
+            }
+            _ => {}
+        }
+    }
+    if shared {
+        HeldValue::Shared
+    } else {
+        HeldValue::Kept
+    }
+}
+
 /// Whether the owner text may rebind `name` anywhere: an assignment of any
 /// spelling (`=`, `+=`, `&&=`, `??=`), `++` / `--`, a `const` / `let` / `var`
 /// / `function` / `catch` declaration of the same name, a loop head
@@ -758,6 +1009,11 @@ fn compare(argument: &Literal, operator: &str, literal: &Literal) -> Option<bool
 /// `signature_first` skips the first copy (the owner's own parameter); a
 /// global such as `Number` passes `false`, so every copy is read.
 fn name_written(source: &str, name: &str, signature_first: bool) -> bool {
+    // `d ?.kind` reads as an operand without a base name. An empty name is
+    // found everywhere, and the search below would not move past it.
+    if name.is_empty() {
+        return true;
+    }
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
     let bytes = source.as_bytes();
     let mut from = 0usize;

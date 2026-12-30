@@ -1,0 +1,14 @@
+# RIPR-SPEC-0028: a bare `*` and a `/` that change places in a header (#20977).
+[[extend]]
+id = "RIPR-SPEC-0028"
+code = [
+  "crates/ripr/src/analysis/language/python/positional_only_marker.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/positional_only_marker_tests.rs::a_star_changed_to_a_slash_is_not_seen_by_an_ordinary_call",
+  "crates/ripr/src/analysis/language/python/positional_only_marker_tests.rs::a_call_that_one_marker_refuses_keeps_exposed",
+]
+fixtures = [
+  "fixtures/python_star_to_slash_first_by_keyword_control",
+  "fixtures/python_star_to_slash_ordinary_calls",
+]

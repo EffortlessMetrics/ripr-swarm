@@ -42,12 +42,16 @@ pub(in crate::analysis::language::python) fn owner_with(
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
-        rival_definition_modules: Vec::new(),
+        rival_definition_modules: Default::default(),
+        used_otherwise: false,
+        used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
+        same_class_dispatch: Vec::new(),
         module_callees: Vec::new(),
         opaque_callees: Vec::new(),
         opaque_decorator: None,
@@ -72,6 +76,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         route_app_aliases: Vec::new(),
         pydantic_validator: false,
         generated_machine_reach: Vec::new(),
+        returned_by_decorators: Vec::new(),
     }
 }
 
@@ -635,6 +640,7 @@ fn unevaluated_approx_band_limit_names_pytests_default_rel_and_abs() -> Result<(
         owner,
         super::super::approx_band::PythonBandSource {
             text: owner_source,
+            old_text: None,
             sole_line_replacement: false,
         },
         &candidates,

@@ -1,0 +1,24 @@
+# Registers the awaited async check-helper fixtures, their control and the
+# proof tests (#20539) under RIPR-SPEC-0197 rule 7.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/syntax/ra/awaited_helper/tests.rs::a_helper_awaited_on_the_spot_is_admitted",
+  "crates/ripr/src/analysis/syntax/ra/awaited_helper/tests.rs::a_helper_future_the_test_may_not_poll_is_refused",
+  "crates/ripr/src/analysis/syntax/ra/awaited_helper/tests.rs::a_helper_that_defers_its_own_code_is_refused",
+  "crates/ripr/tests/awaited_async_test_helper.rs::an_awaited_async_helper_lends_its_assertion",
+  "crates/ripr/tests/awaited_async_test_helper.rs::a_helper_future_the_test_does_not_await_on_the_spot_keeps_the_gap",
+  "crates/ripr/tests/awaited_async_test_helper.rs::an_awaited_helper_that_defers_its_own_assertion_keeps_the_gap",
+  "crates/ripr/tests/awaited_async_test_helper.rs::an_awaited_helper_earns_no_strong_credit_without_a_discriminating_read",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/ra/awaited_helper.rs",
+]
+fixtures = [
+  "fixtures/rust_awaited_async_helper_lends_assertion",
+  "fixtures/rust_awaited_async_helper_dropped_future",
+]
+outputs = [
+  "fixtures/rust_awaited_async_helper_lends_assertion/expected/check.json",
+  "fixtures/rust_awaited_async_helper_dropped_future/expected/check.json",
+]
