@@ -29,6 +29,7 @@ mod observation_tail_return;
 mod preparation;
 mod shared_lines;
 mod transitional;
+mod undecided_preview_state;
 mod wording_migrations;
 
 /// Result of a single fixture run: violation lines + optional run output.
@@ -2107,7 +2108,7 @@ fn compare_golden_with(
         matches: aliased
             || normalized_expected == normalized_actual
             || (allow_wording_migrations
-                && wording_migrations::matches_after_migration(
+                && undecided_preview_state::matches_after_migration(
                     surface,
                     &normalized_expected,
                     &normalized_actual,

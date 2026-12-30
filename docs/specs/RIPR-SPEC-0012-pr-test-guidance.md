@@ -210,10 +210,20 @@ comparison is never read as a match. A receipt without the identity is not a
 completed producer receipt for readers that require one. The comparison is
 git's own: untracked files are not compared, and paths git was told to skip
 (`assume-unchanged`, `skip-worktree`) or normalizes (line endings) read as
-unchanged. A `--head` that never resolved to a commit id is left as the
-receipt already shows it. A CI checkout of a pull request's merge ref with
-`--head` naming the pull request's head commit is such a difference whenever
-the base has moved; the generated workflow checks out the head commit.
+unchanged. Edits to files inside a submodule are also not compared: only the
+submodule commit the superproject records is, so a submodule with uncommitted
+edits at that commit reads as unchanged. The comparison waits no longer than
+what is left of the run's `--timeout-ms` budget; one that runs out of time is
+`worktree_head_unverified` (#19107). A `--head` that never resolved to a
+commit id has no commit to compare with, so it is `worktree_head_unverified`
+too, with a `null` identity. A receipt that ends as `failed` or
+`limited_timeout` before the comparison found a match also has a `null`
+identity; it adds no limitation of its own, and readers take it as
+`worktree_head_unverified` by the rule below. A CI checkout of a pull
+request's merge ref with `--head` naming the pull request's head commit is
+such a difference whenever the base has moved; the workflow that
+`ripr init --ci github` generates for a user's repository checks out the head
+commit.
 Readers of `base_sha` and `head_sha` carry the limitation through (#19107).
 The gate's `producer_subject` keeps the shas, which name the diff range, and
 adds `worktree_limitation` plus a decision warning, so the status is not

@@ -105,6 +105,11 @@ impl ConsumedRustSources {
         self.paths.contains_key(relative)
     }
 
+    /// Every path this producer attempted to capture as an analyzed source.
+    pub(crate) fn observed_paths(&self) -> impl Iterator<Item = &Path> {
+        self.paths.keys().map(PathBuf::as_path)
+    }
+
     /// Resolve an observed relative key of an analyzed source. The consumer
     /// owns admission under the snapshot root; this carrier never reads or
     /// canonicalizes the filesystem.

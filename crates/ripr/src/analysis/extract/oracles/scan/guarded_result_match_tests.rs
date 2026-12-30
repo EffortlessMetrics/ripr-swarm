@@ -1602,3 +1602,26 @@ fn one_pathological_variant_arm() {
              form: {text}"
     );
 }
+
+/// A run of blank or comment lines above a match is walked once, and every
+/// line of it still answers with the match below, as a scan from that line
+/// did.
+#[test]
+fn next_code_offsets_match_a_scan_from_every_line() {
+    for text in [
+        "",
+        "\n",
+        "\n\n  \nmatch x {\n\n}\n  ",
+        "a\n   b\n\n\n\u{a0}c\n",
+        "   ",
+    ] {
+        let starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+            .collect::<Vec<_>>();
+        let scanned = starts
+            .iter()
+            .map(|&start| text.len() - text[start..].trim_start().len())
+            .collect::<Vec<_>>();
+        assert_eq!(super::next_code_offsets(text, &starts), scanned, "{text:?}");
+    }
+}
