@@ -427,6 +427,7 @@ fn evidence_lines_emits_typescript_test_runner_when_framework_detected() {
         own_manifest_framework: Some(TsFramework::Ava),
         own_config_framework: None,
         own_test_script_runs_file: false,
+        script_framework_config: None,
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     };
@@ -450,6 +451,7 @@ fn evidence_lines_no_typescript_test_runner_when_no_framework() {
         own_manifest_framework: None,
         own_config_framework: None,
         own_test_script_runs_file: false,
+        script_framework_config: None,
         confidence: TsPackageConfidence::None,
         limitations: vec![TsPackageLimitation::PackageRootNotFound],
     };
@@ -849,6 +851,7 @@ fn make_discovery(
         own_manifest_framework: None,
         own_config_framework: None,
         own_test_script_runs_file: false,
+        script_framework_config: None,
         confidence: TsPackageConfidence::High,
         limitations: Vec::new(),
     }
@@ -1233,6 +1236,57 @@ fn verify_command_is_withheld_on_windows_for_a_path_double_quotes_would_expand()
             Some(format!("npx --no-install vitest run '{file}'"))
         );
     }
+}
+
+#[test]
+fn verify_command_carries_only_a_package_local_script_config() {
+    let command = |framework, config: &str, windows| {
+        let mut discovery = make_discovery(Some("."), Some(framework), None);
+        discovery.script_framework_config = Some((TsFramework::Jest, config.to_string()));
+        verify_command_for_discovery_on(&discovery, Path::new("tests/a.test.ts"), windows)
+    };
+    for (windows, quoted) in [
+        (false, "'conf/unit jest.js'"),
+        (true, "\"conf/unit jest.js\""),
+    ] {
+        assert_eq!(
+            command(TsFramework::Jest, "conf/unit jest.js", windows),
+            Some(format!(
+                "npx --no-install jest --config {quoted} --coverage=false tests/a.test.ts"
+            ))
+        );
+        // The command without the flag would load another config, so a config
+        // it cannot carry leaves no command at all.
+        for config in [
+            "../../jest.config.js",
+            "conf/../../jest.config.js",
+            "..",
+            "/etc/jest.config.js",
+            "~/jest.config.js",
+            "$CONFIG_DIR/jest.js",
+            "a`b.js",
+            "%CONF%.js",
+            "a;b.js",
+            "a\\b.js",
+        ] {
+            assert_eq!(
+                command(TsFramework::Jest, config, windows),
+                None,
+                "{config}"
+            );
+        }
+    }
+    let mut vitest = make_discovery(Some("."), Some(TsFramework::Vitest), Some(TsRunner::Yarn));
+    vitest.script_framework_config = Some((TsFramework::Vitest, "conf/vite.ts".to_string()));
+    assert_eq!(
+        verify_command_for_discovery_on(&vitest, Path::new("tests/a.test.ts"), false),
+        Some("yarn vitest run --config conf/vite.ts tests/a.test.ts".to_string())
+    );
+    // Another framework's command does not read the Jest config.
+    assert_eq!(
+        command(TsFramework::Vitest, "../jest.config.js", false),
+        Some("npx --no-install vitest run tests/a.test.ts".to_string())
+    );
 }
 
 #[test]
@@ -1675,7 +1729,7 @@ fn a_missing_test_script_cannot_take_a_file() {
 
 #[test]
 fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
-    let cases: [(&str, Option<&str>); 24] = [
+    let cases: [(&str, Option<&str>); 27] = [
         (r#"{"devDependencies":{"qunit":"^2"}}"#, Some("qunit")),
         // The `playwright` script word does not hide component testing.
         (
@@ -1712,6 +1766,16 @@ fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
         (
             r#"{"devDependencies":{"@tapjs/core":"1","qunit":"1"}}"#,
             None,
+        ),
+        (r#"{"devDependencies":{"ubqtest":"2","qunit":"1"}}"#, None),
+        (
+            r#"{"scripts":{"test":"ubq"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
+        // Its tests assert through a plugin's context object (#21703).
+        (
+            r#"{"devDependencies":{"@japa/runner":"5"}}"#,
+            Some("@japa/runner"),
         ),
         // A recognised runner beside it may own the reaching tests.
         (r#"{"devDependencies":{"qunit":"1","jest":"29"}}"#, None),
@@ -1780,6 +1844,7 @@ fn route_discovery(
         own_manifest_framework,
         own_config_framework,
         own_test_script_runs_file,
+        script_framework_config: None,
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     }

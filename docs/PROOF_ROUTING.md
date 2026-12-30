@@ -180,12 +180,18 @@ The landed manifest covers these packs. Paths and commands are pinned in
 | `output-contracts` | `crates/ripr/src/output/`, schema docs | output contracts, goldens, fixtures | yes |
 | `traceability-capabilities` | `.ripr/traceability.toml`, capability docs | traceability, capabilities | no |
 | `xtask-report` | `xtask/src/` report producers | focused xtask tests, report checks | partial |
-| `analysis-fixture` | `crates/ripr/src/analysis/`, `fixtures/` | workspace tests, fixtures, goldens | yes |
+| `analysis-fixture` | `crates/ripr/src/analysis/`, `crates/ripr-contract/src/analysis/`, `fixtures/` | workspace tests, fixtures, goldens, fixture contracts | yes |
 | `editor-lsp` | `editors/vscode/`, `crates/ripr/src/lsp/` | extension compile/package, LSP smoke | yes |
 | `release-package` | versions, changelogs, release workflows | full release proof, never routed away | yes |
 
 A surface in more than one pack runs the union. A surface in no pack runs
-the full proof.
+the full proof. The router counts both the removed path and the new path
+of a move so an unknown source still triggers full proof.
+
+The advisory `rust_product` risk pack in `policy/ci-risk-packs.toml` covers
+both crates' source trees and Cargo manifests. It does not choose proof packs.
+For example, `src/bounded_input.rs` in either crate still selects full proof
+because it falls outside the analysis directory and matches no other pack.
 
 ## Claim boundary
 

@@ -25,8 +25,8 @@
 //! ordinary reading.
 
 mod built;
-mod names;
-mod raised;
+pub(in crate::analysis::classify) mod names;
+pub(in crate::analysis::classify) mod raised;
 
 use self::built::Built;
 use self::names::Builds;
@@ -849,7 +849,7 @@ fn fixed_text(format: &str) -> Option<Vec<String>> {
 }
 
 /// The self type `impl Display for T` spells as one bare name, and the `impl`.
-fn impl_of_owner(
+pub(in crate::analysis::classify) fn impl_of_owner(
     file: &ast::SourceFile,
     owner: &FunctionSummary,
     source: &str,
@@ -1105,7 +1105,7 @@ fn is_result_of(ty: &ast::Type, error_type: &str) -> bool {
 }
 
 /// `#[test]` and attributes that change nothing about the run.
-fn plain_test_attribute(attr: &str) -> bool {
+pub(in crate::analysis::classify) fn plain_test_attribute(attr: &str) -> bool {
     let attr = attr.trim();
     attr == "#[test]" || attr.starts_with("#[allow(") || attr.starts_with("#[doc")
 }
@@ -1137,12 +1137,15 @@ impl Value {
 }
 
 /// The top-level statements of one test.
-struct TestBody {
+pub(in crate::analysis::classify) struct TestBody {
     function: ast::Fn,
+    /// How often each macro call is a statement of the body, without spaces;
+    /// empty when an attribute gates the body.
+    calls: std::cell::OnceCell<std::collections::BTreeMap<String, usize>>,
 }
 
 impl TestBody {
-    fn read(test: &TestSummary) -> Option<Self> {
+    pub(in crate::analysis::classify) fn read(test: &TestSummary) -> Option<Self> {
         let parse = parse_clean_source_file(&test.body)?;
         let mut functions = parse.tree().items().filter_map(|item| match item {
             ast::Item::Fn(function) => Some(function),
@@ -1158,7 +1161,10 @@ impl TestBody {
         {
             return None;
         }
-        Some(Self { function })
+        Some(Self {
+            function,
+            calls: std::cell::OnceCell::new(),
+        })
     }
 
     /// Read `assert_eq!(<value>.to_string(), "text")`.
@@ -1203,11 +1209,16 @@ impl TestBody {
     }
 
     /// The assertion is a statement of the test's own body, exactly once.
-    fn runs_at_top_level(&self, oracle: &OracleFact) -> bool {
+    pub(in crate::analysis::classify) fn runs_at_top_level(&self, oracle: &OracleFact) -> bool {
         let wanted = compact(oracle.text.trim().trim_end_matches(';'));
-        let Some(list) = self.function.body().and_then(|body| body.stmt_list()) else {
-            return false;
-        };
+        self.calls
+            .get_or_init(|| self.top_level_calls().unwrap_or_default())
+            .get(&wanted)
+            == Some(&1)
+    }
+
+    fn top_level_calls(&self) -> Option<std::collections::BTreeMap<String, usize>> {
+        let list = self.function.body()?.stmt_list()?;
         // `#![cfg(..)]` at the top of the body gates the whole test.
         let gated = list
             .syntax()
@@ -1218,19 +1229,21 @@ impl TestBody {
                 (text.starts_with("cfg(") && text != "cfg(test)") || !names::is_inert(&attr)
             });
         if gated {
-            return false;
+            return None;
         }
-        let matching = |expr: Option<ast::Expr>| {
-            matches!(&expr, Some(ast::Expr::MacroExpr(call))
-                if compact(&call.syntax().text().to_string()) == wanted)
-        };
-        list.statements()
-            .filter(|statement| {
-                matches!(statement, ast::Stmt::ExprStmt(statement) if matching(statement.expr()))
-            })
-            .count()
-            + usize::from(matching(list.tail_expr()))
-            == 1
+        let mut calls = std::collections::BTreeMap::new();
+        let statements = list.statements().filter_map(|statement| match statement {
+            ast::Stmt::ExprStmt(statement) => statement.expr(),
+            _ => None,
+        });
+        for expr in statements.chain(list.tail_expr()) {
+            if let ast::Expr::MacroExpr(call) = expr {
+                *calls
+                    .entry(compact(&call.syntax().text().to_string()))
+                    .or_insert(0) += 1;
+            }
+        }
+        Some(calls)
     }
 
     /// The initializer of the test's only binding of `name`, a top-level
@@ -1240,7 +1253,11 @@ impl TestBody {
         self.sole_let(name, allow_mut)?.initializer()
     }
 
-    fn sole_let(&self, name: &str, allow_mut: bool) -> Option<ast::LetStmt> {
+    pub(in crate::analysis::classify) fn sole_let(
+        &self,
+        name: &str,
+        allow_mut: bool,
+    ) -> Option<ast::LetStmt> {
         let mut bindings = self
             .function
             .syntax()
@@ -1291,7 +1308,7 @@ impl TestBody {
     }
 }
 
-fn bare_name(expr: &ast::Expr) -> Option<String> {
+pub(in crate::analysis::classify) fn bare_name(expr: &ast::Expr) -> Option<String> {
     let ast::Expr::PathExpr(path) = expr else {
         return None;
     };
@@ -1445,7 +1462,7 @@ fn error_call(expr: &ast::Expr) -> Option<ast::Expr> {
     }
 }
 
-fn parse_expression(text: &str) -> Option<ast::Expr> {
+pub(in crate::analysis::classify) fn parse_expression(text: &str) -> Option<ast::Expr> {
     let parse = parse_clean_source_file(&format!("fn expression() {{ {text} }}"))?;
     let mut items = parse.tree().items();
     let (Some(ast::Item::Fn(function)), None) = (items.next(), items.next()) else {

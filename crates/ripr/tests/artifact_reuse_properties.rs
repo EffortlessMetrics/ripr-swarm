@@ -20,11 +20,10 @@
 //!
 //! Every case first asserts its fixture: the check reports exactly one
 //! predicate finding per generated change, the artifact file exists, and
-//! every reported finding id is selected by both routes. Two controls show
-//! the comparison is able to fail: a different finding's output is not
-//! accepted as equal, and an artifact reused against a changed diff is
-//! refused rather than answered. These are static classes; nothing here
-//! claims a runtime mutation outcome.
+//! every reported finding id is selected by both routes. Controls challenge
+//! the finding comparison, a changed diff and an artifact whose recorded
+//! linked languages differ from the binary's capabilities. These static classes
+//! make no claim about a runtime mutation outcome.
 //!
 //! Each case starts the binary several times per finding, so the default case
 //! count is small. Raise it locally with `PROPTEST_CASES=100 cargo test -p
@@ -35,6 +34,11 @@ use proptest::test_runner::Config;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
 
 const DEFAULT_CASES: u32 = 4;
 const CRATE: &str = "artifact_reuse_subject";
@@ -192,14 +196,16 @@ struct TempRepo {
 impl TempRepo {
     fn create(files: &[(String, String)]) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_temp_dir().join(format!(
             "ripr-fuzz-artifact-reuse-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         // The printed commands quote a path that contains whitespace, and the
         // relations below match and split them unquoted. Refuse such a host
-        // here with a clear message instead of failing later on a count.
+        // here with a clear message instead of failing later on a count. (An
+        // 8.3 short name such as `RUNNER~1` also prints quoted, which is why
+        // the root is built under the canonical temp spelling, #19665.)
         if root.to_string_lossy().contains(char::is_whitespace) {
             return Err(format!(
                 "temp root {} contains whitespace; set TMPDIR (TEMP on Windows) to a path without it for this suite",
@@ -493,6 +499,53 @@ fn a_different_finding_does_not_compare_equal() -> Result<(), String> {
     let (fresh, reused) = normalized(&run.repo, &fresh, &reused, 1)?;
     if fresh == reused {
         return Err("two different findings compared equal".to_string());
+    }
+    Ok(())
+}
+
+/// Run with `--features ripr-contract/lang-perl` to change only the linked
+/// capability while keeping the facade feature set at its default.
+#[test]
+fn saved_checks_bind_the_linked_languages_reported_by_capabilities() -> Result<(), String> {
+    let run = checked(&control_subject())?;
+    let id = run.ids.first().ok_or("control produced no finding")?;
+    let source = run.repo.reused();
+    run.repo.explain(&source, id)?;
+    let caps = run.repo.ripr_ok(&["capabilities", "--json"])?;
+    let caps: Value = serde_json::from_str(&caps).map_err(|error| error.to_string())?;
+    let languages = caps["languages"].as_array().ok_or("missing languages")?;
+    let mut bits = String::new();
+    for name in ["rust", "typescript", "javascript", "python", "perl"] {
+        let available = languages
+            .iter()
+            .find(|row| row["language"] == name)
+            .and_then(|row| row["adapter_compiled"].as_bool())
+            .ok_or_else(|| format!("missing availability for {name}"))?;
+        bits.push(if available { '1' } else { '0' });
+    }
+    let [_, path] = &source;
+    let data = std::fs::read(path).map_err(|error| error.to_string())?;
+    let mut artifact: Value = serde_json::from_slice(&data).map_err(|error| error.to_string())?;
+    let key = artifact["analyzer_version"]
+        .as_str()
+        .ok_or("missing analyzer version")?;
+    let component = format!("+linked-languages-v1:{bits}");
+    assert!(key.contains(&format!("{component}+languages:")), "{key}");
+    let flipped = if bits.pop() == Some('1') { '0' } else { '1' };
+    let other = format!("+linked-languages-v1:{bits}{flipped}");
+    for stale in [key.replace(&component, ""), key.replace(&component, &other)] {
+        artifact["analyzer_version"] = Value::String(stale);
+        run.repo
+            .write("check-artifact.json", &artifact.to_string())?;
+        let error = run
+            .repo
+            .explain(&source, id)
+            .err()
+            .ok_or("accepted stale artifact")?;
+        assert!(
+            error.contains("identity mismatch") && error.contains("analyzer_version"),
+            "{error}"
+        );
     }
     Ok(())
 }
