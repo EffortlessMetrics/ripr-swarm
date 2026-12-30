@@ -32,6 +32,9 @@
 //! A test's own helpers, the plain functions of its file and the plain methods
 //! of its class, are followed too, with the checks they hold (#21506).
 //!
+//! A test whose file the same diff changes is followed as it stands now, and
+//! counts only when it passes with the new line and fails with the old one.
+//!
 //! The module, the test's file and the `conftest.py` files over it must leave
 //! the names the run used alone: the module names nothing that writes a
 //! namespace, no workspace file assigns an attribute of such a name, and the
@@ -201,6 +204,11 @@ pub(in super::super) fn followed_test<'a>(
         if !untouched {
             return None;
         }
+        // A test changed beside the code counts as it stands now: it has to
+        // pass with the new line, and the old one has to fail it.
+        if test.constant_rebinding.edited_in_diff && !passes_now {
+            return None;
+        }
         let check = match helper {
             Some(place) => {
                 let helper = helpers.get(place)?;
@@ -299,7 +307,6 @@ fn runs_alone(test: &PythonTest, all_tests: &[PythonTest]) -> bool {
             .fixtures
             .iter()
             .all(|fixture| test.direct_parametrized.contains(fixture))
-        && !rebinding.edited_in_diff
         && !rebinding.module_opaque
         // Not `implicit_reach`: a helper runs only where the run meets it.
         && !rebinding.setup_reach

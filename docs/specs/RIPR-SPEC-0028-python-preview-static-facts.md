@@ -4884,6 +4884,9 @@ finding read `exposed`. Nothing is executed.
 - `unittest.TestCase` checks are read too: `assertEqual`, `assertIs`,
   `assertIn`, `assertTrue`, `assertIsNone`, the ordered comparisons, their
   negations, and `with self.assertRaises(E)` or `assertRaisesRegex(E, text)`.
+- A test whose file the same diff changes is followed as it stands now, because a
+  fix usually comes with its test. It counts only when it passes with the new line
+  and fails with the old one.
 
 ## Missing branch input guidance (#10705)
 
