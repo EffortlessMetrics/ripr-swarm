@@ -2180,6 +2180,7 @@ impl ClassifiedProbeEvidence {
             crate::analysis::classify::early_err_may_share_its_value(
                 context.probe,
                 owner,
+                &context.related_tests,
                 context.index,
                 context.owner_file_changed_lines.as_deref(),
             )
@@ -2673,6 +2674,13 @@ impl ClassifiedProbeEvidence {
                 context.index,
             )
         });
+        // #5334: tests that only a helper-built value connects to the change.
+        let is_helper_value_only = |test: &TestSummary| {
+            context
+                .helper_value_only
+                .iter()
+                .any(|only| std::ptr::eq(*only, test))
+        };
         // #20124: read only where the probe's line is the owner's sole change.
         let arm_float_change = context
             .owner_fn
@@ -3045,6 +3053,7 @@ impl ClassifiedProbeEvidence {
                         observation
                     }
                 },
+                reach_only: &is_helper_value_only,
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)
                 },
