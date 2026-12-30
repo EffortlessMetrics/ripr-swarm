@@ -895,19 +895,19 @@ fn assertion_shaped_next_step(
 fn infection_unknown_inspection_step(family: &ProbeFamily) -> &'static str {
     match family {
         ProbeFamily::Predicate => {
-            "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings."
+            "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side."
         }
         ProbeFamily::MatchArm => {
-            "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which match arm each input selects, then name an input that would select the changed arm. ripr.toml does not support fixture/builder value mappings."
+            "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which match arm each input selects, then name an input that would select the changed arm."
         }
         ProbeFamily::CallDeletion | ProbeFamily::SideEffect => {
-            "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see whether the call runs and what it does or changes that a test could observe, then name an input for which that observable effect would differ between the original and changed code. ripr.toml does not support fixture/builder value mappings."
+            "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see whether the call runs and what it does or changes that a test could observe, then name an input for which that observable effect would differ between the original and changed code."
         }
         ProbeFamily::ReturnValue
         | ProbeFamily::ErrorPath
         | ProbeFamily::FieldConstruction
         | ProbeFamily::StaticUnknown => {
-            "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see what the changed expression produces for each, then name an input for which the original and changed code would produce different results. ripr.toml does not support fixture/builder value mappings."
+            "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see what the changed expression produces for each, then name an input for which the original and changed code would produce different results."
         }
     }
 }
