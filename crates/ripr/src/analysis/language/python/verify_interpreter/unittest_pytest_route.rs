@@ -50,20 +50,18 @@ pub(super) fn route_unittest_through_pytest(
         .find_map(|line| line.strip_prefix(SUGGESTED))
         .map(str::to_string)
         .filter(|command| command_names_unittest(command))
-    {
-        if let Some(pytest_cmd) =
+        && let Some(pytest_cmd) =
             rewrite_unittest_command(&suggested, &file, windows).or_else(pytest_from_qualified)
-        {
-            for line in evidence.iter_mut() {
-                if line
-                    .strip_prefix(SUGGESTED)
-                    .is_some_and(|command| command == suggested)
-                {
-                    *line = format!("{SUGGESTED}{pytest_cmd}");
-                }
+    {
+        for line in evidence.iter_mut() {
+            if line
+                .strip_prefix(SUGGESTED)
+                .is_some_and(|command| command == suggested)
+            {
+                *line = format!("{SUGGESTED}{pytest_cmd}");
             }
-            converted = true;
         }
+        converted = true;
     }
 
     for (index, line) in evidence.iter_mut().enumerate() {
@@ -89,18 +87,16 @@ pub(super) fn route_unittest_through_pytest(
         converted = true;
     }
 
-    if converted {
-        if let Some(qualified) = qualified {
-            let node = format!("{file}::{}", qualified.replace('.', "::"));
-            if let Some(line) = evidence.iter_mut().find(|line| line.starts_with(TEST_NODE)) {
-                *line = format!("{TEST_NODE}{node}");
-            } else {
-                let at = evidence
-                    .iter()
-                    .position(|line| line.starts_with(CONFIDENCE))
-                    .map_or(evidence.len(), |at| at + 1);
-                evidence.insert(at, format!("{TEST_NODE}{node}"));
-            }
+    if converted && let Some(qualified) = qualified {
+        let node = format!("{file}::{}", qualified.replace('.', "::"));
+        if let Some(line) = evidence.iter_mut().find(|line| line.starts_with(TEST_NODE)) {
+            *line = format!("{TEST_NODE}{node}");
+        } else {
+            let at = evidence
+                .iter()
+                .position(|line| line.starts_with(CONFIDENCE))
+                .map_or(evidence.len(), |at| at + 1);
+            evidence.insert(at, format!("{TEST_NODE}{node}"));
         }
     }
 }

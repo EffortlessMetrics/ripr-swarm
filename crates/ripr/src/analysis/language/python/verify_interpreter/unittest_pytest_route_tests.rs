@@ -41,7 +41,7 @@ const UNITTEST_PLACEMENT: &[&str] = &[
     "test_verify_command: python -m unittest tests.test_mod.ClampTest.test_clamp (test_clamp)",
 ];
 
-fn suggested_command<'a>(evidence: &'a [String]) -> Result<&'a str, String> {
+fn suggested_command(evidence: &[String]) -> Result<&str, String> {
     evidence
         .iter()
         .find_map(|line| line.strip_prefix("suggested_verify_command: "))
