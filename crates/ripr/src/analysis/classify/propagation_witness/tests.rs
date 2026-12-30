@@ -2569,3 +2569,12 @@ fn format_tail(
 ) -> Option<PropagationWitnessV1> {
     format_tail_witness(probe, owner, source, sinks, &Default::default(), &|_| false)
 }
+
+/// #17514: the character in front of a number can be wider than one byte.
+#[test]
+fn a_float_exponent_is_read_after_a_wide_character() {
+    assert!(float_exponent_ends("\u{2028}2.5e"));
+    assert!(float_exponent_ends("→1e"));
+    assert!(!float_exponent_ends("é1e"), "`é1e` is a name, like `x1e`");
+    assert!(!float_exponent_ends("→size"));
+}

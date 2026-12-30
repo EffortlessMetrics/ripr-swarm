@@ -20,6 +20,8 @@
 //! The listing-cache types serve the TypeScript adapter and the leaf probes
 //! serve the Python adapter, so each half compiles only with its language.
 
+#[cfg(feature = "lang-python")]
+use crate::analysis::committed_source::{EntryKind, entry_kind_at};
 #[cfg(feature = "lang-typescript")]
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "lang-typescript")]
@@ -31,7 +33,7 @@ use std::sync::Arc;
 #[cfg(feature = "lang-typescript")]
 /// How a root-relative path is spelled on disk.
 #[derive(Debug, PartialEq, Eq, Hash)]
-pub(crate) enum DiskSpelling {
+pub enum DiskSpelling {
     /// Every component is listed in exactly this spelling.
     Exact,
     /// Some component is listed only in another letter case.
@@ -46,7 +48,7 @@ pub(crate) enum DiskSpelling {
 #[cfg(feature = "lang-typescript")]
 /// One directory's entry names.
 #[derive(Debug, Default)]
-pub(crate) struct DirNames {
+pub struct DirNames {
     exact: HashSet<String>,
     /// Lowercased name → how many entries fold to it.
     lowered: HashMap<String, usize>,
@@ -56,9 +58,9 @@ pub(crate) struct DirNames {
 impl DirNames {
     /// Every entry name in the absolute directory `dir`, or `None` when any
     /// part of the listing fails.
-    pub(crate) fn read(dir: &Path) -> Option<Self> {
+    pub fn read(dir: &Path) -> Option<Self> {
         let mut names = Self::default();
-        for entry in std::fs::read_dir(dir).ok()? {
+        for entry in crate::analysis::committed_source::read_dir_at(dir).ok()? {
             let name = entry.ok()?.file_name().to_string_lossy().into_owned();
             *names.lowered.entry(name.to_lowercase()).or_default() += 1;
             names.exact.insert(name);
@@ -68,19 +70,19 @@ impl DirNames {
 
     /// Whether `name` is listed in exactly this spelling. `None` when an
     /// entry differing only in letter case is listed, with or without it.
-    pub(crate) fn spells(&self, name: &str) -> Option<bool> {
+    pub fn spells(&self, name: &str) -> Option<bool> {
         let exact = self.exact.contains(name);
         let folded = self.folded_count(name);
         (folded == usize::from(exact)).then_some(exact)
     }
 
     /// Whether some entry is `name` in any letter case.
-    pub(crate) fn lists_folded(&self, name: &str) -> bool {
+    pub fn lists_folded(&self, name: &str) -> bool {
         self.folded_count(name) > 0
     }
 
     /// Whether some entry's name, lowercased, satisfies `matches`.
-    pub(crate) fn any_folded(&self, mut matches: impl FnMut(&str) -> bool) -> bool {
+    pub fn any_folded(&self, mut matches: impl FnMut(&str) -> bool) -> bool {
         self.lowered.keys().any(|name| matches(name))
     }
 
@@ -93,7 +95,7 @@ impl DirNames {
 /// The spelling of `relative` under `root`, listing each directory on the
 /// way through `names_in` (absolute directory → its names), so a caller can
 /// supply a cached listing.
-pub(crate) fn spelling_with(
+pub fn spelling_with(
     root: &Path,
     relative: &Path,
     mut names_in: impl FnMut(&Path) -> Option<Arc<DirNames>>,
@@ -131,7 +133,7 @@ pub(crate) fn spelling_with(
 ///
 /// Only the last component is read: callers probe one candidate name below
 /// a directory whose spelling is already known.
-pub(crate) fn leaf_listed_exactly(path: &Path) -> bool {
+pub fn leaf_listed_exactly(path: &Path) -> bool {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return true;
     };
@@ -140,7 +142,7 @@ pub(crate) fn leaf_listed_exactly(path: &Path) -> bool {
     } else {
         parent
     };
-    let Ok(entries) = std::fs::read_dir(parent) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(parent) else {
         return true;
     };
     let mut readable = true;
@@ -157,30 +159,30 @@ pub(crate) fn leaf_listed_exactly(path: &Path) -> bool {
 #[cfg(feature = "lang-python")]
 /// [`Path::exists`] in the modeled tools' letter-case rules: a path present
 /// only under another letter case does not exist.
-pub(crate) fn exists_exactly(path: &Path) -> bool {
-    path.exists() && leaf_listed_exactly(path)
+pub fn exists_exactly(path: &Path) -> bool {
+    crate::analysis::committed_source::exists_at(path) && leaf_listed_exactly(path)
 }
 
 #[cfg(feature = "lang-python")]
 /// [`Path::is_file`] in the modeled tools' letter-case rules.
-pub(crate) fn is_file_exactly(path: &Path) -> bool {
-    path.is_file() && leaf_listed_exactly(path)
+pub fn is_file_exactly(path: &Path) -> bool {
+    crate::analysis::committed_source::is_file_at(path) && leaf_listed_exactly(path)
 }
 
 #[cfg(feature = "lang-python")]
 /// [`Path::is_dir`] in the modeled tools' letter-case rules.
-pub(crate) fn is_dir_exactly(path: &Path) -> bool {
-    path.is_dir() && leaf_listed_exactly(path)
+pub fn is_dir_exactly(path: &Path) -> bool {
+    crate::analysis::committed_source::is_dir_at(path) && leaf_listed_exactly(path)
 }
 
 #[cfg(feature = "lang-python")]
-/// [`std::fs::symlink_metadata`] in the modeled tools' letter-case rules: a
+/// [`entry_kind_at`] in the modeled tools' letter-case rules: a
 /// path present only under another letter case reads as
 /// [`std::io::ErrorKind::NotFound`].
-pub(crate) fn symlink_metadata_exactly(path: &Path) -> std::io::Result<std::fs::Metadata> {
-    let metadata = std::fs::symlink_metadata(path)?;
+pub fn entry_kind_exactly(path: &Path) -> std::io::Result<EntryKind> {
+    let kind = entry_kind_at(path)?;
     if leaf_listed_exactly(path) {
-        Ok(metadata)
+        Ok(kind)
     } else {
         Err(std::io::Error::from(std::io::ErrorKind::NotFound))
     }

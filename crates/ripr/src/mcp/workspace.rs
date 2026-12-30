@@ -21,6 +21,7 @@ use crate::lsp::diagnostic_budget::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -614,8 +615,20 @@ pub(crate) struct Snapshot {
     /// existed carry `None`; their card reads fail closed with
     /// `no_snapshot` instead of silently missing the card surface.
     pub(crate) card_producers: Option<super::repair_card::SnapshotCardProducers>,
+    /// The Python and TypeScript bytes the findings producer read (#20432),
+    /// compared by every evidence read. Held beside `card_producers`, which a
+    /// workspace with no Rust source never has.
+    pub(crate) preview_sources: crate::analysis::consumed_source::ConsumedRustSources,
+    /// Canonical item id to the first of its files that no evidence read
+    /// compares (#20432), filled once at commit by
+    /// `repair::record_uncompared_sources`.
+    pub(super) uncompared_sources: BTreeMap<String, PathBuf>,
     /// The committed check input for the separate, on-demand CLI gap route.
     pub(super) gap_repair_output: Option<crate::app::CheckOutput>,
+    /// The revisions this snapshot's diff analyzed, so a projected CLI start
+    /// names the same base (#20435). Host facts for that route only: not part
+    /// of the snapshot identity.
+    pub(super) analyzed_revisions: Option<crate::analysis::AnalyzedRevisions>,
     pub(crate) budget: DiagnosticBudget,
     pub(crate) selection: DiagnosticBudgetResult,
     /// The producer's RIPR-SPEC-0112 working-tree facts bound at commit time
@@ -731,6 +744,19 @@ impl LanguageScope {
     }
 }
 
+/// `source_currentness` on an item whose source file is not compared with
+/// what the analysis consumed (#20432).
+const SOURCE_CURRENTNESS_NOT_CHECKED: &str = "not_checked";
+
+impl Snapshot {
+    /// The file of this item that no evidence read compares, if any.
+    pub(crate) fn uncompared_source(&self, item: &GapItem) -> Option<&Path> {
+        self.uncompared_sources
+            .get(&item.canonical_id)
+            .map(PathBuf::as_path)
+    }
+}
+
 /// The scope-relevant working-tree facts one snapshot was analyzed against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ScopeFacts {
@@ -759,6 +785,44 @@ impl ScopeFacts {
 }
 
 impl Snapshot {
+    /// One sentence about untracked files whose tests count, or may count,
+    /// toward this snapshot (#20437), or `None`. Only a working-tree refresh
+    /// reads test files from disk, so only it can relate a test Git does not
+    /// hold; a committed refresh lists a gap such a test closes.
+    fn untracked_tests_read_note(&self) -> Option<String> {
+        if self.source != RefreshSource::Worktree {
+            return None;
+        }
+        let reading = crate::output::analyzed_revisions::untracked_reading(
+            &self.findings,
+            &self.scope.untracked,
+        );
+        let may_hold = crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
+            .replace("these results", "this snapshot");
+        if !reading.read.is_empty() {
+            let listing =
+                crate::output::analyzed_revisions::name_paths(&reading.read, str::to_string);
+            let verb = crate::output::analyzed_revisions::UNTRACKED_READ_VERB;
+            let others = if reading.rest_may_hold_tests {
+                let rest =
+                    crate::output::analyzed_revisions::name_paths(&reading.rest, str::to_string);
+                format!(" Other untracked files are present ({rest}), and {may_hold}.")
+            } else {
+                String::new()
+            };
+            return Some(format!(
+                "tests in untracked files ({listing}) were read and {verb} this snapshot, so a gap they close is not listed; Git does not hold them: run `git add <paths>` before you commit, or a committed refresh will not see them.{others}"
+            ));
+        }
+        reading.rest_may_hold_tests.then(|| {
+            let listing =
+                crate::output::analyzed_revisions::name_paths(&reading.rest, str::to_string);
+            format!(
+                "untracked files are present ({listing}) and {may_hold}; run `git add <paths>` for the test files among them before you commit, or a committed refresh will not see them."
+            )
+        })
+    }
+
     /// The withheld-custody reason when this worktree snapshot's saved source
     /// or `HEAD` changed between its findings and seam inventory passes, so
     /// reads route the agent to refresh again instead of to a producer fact.
@@ -879,6 +943,9 @@ impl Snapshot {
                 )
             })?;
         items.sort_by(|left, right| left.canonical_id.cmp(&right.canonical_id));
+        gaps::mark_shared_ids(&mut items).map_err(|error| {
+            AttemptFailure::new(CODE_ANALYSIS_FAILED, error, "retry with ripr_refresh")
+        })?;
 
         let scope = ScopeFacts::from_output(output);
         let snapshot_id = snapshot_identity(
@@ -927,7 +994,10 @@ impl Snapshot {
             withheld,
             findings: output.findings.clone(),
             card_producers: None,
+            preview_sources: Default::default(),
+            uncompared_sources: Default::default(),
             gap_repair_output: None,
+            analyzed_revisions: output.analyzed_revisions.clone(),
             budget,
             selection,
             scope,
@@ -961,6 +1031,24 @@ impl Snapshot {
         self.items
             .iter()
             .find(|item| item.canonical_id == id || item.finding_id == id)
+    }
+
+    /// [`Self::require_item`] for the reads and the repair start that answer
+    /// for one item and cannot list its siblings (#20431): a canonical id
+    /// several items share is refused, naming each member's finding id, so
+    /// none of them is picked silently. `ripr_get_gap` alone serves the first
+    /// member and discloses the group.
+    pub(crate) fn require_single_item(&self, id: &str) -> Result<&GapItem, AttemptFailure> {
+        let item = self.require_item(id)?;
+        if !item.is_id_shared() || id != item.canonical_id {
+            return Ok(item);
+        }
+        Err(gaps::shared_id_refusal(
+            item,
+            self.items
+                .iter()
+                .filter(|member| member.canonical_id == item.canonical_id),
+        ))
     }
 
     /// The served item for `id`, or the typed refusal: `owner_opt_out` when
@@ -1191,8 +1279,9 @@ pub(crate) struct WorkspaceSession {
 }
 
 /// The per-item facts a re-check compares (#18063): class, related-test count
-/// and the producer static limitation, keyed by canonical id. Kept instead of
-/// the whole previous snapshot so the session holds one snapshot's evidence.
+/// and the producer static limitation, grouped by canonical id (#20431: one id
+/// can name several items). Kept instead of the whole previous snapshot so the
+/// session holds one snapshot's evidence.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct SnapshotDigest {
     pub(crate) snapshot_id: String,
@@ -1200,7 +1289,7 @@ pub(crate) struct SnapshotDigest {
     /// subject, not a re-check) and the capture source, reported beside it.
     pub(crate) base: Option<String>,
     pub(crate) source: RefreshSource,
-    pub(crate) items: std::collections::BTreeMap<String, ItemDigest>,
+    pub(crate) items: std::collections::BTreeMap<String, Vec<ItemDigest>>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -1208,25 +1297,77 @@ pub(crate) struct ItemDigest {
     pub(crate) class: String,
     pub(crate) related_tests_total: Option<u64>,
     pub(crate) static_limitation: Option<String>,
+    /// Pairs and addresses the members of a shared id; neither is a compared
+    /// fact, since an edit elsewhere moves lines and finding id ordinals.
+    pub(crate) line: u64,
+    pub(crate) finding_id: String,
+}
+
+impl ItemDigest {
+    fn same_facts(&self, other: &Self) -> bool {
+        self.class == other.class
+            && self.related_tests_total == other.related_tests_total
+            && self.static_limitation == other.static_limitation
+    }
+}
+
+/// Pair the previous and current members of one canonical id, both in source
+/// order, returning each current member's previous one; unpaired members were
+/// added or removed. Nothing but source order tells members apart, so pairing
+/// must never hide a class change: an unchanged count pairs in order; a changed
+/// count pairs (same line first) only when every member of the larger side
+/// holds the same facts, so no choice of partner changes what is reported.
+/// Otherwise nothing is paired: every earlier member is removed and every
+/// current one added.
+fn pair_members<'a>(before: &'a [ItemDigest], now: &[ItemDigest]) -> Vec<Option<&'a ItemDigest>> {
+    if before.len() == now.len() {
+        return before.iter().map(Some).collect();
+    }
+    let larger = if before.len() > now.len() {
+        before
+    } else {
+        now
+    };
+    let mut paired = vec![None; now.len()];
+    if !larger.windows(2).all(|pair| pair[0].same_facts(&pair[1])) {
+        return paired;
+    }
+    let passes: [fn(&ItemDigest, &ItemDigest) -> bool; 2] =
+        [|before, now| before.line == now.line, |_, _| true];
+    let mut free = before.iter().map(Some).collect::<Vec<_>>();
+    for matches in passes {
+        for (item, slot) in now.iter().zip(paired.iter_mut()) {
+            if slot.is_none() {
+                *slot = free
+                    .iter_mut()
+                    .find(|candidate| candidate.is_some_and(|before| matches(before, item)))
+                    .and_then(Option::take);
+            }
+        }
+    }
+    paired
 }
 
 impl SnapshotDigest {
     pub(crate) fn of(snapshot: &Snapshot) -> Self {
-        let items = snapshot
-            .items
-            .iter()
-            .map(|item| {
-                let core = &item.evidence_core;
-                (
-                    item.canonical_id.clone(),
-                    ItemDigest {
-                        class: item.class.clone(),
-                        related_tests_total: core["related_tests_total"].as_u64(),
-                        static_limitation: core["static_limitation"].as_str().map(str::to_string),
-                    },
-                )
-            })
-            .collect();
+        let mut items = std::collections::BTreeMap::<String, Vec<ItemDigest>>::new();
+        for item in &snapshot.items {
+            let core = &item.evidence_core;
+            items
+                .entry(item.canonical_id.clone())
+                .or_default()
+                .push(ItemDigest {
+                    class: item.class.clone(),
+                    related_tests_total: core["related_tests_total"].as_u64(),
+                    static_limitation: core["static_limitation"].as_str().map(str::to_string),
+                    line: item.line(),
+                    finding_id: item.finding_id.clone(),
+                });
+        }
+        // Source order, which [`pair_members`] relies on.
+        for members in items.values_mut() {
+            members.sort_by_key(|member| member.line);
+        }
         Self {
             snapshot_id: snapshot.snapshot_id.clone(),
             base: snapshot.base.clone(),
@@ -1258,38 +1399,65 @@ fn since_previous_digests(previous: &SnapshotDigest, now: &SnapshotDigest) -> Va
     let mut related_changed = Vec::new();
     let mut unchanged = 0_usize;
     let mut unchanged_limited = Vec::new();
-    for (id, item) in &now.items {
-        match previous.items.get(id) {
-            None => added.push(json!(id)),
-            Some(before) => {
-                if before.class != item.class {
-                    class_changed.push(json!({
+    let mut removed_from_group = false;
+    for (id, members) in &now.items {
+        let before_members = previous.items.get(id).map_or(&[][..], Vec::as_slice);
+        // A shared id cannot say which member moved, so an entry also names
+        // the finding id that reads it now (#20431).
+        let shared = members.len() > 1;
+        let entry = |item: &ItemDigest, mut entry: Value| {
+            if shared {
+                entry["finding_id"] = json!(item.finding_id);
+            }
+            entry
+        };
+        let paired = pair_members(before_members, members);
+        for (item, before) in members.iter().zip(&paired) {
+            let Some(before) = before else {
+                added.push(json!(if shared { &item.finding_id } else { id }));
+                continue;
+            };
+            if before.class != item.class {
+                class_changed.push(entry(
+                    item,
+                    json!({
                         "canonical_id": id,
                         "before": before.class,
                         "after": item.class,
-                    }));
-                } else {
-                    unchanged += 1;
-                    if let Some(limit) = &item.static_limitation {
-                        unchanged_limited.push(json!({
+                    }),
+                ));
+            } else {
+                unchanged += 1;
+                if let Some(limit) = &item.static_limitation {
+                    unchanged_limited.push(entry(
+                        item,
+                        json!({
                             "canonical_id": id,
                             "static_limitation": limit,
-                        }));
-                    }
+                        }),
+                    ));
                 }
-                if before.related_tests_total != item.related_tests_total {
-                    related_changed.push(json!({
+            }
+            if before.related_tests_total != item.related_tests_total {
+                related_changed.push(entry(
+                    item,
+                    json!({
                         "canonical_id": id,
                         "before": before.related_tests_total,
                         "after": item.related_tests_total,
-                    }));
-                }
+                    }),
+                ));
             }
         }
-    }
-    for id in previous.items.keys() {
-        if !now.items.contains_key(id) {
+        let kept = paired.iter().flatten().count();
+        for _ in kept..before_members.len() {
             removed.push(json!(id));
+            removed_from_group = true;
+        }
+    }
+    for (id, members) in &previous.items {
+        if !now.items.contains_key(id) {
+            removed.extend(members.iter().map(|_| json!(id)));
         }
     }
     let capped = |mut list: Vec<Value>| {
@@ -1321,6 +1489,11 @@ fn since_previous_digests(previous: &SnapshotDigest, now: &SnapshotDigest) -> Va
     let (class_changed, class_changed_total) = capped(class_changed);
     let (related_changed, related_changed_total) = capped(related_changed);
     let (unchanged_limited, unchanged_limited_total) = capped(unchanged_limited);
+    let mut note = note.to_string();
+    // #20431: a removed id can still list items when several shared it.
+    if removed_from_group {
+        note.push_str(". A removed id that is still listed names several items: each entry is one earlier item not carried over. When their count changed and they could not be told apart, every earlier one is listed removed and every current one added");
+    }
     json!({
         "previous_snapshot_id": previous.snapshot_id,
         "previous_base": previous.base,
@@ -1774,8 +1947,15 @@ impl WorkspaceSession {
                 })
                 .all(|item| GapListFilter::default().excludes_exposed_by_default(item))
         {
-            outcome["label"] =
-                json!("no test gap found: every finding is already gripped by existing tests");
+            outcome["label"] = match snapshot.untracked_tests_read_note() {
+                // #20437: not "existing" tests when Git does not hold them.
+                Some(_) => json!(
+                    "no test gap listed: every finding is gripped by a test, and a test in an untracked file Git does not hold may count (see limitations)"
+                ),
+                None => {
+                    json!("no test gap found: every finding is already gripped by existing tests")
+                }
+            };
         }
         // #13280: a zero-item no-scope snapshot examined no behavior, from
         // either capture source (#13096); say so beside the typed kind so
@@ -1842,11 +2022,24 @@ impl WorkspaceSession {
                 "the list is deterministic for its snapshot identity; a refresh replaces the snapshot and its identities",
             ],
         });
+        if let Some(note) = snapshot.untracked_tests_read_note()
+            && let Some(limitations) = document["limitations"].as_array_mut()
+        {
+            limitations.push(json!(note));
+        }
         // Additive (#12921): the filtered items reached only by a proof harness
         // ripr does not evaluate. A subset of the `no_static_path` items and
         // never test coverage; absent when zero.
         if scope.proof_harness_only > 0 {
             document["proof_harness_only"] = json!(scope.proof_harness_only);
+        }
+        // #20431: say how to address rows that share a canonical_id.
+        if snapshot.items.iter().any(GapItem::is_id_shared)
+            && let Some(limitations) = document["limitations"].as_array_mut()
+        {
+            limitations.push(json!(
+                "rows with canonical_gap_group_size share a canonical_id: pass a row's finding_id to ripr_get_gap to read that row"
+            ));
         }
         // Additive (#14138): findings `ripr check` withholds for an owner
         // opt-out are not items; disclose their count and reason. Absent when
@@ -1878,11 +2071,29 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
         let mut document = item.document(&snapshot.snapshot_id);
+        // #20432: never claim currentness over a file that no read compares
+        // with what the analysis consumed.
+        if snapshot.uncompared_source(item).is_some()
+            && let Some(currentness) = document.pointer_mut("/item/source_currentness")
+            && currentness.as_str() == Some("candidate_current")
+        {
+            *currentness = Value::from(SOURCE_CURRENTNESS_NOT_CHECKED);
+        }
         mark_stale_after_failure(&mut document, self);
+        // #20431: a read by a shared canonical id serves the first member and
+        // names the group, so the others are not silently dropped.
+        if item.is_id_shared() && canonical_id == item.canonical_id {
+            document["shared_id"] = gaps::shared_id_disclosure(
+                item,
+                snapshot
+                    .items
+                    .iter()
+                    .filter(|member| member.canonical_id == item.canonical_id),
+            );
+        }
         // A live session transaction binds the reserved repair-attempt link;
         // without one the link stays the explicit null the projection sets.
-        if let Some(attempt_id) =
-            self.live_repair_attempt(&snapshot.snapshot_id, &item.canonical_id)
+        if let Some(attempt_id) = self.live_repair_attempt(&snapshot.snapshot_id, item.address())
             && let Some(links) = document
                 .pointer_mut("/item/links")
                 .and_then(Value::as_object_mut)
@@ -1946,8 +2157,16 @@ impl WorkspaceSession {
         requested: Option<&str>,
     ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
-        let item = snapshot.require_item(canonical_id)?;
+        let item = snapshot.require_single_item(canonical_id)?;
         let mut document = item.limitation_document(&snapshot.snapshot_id);
+        // Said where `ripr_get_gap` reads `not_checked`. The limitation
+        // schema is closed, so the disclosure is a `limitations` line.
+        if let Some(path) = snapshot.uncompared_source(item)
+            && item.evidence_core["source_currentness"] == "candidate_current"
+            && let Some(limitations) = document["limitations"].as_array_mut()
+        {
+            limitations.push(Value::from(super::repair::uncompared_source_note(path)));
+        }
         mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_LIMITATION_TOO_LARGE)
     }
@@ -2293,12 +2512,21 @@ fn worktree_scope_disclosure(snapshot: &Snapshot) -> Value {
         } else {
             named.join(", ")
         };
+        // #20437: an untracked test file is read from disk, so its tests can
+        // close a gap here that a committed read reopens. Never call such a
+        // file invisible.
+        let remedy = match snapshot.untracked_tests_read_note() {
+            Some(read) => format!(
+                "{read} Changes in untracked files are not analyzed as changed code; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`"
+            ),
+            None => "untracked files are invisible to this analysis; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`".to_string(),
+        };
         disclosure["untracked_edits"] = json!({
             "files": named,
             "total": scope.untracked.len(),
             "more": more,
             "listing_example": listing,
-            "remedy": "untracked files are invisible to this analysis; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`",
+            "remedy": remedy,
         });
     }
     if !scope.ignored.is_empty() {
@@ -2959,7 +3187,7 @@ pub(crate) fn run_check_cancellable(
             snapshot.profile = Some(SessionProfile::from_config(&config));
             return Ok(snapshot);
         }
-        let (output, language_view, findings_sources) =
+        let (output, language_view, mut findings_sources) =
             crate::app::check_workspace_with_config_typed(input, &config)
                 .map_err(|error| check_failure(&error, root, base, RefreshSource::Committed))?;
         // The seam inventory is gathered once inside this bounded attempt and
@@ -2967,6 +3195,14 @@ pub(crate) fn run_check_cancellable(
         // item's repair readiness (#8717) and the repair-card seam bindings
         // (RIPR-SPEC-0215). Readiness is projected before the snapshot identity
         // is computed, so the identity binds the admission decision.
+        // A committed refresh reads `HEAD` content for a dirty tracked file.
+        // Those bytes are not the file on disk, so a later read has nothing to
+        // compare the file with: drop it, and the item reads `not_checked`
+        // instead of a refusal that no refresh of the same source would clear.
+        let mut preview_sources = findings_sources.take_preview_sources();
+        preview_sources.retain_matching(|relative| {
+            crate::bounded_input::read_repository_file_bytes(Path::new(root).join(relative)).ok()
+        });
         #[cfg(test)]
         after_worktree_findings_hook::run();
         let inventory = super::repair_card::gather_seam_inventory(root, &config, &output.findings)?;
@@ -2975,7 +3211,7 @@ pub(crate) fn run_check_cancellable(
         // say they agree.
         if let Some(reason) =
             committed_over_uncommitted_refusal(&output, &findings_sources, &inventory, || {
-                dirty_rust_routed_paths(Path::new(root), git_timeout)
+                dirty_rust_routed_paths(Path::new(root), &inventory, git_timeout)
             })
         {
             let admission = super::repair_admission::SeamAdmission::withheld(
@@ -2992,6 +3228,7 @@ pub(crate) fn run_check_cancellable(
             )?;
             snapshot.base = base.map(str::to_string);
             snapshot.language_view = language_view;
+            snapshot.preview_sources = preview_sources;
             snapshot.profile = Some(SessionProfile::from_config(&config));
             return Ok(snapshot);
         }
@@ -3018,6 +3255,7 @@ pub(crate) fn run_check_cancellable(
         // as the findings (#6825 review), so one committed snapshot cannot
         // disagree with itself across the two producers.
         super::repair_card::bind_snapshot_card_producers(root, inventory, &mut snapshot)?;
+        snapshot.preview_sources = preview_sources;
         if output.findings.iter().any(|finding| {
             finding.language == Some(crate::domain::LanguageId::Python)
                 && finding.canonical_gap.is_some()
@@ -3025,6 +3263,12 @@ pub(crate) fn run_check_cancellable(
             snapshot.gap_repair_output = Some(output);
         }
         Ok(snapshot)
+    };
+    let attempt = || {
+        attempt().map(|mut snapshot| {
+            super::repair::record_uncompared_sources(Path::new(root), &mut snapshot);
+            snapshot
+        })
     };
     use crate::analysis::cancellation::{
         self, AnalysisAbortKind, AnalysisCancellation, AnalysisCancellationToken,
@@ -3092,9 +3336,12 @@ fn run_worktree_check(
     base: Option<&str>,
 ) -> Result<Snapshot, AttemptFailure> {
     let root = input.root.clone();
-    let (output, language_view, findings_sources) =
+    let (output, language_view, mut findings_sources) =
         crate::app::check_workspace_worktree_with_config_typed(input, config)
             .map_err(|error| check_failure(&error, &root, base, RefreshSource::Worktree))?;
+    // A worktree refresh reads the files on disk, so a file that moved while
+    // it ran keeps its consumed digest and the next read refuses it.
+    let preview_sources = findings_sources.take_preview_sources();
     #[cfg(test)]
     after_worktree_findings_hook::run();
     // An inventory failure must not drop findings the producer already
@@ -3139,6 +3386,7 @@ fn run_worktree_check(
             snapshot.base = base.map(str::to_string);
             snapshot.language_view = language_view;
             super::repair_card::bind_snapshot_card_producers(&root, inventory, &mut snapshot)?;
+            snapshot.preview_sources = preview_sources;
             return Ok(snapshot);
         }
         Err(CustodyMiss {
@@ -3164,6 +3412,7 @@ fn run_worktree_check(
     };
     snapshot.base = base.map(str::to_string);
     snapshot.language_view = language_view;
+    snapshot.preview_sources = preview_sources;
     Ok(snapshot)
 }
 
@@ -3232,8 +3481,7 @@ fn worktree_custody(
 /// (`dirty_rust` lists them; it is evaluated only when needed and an
 /// unestablishable list fails closed). Dirty non-Rust files never withhold.
 /// Gitignored Rust files do withhold: discovery does not apply `.gitignore`, so
-/// the inventory reads them while the findings carrier has no captured
-/// observation of them (`establish_agreement` refuses, naming the path). A
+/// the inventory reads them, and the committed findings do not (#21936). A
 /// head the findings producer observed that differs from the inventory's also
 /// withholds; an unobserved head is not compared on the committed path.
 ///
@@ -3285,26 +3533,31 @@ fn committed_over_uncommitted_refusal(
 }
 
 /// The dirty tracked and untracked Rust-routed paths of the checkout, from the
-/// same committed-source probe the committed findings producer uses. Gitignored
-/// files are excluded (see the comment below).
+/// same committed-source probe the committed findings producer uses, and every
+/// other path the live-file `inventory` read that `HEAD` does not hold.
 ///
 /// `git_timeout` is the deadline `run_check` already resolved for the findings
 /// producer, so the probe and the check run under one value (#14386).
 fn dirty_rust_routed_paths(
     root: &Path,
+    inventory: &super::repair_card::SeamInventory,
     git_timeout: Option<std::time::Duration>,
 ) -> Result<Vec<String>, String> {
+    use crate::analysis::committed_source::{absent_at_head, with_overlay};
     let overlay = crate::analysis::committed_source::probe(root, git_timeout)
         .map_err(|error| error.to_string())?;
     let Some(overlay) = overlay else {
         return Ok(Vec::new());
     };
-    // Gitignored Rust files are deliberately not listed: the inventory can
-    // read them, but their enumeration is capped and descends into skipped
-    // directories, so including them would over-withhold clean checkouts. They
-    // are a stated residual (RIPR-SPEC-0211), as in worktree mode.
     let mut paths = overlay.dirty_source_paths();
     paths.extend(overlay.untracked_source_paths());
+    // An ignored file or one in a nested repository counts only when the
+    // inventory read it, so an ignored tree discovery skips withholds nothing.
+    let read = inventory.consumed_sources.observed_paths();
+    with_overlay(Some(Arc::new(overlay)), || {
+        let uncommitted = read.filter(|path| absent_at_head(&root.join(path)));
+        paths.extend(uncommitted.map(|path| path.to_string_lossy().replace('\\', "/")));
+    });
     paths.retain(|path| {
         crate::analysis::language::route(Path::new(path)) == Some(crate::domain::LanguageId::Rust)
     });

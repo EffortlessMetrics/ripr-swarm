@@ -1700,6 +1700,7 @@ fn seam_commit_step_refuses_when_the_run_did_not_analyze_the_dirt() {
         loaded_diff_origin: None,
         head_commit: Some("b".repeat(40)),
         working_tree,
+        ..Default::default()
     };
     let output = |analyzed_revisions, unanalyzed_working_tree| crate::app::CheckOutput {
         value_origins: Default::default(),
@@ -2472,6 +2473,27 @@ fn owner_call_gap_does_not_hide_the_stub_route() {
     more.push("safe test target".to_string());
     let reason = route_not_ready_reason(&none, "repair route not ready", &more, root);
     assert!(!reason.contains("--kind predicate"), "{reason}");
+}
+
+/// #20589: the refusal itself names the missing test link in plain words, not
+/// by the producer's two codes.
+#[test]
+fn route_not_ready_reason_names_the_missing_test_link_plainly() {
+    use crate::analysis::seams::SeamGripClass;
+    let entry = gate_entry(SeamGripClass::ActivationUnknown, Vec::new());
+    let missing = [
+        "producer-owned test symbol".to_string(),
+        "direct owner relationship".to_string(),
+    ];
+    let root = RefusalRoot::named(Path::new("/repo"));
+    let reason = route_not_ready_reason(&entry, "repair route not ready", &missing, root);
+    assert!(
+        reason.starts_with(
+            "repair route not ready (missing evidence: a test that calls this code directly)"
+        ) && !reason.contains("producer-owned")
+            && !reason.contains("owner relationship"),
+        "{reason}"
+    );
 }
 
 /// #11466: an opaque seam with no related test still names why the path is
@@ -4078,6 +4100,7 @@ fn dirty_origin_requires_captured_revisions_and_resolvable_git() -> Result<(), S
         loaded_diff_origin: None,
         head_commit: Some("b".repeat(40)),
         working_tree: true,
+        ..Default::default()
     };
     let Err(_error) = resolved_dirty_origin(Path::new("."), Some(&revisions)) else {
         return Err("missing origin was accepted".to_string());

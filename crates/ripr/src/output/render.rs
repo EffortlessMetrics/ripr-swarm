@@ -12,7 +12,7 @@ use crate::app::{
 use crate::config::RiprConfig;
 use crate::output::path::CheckoutAnchor;
 use crate::output::repo_exposure::TsFullRepoGuidance;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 /// Path (relative to the analyzed workspace root) where the
@@ -284,6 +284,7 @@ pub(crate) fn render_check_with_config_and_progress(
             |mut report| {
                 let owner_opt_outs =
                     withhold_repo_classified_owner_opt_outs(&mut report.classified);
+                let suppressed = repo_suppressed_seams(output, &report.classified, config)?;
                 Ok(
                     repo_exposure::render_repo_exposure_summary_json_with_owner_opt_outs(
                         &report.classified,
@@ -292,6 +293,7 @@ pub(crate) fn render_check_with_config_and_progress(
                         output.base.as_deref(),
                         output.mode.as_str(),
                         owner_opt_outs,
+                        &suppressed,
                     ),
                 )
             },
@@ -779,7 +781,13 @@ fn ripr_repo_canonical_actionable_summary(
         suppressions_path: config.suppressions().display_path(),
         ..badge::BadgePolicy::default()
     };
-    let summary = badge::ripr_canonical_actionable_gap_badge_summary(&report.classified, policy);
+    let suppressed = repo_suppressed_seams(output, &report.classified, config)?;
+    let mut summary = badge::ripr_canonical_actionable_gap_badge_summary_with_suppressed(
+        &report.classified,
+        &suppressed.seams,
+        policy,
+    );
+    summary.warnings.extend(suppressed.warnings);
     // A seam-capped inventory must not project its partial count as a clean
     // full-run badge (review round 1, #5261): the limit travels with the
     // summary so the public projection resolves to the limited state.
@@ -788,6 +796,70 @@ fn ripr_repo_canonical_actionable_summary(
         lexical_fallback_files: report.lexical_fallback_files.len(),
     };
     Ok((summary, scan))
+}
+
+/// The seams a live `exposure_gap` entry accepts, for the repo badges and
+/// `repo-exposure-summary-json`, which share one open-gap count (#20382). The
+/// matcher is the one `review-comments` uses for seams. It sees the whole
+/// inventory at once, so an id two seams share is never applied. A malformed
+/// manifest refuses, as it does for the diff badge.
+fn repo_suppressed_seams(
+    output: &CheckOutput,
+    classified: &[analysis::ClassifiedSeam],
+    config: &RiprConfig,
+) -> Result<suppressions::RepoSuppressedSeams, String> {
+    let entries =
+        suppressions::exposure_gap_suppression_entries(&load_suppressions(output, config)?);
+    if entries.is_empty() {
+        return Ok(Default::default());
+    }
+    // `static_class` names a finding class. A repo seam has none, so such an
+    // entry cannot be shown to apply.
+    let (narrowed, applicable): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|entry| entry.static_class.is_some());
+    let mut warnings: Vec<String> = narrowed
+        .iter()
+        .map(|entry| {
+            let selector = entry
+                .finding_id
+                .as_deref()
+                .or(entry.path.as_deref())
+                .unwrap_or("unnamed");
+            format!(
+                "exposure_gap suppression `{selector}` uses static_class, which does not apply to repo seams; entry not applied"
+            )
+        })
+        .collect();
+    let seams: Vec<&analysis::ClassifiedSeam> = classified.iter().collect();
+    let (candidates, ambiguous) = suppressions::CheckSuppressionCandidate::for_seams(
+        &output.root,
+        &seams,
+        &applicable,
+        Some(&BTreeSet::new()),
+    );
+    // An id reported as ambiguous carries its own reason; matching it again
+    // would add that it names no gap.
+    let bound: Vec<_> = applicable
+        .into_iter()
+        .filter(|entry| {
+            !entry.finding_id.as_ref().is_some_and(|id| {
+                let quoted = format!("`{id}`");
+                ambiguous.iter().any(|warning| warning.contains(&quoted))
+            })
+        })
+        .collect();
+    warnings.extend(ambiguous);
+    let (matched, unapplied) = suppressions::apply_check_suppressions(
+        &candidates,
+        &bound,
+        &suppressions::current_iso_date(),
+    );
+    warnings.extend(unapplied);
+    Ok(suppressions::RepoSuppressedSeams {
+        seams: matched.into_keys().collect(),
+        warnings,
+    })
 }
 
 /// Diff-first preview languages present at the root (#18309), in stable

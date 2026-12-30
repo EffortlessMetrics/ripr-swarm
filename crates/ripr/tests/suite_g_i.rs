@@ -86,6 +86,8 @@ mod inherited_config_reduced_build;
 mod init_agents_block_smoke;
 #[path = "inline_const_assertion_probe_family.rs"]
 mod inline_const_assertion_probe_family;
+#[path = "inline_receiver_bool_pin.rs"]
+mod inline_receiver_bool_pin;
 #[path = "inline_tail_if_qualified_pin_16968.rs"]
 mod inline_tail_if_qualified_pin_16968;
 #[path = "inline_tail_if_repeated_name_17463.rs"]

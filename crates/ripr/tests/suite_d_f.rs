@@ -106,6 +106,8 @@ mod explain_assertions_not_observing;
 mod explain_location_miss_cause;
 #[path = "extracted_helper_header_17366.rs"]
 mod extracted_helper_header_17366;
+#[path = "factory_receiver_method_pin.rs"]
+mod factory_receiver_method_pin;
 #[path = "fallible_owner_return.rs"]
 mod fallible_owner_return;
 #[path = "ffi_attribute_literals.rs"]
@@ -156,6 +158,8 @@ mod forwarded_closure_helper;
 mod framework_oracle_limit;
 #[path = "free_call_return_pin.rs"]
 mod free_call_return_pin;
+#[path = "free_module_path_reach.rs"]
+mod free_module_path_reach;
 #[path = "full_path_same_name_type.rs"]
 mod full_path_same_name_type;
 #[path = "fuzz_inprocess.rs"]

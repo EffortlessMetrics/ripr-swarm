@@ -23,8 +23,18 @@ after writing its report. Bare `ripr gate` prints help and exits `0`. With
 evaluator flags (for example, `ripr gate --pr-guidance PATH`), it runs
 the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `review-comments`
 and then the same evaluation, with the same exit codes. If `review-comments`
-cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
+cannot complete, gate check exits `2` (config_error); it never passes. That includes a root inside the Cargo project the changed Rust files belong to (`cd src`, `--root src`, `cd docs`) that has no project manifest of its own: review-comments refuses it, naming the directory to pass as `--root` when it could read the project's diff, because from such a root those files are not read as a package's code. A root that holds every changed package below it (`--root crates`), or its own `Cargo.toml`, is not refused, and a root with its own Python or TypeScript project file or `ripr.toml` is refused only for changed Rust files under it that no package owns (#21182). In `calibrated-gate` mode a changed Rust file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
+
+The review behind the gate lists at most ten seams, and the gate judges only
+those. When the cap may have left out seams on changed lines or in changed
+functions, `calibrated-gate` blocks (exit `3`) by the same rule as an unparsed
+file, and an acknowledgement label does not lift that block. The other modes
+exit `0` with a warning, in the report and on stderr, that names how many
+seams got no decision; a gap among them is not judged. Splitting the change
+across functions usually brings each diff under the cap. One changed function
+with more seams than the cap, or a change inside a nested function, cannot be
+judged in full yet, so it stays blocked in `calibrated-gate` (#21204).
 
 ## Why codes 2 and 3?
 

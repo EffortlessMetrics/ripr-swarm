@@ -438,6 +438,7 @@ fn budget_timeout_after_published_input_facts_retains_them() -> Result<(), Strin
                 effective_base: Some("origin/main".to_string()),
                 resolved_base_commit: Some("06e6aea".to_string()),
                 merge_base_origin: Some("4d3c2b1".to_string()),
+                resolved_head_commit: None,
             },
         );
         crate::analysis::publish_scoped_intake_facts(6, 2);
@@ -481,6 +482,7 @@ fn budget_timeout_loader_published_but_intake_interrupted_keeps_the_deadline_rea
                 effective_base: Some("origin/main".to_string()),
                 resolved_base_commit: Some("06e6aea".to_string()),
                 merge_base_origin: None,
+                resolved_head_commit: None,
             },
         );
         // The intake never runs: the budget fires inside it.
@@ -551,6 +553,7 @@ fn budget_timeout_facts_cover_committed_and_supplied_diff_modes() -> Result<(), 
             },
             resolved_base_commit: Some("06e6aea".to_string()),
             merge_base_origin: None,
+            resolved_head_commit: None,
         };
         crate::analysis::with_input_facts_capture(std::sync::Arc::clone(&slot), None, || {
             crate::analysis::publish_loaded_input_facts(source, &loaded);

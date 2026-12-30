@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/output/json/terse/tests.rs::terse_hoists_repeated_activation_and_flow_rows_into_tables",
+  "crates/ripr/src/output/json/terse/tests.rs::terse_indexes_rows_only_when_their_table_pays_for_itself",
+  "crates/ripr/src/output/json/terse/tests.rs::terse_codes_flow_sink_text_and_repair_card_guidance_without_coding_routes",
+  "crates/ripr/tests/first_pr_check_output_currentness.rs::typescript_gap_ledger_from_terse_equals_json",
+  "crates/ripr/tests/first_pr_check_output_currentness.rs::python_gap_ledger_from_terse_equals_json",
+]

@@ -239,6 +239,13 @@ not intentional
 eligible for public projection
 ```
 
+"Suppressed" means a live `exposure_gap` entry in `.ripr/suppressions.toml`
+that names the seam by `path`, `path` and `function`, or `finding_id`. An item
+is suppressed only when every actionable seam behind it is. The count moves to
+`suppressed_exposure_gaps`, and an entry that matches nothing or cannot be
+applied is named in `warnings`. `repo-exposure-summary-json` counts the same way
+(#20382).
+
 A limited, stale, unknown, missing, malformed, or wrong-subject source must not
 resolve toward the cleaner-looking zero state.
 
@@ -366,8 +373,9 @@ public-projection fields:
 ```
 
 `kind` is `ripr` or `ripr_plus`. Diff-scoped badges use the same native schema,
-carry their typed analysis outcome and completeness state, and omit the
-repo-only public projection.
+omit the repo-only public projection and, when measured, carry their typed
+analysis outcome and completeness state. The neutral `needs test-efficiency`
+`ripr_plus` badge has both set to `null`.
 
 The closed public-projection states are:
 
