@@ -39,12 +39,15 @@ use super::tolerance_macro::has_raw_identifier;
 /// Whether a macro input in `source` spells `fn name`. The scan for unseen
 /// callers skips a declaration, but a macro may take the name out of one and
 /// call it (`m!(fn price() {})` with `$name()` in the expansion), so the
-/// tokens above do name the function there.
+/// tokens above do name the function there. A text the parser refuses, such as
+/// one nested past the budget, may hold such an input.
 pub(crate) fn macro_input_declares(source: &str, name: &str) -> bool {
     if !source.contains(name) {
         return false;
     }
-    let parse = ra_ap_syntax::SourceFile::parse(source, ra_ap_syntax::Edition::CURRENT);
+    let Some(parse) = parse_clean_source_file(source) else {
+        return true;
+    };
     let tokens = code_tokens(parse.tree().syntax());
     tokens.windows(2).any(|pair| {
         pair[0].kind() == SyntaxKind::FN_KW

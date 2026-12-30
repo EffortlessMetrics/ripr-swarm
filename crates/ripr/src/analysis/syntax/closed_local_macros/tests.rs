@@ -187,3 +187,19 @@ fn a_declaration_counts_only_inside_a_macro_input() {
         "price"
     ));
 }
+
+/// A file nested past the parser's budget is not parsed, which would overflow
+/// the stack; it may still hold a declaring macro input.
+#[test]
+fn a_file_the_parser_refuses_may_declare_the_name() {
+    let deep = |note: &str| {
+        format!(
+            "{note}fn deep() -> u32 {{ {}1{} }}\n",
+            "(".repeat(200_000),
+            ")".repeat(200_000)
+        )
+    };
+    assert!(macro_input_declares(&deep("// nth\n"), "nth"));
+    assert!(!macro_input_declares(&deep(""), "nth"));
+    assert!(!macro_input_declares("// nth\nfn shallow() {}\n", "nth"));
+}
