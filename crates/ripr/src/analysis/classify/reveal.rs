@@ -788,7 +788,7 @@ pub(in crate::analysis) const HELPER_VALUE_REACH_ONLY_NEXT_STEP: &str = "Check w
 
 /// #14206: the wording when the best related assertion calls the changed
 /// function but its compared value does not carry the call's result.
-const OWNER_VALUE_MASKED: &str = "Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)";
+pub(in crate::analysis) const OWNER_VALUE_MASKED: &str = "Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)";
 
 /// #18943: the wording when a same-file test's assertion shares a name (a
 /// crate constant) with the changed return expression but calls nothing that
@@ -6364,6 +6364,9 @@ fn analyze_related_assertions(
                     // arithmetic that collapses both versions to one.
                     // A boolean test of the value (`.is_positive()`) is
                     // capped the same way, by the fold and not by spelling.
+                    // #20831, #20934, #20956, #20986: a changed returned
+                    // value, a changed field of it, a changed arm and a
+                    // changed write are held to it too.
                     // #20712: any family, when both sides read one value
                     // the owner built.
                     || (return_admission.asserted_operand_collapses_change)(test, assertion);

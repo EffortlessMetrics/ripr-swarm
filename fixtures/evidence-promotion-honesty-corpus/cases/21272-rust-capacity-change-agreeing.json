@@ -1,0 +1,25 @@
+{
+  "id": "21272-rust-capacity-change-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/capacity_change_agreeing",
+  "vector": "vector_equality_does_not_see_a_capacity",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
