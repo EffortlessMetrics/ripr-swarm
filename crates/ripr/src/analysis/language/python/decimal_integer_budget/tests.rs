@@ -283,6 +283,7 @@ fn the_shared_lexer_and_parser_refuse_an_oversized_literal() -> Check {
 /// `rustpython_substrate`; a reader that is gone is no failure.
 const DIRECT_READERS: &[&str] = &[
     "boundary/identity_swap.rs",
+    "boundary/length_boundary.rs",
     "call_chain.rs",
     "call_variant/changed_key.rs",
     "cast_only.rs",
