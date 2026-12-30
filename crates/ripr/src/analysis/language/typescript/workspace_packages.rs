@@ -21,7 +21,11 @@
 //! - when every candidate is build output, each is mirrored into `src/`
 //!   (`./esm/middleware.mjs` or `./middleware.js` → `src/middleware`), the
 //!   layout the package's own test runner aliases to (`resolve.alias`,
-//!   `moduleNameMapper`); the mirrored sources must again be exactly one.
+//!   `moduleNameMapper`); the mirrored sources must again be exactly one;
+//! - when no such source exists and every root entry is a bundle named after
+//!   the package (`@xstate/react` → `dist/xstate-react.cjs.js`, as Preconstruct
+//!   and Rollup setups name it), the package's one `src/index` is the source
+//!   (#22911). A bundle with any other name says nothing about its source.
 //!
 //! The package's own tests importing it by name (#4769, zustand) resolve the
 //! same way: the root `package.json` is one of the manifests.
@@ -47,6 +51,7 @@ const SOURCE_EXTENSIONS: [&str; 8] = [".ts", ".tsx", ".mts", ".cts", ".js", ".js
 /// One workspace package's resolution-relevant manifest facts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorkspacePackage {
+    name: String,
     /// Package directory, workspace-relative (`.` for the root).
     dir: PathBuf,
     exports: Option<serde_json::Value>,
@@ -128,6 +133,7 @@ impl WorkspacePackages {
                 .map(str::to_string)
                 .collect();
             let package = WorkspacePackage {
+                name: name.to_string(),
                 dir,
                 exports: manifest.get("exports").cloned(),
                 entry_fields,
@@ -264,6 +270,18 @@ impl WorkspacePackages {
             None if subpath == "." => package.entry_fields.clone(),
             None => vec![subpath.clone()],
         };
+        let bundled = subpath == "."
+            && candidates.iter().all(|target| {
+                self.source_file_for(&package.dir, target).is_none()
+                    && src_mirror(target)
+                        .is_none_or(|mirror| self.source_file_for(&package.dir, &mirror).is_none())
+            })
+            && are_bundles_of(&package.name, &candidates);
+        if bundled {
+            return self
+                .source_file_for(&package.dir, "src/index")
+                .map(PathBuf::from);
+        }
         self.unique_source(&package.dir, candidates)
     }
 
@@ -453,7 +471,62 @@ fn src_mirror(target: &str) -> Option<String> {
         Some((first, rest)) if BUILD_DIRS.contains(&first) => rest,
         _ => stem,
     };
+    // `dist/src/index.js`: the build kept the source folder (tRPC).
+    let stem = stem.strip_prefix("src/").unwrap_or(stem);
     Some(format!("src/{stem}"))
+}
+
+/// Words a bundler adds to a bundle's name for its format or build mode.
+const BUNDLE_KINDS: [&str; 16] = [
+    "browser",
+    "bundler",
+    "cjs",
+    "dev",
+    "development",
+    "es",
+    "esm",
+    "global",
+    "iife",
+    "legacy",
+    "min",
+    "mjs",
+    "module",
+    "prod",
+    "production",
+    "umd",
+];
+
+/// Whether every runtime target is a bundle named after the package, scope
+/// included or not: `dist/floating-ui.react.mjs`, `dist/xstate-react.cjs.js`.
+fn are_bundles_of(package: &str, targets: &[String]) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.split(['@', '/', '-', '.', '_'])
+            .filter(|word| !word.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let full = words(package);
+    let short = words(package.rsplit('/').next().unwrap_or(package));
+    let mut runtime = targets
+        .iter()
+        .filter(|target| !super::discovery::is_typescript_declaration_file(Path::new(target)))
+        .peekable();
+    runtime.peek().is_some()
+        && runtime.all(|target| {
+            let Some((dirs, file)) =
+                build_entry_stem(target).and_then(|stem| stem.rsplit_once('/'))
+            else {
+                return false;
+            };
+            let file = words(file);
+            dirs.split('/').all(|dir| BUILD_DIRS.contains(&dir))
+                && [&full, &short].into_iter().any(|name| {
+                    file.strip_prefix(name.as_slice()).is_some_and(|rest| {
+                        rest.iter()
+                            .all(|word| BUNDLE_KINDS.contains(&word.as_str()))
+                    })
+                })
+        })
 }
 
 /// Every string target an `exports` value gives `subpath`, across all

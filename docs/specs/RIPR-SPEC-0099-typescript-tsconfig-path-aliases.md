@@ -655,6 +655,14 @@ climbs above the workspace root or carries a rooted or prefix component, and
 a `..` segment captured from the importer's specifier by a `*` is never
 applied.
 
+Bundle amendment (#22911): when no root entry and no `src/` counterpart of one
+is an indexed source, and every runtime root entry is a file directly in build
+folders whose name is the package's name (with or without its scope) followed
+only by format or mode words (`cjs`, `esm`, `umd`, `production`, `min`), the
+package's one `src/index` source is the entry. A bundle with another name, a
+second entry with another name and two `src/index` files fail closed. A build
+target below `dist/src/` has its counterpart in `src/`.
+
 ## Metrics
 
 - `tsconfig_alias_flag_on_exposed` â€” flag ON + unique resolution â†’ `exposed` (AC-1)

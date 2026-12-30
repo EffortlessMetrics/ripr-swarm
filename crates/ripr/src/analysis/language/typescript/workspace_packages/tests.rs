@@ -175,6 +175,58 @@ fn build_output_targets_mirror_into_src_or_fail_closed() -> Result<(), String> {
     Ok(())
 }
 
+/// #22911: Preconstruct and Rollup name the root bundle after the package.
+#[test]
+fn a_bundle_named_after_the_package_leads_to_its_index() -> Result<(), String> {
+    let index = "packages/react/src/index.ts";
+    let read = |manifest: &str, sources: &[&str]| -> Result<Option<PathBuf>, String> {
+        let packages = packages(&[("packages/react", manifest)], sources)?;
+        Ok(packages.resolve("@floating-ui/react"))
+    };
+    for manifest in [
+        r#"{"name":"@floating-ui/react","exports":{".":{"import":{"types":"./dist/floating-ui.react.d.mts","default":"./dist/floating-ui.react.mjs"},"types":"./dist/floating-ui.react.d.ts","module":"./dist/floating-ui.react.esm.js","default":"./dist/floating-ui.react.umd.js"}}}"#,
+        r#"{"name":"@floating-ui/react","main":"dist/floating-ui-react.cjs.js","module":"dist/floating-ui-react.esm.js"}"#,
+        r#"{"name":"@floating-ui/react","main":"dist/react.production.min.js"}"#,
+        r#"{"name":"@floating-ui/react","main":"dist/src/index.js"}"#,
+    ] {
+        assert_eq!(
+            read(manifest, &[index, "packages/react/src/other.ts"])?,
+            Some(PathBuf::from(index)),
+            "{manifest}"
+        );
+    }
+    for manifest in [
+        // The name says nothing about the source.
+        r#"{"name":"@floating-ui/react","main":"dist/bundle.js"}"#,
+        r#"{"name":"@floating-ui/react","main":"dist/react-native.js"}"#,
+        // One entry of several is something else.
+        r#"{"name":"@floating-ui/react","module":"dist/react.esm.js","main":"dist/server.js"}"#,
+        // Not a build folder.
+        r#"{"name":"@floating-ui/react","main":"vendor/react.js"}"#,
+        r#"{"name":"@floating-ui/react","types":"dist/react.d.ts"}"#,
+    ] {
+        assert_eq!(read(manifest, &[index])?, None, "{manifest}");
+    }
+    let named = r#"{"name":"@floating-ui/react","main":"dist/react.js"}"#;
+    // A source of the bundle's own name comes first.
+    assert_eq!(
+        read(named, &[index, "packages/react/src/react.ts"])?,
+        Some(PathBuf::from("packages/react/src/react.ts"))
+    );
+    // Two index files: which one the build takes is not known.
+    assert_eq!(read(named, &[index, "packages/react/src/index.tsx"])?, None);
+    // Only the root entry is the package's own bundle.
+    let packages = packages(
+        &[(
+            "packages/react",
+            r#"{"name":"@floating-ui/react","exports":{"./utils":"./dist/floating-ui.react.utils.mjs"}}"#,
+        )],
+        &[index],
+    )?;
+    assert_eq!(packages.resolve("@floating-ui/react/utils"), None);
+    Ok(())
+}
+
 /// #4769: zustand's own tests import `zustand/middleware`; the root
 /// manifest's `./*` export names only published build output, which
 /// mirrors to `src/middleware.ts`.
