@@ -1,0 +1,14 @@
+# One package of a Cargo workspace as the root: unread packages are named.
+[[extend]]
+id = "RIPR-SPEC-0090"
+tests = [
+  "crates/ripr/tests/check_member_root_names_workspace.rs::a_member_root_names_the_workspace_instead_of_asking_for_a_first_test",
+  "crates/ripr/tests/check_member_root_names_workspace.rs::a_package_the_workspace_does_not_list_still_gets_a_first_test",
+  "crates/ripr/src/analysis/workspace/enclosing/tests.rs::a_member_is_one_the_manifest_lists_and_does_not_exclude",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/enclosing.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+  "crates/ripr/src/output/human.rs",
+  "crates/ripr/src/output/human/no_path_note.rs",
+]

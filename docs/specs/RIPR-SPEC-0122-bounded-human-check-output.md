@@ -1664,6 +1664,19 @@ expands the same evidence; it does not settle an unclear class. It
 does not say "before treating this run as actionable", which read as
 "nothing to look at" for a removal that tests reach.
 
+A Rust test can still call a function the diff deleted whole (#20827). Its
+crate then no longer builds, so the `Safe next action` line names the function,
+the test and the test's location instead, and each row on that function says
+the same in place of its class words. The finding carries the sentence as its
+first missing check, keeps its class, and drops the `no_changed_rust_line` stop
+reason. This holds only for a free function whose every line is removed, when
+the workspace was read whole, no function, re-export or added line has the name
+any more, and the test's call or import starts at a workspace crate, `crate`,
+`super` or `self`. A method or associated function (`Config::default()`), a
+name the test binds itself, a prelude function that a glob import had hidden, a
+comment and a string do not count. Nothing is named when an item macro is given
+the name or a file uses `include!`, since either may define it.
+
 Under that line the run lists what was removed (#15617). A
 `Removed code (static evidence on the old lines, not a test result):` heading
 is followed by one row per finding on a removed line: its file and line, the code
@@ -2016,7 +2029,9 @@ differs from the previous printed row's, an `owner=NAME` line, the function the
 changed line belongs to (the explain grammar's `owner=`), so the row is
 identified without the JSON document. `stop=` rows without `missing=` are
 analyzer limits, not gaps. Records that carry a discriminator print
-first, so the cap drops the least actionable rows. The `next=ripr explain`
+first, so the cap drops the least actionable rows. The dropped rows are named by
+`FILE:LINE`, unconfirmed gaps (`unconfirmed_gaps=`) on one `+N more` line and
+the other limited findings on another (#21275). The `next=ripr explain`
 drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
 names what ripr could not establish, never a runtime outcome or a value to
 assert.
