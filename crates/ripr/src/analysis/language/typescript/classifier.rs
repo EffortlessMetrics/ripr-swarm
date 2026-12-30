@@ -3372,6 +3372,8 @@ fn ts_mask_lexically(
                     mode = Mode::Code;
                     prev = Some('{');
                     out.push_str("${");
+                } else if c == '\n' {
+                    out.push('\n');
                 } else {
                     out.push(' ');
                 }
