@@ -2802,8 +2802,21 @@ fn related_test_relation_by_name(
         }
         // A value helper resolves its own module's imports (#15350), so the
         // test's binding of the name to another module does not decide it.
-        return value_helper_calls_owner(test, owner)
-            .then_some(PythonRelationKind::HelperOwnerCall);
+        if value_helper_calls_owner(test, owner) {
+            return Some(PythonRelationKind::HelperOwnerCall);
+        }
+        // The bare name is foreign, but an import alias or qualified spelling
+        // can still call the owner (#22256).
+        if import_alias_calls_owner(test, owner, true) {
+            return Some(PythonRelationKind::ImportAliasCall);
+        }
+        if construct_call_invokes_owner(test, owner) {
+            return Some(PythonRelationKind::ConstructCall);
+        }
+        if local_binding_calls_owner(test, owner) {
+            return Some(PythonRelationKind::LocalBinding);
+        }
+        return None;
     }
     // A bare `sum(...)` in a test that never binds `sum` is Python's builtin,
     // not a workspace function of that name (#17858).
@@ -2825,7 +2838,7 @@ fn related_test_relation_by_name(
     {
         return Some(PythonRelationKind::SyntacticCall);
     }
-    if import_alias_calls_owner(test, owner) {
+    if import_alias_calls_owner(test, owner, false) {
         return Some(PythonRelationKind::ImportAliasCall);
     }
     let route = api_client_route_calls_owner(test, owner);
@@ -2924,7 +2937,8 @@ fn value_helper_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
         view.fixture_defs.clear();
         view.value_helpers.clear();
         !bare_name_bound_to_other_module(&view, owner)
-            && (body_calls_owner(&view.body_text, owner) || import_alias_calls_owner(&view, owner))
+            && (body_calls_owner(&view.body_text, owner)
+                || import_alias_calls_owner(&view, owner, false))
     })
 }
 
@@ -2955,6 +2969,36 @@ fn imports_owner_name(imported: &str, owner_name: &str) -> bool {
         || imported
             .strip_suffix(owner_name)
             .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+/// Whether a bare call spelled with `owner.name` in this test file resolves to
+/// the owner (#22256). False when the owner is imported only under an alias and
+/// the bare name is bound from another module or rebound in the test body.
+pub(super) fn test_binds_bare_owner_name(test: &PythonTest, owner: &PythonOwner) -> bool {
+    if owner.owner_kind != Some(OwnerKind::Function) || owner.qualified_name != owner.name {
+        return test.file == owner.file;
+    }
+    if test.file == owner.file {
+        return true;
+    }
+    if test_rebinds_import_alias(test, &owner.name) {
+        return false;
+    }
+    let mut stars = test
+        .imports
+        .iter()
+        .filter(|import| import.imported == "*")
+        .peekable();
+    if stars.peek().is_some()
+        && stars.all(|import| import_source_module_matches_owner(import, owner, &test.file))
+    {
+        return true;
+    }
+    test.imports.iter().any(|import| {
+        import.imported == owner.name
+            && import.alias == owner.name
+            && import_source_module_matches_owner(import, owner, &test.file)
+    })
 }
 
 /// Whether the test imports the free-function owner's name (under any alias)
@@ -3013,12 +3057,11 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
             && contains_attribute_call(&test.body_text, receiver, &owner.name)
     };
     imports_name_from_rival
+        && !test_binds_bare_owner_name(test, owner)
         && !test.imports.iter().any(|import| {
-            (import_source_module_matches_owner(import, owner, &test.file)
-                && (import.imported == owner.name || import.imported == "*"))
-                || ((imported_module_matches_owner(import, owner, &test.file)
-                    || imports_owner_module(import, owner))
-                    && (calls_through(&import.alias) || calls_through(&import.imported)))
+            ((imported_module_matches_owner(import, owner, &test.file)
+                || imports_owner_module(import, owner))
+                && (calls_through(&import.alias) || calls_through(&import.imported)))
                 || submodule_receivers(import, owner, &test.file)
                     .iter()
                     .any(|receiver| calls_through(receiver))
@@ -4481,7 +4524,11 @@ fn plain_assignment_counts(body_text: &str) -> std::collections::HashMap<&str, u
     counts
 }
 
-fn import_alias_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
+fn import_alias_calls_owner(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    require_owner_module_for_name_import: bool,
+) -> bool {
     // A method/classmethod cannot be imported directly by its bare name, so the
     // `import.imported == owner.name` branch would only ever match a same-named
     // free function in an unrelated module — a false relation that then feeds a
@@ -4505,7 +4552,12 @@ fn import_alias_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
         (!is_method_owner
             && import.imported == owner.name
             && import.alias != owner.name
-            && import_module_may_be_owners(import, owner, &test.file)
+            && (if require_owner_module_for_name_import {
+                import_source_module_matches_owner(import, owner, &test.file)
+            } else {
+                import_module_may_be_owners(import, owner, &test.file)
+            })
+            && !test_rebinds_import_alias(test, &import.alias)
             && calls(&|text| contains_call_name(text, &import.alias)))
             || (imported_module_matches_owner(import, owner, &test.file)
                 // A parameter, fixture or assignment named like the module

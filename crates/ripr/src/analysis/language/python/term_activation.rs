@@ -1099,16 +1099,7 @@ fn owner_call_count_on_line(line: &str, owner: &PythonOwner, test: &PythonTest) 
 }
 
 fn owner_call_names(owner: &PythonOwner, test: &PythonTest) -> Vec<String> {
-    let mut names = vec![owner.name.clone()];
-    names.extend(
-        test.imports
-            .iter()
-            .filter(|import| import.imported == owner.name)
-            .map(|import| import.alias.clone()),
-    );
-    names.sort();
-    names.dedup();
-    names
+    super::boundary::owner_call_names(owner, test, false)
 }
 
 fn return_change_has_no_effect_store(old_line: &str, new_line: &str, owner: &PythonOwner) -> bool {
