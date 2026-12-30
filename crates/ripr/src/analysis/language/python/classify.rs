@@ -250,8 +250,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// module that can replace the imported pytest framework. Only the bounded
     /// class-only exception reading consumes this positive admission fact.
     pub(super) pytest_import_unshadowed: bool,
-    /// A local module or package named `unittest` can supply a different ANY.
-    pub(super) unittest_import_unshadowed: bool,
+    /// The standard mock is unshadowed and source package encodings are known.
+    pub(super) wildcard_imports_unshadowed: bool,
     /// Only the tests that execute this exact module entry line as main.
     pub(super) entry_test_indices: &'a [usize],
     /// The changed line raises a class its module imports plainly, and the
@@ -959,7 +959,7 @@ fn classify_change_for_owner_inner<'a>(
     // for this edit. Keep the file-level assertion weak for every other use.
     let shapes = if no_behavior.sole_line_replacement
         && no_behavior.module_import_unshadowed
-        && no_behavior.unittest_import_unshadowed
+        && no_behavior.wildcard_imports_unshadowed
         && related_candidates
             .iter()
             .any(|candidate| super::wildcard_shape::candidate(candidate.test))

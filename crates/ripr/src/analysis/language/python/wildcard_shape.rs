@@ -15,8 +15,8 @@ use super::{
 };
 use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{CmpOp, Constant, Expr, Mod, Ranged, Stmt};
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
@@ -159,6 +159,20 @@ pub(super) fn test_scope(source: &str, body: &[Stmt], imports: &[PythonImport]) 
     imports.iter().filter(|i| !mock_import(i)).count() == 1
         && !imports.iter().any(|i| runner_binding(&i.alias))
         && plain_module(source, body, true)
+}
+
+/// Import admission already establishes that any required initializer was
+/// read and looks inert. A coding declaration can make Python decode a
+/// comment as executable code, or stop import before the assertion runs.
+pub(super) fn plain_package_sources(file: &Path, sources: &HashMap<PathBuf, String>) -> bool {
+    file.ancestors()
+        .skip(1)
+        .take_while(|dir| !dir.as_os_str().is_empty())
+        .all(|dir| {
+            sources
+                .get(&dir.join("__init__.py"))
+                .is_none_or(|source| !names_may_differ(source))
+        })
 }
 
 /// The weak grade already checked wildcard scope. For positive evidence

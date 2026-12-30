@@ -971,16 +971,49 @@ fn inifile_matches_by_presence(name: &str) -> bool {
     )
 }
 
+/// Python's iniconfig strips section comments before matching a header
+/// and splits lines at more separators than Rust does. Recheck only the
+/// wildcard warning decision. Other collection rules keep their own input.
+fn hidden_wildcard_filter(format: ConfigFormat, text: &str) -> bool {
+    // `lines` already consumes LF and CRLF. Include the other boundaries
+    // recognized by Python's `str.splitlines`, including a bare CR.
+    const EXTRA: [char; 9] = [
+        '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
+    if !text.contains("filterwarnings") {
+        return false;
+    }
+    if text.starts_with('\u{feff}')
+        || text
+            .lines()
+            .any(|line| line.starts_with(char::is_whitespace) && !line.starts_with([' ', '\t']))
+    {
+        return true;
+    }
+    if !text
+        .lines()
+        .any(|line| line.contains(EXTRA) || (line.starts_with('[') && line.contains(['#', ';'])))
+    {
+        return false;
+    }
+    let mut normalized = String::with_capacity(text.len());
+    for line in text.lines().flat_map(|line| line.split(EXTRA)) {
+        normalized.push_str(match line.split_once(['#', ';']) {
+            Some((section, _)) if line.starts_with('[') => section,
+            _ => line,
+        });
+        normalized.push('\n');
+    }
+    format
+        .rules(&normalized)
+        .iter()
+        .any(|rules| rules.warning_may_fail() || rules.wildcard_warning_filter)
+}
+
 fn read_directory_configs(root: &Path, dir: &Path) -> (Vec<IniRules>, bool) {
     let mut hidden_filter = false;
-    let selected = select_directory_inifile(root, dir, |text| {
-        // iniconfig removes a leading BOM and accepts non-ASCII indentation.
-        // A warning option there can be absent from the parsed section.
-        hidden_filter |= text.contains("filterwarnings")
-            && (text.starts_with('\u{feff}')
-                || text.lines().any(|line| {
-                    line.starts_with(char::is_whitespace) && !line.starts_with([' ', '\t'])
-                }));
+    let selected = select_directory_inifile(root, dir, |format, text| {
+        hidden_filter |= hidden_wildcard_filter(format, text);
     });
     let configs = match selected {
         ConfigCandidate::Selected(configs) => configs,
@@ -997,7 +1030,7 @@ fn read_directory_configs(root: &Path, dir: &Path) -> (Vec<IniRules>, bool) {
 fn select_directory_inifile(
     root: &Path,
     dir: &Path,
-    mut inspect_ini: impl FnMut(&str),
+    mut inspect_ini: impl FnMut(ConfigFormat, &str),
 ) -> ConfigCandidate {
     for (name, format) in CONFIG_FILES {
         match read_source(root, &dir.join(name)) {
@@ -1005,7 +1038,7 @@ fn select_directory_inifile(
             Source::Unreadable => return ConfigCandidate::Unsure,
             Source::Text(text) => {
                 if matches!(format, ConfigFormat::Ini(_)) {
-                    inspect_ini(&text);
+                    inspect_ini(format, &text);
                 }
                 match format.consider(name, &text) {
                     ConfigCandidate::Absent => {}
@@ -1041,7 +1074,7 @@ pub(super) fn library_import_roots(root: &Path, test_dir: &Path) -> Option<Vec<P
         roots.extend([root.join(project), root.join(project).join("src")]);
     }
     for dir in test_dir.ancestors() {
-        match select_directory_inifile(root, dir, |_| {}) {
+        match select_directory_inifile(root, dir, |_, _| {}) {
             ConfigCandidate::Absent => continue,
             ConfigCandidate::Unsure => return None,
             ConfigCandidate::Selected(rules) => {

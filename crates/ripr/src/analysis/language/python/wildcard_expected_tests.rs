@@ -610,7 +610,7 @@ fn shape_in_run(
         PythonNoBehaviorContext {
             sole_line_replacement: true,
             module_import_unshadowed: true,
-            unittest_import_unshadowed: true,
+            wildcard_imports_unshadowed: true,
             ..Default::default()
         },
         Some(source),
@@ -696,8 +696,13 @@ fn a_warning_that_can_stop_collection_withholds_wildcard_shape_credit() -> Resul
     let source = "def helper(x):\n    return x is 1\n\ndef f(n):\n    return [n, n]\n";
     let test = "from src.lib import f\nfrom unittest.mock import ANY\n\ndef test_f():\n    assert f(2) == [ANY]\n";
     let classify = |config| shape_in_run("    return [n]", 5, source, test, Some(config));
-    let ordinary = classify("[pytest]\nfilterwarnings = ignore\n")?;
-    assert_eq!(ordinary.class, Exposed);
+    for config in [
+        "[pytest]\nfilterwarnings = ignore\n",
+        "[pytest] # [unit tests]\nfilterwarnings = ignore\n",
+        "[pytest]\r\nfilterwarnings = ignore\r\n",
+    ] {
+        assert_eq!(classify(config)?.class, Exposed, "{config}");
+    }
     for config in [
         "[pytest]\nfilterwarnings = error\n",
         "[pytest]\nfilterwarnings = e\n",
@@ -705,6 +710,11 @@ fn a_warning_that_can_stop_collection_withholds_wildcard_shape_credit() -> Resul
         "[pytest]\nfilterwarnings =\n    ignore:can't set attribute\n    error\n    ignore:doesn't work\n",
         "\u{feff}[pytest]\nfilterwarnings = error\n",
         "[pytest]\nfilterwarnings =\n\u{a0}err::SyntaxWarning\n",
+        "[pytest] # [unit tests]\nfilterwarnings = error\n",
+        "[pytest] ; [project]\nfilterwarnings = e::SyntaxWarning\n",
+        "[pytest]\n# imported\rfilterwarnings = error\n",
+        "[pytest]\n# imported\x0cfilterwarnings = error\n",
+        "[pytest]\n# imported\u{2028}filterwarnings = error\n",
     ] {
         let strict = classify(config)?;
         assert_eq!(strict.class, WeaklyExposed, "{config}");
@@ -926,6 +936,32 @@ fn shape_credit_requires_the_same_owner_and_an_executable_test() -> Result<(), S
         );
     }
     Ok(())
+}
+
+#[test]
+fn wildcard_shape_requires_unambiguous_source_packages() {
+    use super::wildcard_shape::plain_package_sources;
+    let owner = Path::new("src/pkg/lib.py");
+    let invalid = "# coding: unknown_encoding\npass\n";
+    let mut sources = std::collections::HashMap::from([
+        (
+            Path::new("outside/__init__.py").to_owned(),
+            invalid.to_owned(),
+        ),
+        (
+            Path::new("src/pkg/__init__.py").to_owned(),
+            "# coding: utf-8\n'Réglages.'\n".to_owned(),
+        ),
+    ]);
+    assert!(plain_package_sources(owner, &sources));
+    sources.insert("src/__init__.py".into(), invalid.to_owned());
+    assert!(!plain_package_sources(owner, &sources));
+    sources.insert("src/__init__.py".into(), "pass\n".to_owned());
+    sources.insert(
+        "src/pkg/__init__.py".into(),
+        "# coding: utf-7\n# +AAo-raise RuntimeError()\n".to_owned(),
+    );
+    assert!(!plain_package_sources(owner, &sources));
 }
 
 #[test]

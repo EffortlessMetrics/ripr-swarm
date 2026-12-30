@@ -287,6 +287,9 @@ one changed raise only (#12952); the general class-only table row stays weak.
    If the pytest configuration may turn warnings into errors, the assertion
    stays weak. A warning while importing either module or a containing
    package can stop collection, even in a function the test never calls.
+   This includes filters following an INI section comment or a Python
+   line separator. A source package initializer must also have a known
+   UTF-8 interpretation before its contents can count as inert.
    Possible setup effects also withhold this credit. The test directory
    and its ancestors may omit `__init__.py` and `conftest.py`. Either file,
    if present, must be known inert. Even a plain import in a conftest can

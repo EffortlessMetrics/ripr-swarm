@@ -2834,6 +2834,9 @@ impl PythonAdapter {
                 continue;
             }
             any_non_evidence_file = true;
+            let wildcard_imports_unshadowed = unittest_import_unshadowed
+                && unshadowed_modules.contains(&changed.path)
+                && wildcard_shape::plain_package_sources(&changed.path, &workspace_read.sources);
             let new_docstring_ranges = docstring_ranges_by_file
                 .get(&changed.path)
                 .map(Vec::as_slice)
@@ -3310,7 +3313,7 @@ impl PythonAdapter {
                     }),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
-                    unittest_import_unshadowed,
+                    wildcard_imports_unshadowed,
                     entry_test_indices: entry
                         .filter(|(lines, _)| lines.contains(&added.line))
                         .map_or(&[], |(_, tests)| tests.as_slice()),
