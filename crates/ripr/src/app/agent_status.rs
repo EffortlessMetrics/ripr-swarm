@@ -1634,6 +1634,16 @@ fn select_next_command(
     )
 }
 
+/// The root a pilot rerun names after a pilot that analyzed nothing: a root
+/// inside a Cargo package analyzes nothing again, so the rerun names the root
+/// plain `ripr check` resolves from there (#20825).
+fn pilot_rerun_root(root: &Path, root_display: &str) -> String {
+    crate::analysis::rust_subdirectory_of_cargo_package(root).map_or_else(
+        || root_display.to_string(),
+        |enclosing| crate::path_text::human_path(&enclosing.analysis_root),
+    )
+}
+
 /// Where `ripr pilot` writes its summary by default, relative to the root.
 const PILOT_SUMMARY_ARTIFACT: &str = "target/ripr/pilot/pilot-summary.json";
 const PILOT_REPO_EXPOSURE_ARTIFACT: &str = "target/ripr/pilot/repo-exposure.json";
@@ -1648,16 +1658,6 @@ const PILOT_REPO_EXPOSURE_ARTIFACT: &str = "target/ripr/pilot/repo-exposure.json
 /// or an already bound one. Binding is idempotent for an absolute root, so
 /// `--root` and `--out` always name the same bound directory and the pilot
 /// directory is never anchored twice.
-/// The root a pilot rerun names after a pilot that analyzed nothing: a root
-/// inside a Cargo package analyzes nothing again, so the rerun names the root
-/// plain `ripr check` resolves from there (#20825).
-fn pilot_rerun_root(root: &Path, root_display: &str) -> String {
-    crate::analysis::rust_subdirectory_of_cargo_package(root).map_or_else(
-        || root_display.to_string(),
-        |enclosing| crate::path_text::human_path(&enclosing.analysis_root),
-    )
-}
-
 pub(crate) fn pilot_select_command(root: &str) -> String {
     let root = bound_root(root);
     format!(

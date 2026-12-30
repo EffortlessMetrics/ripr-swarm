@@ -389,7 +389,8 @@ fn status_from_a_subdirectory_names_the_root_pilot_analyzes() -> Result<(), Stri
         assert_absent(&pilot, "pilot analyzed no Rust code")?;
         // The status the reason names reads that pilot.
         let after = run(RIPR, &source, &["status", "--root", &expected, "--json"])?;
-        assert_contains(&after, "pilot")?;
+        // The fixture's change is uncommitted, so the start is withheld.
+        assert_contains(&after, "pilot_repair_start_premise_withheld")?;
         assert_absent(&after, "no repair gap is known yet")?;
         std::fs::remove_dir_all(root.join("target"))
             .map_err(|error| format!("remove pilot output: {error}"))?;
