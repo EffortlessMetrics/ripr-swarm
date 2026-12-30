@@ -497,6 +497,24 @@ fn same_file_class_prototype_disallowed_mentions_still_mutate() {
         "class Num { min() {} }\na.b.prototype = Num.prototype;\n",
         "class Num { min() {} }\nfunction create() {}\n(create).prototype = Num.prototype;\n",
         "class Num { min() {} }\nfunction create() {}\nconst q = create.prototype = Num.prototype;\n",
+        &format!(
+            "class Num {{ min() {{}} }}\nfunction create() {{}}\ncreate.prototype = Num.prototype;\n(create as any)[`prototype`].min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min() {{}} }}\nfunction create() {{}}\ncreate.prototype = Num.prototype;\n(create as any)[ 'prototype' ].min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min() {{}} }}\nfunction create() {{}}\ncreate.prototype = Num.prototype;\n(create as any)['proto' + 'type'].min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min() {{}} }}\nfunction create() {{}}\ncreate.prototype = Num.prototype;\nconst key = 'prototype'; (create as any)[key].min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min() {{}} }}\nfunction create() {{}}\ncreate.prototype = Num.prototype;\nReflect.get(create, 'prototype').min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min() {{}} }}\nfunction create() {{}}\ncreate.prototype = Num.prototype;\nfor (const n of Object.getOwnPropertyNames(create)) if (n.startsWith('proto')) (create as any)[n].min = {patched};\n"
+        ),
     ] {
         assert!(mutated(src, "Num"), "{src}");
     }

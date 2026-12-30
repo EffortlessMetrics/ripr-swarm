@@ -934,7 +934,7 @@ pub(crate) fn same_file_class_prototype_may_be_mutated(source: &str, class_name:
             || !class_prototype_mention_is_allowlisted(source, idx, &key)
     }) || wired_prototype_alias_has_disallowed_mention(source, class_name, &aliases)
         || any_unlisted_prototype_dot_mention(source, class_name, &aliases)
-        || bracket_literal_prototype_mention_exists(source)
+        || wired_alias_has_disallowed_identifier_mention(source, class_name, &aliases)
     {
         return true;
     }
@@ -1000,8 +1000,118 @@ fn prototype_dot_belongs_to_wired_alias(
     })
 }
 
-fn bracket_literal_prototype_mention_exists(source: &str) -> bool {
-    source.contains("['prototype']") || source.contains("[\"prototype\"]")
+/// Every bounded mention of a wired alias must be declaration, call, export, or
+/// allowlisted `alias.prototype` (#21710).
+fn wired_alias_has_disallowed_identifier_mention(
+    source: &str,
+    class_name: &str,
+    aliases: &BTreeSet<String>,
+) -> bool {
+    aliases.iter().any(|alias| {
+        bounded_identifier_mentions(source, alias).any(|idx| {
+            !wired_alias_identifier_mention_is_allowlisted(source, idx, alias, class_name)
+        })
+    })
+}
+
+fn bounded_identifier_mentions<'a>(source: &'a str, ident: &'a str) -> impl Iterator<Item = usize> + 'a {
+    source.match_indices(ident).filter_map(move |(idx, _)| {
+        bounded_simple_identifier_token(source, idx, ident.len()).then_some(idx)
+    })
+}
+
+fn bounded_simple_identifier_token(source: &str, idx: usize, len: usize) -> bool {
+    !source[..idx]
+        .chars()
+        .next_back()
+        .is_some_and(is_javascript_identifier_char)
+        && !source[idx + len..]
+            .chars()
+            .next()
+            .is_some_and(is_javascript_identifier_char)
+}
+
+fn wired_alias_identifier_mention_is_allowlisted(
+    source: &str,
+    idx: usize,
+    alias: &str,
+    class_name: &str,
+) -> bool {
+    let end = idx + alias.len();
+    let after = source[end..].trim_start();
+    if after.starts_with(".prototype") {
+        return prototype_wired_alias_mention_is_allowlisted(source, idx, alias, class_name);
+    }
+    if after.starts_with('(') {
+        return true;
+    }
+    if after.starts_with('[') || after.starts_with(')') {
+        return false;
+    }
+    if after
+        .strip_prefix("as")
+        .is_some_and(keyword_suffix_boundary)
+    {
+        return false;
+    }
+    if after.starts_with(',') {
+        return wired_alias_mention_in_export_list(source, idx);
+    }
+    if wired_alias_mention_is_declaration(source, idx) {
+        return true;
+    }
+    wired_alias_mention_is_export_default(source, idx, alias)
+}
+
+fn keyword_suffix_boundary(rest: &str) -> bool {
+    rest
+        .chars()
+        .next()
+        .is_none_or(|ch| !is_javascript_identifier_char(ch))
+}
+
+fn wired_alias_mention_is_declaration(source: &str, idx: usize) -> bool {
+    let before = source[..idx].trim_end();
+    if before.ends_with("function") {
+        let prefix = before[..before.len().saturating_sub(8)].trim_end();
+        return prefix.is_empty()
+            || prefix.ends_with("export")
+            || prefix.ends_with("async");
+    }
+    for keyword in ["const", "let", "var"] {
+        if !before.ends_with(keyword) {
+            continue;
+        }
+        let prefix = before[..before.len().saturating_sub(keyword.len())].trim_end();
+        return prefix.is_empty() || prefix.ends_with("export");
+    }
+    false
+}
+
+fn wired_alias_mention_is_export_default(source: &str, idx: usize, alias: &str) -> bool {
+    let before = source[..idx].trim_end();
+    if !before.ends_with("default") {
+        return false;
+    }
+    let prior = before[..before.len().saturating_sub(7)].trim_end();
+    if !prior.ends_with("export") {
+        return false;
+    }
+    source[idx + alias.len()..]
+        .chars()
+        .all(|ch| matches!(ch, ' ' | '\t' | '\r' | '\n' | ';'))
+}
+
+fn wired_alias_mention_in_export_list(source: &str, idx: usize) -> bool {
+    let before = source[..idx].trim_end();
+    if !(before.ends_with('{') || before.ends_with(',')) {
+        return false;
+    }
+    let Some(export_idx) = source[..idx].rfind("export") else {
+        return false;
+    };
+    let between = &source[export_idx..idx];
+    between.contains('{') && !between.contains('(')
 }
 
 fn prototype_aliases_wired_to_class(source: &str, class_name: &str) -> BTreeSet<String> {
