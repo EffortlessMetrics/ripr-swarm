@@ -557,13 +557,15 @@ pub(super) fn manifest_scripts(text: &str) -> Scripts {
 /// Words that name another test runner in a script, a dependency name or a
 /// top-level manifest key. Matched as substrings, so the list only ever
 /// refuses more than it needs to.
-const OTHER_RUNNER_WORDS: [&str; 17] = [
+const OTHER_RUNNER_WORDS: [&str; 19] = [
     "jest",
     "mocha",
     "ava",
     "jasmine",
     "tap",
     "uvu",
+    "ubq",
+    "japa",
     "qunit",
     "karma",
     "playwright",
