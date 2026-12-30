@@ -1,0 +1,25 @@
+# A wrapper that always hands the owner an agreeing input is not exposed (#20135).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/wrapper_fixed_argument.rs::a_wrapper_that_hands_the_owner_an_agreeing_input_is_not_exposed",
+  "crates/ripr/tests/wrapper_fixed_argument.rs::the_summary_names_the_call_with_fixed_arguments",
+  "crates/ripr/tests/wrapper_fixed_argument.rs::a_wrapper_that_hands_the_owner_a_separating_input_stays_exposed",
+  "crates/ripr/tests/wrapper_fixed_argument.rs::an_equivalent_rewrite_behind_a_fixed_argument_keeps_its_reading",
+  "crates/ripr/tests/wrapper_fixed_argument.rs::a_difference_only_the_wrapper_reaches_is_still_a_missing_input",
+]
+fixtures = [
+  "fixtures/rust_wrapper_fixed_argument",
+  "fixtures/rust_wrapper_fixed_argument_control",
+]
+outputs = [
+  "fixtures/rust_wrapper_fixed_argument/expected/check.json",
+  "fixtures/rust_wrapper_fixed_argument_control/expected/check.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_wrapper_fixed_argument",
+  "fixtures/rust_wrapper_fixed_argument_control",
+]

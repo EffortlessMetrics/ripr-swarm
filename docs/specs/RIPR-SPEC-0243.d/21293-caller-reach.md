@@ -1,0 +1,85 @@
+# RIPR-SPEC-0243 addendum: a function that tested code leads to is unknown
+
+**Rule 21b-2, after rule 21b (#21293).** The related-test graph follows a caller
+only over steps it can name. When it relates no test to a changed top-level
+function, and no unresolved import seems to name it, ripr walks back from the
+function over every top-level declaration whose code names it (as a value, a
+callback, a call or a member of an object literal), then over whatever names
+that declaration, through imports, re-exports and barrels. When the walk meets a
+file with an asserting test that uses one of those declarations, the finding
+reads `static_unknown` with reach, observation and discrimination unknown, and
+names the test file and the declaration it uses. A file named after the changed
+module is preferred. A use in a type is no use, and neither is a name that a
+parameter or local of the same declaration hides. A method of a class or object
+counts when a test takes it from the class or object itself, from a value made
+from it (`s = new S()`, `s = make()`, `s = module.get(S)`, `const { s } =
+setup()`), or from a parameter or loop variable where the test or the code
+around the tests names the class. The same name on another object, as in
+`repo.save` or `new Map().get`, does not count, nor on what a method of the made
+value returns; what a method of the class or object itself returns does
+(`S.create().save()`). Code on the way is read the same, but there no parameter
+counts. A member that its module writes again at top level (`util.f = g`,
+`S.prototype.f = g`, `Object.assign(util, { f: g })`) leads where `g` does,
+unless `g` or a value made before it uses the old one; other spellings, as `{ f,
+...over }`, leave the old one in place. An export beside `export *` hides the
+same name behind it. Another name of a function (`const f = g as T`) is one too.
+All that a `setup()` returns counts as made from the class. A declaration of the
+test file itself, such as `function Probe() { useLabel("a") }`, counts when the
+file's tests use it, also for the changed function's own name; the finding then
+names it. A value that the test file gets by calling the changed function
+(`const r = width(1)`) is left to the related-test graph. When only a default
+export as a whole leads to the function, as with `export default create(deps)`,
+the test file has to use that export itself, as in `lib(1)` or `mount(Lib)`:
+`lib.parse()` runs one member, and which member leads to the function is not
+known. Nearly every test of a package uses its entry, so a use of the entry's
+whole default export does not count for a function behind a further module:
+`ky(url)` says nothing about one helper deep inside. The entry is a script file
+named `index`, `main` or `mod`, or one that only tests import; a re-export is no
+further module. A test file does not count when it mocks a module on the way or
+replaces a name on the way with `spyOn`, `replaceProperty`, `stub`,
+`mock.method` or `s.save = vi.fn()` (on any object: the name alone is compared),
+or when ripr reads no assertion directly in any of its tests, as with only
+`waitFor(() => { expect(..) })` or supertest's `.expect(200)`. These tests do
+not count either, in the spellings listed here:
+
+- one that never runs: `skip` or `todo` in its call or its suite's, `xit` and
+  the like, the option `{ skip: true }`, or a body that starts with `t.skip()`;
+- one that asserts nothing. A name with `expect`, `assert`, `should`, `check` or
+  `verify` in it, a `throw` or a word for an error, a parameter of the test (a
+  row of an `each` or `for` table is none), something bound around the test that
+  it calls, and a helper of its file, of a package, of a module that throws or
+  asserts itself or of an unknown global all count as an assertion;
+- one that only looks at a function on the way: `expect(persist).toBeDefined()`,
+  `expect(s.save).toHaveBeenCalled()`, `s.save.mockReturnValue(1)`,
+  `expect(api.persist).toBeTypeOf("function")`, `expect(persist).to.exist`,
+  `assert.ok(persist)`, `persist.length` or `expectTypeOf(persist(1))`.
+  `expect(persist).toThrow()` calls it and counts;
+- one that checks no error, when a step on the way stands only in a `throw` or
+  is a function that does nothing but throw, and no later step has a `catch` or
+  hands the function to other code, as in `attempt(() => run(n))`. `toThrow`,
+  `rejects`, a `catch`, a `status` and the helpers above look for an error,
+  except a module that merely throws.
+
+Code around the tests, such as a hook or a suite, counts. A test that a sibling
+`it.only` excludes, `it.skipIf(true)` and a renamed `it.skip` still count,
+although they do not run. So does a caller that never reaches the function,
+because the walk reads no conditions. So does a function that returns an object,
+whichever member the test calls, a class whose member under a computed name, as
+`[Symbol.iterator]`, uses the function, and a subclass that overrides what an
+inherited method calls, or that a test body declares.
+
+Some code is not followed, and its function keeps `no_static_path`: a member
+picked by a computed name (`formatters[kind]`), one taken from a parameter
+(`[s].map((it) => it.save())`), an object used whole (`{ ...base }`), what a
+module assigns to `module.exports` or `exports`, a method that React calls on a
+component class, a method that only a constructor, a field, a static block or
+`super.save()` in another method calls, a dynamic `import()`, a statement of a
+source module that declares nothing (`app.get("/", ..)`), a `require` inside a
+hook, a namespace, an object that a source module makes from the class (`export
+const s = new S()`), one from a helper file of the tests, a function of the test
+file that wraps `s.save(n)`, and a second way to the function beside one that
+the test mocks. The walk ignores conditions and argument values, so it says only
+that the code leads there. The rule relates no test, credits no oracle and
+offers no repair. A method, a function no tested declaration leads to, and a
+walk past 4,000 declarations, 1,500 modules or 200,000 declarations for all
+changed functions of a run keep `no_static_path`.

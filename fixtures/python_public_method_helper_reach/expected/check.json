@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"if value >= self.limit:","line":6}
       ],
       "evidence": ["owner: Gauge._clamp", "owner_kind: method", "test_framework: pytest (test_show_with_limit)", "test_verify_command: python -m pytest tests/test_gauge.py::test_show_with_limit (test_show_with_limit)", "related_test_relation: helper_owner_call (test_show_with_limit)", "related_test_uncertain: helper_owner_call (test_show_with_limit)", "helper_owner_call: Gauge.show calls _clamp (test_show_with_limit)", "test_framework: pytest (test_show_small)", "test_verify_command: python -m pytest tests/test_gauge.py::test_show_small (test_show_small)", "related_test_relation: helper_owner_call (test_show_small)", "related_test_uncertain: helper_owner_call (test_show_small)", "helper_owner_call: Gauge.show calls _clamp (test_show_small)"],
-      "missing": ["No related Python test calls `_clamp` directly; the related tests reach it only through helper calls (for example `test_show_with_limit`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `_clamp` with an exact-value assertion."],
+      "missing": ["No related Python test calls `_clamp` directly; the related tests reach it only through helper calls (for example `test_show_with_limit`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `_clamp` with an exact-value assertion only if none does."],
       "assertion_texts": {
       },
       "activation": {

@@ -59,7 +59,7 @@ fn write_pilot_repo_exposure_json(
     context: Option<&crate::agent::artifact::RepoExposureArtifactContext>,
     byte_bound: Option<&output::repo_exposure::RepoExposureByteBound>,
     evidence_limitations: &[crate::analysis_outcome::AnalysisLimitation],
-    config: &RiprConfig,
+    start_gate: output::evidence_record::RepairStartVeto<'_>,
 ) -> Result<(), String> {
     let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, classified);
     let python_guidance =
@@ -76,7 +76,7 @@ fn write_pilot_repo_exposure_json(
                 generated_skip,
                 byte_bound,
                 evidence_limitations,
-                Some(config),
+                start_gate,
             ),
         );
     };
@@ -348,6 +348,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
                 skipped_generated: Vec::new(),
                 naming_only_skips: Vec::new(),
                 declined_rust_files: Vec::new(),
+                lexical_fallback_files: Vec::new(),
                 evidence_limitations: Vec::new(),
             },
             change,
@@ -398,6 +399,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
                 repo_exposure_byte_bound: None,
                 inventory_evidence_limitations: &[],
                 requested_base: options.base.as_deref(),
+                refused_starts: None,
             },
         )?;
         return Ok(());
@@ -441,6 +443,18 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     let mut inventory_limit_info = report.limit_info;
     let declined_rust_files = report.declined_rust_files.clone();
     let inventory_evidence_limitations = report.evidence_limitations;
+    // #20773: a production file that does not parse offers no seam, so its
+    // silence is not a clean result. The parse-limit files are named already.
+    let unparsed_rust_files = report
+        .lexical_fallback_files
+        .iter()
+        .filter(|path| analyzed_production_files.contains(path))
+        .filter(|path| declined_rust_files.iter().all(|file| file.path != **path))
+        .cloned()
+        .collect::<Vec<_>>();
+    let naming_skip_recovery = (!report.naming_only_skips.is_empty()).then(|| {
+        analysis::generated_rust_recovery(&report.skipped_generated, &report.naming_only_skips)
+    });
     let generated_skip = output::repo_exposure::GeneratedRustSkip::from_parts(
         report.skipped_generated,
         report.naming_only_skips,
@@ -456,6 +470,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     // cut seams; they count as analyzed. A failed or late classification
     // never fails pilot: the seam-limit caveat on the change stays.
     let change_started = Instant::now();
+    let inventory_was_cut = inventory_limit_info.is_some();
     let change_classification = classify_change_past_seam_limit(
         &input.root,
         &config,
@@ -534,15 +549,22 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     // such a spot exists, inside what is left of pilot's deadline.
     // #16230: the same run also tells whether check reads a gap on a changed
     // spot pilot withholds, which check can lead with and pilot never ranks.
+    // #22136: and whether the repair start would refuse a changed spot no test
+    // reaches, which pilot must then not offer.
+    // The changed line need not be the spot's own: an edited `let` can leave the
+    // condition that reads it unreached, and the start still refuses.
+    let start_reads_change = input.base.is_none() && !current_change.changed_files().is_empty();
     let check_findings = classified
         .iter()
         .any(|entry| {
-            current_change.touches(entry)
+            (current_change.touches(entry)
                 && (entry.class == analysis::seams::SeamGripClass::StronglyGripped
-                    || current_change.touches_withheld(entry))
+                    || current_change.touches_withheld(entry)))
+                || (start_reads_change && output::pilot::offers_unreached_start(entry))
         })
         .then(|| {
             check_findings_within_deadline(
+                CheckedComparison::CurrentChange,
                 rescope_check,
                 &input.root,
                 input.base.as_deref(),
@@ -563,6 +585,58 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
             findings,
         )
     });
+    // The start takes no base for a seam id, so it asks check's own default
+    // comparison. With an explicit `--base`, ask that one too, and for every
+    // seam pilot could offer: the two comparisons can differ either way.
+    let start_check_findings = if input.base.is_none() {
+        check_findings
+    } else {
+        // No readable default comparison means the start has no veto either.
+        (classified.iter().any(output::pilot::offers_unreached_start)
+            && analysis::resolve_effective_base(&input.root, None, git_timeout).is_ok())
+        .then(|| {
+            check_findings_within_deadline(
+                CheckedComparison::RepairStart,
+                None,
+                &input.root,
+                None,
+                &config,
+                spent_timeout_ms.saturating_sub(elapsed_ms(analysis_started)),
+            )
+        })
+        .flatten()
+    };
+    let refused_starts =
+        start_check_findings.map_or_else(std::collections::BTreeSet::new, |findings| {
+            let refused = crate::app::task_first::seams_check_refuses_to_start(
+                &classified,
+                output::pilot::offers_unreached_start,
+                &findings,
+                &classified,
+            );
+            if refused.is_empty() || !inventory_was_cut {
+                return refused;
+            }
+            // The start reads the whole inventory, where a second seam on the
+            // line can leave the finding naming neither. Without those seams
+            // the refusal is not established, so the offer stays.
+            seams_beside(
+                &input.root,
+                &config,
+                classified
+                    .iter()
+                    .filter(|entry| refused.contains(entry.seam.id().as_str())),
+                spent_timeout_ms.saturating_sub(elapsed_ms(analysis_started)),
+            )
+            .map_or_else(std::collections::BTreeSet::new, |beside| {
+                crate::app::task_first::seams_check_refuses_to_start(
+                    &classified,
+                    |entry| refused.contains(entry.seam.id().as_str()),
+                    &findings,
+                    &beside,
+                )
+            })
+        });
     let current_change = current_change
         .with_check_reads_open(check_reads_open)
         .with_check_reads_withheld_gap(check_reads_withheld_gap);
@@ -606,12 +680,14 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     // the full classified population.
     // The cut keeps the current change first, then the pilot ranking (#12152),
     // so the ranked list is only built when a byte budget applies.
+    let start_gate =
+        output::evidence_record::RepairStartVeto::new(Some(&config), Some(&refused_starts));
     let ranked_for_byte_bound = if repo_exposure_byte_budget.is_some() {
         output::pilot::top_actionable_seams(
             &classified,
             usize::MAX,
             Some(&current_change),
-            Some(&config),
+            start_gate,
         )
     } else {
         Vec::new()
@@ -621,7 +697,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         repo_exposure_byte_budget,
         |entry| current_change.keeps_past_budget(entry),
         &ranked_for_byte_bound,
-        Some(&config),
+        start_gate,
     );
     // The summary's disclosure counts from the outermost population: when
     // both caps fired, the pilot budget's total is the already-capped
@@ -667,7 +743,8 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
                 corpus_key.as_ref(),
                 portable_workspace_identity.as_deref(),
                 &analyzed_production_files,
-            ),
+            )
+            .with_refused_repair_starts(&refused_starts),
         )
     } else if pilot_budget_truncated
         || change_seams_added
@@ -687,7 +764,8 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
                 corpus_key.as_ref(),
                 portable_workspace_identity.as_deref(),
                 &analyzed_production_files,
-            ),
+            )
+            .with_refused_repair_starts(&refused_starts),
         )
     };
     let write_started = Instant::now();
@@ -700,7 +778,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         snapshot_context.as_ref(),
         repo_exposure_byte_bound.as_ref(),
         &inventory_evidence_limitations,
-        &config,
+        start_gate,
     )?;
     if output == PilotOutput::Snapshot {
         return Ok(());
@@ -731,14 +809,32 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         language_routes = language_routes
             .with_python_check_routes_from_change(&input.root, &python_changed_for_route);
     }
+    // #20253: judged from what the inventory read, not from which files
+    // exist: a stray file outside `src/` is discovered but not analyzed.
+    let rust_not_analyzed = output::pilot::RustNotAnalyzed::from_inventory(
+        &input.root,
+        rust_enabled,
+        analyzed_production_files.len(),
+        classified.len(),
+        rust_files.len(),
+        generated_skip
+            .as_ref()
+            .map_or(&[], |skip| skip.paths.as_slice()),
+        generated_skip
+            .as_ref()
+            .map_or(&[], |skip| skip.naming_only_paths.as_slice()),
+    );
     let language_routes = language_routes
         .with_unanalyzed(
             analysis::workspace_unanalyzed_source_languages(&input.root),
             !rust_files.is_empty(),
         )
         .with_rust_exclusion(rust_excluded)
+        .with_rust_not_analyzed(rust_not_analyzed)
         .with_declined_rust_files(declined_rust_files.clone());
     let language_routes = withhold_check_routes_without_work_tree(language_routes, &input.root);
+    let language_routes =
+        language_routes.with_unchecked_rust_files(unparsed_rust_files, naming_skip_recovery);
     timings.record("language_scan", scan_started, None);
     let context = output::pilot::PilotSummaryContext {
         root: &input.root,
@@ -756,6 +852,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         repo_exposure_byte_bound: repo_exposure_byte_bound.as_ref(),
         inventory_evidence_limitations: &inventory_evidence_limitations,
         requested_base: options.base.as_deref(),
+        refused_starts: Some(&refused_starts),
     };
     let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, &classified);
     let python_guidance =
@@ -783,7 +880,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
             &declined_rust_files,
             packet_bound,
             &inventory_evidence_limitations,
-            Some(&config),
+            start_gate,
         ),
     )?;
 
@@ -967,6 +1064,69 @@ fn classify_change_past_seam_limit(
     )
 }
 
+/// Every seam that shares a line with one of `entries`, those the inventory
+/// seam limit cut included (#22136), under the `remaining_ms` left of pilot's
+/// deadline. `None` when they could not all be read, which is reported on
+/// stderr even under `--quiet`.
+fn seams_beside<'a>(
+    root: &Path,
+    config: &RiprConfig,
+    entries: impl Iterator<Item = &'a analysis::ClassifiedSeam>,
+    remaining_ms: u64,
+) -> Option<Vec<analysis::ClassifiedSeam>> {
+    let lines = |seam: &analysis::seams::RepoSeam| {
+        seam.span()
+            .map_or((seam.display_line(), seam.display_line()), |span| {
+                (span.start_line, span.end_line)
+            })
+    };
+    let mut spots = std::collections::BTreeMap::<PathBuf, Vec<(usize, usize)>>::new();
+    for entry in entries {
+        let file = entry.seam.file();
+        spots
+            .entry(file.strip_prefix(root).unwrap_or(file).to_path_buf())
+            .or_default()
+            .push(lines(&entry.seam));
+    }
+    let files = spots.keys().cloned().collect::<Vec<_>>();
+    let (task_root, config) = (root.to_path_buf(), config.clone());
+    let result = if remaining_ms == 0 {
+        Ok(PilotAnalysisResult::TimedOut)
+    } else {
+        run_pilot_analysis_with_timeout(
+            remaining_ms,
+            None,
+            || {},
+            move || {
+                analysis::classify_seams_in_files_at_with_config(
+                    &task_root,
+                    &config,
+                    &files,
+                    &files,
+                    &|seam| {
+                        let (start, end) = lines(seam);
+                        let file = seam.file();
+                        spots
+                            .get(file.strip_prefix(&task_root).unwrap_or(file))
+                            .is_some_and(|spots| {
+                                spots.iter().any(|(from, to)| start <= *to && *from <= end)
+                            })
+                    },
+                )
+            },
+        )
+    };
+    match result {
+        Ok(PilotAnalysisResult::Complete(report)) => Some(report.classified),
+        Ok(PilotAnalysisResult::TimedOut) | Err(_) => {
+            eprintln!(
+                "ripr pilot: could not read every gap beside a changed one within its deadline, so a printed repair command may still refuse"
+            );
+            None
+        }
+    }
+}
+
 /// The change's diff-only files (#6944), under the `remaining_ms` left of
 /// pilot's deadline: the module-graph evidence behind them can read the
 /// whole corpus. A late or failed lookup names nothing, so pilot keeps the
@@ -1009,6 +1169,7 @@ fn name_diff_only_files(
 /// `None`, which pilot reports as unconfirmed rather than as agreement. The
 /// miss is reported on stderr even under `--quiet`.
 fn check_findings_within_deadline(
+    comparison: CheckedComparison,
     rescope_check: Option<app::diff_source::DefaultBranchCheck>,
     root: &Path,
     base: Option<&str>,
@@ -1017,7 +1178,11 @@ fn check_findings_within_deadline(
 ) -> Option<Vec<crate::domain::Finding>> {
     let missed = || {
         eprintln!(
-            "ripr pilot: could not run `ripr check` on the current change within its deadline"
+            "ripr pilot: could not run `ripr check` on {} within its deadline",
+            match comparison {
+                CheckedComparison::CurrentChange => "the current change",
+                CheckedComparison::RepairStart => "the default comparison a repair start uses",
+            }
         );
         None
     };
@@ -1040,8 +1205,21 @@ fn check_findings_within_deadline(
         },
     ) {
         Ok(PilotAnalysisResult::Complete(findings)) => Some(findings),
+        // The start reads no veto from a comparison it cannot make (no default
+        // branch, no merge base), so there is nothing to report either.
+        Err(_) if comparison == CheckedComparison::RepairStart => None,
         Ok(PilotAnalysisResult::TimedOut) | Err(_) => missed(),
     }
+}
+
+/// Which comparison one of pilot's check runs reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CheckedComparison {
+    /// The change pilot reports on.
+    CurrentChange,
+    /// The default comparison `ripr agent repair` makes for a seam id, when
+    /// pilot was given another base (#22136).
+    RepairStart,
 }
 
 fn elapsed_ms(started: Instant) -> u64 {

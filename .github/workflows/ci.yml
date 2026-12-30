@@ -115,6 +115,19 @@ jobs:
           shared-key: ripr-release-proof-1.100-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # Compiling the `ripr` lib tests with `lang-perl` lost the hosted runner
+      # (shutdown signal, exit 143) in every run that reached a verdict from
+      # 2026-12-24 to 2026-12-26. Same 8 GB file as rust-test-shards.yml.
+      - name: Add swap headroom for the ripr lib-test build
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the lib-test build runs without extra headroom (#15935)"
+          fi
+          free -m
       # The routed Rust workflow owns ordinary merge-safety and repository
       # policy. This job retains only proof that is unique to the legacy lane.
       - name: Check Perl feature adapter
@@ -293,6 +306,18 @@ jobs:
         with:
           shared-key: ripr-msrv-1.95-${{ runner.os }}
           save-if: false
+      # `--all-targets` checks the `ripr` lib tests too, beside `xtask`. Run
+      # 51918200205 lost its runner here (shutdown signal, exit 143).
+      - name: Add swap headroom for the ripr lib-test build
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the lib-test build runs without extra headroom (#15935)"
+          fi
+          free -m
       - run: cargo +1.95.0 check --locked --workspace --all-targets
 
   # #12252: pull requests run the extension e2e from routed-rust.yml, where the
