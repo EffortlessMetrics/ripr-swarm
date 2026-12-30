@@ -22,7 +22,9 @@
 //! or a subclass that calls `self.dump()`), and a use of the name in the
 //! owner's own file that a test can run: at module scope, in the method itself,
 //! or in a function a test names (`def save(self): return self.dump()` with
-//! `b.save()` in a test). A caller in another source module is not read.
+//! `b.save()` in a test), or in a dunder Python runs without its name. Any
+//! other file that spells the name, except as a method call in a test file,
+//! refuses as well (`def main(): return Box().dump()` in another module).
 
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
 use super::no_behavior::{
@@ -30,8 +32,11 @@ use super::no_behavior::{
     changed_default_value_params, free_function_call_arglists,
 };
 use super::related_tests::PythonRelatedCandidate;
+use super::source_utils::is_test_file;
 use super::{PythonOwner, PythonTest};
 use crate::domain::{OracleStrength, OwnerKind};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 /// The owner's file and the tests, which other calls of the method are read
 /// from.
@@ -67,7 +72,10 @@ pub(super) fn changed_method_default_overridden_params(
     }
     // `def save(self): return self.dump()` in the owner's file reaches the
     // default through a call no test spells, once a test runs `save`.
-    if file_callers_reached(owner, owner_source?, owners, all_tests)
+    // `def main(): return Box().dump()` in another module, `g = b.dump` in
+    // another test file.
+    if owner.method_named_elsewhere != Some(false)
+        || file_callers_reached(owner, owner_source?, owners, all_tests)
         || super::boundary::owner_named_outside_test_bodies(owner, related_candidates)
     {
         return None;
@@ -163,6 +171,44 @@ fn receiver_fills_first(owner: &PythonOwner) -> Option<bool> {
     }
 }
 
+/// Sets `method_named_elsewhere` on each method and class method of a changed
+/// file: whether a workspace file other than its own spells the name other
+/// than as a method call (`.dump(`) in a test file. Another module's
+/// `def main(): return Box().dump()` or a test file's `g = b.dump` may run the
+/// default where no related test body shows it.
+pub(super) fn mark_method_uses_elsewhere<'c>(
+    owners: &mut [PythonOwner],
+    changed: impl Iterator<Item = &'c Path>,
+    sources: &HashMap<PathBuf, String>,
+) {
+    for file in changed {
+        for owner in owners.iter_mut().filter(|owner| {
+            owner.file == file
+                && matches!(
+                    owner.owner_kind,
+                    Some(OwnerKind::Method | OwnerKind::ClassMethod)
+                )
+        }) {
+            let named = sources.iter().any(|(path, source)| {
+                path != &owner.file
+                    && word_offsets(source, &owner.name).into_iter().any(|at| {
+                        !(is_test_file(path) && method_call_at(source, at, owner.name.len()))
+                    })
+            });
+            owner.method_named_elsewhere = Some(named);
+        }
+    }
+}
+
+/// Whether the name at `at` is spelled `.name(`, with only blanks before the
+/// `(`.
+fn method_call_at(source: &str, at: usize, len: usize) -> bool {
+    source[..at].ends_with('.')
+        && source[at + len..]
+            .trim_start_matches([' ', '\t'])
+            .starts_with('(')
+}
+
 /// Whether another use of the owner's name in its own file may run while the
 /// tests run: a use at module scope, in the owner itself, or in a function of
 /// the file (followed to the functions that name it in turn) whose name a
@@ -198,7 +244,11 @@ fn file_callers_reached(
                 // The `def` of the name itself.
                 continue;
             }
-            if caller.qualified_name == owner.qualified_name {
+            // Recursion, or a dunder Python runs without its name (`__init__`,
+            // `__str__`, `__eq__`).
+            if caller.qualified_name == owner.qualified_name
+                || (caller.name.starts_with("__") && caller.name.ends_with("__"))
+            {
                 return true;
             }
             if !reached.contains(&caller.name.as_str()) {

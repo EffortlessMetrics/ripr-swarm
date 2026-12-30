@@ -2014,7 +2014,11 @@ in a test body other than as a read call (`g = b.dump`, `getattr(b, "dump")`,
 functions (a fixture, `setUp`, a helper, a subclass), and a use of the name in
 the owner's own file at module scope, inside the method, or inside a function
 whose name a test spells (`def save(self): return self.dump()` with
-`b.save()` in a test). A caller in another source module is not read.
+`b.save()` in a test), or inside a dunder Python runs without its name
+(`__str__`, `__eq__`). Any other workspace file that spells the name, except
+as a method call (`.dump(`) in a test file, keeps the earlier reading too
+(`def main(): return Box().dump()` in another module, `f = b.dump` in another
+test file).
 
 In a diff, a fully added wrapped statement or compound header can produce
 one finding (#21522). Its lexical boundary includes nested brackets and

@@ -15,7 +15,11 @@ fn classify_header(
     old: &str,
     tests: &str,
 ) -> Result<ExposureClass, String> {
-    let owners = extract_owners(Path::new(OWNER_FILE), owner);
+    let mut owners = extract_owners(Path::new(OWNER_FILE), owner);
+    // No other file of the workspace names the method.
+    for owner in &mut owners {
+        owner.method_named_elsewhere = Some(false);
+    }
     let source = format!("{IMPORTS}{tests}");
     let mut tests = extract_tests(Path::new(TEST_FILE), &source);
     // What the file names outside its test functions, as the fact scan sets it.
@@ -161,10 +165,65 @@ fn the_default_reached_another_way_keeps_the_credit() -> Result<(), String> {
         ExposureClass::Exposed,
         "{tests}"
     );
+    // A dunder runs without its name.
+    let owner = "class Box:\n    def dump(self, n=2):\n        return n\n\n    def __str__(self):\n        return str(self.dump())\n";
+    assert_eq!(
+        classify_header(
+            owner,
+            2,
+            METHOD_OLD,
+            &format!("def test_a():\n{PASSES}    assert str(Box()) == \"2\"\n")
+        )?,
+        ExposureClass::Exposed
+    );
     // A caller no test runs leaves the default unread.
     assert_eq!(
         classify_header(owner, 2, METHOD_OLD, &format!("def test_a():\n{PASSES}"))?,
         ExposureClass::WeaklyExposed
     );
     Ok(())
+}
+
+#[test]
+fn another_file_that_names_the_method_is_marked() {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    let marked = |file: &str, text: &str| {
+        let mut owners = extract_owners(Path::new(OWNER_FILE), METHOD);
+        let sources = HashMap::from([
+            (PathBuf::from(OWNER_FILE), METHOD.to_string()),
+            (PathBuf::from(file), text.to_string()),
+        ]);
+        super::mark_method_uses_elsewhere(
+            &mut owners,
+            std::iter::once(Path::new(OWNER_FILE)),
+            &sources,
+        );
+        owners
+            .iter()
+            .find(|owner| owner.name == "dump")
+            .and_then(|owner| owner.method_named_elsewhere)
+    };
+    // Another module calls it.
+    assert_eq!(
+        marked("cli.py", "def main():\n    return Box().dump()\n"),
+        Some(true)
+    );
+    // Another test file names it without a call.
+    assert_eq!(
+        marked(
+            "tests/test_more.py",
+            "def test_b():\n    f = Box().dump\n    assert f() == 2\n"
+        ),
+        Some(true)
+    );
+    // A method call in a test file is read with the related tests.
+    assert_eq!(
+        marked(
+            "tests/test_more.py",
+            "def test_b():\n    assert Box().dump (7) == 7\n"
+        ),
+        Some(false)
+    );
+    assert_eq!(marked("cli.py", "def main():\n    return 1\n"), Some(false));
 }
