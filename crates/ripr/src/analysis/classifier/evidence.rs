@@ -2586,7 +2586,7 @@ impl ClassifiedProbeEvidence {
                 .is_some_and(|(owner, change)| {
                     owner_types_are_primitive()
                         && bool_field_pin_admitted(test, assertion)
-                        && !crate::analysis::classify::test_body_shadows_owner(test, &owner.name)
+                        && !crate::analysis::classify::test_shadows_owner(test, &owner.name)
                         && change.pinned_by(
                             owner,
                             &assertion.text,
@@ -2621,7 +2621,7 @@ impl ClassifiedProbeEvidence {
                 .zip(returned_value_change.as_ref())
                 .is_some_and(|(owner, change)| {
                     owner_types_are_primitive()
-                        && !crate::analysis::classify::test_body_shadows_owner(test, &owner.name)
+                        && !crate::analysis::classify::test_shadows_owner(test, &owner.name)
                         && change.missed_by(
                             owner,
                             &assertion.text,

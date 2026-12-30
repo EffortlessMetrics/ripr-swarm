@@ -243,7 +243,7 @@ impl KnownValues {
             }
             ast::Expr::FieldExpr(field) => match self.evaluate(&field.expr()?, names)? {
                 Value::Struct(fields) => fields
-                    .get(field.name_ref()?.text().as_str())
+                    .get(&field.name_ref()?.text().to_string())
                     .copied()
                     .map(Value::Number),
                 _ => None,
@@ -278,7 +278,8 @@ impl KnownValues {
                 if arguments.next().is_some() {
                     return None;
                 }
-                match (call.name_ref()?.text().as_str(), argument) {
+                let method = call.name_ref()?.text().to_string();
+                match (method.as_str(), argument) {
                     ("abs", None) => self.number(value.checked_abs()),
                     ("cmp", Some(other)) => match self.evaluate(&other, names)? {
                         Value::Number(other) => Some(Value::Order(value.cmp(&other))),
