@@ -79,7 +79,7 @@ pub(super) fn import_path_admission(
     if metadata.len() > MAX_CONFIG_BYTES {
         return ImportPathAdmission::Refused;
     }
-    let Ok(file) = std::fs::File::open(path) else {
+    let Ok(file) = crate::bounded_input::open_repository_file(path) else {
         return ImportPathAdmission::Refused;
     };
     let mut text = String::new();

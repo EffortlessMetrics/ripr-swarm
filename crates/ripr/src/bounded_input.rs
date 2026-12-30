@@ -37,5 +37,21 @@ pub(crate) fn read_required_input(
     })
 }
 
+/// Open a working-tree file whose caller reads only a prefix of it.
+///
+/// Like [`read_repository_artifact`] it refuses anything that is not a regular
+/// file (following links) before opening it: opening a FIFO waits for a writer
+/// that never comes.
+pub(crate) fn open_repository_file(path: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
+    let path = path.as_ref();
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "is not a regular file; ripr reads repository files only from regular files",
+        ));
+    }
+    std::fs::File::open(path)
+}
+
 #[cfg(test)]
 mod tests;
