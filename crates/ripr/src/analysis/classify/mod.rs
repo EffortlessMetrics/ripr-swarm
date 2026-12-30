@@ -80,7 +80,8 @@ pub(in crate::analysis) use unmoved_argument::CleanedArgument;
 mod infection;
 mod limit_binding;
 pub(in crate::analysis) use limit_binding::{
-    declares_a_collection, only_a_capacity_changes, limit_call,
+    declares_a_collection, imports_every_name, limit_call, only_a_capacity_changes,
+    spells_a_collection_type,
 };
 mod literal_assertion;
 pub(in crate::analysis) use literal_assertion::{

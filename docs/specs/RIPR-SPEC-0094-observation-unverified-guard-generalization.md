@@ -661,7 +661,9 @@ versions differ in nothing else. The old and the new argument are sums and
 products of names, numbers and methods such as `len` and `max`: `n - 1` panics
 for zero, which a test can notice. Credit stays when the function's file or a
 related test's file reads `capacity()`, or declares a type under one of these
-names or imports one from elsewhere (`use ring::Vec;`).
+names or imports one from elsewhere (`use ring::Vec;`). It also stays when one
+of them imports every name of another module (`use ring::*;`) and some file of
+the workspace declares such a type.
 
 The tests are `crates/ripr/tests/capacity_change_21272.rs`.
 

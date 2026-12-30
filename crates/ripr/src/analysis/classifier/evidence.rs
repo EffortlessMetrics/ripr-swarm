@@ -134,8 +134,10 @@ pub(in crate::analysis) fn capacity_change_unseen(context: &ProbeContext<'_>) ->
 }
 
 /// Whether neither the owner's file nor a related test's reads a capacity or
-/// declares a type under a collection's name.
+/// declares a type under a collection's name. With `use ring::*;` in one of
+/// them, no file of the workspace may declare such a type.
 fn no_file_reads_a_capacity(context: &ProbeContext<'_>, owner: &FunctionSummary) -> bool {
+    let mut takes_every_name = false;
     context
         .related_tests
         .iter()
@@ -144,10 +146,17 @@ fn no_file_reads_a_capacity(context: &ProbeContext<'_>, owner: &FunctionSummary)
         .all(|file| {
             context.index.files().get(file).is_some_and(|facts| {
                 let source = mask_comments_and_strings(facts.data().source.as_ref());
+                takes_every_name |= crate::analysis::classify::imports_every_name(&source);
                 !source.contains("capacity()")
                     && !crate::analysis::classify::declares_a_collection(&source)
             })
         })
+        && (!takes_every_name
+            || !context.index.files().values().any(|facts| {
+                crate::analysis::classify::spells_a_collection_type(&mask_comments_and_strings(
+                    facts.data().source.as_ref(),
+                ))
+            }))
 }
 
 /// Put a question to the assertions of the tests related to `owner`.
