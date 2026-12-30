@@ -1,0 +1,19 @@
+{
+  "id": "20831-rust-text-exit-taken-by-the-call",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/text_exit_taken_by_the_call",
+  "vector": "asserted_text_is_returned_by_the_changed_exit",
+  "control": "must_stay_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

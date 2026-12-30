@@ -1,0 +1,11 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,6 +8,6 @@
+     }
+ 
+     pub fn total(&self, n: i64) -> i64 {
+-        self.twice() + n
++        self.twice() * n
+     }
+ }

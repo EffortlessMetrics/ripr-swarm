@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -9,5 +9,5 @@
+         Kind::Flat => 1,
+         Kind::Per(units) => units,
+     };
+-    start * 2
++    start + 2
+ }
