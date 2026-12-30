@@ -81,6 +81,10 @@ pub(super) enum PythonRelationKind {
     /// The test calls the route's path and verb through a request client whose
     /// application is not established (#10110). Reach evidence only.
     ApiClientRouteUnidentifiedApp,
+    /// The test requests, through Django's test client, a URL whose one route
+    /// leads to the owner (`django_routes.rs`, #22527). Reach evidence only;
+    /// the response is not compared with what the view changed.
+    DjangoViewRequest,
     ConstructCall,
     ConstructorCall,
     LocalBinding,
@@ -135,7 +139,7 @@ impl PythonRelationKind {
             Self::SyntacticCall => 5,
             Self::ImportAliasCall => 4,
             Self::ApiClientRouteCall => 4,
-            Self::ApiClientRouteUnidentifiedApp => 2,
+            Self::ApiClientRouteUnidentifiedApp | Self::DjangoViewRequest => 2,
             Self::ConstructCall => 4,
             Self::ConstructorCall => 4,
             Self::LocalBinding => 4,
@@ -182,6 +186,7 @@ impl PythonRelationKind {
             Self::ImportAliasCall => "import_alias_call",
             Self::ApiClientRouteCall => "api_client_route_call",
             Self::ApiClientRouteUnidentifiedApp => "api_client_route_unidentified_app",
+            Self::DjangoViewRequest => "django_view_request",
             Self::ConstructCall => "construct_call",
             Self::ConstructorCall => "constructor_call",
             Self::LocalBinding => "local_binding",
@@ -2425,6 +2430,8 @@ fn related_test_relation_with(
             .is_some_and(|subcommand| mentions(&subcommand.group))
         && !super::decorator_guidance::model_validator_class(owner)
             .is_some_and(|class| mentions(class_top(class)))
+        // A request names the view's URL, not the view.
+        && !requests_django_view(test, owner)
     {
         debug_assert_eq!(
             related_test_relation_scan(test, owner),
@@ -2624,6 +2631,9 @@ fn related_test_relation_by_name(
         if route.is_some() {
             return Some(PythonRelationKind::ApiClientRouteUnidentifiedApp);
         }
+        if requests_django_view(test, owner) {
+            return Some(PythonRelationKind::DjangoViewRequest);
+        }
         // A value helper resolves its own module's imports (#15350), so the
         // test's binding of the name to another module does not decide it.
         return value_helper_calls_owner(test, owner)
@@ -2674,6 +2684,9 @@ fn related_test_relation_by_name(
     if route.is_some() {
         return Some(PythonRelationKind::ApiClientRouteUnidentifiedApp);
     }
+    if requests_django_view(test, owner) {
+        return Some(PythonRelationKind::DjangoViewRequest);
+    }
     if value_helper_calls_owner(test, owner) {
         return Some(PythonRelationKind::HelperOwnerCall);
     }
@@ -2702,6 +2715,14 @@ fn related_test_relation_by_name(
         return Some(PythonRelationKind::FixtureName);
     }
     None
+}
+
+/// Whether a request of the test's Django client leads to the owner
+/// (`django_routes.rs`, #22527).
+fn requests_django_view(test: &PythonTest, owner: &PythonOwner) -> bool {
+    test.django_views
+        .iter()
+        .any(|(file, view)| *file == owner.file && *view == owner.qualified_name)
 }
 
 /// Whether a same-file value helper the test calls (`value_helpers.rs`,

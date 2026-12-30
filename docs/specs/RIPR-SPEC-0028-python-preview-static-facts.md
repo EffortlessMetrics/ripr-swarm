@@ -1178,6 +1178,31 @@ header effects, and the literal module name resolves through the same admitted
 import-root spellings as other Python identity (`probe.entry` under a `src/`
 layout, not only at the repository root) (#19518).
 
+A Django view is related, with the weak `django_view_request` relation, to a
+test whose client requests a URL that leads to it (#22527,
+`django_routes.rs`). The table is read from the one module that every
+`ROOT_URLCONF = "..."` of the workspace names: its `urlpatterns`, built from
+`path(...)` with a literal route and `include(...)` of a workspace module or a
+list. A request is `get`, `post`, `put`, `patch`, `delete`, `head` or `options`
+on `self.client`, on pytest-django's `client` or `admin_client`, or on a name or
+`self` attribute bound once to Django's `Client(...)` or REST framework's
+`APIClient(...)`. Its path is a literal, a formatted string, `reverse(...)` of a
+literal name, or a local or `self` attribute that holds one of these and is
+assigned once.
+Routes are tried in Django's order. The first that can answer must be read in
+full, view included; an entry that is not read and could answer first (`re_path`,
+an `include` from outside the workspace, a computed route, a list changed under
+an `if`) leaves the request unrelated. A formatted value stands for one path
+segment without a slash, and a plain variable in it may also equal a fixed word
+of another route, which makes the request ambiguous. A name must lead every
+route of that name to one view. A test file that mentions `ROOT_URLCONF` or
+`urlconf` is not read. The relation carries no oracle and never reaches
+`exposed`: the finding lists the test and reads `static_unknown`, with
+`missing_import_graph` when no other limit applies, because the response is not
+compared with the change.
+A class view keeps the older relation of its method name (`self.client.get(...)`
+spells `get`), which is read first.
+
 A top-level `click.command` or `click.group` function that no test calls is
 related, with the weak `cli_runner_invoke` relation, to a test that passes it
 as the first argument of `<runner>.invoke(` (`runner.invoke(hello, [...])`),
