@@ -444,6 +444,7 @@ mod exception_variant;
 #[cfg(test)]
 mod exception_variant_tests;
 mod export_list;
+mod file_class_ancestry;
 mod forwarded_param;
 mod generated_machine;
 mod hypothesis;
@@ -1107,6 +1108,12 @@ struct PythonTest {
     /// Every argname the test's and its classes' pytest parametrize marks
     /// name, repeats kept: a repeat is a collection error (#10867).
     parametrize_argnames: Vec<String>,
+    /// `(argname, callee)` for each argname pytest hands the test directly
+    /// and some row of its parametrize table builds with a plain call
+    /// (`Duration(years=1)`), unless the body rebinds it. Read only as
+    /// reach, never as an oracle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parametrized_constructions: Vec<(String, String)>,
     /// Literal `@pytest.mark.parametrize` cases, when statically certain (#4559).
     parametrize: Option<parametrize::PythonParametrizeCases>,
     /// Parameters Hypothesis `@given(...)` supplies (#6601); never fixtures.
