@@ -530,6 +530,9 @@ fn a_change_that_only_weakens_tests_is_named_and_does_not_pass() -> Result<(), S
     Ok(())
 }
 
+/// Files to write, whether `tests/pricing.rs` goes, and the tests named.
+type Deletion<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a [&'a str]);
+
 /// The largest losses of the same kind (#21179): a test file or an inline test
 /// module that is gone as a whole, alone or beside another weakened test.
 #[test]
@@ -548,8 +551,7 @@ fn deleting_all_tests_of_a_file_is_named_and_does_not_pass() -> Result<(), Strin
     let inside = "`inside` in src/lib.rs (1 assertion)";
     let one_less = BOUNDARY_TEST.replace("    assert_eq!(pricing::discount(100, 100), 0);\n", "");
     let both = format!("{BOUNDARY_TEST}{FAR_TEST}");
-    // Files to write, whether `tests/pricing.rs` goes, and the tests named.
-    let cases: [(&str, &[(&str, &str)], bool, &[&str]); 5] = [
+    let cases: [Deletion<'_>; 5] = [
         ("the file deleted", &[], true, &[far]),
         (
             "the file deleted beside a weakened test",
