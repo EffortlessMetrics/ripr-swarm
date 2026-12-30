@@ -67,7 +67,7 @@ pub(crate) fn captured_rust_corpus_subject(
 
 /// `sha256:<hex>` of one workspace file, `Ok(None)` when it does not exist.
 pub(crate) fn source_file_digest(root: &Path, relative: &str) -> Result<Option<String>, String> {
-    match std::fs::read(root.join(relative)) {
+    match crate::bounded_input::read_file_inside(root, relative) {
         Ok(bytes) => Ok(Some(format!("sha256:{:x}", Sha256::digest(bytes)))),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         Err(err) => Err(format!(

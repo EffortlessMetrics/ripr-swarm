@@ -16,9 +16,10 @@ use crate::{
     read_text_lossy, write_report,
 };
 
-fn no_panic_source_roots() -> [&'static Path; 4] {
+fn no_panic_source_roots() -> [&'static Path; 5] {
     [
         Path::new("crates/ripr/src"),
+        Path::new("crates/ripr-contract/src"),
         Path::new("crates/ripr/tests"),
         Path::new("xtask/src"),
         Path::new("tools/repo-policy"),
