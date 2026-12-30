@@ -156,6 +156,32 @@ impl<'a> RelatedTests<'a> {
             }
         }
     }
+
+    /// Whether every call whose result a test drops has a value on both
+    /// versions: one that panics fails the test, though no assertion reads it.
+    fn dropped_calls_return(
+        &self,
+        baseline: &str,
+        (receiver, body): &(Option<Rc<Receiver>>, Rc<BodyOwner>),
+    ) -> bool {
+        body.writes_any()
+            || self
+                .tests
+                .iter()
+                .filter(|test| test.body.contains("let "))
+                .all(|test| {
+                    let last = test.assertions.last().map_or("", |last| &last.text);
+                    Reading::of(self.owner, self.forwarders, test, last, self.files).is_none_or(
+                        |mut reading| {
+                            reading.body_owner = Some(Rc::clone(body));
+                            reading.receiver = receiver.clone();
+                            reading.constants =
+                                Rc::new(Constants::read(self.owner, baseline, test, self.files));
+                            reading.dropped_calls_return()
+                        },
+                    )
+                })
+    }
 }
 
 /// #21263: whether some assertion on the owner has another value with
@@ -202,6 +228,14 @@ pub(in crate::analysis) fn tests_agree_on_the_change(
     };
     let body = &both.1;
     let mut agreeing = None;
+    // Two functions may share the owner's name (`delay_ms(clamp::delay_ms(1))`).
+    if tests
+        .iter()
+        .any(|test| calls_two_paths(&test.body, &owner.name))
+        || !related.dropped_calls_return(&baseline, &both)
+    {
+        return false;
+    }
     let mut all_agree = true;
     related.each_assertion(&baseline, Some(&both), |seen, reading| {
         // Another assertion still has to be read and to agree.
@@ -303,6 +337,34 @@ fn names_of_results(body: &str, names: &[&str]) -> Vec<String> {
     }
 }
 
+impl Reading<'_> {
+    /// Whether every call whose result the test drops (`let _ = owner(5);`) has
+    /// a value on both versions.
+    fn dropped_calls_return(&self) -> bool {
+        parse_clean_source_file_memoized(self.test_body).is_some_and(|parse| {
+            parse
+                .tree()
+                .syntax()
+                .descendants()
+                .filter_map(ast::LetStmt::cast)
+                .filter(|binding| match binding.pat() {
+                    Some(ast::Pat::IdentPat(pattern)) => pattern.name().is_none_or(|name| {
+                        count_name_tokens(&mask_comments_and_strings(self.test_body), name.text())
+                            < 2
+                    }),
+                    _ => true,
+                })
+                .filter_map(|binding| binding.initializer())
+                .filter(|initializer| holds_one_call(initializer, &self.names))
+                .all(|initializer| {
+                    self.on_both(&initializer).is_some_and(|versions| {
+                        !matches!(versions, (Operand::Unread(_), _) | (_, Operand::Unread(_)))
+                    })
+                })
+        })
+    }
+}
+
 /// Whether the test in `body` does more with a result of one of the functions
 /// in `names` than compare it in an assertion: `if owner(5) != 7 { panic!() }`,
 /// `let Some(n) = owner(5) else { .. }`, `owner(5).unwrap();`. A local that
@@ -316,7 +378,7 @@ fn checks_by_hand(body: &str, names: &[&str], writes: bool) -> bool {
     let tokens = |node: &SyntaxNode| {
         node.descendants_with_tokens()
             .filter_map(|element| element.into_token())
-            .filter(|token| token.kind() == SyntaxKind::IDENT)
+            .filter(|token| matches!(token.kind(), SyntaxKind::IDENT | SyntaxKind::STRING))
             .collect::<Vec<_>>()
     };
     let mut held: Vec<String> = names.iter().map(|name| (*name).to_string()).collect();
@@ -328,7 +390,7 @@ fn checks_by_hand(body: &str, names: &[&str], writes: bool) -> bool {
         };
         if !tokens(initializer.syntax())
             .iter()
-            .any(|token| held.iter().any(|name| name == token.text()))
+            .any(|token| held.iter().any(|name| spells(token, name)))
         {
             continue;
         }
@@ -351,7 +413,7 @@ fn checks_by_hand(body: &str, names: &[&str], writes: bool) -> bool {
         }
     }
     for token in tokens(file.syntax()) {
-        if !held.iter().any(|name| name == token.text()) {
+        if !held.iter().any(|name| spells(&token, name)) {
             continue;
         }
         let place = token.parent_ancestors().find_map(|node| {
@@ -391,6 +453,58 @@ fn checks_by_hand(body: &str, names: &[&str], writes: bool) -> bool {
         }
     }
     !unasserted.is_empty()
+}
+
+/// Whether `token` is `name`, or a text that captures it (`"{name:?}"`).
+fn spells(token: &SyntaxToken, name: &str) -> bool {
+    if token.kind() == SyntaxKind::IDENT {
+        return token.text() == name;
+    }
+    token.text().split('{').skip(1).any(|after| {
+        after
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with([':', '}', '$']))
+    })
+}
+
+/// Whether `body` calls `name` under more than one path (`f(..)`, `m::f(..)`).
+/// A macro's tokens are read too.
+fn calls_two_paths(body: &str, name: &str) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(body) else {
+        return true;
+    };
+    let mut only: Option<String> = None;
+    for call in parse
+        .tree()
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
+        .filter(is_called)
+    {
+        // The nearest token first, which two paths still differ by.
+        let path: String = std::iter::successors(call.prev_token(), SyntaxToken::prev_token)
+            .filter(|before| !before.kind().is_trivia())
+            .take_while(|before| {
+                matches!(
+                    before.kind(),
+                    SyntaxKind::IDENT
+                        | SyntaxKind::COLON
+                        | SyntaxKind::COLON2
+                        | SyntaxKind::SUPER_KW
+                        | SyntaxKind::CRATE_KW
+                        | SyntaxKind::SELF_KW
+                )
+            })
+            .map(|before| before.text().to_string())
+            .collect();
+        match &only {
+            Some(known) if *known != path => return true,
+            Some(_) => {}
+            None => only = Some(path),
+        }
+    }
+    false
 }
 
 /// What a test does with a name.

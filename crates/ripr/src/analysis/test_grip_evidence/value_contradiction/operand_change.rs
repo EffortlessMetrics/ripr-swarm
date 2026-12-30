@@ -730,7 +730,8 @@ impl Reading<'_> {
         scope: Scope<'_>,
         depth: usize,
     ) -> Option<Operand> {
-        if depth > MAX_DEPTH * 4 {
+        // `#[cfg(any())] 7` may not be there at all.
+        if depth > MAX_DEPTH * 4 || is_attributed(expr.syntax()) {
             return None;
         }
         let eval = |expr: Option<ast::Expr>| self.eval(&expr?, version, scope, depth + 1);
@@ -777,7 +778,16 @@ impl Reading<'_> {
                 {
                     return Some(Operand::Bool(*left));
                 }
-                binary_value(op, left, eval(binary.rhs())?)
+                let value = binary_value(op, left, eval(binary.rhs())?)?;
+                // `(255 + 1) * 0` stops in a field of type `u8`, which the
+                // literals do not say, so the result has to fit every type.
+                let fits = match (scope, op, &value) {
+                    (Scope::Owner(_), BinaryOp::ArithOp(_), Operand::Int { value, ty: None }) => {
+                        i8::try_from(*value).is_ok_and(|value| value >= 0)
+                    }
+                    _ => true,
+                };
+                fits.then_some(value)
             }
             ast::Expr::IfExpr(branch) => {
                 let Operand::Bool(taken) = eval(branch.condition())? else {
@@ -1089,6 +1099,12 @@ fn parse_operand(text: &str) -> Option<ast::Expr> {
         return None;
     }
     strip_parens(ast::Expr::cast(parse.syntax_node())?)
+}
+
+/// Whether an attribute stands on `node`, so that it may be removed or changed.
+fn is_attributed(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    node.children()
+        .any(|child| ast::Attr::can_cast(child.kind()))
 }
 
 /// The bare names `expr` reads.

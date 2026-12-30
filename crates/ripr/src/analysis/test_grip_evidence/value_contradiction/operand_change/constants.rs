@@ -6,6 +6,7 @@
 //! module holds, and the diff leaves its lines alone: a constant the diff
 //! changes has another value on the old version.
 
+use super::super::const_argument::names_the_file_constant;
 use super::body_owner::Declared;
 use super::{
     BTreeMap, Operand, OperandFiles, Reading, Scope, Version, count_name_tokens,
@@ -43,8 +44,10 @@ impl Constants {
             let file = parse.tree();
             let file = file.syntax();
             for (name, declared, value, item) in declared_once(file) {
-                // The name in another file may be another constant.
-                let one_meaning = test.file == owner.file || !in_test(&name);
+                // In the test, the name is this constant only where the file
+                // says so.
+                let one_meaning = !in_test(&name)
+                    || test.file == owner.file && names_the_file_constant(test, source, &name);
                 if one_meaning
                     && let Some(path) = path_of(&item, &name, file)
                     && !touches(source, &item, changed)
