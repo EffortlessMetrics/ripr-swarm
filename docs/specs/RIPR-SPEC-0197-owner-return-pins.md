@@ -2500,6 +2500,34 @@ type, because a one-exit tail need not spell a constructor
    `Option` or `Result`, or an owner file that rebinds the name or binds the
    constructor (or its opposite) as a value, refuses, so a custom `unwrap`
    never reads as the standard one.
+   A macro can give the name another meaning without spelling it where those
+   scans look (`mk!(Option);` beside `macro_rules! mk { ($n:ident) => { pub
+   struct $n<T>(pub T); .. } }`, or an expansion `use other::Maybe as $n;`).
+   What a macro call writes is not read: following the call to its
+   definitions, or asking where the name's token can come from, each left
+   routes open (a wrapper, a rename, a macro handed over by name, a generated
+   macro, a keyword or a path handed over as a fragment, a repetition, a glob
+   import, an included file). So the reading refuses whenever a scope the
+   owner sits in (the file, an inline module, a block) holds a macro call in
+   item or statement position that is not a standard macro known to write no
+   type (`thread_local!`, `compile_error!` and the like, written bare,
+   while no workspace `macro_rules!` takes that name or defines macros, no
+   workspace file spells the word `include` in code or is over the nesting
+   budget and so not parsed, no `#[macro_use] extern crate`
+   brings a dependency's macros in, and no import of the file binds that
+   name; a qualified call such as `core::vec!` is not taken for the standard
+   one, because a manifest can rename a dependency to `core`)
+   (#21901). The file's imports are read again on the syntax tree, so a
+   spelling the text scan misses (`use made::r#Option;`, `use{made::Option};`)
+   refuses as well.
+
+   A macro call inside another function's body, an `impl`, an `extern` block,
+   a type or an expression keeps the reading, as does one in a sibling or
+   nested module such as `mod tests`, whose items reach the owner only
+   through an import. Not read: an attribute or derive macro, and a macro
+   call in another file whose items the owner's file imports by
+   `use super::*;`. Accepted lost credit: an owner beside a macro call that
+   in fact writes no such item.
 2. The comparison keeps the call text it was written with, so the
    same-value fold of #8659 still reads the call's arguments through
    `.unwrap()` and `.expect("..")`: `assert_eq!(scale(0).unwrap(), 0)` beside
