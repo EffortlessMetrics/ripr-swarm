@@ -158,10 +158,10 @@ fn line_text_reads_an_assigned_function_header_as_a_declaration() {
 }
 
 /// A body declaration under an assigned function writes no field (#22779).
-/// The comparison of both versions credits it: `f(2)` is 7 in one and 9 in the other.
+/// The comparison of both versions credits it: `f(2)` was 7 and is 9.
 #[test]
 fn body_declaration_under_an_assigned_function_reads_as_in_a_declared_one() -> Result<(), String> {
-    let test = "const f = require('../src/k.js');\n\ntest('computes', () => {\n  expect(f(2)).toBe(7);\n});\n";
+    let test = "const f = require('../src/k.js');\n\ntest('computes', () => {\n  expect(f(2)).toBe(9);\n});\n";
     for header in [
         "module.exports = function f(x) {",
         "module.exports = (x) => {",

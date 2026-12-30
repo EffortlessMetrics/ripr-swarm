@@ -89,7 +89,8 @@ fn a_guard_no_test_input_enters_withdraws_exposed() -> Result<(), String> {
 }
 
 /// An ESM default import can call the same owner under a different name.
-/// Other project imports and calls entering the arm still refuse a miss.
+/// Another project import refuses the miss, and the comparison of both versions
+/// still sees that `cost(5)` is 5 on each (#22779).
 #[test]
 fn a_renamed_default_import_can_prove_an_unentered_guard() -> Result<(), String> {
     let source = "export default function price(n: number) {\n  if (n > 100) {\n    return n * 3;\n  }\n  return n;\n}\n";
@@ -113,7 +114,7 @@ fn a_renamed_default_import_can_prove_an_unentered_guard() -> Result<(), String>
             "import helper from '../src/helper';\n",
             "cost(5)",
             "5",
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
     ] {
         let test = format!(
