@@ -456,12 +456,17 @@ fn gap_bound_check_findings_paths_allow_unrelated_duplicate_gap_ids() -> Result<
         &content_sha256,
     )?;
 
-    assert!(validate_check_findings_artifact(&root, &raw, "retained after", None).is_err());
-    assert!(
+    // Without the focus gap, each check refuses the unrelated duplicate, and
+    // says so.
+    for refused in [
+        validate_check_findings_artifact(&root, &raw, "retained after", None).err(),
         validate_issued_check_findings_commitment(&root, &raw, "retained after", producer, None)
-            .is_err()
-    );
-    assert!(validate_verify_snapshot(&root, &raw, RETAINED_BEFORE_SUBJECT, None).is_err());
+            .err(),
+        validate_verify_snapshot(&root, &raw, RETAINED_BEFORE_SUBJECT, None).err(),
+    ] {
+        let refused = refused.unwrap_or_default();
+        assert!(refused.contains("more than once"), "{refused}");
+    }
 
     std::fs::remove_dir_all(&root)
         .map_err(|error| format!("remove {} failed: {error}", root.display()))?;
