@@ -168,11 +168,30 @@ unsupported state as unknown and fabricates no reason conforms.
 | `assertion_not_credited` | yes, split into `assertion_inert` and `assertion_admission_unproven` (#5446) | no (no typed refusal) | no (no typed refusal) | no |
 | `weak_assertion` | yes | yes (weak and smoke only) | yes (weak and smoke only) | no |
 | `missing_input` | yes | yes (predicate boundary, row-owned) | yes (row-owned `MissedBoundary` fact only, hedged "seen" wording, #10040) | no (#4061, perl-lsp-swarm#17237, #5562) |
-| `missing_exact_assertion` | yes | no (no row-owned fact) | no (no row-owned fact) | no |
+| `missing_exact_assertion` | yes | no (no row-owned fact) | yes (literal message edit with unchanged built-in class) | no |
 | `observation_unconfirmed` | yes | yes (strong assertion not credited by its own row; a reach-only `helper_owner_call`, `cross_module_caller_call` or `route_helper_call` row showing its caller-side assertion, #17855) | yes | yes |
 
 Rust "yes" means the reason is emitted; it does not claim conformance with every
 law above (see Current Rust conformance gaps).
+
+A Python row whose test calls the owner but asserts only another behavior
+family, such as a return value beside a changed `raise`, also carries
+`observation_unconfirmed` (#20254). It shows the test's strongest assertion
+and leaves `oracle_strength` at `unknown`: the assertion is not graded against
+the change.
+
+A weak Python finding must not contradict its rows (#22151). When its reason
+would say that a strong assertion does not observe the changed owner's output,
+but a strong row whose assertion stands in the test itself carries
+`observation_unconfirmed`, the finding's `missing` line
+says that ripr cannot tell, names the first such test with its location, and
+asks the reader to break the line and run that test before adding an assertion.
+The human `Why weak` line then says ripr could not tell. Where a finding without
+a repair card would ask to add or strengthen a test by hand, it asks to check the
+existing tests first, as for TypeScript (#20570), and the gap ledger uses the
+same words; a more specific step stays. `Next step` does not change: it is what
+to add when the test still passes. The agent format still counts the finding
+under `unconfirmed_gaps=`, because some of these lines are real gaps.
 
 TypeScript (#5495) maps only row-local merged evidence: the owner-path
 disposition (#5523), assertion admission, the family-relevant assertion (#5525)
@@ -598,6 +617,11 @@ written and must not copy these gaps.
 - `ripr explain` adds a "Why this verdict" section: every retained examined
   test with its verdict and checked assertion, what a test would need to change
   the verdict (gap classes only), and the meaning of each stop reason.
+  Tests whose every row is already in the Evidence list are counted by verdict
+  when two or more share one (`5 tests listed under Evidence above: misses`),
+  and named otherwise. In `explain` only, an Evidence row whose reason is the
+  one the row directly above states prints `<label>: same reason as above`, and
+  source values print one row per kind of value and test file (#20589).
   A refused assertion contributes the always-run assertion recipe only when its
   row records `assertion_inert`. Rows with `assertion_admission_unproven` or
   legacy `assertion_not_credited` leave the recipe to independently established
@@ -701,9 +725,83 @@ or depended on source order. Delegation stays fail-closed: a weakly exposed
 finding with a no-family-relevant row surfaces `alignment_reason:
 no_family_relevant_assertion`, and one whose row now shows a different
 assertion than the strength-only pick surfaces
-`other_behavior_assertion_passed_over`. The gap ledger never delegates either
-reason, so no repair card becomes agent-packet eligible because of this
-selection.
+`other_behavior_assertion_passed_over`. The gap ledger delegates neither
+reason as a repair of the related test, so no repair card becomes agent-packet
+eligible because of this selection.
+
+One repair does start from `no_family_relevant_assertion` (#22006): a new test
+for a changed `raise` that no test checks, put beside the related test, which
+stays as it is. The adapter marks the finding with
+`suggested_new_test_beside: <test>` and `suggested_repair_action:
+add_new_test`, and the verify command runs the whole test file. It marks a
+finding only when all of these hold:
+
+- the missing check is `raises <type> matching "<text>"`, where the text is
+  plain, at least four characters long and part of a text literal that the
+  raise hands its exception, directly or through a local that the statement
+  just before it sets in the same block, an f-string only when it formats plain
+  names, and the class shows it to
+  a caller (a builtin that keeps its message, or a project class whose body is
+  empty);
+- the raise leaves the function: the owner is defined once, as an undecorated
+  function of a module that takes an argument, and the statement is not in a
+  `with`, a `try` body or a `finally`. A method refuses: a library may call it
+  where no Python file names the call, as `csv.writer(value)` calls
+  `value.write`;
+- the check fails on the code before the edit. In production Python the
+  edit changes only raises of this function that leave it, with such a local,
+  and adds module imports: without those, the old and the new file are the same
+  Python code, token by token. Another changed production file is so without
+  any exception. So an input that reaches it now reached
+  the old one. The old exception was an untouched builtin that
+  the new class does not cover, or that showed other literal text. The message
+  stands in no other place in the workspace's Python files, also not spelled
+  with an f-string, an escape or a sum of literals. An added `raise`,
+  a changed condition or any other production edit refuses: Python or a helper
+  may have raised the same error for that input;
+- no test ripr can read checks it already. Every use of the owner, and of each
+  function that uses it, is a plain call outside `try`, `with`, `lambda` and
+  nested definitions, in an undecorated module function that takes an
+  argument. In a test file that function may take no argument, names no
+  exception check, carries only `pytest` marks, and may be a method of a
+  `Test` class or a `TestCase`. A name passed as a value, listed in a table,
+  written in a string or called when production code is imported refuses. One
+  value passes: the `benchmark(area, 2, 3)` of pytest-benchmark. Each function
+  on the way is itself called by code ripr reads, or run by pytest: one that
+  nothing calls is called by a tool. The owner and those functions are no
+  plugin hook by name (`pytest_*`, `includeme`, `setup`,
+  `load_ipython_extension`), and no module that holds or exports one of them is
+  passed on as a value, as to a template;
+- nothing in the workspace finds functions by a computed name (`getattr` with
+  a name that is not a literal, `dir`, `vars`), marks a test `xfail` or hooks
+  how pytest runs one;
+- the workspace was read to the end, and each Python file left out of it
+  (generated, vendored, ignored or excluded) is no test and does not name the
+  owner, and none is a script without `.py`. A link that leads out of the
+  workspace is not opened and refuses.
+
+The gap ledger does not start this repair on Windows for a project below the
+workspace root: the command stays at the root there (#14230), and the new
+test has no node that the project-local form could name.
+
+Six things stay outside this rule. A check in a file that is not Python (a
+doctest in a README), or a call from one (a `_target_` in YAML), is not seen.
+Neither is a module handed to a template when it exports the function only
+through `import *`, nor code in a dot directory, `node_modules` or an installed
+environment. Another error whose text only a run spells the same way is not
+seen, for example a value in an f-string or a sum, a `%`, `format` or `join`
+argument, a text added to a variable, decoded bytes, or a literal split in the
+default of a `lambda` or the guard of a `case`. An old raise whose own
+arguments failed, as `"a" + 1` does, is read as the error it names. A file that
+cannot be parsed is searched for the longest word of the message only. A module
+the edit deletes, adds without code or renames, a data file it changes, or a
+name an added import replaces, is not compared with the old code. And ripr refuses a raise that visibly cannot run (after a statement
+that always leaves or an `assert`, under a constant, version or platform test,
+or under a test that already left), but does not prove that some input reaches
+it.
+
+Any shape the adapter cannot read keeps the ordinary placement and stays
+refused.
 
 For Python, a sink-alignment credit identifies its test while the producer
 still holds the file and name. An ambiguous identity supplies no preference.
@@ -712,6 +810,60 @@ first key is the observation tier (#14483). A test with a different strength
 or observation tier cannot win on a diff stamp. The Python adapter writes no
 changed-file marks when the ranked anchor is already in a changed file; a
 changed first row that ranks below the anchor does not suppress them (#14083).
+
+### First test of a new Python function
+
+A function the change adds and no test calls has no related test, so its
+finding is `no_static_path`. One such finding starts a repair (#21206): a new
+test put beside a test of another function of the same module, which shows how
+the module is imported and stays as it is. The finding keeps its class and its
+empty related tests. The adapter adds `new_function_without_test: <function>`,
+the placement lines of a new test (`suggested_new_test_beside`), and the
+`(unreferenced in workspace)` marker of RIPR-SPEC-0219. It does so only when
+all of these hold:
+
+- the changed line is the `return` of a value that ends the function, and no
+  statement before it plainly stops every call (`sys.exit()`, `assert False`,
+  an `if` whose branches all leave). A `try` that may leave, or a `match` with
+  a case that plainly leaves, directly in the function's body, gets no start
+  either: a correct test of a call that gets past it may not close the finding. An exact check of a call that gets there
+  is what the classifier credits for that line. A function has at most one such
+  line, so it gets at most one start;
+- the change adds every line of the function, and removes no line anywhere that
+  names it. A moved function may keep tests under its old place;
+- the function is a plain function of a production module: undecorated, not a
+  generator or coroutine, bound once, with an argument a caller must give and
+  no code example of its own;
+- nothing uses it. Production code names it only in its own definition, in
+  comments and where a module exports it (an import under the same name,
+  `__all__`), not in the docstring of a module or class; no test file names it
+  at all, also not in a comment; no code looks functions up with a
+  tool ripr knows (`globals()`, `locals()`, `getattr` with a computed name,
+  `getmembers`, `sys.modules` and the like), hands the module over, or holds
+  the start of the name as a text (`"cmd_"`); and no other file names it that a
+  program or a test runner reads (settings, templates, notebooks, tables,
+  scripts, text files whose path holds `test`, `fixtures`, `data` or `cases`,
+  other prose that holds code: `>>>`, a fence
+  or an rst directive). ripr's own reports do not count;
+- the analysis root is the top of the repository, so no test beside it is
+  missed;
+- a pytest function, the only one of its name in its file, calls another
+  function of the module. That function's name is defined once in production,
+  and the test file imports the module or a package around it.
+
+No start is given while two findings of the run share a gap, as two early
+returns of the same value do: the after phase refuses such a report.
+
+Files that are neither read nor small enough to search (16 MiB together) refuse
+the start. A last line that has a family of its own instead of a returned value
+(a comparison, for example) gets no start either. Limits: a test in another
+repository, a lookup through a tool that is not in the list, and a tool that
+spells the name in another way than `pct_of` or `pct-of` (Robot Framework's
+`Pct Of`) are not seen. The check asks for a result other than
+None, because the classifier does not credit `is None` as exact. As for every
+Python finding, it cannot always tell which `return` a call takes: a test whose
+arguments it cannot read, or a guard it cannot evaluate, can close the line
+without reaching it.
 
 ### Family-relevant assertion selection (TypeScript)
 
@@ -740,6 +892,12 @@ differs from the strength-only pick the finding adds
 `typescript_assertion_selection: no_<family>_relevant_assertion (<test>)` or
 `typescript_assertion_selection: other_behavior_assertion_passed_over
 (<test>)`, and `typescript_gap_record_for` emits no repair packet for it.
+One case is excepted (#22006): the finding carries
+`typescript_error_class_pin` (RIPR-SPEC-0087 G-C) and every line reads
+`no_error_path_relevant_assertion`. With that fact, the target row and the
+verify command both follow `typescript_oracle_evidence_ref`. The passed-over
+tests then check only a returned value, and the target row is the one that
+already checks the changed `throw`.
 
 ### Owner-path disposition (TypeScript)
 
@@ -859,8 +1017,17 @@ field retains its other-sink result. Dynamic operands and unresolved targets
 cannot claim exact coverage. Predicates keep their own boundary activation,
 and TypeScript produces no match-arm discriminator.
 
-This internal evidence leaves the verdict, public miss vocabulary and
-finding-wide missing discriminators unchanged.
+On a weakly exposed error-path finding, a direct `toThrow(TypeError)` check
+can pin the class across a change to the literal message alone (#5495).
+When the changed throw is the function's only statement and the callback
+contains only the class check, that row carries `missing_exact_assertion`
+with its own message discriminator. Other built-in subclasses follow the
+same rule. The adapter abstains if the owner's module mentions the class
+elsewhere, since another declaration could shadow the built-in constructor.
+A bare `toThrow()` keeps `weak_assertion`. Additional assertions,
+helper statements, a guarded throw, a dynamic message or an unresolved
+class keep the omission unproven. The verdict and finding-wide missing
+discriminators remain unchanged.
 
 ## Required Evidence
 
@@ -958,6 +1125,10 @@ finding-wide missing discriminators unchanged.
   check output through the gap ledger: no-family-relevant and passed-over
   cards are never agent-packet eligible, and a changed raise keeps its class
   in either assertion order.
+- `crates/ripr/tests/python_new_error_test_repair.rs` — the repair that adds a
+  test for an unchecked raise closes the finding, and each case where the named
+  check could not tell the versions apart, the raise is caught, or a test may
+  check it already is refused.
 - Golden fixtures under `fixtures/*/expected/` — rendered parity.
 
 ## Implementation Mapping
@@ -974,7 +1145,8 @@ finding-wide missing discriminators unchanged.
 | `crates/ripr/src/output/agent_seam_packets.rs` | targeted brief oracle prose |
 | `crates/ripr/src/analysis/language/python/assertion_selection.rs` | family-relevant assertion selection per related test |
 | `crates/ripr/src/analysis/language/python/{classify,related_tests,boundary,no_behavior,static_limits}.rs`, `python/repo/evidence.rs` | consumers of the one selection; non-delegatable alignment reasons |
-| `crates/ripr/src/output/gap_decision_ledger.rs` | never delegates `no_family_relevant_assertion` or `other_behavior_assertion_passed_over` |
+| `crates/ripr/src/output/gap_decision_ledger.rs` | never delegates `other_behavior_assertion_passed_over`; delegates `no_family_relevant_assertion` only as a new test beside the related one |
+| `crates/ripr/src/analysis/language/python/new_error_test.rs` | when a changed raise asks for a new test |
 | `crates/ripr/src/analysis/language/typescript/assertion_selection.rs` | TypeScript family-relevant assertion selection per related test |
 | `crates/ripr/src/analysis/language/typescript/{related_tests,classifier}.rs` | row projection from the selection; `typescript_assertion_selection` move disclosure |
 | `crates/ripr/src/analysis/language/typescript/{types,related_tests}.rs` | `TypeScriptOwnerPathDisposition` per candidate; `candidate_observes_owner_call` projects it |

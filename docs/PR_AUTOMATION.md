@@ -497,6 +497,34 @@ The default-feature `--all-targets` pass cannot see items that are dead only in
 the Rust-only build, and until #19956 the queue's test shard was the first
 place that lint ran.
 
+Local `precommit` then runs two cheap `ripr` contract tests that otherwise
+first fail in the merge queue (#19956), in one Cargo invocation:
+`cargo test -p ripr --locked --no-fail-fast --test refusal_next_step --test cli_reference_doc`.
+They are selected when the change set touches `crates/ripr/src/`,
+`crates/ripr-contract/src/`, `policy/refusal-next-step.d/`,
+`crates/ripr/Cargo.toml`, `docs/CLI_REFERENCE.md` or either test file; any
+other change set records a skipped row with that reason and builds nothing.
+`refusal_next_step` fails when a new error message names no next step, or when
+a baseline line under `policy/refusal-next-step.d/` no longer offends
+(`RIPR_PRUNE_REFUSAL_BASELINE=1 cargo test -p ripr --test refusal_next_step`
+drops such lines and never adds one). `cli_reference_doc` fails when
+`docs/CLI_REFERENCE.md` differs from the binary's help text; regenerate it with
+`RIPR_BLESS_CLI_REFERENCE=1 cargo test -p ripr --test cli_reference_doc`. A
+failure fails `precommit` and names these commands. When an earlier step fails,
+the report lists the contract tests as not run. Hosted `ci-policy` and the
+frozen docs qualification route do not run this step: the queue's test shards
+and the docs route's own markdown contract test step keep those obligations.
+The relocation indirect-owner list check
+(`mechanical_relocation.py indirect-owners --check`) is not part of local
+`precommit`: it needs `python3`, which `cargo xtask precommit` does not spawn.
+`precommit` refuses to run the two tests, with an incomplete-evidence failure
+that names the variable, while `RIPR_BLESS_CLI_REFERENCE` is set to any value
+or `RIPR_PRUNE_REFUSAL_BASELINE` is set to `1`: under either the tests rewrite
+files and pass, and `precommit` does not write source files. The scratch
+repository that `refusal_next_step` builds ignores inherited `GIT_*` variables
+and its commit runs no hooks, so a run from the managed Git hook cannot reach
+the caller's index or repository.
+
 `precommit` is the cheap non-mutating guardrail. It checks formatting, spec
 format and numbering, and the policy surfaces that should fail quickly before
 review.
@@ -541,8 +569,9 @@ Local `precommit` also runs `goldens check` when the diff against
 `origin/main` touches output-surface code (`crates/ripr/src/output/`,
 `crates/ripr-contract/src/domain/`, `lsp.rs`, `docs/OUTPUT_SCHEMA.md`,
 `policy/output_contracts.txt`), production analysis source under
-`crates/ripr/src/analysis/` (test modules excluded) or a fixture `expected/`
-file. Renderer wording changes make stale goldens the usual way main goes red
+`crates/ripr/src/analysis/` or `crates/ripr-contract/src/analysis/` (test
+modules excluded), or a fixture `expected/` file. Renderer wording changes
+make stale goldens the usual way main goes red
 (#8421), and analysis-only diffs that flip a fixture already on main were the
 most common golden failure in the merge queue on 2026-12-20 (#19956). Other
 diffs print a skip line and do not pay for the fixture run. Real drift fails
@@ -1409,6 +1438,7 @@ cargo xtask check-workflows
 cargo xtask check-droid-review-config
 cargo xtask check-spec-format
 cargo xtask check-spec-numbering
+cargo xtask check-generation-pins
 cargo xtask check-fixture-contracts
 cargo xtask check-rust-judged-panel
 cargo xtask check-release-challenge-selection
@@ -1424,6 +1454,7 @@ cargo xtask check-output-contracts
 cargo xtask check-identity-registry
 cargo xtask check-doc-artifacts
 cargo xtask check-doc-index
+cargo xtask check-doc-roles
 cargo xtask check-changelog-fragments
 cargo xtask check-readme-state
 cargo xtask markdown-links
@@ -1432,12 +1463,15 @@ cargo xtask check-command-catalog
 cargo xtask check-generated
 cargo xtask check-badge-diff-policy
 cargo xtask check-generated-clean
+cargo xtask check-ripr-agent-disposition
 cargo xtask check-proof-packs
 cargo xtask check-release-targets
+cargo xtask check-package-content
 cargo xtask check-dependencies
 cargo xtask check-process-policy
 cargo xtask check-network-policy
 cargo xtask check-lint-policy
+cargo xtask check-user-text
 ```
 
 Install local git hooks with:
