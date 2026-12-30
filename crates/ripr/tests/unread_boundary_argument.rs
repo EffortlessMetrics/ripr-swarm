@@ -197,6 +197,28 @@ fn binding_copied_out_of_a_reference_is_not_credited() -> Result<(), String> {
     )
 }
 
+/// #7990: a raw string holding the POSIX shell quote idiom is one unit. Read
+/// as plain quotes it left the call unclosed, so the call was dropped and the
+/// #19523 cast refusal went with it.
+#[test]
+fn a_raw_string_argument_keeps_the_cast_refusal_on_its_owner_call() -> Result<(), String> {
+    for note in [r##"r#"'"'"'"#"##, r##"r#"'it'"'"'s'"#"##] {
+        let source = format!(
+            "pub fn over(qty: u32, _note: &str) -> bool {{\n{}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn table() {{\n        assert_eq!(over(-1i64 as u32, {note}), true);\n    }}\n}}\n",
+            BOUNDARY.0
+        );
+        let fixture = Fixture::create(&source)?;
+        let finding = fixture.return_value_finding(&source, BOUNDARY)?;
+        let infect = &finding.ripr.infect.summary;
+        assert_eq!(finding.class.as_str(), "infection_unknown", "{infect}");
+        assert!(
+            infect.contains("a cast argument ripr does not resolve"),
+            "`{note}` dropped the owner call: {infect}"
+        );
+    }
+    Ok(())
+}
+
 // ---- controls: readable inputs keep their reading ----
 
 #[test]
