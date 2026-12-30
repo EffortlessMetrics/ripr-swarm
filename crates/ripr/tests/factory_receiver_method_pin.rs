@@ -1262,7 +1262,7 @@ const NAMED: &str = "use crate::test_util::built;";
 fn a_helper_in_a_file_only_tests_compile_types_its_receiver() -> Result<(), String> {
     let gated = "pub mod clock;\n#[cfg(test)]\nmod test_util;\n";
     let on_the_function = BUILT.replace("pub(crate)", "#[cfg(test)]\npub(crate)");
-    let inner = format!("//! Builders.\n#![cfg(test)]\n#![allow(dead_code)]\n{BUILT}");
+    let inner = format!("//! Builders.\n#![cfg(test)]\n#![warn(dead_code)]\n{BUILT}");
     let moved = "mod build;\npub(crate) use build::built;\n";
     let mut missed = Vec::new();
     for (root, util, uses, body, more) in [
@@ -1300,7 +1300,7 @@ fn a_helper_in_a_file_only_tests_compile_types_its_receiver() -> Result<(), Stri
         ),
         // The gates of a crate root and a feature that adds the module.
         (
-            "#![cfg_attr(not(test), no_std)]\npub mod clock;\n#[cfg(any(test, feature = \"kit\"))]\n#[allow(dead_code)]\npub mod test_util;\n",
+            "#![cfg_attr(not(test), no_std)]\npub mod clock;\n#[cfg(any(test, feature = \"kit\"))]\n#[warn(dead_code)]\npub mod test_util;\n",
             BUILT,
             NAMED,
             ASSERTED,
