@@ -32,6 +32,18 @@ fn nanoseconds(value: &Operand) -> Option<i128> {
     }
 }
 
+/// Whether `value` is a duration.
+pub(super) fn is_one(value: &Operand) -> bool {
+    nanoseconds(value).is_some()
+}
+
+/// Durations of `number` seconds, milliseconds and nanoseconds.
+pub(super) fn samples(number: i128) -> impl Iterator<Item = Operand> {
+    [SECOND, 1_000_000, 1]
+        .into_iter()
+        .filter_map(move |unit| held(number.checked_mul(unit)?))
+}
+
 fn after_the_type(path: &str) -> Option<&str> {
     path.trim_start_matches("std::")
         .trim_start_matches("core::")
@@ -70,10 +82,9 @@ pub(super) fn method(name: &str, receiver: &Operand, arguments: &[Operand]) -> O
     let maybe = |value: Option<Operand>| Some(Operand::Maybe(value.map(Box::new)));
     match (name, arguments) {
         ("as_secs", []) => number(of / SECOND, "u64"),
-        // A `u128`, which no other value here has as its type.
-        ("as_millis", []) => integer(of / 1_000_000, None),
-        ("as_micros", []) => integer(of / 1_000, None),
-        ("as_nanos", []) => integer(of, None),
+        ("as_millis", []) => number(of / 1_000_000, "u128"),
+        ("as_micros", []) => number(of / 1_000, "u128"),
+        ("as_nanos", []) => number(of, "u128"),
         ("subsec_nanos", []) => number(of % SECOND, "u32"),
         ("subsec_micros", []) => number(of % SECOND / 1_000, "u32"),
         ("subsec_millis", []) => number(of % SECOND / 1_000_000, "u32"),

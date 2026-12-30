@@ -78,6 +78,9 @@ pub(super) enum Declared {
     Tuple(Vec<Declared>),
     /// One letter, held as a text of it.
     Char,
+    /// `std::time::Duration`. A type of that name from another crate is built by
+    /// calls that no reading knows.
+    Duration,
     /// A set, a map or a queue, which holds other values than it was given, or
     /// in another order.
     Collection,
@@ -443,6 +446,7 @@ impl Declared {
             | Self::Float(_)
             | Self::Text
             | Self::Char
+            | Self::Duration
             | Self::Record(_)
             | Self::Object(_)
             | Self::Any => true,
@@ -457,7 +461,7 @@ impl Declared {
     /// Whether `==` of two such values is that of their parts.
     pub(super) fn is_plain(&self) -> bool {
         match self {
-            Self::Scalar(_) | Self::Text | Self::Char => true,
+            Self::Scalar(_) | Self::Text | Self::Char | Self::Duration => true,
             Self::List(element) | Self::Array(element, _) | Self::Maybe(element) => {
                 element.is_plain()
             }
@@ -530,6 +534,7 @@ impl Declared {
                 };
                 match (name.as_deref(), payload()) {
                     (Some("String"), None) => Self::Text,
+                    (Some("Duration"), None) => Self::Duration,
                     (Some("Option"), Some(payload)) => Self::Maybe(payload),
                     (Some("Result"), Some(payload)) => Self::Outcome(payload),
                     (Some("Vec"), Some(payload)) => Self::List(payload),
@@ -570,6 +575,7 @@ impl Declared {
             // `collect()` into a `String`.
             (Self::Text, Operand::Vector(parts)) => super::std_values::joined(&parts, "")?,
             (Self::Char, Operand::Text(text)) if text.chars().count() == 1 => Operand::Text(text),
+            (Self::Duration, value) => super::durations::is_one(&value).then_some(value)?,
             // `collect()` into a `Result` or an `Option` of a list.
             (Self::Outcome(payload) | Self::Maybe(payload), Operand::Vector(values))
                 if matches!(**payload, Self::List(_)) && !values.is_empty() =>
@@ -646,6 +652,11 @@ impl Declared {
                 .letters()
                 .map(|one| Operand::Text(one.into()))
                 .collect(),
+            Self::Duration => seeds
+                .numbers
+                .iter()
+                .flat_map(|number| super::durations::samples(*number))
+                .collect(),
             Self::List(element) => {
                 let elements = element.samples(seeds);
                 let runs = (1..=3).flat_map(|length| elements.windows(length));
@@ -704,6 +715,7 @@ impl Declared {
             Self::Scalar(Scalar::Int(ty)) => integer(0, Some(ty)),
             Self::Scalar(Scalar::Bool) => Some(Operand::Bool(false)),
             Self::Text => Some(Operand::Text(String::new())),
+            Self::Duration => super::durations::constant("Duration::ZERO"),
             Self::List(_) => Some(Operand::Vector(Vec::new())),
             Self::Maybe(_) => Some(Operand::Maybe(None)),
             Self::Record(shape) => shape.default_value(),

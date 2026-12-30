@@ -417,17 +417,20 @@ impl Scalar {
     }
 }
 
-/// The integer types evaluated here. `u128` and `i128` exceed the arithmetic.
+/// The integer types evaluated here.
 const INTEGER_TYPES: &[&str] = &[
-    "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize",
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
 ];
 
 /// The values of `ty` this module reads. A pointer-sized type is read only
-/// where a 32-bit and a 64-bit target agree.
+/// where a 32-bit and a 64-bit target agree. A 128-bit one is read as far as an
+/// `i128` goes, and has no value here beyond (#21946).
 fn readable_range(ty: &str) -> Option<(i128, i128)> {
     match ty {
         "usize" => declared_integer_range("u32"),
         "isize" => declared_integer_range("i32"),
+        "u128" => Some((0, i128::MAX)),
+        "i128" => Some((i128::MIN, i128::MAX)),
         _ => declared_integer_range(ty),
     }
 }

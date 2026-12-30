@@ -7799,6 +7799,14 @@ for a type parameter declares the name, when an item macro stands in the file, w
 the diff touches the method, or when it takes `&mut self`. A type that the test's
 file declares is not read, whether or not the owner's file has one of that name.
 
+### 128-bit numbers and durations (#21946)
+
+The run on both versions reads numbers of `u128` and `i128` as far as an `i128` goes,
+and has no value for one beyond. What depends on the limits of the type (`checked_add`,
+`wrapping_mul`, a shift) is not read for them. A parameter `std::time::Duration` is
+tried in seconds, milliseconds and nanoseconds. A type of that name from another crate
+is built by calls that are not read, so its tests keep their credit.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

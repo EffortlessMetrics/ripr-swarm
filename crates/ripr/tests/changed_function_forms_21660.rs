@@ -1,8 +1,8 @@
-//! #21660, #21662, #21671, #21686, #21788, #21789, #21819, #21900, #22839: an
-//! exact check kept `exposed` where both versions return one value as soon as
-//! the changed function took an enum, an array, a `Box`, a trait object or a
-//! type parameter, looped, asserted, called a method of its type, or declared a
-//! constant or a function of its own.
+//! #21660, #21662, #21671, #21686, #21788, #21789, #21819, #21900, #21946, #22839,
+//! #22869: an exact check kept `exposed` where both versions return one value as
+//! soon as the changed function took an enum, an array, a `Box`, a trait object, a
+//! 128-bit number, a `Duration` or a type parameter, looped, asserted, called a
+//! method of its type, or declared a constant or a function of its own.
 //!
 //! Each row is one changed line (`«old|new»`) with two tests. `cargo test` ran
 //! both on both versions when the table was written: the first test passes on
@@ -830,6 +830,39 @@ pub fn F(left: Pair, right: Pair) -> i32 {
         "let end = F(2);\n    assert_eq!(format!(\"{end:?}\"), \"4\");",
         "assert_eq!(F(2), 4);\n    let end = F(3);\n    assert_eq!(format!(\"{end:?}\"), \"5\");",
     ),
+    // #21946: 128-bit numbers and durations.
+    (
+        "#[derive(Debug, PartialEq)]\npub struct Bins {\n    pub months: u8,\n}\n",
+        "pub fn F(ms: &u128) -> Bins {
+    return Bins { months: (ms / «2629800001|2629800000») as u8 };
+}",
+        "assert_eq!(F(&31556956789).months, 11);",
+        "assert_eq!(F(&2629800000).months, 1);",
+    ),
+    (
+        "",
+        "pub fn F(n: i128) -> i64 {
+    (n * 2 «- 4|/ 2») as i64
+}",
+        "assert_eq!(F(4), 4);",
+        "assert_eq!(F(-4), -4);",
+    ),
+    (
+        "",
+        "pub fn F(left: std::time::Duration) -> u128 {
+    left.as_millis() «*|+» 2
+}",
+        "assert_eq!(F(std::time::Duration::from_millis(2)), 4);",
+        "assert_eq!(F(std::time::Duration::from_millis(3)), 5);",
+    ),
+    (
+        "use std::time::Duration;\n",
+        "pub fn F(wait: Option<Duration>) -> Duration {
+    wait.unwrap_or_default() «* 2|+ Duration::from_secs(1)»
+}",
+        "assert_eq!(F(Some(Duration::from_secs(1))), Duration::from_secs(2));",
+        "assert_eq!(F(None), Duration::from_secs(1));",
+    ),
 ];
 
 /// `text` with one side of its `«old|new»`.
@@ -1019,6 +1052,53 @@ impl Rate for Fixed {
         let files = [
             ("src/lib.rs".to_string(), old, library.to_string()),
             ("tests/rates.rs".to_string(), test.clone(), test),
+        ];
+        let findings = findings(name, &files)?;
+        let classes: Vec<&str> = findings.iter().filter_map(class).collect();
+        assert!(
+            !classes.is_empty() && classes.contains(&"exposed") == is_credited,
+            "{name}: {classes:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #22869: the payload of an error is `7 + 7` before and `7 * 2` after.
+#[test]
+fn a_payload_that_both_versions_return_is_not_credited() -> Result<(), String> {
+    for (name, check, is_credited) in [
+        (
+            "payload-alike",
+            "assert_eq!(check(7).unwrap_err(), Refusal::Above(14));",
+            false,
+        ),
+        (
+            "payload-apart",
+            "assert_eq!(check(8).unwrap_err(), Refusal::Above(16));",
+            true,
+        ),
+    ] {
+        let library = |change: &str| {
+            format!(
+                "#[derive(Debug, PartialEq)]
+pub enum Refusal {{
+    Above(i32),
+}}
+
+pub fn check(count: i32) -> Result<i32, Refusal> {{
+    if count > 5 {{
+        return Err(Refusal::Above(count {change}));
+    }}
+    Ok(count)
+}}
+"
+            )
+        };
+        let test =
+            format!("use app::{{Refusal, check}};\n\n#[test]\nfn refuses() {{\n    {check}\n}}\n");
+        let files = [
+            ("src/lib.rs".to_string(), library("+ 7"), library("* 2")),
+            ("tests/checks.rs".to_string(), test.clone(), test),
         ];
         let findings = findings(name, &files)?;
         let classes: Vec<&str> = findings.iter().filter_map(class).collect();
