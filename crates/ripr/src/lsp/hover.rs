@@ -1380,6 +1380,7 @@ fn producer_vocabulary_word_starts(text: &str) -> Vec<usize> {
 /// ` (RIPR-SPEC-0027).`. The number says nothing to a reader of the hover
 /// (#20306); JSON and the CLI keep it.
 fn without_spec_number(text: &str) -> &str {
+    // user-text-exempt: the spec suffix this function strips; never shown
     const OPEN: &str = " (RIPR-SPEC-";
     let Some((head, tail)) = text.rsplit_once(OPEN) else {
         return text;
