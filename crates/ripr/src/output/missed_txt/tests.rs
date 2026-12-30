@@ -213,7 +213,7 @@ fn suppressed_and_non_current_findings_are_not_listed() {
     let rendered = render_with_config(&out, &RiprConfig::default());
     assert_eq!(
         rendered,
-        "# ripr: 2 finding(s) not listed: 1 suppressed by policy p.toml; 1 not current in this change (base-side or unresolved evidence). Run `ripr check --format json` to list every finding.\n\
+        "# ripr: 2 finding(s) not listed: 1 suppressed by policy p.toml; 1 not current in this change (base-side or unresolved evidence). Run `ripr check --format human-full` to list every finding.\n\
              src/zeta.rs:9:5: weakly_exposed predicate: amount >= threshold -> -\n"
     );
 }

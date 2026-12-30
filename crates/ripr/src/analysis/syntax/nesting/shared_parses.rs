@@ -1,4 +1,4 @@
-//! Parses the threads of one run share (#11613).
+//! Parses shared by the threads of one check or MCP session (#11613, #21685).
 //!
 //! Each whole-workspace pass of a Rust check (the macro-site scans, the module
 //! graph, the source snapshots, the declaration readers) reads the same files
@@ -7,10 +7,10 @@
 //!
 //! A thread that misses its own memo asks here before it parses. An entry is
 //! found by a hash and served only when the whole text is equal, so a hit is
-//! the parse a fresh call would return. A text is kept from its second parse
-//! on: most texts of a cold run are parsed once, and their trees would only
-//! take memory. Entries live while a [`SharedParseScope`] is held and are
-//! dropped with the last one; without a scope nothing is kept.
+//! the parse a fresh call would return. A repeated parse is kept while its
+//! first read is still remembered. Most texts of a cold run are parsed once,
+//! so their trees would only take memory. Dropping the last
+//! [`SharedParseScope`] frees all entries.
 
 use super::WordHasher;
 use ra_ap_syntax::{Parse, SourceFile};
@@ -39,6 +39,7 @@ struct Store {
     scopes: usize,
     source_bytes: usize,
     parsed_once: HashSet<u64>,
+    prior_reads: HashSet<u64>,
     entries: HashMap<u64, Entry>,
 }
 
@@ -131,10 +132,18 @@ impl Store {
     /// Keeps `parse` when this is at least the second parse of its text and
     /// the store has room for it.
     fn keep(&mut self, hash: u64, text: &str, parse: &Parse<SourceFile>, error_count: usize) {
-        if self.parsed_once.insert(hash)
-            || self.entries.contains_key(&hash)
-            || self.source_bytes + text.len() > MAX_SOURCE_BYTES
-        {
+        if self.source_bytes + text.len() > MAX_SOURCE_BYTES || self.entries.contains_key(&hash) {
+            return;
+        }
+        if !self.parsed_once.remove(&hash) && !self.prior_reads.remove(&hash) {
+            // A session can see unbounded distinct edits. Keep two bounded
+            // sets of first reads so a rollover between passes does not
+            // forget the entire preceding pass. Held trees stay in place.
+            if self.parsed_once.len() >= MAX_SOURCE_BYTES / MIN_TEXT_BYTES {
+                self.prior_reads.clear();
+                std::mem::swap(&mut self.prior_reads, &mut self.parsed_once);
+            }
+            self.parsed_once.insert(hash);
             return;
         }
         self.source_bytes += text.len();

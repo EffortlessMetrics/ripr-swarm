@@ -1,0 +1,8 @@
+# The packet, job summary and PR comment preserve the next step from check (#20331).
+[[extend]]
+id = "RIPR-SPEC-0046"
+tests = [
+  "crates/ripr/tests/preview_manual_review_rows.rs::a_python_project_without_tests_gets_the_first_test_step",
+  "crates/ripr/tests/preview_manual_review_rows.rs::a_python_boundary_without_an_input_keeps_the_inspection_step",
+  "crates/ripr/tests/preview_manual_review_rows.rs::a_strong_typescript_check_is_inspected_before_adding_an_input",
+]
