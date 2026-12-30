@@ -5255,8 +5255,7 @@ fn earlier_arm_patterns(
 }
 
 /// The offset just past an arm expression that starts at `from`: past its
-/// block (and an optional `,`), past its top-level `,`, or past an unbraced
-/// `if`, `match`, `unsafe` or loop that needs no `,` (#22773).
+/// block (and an optional `,`) or past its top-level `,`.
 fn arm_expression_end(masked: &str, from: usize, end: usize) -> Option<usize> {
     let bytes = masked.as_bytes();
     let mut index = from;
@@ -5264,6 +5263,7 @@ fn arm_expression_end(masked: &str, from: usize, end: usize) -> Option<usize> {
         index += 1;
     }
     let block = bytes.get(index) == Some(&b'{');
+    // #22773: an unbraced `if`, `match`, `unsafe` or loop needs no `,`.
     let block_like = starts_block_like(masked.get(index..end)?);
     let mut depth = 0usize;
     while index < end {
