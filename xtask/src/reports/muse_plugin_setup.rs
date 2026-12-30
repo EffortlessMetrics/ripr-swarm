@@ -3446,8 +3446,7 @@ exit /b 2
                             return;
                         }
                     };
-                    let output = match muse_stub_command(&muse, &["--version".to_string()])
-                        .output()
+                    let output = match muse_stub_command(&muse, &["--version".to_string()]).output()
                     {
                         Ok(output) => output,
                         Err(err) => {
