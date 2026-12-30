@@ -12,12 +12,6 @@ pub(in crate::analysis::language::python) fn rustpython_substrate_refusal(
         .or_else(|| super::parse_budget::nesting_budget_reason(source))
 }
 
-/// Whether the RustPython lexer may run on `source`.
-#[cfg(test)]
-pub(in crate::analysis::language::python) fn substrate_allows_lex(source: &str) -> bool {
-    rustpython_substrate_refusal(source).is_none()
-}
-
 #[cfg(test)]
 thread_local! {
     static SUBSTRATE_LEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
