@@ -11,6 +11,21 @@ use std::path::{Path, PathBuf};
 /// Packed readers have no local build fallback. Require the CLI selected
 /// from the producer's Cargo messages and recheck its bytes at the point of use.
 pub(crate) fn packed_ripr_binary() -> Result<Option<String>, String> {
+    packed_cli_inputs()?
+        .map(|(path, digest)| verify_packed_cli(&path, &digest))
+        .transpose()
+}
+
+/// The refresh process runs a private copy. Check the bytes it will execute
+/// even if the selected source was replaced between selection and copying.
+pub(crate) fn check_packed_copy(path: &Path) -> Result<(), String> {
+    if let Some((_, digest)) = packed_cli_inputs()? {
+        verify_packed_cli(path, &digest)?;
+    }
+    Ok(())
+}
+
+fn packed_cli_inputs() -> Result<Option<(PathBuf, String)>, String> {
     let partition = std::env::var("RIPR_PACKED_TEST_PARTITION");
     if partition == Err(std::env::VarError::NotPresent)
         && std::env::var_os("RIPR_PACKED_CLI_SHA256").is_none()
@@ -25,7 +40,7 @@ pub(crate) fn packed_ripr_binary() -> Result<Option<String>, String> {
         std::env::var_os("RIPR_TEST_BINARY").ok_or("packed reader has no RIPR_TEST_BINARY")?;
     let digest = std::env::var("RIPR_PACKED_CLI_SHA256")
         .map_err(|error| format!("missing or invalid packed CLI digest: {error}"))?;
-    verify_packed_cli(Path::new(&path), &digest).map(Some)
+    Ok(Some((PathBuf::from(path), digest)))
 }
 
 fn verify_packed_cli(path: &Path, digest: &str) -> Result<String, String> {
@@ -224,6 +239,9 @@ fn resolve_llvm_cov_target(target_dir: &Path, profile: &str) -> Result<String, S
 /// workspace root from the xtask manifest location, and the profile from the
 /// test build itself.
 pub(crate) fn resolve_built_ripr_binary_from_env() -> Result<String, String> {
+    if let Some(binary) = packed_ripr_binary()? {
+        return Ok(binary);
+    }
     let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(Path::to_path_buf)

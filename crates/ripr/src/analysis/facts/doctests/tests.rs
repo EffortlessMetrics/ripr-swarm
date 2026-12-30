@@ -241,7 +241,34 @@ fn targets_rustdoc_does_not_test_register_nothing() -> Result<(), Box<dyn Error>
         ("[lib]\nproc-macro = true\n", "src/lib.rs", 0),
         ("[lib]\ncrate-type = [\"proc-macro\"]\n", "src/lib.rs", 0),
         ("[lib]\ndoctest = \"yes\"\n", "src/lib.rs", 0),
+        ("[lib]\ncrate_type = [\"staticlib\"]\n", "src/lib.rs", 0),
+        ("[lib]\ncrate_type = [\"rlib\"]\n", "src/lib.rs", 1),
+        ("[lib]\nproc_macro = true\n", "src/lib.rs", 0),
         ("autolib = false\n", "src/lib.rs", 0),
+        ("autolib = false\n[lib]\nname = \"wire\"\n", "src/lib.rs", 1),
+        ("autolib = \"no\"\n", "src/lib.rs", 0),
+        // A manifest that spells its targets out, as `cargo package` writes
+        // it, keeps the library's doc examples (#22103).
+        (
+            "autolib = false\nautobins = false\n[lib]\npath = \"src/lib.rs\"\n",
+            "src/lib.rs",
+            1,
+        ),
+        (
+            "[[test]]\nname = \"all\"\npath = \"tests/lib.rs\"\n",
+            "src/lib.rs",
+            1,
+        ),
+        (
+            "[[bench]]\nname = \"b\"\npath = \"perf/b.rs\"\n[[bin]]\nname = \"t\"\npath = \"tool/t.rs\"\n",
+            "src/lib.rs",
+            1,
+        ),
+        (
+            "autolib = false\n[lib]\npath = \"src/other.rs\"\n[[test]]\nname = \"all\"\npath = \"tests/lib.rs\"\n",
+            "src/lib.rs",
+            0,
+        ),
     ] {
         let dir = temp_dir("doctest-targets")?;
         package(&dir.0, manifest, "")?;
@@ -841,6 +868,28 @@ fn a_test_gate_negating_a_non_host_target_resolves_on_a_native_host_build() {
         ("#[cfg(not(feature = \"absent\"))]", false),
         ("#[cfg(not(target_family = wasm))]", false),
         ("#[cfg_attr(not(target_family = \"wasm\"), ignore)]", false),
+        // #22552: every native host is one of the two families.
+        ("#[cfg(any(unix, windows))]", true),
+        ("#[cfg(any( windows , unix, ))]", true),
+        (
+            "#[cfg(any(target_family = \"unix\", target_family = \"windows\"))]",
+            true,
+        ),
+        ("#[cfg(any(target_os = \"wasi\", unix, windows))]", true),
+        ("#[cfg(all(test, any(unix, windows)))]", true),
+        ("#[cfg(unix)]", false),
+        ("#[cfg(windows)]", false),
+        ("#[cfg(any(unix))]", false),
+        ("#[cfg(any(unix, target_os = \"windows\"))]", false),
+        ("#[cfg(any(unix, not(windows)))]", false),
+        ("#[cfg(all(unix, windows))]", false),
+        ("#[cfg(not(any(unix, windows)))]", false),
+        (
+            "#[cfg(any(unix, all(windows, feature = \"absent\")))]",
+            false,
+        ),
+        ("#[cfg(any(unix, feature = \"windows\"))]", false),
+        ("#[cfg_attr(any(unix, windows), ignore)]", false),
         // The marker is not a feature a gate can name.
         ("#[cfg(feature = \"cfg(native host build)\")]", false),
     ] {
@@ -853,10 +902,10 @@ fn a_test_gate_negating_a_non_host_target_resolves_on_a_native_host_build() {
             expected || !test_gate_is_default_enabled(attribute, Some(&configured)),
             "{attribute}"
         );
-        if attribute.contains("not(") && !attribute.contains("feature") {
+        if !attribute.contains("feature") {
             assert!(
                 !test_gate_is_default_enabled(attribute, Some(&configured)),
-                "a configured target build resolves no negation: {attribute}"
+                "a configured target build resolves no target gate: {attribute}"
             );
         }
     }

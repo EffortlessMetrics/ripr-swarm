@@ -557,13 +557,15 @@ pub(super) fn manifest_scripts(text: &str) -> Scripts {
 /// Words that name another test runner in a script, a dependency name or a
 /// top-level manifest key. Matched as substrings, so the list only ever
 /// refuses more than it needs to.
-const OTHER_RUNNER_WORDS: [&str; 17] = [
+const OTHER_RUNNER_WORDS: [&str; 19] = [
     "jest",
     "mocha",
     "ava",
     "jasmine",
     "tap",
     "uvu",
+    "ubq",
+    "japa",
     "qunit",
     "karma",
     "playwright",
@@ -646,13 +648,14 @@ fn names_other_runner(workspace_root: &Path, directory: &Path) -> bool {
 /// runner may be installed further up, so no manifest here has to name it. An
 /// unreadable directory counts as holding one.
 fn holds_runner_config(directory: &Path) -> bool {
-    let entries = match std::fs::read_dir(directory) {
+    let entries = match crate::analysis::committed_source::read_dir_at(directory) {
         Ok(entries) => entries,
         Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
     };
     entries.into_iter().any(|entry| {
         entry.map_or(true, |entry| {
             is_runner_config_name(&entry.file_name().to_string_lossy())
+                && !entry.file_type().is_ok_and(|kind| kind.is_dir())
         })
     })
 }

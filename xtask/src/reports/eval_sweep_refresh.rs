@@ -2590,6 +2590,9 @@ mod python_eval_sweep_refresh {
     }
 
     fn built_ripr_binary() -> Result<String, String> {
+        if let Some(binary) = crate::test_binary::packed_ripr_binary()? {
+            return Ok(binary);
+        }
         if analyzer_selection_configured() {
             return crate::tests::ripr_worktree_binary();
         }
@@ -2613,6 +2616,12 @@ mod python_eval_sweep_refresh {
     /// transient read lock on the source; a missing source fails closed
     /// with no fallback to a live path.
     fn staged_ripr_binary(root: &Path, source: &str) -> Result<String, String> {
+        let staged = copy_ripr_binary(root, source)?;
+        crate::test_binary::check_packed_copy(Path::new(&staged))?;
+        Ok(staged)
+    }
+
+    fn copy_ripr_binary(root: &Path, source: &str) -> Result<String, String> {
         let staged = root.join(format!("ripr-under-test{}", std::env::consts::EXE_SUFFIX));
         let mut failures = 0u32;
         loop {
@@ -2666,13 +2675,63 @@ mod python_eval_sweep_refresh {
     }
 
     #[test]
+    fn packed_refresh_and_replay_check_the_cli_digest() -> Result<(), String> {
+        const CHILD: &str = "RIPR_PACKED_PIN_CHECK";
+        const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        if std::env::var_os(CHILD).is_some() {
+            let expected = Err(format!("missing or changed packed CLI: {FILE}"));
+            assert_eq!(built_ripr_binary(), expected);
+            assert_eq!(crate::tests::ripr_worktree_binary(), expected);
+            let root = temp_root("packed-copy");
+            std::fs::create_dir(&root).map_err(|error| error.to_string())?;
+            let staged = root.join(format!("ripr-under-test{}", std::env::consts::EXE_SUFFIX));
+            let result = staged_ripr_binary(&root, FILE);
+            std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+            assert_eq!(
+                result,
+                Err(format!(
+                    "missing or changed packed CLI: {}",
+                    staged.display()
+                ))
+            );
+            println!("both consumers refused the file");
+            return Ok(());
+        }
+        // A regular file passes the ordinary override check. Give it a wrong
+        // digest in a child so the other tests keep their actual selection.
+        let test = "reports::eval_sweep_refresh::python_eval_sweep_refresh::packed_refresh_and_replay_check_the_cli_digest";
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let output = crate::run::capture_output_with_timeout(
+            exe.to_str().ok_or("non-UTF-8 test image")?,
+            &["--exact", test, "--nocapture"].map(String::from),
+            &[
+                (CHILD, "1"),
+                ("RIPR_PACKED_TEST_PARTITION", "1"),
+                ("RIPR_TEST_BINARY", FILE),
+                ("RIPR_PACKED_CLI_SHA256", DIGEST_ONE),
+            ],
+            Duration::from_secs(30),
+            "packed analyzer identity",
+        )?;
+        assert!(
+            !output.timed_out && output.status.is_some_and(|s| s.success()),
+            "packed CLI child failed\n{}\n{}",
+            output.stdout,
+            output.stderr
+        );
+        assert!(output.stdout.contains("both consumers refused the file"));
+        Ok(())
+    }
+
+    #[test]
     fn staged_binary_copies_bytes_under_the_test_root() -> Result<(), String> {
         let root = temp_root("stage-bytes");
         std::fs::create_dir_all(&root).map_err(|error| format!("create stage root: {error}"))?;
         let source = root.join("source-binary");
         std::fs::write(&source, b"fake-ripr-bytes")
             .map_err(|error| format!("write fake source: {error}"))?;
-        let staged = staged_ripr_binary(&root, &source.to_string_lossy())?;
+        // Exercise the private copy with synthetic bytes even inside a packed reader.
+        let staged = copy_ripr_binary(&root, &source.to_string_lossy())?;
         let staged_path = PathBuf::from(&staged);
         assert!(
             staged_path.starts_with(&root),

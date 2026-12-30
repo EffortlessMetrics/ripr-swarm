@@ -163,7 +163,12 @@ impl<'a> Module<'a> {
             .filter(|owner| self.followable(&inner_class.body, &owner.name))
             .map(|owner| (owner.name.as_str(), owner.same_class_callees.as_slice()))
             .collect();
-        let names: Vec<&str> = self.classes.keys().copied().collect();
+        let mut names: Vec<&str> = self.classes.keys().copied().collect();
+        names.sort_by(|left, right| match (*left == outer, *right == outer) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => left.cmp(right),
+        });
         for class in names {
             let lineage = self.lineage(class);
             // The first class of the chain that binds the nested name is the
@@ -435,3 +440,7 @@ fn is_method(owner: &PythonOwner) -> bool {
 fn is_dunder(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
+
+#[cfg(test)]
+#[path = "nested_class_tests.rs"]
+mod tests;

@@ -5083,6 +5083,7 @@ fn subprocess_limit_only_applies_to_binary_source_paths_and_integration_tests() 
             index,
             &owner,
             mentions.subprocess_package_filter(&owner),
+            || mentions.always_built(index),
         ) {
             limit.record(&mut finding);
         }
@@ -7617,6 +7618,39 @@ fn probe_and_oracle_limit_sequence_lets_ffi_replace_wrapper_error() {
         Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved),
         "cross-language must replace a Rust-gap wrapper-error limitation"
     );
+}
+
+/// #11613: the changed files of one diff are read side by side. One file is
+/// read in line by the caller, and a cancelled run starts no file.
+#[test]
+fn changed_files_are_read_ahead_only_when_there_are_several() {
+    let read_on = |files: &[usize]| {
+        let threads = std::sync::Mutex::new(Vec::new());
+        let read = super::probes_read_ahead(files, |file| {
+            if let Ok(mut threads) = threads.lock() {
+                let name = std::thread::current().name().map(str::to_string);
+                threads.push((
+                    file,
+                    name.is_some_and(|name| name.starts_with("ripr-probes-")),
+                ));
+            }
+            Vec::new()
+        });
+        let mut threads = threads.into_inner().unwrap_or_default();
+        threads.sort_unstable();
+        (read.into_keys().collect::<Vec<_>>(), threads)
+    };
+    assert_eq!(read_on(&[]), (vec![], vec![]));
+    assert_eq!(read_on(&[4]), (vec![], vec![]));
+    assert_eq!(
+        read_on(&[7, 1, 4]),
+        (vec![1, 4, 7], vec![(1, true), (4, true), (7, true)])
+    );
+    let cancelled = cancellation::AnalysisCancellationToken::new();
+    assert!(cancelled.cancel(cancellation::AnalysisAbortKind::DeadlineExceeded));
+    cancellation::with_token(&cancelled, || {
+        assert_eq!(read_on(&[7, 1, 4]), (vec![], vec![]));
+    });
 }
 
 /// Loaded files for the mention-read tests: `count` files, every one with a

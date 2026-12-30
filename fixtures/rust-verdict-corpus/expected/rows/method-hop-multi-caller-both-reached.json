@@ -15,8 +15,7 @@
     "infection_unknown"
   ],
   "stop_reasons": [
-    "infection_evidence_unknown",
-    "transitive_reach_unresolved"
+    "infection_evidence_unknown"
   ],
   "outcome": "abstained",
   "contradictions": [],

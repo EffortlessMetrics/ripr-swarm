@@ -991,6 +991,8 @@ fn output_oracle_checks_conditional_and_dictionary_fields() -> Result<(), String
     let mut report = good_report()?;
     report["evidence_legend"] = json!({"E1": "example"});
     report["related_test_table"] = json!([{"name": "example"}]);
+    report["observed_value_table"] = json!([{"line": 1, "value": "x", "context": "example"}]);
+    report["flow_sink_table"] = json!([{"kind": "return_value"}]);
     report["finding_routes"] = json!([{
         "finding_id": "example", "explain_command": "ripr explain",
         "repair": {"status": "ready", "command": "ripr repair", "seam_id": "example"}
@@ -999,6 +1001,12 @@ fn output_oracle_checks_conditional_and_dictionary_fields() -> Result<(), String
     for (field, wrong_value, reason) in [
         ("evidence_legend", json!({"E1": 7}), "$.evidence_legend.E1"),
         ("related_test_table", json!([{}]), "fewer than 1 properties"),
+        (
+            "observed_value_table",
+            json!([{}]),
+            "missing required field `line`",
+        ),
+        ("flow_sink_table", json!([{}]), "fewer than 1 properties"),
         (
             "analysis_outcome",
             {

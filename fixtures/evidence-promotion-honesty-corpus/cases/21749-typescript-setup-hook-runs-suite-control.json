@@ -1,0 +1,17 @@
+{
+  "id": "typescript_setup_hook_runs_suite_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_setup_hook_runs_suite_control",
+  "vector": "typescript_setup_hook_runs_suite_control",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
