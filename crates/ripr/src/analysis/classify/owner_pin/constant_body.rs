@@ -39,6 +39,8 @@ pub(super) enum Constant {
     None,
     /// `vec![]`, `Vec::new()`, `[]`.
     EmptyList,
+    /// `vec![1, 2]`, `[1, 2]`, with a constant in every place.
+    List(Vec<Constant>),
     /// The default of the named type, when ripr does not know its value.
     DefaultOf(String),
     /// `Default::default()` where no type is at hand.
@@ -59,7 +61,7 @@ impl Constant {
             Self::Unit | Self::None | Self::EmptyList | Self::DefaultOf(_) | Self::AnyDefault => {
                 true
             }
-            Self::Wrapped(..) => false,
+            Self::Wrapped(..) | Self::List(_) => false,
         }
     }
 
@@ -68,6 +70,7 @@ impl Constant {
         match self {
             Self::DefaultOf(_) | Self::AnyDefault => true,
             Self::Wrapped(_, inner) => inner.is_open(),
+            Self::List(items) => items.iter().any(Self::is_open),
             _ => false,
         }
     }
@@ -79,6 +82,13 @@ impl Constant {
             (Self::Wrapped(side, inner), Self::Wrapped(other_side, other_inner)) => {
                 side == other_side && inner.same_as(other_inner)
             }
+            (Self::List(items), Self::List(others)) => {
+                items.len() == others.len()
+                    && items
+                        .iter()
+                        .zip(others)
+                        .all(|(item, other)| item.same_as(other))
+            }
             _ if self.is_open() || other.is_open() => self.is_default() && other.is_default(),
             _ => self == other,
         }
@@ -86,8 +96,19 @@ impl Constant {
 
     /// Whether the two values are known to differ.
     fn differs_from(&self, other: &Self) -> bool {
-        match (side(self), side(other)) {
-            (Some(one), Some(two)) if one != two => true,
+        match (self, other) {
+            (Self::Wrapped(side, inner), Self::Wrapped(other_side, other_inner)) => {
+                side != other_side || inner.differs_from(other_inner)
+            }
+            (Self::Wrapped(..), Self::None) | (Self::None, Self::Wrapped(..)) => true,
+            (Self::List(items), Self::List(others)) => {
+                items.len() != others.len()
+                    || items
+                        .iter()
+                        .zip(others)
+                        .any(|(item, other)| item.differs_from(other))
+            }
+            (Self::List(_), Self::EmptyList) | (Self::EmptyList, Self::List(_)) => true,
             _ => !self.is_open() && !other.is_open() && self != other,
         }
     }
@@ -401,26 +422,21 @@ fn constant(expression: &ast::Expr, ty: Option<&str>) -> Option<Constant> {
         }
         ast::Expr::Literal(literal) => literal_constant(literal),
         ast::Expr::TupleExpr(tuple) => tuple.fields().next().is_none().then_some(Constant::Unit),
-        ast::Expr::ArrayExpr(array) => array
-            .exprs()
-            .next()
-            .is_none()
-            .then_some(Constant::EmptyList),
+        ast::Expr::ArrayExpr(array) => array_constant(array),
         ast::Expr::PathExpr(path) => {
             (first_plain_segment(&path.path()?)? == "None").then_some(Constant::None)
         }
         ast::Expr::MacroExpr(expression) => {
             let call = expression.macro_call()?;
-            let empty = call
-                .token_tree()?
-                .syntax()
-                .descendants_with_tokens()
-                .all(|token| {
-                    token.into_token().is_none_or(|token| {
-                        token.kind().is_trivia() || matches!(token.text(), "[" | "]" | "(" | ")")
-                    })
-                });
-            (empty && call.path()?.syntax().text() == "vec").then_some(Constant::EmptyList)
+            if call.path()?.syntax().text() != "vec" {
+                return None;
+            }
+            let arguments = call.token_tree()?.syntax().text().to_string();
+            let elements = arguments.get(1..arguments.len().checked_sub(1)?)?;
+            match self::expression(&format!("[{elements}]"))? {
+                ast::Expr::ArrayExpr(array) => array_constant(&array),
+                _ => None,
+            }
         }
         ast::Expr::MethodCallExpr(call) => {
             let name = call.name_ref()?;
@@ -434,6 +450,22 @@ fn constant(expression: &ast::Expr, ty: Option<&str>) -> Option<Constant> {
         ast::Expr::CallExpr(call) => call_constant(call, ty),
         _ => None,
     }
+}
+
+/// `[1, 2]`. The repeat form `[0; 4]` is not read.
+fn array_constant(array: &ast::ArrayExpr) -> Option<Constant> {
+    if array.semicolon_token().is_some() {
+        return None;
+    }
+    let items = array
+        .exprs()
+        .map(|item| constant(&item, None))
+        .collect::<Option<Vec<_>>>()?;
+    Some(if items.is_empty() {
+        Constant::EmptyList
+    } else {
+        Constant::List(items)
+    })
 }
 
 fn call_constant(call: &ast::CallExpr, ty: Option<&str>) -> Option<Constant> {

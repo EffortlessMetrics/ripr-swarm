@@ -305,6 +305,37 @@ fn a_default_that_the_old_body_gave_too_is_not_credited() -> Result<(), String> 
             ),
             false,
         ),
+        (
+            case(
+                "default_filled_list",
+                "fn a(s: &[u8]) -> Vec<u8>",
+                "s.to_vec()",
+                "vec![1]",
+                "assert_eq!(a(&[1]), vec![1]);",
+            ),
+            false,
+        ),
+        // The old body gave another list, so the test failed before.
+        (
+            case(
+                "default_emptied_list",
+                "fn a() -> Vec<i32>",
+                "vec![1, 2]",
+                "vec![]",
+                "assert_eq!(a(), Vec::<i32>::new());",
+            ),
+            true,
+        ),
+        (
+            case(
+                "default_shorter_list",
+                "fn a() -> Vec<i32>",
+                "vec![1, 2]",
+                "vec![1]",
+                "assert_eq!(a(), vec![1]);",
+            ),
+            true,
+        ),
         // Each of these fails on the new version.
         (
             case(

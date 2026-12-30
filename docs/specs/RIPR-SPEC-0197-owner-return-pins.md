@@ -7224,7 +7224,7 @@ version returns something else there:
   `Some(s.len())` gave `Some(3)` for `n("abc")`.
 
 A constant is an integer, float, `bool`, `char` or string literal, `None`, `()`,
-an empty `String` or list, or one of these inside `Some`, `Ok` or `Err`.
+an empty `String`, a list of constants, or one of these inside `Some`, `Ok` or `Err`.
 `Default::default()` is read through the declared return type, and
 `usize::default()` through its own path (#21207). The default of a type ripr
 does not know, such as `Config` or `HashMap`, equals another spelling of a
