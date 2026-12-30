@@ -231,6 +231,8 @@ fn what_is_not_read_hides_nothing() -> Result<(), String> {
 fn a_file_that_gives_a_read_name_another_meaning_is_not_read() {
     for item in [
         "type u8 = u16;",
+        "type r#u8 = u16;",
+        "use crate::fake::r#core;",
         "mod std { pub mod cmp {} }",
         "use crate::fake::core;",
         "use crate::Wide as u32;",

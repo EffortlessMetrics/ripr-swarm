@@ -103,6 +103,12 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         test_body: test.body.as_str(),
         assertion: oracle_text.trim(),
         row: None,
+        untyped: untyped_range(
+            std::iter::once(owner)
+                .chain(forwarders.iter().copied())
+                .map(|function| function.body.as_str())
+                .chain([test.body.as_str()]),
+        ),
         initializers: RefCell::default(),
         helper_ignores_argument: files.helper_ignores_argument,
     };
@@ -148,7 +154,7 @@ pub(super) fn an_asserted_operand_shows_change(
     let shows = |versions: Option<OwnerVersions>, body_owner: Option<BodyOwner>| {
         let runs_body = body_owner.is_some();
         (versions.is_some() || runs_body)
-            && Reading::of_one_owner(&owner.name, test, versions, body_owner)
+            && Reading::of_one_owner((&owner.name, current), test, versions, body_owner)
                 .shows_change(test, call)
             && !rebind_a_read_name(runs_body)
     };
@@ -168,7 +174,7 @@ pub(super) fn a_known_result_shows_change(
     rebind_a_read_name: &dyn Fn(bool) -> bool,
 ) -> bool {
     let unread = BodyOwner::known(Operand::Unread(Version::Current), Operand::Bool(false));
-    let mut reading = Reading::of_one_owner(name, test, None, Some(unread));
+    let mut reading = Reading::of_one_owner((name, ""), test, None, Some(unread));
     let spelled =
         |text: &str| reading.eval(&parse_operand(text)?, Version::Current, Scope::Test, 0);
     let Some((new, old)) = spelled(results.0).zip(spelled(results.1)) else {
@@ -207,6 +213,10 @@ pub(in crate::analysis) fn rebinds_a_read_name(source: &str, returned_values: bo
     let Some(parse) = parse_clean_source_file_memoized(source) else {
         return true;
     };
+    // `type r#usize = u8;` declares the name that `usize` reads.
+    fn plain(name: &str) -> &str {
+        name.strip_prefix("r#").unwrap_or(name)
+    }
     let read = |name: &str| {
         matches!(name, "bool" | "Some" | "std" | "core") || INTEGER_TYPES.contains(&name)
     };
@@ -222,7 +232,8 @@ pub(in crate::analysis) fn rebinds_a_read_name(source: &str, returned_values: bo
                     .filter(|path| path.qualifier().is_some())
                     .and_then(|path| path.segment()?.name_ref())
                     .is_some_and(|name| {
-                        read(name.text()) || read_in_value(name.text()) && !names_std(&leaf)
+                        let name = plain(name.text());
+                        read(name) || read_in_value(name) && !names_std(&leaf)
                     });
         }
         let Some(name) = ast::Name::cast(node) else {
@@ -231,7 +242,7 @@ pub(in crate::analysis) fn rebinds_a_read_name(source: &str, returned_values: bo
         let Some(declared) = name.syntax().parent() else {
             return false;
         };
-        let name = name.text();
+        let name = plain(name.text());
         // A field, or a local such as `let std = deviation(..)`, is not what
         // a type, a path or a call names.
         if ast::IdentPat::can_cast(declared.kind()) || ast::RecordField::can_cast(declared.kind()) {
@@ -376,6 +387,22 @@ fn readable_range(ty: &str) -> Option<(i128, i128)> {
     }
 }
 
+/// The values that every integer type spelled in `texts` holds, and `i32`,
+/// which a literal is when nothing else decides its type. A type spelled
+/// inside another word only narrows the range.
+fn untyped_range<'t>(texts: impl IntoIterator<Item = &'t str>) -> (i128, i128) {
+    let whole = declared_integer_range("i32").unwrap_or((0, 0));
+    texts.into_iter().fold(whole, |range, text| {
+        INTEGER_TYPES
+            .iter()
+            .filter(|ty| text.contains(**ty))
+            .filter_map(|ty| readable_range(ty))
+            .fold(range, |(low, high), (least, most)| {
+                (low.max(least), high.min(most))
+            })
+    })
+}
+
 /// The exact range of `ty`, which wrapping and saturating results depend on.
 fn exact_range(ty: Option<&'static str>) -> Option<(i128, i128)> {
     declared_integer_range(ty?)
@@ -494,6 +521,8 @@ struct Reading<'a> {
     assertion: &'a str,
     /// The row of a constant table that a name bound by its loop stands for.
     row: Option<usize>,
+    /// The results arithmetic between unsuffixed literals may have.
+    untyped: (i128, i128),
     /// Each local's initializer, read once.
     initializers: RefCell<BTreeMap<String, Option<String>>>,
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
@@ -502,7 +531,7 @@ struct Reading<'a> {
 impl<'a> Reading<'a> {
     /// The reading of the calls of one function in `test`.
     fn of_one_owner(
-        name: &'a str,
+        (name, owner_text): (&'a str, &str),
         test: &'a TestSummary,
         owner: Option<OwnerVersions>,
         body_owner: Option<BodyOwner>,
@@ -515,6 +544,7 @@ impl<'a> Reading<'a> {
             test_body: test.body.as_str(),
             assertion: "",
             row: None,
+            untyped: untyped_range([owner_text, test.body.as_str()]),
             initializers: RefCell::default(),
             helper_ignores_argument: &|_| false,
         }
@@ -718,6 +748,16 @@ impl<'a> Reading<'a> {
             .any(|value| self.holds_call_with(&value, (arguments, by_path), depth + 1))
     }
 
+    /// [`binary_value`], unread where unsuffixed literals alone give a result
+    /// that the type they take later may not hold: in `(255 + 1) / 2 == bound`
+    /// the sum overflows when `bound` is a `u8`.
+    fn binary(&self, op: BinaryOp, left: Operand, right: Operand) -> Option<Operand> {
+        binary_value(op, left, right).filter(|value| {
+            !matches!(value, Operand::Int { value, ty: None }
+                if !(self.untyped.0..=self.untyped.1).contains(value))
+        })
+    }
+
     fn on_both(&self, expr: &ast::Expr) -> Option<(Operand, Operand)> {
         self.eval(expr, Version::Current, Scope::Test, 0)
             .zip(self.eval(expr, Version::Baseline, Scope::Test, 0))
@@ -771,7 +811,7 @@ impl<'a> Reading<'a> {
                 {
                     return Some(Operand::Bool(*left));
                 }
-                binary_value(op, left, eval(binary.rhs())?)
+                self.binary(op, left, eval(binary.rhs())?)
             }
             ast::Expr::IfExpr(branch) => {
                 let Operand::Bool(taken) = eval(branch.condition())? else {

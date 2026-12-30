@@ -11,7 +11,6 @@
 //! statement, and any name the body does not bind, leaves the owner's value
 //! unread.
 
-use super::binary_value;
 use super::{
     BTreeMap, Operand, Reading, Scalar, Scope, Version, integer, literal_value,
     parse_clean_source_file_memoized, parse_operand, shared_type,
@@ -369,7 +368,7 @@ fn written(
                 (Some(ast::ArithOp::Add), Operand::Text(text), Operand::Text(more)) => {
                     Some(Operand::Text(text + &more))
                 }
-                (Some(op), held, value) => binary_value(BinaryOp::ArithOp(op), held, value),
+                (Some(op), held, value) => reading.binary(BinaryOp::ArithOp(op), held, value),
             });
             Some((name, value))
         }
